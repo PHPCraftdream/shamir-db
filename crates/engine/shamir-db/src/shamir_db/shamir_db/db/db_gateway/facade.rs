@@ -7,7 +7,7 @@ use crate::engine::query::read::ReadQuery;
 use crate::engine::query::write::InsertOp;
 use crate::engine::query::{Filter, FilterValue, TableRef};
 use crate::types::value::QueryValue;
-use crate::{access::Actor, shamir_db::shamir_db::ShamirDb, DbError};
+use crate::{access::Actor, shamir_db::shamir_db::ShamirDb};
 use async_trait::async_trait;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::write::dict::{
@@ -19,17 +19,13 @@ use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::write::DVal;
 use shamir_types::core::interner::quota::{
-    MAX_REGISTRATION_NAMES_PER_REQUEST, MAX_REGISTRATION_NAME_BYTES, MAX_REPO_REGISTRATION_BYTES,
-    MAX_REPO_REGISTRATION_NAMES,
+    MAX_REPO_REGISTRATION_BYTES, MAX_REPO_REGISTRATION_NAMES,
 };
-use shamir_types::core::interner::Interner;
 use std::rc::Rc;
 #[cfg(test)]
 use std::sync::Arc;
 
-/// Total request byte cap for one `touch_fields` registration batch
-/// (same ceiling as the admin interner-touch op).
-const MAX_REGISTRATION_BYTES_PER_REQUEST: usize = 60 * 1024;
+use super::guest_insert;
 
 /// Guest `db_execute` operation allowlist (task #2384, design
 /// `guest-gateway-op-allowlist.md` §6.1 option A): the only `BatchOp` kinds a
@@ -37,65 +33,6 @@ const MAX_REGISTRATION_BYTES_PER_REQUEST: usize = 60 * 1024;
 /// (admin/DDL, backup, containers, `Call`, subscribe) is refused before
 /// `execute_as`. Widening or narrowing the guest surface is a one-line edit.
 const GUEST_ALLOWED_OPS: &[&str] = &["Read", "Insert", "Update", "Set", "Delete"];
-
-/// Outcome of a root function invocation, preserving the stable code of the
-/// failure that actually ESCAPED it — nothing is stored outside this error.
-///
-/// `invoke_function_root` builds it by matching the returned
-/// [`crate::engine::function::FunctionError`] through its `code()` accessor,
-/// so a plain/compute/user failure is [`InvokeFailure::Other`] even if an
-/// earlier gateway call in the same invocation was refused. Concurrent or
-/// interleaved operations cannot interfere because no shared slot exists.
-///
-/// Notes on the boundaries (defined here, once):
-/// - An inner transactional `db_execute` whose gateway call returns an `Ok`
-///   aborted [`crate::engine::query::batch::BatchResponse`] does NOT set a
-///   code: the abort is data the guest inspects. If the guest then raises its
-///   own error, the outer `Call` carries that raise's code — which is none,
-///   because a guest `throw` is not a gateway refusal.
-/// - A gateway refusal the guest cannot handle is the ESCAPING failure, so its
-///   code is the one reported. The shipped shamir language has no
-///   exceptions/try-catch (`throw` is terminal), so there is no "handled
-///   refusal followed by an unrelated failure" inside one invocation.
-pub(crate) enum InvokeFailure {
-    /// The escaping failure was a gateway refusal carrying `code`.
-    Refused { code: String, error: DbError },
-    /// Any other escaping failure; it carries no code.
-    Other(DbError),
-}
-
-impl InvokeFailure {
-    /// Stable code of the ESCAPING failure, if it was a gateway refusal.
-    pub(crate) fn code(&self) -> Option<&str> {
-        match self {
-            InvokeFailure::Refused { code, .. } => Some(code),
-            InvokeFailure::Other(_) => None,
-        }
-    }
-
-    /// Consume the wrapper, yielding the underlying database error unchanged.
-    pub(crate) fn into_db_error(self) -> DbError {
-        match self {
-            InvokeFailure::Refused { error, .. } | InvokeFailure::Other(error) => error,
-        }
-    }
-}
-
-impl std::fmt::Display for InvokeFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            InvokeFailure::Refused { error, .. } | InvokeFailure::Other(error) => {
-                write!(f, "{error}")
-            }
-        }
-    }
-}
-
-impl From<DbError> for InvokeFailure {
-    fn from(error: DbError) -> Self {
-        InvokeFailure::Other(error)
-    }
-}
 
 /// [`DbGateway`] implementation that routes through [`ShamirDb::execute`].
 ///
@@ -110,13 +47,13 @@ impl From<DbError> for InvokeFailure {
 /// and fuel accounting. The batch executor independently rejects `Call` ops
 /// inside transactional batches. Gateway operations execute independently;
 /// they do not inherit an enclosing transaction.
-pub(super) struct FacadeDbGateway {
-    pub(super) shamir: ShamirDb,
-    pub(super) db_name: String,
+pub(in crate::shamir_db::shamir_db::db) struct FacadeDbGateway {
+    pub(in crate::shamir_db::shamir_db::db) shamir: ShamirDb,
+    pub(in crate::shamir_db::shamir_db::db) db_name: String,
     /// Effective actor of the invoking function (caller, or function owner
     /// under setuid).  The gateway runs the function's DB access AS this
     /// actor so per-table ACLs apply — NOT as System.
-    pub(super) actor: Actor,
+    pub(in crate::shamir_db::shamir_db::db) actor: Actor,
 }
 
 impl FacadeDbGateway {
@@ -439,16 +376,12 @@ impl FacadeDbGateway {
         let value = QueryValue::from_bytes(names_blob).map_err(|e| {
             DbGatewayError::Execution(format!("touch_fields: names decode error: {e}"))
         })?;
-        let names = match value {
+        let raw = match value {
             QueryValue::List(items) => {
-                let mut names: Vec<String> = Vec::with_capacity(items.len());
+                let mut raw: Vec<String> = Vec::with_capacity(items.len());
                 for item in items {
                     match item {
-                        QueryValue::Str(name) => {
-                            if !names.contains(&name) {
-                                names.push(name);
-                            }
-                        }
+                        QueryValue::Str(name) => raw.push(name),
                         _ => {
                             return Err(DbGatewayError::Execution(
                                 "touch_fields: names must be strings".to_string(),
@@ -456,7 +389,7 @@ impl FacadeDbGateway {
                         }
                     }
                 }
-                names
+                raw
             }
             _ => {
                 return Err(DbGatewayError::Execution(
@@ -464,27 +397,7 @@ impl FacadeDbGateway {
                 ))
             }
         };
-        if names.len() > MAX_REGISTRATION_NAMES_PER_REQUEST {
-            return Err(DbGatewayError::Execution(
-                "field registration rejected: too many names in request".to_string(),
-            ));
-        }
-        let mut total_bytes = 0usize;
-        for name in &names {
-            if name.len() > MAX_REGISTRATION_NAME_BYTES
-                || Interner::validate_registration_name(name).is_err()
-            {
-                return Err(DbGatewayError::Execution(format!(
-                    "field registration rejected: {name}"
-                )));
-            }
-            total_bytes = total_bytes.saturating_add(name.len());
-        }
-        if total_bytes > MAX_REGISTRATION_BYTES_PER_REQUEST {
-            return Err(DbGatewayError::Execution(
-                "field registration rejected: request too large".to_string(),
-            ));
-        }
+        let names = guest_insert::normalize_registration_names(raw)?;
         self.authorize_store(repo, Action::Write).await?;
         let instance = self
             .repo_instance(repo)
@@ -802,6 +715,34 @@ impl DbGateway for FacadeDbGateway {
         table: &str,
         doc: QueryValue,
     ) -> Result<QueryValue, DbGatewayError> {
+        guest_insert::validate_document_registration_names(&doc)?;
+        self.authorize_store(repo, Action::Write).await?;
+        let probe = self
+            .request(
+                repo,
+                "i",
+                BatchOp::Insert(InsertOp {
+                    insert_into: Self::table_ref(repo, table),
+                    records_idmsgpack: Vec::new(),
+                    select: None,
+                    on_conflict: None,
+                }),
+            )
+            .await
+            .map_err(DbGatewayError::Execution)?;
+        self.shamir
+            .authorize_batch(&probe, self.actor.clone(), &self.db_name)
+            .await
+            .map_err(classify_batch_error)?;
+        let instance = self
+            .repo_instance(repo)
+            .await
+            .map_err(DbGatewayError::Execution)?;
+        if !instance.has_table(table) {
+            return Err(DbGatewayError::Execution(format!(
+                "insert: table '{table}' not found in repository '{repo}'"
+            )));
+        }
         let insert = InsertOp {
             insert_into: Self::table_ref(repo, table),
             records_idmsgpack: vec![self.record_idmsgpack(repo, &doc).await?],
@@ -990,5 +931,4 @@ impl ShamirDb {
 }
 
 #[cfg(test)]
-#[path = "../../tests/gateway/db_gateway_request_tests.rs"]
-mod db_gateway_request_tests;
+mod tests;

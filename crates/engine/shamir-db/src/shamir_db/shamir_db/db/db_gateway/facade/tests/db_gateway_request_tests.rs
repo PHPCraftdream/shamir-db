@@ -4,7 +4,7 @@
 //! the production builder path in `db_gateway.rs`
 //! (`request`/`read_query`/`table_ref`/`key_to_filter`).
 
-use super::{classify_batch_error, FacadeDbGateway, GUEST_ALLOWED_OPS};
+use super::super::{classify_batch_error, FacadeDbGateway, GUEST_ALLOWED_OPS};
 use crate::access::{Actor, ResourceMeta, ResourcePath};
 use crate::engine::function::{DbGateway, DbGatewayError};
 use crate::engine::query::batch::{
@@ -26,7 +26,7 @@ use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use std::rc::Rc;
 
-#[path = "../../../../../../wasm/shamir-lang/tests/ledger/variants.rs"]
+#[path = "../../../../../../../../../wasm/shamir-lang/tests/ledger/variants.rs"]
 mod ledger_variants;
 
 #[test]

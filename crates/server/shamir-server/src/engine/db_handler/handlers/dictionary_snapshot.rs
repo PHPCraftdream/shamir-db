@@ -28,29 +28,88 @@ use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::engine::db_instance::db_instance::DbInstance;
 use shamir_db::ShamirDb;
 
-/// Fixed MessagePack overhead of one snapshot map outside its entry list
-/// (map header, database/repo strings, Inc BIN16, watermark, complete
-/// flag) — charged for every emitted snapshot, complete or not.
-const SNAPSHOT_FIXED_OVERHEAD_BYTES: usize = 96;
-
-/// Fixed MessagePack overhead charged when a repo overflows the budget
-/// and is emitted as `complete=false, entries=[]` (the entry list itself
-/// is empty).
-const INCOMPLETE_FIXED_OVERHEAD_BYTES: usize = 32;
-
-/// Estimated wire bytes of one `[F, name]` entry: array header plus the
-/// shortest-possible uint encoding of `F` (1..=9) plus the str prefix and
-/// UTF-8 payload. Conservative: never undercounts.
-fn entry_wire_bytes(id: u64, name: &str) -> usize {
-    let id_bytes = match id {
+/// Exact MessagePack width of the shortest positive uint encoding for
+/// `value` (fixint, uint8, uint16, uint32 or uint64).
+fn uint_wire_bytes(value: u64) -> usize {
+    match value {
         0..=0x7f => 1,
         0x80..=0xff => 2,
         0x100..=0xffff => 3,
         0x1_0000..=0xffff_ffff => 5,
         _ => 9,
-    };
-    // fixarray header (1) + uint + str header (1) + payload
-    1 + id_bytes + 1 + name.len()
+    }
+}
+
+/// Exact MessagePack header width of a str of `len` bytes (fixstr, str8,
+/// str16 or str32).
+fn str_header_bytes(len: usize) -> usize {
+    match len {
+        0..=31 => 1,
+        32..=255 => 2,
+        256..=65535 => 3,
+        _ => 5,
+    }
+}
+
+/// Exact MessagePack header width of an array of `len` elements (fixarray,
+/// array16 or array32).
+fn array_header_bytes(len: usize) -> usize {
+    match len {
+        0..=15 => 1,
+        16..=65535 => 3,
+        _ => 5,
+    }
+}
+
+/// Exact wire bytes of one `[F, name]` entry: fixarray(2) pair header,
+/// minimal uint id, str header and UTF-8 payload.
+fn entry_wire_bytes(id: u64, name: &str) -> usize {
+    1 + uint_wire_bytes(id) + str_header_bytes(name.len()) + name.len()
+}
+
+/// Exact MessagePack wire bytes of one snapshot outside its entry list:
+/// fixmap(6) header (1) + six fixint member keys 0..=5 (6) + member 2
+/// bin8 Inc header (2) + 16 payload bytes + member 4 bool (1), plus the
+/// database/repo strings, watermark uint and entries array header.
+fn snapshot_fixed_wire_bytes(
+    database: &str,
+    repo: &str,
+    watermark: u64,
+    entry_count: usize,
+) -> usize {
+    1 + 6
+        + (2 + 16)
+        + 1
+        + str_header_bytes(database.len())
+        + database.len()
+        + str_header_bytes(repo.len())
+        + repo.len()
+        + uint_wire_bytes(watermark)
+        + array_header_bytes(entry_count)
+}
+
+/// Exact wire bytes of a complete or incomplete snapshot (complete=true and
+/// complete=false booleans are both one byte; incomplete carries no entries).
+fn snapshot_wire_bytes(snapshot: &RepoDictionarySnapshot) -> usize {
+    snapshot_fixed_wire_bytes(
+        &snapshot.database,
+        &snapshot.repo,
+        snapshot.watermark,
+        snapshot.entries.len(),
+    ) + snapshot
+        .entries
+        .iter()
+        .map(|(id, name)| entry_wire_bytes(*id, name))
+        .sum::<usize>()
+}
+
+/// Published dictionary read returned by `repo_snapshot`. `entries` is
+/// `None` when the repo's dictionary did not fit the remaining budget, so
+/// the caller emits `complete=false` without ever cloning the full list.
+struct SnapshotRead {
+    incarnation: [u8; 16],
+    watermark: u64,
+    entries: Option<Vec<(u64, String)>>,
 }
 
 /// Snapshot reader over one live `ShamirDb`. Stateless.
@@ -68,13 +127,13 @@ impl DictionarySnapshotService {
     ///
     /// For every (database, repo) pair whose Store resource the actor may
     /// `Action::Read` (the admin-interner Read path), one snapshot is
-    /// produced; entries are sorted by id ascending and the contiguous
-    /// watermark `W` of the live incarnation `Inc` is reported. When a
-    /// repo's full entry list does not fit in `frame_budget_bytes`
-    /// (shared across the whole reply), the snapshot is emitted with
-    /// `complete=false, entries=[]` — `Inc` and `W` stay accurate and the
-    /// client bootstraps via control op 60. An empty dictionary is
-    /// `complete=true, W=0, entries=[]`.
+    /// produced; entries are id-ascending and the contiguous watermark `W`
+    /// of the live incarnation `Inc` is reported. When a repo's full entry
+    /// list does not fit in `frame_budget_bytes` (shared across the whole
+    /// reply, measured with exact MessagePack wire sizes), the snapshot is
+    /// emitted with `complete=false, entries=[]` — `Inc` and `W` stay
+    /// accurate and the client bootstraps via control op 60. An empty
+    /// dictionary is `complete=true, W=0, entries=[]`.
     pub async fn snapshots_for(
         &self,
         actor: &Actor,
@@ -101,59 +160,58 @@ impl DictionarySnapshotService {
                 {
                     continue;
                 }
-                let Some(snapshot) = self.repo_snapshot(&db, &database, &repo).await else {
+                let Some(read) = self.repo_snapshot(&db, &database, &repo, remaining).await else {
                     continue;
                 };
-                let entries_bytes: usize = snapshot
-                    .entries
-                    .iter()
-                    .map(|(id, name)| entry_wire_bytes(*id, name))
-                    .sum();
-                if entries_bytes + INCOMPLETE_FIXED_OVERHEAD_BYTES > remaining {
-                    // Never truncate-and-claim completeness: omit the
-                    // entries, keep Inc and W accurate (delivery §1).
-                    tracing::warn!(
-                        database = %database,
-                        repo = %repo,
-                        "auth dictionary snapshot exceeded the reply frame budget; \
-                         emitting complete=false (client will bootstrap via op 60)"
-                    );
-                    remaining = remaining.saturating_sub(INCOMPLETE_FIXED_OVERHEAD_BYTES);
-                    out.push(RepoDictionarySnapshot {
+                let snapshot = match read.entries {
+                    Some(entries) => RepoDictionarySnapshot {
                         database: database.clone(),
                         repo,
-                        incarnation: snapshot.incarnation,
-                        watermark: snapshot.watermark,
-                        complete: false,
-                        entries: Vec::new(),
-                    });
-                    continue;
-                }
-                remaining = remaining.saturating_sub(entries_bytes + SNAPSHOT_FIXED_OVERHEAD_BYTES);
-                out.push(RepoDictionarySnapshot {
-                    database: database.clone(),
-                    repo,
-                    incarnation: snapshot.incarnation,
-                    watermark: snapshot.watermark,
-                    complete: true,
-                    entries: snapshot.entries,
-                });
+                        incarnation: read.incarnation,
+                        watermark: read.watermark,
+                        complete: true,
+                        entries,
+                    },
+                    None => {
+                        // Never truncate-and-claim completeness: omit the
+                        // entries, keep Inc and W accurate (delivery §1).
+                        tracing::warn!(
+                            database = %database,
+                            repo = %repo,
+                            "auth dictionary snapshot exceeded the reply frame budget; \
+                             emitting complete=false (client will bootstrap via op 60)"
+                        );
+                        RepoDictionarySnapshot {
+                            database: database.clone(),
+                            repo,
+                            incarnation: read.incarnation,
+                            watermark: read.watermark,
+                            complete: false,
+                            entries: Vec::new(),
+                        }
+                    }
+                };
+                remaining = remaining.saturating_sub(snapshot_wire_bytes(&snapshot));
+                out.push(snapshot);
             }
         }
         out
     }
 
     /// Read one authorized repo's admitted dictionary at the current
-    /// instant: admission-bound incarnation fence plus the full reverse
-    /// snapshot (the same Read path as the admin-interner dump). Returns
-    /// `None` when the repo vanished mid-enumeration or a read failed —
-    /// the caller omits the repo (client falls back to op 60).
+    /// instant under `budget_bytes`: admission-bound incarnation fence plus
+    /// the budget-checked reverse snapshot (the same Read path as the
+    /// admin-interner dump). The wire-size estimate is exact by
+    /// construction, matching compact MessagePack encoding. Returns `None`
+    /// when the repo vanished mid-enumeration or a read failed — the
+    /// caller omits the repo (client falls back to op 60).
     async fn repo_snapshot(
         &self,
         db: &DbInstance,
         database: &str,
         repo: &str,
-    ) -> Option<RepoDictionarySnapshot> {
+        budget_bytes: usize,
+    ) -> Option<SnapshotRead> {
         let repo_handle = db.get_repo(repo)?;
         let permit = repo_handle.write_domain().admit().await.ok()?;
         let fence = repo_handle
@@ -162,26 +220,34 @@ impl DictionarySnapshotService {
             .ok()?;
         let mgr = repo_handle.repo_interner().await.ok()?;
         let interner = mgr.get().await.ok()?;
-        let dictionary = interner.dictionary_snapshot(0).ok()?;
-        let mut entries: Vec<(u64, String)> = dictionary
-            .entries
-            .into_iter()
-            .map(|(key, name)| (key.id(), name.as_str().to_owned()))
-            .collect();
-        entries.sort_by_key(|(id, _)| *id);
+        let (snapshot, watermark) = interner
+            .dictionary_snapshot_within(
+                0,
+                budget_bytes,
+                entry_wire_bytes,
+                |watermark, entry_count| {
+                    snapshot_fixed_wire_bytes(database, repo, watermark, entry_count)
+                },
+            )
+            .ok()?;
+        let entries: Option<Vec<(u64, String)>> = snapshot.map(|snapshot| {
+            snapshot
+                .entries
+                .into_iter()
+                .map(|(key, name)| (key.id(), name.as_str().to_owned()))
+                .collect()
+        });
+        let entry_count = entries.as_ref().map_or(0, |entries| entries.len());
         tracing::trace!(
             database = %database,
             repo = %repo,
-            watermark = dictionary.watermark,
-            entries = entries.len(),
+            watermark,
+            entries = entry_count,
             "auth dictionary snapshot read"
         );
-        Some(RepoDictionarySnapshot {
-            database: database.to_owned(),
-            repo: repo.to_owned(),
+        Some(SnapshotRead {
             incarnation: fence.incarnation,
-            watermark: dictionary.watermark,
-            complete: true,
+            watermark,
             entries,
         })
     }
