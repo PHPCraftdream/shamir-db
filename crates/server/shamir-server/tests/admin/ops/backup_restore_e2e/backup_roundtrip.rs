@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use shamir_server::backup;
 use shamir_server::db_handler::DbResponse;
 
-use super::common::{create_table_req, launch, login, read_req, roundtrip, write_req};
+use super::common::{create_table_req, launch, login, read_req, roundtrip, write_row};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn backup_then_restore_recovers_data() {
@@ -25,12 +25,12 @@ async fn backup_then_restore_recovers_data() {
         let addr = handle.first_tls_exporter_addr().unwrap();
         let port = addr.port();
 
-        let (mut r, mut w, sid) = login(addr, password).await;
+        let (mut r, mut w, sid, dicts) = login(addr, password).await;
 
         let res = roundtrip(&create_table_req("backup_items"), sid, 1, &mut w, &mut r).await;
         assert!(matches!(res, DbResponse::Batch { .. }), "create_table");
 
-        let res = roundtrip(&write_req("backup_items", "X1", 42), sid, 2, &mut w, &mut r).await;
+        let res = write_row(&dicts, "backup_items", "X1", 42, sid, 2, &mut w, &mut r).await;
         assert!(matches!(res, DbResponse::Batch { .. }), "write");
 
         let _ = w.shutdown().await;
@@ -111,7 +111,7 @@ async fn backup_then_restore_recovers_data() {
     let addr = handle.first_tls_exporter_addr().unwrap();
     assert_eq!(addr.port(), port, "second boot reuses same port");
 
-    let (mut r, mut w, sid) = login(addr, password).await;
+    let (mut r, mut w, sid, _dicts) = login(addr, password).await;
     let res = roundtrip(&read_req("backup_items"), sid, 1, &mut w, &mut r).await;
     match res {
         DbResponse::Batch { response } => {
