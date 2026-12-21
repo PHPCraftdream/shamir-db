@@ -351,9 +351,11 @@ pub(crate) fn records_from_qvs(
         .collect()
 }
 
-/// One HISTORY temporal row under the read contract: the version-timeline
-/// metadata (`_version` / `_ts`) has no output slot, so under the numeric
-/// contract only the declared select slots are emitted.
+/// One HISTORY temporal row under the read contract. Under the numeric
+/// contract SELECT * carries the timeline metadata (`_version` / `_ts`)
+/// under its resolved field ids when the dictionary supplies them; a
+/// slot-keyed projection emits only the declared select slots, since the
+/// timeline metadata has no output slot.
 pub(crate) fn numeric_history_row(
     qv: QueryValue,
     contract: RowContract,

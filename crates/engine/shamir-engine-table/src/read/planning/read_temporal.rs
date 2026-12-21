@@ -666,11 +666,17 @@ impl TableManager {
         }
 
         // ── 5. Project each version's value bytes via the RecordView lens
-        //     and attach `_version` and `_ts`.
+        //     and attach `_version` and `_ts` (numeric rows only when the
+        //     dictionary resolves the metadata spellings).
         let mut out_records: Vec<QueryRecord> = Vec::with_capacity(rows.len());
         let mut out_versions: Vec<u64> = Vec::with_capacity(rows.len());
         let mut corrupt: Vec<shamir_engine_query::query::read::CorruptRecordRef> = Vec::new();
-        let attach_timeline = !contract.is_numeric();
+        let numeric = contract.is_numeric();
+        // Under the numeric contract the injected timeline metadata is keyed
+        // by field id, so a spelling takes part only when the dictionary
+        // resolves it (the read path never interns).
+        let attach_version = !numeric || ctx.resolve_interner_id("_version").is_some();
+        let attach_ts = !numeric || ctx.resolve_interner_id("_ts").is_some();
         for (id, version, ts, value_bytes) in rows {
             // Project directly from the version's storage bytes via the
             // RecordView lens (no full InnerValue decode for the common
@@ -693,11 +699,13 @@ impl TableManager {
                 .unwrap_or(QueryValue::Map(shamir_types::types::common::new_map_wc(0)));
             // Attach the timeline metadata. If projection produced a
             // Map, insert directly; otherwise wrap so the metadata has
-            // a home.
+            // a home (numeric non-map rows stay Result rows).
             let final_qv = match row_qv {
                 QueryValue::Map(mut map) => {
-                    if attach_timeline {
+                    if attach_version {
                         map.insert("_version".to_string(), QueryValue::Int(version as i64));
+                    }
+                    if attach_ts {
                         map.insert(
                             "_ts".to_string(),
                             match ts {
@@ -709,7 +717,9 @@ impl TableManager {
                     QueryValue::Map(map)
                 }
                 other => {
-                    if attach_timeline {
+                    if numeric {
+                        other
+                    } else {
                         let mut map = shamir_types::types::common::new_map_wc(3);
                         map.insert("value".to_string(), other);
                         map.insert("_version".to_string(), QueryValue::Int(version as i64));
@@ -721,8 +731,6 @@ impl TableManager {
                             },
                         );
                         QueryValue::Map(map)
-                    } else {
-                        other
                     }
                 }
             };
