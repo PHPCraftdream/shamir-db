@@ -5,6 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use zeroize::Zeroizing;
 
+use crate::client::handshake::CredentialKey;
 use crate::client::transport::WssTrust;
 use crate::error::ClientError;
 
@@ -95,66 +96,6 @@ pub async fn resolve_host(host: &str, port: u16) -> Result<SocketAddr, ClientErr
     })
 }
 
-/// Options for fast session resumption via a previously-issued ticket.
-///
-/// Obtain the ticket and `pinned_hash` from a prior [`Client::connect`] via
-/// [`Client::resumption_ticket`] and [`Client::server_pub_key_pin`].
-///
-/// The ticket is an ordinary `Vec`: retaining these options, or dropping the
-/// future returned by `Client::resume` before its first poll, does not wipe it.
-/// Prefer [`SecureResumeOptions`] for retained or cancellable options. Rust-owned
-/// protection does not erase copies held by JavaScript or other foreign callers.
-pub struct ResumeOptions {
-    /// Server address (host:port).
-    pub addr: SocketAddr,
-    /// SNI hostname for TLS.
-    pub server_name: String,
-    /// Resumption ticket bytes obtained from a prior session.
-    pub ticket: Vec<u8>,
-    /// `SHA256(server_ed25519_pub_key)` pinned during the initial connection.
-    /// The resumed session will carry the same pin.
-    pub pinned_hash: [u8; 32],
-}
-
-/// Resumption options whose Rust-owned ticket is wiped on drop, including
-/// when retained or when an unpolled resume future is cancelled. This does not
-/// wipe copies owned by JavaScript or other foreign callers.
-pub struct SecureResumeOptions {
-    /// Server address (host:port).
-    pub addr: SocketAddr,
-    /// SNI hostname for TLS.
-    pub server_name: String,
-    /// Resumption ticket, wiped when its owner is dropped.
-    pub ticket: Zeroizing<Vec<u8>>,
-    /// Pinned SHA256 of the server identity key.
-    pub pinned_hash: [u8; 32],
-}
-
-/// Resumption options for [`Client::resume_local`] (local IPC: Unix domain
-/// socket / Windows Named Pipe, binding mode 0x00). The ticket is wiped on
-/// drop; there is no TLS and no server name.
-pub struct ResumeLocalOptions {
-    /// Raw platform endpoint, as in [`ConnectLocalOptions::addr`].
-    pub addr: String,
-    /// Resumption ticket, wiped when its owner is dropped.
-    pub ticket: Zeroizing<Vec<u8>>,
-    /// Pinned SHA256 of the server identity key; the resumed session carries it.
-    pub pinned_hash: [u8; 32],
-    /// Deadline for establishing the IPC connection (`None` = unbounded).
-    pub connect_timeout: Option<std::time::Duration>,
-}
-
-impl From<ResumeOptions> for SecureResumeOptions {
-    fn from(opts: ResumeOptions) -> Self {
-        Self {
-            addr: opts.addr,
-            server_name: opts.server_name,
-            ticket: Zeroizing::new(opts.ticket),
-            pinned_hash: opts.pinned_hash,
-        }
-    }
-}
-
 /// Connection parameters for [`Client::connect_local`] — local IPC
 /// transport (Unix domain socket / Windows Named Pipe), spec
 /// TRANSPORT_UNIX.md. No TLS, no `server_name`/CA — the OS-level access
@@ -237,52 +178,126 @@ impl fmt::Debug for BrowserWsOptions {
     }
 }
 
-/// Options for
-/// [`Client::resume_ws_browser`](crate::Client::resume_ws_browser)
-/// — ticket resumption over the browser-profile WebSocket listener (binding
-/// mode 0x02). There is no `resume_proof` preamble on this binding (the
-/// profile has no TLS exporter): the server is authenticated by the TLS
-/// certificate check against `trust`, and the pinned hash rides unchanged on
-/// the resumed session.
-#[non_exhaustive]
-pub struct BrowserResumeOptions {
-    /// Resumption options (address, SNI, ticket, pinned hash). The ticket is
-    /// an ordinary `Vec` until the future is polled — see [`ResumeOptions`].
-    pub inner: ResumeOptions,
-    /// `Origin` header value sent on the WebSocket upgrade (empty = omitted).
-    pub origin: String,
-    /// Which certificate authorities the TLS connection trusts.
-    pub trust: WssTrust,
+/// Connection parameters for a key-based (Ed25519 credential) login over
+/// TCP+TLS. The credential never travels as a password: the handshake signs
+/// a server challenge and the session is then bound to a holder proof.
+#[derive(Clone)]
+pub struct KeyConnectOptions {
+    /// Server address (host:port).
+    pub addr: SocketAddr,
+    /// SNI hostname for TLS — see [`ConnectOptions::server_name`].
+    pub server_name: String,
+    /// Username (raw — will be NFC + UsernameCaseMapped normalised).
+    pub username: String,
+    /// Key id selecting the enrolled credential on the server.
+    pub kid: String,
+    /// The credential signing key.
+    pub credential: CredentialKey,
+    /// Pre-pinned `SHA256(server_ed25519_pub_key)` — the key login REQUIRES a
+    /// pin; there is no accept-on-first-use path.
+    pub trusted_pin: [u8; 32],
+    /// Canonical authority string bound into the challenge transcript.
+    pub canonical_authority: String,
+    /// `Origin` header value (browser profile) — `None` on native transports.
+    pub origin: Option<String>,
+    /// Deadline for establishing the TCP connection — see
+    /// [`ConnectOptions::connect_timeout`].
+    pub connect_timeout: Option<std::time::Duration>,
+    /// Deadline for the WHOLE handshake — see
+    /// [`ConnectOptions::handshake_timeout`].
+    pub handshake_timeout: Option<std::time::Duration>,
+    /// Deadline for a single request/response round-trip — see
+    /// [`ConnectOptions::request_timeout`].
+    pub request_timeout: Option<std::time::Duration>,
 }
 
-impl BrowserResumeOptions {
-    pub fn new(inner: ResumeOptions, origin: impl Into<String>, trust: WssTrust) -> Self {
-        Self {
-            inner,
-            origin: origin.into(),
-            trust,
-        }
-    }
-
-    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
-        self.origin = origin.into();
-        self
-    }
-
-    pub fn with_trust(mut self, trust: WssTrust) -> Self {
-        self.trust = trust;
-        self
-    }
-}
-
-impl fmt::Debug for BrowserResumeOptions {
+impl fmt::Debug for KeyConnectOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `inner` carries the bearer ticket: it never appears in `Debug`.
-        f.debug_struct("BrowserResumeOptions")
-            .field("addr", &self.inner.addr)
-            .field("server_name", &self.inner.server_name)
-            .field("origin", &self.origin)
-            .field("trust", &self.trust)
+        // The credential signing key never appears in `Debug`.
+        f.debug_struct("KeyConnectOptions")
+            .field("addr", &self.addr)
+            .field("server_name", &self.server_name)
+            .field("username", &self.username)
+            .field("kid", &self.kid)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("handshake_timeout", &self.handshake_timeout)
+            .field("request_timeout", &self.request_timeout)
             .finish_non_exhaustive()
     }
+}
+
+/// Connection parameters for a key-based login over local IPC (Unix domain
+/// socket / Windows Named Pipe, binding mode 0x00) — see
+/// [`ConnectLocalOptions`] for the transport contract.
+#[derive(Clone)]
+pub struct KeyLocalOptions {
+    /// Raw platform endpoint, as in [`ConnectLocalOptions::addr`].
+    pub addr: String,
+    /// Username (raw — will be NFC + UsernameCaseMapped normalised).
+    pub username: String,
+    /// Key id selecting the enrolled credential on the server.
+    pub kid: String,
+    /// The credential signing key.
+    pub credential: CredentialKey,
+    /// Pre-pinned `SHA256(server_ed25519_pub_key)` — always required.
+    pub trusted_pin: [u8; 32],
+    /// Canonical authority string bound into the challenge transcript.
+    pub canonical_authority: String,
+    /// `Origin` header value — `None` on local IPC.
+    pub origin: Option<String>,
+    /// Deadline for establishing the IPC connection — see
+    /// [`ConnectOptions::connect_timeout`].
+    pub connect_timeout: Option<std::time::Duration>,
+    /// Deadline for a single request/response round-trip — see
+    /// [`ConnectOptions::request_timeout`].
+    pub request_timeout: Option<std::time::Duration>,
+}
+
+impl fmt::Debug for KeyLocalOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The credential signing key never appears in `Debug`.
+        f.debug_struct("KeyLocalOptions")
+            .field("addr", &self.addr)
+            .field("username", &self.username)
+            .field("kid", &self.kid)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("request_timeout", &self.request_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reconnection parameters for an existing session endpoint (TCP+TLS): the
+/// transport-level counterpart of [`KeyConnectOptions`] without credential
+/// material — the caller re-runs its own login handshake over the dialed
+/// channel.
+#[derive(Clone)]
+pub struct ReconnectOptions {
+    /// Server address (host:port).
+    pub addr: SocketAddr,
+    /// SNI hostname for TLS — see [`ConnectOptions::server_name`].
+    pub server_name: String,
+    /// Deadline for establishing the TCP connection — see
+    /// [`ConnectOptions::connect_timeout`].
+    pub connect_timeout: Option<std::time::Duration>,
+    /// Deadline for the WHOLE handshake — see
+    /// [`ConnectOptions::handshake_timeout`].
+    pub handshake_timeout: Option<std::time::Duration>,
+    /// Deadline for a single request/response round-trip — see
+    /// [`ConnectOptions::request_timeout`].
+    pub request_timeout: Option<std::time::Duration>,
+}
+
+/// Reconnection parameters for an existing session endpoint over local IPC —
+/// the transport-level counterpart of [`KeyLocalOptions`] without credential
+/// material.
+#[derive(Clone)]
+pub struct ReconnectLocalOptions {
+    /// Raw platform endpoint, as in [`ConnectLocalOptions::addr`].
+    pub addr: String,
+    /// Deadline for establishing the IPC connection — see
+    /// [`ConnectOptions::connect_timeout`].
+    pub connect_timeout: Option<std::time::Duration>,
+    /// Deadline for a single request/response round-trip — see
+    /// [`ConnectOptions::request_timeout`].
+    pub request_timeout: Option<std::time::Duration>,
 }

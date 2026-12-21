@@ -8,6 +8,9 @@ use shamir_query_types::read::{OpSlot, TypedReplyDto};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbResponse;
 
+#[cfg(test)]
+use shamir_connect::common::proof_envelope::ProofRequestFrame;
+
 use crate::client::api::request::grant_projection::project_checked_grants;
 use crate::client::subscription::{
     batch_results_span, check_reply_slots, classify_root, map_member, skip_value, CheckedSlot,
@@ -268,5 +271,50 @@ pub(crate) fn typed_reply_tag(reply: &TypedReplyDto) -> &'static str {
         TypedReplyDto::ListDirectory(_) => "ListDirectory",
         TypedReplyDto::DictionaryReceipt(_) => "DictionaryReceipt",
         TypedReplyDto::BackupReceipt(_) => "BackupReceipt",
+    }
+}
+
+#[cfg(test)]
+fn proof_decode_error(error: shamir_connect::Error) -> ClientError {
+    ClientError::Protocol(format!("proof request decode: {error}"))
+}
+
+/// Test-only decoded view of a proof-bearing request frame, for tests that
+/// inspect what the client actually put on the wire.
+#[cfg(test)]
+pub(crate) struct TestRequestFrame {
+    pub(crate) request_id: Option<u32>,
+    pub(crate) req: Vec<u8>,
+    pub(crate) sequence: u64,
+    pub(crate) handle_digest: [u8; 32],
+    pub(crate) generation: u64,
+    pub(crate) connection_nonce: [u8; 32],
+    pub(crate) generation_nonce: [u8; 32],
+    proof_valid: bool,
+}
+
+#[cfg(test)]
+impl TestRequestFrame {
+    pub(crate) fn from_msgpack(buf: &[u8]) -> Result<Self, ClientError> {
+        let frame = match ProofRequestFrame::from_msgpack(buf) {
+            Ok(frame) => frame,
+            Err(error) => return Err(proof_decode_error(error)),
+        };
+        let envelope = frame.envelope();
+        let proof_valid = frame.verify(&crate::client::test_holder_verifier());
+        Ok(Self {
+            request_id: envelope.request_id,
+            req: envelope.body.clone(),
+            sequence: envelope.sequence,
+            handle_digest: *envelope.handle_digest.as_bytes(),
+            generation: envelope.generation,
+            connection_nonce: envelope.connection_nonce,
+            generation_nonce: envelope.generation_nonce,
+            proof_valid,
+        })
+    }
+
+    pub(crate) fn proof_valid(&self) -> bool {
+        self.proof_valid
     }
 }

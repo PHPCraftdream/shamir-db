@@ -9,6 +9,8 @@ use std::path::Path;
 
 use zeroize::Zeroizing;
 
+use shamir_client::CredentialKey;
+
 use super::grammar::{AuthKind, Mode, ShellArgs};
 use crate::shell::connect;
 use crate::shell::connect::{Profile, SessionClient};
@@ -137,10 +139,64 @@ pub(super) fn establish_profile(
                     .map_err(connect::request_error)
             }))?
         }
+        AuthKind::Key => {
+            let connection = connect::prepare_key(&profile)?;
+            let credential = read_credential(shell, mode, ctx)?;
+            runtime.block_on(interruptible(async move {
+                connection
+                    .connect_key(credential)
+                    .await
+                    .map(SessionClient::new)
+                    .map_err(connect::request_error)
+            }))?
+        }
         AuthKind::Browser => return Err(ShellError::Deferred),
         AuthKind::Resume => return Err(ShellError::Resume),
     };
     Ok((profile, client))
+}
+
+/// Reads the login private key (key auth): `--key-file PATH` or the hidden
+/// prompt; never stdin, an fd or the environment.
+fn read_credential(
+    shell: &ShellArgs,
+    mode: Mode,
+    ctx: &mut Ctx<'_>,
+) -> Result<CredentialKey, ShellError> {
+    read_credential_source(shell.key_file.as_deref(), shell, mode, ctx)
+}
+
+/// Shared private-key source policy for key login and `key enroll`: only
+/// `--key-file PATH` or the no-echo prompt is accepted. Any other explicit
+/// secret source is `KeySourceRequired`; a file and an explicit prompt at
+/// once is `SecretSourceConflict`.
+pub(super) fn read_credential_source(
+    key_file: Option<&str>,
+    shell: &ShellArgs,
+    mode: Mode,
+    ctx: &mut Ctx<'_>,
+) -> Result<CredentialKey, ShellError> {
+    check_secret_conflict(shell)?;
+    if shell.secret_stdin || shell.secret_fd.is_some() || shell.secret_env.is_some() {
+        return Err(ShellError::KeySourceRequired);
+    }
+    if let Some(path) = key_file {
+        if shell.secret_prompt {
+            return Err(ShellError::SecretSourceConflict);
+        }
+        if !valid_key_path(path) {
+            return Err(ShellError::Usage);
+        }
+        return connect::read_credential_file(path);
+    }
+    if shell.secret_prompt || mode == Mode::Interactive {
+        return connect::read_credential_prompt(ctx.terminal, ctx.stderr);
+    }
+    Err(ShellError::KeySourceRequired)
+}
+
+fn valid_key_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
 }
 
 fn read_secret(
@@ -163,6 +219,9 @@ fn secret_source(
     auth: AuthKind,
 ) -> Result<SecretSource, ShellError> {
     check_secret_conflict(shell)?;
+    if shell.key_file.is_some() {
+        return Err(ShellError::SecretSourceConflict);
+    }
     #[cfg(windows)]
     if shell.secret_fd.is_some() {
         return Err(ShellError::SecretFdWindows);

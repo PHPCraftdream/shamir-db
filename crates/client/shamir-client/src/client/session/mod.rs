@@ -7,8 +7,17 @@ mod entry_ws;
 pub(crate) mod mux;
 mod options;
 
+#[cfg(test)]
+mod tests;
+
 pub use client::Client;
 pub use options::{
-    bound_until, resolve_host, BrowserResumeOptions, BrowserWsOptions, ConnectLocalOptions,
-    ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
+    bound_until, resolve_host, BrowserWsOptions, ConnectLocalOptions, ConnectOptions,
+    KeyConnectOptions, KeyLocalOptions, ReconnectLocalOptions, ReconnectOptions,
+};
+
+#[cfg(test)]
+pub(crate) use client::{
+    test_holder_verifier, TEST_CONNECTION_NONCE, TEST_GENERATION, TEST_GENERATION_NONCE,
+    TEST_HANDLE, TEST_HOLDER_KEY, TEST_INTERNAL_IDENTITY,
 };

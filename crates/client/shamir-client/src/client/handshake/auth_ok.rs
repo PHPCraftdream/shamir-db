@@ -1,19 +1,14 @@
 use shamir_connect::client::handshake::{ClientHandshake, HandshakeSuccess, ServerAuthOk};
 use shamir_connect::common::auth_message::AuthMessage;
 use shamir_connect::common::scram::DerivedKeys;
-use shamir_connect::common::wire::RepoDictionarySnapshot;
 
 use super::wire::WireAuthOk;
 use crate::error::ClientError;
 
 pub(crate) struct VerifiedAuthOk {
     pub(crate) auth_ok: ServerAuthOk,
-    pub(crate) resumption_ticket: Option<Vec<u8>>,
-    pub(crate) resumption_expires_at_ns: Option<u64>,
     pub(crate) success: HandshakeSuccess,
     pub(crate) pinned_hash: [u8; 32],
-    /// FK1-D §4: repo dictionaries delivered at this authorization.
-    pub(crate) dictionaries: Vec<RepoDictionarySnapshot>,
 }
 
 pub(super) fn verify_auth_ok(
@@ -52,10 +47,6 @@ pub(super) fn verify_auth_ok(
         .as_slice()
         .try_into()
         .map_err(|_| ClientError::Protocol("session_id size".into()))?;
-    let resumption_ticket =
-        (!wire.resumption_ticket.is_empty()).then(|| wire.resumption_ticket.clone());
-    let resumption_expires_at_ns =
-        (wire.resumption_expires_at_ns > 0).then_some(wire.resumption_expires_at_ns);
     let rotation_in_progress = wire
         .rotation_in_progress
         .clone()
@@ -71,8 +62,8 @@ pub(super) fn verify_auth_ok(
         identity_sig,
         session_id,
         expires_at_ns: wire.expires_at_ns,
-        resumption_ticket: resumption_ticket.clone(),
-        resumption_expires_at_ns,
+        resumption_ticket: None,
+        resumption_expires_at_ns: None,
         rotation_in_progress,
         kdf_upgrade_required: wire.kdf_upgrade_required,
     };
@@ -107,10 +98,7 @@ pub(super) fn verify_auth_ok(
     let pinned_hash = pin_capture.expect("either trusted_pin pre-set or TOFU callback fired");
     Ok(VerifiedAuthOk {
         auth_ok,
-        resumption_ticket,
-        resumption_expires_at_ns,
         success,
         pinned_hash,
-        dictionaries: wire.dictionaries.clone(),
     })
 }

@@ -14,13 +14,14 @@ use std::time::Duration;
 use tokio::io::{duplex, split, AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
 
-use shamir_connect::common::envelope::RequestEnvelope;
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbRequest;
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 
-use crate::client::{reader_task, HookPoint, Lifecycle, LifecycleHooks, ShutdownGuard};
+use crate::client::{
+    reader_task, HookPoint, Lifecycle, LifecycleHooks, ShutdownGuard, TestRequestFrame,
+};
 use crate::error::{ClientError, CloseCause};
 use crate::subscription::SubscriptionHandle;
 use crate::{Client, DbResponse};
@@ -109,7 +110,7 @@ async fn ddl_unknown_and_unsupported_are_distinct() {
         let frame = read_frame(&mut server.server_in, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("request");
-        let envelope = RequestEnvelope::from_msgpack(&frame).expect("envelope");
+        let envelope = TestRequestFrame::from_msgpack(&frame).expect("envelope");
         let response = if unsupported {
             DbResponse::Error {
                 fault: Box::new(shamir_query_types::wire::WireFault::code(
@@ -147,7 +148,7 @@ async fn request_id_exhaustion_closes_without_reuse() {
     let frame = read_frame(&mut server.server_in, MAX_FRAME_SIZE_DEFAULT)
         .await
         .expect("request");
-    let request = RequestEnvelope::from_msgpack(&frame).expect("envelope");
+    let request = TestRequestFrame::from_msgpack(&frame).expect("envelope");
     assert_eq!(request.request_id, Some(u32::MAX - 1));
     let err = client.ping().await.expect_err("exhaustion must close");
     assert!(matches!(
@@ -746,23 +747,25 @@ fn rv_client_e16a04e5_roundtrip_serialize_uses_borrowed_request_bytes() {
         .expect("encoding feeds the write phase");
     let serializer = &source[start..start + end];
     // Cards RV-CLIENT-E16A04E5 / RV-CLIENT-35A189A9 / RV-TRANSPORT-TCP-79910BA5:
-    // the roundtrip serializes the borrowed envelope against the OWNED
+    // the roundtrip encodes the typed request body against the OWNED
     // thread-local scratch slots (`mem`-take style `take()` out of the
     // `RefCell`, borrow released before any `.await`), via the single
-    // numeric `encode_request_into` helper (`wire_encode` only), with no
-    // clone of the request bytes.
+    // numeric `encode_request_into` helper (`wire_encode` only), then signs
+    // a proof frame over the authenticated envelope and patches the 4-byte
+    // length prefix in place — no second/third frame buffer, no owned
+    // envelope constructor.
     assert!(serializer.contains("REQ_BUF.with(|cell| std::mem::take(&mut *cell.borrow_mut()))"));
     assert!(
         serializer.contains("REQ_BODY_BUF.with(|cell| std::mem::take(&mut *cell.borrow_mut()))")
     );
-    assert!(serializer.contains("RequestEnvelopeRef"));
     assert!(serializer.contains("encode_request_into"));
-    // The frame prefix is patched in place — no second/third frame buffer.
-    assert!(serializer.contains("framed_vec[0..4].copy_from_slice(&len)"));
-    assert!(!serializer.contains("buf.clone()"));
-    // The borrowed envelope writer is itself named `to_msgpack`; what must not
-    // appear is the owned envelope constructor.
-    assert!(!serializer.contains("RequestEnvelope::new"));
+    // The proof-frame construction happens after writer acquisition, so it
+    // is asserted against the WHOLE source, not the scratch span.
+    assert!(source.contains("AuthenticatedRequestEnvelope {"));
+    assert!(source.contains("ProofRequestFrame::sign"));
+    assert!(source.contains("framed_vec[0..4].copy_from_slice(&len)"));
+    assert!(!source.contains("RequestEnvelope::new"));
+    assert!(!source.contains("RequestEnvelopeRef"));
 }
 
 // The former source-text checks were removed because they asserted mutex
@@ -780,8 +783,7 @@ async fn rv_client_b80c0d09_real_subscription_fifo_flush_count_and_shutdown() {
         let frame = read_frame(&mut ends.server_in, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("ping frame");
-        let request: shamir_connect::common::envelope::RequestEnvelope =
-            RequestEnvelope::from_msgpack(&frame).expect("decode ping");
+        let request = TestRequestFrame::from_msgpack(&frame).expect("decode ping");
         write_response(
             &mut ends.server_out,
             request.request_id.expect("rid"),
@@ -803,8 +805,7 @@ async fn rv_client_b80c0d09_real_subscription_fifo_flush_count_and_shutdown() {
         let frame = read_frame(&mut ends.server_in, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("second ping frame");
-        let request: shamir_connect::common::envelope::RequestEnvelope =
-            RequestEnvelope::from_msgpack(&frame).expect("decode second ping");
+        let request = TestRequestFrame::from_msgpack(&frame).expect("decode second ping");
         write_response(
             &mut ends.server_out,
             request.request_id.expect("rid"),
@@ -841,8 +842,7 @@ async fn rv_client_b80c0d09_real_early_budget_reuse_and_shutdown_count() {
         let frame = read_frame(&mut ends.server_in, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("ping frame");
-        let req: shamir_connect::common::envelope::RequestEnvelope =
-            RequestEnvelope::from_msgpack(&frame).expect("decode ping");
+        let req = TestRequestFrame::from_msgpack(&frame).expect("decode ping");
         write_response(
             &mut ends.server_out,
             req.request_id.expect("rid"),
@@ -861,8 +861,7 @@ async fn rv_client_b80c0d09_real_early_budget_reuse_and_shutdown_count() {
         let frame = read_frame(&mut ends.server_in, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("ping frame");
-        let req: shamir_connect::common::envelope::RequestEnvelope =
-            RequestEnvelope::from_msgpack(&frame).expect("decode ping");
+        let req = TestRequestFrame::from_msgpack(&frame).expect("decode ping");
         write_response(
             &mut ends.server_out,
             req.request_id.expect("rid"),

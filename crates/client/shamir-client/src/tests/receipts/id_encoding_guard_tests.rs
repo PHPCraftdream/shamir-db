@@ -12,7 +12,7 @@
 //! assertions below.
 
 use shamir_collections::{new_map, TMap};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, QueryEntry};
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{
@@ -30,6 +30,7 @@ use tokio::io::{duplex, split};
 const SEND_BUDGET: Duration = Duration::from_secs(30);
 
 use crate::client::LifecycleHooks;
+use crate::client::TestRequestFrame;
 use crate::Client;
 
 fn read_op(field: u64, value: FilterValue) -> BatchOp {
@@ -125,7 +126,7 @@ async fn rv_client_5212ed16_refbearing_read_batch_is_sent_unchanged() {
         let frame = read_frame(&mut c2s, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("execute frame");
-        let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+        let env = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
         let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
         let DbRequest::Execute { batch, .. } = &req else {
             panic!("emulated server: unexpected request {req:?}");
@@ -172,7 +173,7 @@ async fn rv_client_5212ed16_id_encoding_without_refs_is_sent_unchanged() {
         let frame = read_frame(&mut c2s, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("execute frame");
-        let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+        let env = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
         let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
         let DbRequest::Execute { .. } = &req else {
             panic!("emulated server: unexpected request {req:?}");
@@ -209,7 +210,7 @@ async fn rv_client_5212ed16_refbearing_filter_travels_intact() {
         let frame = read_frame(&mut c2s, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("execute frame");
-        let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+        let env = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
         let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
         let DbRequest::Execute { batch, .. } = &req else {
             panic!("emulated server: unexpected request {req:?}");
@@ -268,7 +269,7 @@ async fn rv_client_5212ed16_refbearing_write_batch_is_sent_unchanged() {
         let frame = read_frame(&mut c2s, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("execute frame");
-        let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+        let env = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
         let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
         let DbRequest::Execute { batch, .. } = &req else {
             panic!("emulated server: unexpected request {req:?}");

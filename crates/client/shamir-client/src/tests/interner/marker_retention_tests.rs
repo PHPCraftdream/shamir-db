@@ -49,7 +49,7 @@ use tokio::io::{duplex, split, DuplexStream, ReadHalf, WriteHalf};
 use tokio::sync::oneshot;
 
 use shamir_collections::{new_map, TMap};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::val::{col, func, param, qref, NavStepInput};
@@ -66,6 +66,7 @@ use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFA
 use shamir_types::record_view::RecordView;
 
 use crate::client::LifecycleHooks;
+use crate::client::TestRequestFrame;
 use crate::interner_cache::FieldMap;
 use crate::Client;
 
@@ -122,7 +123,7 @@ async fn harness(warm: &[(&str, u64)]) -> Harness {
         let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("client request frame");
-        let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+        let env = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
         let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
         let DbRequest::Execute { batch, .. } = req else {
             panic!("expected Execute")
@@ -678,7 +679,7 @@ async fn rv_client_5212ed16_read_refbearing_batch_is_sent_unchanged() {
         let frame = read_frame(&mut server_reader, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("execute frame");
-        let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+        let env = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
         let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
         let DbRequest::Execute { batch, .. } = &req else {
             panic!("emulated server: unexpected request {req:?}");

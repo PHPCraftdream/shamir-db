@@ -35,7 +35,7 @@ use crate::shell::terminal;
 use crate::shell::terminal::secret::Terminal;
 
 /// Fixed interactive help (stderr only; never argv-derived).
-const INTERACTIVE_HELP: &str = "commands:\n  connect [NAME] [--auth scram]\n  ping\n  profile list | profile show NAME\n  db list\n  repo list | repo describe REPO\n  table list REPO | table describe REPO TABLE | table schema REPO TABLE\n  index list REPO TABLE\n  function list [FOLDER]\n  status\n  version show | version stamp | version migrate\n  replication subscriptions\n  data count DATABASE REPO TABLE | data head DATABASE REPO TABLE N | data get DATABASE REPO TABLE KEY\n  user list\n  group tree [--db DB] | group members\n  rights show PATH\n  chmod PATH MODE [--yes] | chown PATH OWNER [--yes] | chgrp PATH GROUP [--yes]\n  activity sessions [--all] [--limit N] | activity requests [--all] [--limit N] | activity cancel REQUEST_ID [--yes]\n  backup start --to DIR [--yes] | backup status | backup cancel [--yes]\n  backup verify SNAPSHOT | backup restore | backup snapshot | backup schedule show\n  schema-migration status --database-id ID\n  export online start DATABASE [--repo R] [--table T] [--schema-only] [--include-artifacts] [--yes]\n  export online status (interactive only)\n  export online cancel [--yes] (interactive only)\n  export logical | import logical\n  diag wal | diag durability REPO | diag integrity\n  quit | exit\nsecret source flags: --secret-stdin | --secret-fd N (Unix only) | --secret-env NAME | --secret-prompt\ncaution: --secret-env NAME accepts only SHAMIR_SHELL_PASSWORD; an environment variable's value can be visible to other processes on the host and to shell history, so prefer --secret-stdin or the no-echo --secret-prompt. Profiles are stored in the profile directory (see `profile list`); the pin is never displayed.\nThe chmod, chown and chgrp mutations require confirmation (interactive `yes` or --yes) and refuse the root resource; the server authorizes every request.\nAn activity cancel must be issued from another session than the one running the request.\nThe backup start and cancel commands require confirmation and the --to path is passed to the server unmodified. backup verify, backup restore, backup snapshot, version migrate, export logical, import logical and diag integrity are explained only: the shell prints the manual command, its OS rights and its destructive effects and runs nothing. backup schedule show is a working command.\n";
+const INTERACTIVE_HELP: &str = "commands:\n  connect [NAME] [--auth scram|key]\n  ping\n  profile list | profile show NAME\n  db list\n  repo list | repo describe REPO\n  table list REPO | table describe REPO TABLE | table schema REPO TABLE\n  index list REPO TABLE\n  function list [FOLDER]\n  status\n  version show | version stamp | version migrate\n  replication subscriptions\n  data count DATABASE REPO TABLE | data head DATABASE REPO TABLE N | data get DATABASE REPO TABLE KEY\n  user list\n  group tree [--db DB] | group members\n  rights show PATH\n  key list [--user USER] | key enroll [--user USER] [--label LABEL] [--key-file PATH] [--yes] | key revoke KID [--user USER] [--yes]\n  chmod PATH MODE [--yes] | chown PATH OWNER [--yes] | chgrp PATH GROUP [--yes]\n  activity sessions [--all] [--limit N] | activity requests [--all] [--limit N] | activity cancel REQUEST_ID [--yes]\n  backup start --to DIR [--yes] | backup status | backup cancel [--yes]\n  backup verify SNAPSHOT | backup restore | backup snapshot | backup schedule show\n  schema-migration status --database-id ID\n  export online start DATABASE [--repo R] [--table T] [--schema-only] [--include-artifacts] [--yes]\n  export online status (interactive only)\n  export online cancel [--yes] (interactive only)\n  export logical | import logical\n  diag wal | diag durability REPO | diag integrity\n  quit | exit\nsecret source flags: --secret-stdin | --secret-fd N (Unix only) | --secret-env NAME | --secret-prompt\ncaution: --secret-env NAME accepts only SHAMIR_SHELL_PASSWORD; an environment variable's value can be visible to other processes on the host and to shell history, so prefer --secret-stdin or the no-echo --secret-prompt. Profiles are stored in the profile directory (see `profile list`); the pin is never displayed.\nThe chmod, chown and chgrp mutations require confirmation (interactive `yes` or --yes) and refuse the root resource; the server authorizes every request.\nAn activity cancel must be issued from another session than the one running the request.\nThe backup start and cancel commands require confirmation and the --to path is passed to the server unmodified. backup verify, backup restore, backup snapshot, version migrate, export logical, import logical and diag integrity are explained only: the shell prints the manual command, its OS rights and its destructive effects and runs nothing. backup schedule show is a working command. Key login and key enroll read the private key only from --key-file PATH or the no-echo prompt, never from an argument. Key enroll shows the key fingerprint and requires confirmation before committing.\n";
 
 /// Shell entry point; argv after the leading `shell` token. Returns the
 /// design §5 exit code. The locks are taken up front (locking is
@@ -148,14 +148,32 @@ pub(crate) fn run_scripted(
 }
 
 /// Refuses any secret-bearing argv flag (bare or `=` form) before parsing.
+/// `--key-file` names a path and is deliberately not in the list.
 fn refuse_argv_secret(argv: &[OsString]) -> Option<u8> {
+    const NAMES: [&str; 5] = [
+        "--key",
+        "--key-hex",
+        "--password",
+        "--private-key",
+        "--seed",
+    ];
     for arg in argv {
         let text = arg.to_string_lossy();
-        if text == "--password" || text.starts_with("--password=") {
-            return Some(pre_refuse(ShellError::ArgvSecret));
+        for name in NAMES {
+            if is_secret_flag(&text, name) {
+                return Some(pre_refuse(ShellError::ArgvSecret));
+            }
         }
     }
     None
+}
+
+/// One secret-bearing flag name, bare or `=` form (`--key-file` never matches).
+fn is_secret_flag(text: &str, name: &str) -> bool {
+    text == name
+        || text
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with('='))
 }
 
 /// Splits argv at the first literal `--` (options / batch command).

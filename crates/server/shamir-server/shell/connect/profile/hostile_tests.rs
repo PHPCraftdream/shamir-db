@@ -111,6 +111,7 @@ fn seed_text() -> String {
     "address: 127.0.0.1:7331\n\
      transport: tls\n\
      username: admin\n\
+     kid: kid-1\n\
      pin: d4f1e2c3a5b60718\n\
      sni: db.example.internal\n\
      database: ops\n"
@@ -122,11 +123,12 @@ fn short_seed() -> String {
 }
 
 /// Decoded profile as comparable values (Profile itself has no PartialEq).
-fn tuple(profile: &Profile) -> (String, String, String, String, String, String) {
+fn tuple(profile: &Profile) -> (String, String, String, String, String, String, String) {
     (
         profile.address.clone(),
         profile.transport.clone(),
         profile.username.clone().unwrap_or_default(),
+        profile.kid.clone().unwrap_or_default(),
         profile.pin.clone().unwrap_or_default(),
         profile.sni.clone().unwrap_or_default(),
         profile.database.clone().unwrap_or_default(),
@@ -151,6 +153,7 @@ fn accepted_seed_control_decodes_stably() {
             "127.0.0.1:7331".into(),
             "tls".into(),
             "admin".into(),
+            "kid-1".into(),
             "d4f1e2c3a5b60718".into(),
             "db.example.internal".into(),
             "ops".into()
@@ -434,4 +437,68 @@ fn trailing_bytes_refuse_with_valid_control() {
     assert!(invalid(&outcome));
     let control = parse(seed_text().into_bytes());
     assert!(control.is_ok());
+}
+
+/// Obsolete profile fields refuse by name at the pre-parse gate: the typed
+/// error carries the fixed field enum (name/message only) and never echoes
+/// the secret value from the input text. Unknown fields keep the existing
+/// `InvalidProfile` refusal (see `refusal_is_pure_and_payload_free` and
+/// `trailing_bytes_refuse_with_valid_control`).
+#[test]
+fn obsolete_profile_fields_refuse_by_name_without_echoing_values() {
+    let cases = [
+        ("ca_path", "/very-secret-ca-path.pem", "ca_path"),
+        ("token", "super-secret-token-value", "token"),
+        ("password", "hunter2-secret", "password"),
+    ];
+    for (field, secret, name) in cases {
+        let text = format!("{}{}: {}\n", seed_text(), field, secret);
+        let bytes = text.into_bytes();
+        let snapshot = bytes.clone();
+        let outcome = guarded(&format!("obsolete-{name}"), &snapshot, move || parse(bytes));
+        let err = match outcome {
+            Err(err) => err,
+            Ok(_) => panic!("obsolete-{name}: profile must refuse"),
+        };
+        assert!(
+            matches!(&err, ShellError::ObsoleteProfileField(_)),
+            "obsolete-{name}: unexpected variant"
+        );
+        assert!(err.message().contains(field), "obsolete-{name}");
+        assert_eq!(err.code(), "obsolete_profile_field");
+        assert_eq!(err.exit(), 6);
+        assert!(!err.message().contains(secret), "obsolete-{name}");
+        assert!(!err.code().contains(secret), "obsolete-{name}");
+    }
+}
+
+/// `kid` is optional but, when present, is length- and charset-validated
+/// (1..=64 ASCII alnum/`-`/`_`) like the server's auth-key id.
+#[test]
+fn kid_length_and_charset_are_validated() {
+    let kid64 = "a".repeat(64);
+    let text = format!("{}kid: {}\n", seed_text(), kid64);
+    let bytes = text.into_bytes();
+    let snapshot = bytes.clone();
+    let outcome = guarded("kid-64", &snapshot, move || parse(bytes));
+    let profile = outcome.expect("64-char kid decodes");
+    assert_eq!(profile.kid.as_deref(), Some(kid64.as_str()));
+
+    let kid65 = "a".repeat(65);
+    let bytes = format!("{}kid: {}\n", seed_text(), kid65).into_bytes();
+    let snapshot = bytes.clone();
+    assert!(invalid(&guarded("kid-65", &snapshot, move || parse(bytes))));
+
+    for bad in ["a/b", "a b"] {
+        let bytes = format!("{}kid: {bad}\n", seed_text()).into_bytes();
+        let snapshot = bytes.clone();
+        let name = format!("kid-bad-{bad}");
+        let outcome = guarded(&name, &snapshot, move || parse(bytes));
+        assert!(invalid(&outcome), "{name}");
+    }
+
+    let bytes = short_seed().into_bytes();
+    let snapshot = bytes.clone();
+    let outcome = guarded("kid-absent", &snapshot, move || parse(bytes));
+    assert_eq!(outcome.expect("kid is optional").kid, None);
 }

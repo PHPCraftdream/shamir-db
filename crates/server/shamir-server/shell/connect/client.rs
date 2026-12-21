@@ -1,6 +1,6 @@
-//! Shell session client handle over one verified SCRAM connection.
+//! Shell session client handle over one verified authenticated connection.
 
-use shamir_client::{Client, ClientError};
+use shamir_client::{AuthKeyView, Client, ClientError, CredentialKey, KeyEnrollmentChallenge};
 use shamir_query_types::admin::activity::{
     ActivityPage, CancelOutcome, ListActivityReq, RequestExecId,
 };
@@ -180,6 +180,56 @@ impl SessionClient {
     ) -> Result<shamir_client::ChgrpAckReceipt, ShellError> {
         self.client
             .chgrp(db, resource, group)
+            .await
+            .map_err(request_error)
+    }
+
+    /// List administerable auth keys (list 28). cancel-safe: NO.
+    pub(in crate::shell) async fn list_auth_keys(
+        &self,
+        for_user: Option<&str>,
+    ) -> Result<Vec<AuthKeyView>, ShellError> {
+        self.client
+            .list_auth_keys(for_user)
+            .await
+            .map_err(request_error)
+    }
+
+    /// Begin auth-key enrollment (id 29). cancel-safe: NO.
+    pub(in crate::shell) async fn begin_auth_key_enrollment(
+        &self,
+        for_user: Option<&str>,
+        credential: &CredentialKey,
+        label: &str,
+    ) -> Result<KeyEnrollmentChallenge, ShellError> {
+        self.client
+            .begin_auth_key_enrollment(for_user, credential, label)
+            .await
+            .map_err(request_error)
+    }
+
+    /// Complete auth-key enrollment (id 30). cancel-safe: NO.
+    pub(in crate::shell) async fn add_auth_key(
+        &self,
+        for_user: Option<&str>,
+        challenge_id: &str,
+        credential: &CredentialKey,
+        signature: Vec<u8>,
+    ) -> Result<AuthKeyView, ShellError> {
+        self.client
+            .add_auth_key(for_user, challenge_id, credential, signature)
+            .await
+            .map_err(request_error)
+    }
+
+    /// Revoke an auth key (id 31). cancel-safe: NO.
+    pub(in crate::shell) async fn revoke_auth_key(
+        &self,
+        for_user: Option<&str>,
+        kid: &str,
+    ) -> Result<String, ShellError> {
+        self.client
+            .revoke_auth_key(for_user, kid)
             .await
             .map_err(request_error)
     }

@@ -19,25 +19,28 @@ pub mod subscription;
 
 pub use transport::WssTrust;
 
+pub use api::KeyEnrollmentChallenge;
+pub use handshake::CredentialKey;
 pub use session::{
-    bound_until, resolve_host, BrowserResumeOptions, BrowserWsOptions, Client, ConnectLocalOptions,
-    ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
+    bound_until, resolve_host, BrowserWsOptions, Client, ConnectLocalOptions, ConnectOptions,
+    KeyConnectOptions, KeyLocalOptions, ReconnectLocalOptions, ReconnectOptions,
 };
 
 #[cfg(test)]
 pub(crate) use api::{decode_db_response, encode_request_into};
 #[cfg(test)]
 pub(crate) use api::{decode_replication_status, replication_status_via};
+
 #[cfg(test)]
-pub(crate) use handshake::{
-    resume_wire_exchange, run_scram, verify_resume_identity_proof, ScramRequest,
+pub(crate) use api::TestRequestFrame;
+
+#[cfg(test)]
+pub(crate) use handshake::{run_key_login, run_scram, KeyLoginRequest, ScramRequest};
+#[cfg(test)]
+pub(crate) use session::{
+    test_holder_verifier, TEST_CONNECTION_NONCE, TEST_GENERATION, TEST_GENERATION_NONCE,
+    TEST_HANDLE, TEST_HOLDER_KEY, TEST_INTERNAL_IDENTITY,
 };
-#[cfg(test)]
-pub(crate) use session::entry::resume_security::{
-    read_resume_frame, serialize_resume, ProtectedResumeBuffer,
-};
-#[cfg(test)]
-pub(crate) use session::entry::take_resume_wipes;
 
 #[cfg(test)]
 pub(crate) use transport::{

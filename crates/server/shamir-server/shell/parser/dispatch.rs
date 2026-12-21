@@ -8,16 +8,18 @@ use serde_json::{json, Value as Json};
 
 use super::grammar::{
     command_id, ActivityCli, BackupCli, Command, DbCommand, DiagCli, ExportCli, FunctionCommand,
-    GroupCommand, ImportCli, IndexCommand, Mode, OnlineExportCli, Outcome, ProfileCommand,
+    GroupCommand, ImportCli, IndexCommand, KeyCli, Mode, OnlineExportCli, Outcome, ProfileCommand,
     RepoCommand, RightsCommand, ScheduleCli, SchemaMigrationCli, ShellArgs, TableCommand,
     UserCommand,
 };
 use super::session::{
-    check_secret_conflict, establish_profile, guarded, with_session, Ctx, Session,
+    check_secret_conflict, establish_profile, guarded, read_credential_source, with_session, Ctx,
+    Session,
 };
 use super::state_args::{DataCommand, ReplicationCommand, VersionCommand};
 use crate::shell::commands::{
-    AccessCommand, ActivityCommand, Catalogue, JobsCommand, MaintenanceCommand, StateCommand,
+    AccessCommand, ActivityCommand, Catalogue, JobsCommand, KeyCommand, MaintenanceCommand,
+    StateCommand,
 };
 use crate::shell::connect;
 use crate::shell::connect::{Profile, SessionClient};
@@ -268,6 +270,30 @@ pub(super) fn dispatch(
                 Some(yes),
             )
         }
+        Command::Key { action } => {
+            return keys_outcome(
+                shell,
+                mode,
+                session,
+                runtime,
+                ctx,
+                match action {
+                    KeyCli::List { user } => KeyCommand::List { user },
+                    KeyCli::Enroll {
+                        user,
+                        label,
+                        key_file,
+                        yes,
+                    } => KeyCommand::Enroll {
+                        user,
+                        label,
+                        key_file,
+                        yes,
+                    },
+                    KeyCli::Revoke { kid, user, yes } => KeyCommand::Revoke { kid, user, yes },
+                },
+            )
+        }
         Command::Activity { action } => {
             return activity_outcome(
                 shell,
@@ -398,6 +424,47 @@ pub(super) fn dispatch(
         }
     };
     catalogue(shell, mode, session, runtime, ctx, which)
+}
+
+/// Key administration commands, delegated to the keys worker
+/// (`shell/commands/rights/keys.rs`). Validation runs before any dial or
+/// secret read. Enrollment reads the new private key (file or hidden
+/// prompt), prints its public fingerprint, and confirms before any request;
+/// `revoke` confirms the same way. All of it happens before [`with_session`],
+/// so a declined or malformed command never dials.
+fn keys_outcome(
+    shell: &ShellArgs,
+    mode: Mode,
+    session: &mut Option<Session>,
+    runtime: &tokio::runtime::Runtime,
+    ctx: &mut Ctx<'_>,
+    action: KeyCommand,
+) -> Outcome {
+    let id = action.id();
+    if let Err(err) = action.validate() {
+        return (id, None, Err(err));
+    }
+    let mut credential = None;
+    if let KeyCommand::Enroll { key_file, yes, .. } = &action {
+        let read = match read_credential_source(key_file.as_deref(), shell, mode, ctx) {
+            Ok(credential) => credential,
+            Err(err) => return (id, None, Err(err)),
+        };
+        ctx.write_fixed(&format!("fingerprint: {}\n", read.fingerprint_hex()));
+        if let Err(err) = ctx.confirm(mode, *yes, CONFIRM_PROMPT) {
+            return (id, None, Err(err));
+        }
+        credential = Some(read);
+    } else if action.wants_confirm() {
+        if let Err(err) = ctx.confirm(mode, action.yes(), CONFIRM_PROMPT) {
+            return (id, None, Err(err));
+        }
+    }
+    let outcome =
+        with_session(shell, mode, session, runtime, false, ctx).and_then(|(_, client)| {
+            runtime.block_on(guarded(action.execute(client, credential.as_ref())))
+        });
+    (id, Some(action.op()), outcome)
 }
 
 /// State and narrow-data commands (design §§4.2, §4.4), delegated to the
@@ -668,6 +735,7 @@ fn profile_record(name: &str, profile: &Profile) -> Json {
         "transport": output::sanitize(&profile.transport),
         "username": profile.username.as_deref().map(output::sanitize),
         "database": profile.database.as_deref().map(output::sanitize),
+        "kid": profile.kid.as_deref().map(output::sanitize),
         "pin_present": profile.pin.is_some(),
     })
 }

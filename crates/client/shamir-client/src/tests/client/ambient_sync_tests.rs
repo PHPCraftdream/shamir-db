@@ -7,12 +7,12 @@
 //! frame advertises `interner_epochs`, whether the local cache is cold, an
 //! explicit batch member was populated, or the per-repo cache is warm.
 
-use shamir_connect::common::envelope::RequestEnvelope;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::DbRequest;
 use tokio::io::AsyncReadExt;
 
+use crate::client::TestRequestFrame;
 use crate::Client;
 
 const DB: &str = "ic";
@@ -56,7 +56,7 @@ async fn rv_client_1c219006_v1_execution_does_not_create_cache_keys() {
         .read_exact(&mut frame)
         .await
         .expect("frame body");
-    let envelope = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+    let envelope = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
     let DbRequest::Execute { batch, .. } = wire_decode(&envelope.req).expect("execute request")
     else {
         panic!("expected Execute");
@@ -106,7 +106,7 @@ async fn rv_client_1c219006_v2_execution_advertises_cold_epoch() {
         .read_exact(&mut frame)
         .await
         .expect("frame body");
-    let envelope = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+    let envelope = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
     let DbRequest::Execute { batch, .. } = wire_decode(&envelope.req).expect("execute request")
     else {
         panic!("expected Execute");
@@ -155,7 +155,7 @@ async fn rv_client_1c219006_legacy_warm_cache_sends_no_epochs() {
         .read_exact(&mut frame)
         .await
         .expect("frame body");
-    let envelope = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+    let envelope = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
     let DbRequest::Execute { batch, .. } = wire_decode(&envelope.req).expect("execute request")
     else {
         panic!("expected Execute");
@@ -203,7 +203,7 @@ async fn rv_client_1c219006_v2_warm_cache_sends_no_epochs() {
         .read_exact(&mut frame)
         .await
         .expect("frame body");
-    let envelope = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+    let envelope = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
     let DbRequest::Execute { batch, .. } = wire_decode(&envelope.req).expect("execute request")
     else {
         panic!("expected Execute");

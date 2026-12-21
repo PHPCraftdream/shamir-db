@@ -51,6 +51,8 @@ pub(in crate::shell) struct Profile {
     pub(in crate::shell) transport: String,
     /// Required for SCRAM only; printable and separator-free when present.
     pub(in crate::shell) username: Option<String>,
+    /// Optional auth-key id for key login; 1..=64 ASCII alnum/`-`/`_`.
+    pub(in crate::shell) kid: Option<String>,
     /// Captured `SHA256(server_pub_key)` hex pin, required for SCRAM.
     pub(in crate::shell) pin: Option<String>,
     /// Optional TLS SNI override, hostname form.
@@ -203,6 +205,9 @@ fn validate_fields(profile: &Profile) -> Result<(), ShellError> {
     if let Some(sni) = profile.sni.as_deref() {
         validate_hostname(sni)?;
     }
+    if let Some(kid) = profile.kid.as_deref() {
+        fields::validate_kid(kid)?;
+    }
     if let Some(database) = profile.database.as_deref() {
         validate_database(database)?;
     }
@@ -262,6 +267,9 @@ impl Profile {
 /// Parse verified bytes, collapsing parser failures without exposing input.
 fn parse_profile(bytes: Zeroizing<Vec<u8>>) -> Result<Profile, ShellError> {
     let text = std::str::from_utf8(&bytes).map_err(|_| ShellError::InvalidProfile)?;
+    if let Some(field) = fields::obsolete_field(text) {
+        return Err(ShellError::ObsoleteProfileField(field));
+    }
     let profile: Profile = ktav::from_str(text).map_err(|_| ShellError::InvalidProfile)?;
     validate_fields(&profile)?;
     Ok(profile)
@@ -985,5 +993,7 @@ fn verified_dir_names(root: &Path) -> Result<Vec<String>, ShellError> {
     drop(handles);
     Ok(names)
 }
+mod fields;
+
 #[cfg(test)]
 mod hostile_tests;

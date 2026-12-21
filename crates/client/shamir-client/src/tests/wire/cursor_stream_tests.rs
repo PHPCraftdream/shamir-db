@@ -3,13 +3,14 @@
 //! server over `Client::for_test` duplex pipes.
 
 use futures::StreamExt;
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_query_builder::query::Query;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 
+use crate::client::TestRequestFrame;
 use crate::Client;
 
 #[tokio::test]
@@ -34,7 +35,7 @@ async fn empty_first_page_publishes_cursor_before_fetch_completes() {
             let frame = read_frame(&mut server_io, MAX_FRAME_SIZE_DEFAULT)
                 .await
                 .expect("create");
-            let req = RequestEnvelope::from_msgpack(&frame).expect("envelope");
+            let req = TestRequestFrame::from_msgpack(&frame).expect("envelope");
             let page = DbResponse::CursorPage {
                 cursor_id: CursorId(19),
                 page: Box::new(QueryResult::records_only(vec![])),
@@ -48,7 +49,7 @@ async fn empty_first_page_publishes_cursor_before_fetch_completes() {
             let fetch = read_frame(&mut server_io, MAX_FRAME_SIZE_DEFAULT)
                 .await
                 .expect("fetch");
-            let envelope = RequestEnvelope::from_msgpack(&fetch).expect("fetch envelope");
+            let envelope = TestRequestFrame::from_msgpack(&fetch).expect("fetch envelope");
             assert!(matches!(
                 wire_decode::<DbRequest>(&envelope.req).unwrap(),
                 DbRequest::FetchNext { .. }

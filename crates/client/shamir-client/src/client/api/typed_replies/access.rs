@@ -69,7 +69,7 @@ impl Client {
         resource: ResourceRef,
         mode: u16,
     ) -> Result<ChmodAckReceipt, ClientError> {
-        let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.session_id);
+        let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.internal_identity);
         let op = ddl::chmod(resource, mode)
             .sign(&key, db)
             .map_err(|_| ClientError::Protocol("chmod signing failed".into()))?;
@@ -91,7 +91,7 @@ impl Client {
         resource: ResourceRef,
         owner: u64,
     ) -> Result<ChownAckReceipt, ClientError> {
-        let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.session_id);
+        let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.internal_identity);
         let op = ddl::chown(resource, owner)
             .sign(&key, db)
             .map_err(|_| ClientError::Protocol("chown signing failed".into()))?;
@@ -114,7 +114,7 @@ impl Client {
         resource: ResourceRef,
         group: Option<u64>,
     ) -> Result<ChgrpAckReceipt, ClientError> {
-        let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.session_id);
+        let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.internal_identity);
         let op = ddl::chgrp(resource, group)
             .sign(&key, db)
             .map_err(|_| ClientError::Protocol("chgrp signing failed".into()))?;

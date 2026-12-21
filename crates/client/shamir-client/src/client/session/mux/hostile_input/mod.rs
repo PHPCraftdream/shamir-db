@@ -6,5 +6,3 @@
 pub(super) mod reader_tests;
 #[cfg(test)]
 mod receipt_tests;
-#[cfg(test)]
-mod tests;
