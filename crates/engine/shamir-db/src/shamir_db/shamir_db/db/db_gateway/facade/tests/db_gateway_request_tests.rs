@@ -4,7 +4,8 @@
 //! the production builder path in `db_gateway.rs`
 //! (`request`/`read_query`/`table_ref`/`key_to_filter`).
 
-use super::super::{classify_batch_error, FacadeDbGateway, GUEST_ALLOWED_OPS};
+use super::super::super::guest_ops;
+use super::super::{classify_batch_error, FacadeDbGateway};
 use crate::access::{Actor, ResourceMeta, ResourcePath};
 use crate::engine::function::{DbGateway, DbGatewayError};
 use crate::engine::query::batch::{
@@ -432,7 +433,7 @@ async fn facade_executes_numeric_guest_batch_and_decodes_response() {
 // ============================================================================
 // Guest `db_execute` op allowlist (task #2384, option A, design
 // `guest-gateway-op-allowlist.md` §6.1): `FacadeDbGateway::execute` refuses
-// every op kind outside `GUEST_ALLOWED_OPS` BEFORE `execute_as`, with the
+// every op kind outside the typed guest allowlist BEFORE `execute_as`, with the
 // coded `gateway_op_disallowed` error naming only the kind.
 // ============================================================================
 
@@ -496,8 +497,8 @@ enum GuestSurface {
 
 /// Exhaustive `BatchOp` classification, NO wildcard arm: a new variant fails
 /// to compile here until it is classified (the arm list follows the ledger's
-/// variant order). The allowlist itself is the production constant
-/// [`GUEST_ALLOWED_OPS`].
+/// variant order). The allowlist itself is the typed guest allowlist
+/// (`guest_ops::check_guest_ops`).
 fn guest_surface(op: &BatchOp) -> GuestSurface {
     match op {
         BatchOp::Read(_)
@@ -935,9 +936,9 @@ async fn guest_gateway_refuses_nested_disallowed_op_inside_container() {
         guest_surface(&ledger_op(&all, "StartBackup")),
         GuestSurface::Refused
     );
-    let first_disallowed = visited
-        .iter()
-        .find(|kind| !GUEST_ALLOWED_OPS.contains(&kind.as_str()))
+    let first_disallowed = BatchTreeVisitor::new(&request.queries)
+        .find(|visit| guest_surface(&visit.entry.op) == GuestSurface::Refused)
+        .map(|visit| ledger_variants::variant_name(&visit.entry.op))
         .expect("a disallowed kind is visited");
     let err = run_request(&gateway, &request)
         .await
@@ -966,8 +967,8 @@ async fn guest_gateway_allowlist_exhaustively_covers_all_batch_ops() {
         let surface = guest_surface(op);
         assert_eq!(
             surface == GuestSurface::Allowed,
-            GUEST_ALLOWED_OPS.contains(&kind.as_str()),
-            "{kind}: exhaustive classifier disagrees with GUEST_ALLOWED_OPS"
+            guest_ops::check_guest_ops(&one_op_request(op.clone())).is_ok(),
+            "{kind}: exhaustive classifier disagrees with the typed guest allowlist"
         );
         let outcome = run_request(&gateway, &one_op_request(op.clone())).await;
         match surface {
