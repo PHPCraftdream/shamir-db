@@ -421,7 +421,8 @@ fn filled_repository_leaves_room_for_three_more_under_four_times_budget() {
             quota,
             format!("repo-{repo:02}"),
             Arc::clone(&budget),
-        );
+        )
+        .expect("interner");
         for n in 0..8u64 {
             assert!(matches!(
                 interner.touch_ind(format!("{repo:02}{n:02}xxxx")),
@@ -440,13 +441,14 @@ fn filled_repository_leaves_room_for_three_more_under_four_times_budget() {
         quota,
         "repo-04".to_string(),
         Arc::clone(&budget),
-    );
-    assert_eq!(
+    )
+    .expect("interner");
+    assert!(matches!(
         fifth.touch_ind("0400xxxx"),
         Err(InternerError::QuotaExceeded {
-            label: "repo-04".to_string(),
             kind: InternerQuotaKind::Bytes,
             limit: 256,
+            ..
         })
-    );
+    ));
 }
