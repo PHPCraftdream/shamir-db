@@ -732,10 +732,7 @@ async fn unreadable_scope() {
     )
     .await
     .expect("denied start outer bound");
-    assert_folded_refusal(
-        start,
-        "StartExport must deny an unreadable included table",
-    );
+    assert_folded_refusal(start, "StartExport must deny an unreadable included table");
     let status = tokio::time::timeout(REQUEST_BUDGET, client.export_status(APP_DB))
         .await
         .expect("same-session status outer bound");
