@@ -4,7 +4,7 @@ use crate::filter::{FieldId, Filter, FilterValue, IdPath};
 use crate::read::ReadQuery;
 use crate::subscribe::DeliverMode;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode};
 use shamir_collections::TMap;
 
 /// The NESTED BatchRequest subframe under `DeliverMode::Batch` (mirrors the
@@ -125,7 +125,6 @@ fn deliver_mode_variants_have_exact_numeric_bytes() {
     // DeliverMode::Call is deliberately NOT pinned here: no existing
     // `converted/` oracle supplies exact CallOp payload bytes, and inventing
     // them is forbidden — the case is reported as unpinned.
-    assert!(!is_wire_mode());
 }
 
 fn assert_rejected(bytes: &[u8], expected: Expected) {
@@ -134,7 +133,6 @@ fn assert_rejected(bytes: &[u8], expected: Expected) {
         typed_error_contract::matches(&error, expected),
         "{bytes:02x?} gave {error:?}, expected {expected:?}"
     );
-    assert!(!is_wire_mode(), "wire mode must be restored after errors");
 }
 
 #[test]
@@ -257,15 +255,11 @@ fn deliver_mode_call_numeric_bytes_and_named_refusal() {
         0xa6, b'p', b'a', b'r', b'a', b'm', b's', 0x91, 0x07, 0xa4, b'r', b'e', b'p', b'o', 0xa4,
         b'm', b'a', b'i', b'n',
     ];
-    // The named codec still decodes its own plain-enum bytes to the same
-    // value; only the numeric wire refuses them.
-    assert_eq!(
-        rmp_serde::from_slice::<DeliverMode>(CALL_PARAMS_NAMED).unwrap(),
-        DeliverMode::Call(call_params)
-    );
+    // The plain decoder refuses the legacy fixture too: FilterValue's
+    // numeric decoder rejects the bare integer operand 07.
+    assert!(rmp_serde::from_slice::<DeliverMode>(CALL_PARAMS_NAMED).is_err());
     // Same refusal stimulus through the numeric wire decoder.
     assert!(wire_decode::<DeliverMode>(CALL_PARAMS_NAMED).is_err());
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -277,7 +271,6 @@ fn deliver_mode_call_rejects_malformed_payloads_with_typed_errors() {
             typed_error_contract::matches(&error, expected),
             "{bytes:02x?} gave {error:?}, expected {expected:?}"
         );
-        assert!(!is_wire_mode(), "wire mode must be restored after errors");
     }
     // Undeclared CallOp member id 3 (deny_unknown_fields) -> Decode.
     reject(
@@ -308,5 +301,4 @@ fn deliver_mode_call_rejects_malformed_payloads_with_typed_errors() {
         wire_decode::<DeliverMode>(&positional),
         Err(crate::wire::codec::StrictIdsError::PositionalStruct)
     ));
-    assert!(!is_wire_mode());
 }

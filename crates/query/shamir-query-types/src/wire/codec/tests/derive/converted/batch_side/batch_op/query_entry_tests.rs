@@ -2,7 +2,7 @@
 //! ids 0 to 4 with the gaps of omitted optionals, and typed rejections.
 
 use crate::batch::{BatchOp, QueryEntry};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 /// A legacy named ReadQuery `{"from":"x","select":{"items":[{"type":"field",
 /// "path":["address"],"alias":0}],"distinct":false}}`: the item map carries
@@ -62,10 +62,6 @@ fn query_entry_refuses_named_only_nested_read_encoding() {
                 && message.ends_with("expected struct Repr")),
         "refusal must come from the nested named text keys, got {error:?}"
     );
-    assert!(
-        !is_wire_mode(),
-        "wire mode must be restored after the nested refusal"
-    );
 }
 
 #[test]
@@ -103,7 +99,6 @@ fn query_entry_numeric_ids_keep_gaps_of_omitted_optionals() {
         wire_decode::<QueryEntry>(&populated_numeric).unwrap(),
         populated
     );
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -112,8 +107,4 @@ fn query_entry_numeric_rejects_unknown_ids_and_restores_wire_mode() {
     unknown.extend_from_slice(&numeric_op_bytes());
     unknown.extend_from_slice(&[0x01, 0xc3, 0x05, 0xc0]); // id 5 does not exist
     assert!(wire_decode::<QueryEntry>(&unknown).is_err());
-    assert!(
-        !is_wire_mode(),
-        "wire mode must be restored after the error"
-    );
 }

@@ -16,7 +16,7 @@ use crate::filter::{Filter, FilterValue};
 use crate::ops::write::types::{DeleteOp, SetOp, UpdateOp};
 use crate::ops::write::{DVal, InsertOp};
 use crate::read::{BindingSlot, FieldId, FieldTarget, IdPath, ReadQuery};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::wire::CursorId;
 use crate::TableRef;
 use serde::Deserialize;
@@ -415,7 +415,7 @@ fn typed_sample(variant: &str) -> Option<BatchOp> {
 
 /// The legacy named JSON samples are payload-shaped (the old flattened
 /// `BatchOp` surface). The `BatchOp` named surface itself is removed
-/// (field-id-wire §§3/§14: `named_form` refuses statically), so the samples
+/// (field-id-wire §§3/§14: the enum has no named surface), so the samples
 /// decode each payload struct directly with its own named serde form and
 /// wrap it in the numeric dispatch enum. Numeric-only payloads (nested
 /// `IdPath`/`FilterValue`/`Select` DTOs) are built by [`typed_sample`];
@@ -704,16 +704,36 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
             &[0x81, index as u8],
             "{variant}: numeric form must start with the map marker and declaration id"
         );
-        // The BatchOp named surface is removed entirely (§§3/§14): both
-        // named directions refuse statically for EVERY variant, so there is
-        // no named round-trip anywhere on this dispatch enum. The dedicated
-        // refusal oracle below covers every retired variant with real
-        // legacy named frames built from the SAMPLE_JSON strings, so a
-        // serializer error here can never silently drop coverage.
-        assert!(
-            rmp_serde::to_vec_named(value).is_err(),
-            "{variant}: named encode of BatchOp must be refused"
-        );
+        // The BatchOp serializer is manual numeric, so a plain serializer
+        // never emits the retired flattened payload body; it either refuses
+        // (payload type still gated on wire mode) or emits the same numeric
+        // `{id: payload}` envelope as the wire codec (checked below). The
+        // dedicated retired-legacy-frame refusal oracle lives in
+        // `batch_op_numeric_refuses_each_retired_named_variant_frame`.
+        if let Ok(plain) = rmp_serde::to_vec_named(value) {
+            assert_eq!(
+                &plain[..2],
+                &[0x81, index as u8],
+                "{variant}: plain encode must keep the numeric BatchOp envelope"
+            );
+            if matches!(
+                *variant,
+                "Read"
+                    | "Insert"
+                    | "Update"
+                    | "Set"
+                    | "Delete"
+                    | "Call"
+                    | "Batch"
+                    | "ForEach"
+                    | "Subscribe"
+            ) {
+                assert_eq!(
+                    plain, numeric,
+                    "{variant}: fully numeric payload must match the wire frame"
+                );
+            }
+        }
         match blocked_type(variant) {
             // Blocked payload type: the member assertions above already pin
             // this variant's numeric frame; the blocked-type oracle lives in
@@ -728,7 +748,6 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
             }
         }
     }
-    assert!(!is_wire_mode());
 }
 
 /// The retired variants whose named forms the numeric decoder must refuse.
@@ -747,13 +766,13 @@ const RETIRED_NAMED: &[&str] = &[
 
 #[test]
 fn batch_op_numeric_refuses_each_retired_named_variant_frame() {
-    // `BatchOp`'s named surface is removed statically (`named_form` refuses
-    // in both directions), so `to_vec_named` can never produce a legacy
-    // frame. The real refusal stimulus is each variant's LEGACY named
-    // payload body, preserved verbatim in `SAMPLE_JSON`; it is transcoded
-    // JSON value -> MessagePack (text keys) exactly as the old flattened
-    // named serializer emitted it. Insert keeps its hand-built legacy frame
-    // because its named serializer was already refused pre-conversion.
+    // The manual numeric serializer always writes the numeric
+    // `{id: payload}` envelope and never the legacy flattened payload body.
+    // The refusal stimulus is each variant's LEGACY named payload body,
+    // preserved verbatim in `SAMPLE_JSON`; it is transcoded JSON value ->
+    // MessagePack (text keys) exactly as the old flattened named serializer
+    // emitted it. Insert keeps its hand-built legacy frame because its
+    // legacy serializer was already refused pre-conversion.
     const INSERT_NAMED: &[u8] = &[
         0x82, 0xab, b'i', b'n', b's', b'e', b'r', b't', b'_', b'i', b'n', b't', b'o', 0xa5, b'u',
         b's', b'e', b'r', b's', 0xad, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'r', b'e', b's',
@@ -783,10 +802,6 @@ fn batch_op_numeric_refuses_each_retired_named_variant_frame() {
         assert!(
             matches!(error, StrictIdsError::InvalidIdentifier),
             "{name}: legacy named frame must be refused as an invalid (text) field key, got {error:?}"
-        );
-        assert!(
-            !is_wire_mode(),
-            "wire mode must be restored after every refusal"
         );
     }
 }
@@ -892,9 +907,5 @@ fn batch_op_numeric_rejects_invalid_external_shapes_with_typed_errors() {
     for (bytes, expected) in probes {
         let error = wire_decode::<crate::batch::BatchOp>(bytes).unwrap_err();
         assert!(expected(&error), "{error:?}");
-        assert!(
-            !is_wire_mode(),
-            "wire mode must be restored after every error"
-        );
     }
 }

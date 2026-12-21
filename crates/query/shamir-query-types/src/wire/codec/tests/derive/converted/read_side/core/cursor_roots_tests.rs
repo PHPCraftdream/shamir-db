@@ -74,7 +74,6 @@ fn create_cursor_root_has_exact_numeric_bytes_and_named_refusal() {
         wire_decode::<DbRequest>(CREATE_CURSOR_LEGACY_V4_NUMERIC).is_err(),
         "scopes are mandatory at v5: the member-4-less legacy frame must be refused"
     );
-    assert!(!crate::wire::codec::is_wire_mode());
     assert!(wire_decode::<DbRequest>(CREATE_CURSOR_NAMED).is_err());
 }
 

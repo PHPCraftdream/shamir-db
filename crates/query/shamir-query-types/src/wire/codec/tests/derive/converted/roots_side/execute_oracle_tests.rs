@@ -12,29 +12,28 @@
 //!   (`wire/db_message.rs`): numeric root = one-entry map `{id: payload}`,
 //!   `Execute` id 2 with payload fields 0 `query_version`, 1 `db`,
 //!   2 `batch`; named root = internally tagged `{"op":"execute",..}`.
-//! - `BatchRequest` is a plain derived struct (`ops/batch/req/batch_request.rs`):
-//!   numeric ids 0 id, 1 name (design-FORBIDDEN, never written),
+//! - `BatchRequest` is a manual numeric struct (`ops/batch/req/batch_request.rs`):
+//!   numeric member ids 0 id, 1 name (design-FORBIDDEN, never written),
 //!   2 transactional, 3 isolation(skip), 4 durability(skip),
 //!   5 index_visibility(skip), 6 visibility_wait(skip), 7 queries,
 //!   8 return_all (always written), 9 return_only(skip), 10 limits,
 //!   11 interner_epochs(skip-empty), 12 result_encoding (RETIRED by
 //!   design §B — never written), 13 scopes ([[repo,Inc]…], §B.6, written
-//!   at the OUTERMOST data batch only; nested batches inherit). The merged
+//!   at the OUTERMOST data batch only; nested batches inherit); the legacy
+//!   named form is refused. The merged
 //!   production `BatchRequest` carries the typed `scopes` field and emits
 //!   member 13 whenever it is nonempty, so the numeric frames below are
 //!   both the design-contract bytes and the exact production encoder
 //!   output.
-//! - `QueryEntry` (`ops/batch/ops/query_entry.rs`) has TWO shapes: the named
-//!   path flattens `op` (payload keys first, then `return_result`, `after`,
-//!   `when`, `abort_on_skip`), the wire path is a plain field map with ids
-//!   0 op, 1 return_result, 2 after(skip-empty), 3 when(skip-None),
-//!   4 abort_on_skip(skip-false) — so a plain entry is `{0, 1}` and a
-//!   `when: Some(Filter)` entry is `{0, 1, 3}` (holes at 2 and 4).
-//! - `BatchOp` is `WireCodec(named_with)` (`ops/batch/ops/batch_op.rs`):
-//!   numeric = derived externally-tagged one-entry map `{id: payload}`,
-//!   `Read` id 0, `Insert` id 1; named forwards the payload map verbatim
-//!   (`named_form::serialize`), which is what the named flatten shows.
-//! - `ReadQuery` is a plain derived struct (`read/core/read_query.rs`),
+//! - `QueryEntry` (`ops/batch/ops/query_entry.rs`) is a manual numeric struct
+//!   with member ids 0 op, 1 return_result, 2 after(skip-empty),
+//!   3 when(skip-None), 4 abort_on_skip(skip-false) — so a plain entry is
+//!   `{0, 1}` and a `when: Some(Filter)` entry is `{0, 1, 3}` (holes at 2
+//!   and 4).
+//! - `BatchOp` is a manual numeric enum (`ops/batch/ops/batch_op.rs`):
+//!   serialized as a one-entry map `{id: payload}`, `Read` id 0, `Insert` id 1;
+//!   its legacy flattened named body no longer exists.
+//! - `ReadQuery` is a manual numeric struct (`read/core/read_query.rs`),
 //!   ids 0 from, 1 select, 2 where, 3 group_by, 4 order_by, 5 pagination,
 //!   6 count_total, 7 temporal, 8 with_version, 9 explain; `where: None`
 //!   with `pagination` present leaves the numeric keys `{0, 1, 5}` (a
@@ -49,8 +48,8 @@
 //!   map `{0: {0: limit, 1: offset}}` (skip-None limit); named tag is the
 //!   PascalCase variant name `"LimitOffset"` (NO rename_all on the enum —
 //!   pinned by `pagination_tests.rs`'s unrenamed twin).
-//! - `InsertOp` is custom-decoded only in wire mode; its records are member 2
-//!   storage MessagePack BIN values. Named InsertOp bodies are refused.
+//! - `InsertOp` is manual numeric; its records are member 2 storage
+//!   MessagePack BIN values; legacy named InsertOp bodies are refused.
 //! - `BatchLimits` is a plain derived struct (`batch_limits.rs`), numeric
 //!   ids 0..9 in declaration order, ten fields -> fixmap header `0x8a`;
 //!   defaults 50,10,30,10485760,4,1000,10000,1000000,100000,1000000.
@@ -69,7 +68,7 @@ use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use crate::read::filter::{Filter, FilterValue};
 use crate::read::{FieldId, IdPath, Pagination, ReadQuery, ScopeTable, Select, Temporal};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::DbRequest;
 use crate::wire::CURRENT_QUERY_LANG_VERSION;
 use crate::TableRef;
@@ -621,7 +620,6 @@ fn batch_limits_has_exact_ten_field_numeric_and_named_frames() {
         rmp_serde::from_slice::<BatchLimits>(LIMITS_NAMED).unwrap(),
         limits
     );
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -737,8 +735,6 @@ fn execute_complex_read_insert_frame_matches_numeric_bytes() {
         }
         other => panic!("expected DbRequest::Execute, got {other:?}"),
     }
-
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -761,11 +757,11 @@ fn execute_where_filter_frame_matches_full_numeric_and_named_bytes() {
     }
 
     let named = frame_b_named();
-    // The local typed serializer ADMITS a named BatchRequest (plain derived
-    // struct, retired member 12 included), so `to_vec_named(..).is_err()` is
-    // NOT a valid refusal oracle here. The refusal is asserted against the
-    // explicit legacy named field-bearing fixture instead: the strict
-    // numeric decoder must reject its string identifiers.
+    // BatchRequest is manual numeric now: any plain serializer (including
+    // `to_vec_named`) emits the numeric map, so `to_vec_named(..).is_err()` is
+    // no refusal oracle. Refusal is asserted against the explicit legacy
+    // named field-bearing fixture: the strict numeric decoder rejects its
+    // string identifiers.
     assert!(matches!(
         wire_decode::<DbRequest>(&named),
         Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
@@ -791,15 +787,14 @@ fn execute_where_filter_frame_matches_full_numeric_and_named_bytes() {
         "numeric frame must decode as Execute"
     );
 
-    // Refusal oracles on the legacy named fixture (not `to_vec_named`, which
-    // the local serializer admits): strict numeric decoder rejects string
-    // identifiers; the named codec rejects the numeric bytes.
+    // Refusal oracles on the legacy named fixture: the strict numeric decoder
+    // rejects its string identifiers; the legacy named codec rejects the
+    // numeric bytes.
     assert!(matches!(
         wire_decode::<DbRequest>(&named),
         Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
     ));
     assert!(rmp_serde::from_slice::<DbRequest>(&numeric).is_err());
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -822,10 +817,9 @@ fn execute_when_filter_frame_matches_full_numeric_and_named_bytes() {
     }
 
     let named = frame_c_named();
-    // The local typed serializer ADMITS a named BatchRequest, so
-    // `to_vec_named(..).is_err()` is NOT a valid refusal oracle here; the
-    // explicit legacy named field-bearing fixture is refused by the strict
-    // numeric decoder instead.
+    // BatchRequest is manual numeric now: `to_vec_named` emits the numeric
+    // map, so it is no refusal oracle; the explicit legacy named
+    // field-bearing fixture is refused by the strict numeric decoder instead.
     assert!(matches!(
         wire_decode::<DbRequest>(&named),
         Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
@@ -857,13 +851,12 @@ fn execute_when_filter_frame_matches_full_numeric_and_named_bytes() {
         "numeric frame must decode as Execute"
     );
 
-    // Refusal oracles on the legacy named fixture (not `to_vec_named`, which
-    // the local serializer admits): strict numeric decoder rejects string
-    // identifiers; the named codec rejects the numeric bytes.
+    // Refusal oracles on the legacy named fixture: the strict numeric decoder
+    // rejects its string identifiers; the legacy named codec rejects the
+    // numeric bytes.
     assert!(matches!(
         wire_decode::<DbRequest>(&named),
         Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
     ));
     assert!(rmp_serde::from_slice::<DbRequest>(&numeric).is_err());
-    assert!(!is_wire_mode());
 }

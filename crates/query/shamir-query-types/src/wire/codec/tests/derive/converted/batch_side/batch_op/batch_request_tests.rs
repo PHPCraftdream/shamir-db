@@ -3,7 +3,7 @@
 
 use crate::batch::{BatchOp, BatchRequest, QueryEntry};
 use crate::read::ScopeTable;
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use crate::wire::preflight::request_decode::{decode_db_request, RequestDecodeError};
 use shamir_collections::TMap;
@@ -92,7 +92,6 @@ fn batch_request_numeric_operation_slots_round_trip() {
     // (design §7 forbids member 1 on the wire).
     assert_eq!(wire_encode(&value).unwrap(), EXPECTED);
     assert_eq!(wire_decode::<BatchRequest>(EXPECTED).unwrap(), value);
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -106,7 +105,6 @@ fn batch_request_refuses_local_name_on_wire() {
     assert!(!named.windows(10).any(|window| window == b"debug-only"));
     let with_local_name = [0x83, 0x00, 0x00, 0x01, 0xa1, b'x', 0x07, 0x80];
     assert!(wire_decode::<BatchRequest>(&with_local_name).is_err());
-    assert!(!is_wire_mode());
 }
 #[test]
 fn batch_request_numeric_rejects_unknown_container_field_ids() {
@@ -153,7 +151,6 @@ fn batch_request_numeric_rejects_unknown_container_field_ids() {
         wire_decode::<BatchRequest>(&frame),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -241,8 +238,4 @@ fn nested_batch_numeric_alias_cap_counts_raw_duplicate_entries() {
         ))) => {}
         other => panic!("expected NumericCaps(AliasCapExceeded(Queries)), got {other:?}"),
     }
-    assert!(
-        !is_wire_mode(),
-        "wire mode must be restored after the cap error"
-    );
 }

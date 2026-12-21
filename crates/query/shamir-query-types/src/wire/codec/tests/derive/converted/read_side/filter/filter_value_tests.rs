@@ -136,7 +136,7 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
 fn all_filter_value_ids_round_trip_and_preserve_numeric_bytes() {
     let cases = cases();
     assert_eq!(cases.len(), 15);
-    for (value, id, numeric_golden, named_golden) in cases {
+    for (value, id, numeric_golden, legacy_named_golden) in cases {
         let numeric = wire_encode(&value).unwrap();
         assert_eq!(numeric, numeric_golden, "FilterValue id {id}");
         if id == 0 {
@@ -145,21 +145,24 @@ fn all_filter_value_ids_round_trip_and_preserve_numeric_bytes() {
             assert_eq!(&numeric[..2], &[0x81, id]);
         }
         assert_eq!(wire_decode::<FilterValue>(numeric_golden).unwrap(), value);
-        let named = rmp_serde::to_vec_named(&value);
-        if matches!(id, 8 | 11 | 12 | 13 | 14 | 15) {
+        // Direct numeric serialization must equal the wire bytes.
+        assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), numeric_golden);
+        assert_eq!(
+            rmp_serde::from_slice::<FilterValue>(numeric_golden).unwrap(),
+            value
+        );
+        // Legacy named frames stay refused on both decode channels.
+        if !legacy_named_golden.is_empty() {
             assert!(
-                named.is_err(),
-                "wire-only FilterValue variant must refuse named codec"
+                wire_decode::<FilterValue>(legacy_named_golden).is_err(),
+                "legacy named frame must be refused (id {id})"
             );
-        } else {
-            let named = named.unwrap();
-            assert_eq!(named, named_golden, "named FilterValue id {id}");
-            let named_round_trip = rmp_serde::from_slice::<FilterValue>(&named).unwrap();
-            assert_eq!(named_round_trip, value);
-            assert_eq!(rmp_serde::to_vec_named(&named_round_trip).unwrap(), named);
+            assert!(
+                rmp_serde::from_slice::<FilterValue>(legacy_named_golden).is_err(),
+                "legacy named frame must be refused directly (id {id})"
+            );
         }
     }
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
@@ -177,7 +180,6 @@ fn filter_value_cond_round_trips_in_numeric_mode() {
     };
     let numeric = wire_encode(&value).unwrap();
     assert_eq!(wire_decode::<FilterValue>(&numeric).unwrap(), value);
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
@@ -188,10 +190,9 @@ fn filter_value_field_ref_uses_numeric_tag_seven_and_refuses_named_codec() {
     const NUMERIC: &[u8] = &[0x81, 0x07, 0x81, 0x00, 0x91, 0x11];
     assert_eq!(wire_encode(&value).unwrap(), NUMERIC);
     assert_eq!(wire_decode::<FilterValue>(NUMERIC).unwrap(), value);
-    assert!(rmp_serde::to_vec_named(&value).is_err());
+    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), NUMERIC);
     let named_path = &[0x91, 0xa1, b'x'];
     assert!(wire_decode::<FilterValue>(named_path).is_err());
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
@@ -201,7 +202,6 @@ fn filter_value_binary_uses_bin_marker_and_rejects_integer_array() {
     assert_eq!(wire_encode(&binary).unwrap(), BIN);
     assert_eq!(wire_decode::<FilterValue>(BIN).unwrap(), binary);
     assert!(wire_decode::<FilterValue>(&[0x81, 0x04, 0x92, 0x01, 0x02]).is_err());
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
@@ -244,7 +244,6 @@ fn filter_value_uses_shared_typed_error_contract() {
             "FilterValue: {bytes:02x?}: {error:?}, expected {expected:?}"
         );
     }
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
@@ -256,5 +255,4 @@ fn every_filter_value_marker_has_complete_numeric_bytes() {
         assert_eq!(wire_encode(&value).unwrap(), bytes, "marker id {id}");
         assert_eq!(wire_decode::<FilterValue>(bytes).unwrap(), value);
     }
-    assert!(!crate::wire::codec::is_wire_mode());
 }

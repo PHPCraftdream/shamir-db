@@ -144,9 +144,8 @@ index/shamir-index	to_vec_named	2
 index/shamir-index-core	to_vec_named	1
 net/shamir-connect	to_vec_named	1
 query/shamir-query-builder	to_vec_named	6
-query/shamir-query-types	BodyCodec::Named	10
-query/shamir-query-types	named_with	2
-query/shamir-query-types	to_vec_named	6
+query/shamir-query-types	BodyCodec::Named	7
+query/shamir-query-types	to_vec_named	2
 query/shamir-wire-derive	named_with	41
 server/shamir-server	BodyCodec::Named	3
 server/shamir-server	to_vec_named	12

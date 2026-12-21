@@ -1,10 +1,11 @@
 //! FilterValue — value types supported in filters.
 
 use serde::{Deserialize, Serialize};
+use shamir_types::types::common::TMap;
 use shamir_types::types::value::QueryValue;
 
 use super::filter_enum::validate_row10_navigation_step;
-use super::{Cond, FilterExpr, FnCall};
+use super::{FilterExpr, FilterExprOp, FnCall};
 use crate::ops::write::operand::DVal;
 use crate::read::FieldId;
 use crate::read::{BindingSlot, FieldTarget, NavStep, OpSlot, RefStep};
@@ -108,130 +109,34 @@ impl ReactiveEventField {
     }
 }
 
-fn is_wire_mode() -> bool {
-    crate::wire::codec::is_wire_mode()
+/// Borrows a [`FilterValue`] so its numeric serialization runs under the
+/// indexed-keys adapter even on a bare (non-`wire_encode`) serializer.
+struct IndexedFilterValue<'a>(&'a FilterValue);
+
+impl Serialize for IndexedFilterValue<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        wire::serialize(self.0, serializer)
+    }
 }
 
 impl Serialize for FilterValue {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            if let FilterValue::FnCall { call } = self {
-                call.validate_arguments()
-                    .map_err(serde::ser::Error::custom)?;
-            }
-            if matches!(
-                self,
-                FilterValue::FieldRef { .. }
-                    | FilterValue::LiteralKey { .. }
-                    | FilterValue::Navigation { .. }
-                    | FilterValue::LiteralDocument { .. }
-                    | FilterValue::Reactive { .. }
-            ) {
-                return Err(serde::ser::Error::custom(
-                    "numeric filter value requires numeric wire encoding",
-                ));
-            }
-            return named::serialize(self, serializer);
-        }
         if let FilterValue::FnCall { call } = self {
             call.validate_arguments()
                 .map_err(serde::ser::Error::custom)?;
         }
-        wire::serialize(self, serializer)
+        crate::wire::codec::serialize_indexed(&IndexedFilterValue(self), serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for FilterValue {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            let value = decoder::deserialize_named(deserializer)?;
-            if let FilterValue::FnCall { call } = &value {
-                call.validate_arguments()
-                    .map_err(serde::de::Error::custom)?;
-            }
-            return Ok(value);
-        }
         let value = decoder::deserialize_wire(deserializer)?;
         if let FilterValue::FnCall { call } = &value {
             call.validate_arguments()
                 .map_err(serde::de::Error::custom)?;
         }
         Ok(value)
-    }
-}
-
-mod named {
-    use serde::Serialize;
-
-    use super::{Cond, FilterExpr, FilterValue, FnCall};
-
-    #[derive(Serialize)]
-    #[serde(untagged)]
-    enum NamedFilterValue<'a> {
-        Null,
-        Bool(&'a bool),
-        Int(&'a i64),
-        Float(&'a f64),
-        Binary(&'a serde_bytes::Bytes),
-        String(&'a String),
-        Array(&'a Vec<FilterValue>),
-        FnCall {
-            #[serde(rename = "$fn")]
-            call: &'a FnCall,
-        },
-        Expr {
-            #[serde(rename = "$expr")]
-            expr: &'a FilterExpr,
-        },
-        Cond {
-            #[serde(rename = "$cond")]
-            cond: &'a Cond,
-        },
-    }
-
-    pub(super) fn serialize<S: serde::Serializer>(
-        value: &FilterValue,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        let value = match value {
-            FilterValue::Null => NamedFilterValue::Null,
-            FilterValue::Bool(value) => NamedFilterValue::Bool(value),
-            FilterValue::Int(value) => NamedFilterValue::Int(value),
-            FilterValue::Float(value) => NamedFilterValue::Float(value),
-            FilterValue::Binary(value) => NamedFilterValue::Binary(serde_bytes::Bytes::new(value)),
-            FilterValue::String(value) => NamedFilterValue::String(value),
-            FilterValue::Array(value) => NamedFilterValue::Array(value),
-            FilterValue::FieldRef { .. } => unreachable!(),
-            FilterValue::QueryRef { .. } => {
-                return Err(serde::ser::Error::custom(
-                    "query references require numeric batch slots",
-                ));
-            }
-            FilterValue::FnCall { call } => NamedFilterValue::FnCall { call },
-            FilterValue::Expr { expr } => NamedFilterValue::Expr { expr },
-            FilterValue::Cond { cond } => NamedFilterValue::Cond { cond },
-            FilterValue::Param { .. } => {
-                return Err(serde::ser::Error::custom(
-                    "parameter references require numeric binding slots",
-                ));
-            }
-            FilterValue::LiteralKey { .. } | FilterValue::LiteralDocument { .. } => {
-                return Err(serde::ser::Error::custom(
-                    "numeric filter value requires numeric wire encoding",
-                ));
-            }
-            FilterValue::Navigation { .. } => {
-                return Err(serde::ser::Error::custom(
-                    "navigation requires numeric wire encoding",
-                ));
-            }
-            FilterValue::Reactive { .. } => {
-                return Err(serde::ser::Error::custom(
-                    "reactive event fields require numeric wire encoding",
-                ));
-            }
-        };
-        value.serialize(serializer)
     }
 }
 
@@ -352,23 +257,12 @@ impl FilterValue {
         Self::try_from_query_value_ref(&value)
     }
 
-    /// Decode a borrowed query value using the filter wire decoder.
+    /// Decode a borrowed query value using explicit typed lowering of
+    /// literals, decimal/big-integer strings, sets, and `$fn`/`$expr` maps.
     pub fn try_from_query_value_ref(
         value: &QueryValue,
     ) -> Result<Self, FilterValueConversionError> {
-        if let Some(literal) = query_value_to_filter_value(value) {
-            return Ok(literal);
-        }
-        // Marker maps (`$fn`/`$ref`/...) are always named-shape data, even when
-        // this runs inside a wire-mode encode/decode (write-slot operand
-        // conversion): the wire decoder would reject the named markers AND
-        // the nested marker payloads (FnCall/FilterExpr/Cond) would decode
-        // through their wire (numeric) forms. Force the named mode for the
-        // whole conversion; the caller's own serialization is unaffected.
-        crate::wire::codec::with_named_mode(|| {
-            decoder::deserialize_named(buffered_value::BufferedValue(value))
-        })
-        .map_err(|error| FilterValueConversionError::Decode(error.to_string()))
+        lower_query_value(value).map_err(FilterValueConversionError::Decode)
     }
 
     pub fn is_null(&self) -> bool {
@@ -499,19 +393,16 @@ impl From<QueryValue> for FilterValue {
         if let Some(fv) = query_value_to_filter_value(&qv) {
             return fv;
         }
-        // Tier 2: msgpack round-trip for Map (expression defaults) and exotic
-        // types (Dec/Big/Set) that have no direct FilterValue equivalent.
-        if let Some(fv) = rmp_serde::to_vec_named(&qv)
-            .ok()
-            .and_then(|bytes| rmp_serde::from_slice(&bytes).ok())
-        {
+        // Tier 2: typed lowering for Map (expression defaults) and exotic
+        // types (Dec/Big/Set) via `try_from_query_value_ref`.
+        if let Some(fv) = Self::try_from_query_value_ref(&qv).ok() {
             return fv;
         }
         // Tier 3: genuine decode failure — developer error at build time.
         // debug_assert! makes this visible in test runs without panicking in prod.
         debug_assert!(
             false,
-            "FilterValue::from(QueryValue): both direct and msgpack conversion failed \
+            "FilterValue::from(QueryValue): both direct and typed conversion failed \
              for {:?} — defaulting to Null",
             qv
         );
@@ -519,12 +410,193 @@ impl From<QueryValue> for FilterValue {
     }
 }
 
+/// Lower a [`QueryValue`] into a [`FilterValue`]: literals directly, marker
+/// maps (`$fn`/`$expr`) via explicit typed construction. Named field, query,
+/// and parameter references are refused; ordinary maps are refused.
+fn lower_query_value(value: &QueryValue) -> Result<FilterValue, String> {
+    if let Some(literal) = query_value_to_filter_value(value) {
+        return Ok(literal);
+    }
+    match value {
+        QueryValue::Dec(decimal) => Ok(FilterValue::String(decimal.to_string())),
+        QueryValue::Big(bigint) => Ok(FilterValue::String(bigint.to_string())),
+        QueryValue::Set(set) => set
+            .iter()
+            .map(lower_query_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map(FilterValue::Array),
+        QueryValue::List(items) => items
+            .iter()
+            .map(lower_query_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map(FilterValue::Array),
+        QueryValue::Map(map) => lower_marker_map(map),
+        // Literals were already handled above; nothing else is admitted.
+        QueryValue::Null
+        | QueryValue::Bool(_)
+        | QueryValue::Int(_)
+        | QueryValue::F64(_)
+        | QueryValue::Str(_)
+        | QueryValue::Bin(_) => {
+            unreachable!("literal query values are handled by query_value_to_filter_value")
+        }
+    }
+}
+
+/// Lower a stored-order marker map: at most one recognized marker, with
+/// first-key refusal semantics for `$ref`/`$query`/`$param` and unknown keys.
+fn lower_marker_map(map: &TMap<String, QueryValue>) -> Result<FilterValue, String> {
+    let mut marker: Option<FilterValue> = None;
+    for (key, value) in map.iter() {
+        match key.as_str() {
+            "$ref" => return Err("named field references are not supported".to_owned()),
+            "$query" => return Err("named query references are local-only".to_owned()),
+            "$param" => return Err("named parameter references are local-only".to_owned()),
+            "$fn" => {
+                if marker.is_some() {
+                    return Err(conflict(marker_key(marker)?, "$fn"));
+                }
+                marker = Some(lower_fn_call(value)?);
+            }
+            "$expr" => {
+                if marker.is_some() {
+                    return Err(conflict(marker_key(marker)?, "$expr"));
+                }
+                marker = Some(lower_expr(value)?);
+            }
+            "$cond" => {
+                if marker.is_some() {
+                    return Err(conflict(marker_key(marker)?, "$cond"));
+                }
+                return Err("invalid $cond: conditional markers require typed \
+                     FilterValue::Cond construction"
+                    .to_owned());
+            }
+            other => return Err(format!("unexpected key {other}")),
+        }
+    }
+    marker.ok_or_else(|| "missing filter value discriminator".to_owned())
+}
+
+fn marker_key(marker: Option<FilterValue>) -> Result<&'static str, String> {
+    match marker {
+        Some(FilterValue::FnCall { .. }) => Ok("$fn"),
+        Some(FilterValue::Expr { .. }) => Ok("$expr"),
+        _ => Err("invalid discriminator".to_owned()),
+    }
+}
+
+fn conflict(previous: &str, name: &str) -> String {
+    format!("conflicting keys {previous} and {name}")
+}
+
+fn string_field<'a>(map: &'a TMap<String, QueryValue>, key: &str) -> Option<&'a str> {
+    match map.get(key) {
+        Some(QueryValue::Str(value)) => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+fn list_field<'a>(map: &'a TMap<String, QueryValue>, key: &str) -> Option<&'a [QueryValue]> {
+    match map.get(key) {
+        Some(QueryValue::List(items)) => Some(items),
+        Some(_) | None => None,
+    }
+}
+
+fn lower_fn_call(value: &QueryValue) -> Result<FilterValue, String> {
+    let call = match value {
+        QueryValue::Str(name) => FnCall::Simple(name.clone()),
+        QueryValue::Map(map) => {
+            let Some(name) = string_field(map, "name") else {
+                return Err("invalid $fn: missing string name".to_owned());
+            };
+            let args = match map.get("args") {
+                None => Vec::new(),
+                Some(QueryValue::List(items)) => items
+                    .iter()
+                    .map(lower_query_value)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| format!("invalid $fn: {error}"))?,
+                Some(_) => return Err("invalid $fn: args must be a list".to_owned()),
+            };
+            for key in map.keys() {
+                if key != "name" && key != "args" {
+                    return Err(format!("invalid $fn: unexpected key {key}"));
+                }
+            }
+            FnCall::Complex {
+                name: name.to_owned(),
+                args,
+            }
+        }
+        _ => return Err("invalid $fn: expected name or name/args map".to_owned()),
+    };
+    call.validate_arguments()
+        .map_err(|error| format!("invalid $fn: {error}"))?;
+    Ok(FilterValue::FnCall { call })
+}
+
+fn parse_expr_op(name: &str) -> Option<FilterExprOp> {
+    match name {
+        "add" => Some(FilterExprOp::Add),
+        "sub" => Some(FilterExprOp::Sub),
+        "mul" => Some(FilterExprOp::Mul),
+        "div" => Some(FilterExprOp::Div),
+        "mod" => Some(FilterExprOp::Mod),
+        "neg" => Some(FilterExprOp::Neg),
+        "concat" => Some(FilterExprOp::Concat),
+        "lower" => Some(FilterExprOp::Lower),
+        "upper" => Some(FilterExprOp::Upper),
+        "trim" => Some(FilterExprOp::Trim),
+        "length" => Some(FilterExprOp::Length),
+        "and" => Some(FilterExprOp::And),
+        "or" => Some(FilterExprOp::Or),
+        "not" => Some(FilterExprOp::Not),
+        "eq" => Some(FilterExprOp::Eq),
+        "ne" => Some(FilterExprOp::Ne),
+        "gt" => Some(FilterExprOp::Gt),
+        "gte" => Some(FilterExprOp::Gte),
+        "lt" => Some(FilterExprOp::Lt),
+        "lte" => Some(FilterExprOp::Lte),
+        _ => None,
+    }
+}
+
+fn lower_expr(value: &QueryValue) -> Result<FilterValue, String> {
+    let QueryValue::Map(map) = value else {
+        return Err("invalid $expr: expected op/args map".to_owned());
+    };
+    for key in map.keys() {
+        if key != "op" && key != "args" {
+            return Err(format!("invalid $expr: unexpected key {key}"));
+        }
+    }
+    let Some(op_name) = string_field(map, "op") else {
+        return Err("invalid $expr: missing string op".to_owned());
+    };
+    let Some(op) = parse_expr_op(op_name) else {
+        return Err(format!("invalid $expr: unknown op {op_name}"));
+    };
+    let Some(args) = list_field(map, "args") else {
+        return Err("invalid $expr: missing args list".to_owned());
+    };
+    let args = args
+        .iter()
+        .map(lower_query_value)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("invalid $expr: {error}"))?;
+    Ok(FilterValue::Expr {
+        expr: FilterExpr::new(op, args),
+    })
+}
+
 /// Convert a literal [`QueryValue`] to its [`FilterValue`] equivalent.
 ///
 /// Handles the scalar literals and `List` (recursively). Variants with no
 /// `FilterValue` counterpart (`Map`, `Set`, `Dec`, `Big`) return `None`
-/// — callers that need expression-default support should fall back to the
-/// msgpack round-trip for those cases.
+/// — callers that need expression-default support should use
+/// `try_from_query_value`'s typed lowering for those cases.
 ///
 /// This is the mirror of [`filter_value_to_query_value`]: for every literal
 /// variant the round-trip is lossless.
@@ -544,7 +616,7 @@ pub fn query_value_to_filter_value(qv: &QueryValue) -> Option<FilterValue> {
             fv_items.map(FilterValue::Array)
         }
         // Map, Set, Dec, Big — no direct FilterValue equivalent.
-        // Callers should use the msgpack round-trip for Map (expression defaults).
+        // Callers should use the typed lowering in `try_from_query_value`.
         _ => None,
     }
 }
@@ -553,7 +625,7 @@ pub fn query_value_to_filter_value(qv: &QueryValue) -> Option<FilterValue> {
 ///
 /// Handles the scalar literals and `Array` (recursively). Expression
 /// variants (`FieldRef`, `QueryRef`, `FnCall`, `Expr`, `Cond`, `Param`)
-/// return `None` — callers should use the msgpack round-trip for those.
+/// return `None` — there is no direct `QueryValue` counterpart.
 ///
 /// This is a copy of the `pub(crate)` function in `shamir-engine`'s
 /// `schema_validator` module, lifted here so that `shamir-db` (which
@@ -574,102 +646,5 @@ pub fn filter_value_to_query_value(fv: &FilterValue) -> Option<QueryValue> {
         }
         // Expression variants — not literals.
         _ => None,
-    }
-}
-
-mod buffered_value {
-
-    use serde::de::value::{Error, MapAccessDeserializer, MapDeserializer, SeqDeserializer};
-    use serde::de::{Deserializer, IntoDeserializer, Visitor};
-    use shamir_types::types::value::QueryValue;
-
-    pub(super) struct BufferedValue<'a>(pub(super) &'a QueryValue);
-
-    impl<'de> IntoDeserializer<'de, Error> for BufferedValue<'de> {
-        type Deserializer = Self;
-        fn into_deserializer(self) -> Self {
-            self
-        }
-    }
-
-    impl<'de> Deserializer<'de> for BufferedValue<'de> {
-        type Error = Error;
-
-        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-            match self.0 {
-                QueryValue::Null => visitor.visit_unit(),
-                QueryValue::Bool(v) => visitor.visit_bool(*v),
-                QueryValue::Int(v) => visitor.visit_i64(*v),
-                QueryValue::F64(v) => visitor.visit_f64(*v),
-                QueryValue::Dec(v) => visitor.visit_string(v.to_string()),
-                QueryValue::Big(v) => visitor.visit_string(v.to_string()),
-                QueryValue::Str(v) => visitor.visit_borrowed_str(v),
-                QueryValue::Bin(v) => visitor.visit_borrowed_bytes(v),
-                QueryValue::List(v) => {
-                    let mut seq = SeqDeserializer::<_, Error>::new(v.iter().map(BufferedValue));
-                    let result = visitor.visit_seq(&mut seq)?;
-                    seq.end()?;
-                    Ok(result)
-                }
-                QueryValue::Set(v) => {
-                    let mut seq = SeqDeserializer::<_, Error>::new(v.iter().map(BufferedValue));
-                    let result = visitor.visit_seq(&mut seq)?;
-                    seq.end()?;
-                    Ok(result)
-                }
-                QueryValue::Map(v) => {
-                    let mut map = MapDeserializer::<_, Error>::new(
-                        v.iter().map(|(k, v)| (k.as_str(), BufferedValue(v))),
-                    );
-                    let result = visitor.visit_map(&mut map)?;
-                    map.end()?;
-                    Ok(result)
-                }
-            }
-        }
-
-        fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-            match self.0 {
-                QueryValue::Null => visitor.visit_none(),
-                _ => visitor.visit_some(self),
-            }
-        }
-        fn deserialize_newtype_struct<V: Visitor<'de>>(
-            self,
-            _: &'static str,
-            visitor: V,
-        ) -> Result<V::Value, Error> {
-            visitor.visit_newtype_struct(self)
-        }
-        fn deserialize_enum<V: Visitor<'de>>(
-            self,
-            _: &'static str,
-            _: &'static [&'static str],
-            visitor: V,
-        ) -> Result<V::Value, Error> {
-            match self.0 {
-                QueryValue::Str(value) => visitor.visit_enum(value.as_str().into_deserializer()),
-                QueryValue::Int(value) => visitor.visit_enum(
-                    u32::try_from(*value)
-                        .map_err(serde::de::Error::custom)?
-                        .into_deserializer(),
-                ),
-                QueryValue::Map(value) if value.len() == 1 => visitor.visit_enum(
-                    MapAccessDeserializer::new(MapDeserializer::<_, Error>::new(
-                        value.iter().map(|(k, v)| (k.as_str(), BufferedValue(v))),
-                    )),
-                ),
-                _ => Err(serde::de::Error::custom(
-                    "expected enum identifier or single-entry map",
-                )),
-            }
-        }
-        fn is_human_readable(&self) -> bool {
-            false
-        }
-        serde::forward_to_deserialize_any! {
-            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-            bytes byte_buf unit unit_struct seq tuple tuple_struct map struct identifier ignored_any
-        }
     }
 }

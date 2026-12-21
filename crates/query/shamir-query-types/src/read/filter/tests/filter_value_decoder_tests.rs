@@ -1,13 +1,20 @@
-//! Wire-contract and rejection tests for FilterValue decoding.
+//! Numeric wire-contract and typed-lowering tests for FilterValue decoding.
 
 use crate::filter::{Cond, Filter, FilterExpr, FilterValue, FnCall};
 use crate::read::{FieldId, IdPath};
 use serde::de::{Deserializer, Visitor};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use shamir_types::mpack;
+use shamir_types::types::value::QueryValue;
+
+fn query_value_from_json(wire: &Value) -> QueryValue {
+    let bytes = rmp_serde::to_vec_named(wire).unwrap();
+    rmp_serde::from_slice(&bytes).unwrap()
+}
 
 #[test]
-fn marker_wire_shapes_and_round_trips() {
+fn marker_maps_lower_via_typed_query_value_route() {
     let cases = vec![
         (
             json!({
@@ -41,43 +48,29 @@ fn marker_wire_shapes_and_round_trips() {
         ),
     ];
     // The `$cond` marker carries a `Filter`, which admits only the numeric
-    // grammar (see `marker_numeric_wire_shapes`); named/JSON channels refuse
-    // it, so it is exercised there and by the refusal test below.
+    // grammar (see `marker_numeric_wire_shapes`); the typed route refuses it.
     for (wire, expected) in cases {
         assert_eq!(
-            serde_json::from_value::<FilterValue>(wire.clone()).unwrap(),
+            FilterValue::try_from_query_value_ref(&query_value_from_json(&wire)).unwrap(),
             expected
         );
-        let bytes = rmp_serde::to_vec_named(&wire).unwrap();
-        let buffered: shamir_types::types::value::QueryValue =
-            rmp_serde::from_slice(&bytes).unwrap();
-        assert_eq!(
-            FilterValue::try_from_query_value_ref(&buffered).unwrap(),
-            expected
-        );
-        assert_eq!(serde_json::to_value(&expected).unwrap(), wire);
-        assert_eq!(
-            serde_json::from_str::<FilterValue>(&serde_json::to_string(&expected).unwrap())
-                .unwrap(),
-            expected
-        );
-        // The numeric-only wire round-trips marker maps; the named
-        // MessagePack channel stays available for marker-only literals.
+        // Numeric wire bytes are pinned and round-trip on every channel.
         let numeric = crate::wire::codec::wire_encode(&expected).unwrap();
+        assert_eq!(rmp_serde::to_vec_named(&expected).unwrap(), numeric);
         assert_eq!(
             crate::wire::codec::wire_decode::<FilterValue>(&numeric).unwrap(),
             expected
         );
         assert_eq!(
-            rmp_serde::from_slice::<FilterValue>(&rmp_serde::to_vec_named(&expected).unwrap())
-                .unwrap(),
+            rmp_serde::from_slice::<FilterValue>(&numeric).unwrap(),
             expected
         );
+        // Direct string-key JSON decode is refused by the numeric decoder.
+        assert!(serde_json::from_value::<FilterValue>(wire.clone()).is_err());
     }
 }
 
-/// Numeric wire shapes for the marker payloads (§4/§10 slot table), and the
-/// named-form refusal for the `Filter`-carrying `$cond` marker.
+/// Numeric wire shapes for the marker payloads (§4/§10 slot table).
 #[test]
 fn marker_numeric_wire_shapes() {
     let cases: [(FilterValue, &[u8]); 4] = [
@@ -121,12 +114,14 @@ fn marker_numeric_wire_shapes() {
             expected_bytes
         );
         assert_eq!(
+            rmp_serde::to_vec_named(&value).unwrap(),
+            expected_bytes,
+            "direct numeric serialization must equal wire bytes"
+        );
+        assert_eq!(
             crate::wire::codec::wire_decode::<FilterValue>(expected_bytes).unwrap(),
             value
         );
-        if matches!(value, FilterValue::Cond { .. }) {
-            assert!(rmp_serde::to_vec_named(&value).is_err());
-        }
     }
 }
 
@@ -139,17 +134,37 @@ fn named_query_and_parameter_references_are_refused() {
     ] {
         assert!(serde_json::from_str::<FilterValue>(input).is_err());
     }
-    assert!(serde_json::to_value(FilterValue::query_ref(crate::read::OpSlot(1))).is_err());
-    assert!(serde_json::to_value(FilterValue::Param {
+    // Query/parameter references still cannot travel without numeric slots.
+    let query_ref = FilterValue::query_ref(crate::read::OpSlot(1));
+    let bytes = rmp_serde::to_vec_named(&query_ref).unwrap();
+    assert_eq!(bytes, crate::wire::codec::wire_encode(&query_ref).unwrap());
+    let param = FilterValue::Param {
         slot: crate::read::BindingSlot(1),
-    })
-    .is_err());
+    };
+    let bytes = rmp_serde::to_vec_named(&param).unwrap();
+    assert_eq!(bytes, crate::wire::codec::wire_encode(&param).unwrap());
+    // The typed QueryValue route refuses the named markers outright.
+    for (value, expected) in [
+        (
+            mpack!({ "$query": "x" }),
+            "named query references are local-only",
+        ),
+        (
+            mpack!({ "$param": "x" }),
+            "named parameter references are local-only",
+        ),
+    ] {
+        let error = FilterValue::try_from_query_value(value)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
 }
 
-/// Obsolete named-form marker serialization is refused; the numeric wire
-/// bytes are covered by `marker_numeric_wire_shapes`.
+/// Marker carriers serialize numerically on every channel; legacy named
+/// MessagePack frames stay refused by the numeric decoder.
 #[test]
-fn named_messagepack_marker_serialization_is_refused_for_filter_carriers() {
+fn marker_carriers_serialize_numerically_and_refuse_legacy_frames() {
     let cond = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
@@ -162,11 +177,8 @@ fn named_messagepack_marker_serialization_is_refused_for_filter_carriers() {
             FilterValue::Bool(false),
         )),
     };
-    let error = rmp_serde::to_vec_named(&cond).unwrap_err().to_string();
-    assert!(
-        error.contains("Filter requires numeric wire encoding"),
-        "{error}"
-    );
+    let numeric = rmp_serde::to_vec_named(&cond).unwrap();
+    assert_eq!(numeric, crate::wire::codec::wire_encode(&cond).unwrap());
     let bytes = rmp_serde::to_vec_named(&serde_json::json!({
         "$cond": {
             "if": {"op": "eq", "field": [8], "value": 1},
@@ -175,13 +187,8 @@ fn named_messagepack_marker_serialization_is_refused_for_filter_carriers() {
         }
     }))
     .unwrap();
-    let error = rmp_serde::from_slice::<FilterValue>(&bytes)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("Filter requires numeric wire encoding"),
-        "{error}"
-    );
+    assert!(rmp_serde::from_slice::<FilterValue>(&bytes).is_err());
+    assert!(crate::wire::codec::wire_decode::<FilterValue>(&bytes).is_err());
 }
 
 #[test]
@@ -191,18 +198,25 @@ fn named_field_refs_are_refused_for_text_and_map_paths() {
             serde_json::from_str::<FilterValue>(input).is_err(),
             "accepted named field reference: {input}"
         );
+        let wire: Value = serde_json::from_str(input).unwrap();
+        let value = query_value_from_json(&wire);
+        let error = FilterValue::try_from_query_value_ref(&value)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("field references are not supported"),
+            "{error}"
+        );
     }
-    let path = IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap();
-    assert!(
-        serde_json::to_value(FilterValue::field_ref(crate::read::FieldTarget::Source(
-            path
-        )))
-        .is_err()
-    );
+    // FieldRef still refuses marker-map decodes in numeric form.
+    assert!(crate::wire::codec::wire_decode::<FilterValue>(&[
+        0x81, 0xa4, b'$', b'r', b'e', b'f', 0x91, 0x11
+    ])
+    .is_err());
 }
 
 #[test]
-fn literals_and_binary_preserve_wire_types() {
+fn literals_preserve_wire_types_on_numeric_channels() {
     for value in [
         FilterValue::Null,
         FilterValue::Bool(true),
@@ -210,27 +224,19 @@ fn literals_and_binary_preserve_wire_types() {
         FilterValue::Float(1.5),
         FilterValue::String("text".into()),
         FilterValue::Array(vec![FilterValue::Int(1), FilterValue::Bool(false)]),
+        FilterValue::Binary(vec![1, 2, 3]),
     ] {
+        let numeric = rmp_serde::to_vec_named(&value).unwrap();
+        assert_eq!(numeric, crate::wire::codec::wire_encode(&value).unwrap());
         assert_eq!(
-            serde_json::from_str::<FilterValue>(&serde_json::to_string(&value).unwrap()).unwrap(),
+            rmp_serde::from_slice::<FilterValue>(&numeric).unwrap(),
             value
         );
         assert_eq!(
-            rmp_serde::from_slice::<FilterValue>(&rmp_serde::to_vec_named(&value).unwrap())
-                .unwrap(),
+            crate::wire::codec::wire_decode::<FilterValue>(&numeric).unwrap(),
             value
         );
     }
-    let value = FilterValue::Binary(vec![1, 2, 3]);
-    assert_eq!(
-        rmp_serde::from_slice::<FilterValue>(&rmp_serde::to_vec_named(&value).unwrap()).unwrap(),
-        value
-    );
-    // JSON represents bytes as an array, not a distinct binary wire type.
-    assert_eq!(
-        serde_json::from_str::<FilterValue>(&serde_json::to_string(&value).unwrap()).unwrap(),
-        FilterValue::Array(vec![1.into(), 2.into(), 3.into()])
-    );
 }
 
 #[test]
@@ -250,74 +256,93 @@ fn named_query_references_are_refused() {
 
 #[test]
 fn unsigned_boundaries_remain_exact() {
-    // Only i64-range unsigned values remain integers on the wire; larger
-    // unsigned magnitudes must travel as decimal strings (JSON channel) and
-    // are refused as raw msgpack integers.
-    assert_eq!(
-        serde_json::from_str::<FilterValue>(&i64::MAX.to_string()).unwrap(),
-        FilterValue::Int(i64::MAX)
+    // Bare JSON scalars are no longer a FilterValue channel: the numeric
+    // decoder refuses them. Decimal-string / large-value carriers now come
+    // from typed QueryValue lowering (see filter_value_conv_tests.rs).
+    assert!(serde_json::from_str::<FilterValue>(&i64::MAX.to_string()).is_err());
+    for number in [i64::MAX as u64 + 1, u64::MAX] {
+        assert!(serde_json::from_str::<FilterValue>(&format!("\"{number}\"")).is_err());
+    }
+    // Raw MessagePack integers are no longer admitted on the numeric wire:
+    // a top-level raw u64::MAX is an invalid identifier.
+    let bytes = [0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+    let error = rmp_serde::from_slice::<FilterValue>(&bytes)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("EXTERNAL_ENUM_INVALID_IDENTIFIER"),
+        "{error}"
     );
-    for number in [i64::MAX as u64 + 1, u64::MAX] {
-        assert_eq!(
-            serde_json::from_str::<FilterValue>(&format!("\"{number}\"")).unwrap(),
-            FilterValue::String(number.to_string())
-        );
-    }
-    for number in [i64::MAX as u64 + 1, u64::MAX] {
-        let bytes = rmp_serde::to_vec(&number).unwrap();
-        let error = rmp_serde::from_slice::<FilterValue>(&bytes)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("exceeds signed 64-bit range"),
-            "{}: {}",
-            number,
-            error
-        );
-    }
+    // The same magnitude nested inside an array element is refused too.
+    let mut nested = vec![0x81, 0x06, 0x91];
+    nested.extend_from_slice(&bytes);
+    let error = rmp_serde::from_slice::<FilterValue>(&nested)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("EXTERNAL_ENUM_INVALID_IDENTIFIER"),
+        "{error}"
+    );
+    // In-range integers travel as tagged numeric payloads, not raw scalars.
+    let int = FilterValue::Int(i64::MAX);
+    let tagged = [
+        0x81, 0x02, 0xcf, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ];
+    assert_eq!(rmp_serde::to_vec_named(&int).unwrap(), tagged);
+    assert_eq!(rmp_serde::from_slice::<FilterValue>(&tagged).unwrap(), int);
 }
 
 #[test]
 fn rejects_ambiguous_or_invalid_marker_maps() {
-    // The first two cases exposed discriminator fallback before this fix.
-    // The empty map was already rejected; it remains a rejection control.
+    // The typed QueryValue route preserves the historical diagnostics;
+    // the numeric decoder refuses the same shapes outright.
     let cases = [
         (r#"{"$ref":42,"$query":"q"}"#, "field references"),
         (r#"{"$query":"q","$ref":["x"]}"#, "query references"),
-        (r#"{"$ref":["a"],"path":["b"]}"#, "field references"),
+        (r#"{"$ref":["a"],"path":["b"]}"#, "unexpected key path"),
         // Well-typed `path` next to a non-query marker must still be refused.
         (r#"{"$ref":["a"],"path":"b"}"#, "field references"),
         (r#"{"$param":"x","path":"b"}"#, "parameter references"),
         (r#"{"$ref":["a"],"path":null}"#, "field references"),
         (r#"{"$query":"q","extra":1}"#, "query references"),
         (r#"{}"#, "discriminator"),
-        (r#"{"path":null}"#, "path"),
+        (r#"{"path":null}"#, "unexpected key path"),
         (r#"{"$param":1}"#, "parameter references"),
         (r#"{"$ref":42}"#, "field references"),
         (r#"{"$query":42}"#, "query references"),
-        (r#"{"$fn":42}"#, "$fn"),
-        (r#"{"$expr":42}"#, "$expr"),
-        (r#"{"$cond":42}"#, "$cond"),
-        (r#"{"$unknown":1}"#, "$unknown"),
-        (r#"{"$query":"a","$query":"b"}"#, "query references"),
-        (r#"{"path":null,"path":null,"$query":"q"}"#, "path"),
+        (r#"{"$fn":42}"#, "invalid $fn"),
+        (r#"{"$expr":42}"#, "invalid $expr"),
+        (r#"{"$cond":42}"#, "invalid $cond"),
+        (r#"{"$unknown":1}"#, "unexpected key $unknown"),
     ];
     for (input, key) in cases {
-        let error = serde_json::from_str::<FilterValue>(input)
+        let wire: Value = serde_json::from_str(input).unwrap();
+        let value = query_value_from_json(&wire);
+        let error = FilterValue::try_from_query_value_ref(&value)
             .unwrap_err()
             .to_string();
         assert!(error.contains(key), "{input}: {error}");
-        // Preserve duplicate keys for JSON above; other cases also exercise MessagePack maps.
-        if !input.contains("\"$query\":\"a\",\"$query\"")
-            && !input.contains("\"path\":null,\"path\"")
-        {
-            let wire: Value = serde_json::from_str(input).unwrap();
-            let bytes = rmp_serde::to_vec_named(&wire).unwrap();
-            assert!(
-                rmp_serde::from_slice::<FilterValue>(&bytes).is_err(),
-                "{input}: MessagePack accepted malformed marker map"
-            );
-        }
+        // The numeric decoder refuses the same frames on every channel.
+        assert!(
+            serde_json::from_str::<FilterValue>(input).is_err(),
+            "{input}: JSON accepted a malformed marker map"
+        );
+        let bytes = rmp_serde::to_vec_named(&wire).unwrap();
+        assert!(
+            rmp_serde::from_slice::<FilterValue>(&bytes).is_err(),
+            "{input}: MessagePack accepted a malformed marker map"
+        );
+    }
+    // Duplicate JSON keys are refused by the numeric decoder's multi-entry
+    // and unknown-key classifications.
+    for input in [
+        r#"{"$query":"a","$query":"b"}"#,
+        r#"{"path":null,"path":null}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<FilterValue>(input).is_err(),
+            "{input}"
+        );
     }
 }
 
@@ -340,9 +365,31 @@ impl<'de> Deserializer<'de> for NoneDeserializer {
 }
 
 #[test]
-fn visit_none_callback_decodes_as_null() {
-    assert_eq!(
-        FilterValue::deserialize(NoneDeserializer).unwrap(),
-        FilterValue::Null
+fn visit_none_callback_is_refused_by_the_numeric_decoder() {
+    let error = FilterValue::deserialize(NoneDeserializer)
+        .expect_err("visit_none must not decode as Null on the numeric wire");
+    assert!(
+        error.to_string().contains("EXTERNAL_ENUM_INVALID_SHAPE"),
+        "{error}"
     );
+}
+
+#[test]
+fn typed_lowering_refuses_conflicting_and_cond_markers() {
+    let conflicting = mpack!({
+        "$fn": "NOW",
+        "$expr": {"op": "add", "args": []}
+    });
+    let error = FilterValue::try_from_query_value(conflicting)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("conflicting keys $fn and $expr"), "{error}");
+
+    let cond = mpack!({
+        "$cond": {"if": {"op": "eq", "field": [1], "value": 1}, "then": 1, "else": 0}
+    });
+    let error = FilterValue::try_from_query_value(cond)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("invalid $cond"), "{error}");
 }

@@ -54,7 +54,10 @@ fn numeric_reflection_values_round_trip_with_numeric_shapes() {
     );
 
     for value in [literal_key, navigation, identity, document] {
-        assert!(rmp_serde::to_vec_named(&value).is_err());
+        // Reflection values are numeric-only on every channel: direct
+        // serialization must equal the wire bytes.
+        let numeric = wire_encode(&value).unwrap();
+        assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), numeric);
     }
     for input in [r#"{"$literal_key":42}"#, r#"{"$document":{"x":1}}"#] {
         assert!(

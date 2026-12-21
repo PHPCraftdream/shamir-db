@@ -1,18 +1,26 @@
-//! The `Filter` tree (WHERE/HAVING/UPDATE/DELETE) and its depth cap.
+//! The `Filter` tree (WHERE/HAVING/UPDATE/DELETE), its depth cap, and its
+//! numeric-only wire serde.
 
+use serde::de::{Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
+
+use super::numeric_serde::next_numeric_value;
 use super::value_compare_op::ValueCompareOp;
 use crate::read::filter::FilterValue;
 use crate::read::FieldTarget;
-use crate::wire::codec::WireCodec;
+use crate::wire::codec::entry::{context_member, context_member_error};
+use crate::wire::codec::external_enum::{
+    EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
+};
 
 /// Maximum nesting depth for filter trees. Deeply-nested `$cond`/`not`/`and`/`or`
 /// beyond this cap will be rejected to prevent stack overflow post-handshake.
 pub const MAX_FILTER_DEPTH: usize = 64;
 
 /// A complete filter expression (WHERE/HAVING)
-#[derive(Debug, Clone, PartialEq, WireCodec)]
-#[wire_codec(crate = "crate", named_with = "super::filter_serialize")]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Filter {
     // Comparison operators
     Eq {
@@ -139,10 +147,8 @@ pub enum Filter {
     Fts {
         field: FieldTarget,
         query: String,
-        #[serde(default = "default_fts_mode")]
         mode: String,
         /// Optional ranked-result cap for FTS lookups.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
 
@@ -160,9 +166,7 @@ pub enum Filter {
         field: FieldTarget,
         query: Vec<f32>,
         k: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         ef_search: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         oversample: Option<f32>,
     },
 
@@ -172,7 +176,6 @@ pub enum Filter {
     Computed {
         expr_op: String,
         field: FieldTarget,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         expr_args: Option<Vec<FilterValue>>,
         cmp: String,
         value: FilterValue,
@@ -181,4 +184,601 @@ pub enum Filter {
 
 fn default_fts_mode() -> String {
     "and".to_string()
+}
+
+// ── Numeric-only wire serde (parity with the former WireCodec generate) ────
+
+macro_rules! filter_payloads {
+    ($($ref_name:ident / $payload_name:ident {
+        $( $(#[$fattr:meta])* $field:ident : $fty:ty ),* $(,)?
+    }),* $(,)?) => {
+        $(
+            #[derive(Serialize)]
+            struct $ref_name<'a> {
+                $( $(#[$fattr])* $field: &'a $fty, )*
+            }
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct $payload_name {
+                $( $(#[$fattr])* $field: $fty, )*
+            }
+        )*
+    };
+}
+
+filter_payloads!(
+    __WireCodecFilterEqRef / __WireCodecFilterEqPayload {
+        field: FieldTarget,
+        value: FilterValue,
+    },
+    __WireCodecFilterNeRef / __WireCodecFilterNePayload {
+        field: FieldTarget,
+        value: FilterValue,
+    },
+    __WireCodecFilterGtRef / __WireCodecFilterGtPayload {
+        field: FieldTarget,
+        value: FilterValue,
+    },
+    __WireCodecFilterGteRef / __WireCodecFilterGtePayload {
+        field: FieldTarget,
+        value: FilterValue,
+    },
+    __WireCodecFilterLtRef / __WireCodecFilterLtPayload {
+        field: FieldTarget,
+        value: FilterValue,
+    },
+    __WireCodecFilterLteRef / __WireCodecFilterLtePayload {
+        field: FieldTarget,
+        value: FilterValue,
+    },
+    __WireCodecFilterLikeRef / __WireCodecFilterLikePayload {
+        field: FieldTarget,
+        pattern: String,
+    },
+    __WireCodecFilterILikeRef / __WireCodecFilterILikePayload {
+        field: FieldTarget,
+        pattern: String,
+    },
+    __WireCodecFilterRegexRef / __WireCodecFilterRegexPayload {
+        field: FieldTarget,
+        pattern: String,
+    },
+    __WireCodecFilterIsNullRef / __WireCodecFilterIsNullPayload {
+        field: FieldTarget,
+    },
+    __WireCodecFilterIsNotNullRef / __WireCodecFilterIsNotNullPayload {
+        field: FieldTarget,
+    },
+    __WireCodecFilterInRef / __WireCodecFilterInPayload {
+        field: FieldTarget,
+        values: Vec<FilterValue>,
+    },
+    __WireCodecFilterNotInRef / __WireCodecFilterNotInPayload {
+        field: FieldTarget,
+        values: Vec<FilterValue>,
+    },
+    __WireCodecFilterContainsRef / __WireCodecFilterContainsPayload {
+        field: FieldTarget,
+        value: FilterValue,
+    },
+    __WireCodecFilterContainsAnyRef / __WireCodecFilterContainsAnyPayload {
+        field: FieldTarget,
+        values: Vec<FilterValue>,
+    },
+    __WireCodecFilterContainsAllRef / __WireCodecFilterContainsAllPayload {
+        field: FieldTarget,
+        values: Vec<FilterValue>,
+    },
+    __WireCodecFilterBetweenRef / __WireCodecFilterBetweenPayload {
+        field: FieldTarget,
+        from: FilterValue,
+        to: FilterValue,
+    },
+    __WireCodecFilterExistsRef / __WireCodecFilterExistsPayload {
+        field: FieldTarget,
+    },
+    __WireCodecFilterNotExistsRef / __WireCodecFilterNotExistsPayload {
+        field: FieldTarget,
+    },
+    __WireCodecFilterAndRef / __WireCodecFilterAndPayload {
+        filters: Vec<Filter>,
+    },
+    __WireCodecFilterOrRef / __WireCodecFilterOrPayload {
+        filters: Vec<Filter>,
+    },
+    __WireCodecFilterNotRef / __WireCodecFilterNotPayload {
+        filter: Box<Filter>,
+    },
+    __WireCodecFilterFieldEqRef / __WireCodecFilterFieldEqPayload {
+        field: FieldTarget,
+        value: FilterValue,
+    },
+    __WireCodecFilterValueCompareRef / __WireCodecFilterValueComparePayload {
+        left: FilterValue,
+        cmp: ValueCompareOp,
+        right: FilterValue,
+    },
+);
+
+// Deserialize-only attrs (`default`) stay on the owned payloads; the borrowed
+// Ref mirrors keep only `skip_serializing_if`, matching the WireCodec output.
+#[derive(Serialize)]
+struct __WireCodecFilterFtsRef<'a> {
+    field: &'a FieldTarget,
+    query: &'a String,
+    mode: &'a String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: &'a Option<u32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct __WireCodecFilterFtsPayload {
+    field: FieldTarget,
+    query: String,
+    #[serde(default = "default_fts_mode")]
+    mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct __WireCodecFilterVectorSimilarityRef<'a> {
+    field: &'a FieldTarget,
+    query: &'a Vec<f32>,
+    k: &'a u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ef_search: &'a Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oversample: &'a Option<f32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct __WireCodecFilterVectorSimilarityPayload {
+    field: FieldTarget,
+    query: Vec<f32>,
+    k: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ef_search: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oversample: Option<f32>,
+}
+
+#[derive(Serialize)]
+struct __WireCodecFilterComputedRef<'a> {
+    expr_op: &'a String,
+    field: &'a FieldTarget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expr_args: &'a Option<Vec<FilterValue>>,
+    cmp: &'a String,
+    value: &'a FilterValue,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct __WireCodecFilterComputedPayload {
+    expr_op: String,
+    field: FieldTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expr_args: Option<Vec<FilterValue>>,
+    cmp: String,
+    value: FilterValue,
+}
+
+const FILTER_VARIANTS: [&str; 27] = [
+    "Eq",
+    "Ne",
+    "Gt",
+    "Gte",
+    "Lt",
+    "Lte",
+    "Like",
+    "ILike",
+    "Regex",
+    "IsNull",
+    "IsNotNull",
+    "In",
+    "NotIn",
+    "Contains",
+    "ContainsAny",
+    "ContainsAll",
+    "Between",
+    "Exists",
+    "NotExists",
+    "And",
+    "Or",
+    "Not",
+    "FieldEq",
+    "ValueCompare",
+    "Fts",
+    "VectorSimilarity",
+    "Computed",
+];
+
+fn write_variant<S: Serializer>(
+    serializer: S,
+    id: u64,
+    payload: &impl Serialize,
+) -> Result<S::Ok, S::Error> {
+    use super::numeric_serde::NumericValue;
+    let mut map = serializer.serialize_map(Some(1))?;
+    map.serialize_entry(&id, &NumericValue(payload))?;
+    map.end()
+}
+
+impl Serialize for Filter {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Eq { field, value } => {
+                write_variant(serializer, 0, &__WireCodecFilterEqRef { field, value })
+            }
+            Self::Ne { field, value } => {
+                write_variant(serializer, 1, &__WireCodecFilterNeRef { field, value })
+            }
+            Self::Gt { field, value } => {
+                write_variant(serializer, 2, &__WireCodecFilterGtRef { field, value })
+            }
+            Self::Gte { field, value } => {
+                write_variant(serializer, 3, &__WireCodecFilterGteRef { field, value })
+            }
+            Self::Lt { field, value } => {
+                write_variant(serializer, 4, &__WireCodecFilterLtRef { field, value })
+            }
+            Self::Lte { field, value } => {
+                write_variant(serializer, 5, &__WireCodecFilterLteRef { field, value })
+            }
+            Self::Like { field, pattern } => {
+                write_variant(serializer, 6, &__WireCodecFilterLikeRef { field, pattern })
+            }
+            Self::ILike { field, pattern } => {
+                write_variant(serializer, 7, &__WireCodecFilterILikeRef { field, pattern })
+            }
+            Self::Regex { field, pattern } => {
+                write_variant(serializer, 8, &__WireCodecFilterRegexRef { field, pattern })
+            }
+            Self::IsNull { field } => {
+                write_variant(serializer, 9, &__WireCodecFilterIsNullRef { field })
+            }
+            Self::IsNotNull { field } => {
+                write_variant(serializer, 10, &__WireCodecFilterIsNotNullRef { field })
+            }
+            Self::In { field, values } => {
+                write_variant(serializer, 11, &__WireCodecFilterInRef { field, values })
+            }
+            Self::NotIn { field, values } => {
+                write_variant(serializer, 12, &__WireCodecFilterNotInRef { field, values })
+            }
+            Self::Contains { field, value } => write_variant(
+                serializer,
+                13,
+                &__WireCodecFilterContainsRef { field, value },
+            ),
+            Self::ContainsAny { field, values } => write_variant(
+                serializer,
+                14,
+                &__WireCodecFilterContainsAnyRef { field, values },
+            ),
+            Self::ContainsAll { field, values } => write_variant(
+                serializer,
+                15,
+                &__WireCodecFilterContainsAllRef { field, values },
+            ),
+            Self::Between { field, from, to } => write_variant(
+                serializer,
+                16,
+                &__WireCodecFilterBetweenRef { field, from, to },
+            ),
+            Self::Exists { field } => {
+                write_variant(serializer, 17, &__WireCodecFilterExistsRef { field })
+            }
+            Self::NotExists { field } => {
+                write_variant(serializer, 18, &__WireCodecFilterNotExistsRef { field })
+            }
+            Self::And { filters } => {
+                write_variant(serializer, 19, &__WireCodecFilterAndRef { filters })
+            }
+            Self::Or { filters } => {
+                write_variant(serializer, 20, &__WireCodecFilterOrRef { filters })
+            }
+            Self::Not { filter } => {
+                write_variant(serializer, 21, &__WireCodecFilterNotRef { filter })
+            }
+            Self::FieldEq { field, value } => write_variant(
+                serializer,
+                22,
+                &__WireCodecFilterFieldEqRef { field, value },
+            ),
+            Self::ValueCompare { left, cmp, right } => write_variant(
+                serializer,
+                23,
+                &__WireCodecFilterValueCompareRef { left, cmp, right },
+            ),
+            Self::Fts {
+                field,
+                query,
+                mode,
+                limit,
+            } => write_variant(
+                serializer,
+                24,
+                &__WireCodecFilterFtsRef {
+                    field,
+                    query,
+                    mode,
+                    limit,
+                },
+            ),
+            Self::VectorSimilarity {
+                field,
+                query,
+                k,
+                ef_search,
+                oversample,
+            } => write_variant(
+                serializer,
+                25,
+                &__WireCodecFilterVectorSimilarityRef {
+                    field,
+                    query,
+                    k,
+                    ef_search,
+                    oversample,
+                },
+            ),
+            Self::Computed {
+                expr_op,
+                field,
+                expr_args,
+                cmp,
+                value,
+            } => write_variant(
+                serializer,
+                26,
+                &__WireCodecFilterComputedRef {
+                    expr_op,
+                    field,
+                    expr_args,
+                    cmp,
+                    value,
+                },
+            ),
+        }
+    }
+}
+
+struct Id(u64);
+
+impl<'de> Deserialize<'de> for Id {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct IdVisitor;
+        impl<'de> Visitor<'de> for IdVisitor {
+            type Value = Id;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("unsigned enum identifier")
+            }
+            fn visit_u8<E: Error>(self, id: u8) -> Result<Id, E> {
+                Ok(Id(u64::from(id)))
+            }
+            fn visit_u16<E: Error>(self, id: u16) -> Result<Id, E> {
+                Ok(Id(u64::from(id)))
+            }
+            fn visit_u32<E: Error>(self, id: u32) -> Result<Id, E> {
+                Ok(Id(u64::from(id)))
+            }
+            fn visit_u64<E: Error>(self, id: u64) -> Result<Id, E> {
+                Ok(Id(id))
+            }
+            fn visit_i8<E: Error>(self, _: i8) -> Result<Id, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i16<E: Error>(self, _: i16) -> Result<Id, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i32<E: Error>(self, _: i32) -> Result<Id, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i64<E: Error>(self, _: i64) -> Result<Id, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i128<E: Error>(self, _: i128) -> Result<Id, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_str<E: Error>(self, _: &str) -> Result<Id, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_borrowed_str<E: Error>(self, _: &'de str) -> Result<Id, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_string<E: Error>(self, _: String) -> Result<Id, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Id, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_borrowed_bytes<E: Error>(self, _: &'de [u8]) -> Result<Id, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Id, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+        }
+        d.deserialize_identifier(IdVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for Filter {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Filter;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("unsigned enum id or one-entry map")
+            }
+            fn visit_u8<E: Error>(self, id: u8) -> Result<Filter, E> {
+                self.visit_u64(u64::from(id))
+            }
+            fn visit_u16<E: Error>(self, id: u16) -> Result<Filter, E> {
+                self.visit_u64(u64::from(id))
+            }
+            fn visit_u32<E: Error>(self, id: u32) -> Result<Filter, E> {
+                self.visit_u64(u64::from(id))
+            }
+            fn visit_u64<E: Error>(self, id: u64) -> Result<Filter, E> {
+                match usize::try_from(id)
+                    .ok()
+                    .and_then(|index| FILTER_VARIANTS.get(index).copied())
+                {
+                    Some(name) => Err(context_member_error(
+                        "Filter",
+                        id,
+                        Some(name),
+                        EXTERNAL_ENUM_INVALID_SHAPE,
+                    )),
+                    None => Err(context_member_error(
+                        "Filter",
+                        id,
+                        None,
+                        EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                    )),
+                }
+            }
+            fn visit_i8<E: Error>(self, _: i8) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i16<E: Error>(self, _: i16) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i32<E: Error>(self, _: i32) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i64<E: Error>(self, _: i64) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i128<E: Error>(self, _: i128) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Filter, A::Error> {
+                let id = map
+                    .next_key::<Id>()?
+                    .ok_or_else(|| A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))?
+                    .0;
+                macro_rules! payload_arm {
+                    ($payload:ident, $variant:ident, $index:literal, { $( $field:ident ),* }) => {
+                        next_numeric_value::<$payload>(&mut map)
+                            .map(|payload| Filter::$variant {
+                                $( $field: payload.$field, )*
+                            })
+                            .map_err(|error| context_member(
+                                "Filter",
+                                $index,
+                                Some(stringify!($variant)),
+                                error,
+                            ))
+                    };
+                }
+                let value = match id {
+                    0 => payload_arm!(__WireCodecFilterEqPayload, Eq, 0, { field, value }),
+                    1 => payload_arm!(__WireCodecFilterNePayload, Ne, 1, { field, value }),
+                    2 => payload_arm!(__WireCodecFilterGtPayload, Gt, 2, { field, value }),
+                    3 => payload_arm!(__WireCodecFilterGtePayload, Gte, 3, { field, value }),
+                    4 => payload_arm!(__WireCodecFilterLtPayload, Lt, 4, { field, value }),
+                    5 => payload_arm!(__WireCodecFilterLtePayload, Lte, 5, { field, value }),
+                    6 => payload_arm!(__WireCodecFilterLikePayload, Like, 6, { field, pattern }),
+                    7 => payload_arm!(__WireCodecFilterILikePayload, ILike, 7, { field, pattern }),
+                    8 => payload_arm!(__WireCodecFilterRegexPayload, Regex, 8, { field, pattern }),
+                    9 => payload_arm!(__WireCodecFilterIsNullPayload, IsNull, 9, { field }),
+                    10 => payload_arm!(__WireCodecFilterIsNotNullPayload, IsNotNull, 10, { field }),
+                    11 => payload_arm!(__WireCodecFilterInPayload, In, 11, { field, values }),
+                    12 => payload_arm!(__WireCodecFilterNotInPayload, NotIn, 12, { field, values }),
+                    13 => {
+                        payload_arm!(__WireCodecFilterContainsPayload, Contains, 13, { field, value })
+                    }
+                    14 => {
+                        payload_arm!(__WireCodecFilterContainsAnyPayload, ContainsAny, 14, { field, values })
+                    }
+                    15 => {
+                        payload_arm!(__WireCodecFilterContainsAllPayload, ContainsAll, 15, { field, values })
+                    }
+                    16 => {
+                        payload_arm!(__WireCodecFilterBetweenPayload, Between, 16, { field, from, to })
+                    }
+                    17 => payload_arm!(__WireCodecFilterExistsPayload, Exists, 17, { field }),
+                    18 => payload_arm!(__WireCodecFilterNotExistsPayload, NotExists, 18, { field }),
+                    19 => payload_arm!(__WireCodecFilterAndPayload, And, 19, { filters }),
+                    20 => payload_arm!(__WireCodecFilterOrPayload, Or, 20, { filters }),
+                    21 => payload_arm!(__WireCodecFilterNotPayload, Not, 21, { filter }),
+                    22 => {
+                        payload_arm!(__WireCodecFilterFieldEqPayload, FieldEq, 22, { field, value })
+                    }
+                    23 => {
+                        payload_arm!(__WireCodecFilterValueComparePayload, ValueCompare, 23, { left, cmp, right })
+                    }
+                    24 => {
+                        payload_arm!(__WireCodecFilterFtsPayload, Fts, 24, { field, query, mode, limit })
+                    }
+                    25 => {
+                        payload_arm!(__WireCodecFilterVectorSimilarityPayload, VectorSimilarity, 25, { field, query, k, ef_search, oversample })
+                    }
+                    26 => {
+                        payload_arm!(__WireCodecFilterComputedPayload, Computed, 26, { expr_op, field, expr_args, cmp, value })
+                    }
+                    _ => {
+                        return Err(context_member_error(
+                            "Filter",
+                            id,
+                            None,
+                            EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                        ))
+                    }
+                }?;
+                if map.next_key::<IgnoredAny>()?.is_some() {
+                    return Err(context_member_error(
+                        "Filter",
+                        id,
+                        None,
+                        EXTERNAL_ENUM_MULTIPLE_ENTRIES,
+                    ));
+                }
+                Ok(value)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Filter, A::Error> {
+                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_bool<E: Error>(self, _: bool) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_f32<E: Error>(self, _: f32) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_f64<E: Error>(self, _: f64) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_char<E: Error>(self, _: char) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_str<E: Error>(self, _: &str) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_borrowed_str<E: Error>(self, _: &'de str) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_string<E: Error>(self, _: String) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_borrowed_bytes<E: Error>(self, _: &'de [u8]) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_unit<E: Error>(self) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_none<E: Error>(self) -> Result<Filter, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
 }

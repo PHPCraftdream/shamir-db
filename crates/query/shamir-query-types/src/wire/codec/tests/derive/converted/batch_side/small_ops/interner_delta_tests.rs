@@ -9,7 +9,7 @@ use crate::wire::codec::{wire_decode, wire_encode};
 const ONE_ENTRY: &[u8] = &[0x82, 0x00, 0x03, 0x01, 0x91, 0x92, 0x01, 0xa1, b'a'];
 
 #[test]
-fn interner_delta_exact_bytes_round_trip_and_named_form() {
+fn interner_delta_exact_bytes_round_trip_and_plain_serde() {
     let value = InternerDelta {
         epoch: 3,
         entries: vec![(1, "a".into())],

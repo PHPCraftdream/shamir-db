@@ -36,9 +36,10 @@ fn group_by_empty_and_numeric_paths_have_exact_bytes() {
     assert_eq!(wire_encode(&numeric).unwrap(), GROUP_ID_1);
     assert_eq!(wire_decode::<GroupBy>(GROUP_ID_1).unwrap(), numeric);
 
-    // The production numeric serializer refuses named encoding. A legacy
-    // named GroupBy with a string path must likewise be rejected by decoding.
-    assert!(rmp_serde::to_vec_named(&numeric).is_err());
+    // The numeric serializer is mode-independent, so the plain serializer
+    // emits the same numeric frame; a legacy named GroupBy map is still
+    // rejected by the decoder below.
+    assert_eq!(rmp_serde::to_vec_named(&numeric).unwrap(), GROUP_ID_1);
     let named = rmp_serde::to_vec_named(&mpack!({
         "fields": [["address", "city"]],
         "output_slots": [0]

@@ -5,7 +5,7 @@ use crate::write::{DVal, SetOp, UpdateOp};
 use crate::TableRef;
 
 #[test]
-fn ordinary_data_and_unknown_nodes_stay_on_the_named_contract() {
+fn ordinary_data_and_unknown_nodes_use_numeric_wire_and_refuse_legacy_maps() {
     let mut map = shamir_collections::TMap::default();
     map.insert(FieldId::new(1).unwrap(), DVal::String("literal".into()));
     let op = SetOp {
@@ -13,13 +13,13 @@ fn ordinary_data_and_unknown_nodes_stay_on_the_named_contract() {
         key: DVal::Int(1),
         value: DVal::Map(map),
     };
-    assert!(rmp_serde::to_vec_named(&op).is_err());
+    let bytes = wire_encode(&op).unwrap();
+    assert_eq!(rmp_serde::to_vec_named(&op).unwrap(), bytes);
     assert!(rmp_serde::from_slice::<SetOp>(&[
         0x83, 0xa3, b's', b'e', b't', 0xa5, b'u', b's', b'e', b'r', b's', 0xa3, b'k', b'e', b'y',
         0xa1, b'k', 0xa5, b'v', b'a', b'l', b'u', b'e', 0x01
     ])
     .is_err());
-    let bytes = wire_encode(&op).unwrap();
     assert_eq!(wire_decode::<SetOp>(&bytes).unwrap(), op);
 }
 

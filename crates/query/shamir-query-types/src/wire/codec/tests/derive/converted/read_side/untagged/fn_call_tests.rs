@@ -6,8 +6,7 @@ use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use shamir_types::types::common::TMap;
 
 // Hand-authored MessagePack named-Serde goldens (legacy named frames, kept
-// only as numeric-decoder refusal stimuli — the named serializer itself may
-// legitimately succeed for these field-free values).
+// only as numeric-decoder refusal stimuli).
 const SIMPLE_NOW_NAMED: &[u8] = &[0xa3, b'N', b'O', b'W'];
 // `{name: "COALESCE", args: [{"$ref": [17]}]}` — a genuine field-bearing
 // legacy (named-field) Serde frame for `FnCall::Complex`: the untagged enum
@@ -31,13 +30,21 @@ const COMPLEX_COALESCE_NUMERIC: &[u8] = &[
 ];
 
 #[test]
-fn fn_call_named_forms_are_refused_and_numeric_forms_round_trip() {
+fn fn_call_numeric_forms_round_trip_and_legacy_frames_are_refused() {
     let simple = FnCall::Simple("NOW".into());
-    // The named serializer may succeed for this field-free value; the contract
-    // is the numeric round trip plus numeric refusal of the legacy frames.
     assert_eq!(wire_encode(&simple).unwrap(), SIMPLE_NOW_NUMERIC);
+    // Numeric-only serde: direct serialization equals the wire bytes.
+    assert_eq!(
+        rmp_serde::to_vec_named(&simple).unwrap(),
+        SIMPLE_NOW_NUMERIC
+    );
+    assert_eq!(
+        rmp_serde::from_slice::<FnCall>(SIMPLE_NOW_NUMERIC).unwrap(),
+        simple
+    );
     assert_eq!(wire_decode::<FnCall>(SIMPLE_NOW_NUMERIC).unwrap(), simple);
     assert!(wire_decode::<FnCall>(SIMPLE_NOW_NAMED).is_err());
+    assert!(rmp_serde::from_slice::<FnCall>(SIMPLE_NOW_NAMED).is_err());
 
     let complex = FnCall::Complex {
         name: "COALESCE".into(),
@@ -45,12 +52,17 @@ fn fn_call_named_forms_are_refused_and_numeric_forms_round_trip() {
     };
     assert_eq!(wire_encode(&complex).unwrap(), COMPLEX_COALESCE_NUMERIC);
     assert_eq!(
+        rmp_serde::to_vec_named(&complex).unwrap(),
+        COMPLEX_COALESCE_NUMERIC
+    );
+    assert_eq!(
         wire_decode::<FnCall>(COMPLEX_COALESCE_NUMERIC).unwrap(),
         complex
     );
     // Genuine field-bearing legacy frame (field-ref argument): refused by the
     // numeric decoder because the `$ref` string key is not a numeric tag.
     assert!(wire_decode::<FnCall>(COMPLEX_COALESCE_FIELDREF_NAMED).is_err());
+    assert!(rmp_serde::from_slice::<FnCall>(COMPLEX_COALESCE_FIELDREF_NAMED).is_err());
 
     // The Rust value that frame corresponds to round trips in numeric form.
     let field_bearing = FnCall::complex(
@@ -62,6 +74,10 @@ fn fn_call_named_forms_are_refused_and_numeric_forms_round_trip() {
         }],
     );
     let field_bearing_numeric = wire_encode(&field_bearing).unwrap();
+    assert_eq!(
+        rmp_serde::to_vec_named(&field_bearing).unwrap(),
+        field_bearing_numeric
+    );
     assert_eq!(
         wire_decode::<FnCall>(&field_bearing_numeric).unwrap(),
         field_bearing
@@ -77,9 +93,9 @@ fn fn_call_empty_strings_round_trip_numeric_and_refuse_named() {
             args: Vec::new(),
         },
     ] {
-        // Field-free named serialization is not generically an error; only the
-        // local numeric round trip is contractual here.
+        // Only the numeric round trip is contractual here.
         let numeric = wire_encode(&value).unwrap();
+        assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), numeric);
         assert_eq!(wire_decode::<FnCall>(&numeric).unwrap(), value);
     }
 }

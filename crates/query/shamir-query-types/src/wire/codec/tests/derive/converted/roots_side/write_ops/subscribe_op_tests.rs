@@ -1,7 +1,7 @@
 use crate::filter::{FieldId, Filter, IdPath};
 use crate::subscribe::{DeliverMode, EventMask, SubscribeOp, SubscriptionSource};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode};
 use crate::TableRef;
 
 fn filter_eq() -> Filter {
@@ -138,7 +138,6 @@ fn subscribe_op_exact_numeric_bytes_cover_defaults_and_holes() {
     // DeliverMode::Call remains deliberately unpinned there (no existing
     // exact CallOp golden supplies that payload), so it is not duplicated
     // here either.
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -169,7 +168,6 @@ fn subscribe_op_decodes_omitted_default_members_and_re_encodes_them() {
     .concat();
     assert_eq!(wire_encode(&decoded).unwrap(), canonical);
     assert_eq!(canonical.len(), 17);
-    assert!(!is_wire_mode());
 }
 
 fn source_events_delete() -> SubscriptionSource {
@@ -218,7 +216,6 @@ fn subscribe_op_from_version_u64_width_boundaries() {
         .concat();
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(wire_decode::<SubscribeOp>(&golden).unwrap(), value);
-        assert!(!is_wire_mode());
     }
 }
 
@@ -228,7 +225,6 @@ fn assert_rejected(bytes: &[u8], expected: Expected) {
         typed_error_contract::matches(&error, expected),
         "{bytes:02x?} gave {error:?}, expected {expected:?}"
     );
-    assert!(!is_wire_mode(), "wire mode must be restored after errors");
 }
 
 #[test]

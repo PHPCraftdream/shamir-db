@@ -1,5 +1,5 @@
 use crate::wire::codec::tests::derive::typed_error_contract::{matches, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode};
 use crate::write::{DVal, SetOp};
 use crate::TableRef;
 use shamir_collections::TMap;
@@ -47,9 +47,8 @@ fn set_op_exact_numeric_bytes_and_strict_dval_contract() {
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(golden.len(), len);
         assert_eq!(wire_decode::<SetOp>(golden).unwrap(), value);
-        assert!(rmp_serde::to_vec_named(&value).is_err());
-        assert!(rmp_serde::from_slice::<SetOp>(golden).is_err());
-        assert!(!is_wire_mode());
+        assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), golden);
+        assert_eq!(rmp_serde::from_slice::<SetOp>(golden).unwrap(), value);
     }
     assert_eq!(SET_PLAIN[0], 0x83);
     assert_eq!(SET_PLAIN[1], 0x00);
@@ -66,7 +65,6 @@ fn assert_rejected(bytes: &[u8], expected: Expected) {
         matches(&error, expected),
         "{bytes:02x?} gave {error:?}, expected {expected:?}"
     );
-    assert!(!is_wire_mode(), "wire mode must be restored after errors");
 }
 
 #[test]

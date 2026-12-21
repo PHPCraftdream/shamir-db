@@ -4,7 +4,6 @@ use crate::ops::subscription_wire::SubscriptionResultValue;
 use crate::ops::write::operand::DVal;
 use crate::read::core::field_path::OpSlot;
 use crate::read::ddl::DdlOpState;
-use crate::wire::codec::is_wire_mode;
 use serde::de::{Deserializer, Error as DeError, Visitor};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
@@ -252,12 +251,6 @@ fn decode_loop(bytes: &[u8]) -> Result<Vec<BTreeMap<OpSlot, QueryResult>>, Strin
 
 impl Serialize for QueryResultValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "query result values can only be serialized in wire mode",
-            ));
-        }
-
         match self {
             Self::Unresolved(_) | Self::UnresolvedRaw(_) => Err(serde::ser::Error::custom(
                 "unresolved query result values must be resolved before serialization",

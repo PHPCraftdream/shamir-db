@@ -1,13 +1,12 @@
 //! Read response row carrier.
 //!
-//! Untagged generic row payloads retain their named representation; the typed
-//! reply arm uses the pinned record-slot envelope in wire mode.
+//! Rows are numeric-only: the typed reply arm uses the pinned record-slot
+//! envelope, and every other shape is a strictly numeric row record.
 
 use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
-use num_bigint::BigInt;
 use serde::de::{self, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -16,18 +15,20 @@ use shamir_types::types::common::TMap;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
+use crate::read::filter::filter_enum::numeric_serde::NumericKeys;
 use crate::read::receipts::TypedReplyDto;
 use crate::read::OutputSlot;
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode};
 use crate::write::{DVal, InsertedRecord};
 
 struct TypedReplyPayload<'a>(&'a TypedReplyDto);
 
 /// Read response row.
 ///
-/// `Direct` is the canonical shape for all generic read-path and deserialized
-/// rows. `Inserted` carries write-result rows. `IdBytes` carries opaque
-/// id-keyed rows. `TypedReply` carries the strict record-slot reply DTO.
+/// `Direct` is the local engine read-path shape (not wire-serializable).
+/// `Inserted` carries write-result rows. `IdBytes` carries opaque id-keyed
+/// rows. `TypedReply` carries the strict record-slot reply DTO; numeric rows
+/// decode as `Full`, `Projection`, `Result` or `TypedReply`.
 #[derive(Debug)]
 pub enum QueryRecord {
     /// Projected row produced by the engine read path.
@@ -63,25 +64,21 @@ impl Clone for QueryRecord {
 impl Serialize for QueryRecord {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            QueryRecord::Direct(_) if is_wire_mode() => Err(serde::ser::Error::custom(
+            QueryRecord::Direct(_) => Err(serde::ser::Error::custom(
                 "Direct rows require numeric row encoding",
             )),
-            QueryRecord::Inserted(_) if is_wire_mode() => Err(serde::ser::Error::custom(
+            QueryRecord::Inserted(_) => Err(serde::ser::Error::custom(
                 "Inserted rows require numeric row encoding",
             )),
-            QueryRecord::IdBytes(_) if is_wire_mode() => Err(serde::ser::Error::custom(
+            QueryRecord::IdBytes(_) => Err(serde::ser::Error::custom(
                 "opaque id bytes are not numeric row records",
             )),
-            QueryRecord::Direct(value) => value.serialize(serializer),
-            QueryRecord::Inserted(record) => record.serialize(serializer),
-            QueryRecord::IdBytes(bytes) => bytes.serialize(serializer),
-            QueryRecord::TypedReply(reply) if is_wire_mode() => {
+            QueryRecord::TypedReply(reply) => {
                 let mut map = serializer.serialize_map(Some(1))?;
                 map.serialize_entry(&reply.reply_type_id().id(), &TypedReplyPayload(reply))?;
                 map.end()
             }
-            QueryRecord::TypedReply(reply) => reply.serialize_payload(serializer),
-            QueryRecord::Full(value, id) if is_wire_mode() => {
+            QueryRecord::Full(value, id) => {
                 if !valid_row_dval(value) {
                     return Err(serde::ser::Error::custom(
                         "write operand is not valid in a row value",
@@ -95,7 +92,7 @@ impl Serialize for QueryRecord {
                 let encoded = BinaryDValMapRef(value);
                 serialize_numeric_record(serializer, 22, &encoded, id.as_ref())
             }
-            QueryRecord::Projection(values, id) if is_wire_mode() => {
+            QueryRecord::Projection(values, id) => {
                 if values.values().any(|value| !valid_row_dval(value)) {
                     return Err(serde::ser::Error::custom(
                         "write operand is not valid in a row value",
@@ -103,7 +100,7 @@ impl Serialize for QueryRecord {
                 }
                 serialize_numeric_projection(serializer, values, id.as_ref())
             }
-            QueryRecord::Result(value, id) if is_wire_mode() => {
+            QueryRecord::Result(value, id) => {
                 if !valid_row_dval(value) {
                     return Err(serde::ser::Error::custom(
                         "write operand is not valid in a row value",
@@ -116,10 +113,6 @@ impl Serialize for QueryRecord {
                 }
                 serialize_numeric_record(serializer, 24, value, id.as_ref())
             }
-            QueryRecord::Full(value, _) | QueryRecord::Result(value, _) => {
-                value.serialize(serializer)
-            }
-            QueryRecord::Projection(values, _) => values.serialize(serializer),
         }
     }
 }
@@ -372,146 +365,75 @@ impl Serialize for TypedReplyPayload<'_> {
     }
 }
 
-struct QueryRecordVisitor {
-    wire_mode: bool,
-}
+struct QueryRecordVisitor;
 
 impl<'de> Visitor<'de> for QueryRecordVisitor {
     type Value = QueryRecord;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a QueryRecord (map/value or binary bytes)")
+        f.write_str("a numeric QueryRecord row envelope")
     }
 
-    fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<QueryRecord, E> {
-        if self.wire_mode {
-            return Err(E::custom("binary bytes are not numeric row records"));
-        }
-        Ok(QueryRecord::IdBytes(ByteBuf::from(bytes)))
+    fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<QueryRecord, E> {
+        Err(E::custom("binary bytes are not numeric row records"))
     }
 
-    fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<QueryRecord, E> {
-        if self.wire_mode {
-            return Err(E::custom("binary bytes are not numeric row records"));
-        }
-        Ok(QueryRecord::IdBytes(ByteBuf::from(bytes)))
+    fn visit_byte_buf<E: de::Error>(self, _: Vec<u8>) -> Result<QueryRecord, E> {
+        Err(E::custom("binary bytes are not numeric row records"))
     }
 
-    fn visit_bool<E: de::Error>(self, value: bool) -> Result<QueryRecord, E> {
-        if self.wire_mode {
-            return Err(E::custom("scalar is not a numeric row record"));
-        }
-        Ok(QueryRecord::Direct(QueryValue::Bool(value)))
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<QueryRecord, E> {
+        Err(E::custom("scalar is not a numeric row record"))
     }
 
-    fn visit_i64<E: de::Error>(self, value: i64) -> Result<QueryRecord, E> {
-        if self.wire_mode {
-            return Err(E::custom("scalar is not a numeric row record"));
-        }
-        Ok(QueryRecord::Direct(QueryValue::Int(value)))
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<QueryRecord, E> {
+        Err(E::custom("scalar is not a numeric row record"))
     }
 
-    fn visit_u64<E: de::Error>(self, value: u64) -> Result<QueryRecord, E> {
-        if self.wire_mode {
-            return Err(E::custom("scalar is not a numeric row record"));
-        }
-        if value <= i64::MAX as u64 {
-            Ok(QueryRecord::Direct(QueryValue::Int(value as i64)))
-        } else {
-            Ok(QueryRecord::Direct(QueryValue::Big(BigInt::from(value))))
-        }
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<QueryRecord, E> {
+        Err(E::custom("scalar is not a numeric row record"))
     }
 
-    fn visit_f64<E: de::Error>(self, value: f64) -> Result<QueryRecord, E> {
-        if self.wire_mode {
-            return Err(E::custom("scalar is not a numeric row record"));
-        }
-        if !value.is_finite() {
-            return Err(de::Error::custom("non-finite float in QueryRecord"));
-        }
-        Ok(QueryRecord::Direct(QueryValue::F64(value)))
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<QueryRecord, E> {
+        Err(E::custom("scalar is not a numeric row record"))
     }
 
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<QueryRecord, E> {
-        if self.wire_mode {
-            return Err(E::custom("scalar is not a numeric row record"));
-        }
-        Ok(QueryRecord::Direct(QueryValue::Str(value.to_owned())))
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<QueryRecord, E> {
+        Err(E::custom("scalar is not a numeric row record"))
     }
 
-    fn visit_string<E: de::Error>(self, value: String) -> Result<QueryRecord, E> {
-        if self.wire_mode {
-            return Err(E::custom("scalar is not a numeric row record"));
-        }
-        Ok(QueryRecord::Direct(QueryValue::Str(value)))
+    fn visit_string<E: de::Error>(self, _: String) -> Result<QueryRecord, E> {
+        Err(E::custom("scalar is not a numeric row record"))
     }
 
     fn visit_unit<E: de::Error>(self) -> Result<QueryRecord, E> {
-        if self.wire_mode {
-            return Err(E::custom("null is not a numeric row record"));
-        }
-        Ok(QueryRecord::Direct(QueryValue::Null))
+        Err(E::custom("null is not a numeric row record"))
     }
 
     fn visit_none<E: de::Error>(self) -> Result<QueryRecord, E> {
-        if self.wire_mode {
-            return Err(E::custom("null is not a numeric row record"));
-        }
-        Ok(QueryRecord::Direct(QueryValue::Null))
+        Err(E::custom("null is not a numeric row record"))
     }
 
     fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<QueryRecord, D::Error> {
         Deserialize::deserialize(deserializer)
     }
 
-    fn visit_seq<A: de::SeqAccess<'de>>(self, seq: A) -> Result<QueryRecord, A::Error> {
-        if self.wire_mode {
-            return Err(de::Error::custom("sequence is not a numeric row record"));
-        }
-        let value = QueryValue::deserialize(de::value::SeqAccessDeserializer::new(seq))?;
-        Ok(QueryRecord::Direct(value))
+    fn visit_seq<A: de::SeqAccess<'de>>(self, _: A) -> Result<QueryRecord, A::Error> {
+        Err(de::Error::custom("sequence is not a numeric row record"))
     }
 
     fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        if self.wire_mode {
-            let Some(QueryRecordMapKey::ReplyType(tag)) = map.next_key::<QueryRecordMapKey>()?
-            else {
-                return Err(de::Error::custom(
-                    "numeric row envelope requires an unsigned tag",
-                ));
-            };
-            return match tag {
-                22..=24 => numeric_record(tag, map),
-                0..=8 | 11 | 12 | 13 | 15 | 16 | 17 | 18 | 20 | 21 | 25 | 26 | 27 => {
-                    typed_reply_record(tag, map)
-                }
-                _ => Err(de::Error::custom(
-                    crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
-                )),
-            };
-        }
-        let Some(key) = map.next_key::<QueryRecordMapKey>()? else {
-            let value = QueryValue::deserialize(de::value::MapAccessDeserializer::new(map))?;
-            return Ok(QueryRecord::Direct(value));
+        let Some(QueryRecordMapKey::ReplyType(tag)) = map.next_key::<QueryRecordMapKey>()? else {
+            return Err(de::Error::custom(
+                "numeric row envelope requires an unsigned tag",
+            ));
         };
-        match key {
-            QueryRecordMapKey::Field(first_key) => direct_record_map(first_key, map),
-            QueryRecordMapKey::ReplyType(id) if self.wire_mode && matches!(id, 22..=24) => {
-                numeric_record(id, map)
+        match tag {
+            22..=24 => numeric_record(tag, map),
+            0..=8 | 11 | 12 | 13 | 15 | 16 | 17 | 18 | 20 | 21 | 25 | 26 | 27 => {
+                typed_reply_record(tag, map)
             }
-            QueryRecordMapKey::ReplyType(id)
-                if self.wire_mode
-                    && matches!(
-                        id,
-                        0..=8 | 11 | 12 | 13 | 15 | 16 | 17 | 18 | 20 | 21 | 25 | 26 | 27
-                    ) =>
-            {
-                typed_reply_record(id, map)
-            }
-            QueryRecordMapKey::ReplyType(_) if self.wire_mode => Err(de::Error::custom(
-                crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
-            )),
-            QueryRecordMapKey::ReplyType(_) => Err(de::Error::custom(
+            _ => Err(de::Error::custom(
                 crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
             )),
         }
@@ -652,22 +574,6 @@ impl<'de> Visitor<'de> for QueryRecordMapKeyVisitor {
     }
 }
 
-fn direct_record_map<'de, A: de::MapAccess<'de>>(
-    first_key: String,
-    mut map: A,
-) -> Result<QueryRecord, A::Error> {
-    let mut fields = shamir_types::types::common::new_map_wc(map.size_hint().unwrap_or(0));
-    let first_value = map.next_value::<QueryValue>()?;
-    fields.insert(first_key, first_value);
-    while let Some((key, value)) = map.next_entry::<String, QueryValue>()? {
-        if fields.contains_key(&key) {
-            return Err(de::Error::custom(format!("duplicate map key: {key:?}")));
-        }
-        fields.insert(key, value);
-    }
-    Ok(QueryRecord::Direct(QueryValue::Map(fields)))
-}
-
 fn typed_reply_record<'de, A: de::MapAccess<'de>>(
     id: u64,
     map: A,
@@ -713,9 +619,7 @@ impl<'de, A: de::MapAccess<'de>> de::MapAccess<'de> for ReplyTypeMapAccess<A> {
 
 impl<'de> Deserialize<'de> for QueryRecord {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        d.deserialize_any(QueryRecordVisitor {
-            wire_mode: is_wire_mode(),
-        })
+        NumericKeys::new(d).deserialize_any(QueryRecordVisitor)
     }
 }
 

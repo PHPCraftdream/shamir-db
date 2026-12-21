@@ -1,7 +1,9 @@
 //! [`BatchOp`] — the dispatch enum for all supported batch operations.
 
-use serde::de::{Deserializer, Error as DeError};
-use serde::ser::{Error as SerError, Serializer};
+use serde::de::{Deserializer, Error as DeError, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::ser::{SerializeMap, Serializer};
+use serde::{Deserialize, Serialize};
+use std::fmt;
 
 use crate::admin::types::schema_migration::SchemaMigrationAdminOp;
 use crate::admin::{
@@ -23,9 +25,13 @@ use crate::admin::{
 };
 use crate::auth::{CreateUserOp, DropUserOp, GrantRoleOp, RevokeRoleOp};
 use crate::call::CallOp;
+use crate::read::filter::filter_enum::numeric_serde::{NumericKeys, NumericValue};
 use crate::read::ReadQuery;
 use crate::subscribe::{SubscribeOp, UnsubscribeOp};
-use crate::wire::codec::WireCodec;
+use crate::wire::codec::entry::{context_member, context_member_error};
+use crate::wire::codec::external_enum::{
+    EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
+};
 use crate::wire::CursorId;
 use crate::write::{DeleteOp, InsertOp, SetOp, UpdateOp};
 
@@ -34,17 +40,10 @@ use crate::batch::sub_batch_op::SubBatchOp;
 
 /// Batch operation - can be a read or a write operation.
 ///
-/// Untrusted request bytes must arrive under the numeric wire codec: the
-/// named surface of this DTO is removed (field-id-wire §§3/§14), so both
-/// named-mode directions refuse with a static diagnostic before any typed
-/// value is produced. Detected by unique numeric key in the wire map:
-/// - `from` → Read
-/// - `insert_into` → Insert
-/// - `update` → Update (has `set` field too, but `update` is the discriminator)
-/// - `set` (without `update`) → Set (upsert)
-/// - `delete_from` → Delete
-#[derive(Debug, Clone, PartialEq, WireCodec)]
-#[wire_codec(crate = "crate", named_with = "named_form")]
+/// Untrusted request bytes are accepted only through the numeric wire
+/// grammar (field-id-wire §§3/§14): each variant is a one-entry map
+/// `{unsigned id: payload}` and named keys are refused statically.
+#[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)] // dispatch enum: rarely on the stack; boxing cascades through the engine
 pub enum BatchOp {
     /// Read query (SELECT).
@@ -237,21 +236,290 @@ pub enum BatchOp {
     ResetShapeStats(ResetShapeStatsReq),
 }
 
-mod named_form {
-    use super::*;
+/// Numeric-only serde for [`BatchOp`]: the single table below fixes the
+/// variant ids, payloads, encode/decode arms and visitor so ids and order
+/// cannot drift (field-id-wire §§3/§14).
+macro_rules! batch_op_table {
+    ($( $id:literal => $variant:ident ( $payload:ty ) ),+ $(,)?) => {
+        impl Serialize for BatchOp {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                match self {
+                    $(
+                        BatchOp::$variant(value) => {
+                            let mut map = serializer.serialize_map(Some(1))?;
+                            map.serialize_entry(&$id, &NumericValue(value))?;
+                            map.end()
+                        }
+                    )+
+                }
+            }
+        }
 
-    /// Design §§3/§14 forbid named request/reply paths; the typed batch
-    /// dispatch accepts only the numeric wire codec. The macro has no
-    /// configuration to drop the named branch, so the handwritten named
-    /// module refuses statically in both directions (no untrusted echo).
-    const NAMED_SURFACE_REMOVED: &str =
-        "BatchOp requires the numeric wire codec; the named surface is removed";
+        /// Strict unsigned numeric identifier of a [`BatchOp`] variant.
+        struct BatchOpId(u64);
 
-    pub fn serialize<S: Serializer>(_value: &BatchOp, _serializer: S) -> Result<S::Ok, S::Error> {
-        Err(SerError::custom(NAMED_SURFACE_REMOVED))
-    }
+        impl<'de> Deserialize<'de> for BatchOpId {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct IdVisitor;
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(_deserializer: D) -> Result<BatchOp, D::Error> {
-        Err(DeError::custom(NAMED_SURFACE_REMOVED))
-    }
+                impl<'de> Visitor<'de> for IdVisitor {
+                    type Value = BatchOpId;
+
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("an unsigned enum id")
+                    }
+
+                    fn visit_u8<E: DeError>(self, v: u8) -> Result<Self::Value, E> {
+                        self.visit_u64(u64::from(v))
+                    }
+
+                    fn visit_u16<E: DeError>(self, v: u16) -> Result<Self::Value, E> {
+                        self.visit_u64(u64::from(v))
+                    }
+
+                    fn visit_u32<E: DeError>(self, v: u32) -> Result<Self::Value, E> {
+                        self.visit_u64(u64::from(v))
+                    }
+
+                    fn visit_u64<E: DeError>(self, id: u64) -> Result<Self::Value, E> {
+                        Ok(BatchOpId(id))
+                    }
+
+                    fn visit_i8<E: DeError>(self, _: i8) -> Result<Self::Value, E> {
+                        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                    }
+
+                    fn visit_i16<E: DeError>(self, _: i16) -> Result<Self::Value, E> {
+                        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                    }
+
+                    fn visit_i32<E: DeError>(self, _: i32) -> Result<Self::Value, E> {
+                        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                    }
+
+                    fn visit_i64<E: DeError>(self, _: i64) -> Result<Self::Value, E> {
+                        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                    }
+
+                    fn visit_i128<E: DeError>(self, _: i128) -> Result<Self::Value, E> {
+                        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                    }
+
+                    fn visit_str<E: DeError>(self, _: &str) -> Result<Self::Value, E> {
+                        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                    }
+
+                    fn visit_borrowed_str<E: DeError>(self, _: &'de str) -> Result<Self::Value, E> {
+                        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                    }
+
+                    fn visit_string<E: DeError>(self, _: String) -> Result<Self::Value, E> {
+                        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                    }
+
+                    fn visit_bytes<E: DeError>(self, _: &[u8]) -> Result<Self::Value, E> {
+                        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                    }
+
+                    fn visit_borrowed_bytes<E: DeError>(self, _: &'de [u8]) -> Result<Self::Value, E> {
+                        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                    }
+
+                    fn visit_byte_buf<E: DeError>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                    }
+                }
+
+                deserializer.deserialize_identifier(IdVisitor)
+            }
+        }
+
+        struct BatchOpVisitor;
+
+        impl<'de> Visitor<'de> for BatchOpVisitor {
+            type Value = BatchOp;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("unsigned enum id or one-entry map")
+            }
+
+            fn visit_u64<E: DeError>(self, id: u64) -> Result<Self::Value, E> {
+                match id {
+                    $(
+                        // Bare payload id: the variant has a payload, so the
+                        // one-entry map wrapper is required.
+                        $id => Err(context_member_error(
+                            "BatchOp",
+                            id,
+                            Some(stringify!($variant)),
+                            EXTERNAL_ENUM_INVALID_SHAPE,
+                        )),
+                    )+
+                    _ => Err(context_member_error(
+                        "BatchOp",
+                        id,
+                        None,
+                        EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                    )),
+                }
+            }
+
+            fn visit_i8<E: DeError>(self, _: i8) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+
+            fn visit_i16<E: DeError>(self, _: i16) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+
+            fn visit_i32<E: DeError>(self, _: i32) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+
+            fn visit_i64<E: DeError>(self, _: i64) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+
+            fn visit_i128<E: DeError>(self, _: i128) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let id = match map.next_key::<BatchOpId>()? {
+                    Some(BatchOpId(id)) => id,
+                    None => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE)),
+                };
+                let op = match id {
+                    $(
+                        $id => map
+                            .next_value::<$payload>()
+                            .map(BatchOp::$variant)
+                            .map_err(|error| {
+                                context_member("BatchOp", id, Some(stringify!($variant)), error)
+                            })?,
+                    )+
+                    _ => {
+                        return Err(context_member_error(
+                            "BatchOp",
+                            id,
+                            None,
+                            EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                        ))
+                    }
+                };
+                if map.next_key::<IgnoredAny>()?.is_some() {
+                    return Err(context_member_error(
+                        "BatchOp",
+                        id,
+                        None,
+                        EXTERNAL_ENUM_MULTIPLE_ENTRIES,
+                    ));
+                }
+                Ok(op)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+
+            fn visit_bool<E: DeError>(self, _: bool) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+
+            fn visit_f32<E: DeError>(self, _: f32) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+
+            fn visit_f64<E: DeError>(self, _: f64) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+
+            fn visit_char<E: DeError>(self, _: char) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+
+            fn visit_str<E: DeError>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+
+            fn visit_borrowed_str<E: DeError>(self, _: &'de str) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+
+            fn visit_string<E: DeError>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+
+            fn visit_bytes<E: DeError>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+
+            fn visit_borrowed_bytes<E: DeError>(self, _: &'de [u8]) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+
+            fn visit_byte_buf<E: DeError>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+
+            fn visit_unit<E: DeError>(self) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+
+            fn visit_none<E: DeError>(self) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+        }
+
+        impl<'de> Deserialize<'de> for BatchOp {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                NumericKeys::new(deserializer).deserialize_any(BatchOpVisitor)
+            }
+        }
+    };
 }
+
+batch_op_table!(
+    0 => Read(ReadQuery), 1 => Insert(InsertOp), 2 => Update(UpdateOp), 3 => Set(SetOp),
+    4 => Delete(DeleteOp), 5 => CreateDb(CreateDbOp), 6 => DropDb(DropDbOp),
+    7 => CreateRepo(CreateRepoOp), 8 => DropRepo(DropRepoOp), 9 => RenameRepo(RenameRepoOp),
+    10 => AlterRepo(AlterRepoOp), 11 => RenameDb(RenameDbOp), 12 => CreateTable(CreateTableOp),
+    13 => DropTable(DropTableOp), 14 => RenameTable(RenameTableOp), 15 => CreateIndex(CreateIndexOp),
+    16 => DropIndex(DropIndexOp), 17 => RenameIndex(RenameIndexOp),
+    18 => SetBufferConfig(SetBufferConfigOp), 19 => GetBufferConfig(GetBufferConfigOp),
+    20 => AlterBufferConfig(AlterBufferConfigOp), 21 => List(ListOp),
+    22 => StartMigration(StartMigrationOp), 23 => CommitMigration(CommitMigrationOp),
+    24 => RollbackMigration(RollbackMigrationOp), 25 => MigrationStatus(MigrationStatusOp),
+    26 => CreateUser(CreateUserOp), 27 => DropUser(DropUserOp), 28 => GrantRole(GrantRoleOp),
+    29 => RevokeRole(RevokeRoleOp), 30 => Chmod(ChmodOp), 31 => Chown(ChownOp), 32 => Chgrp(ChgrpOp),
+    33 => CreateGroup(CreateGroupOp), 34 => DropGroup(DropGroupOp), 35 => RenameGroup(RenameGroupOp),
+    36 => AddGroupMember(AddGroupMemberOp), 37 => RemoveGroupMember(RemoveGroupMemberOp),
+    38 => AccessTree(AccessTreeOp), 39 => CreateFunction(CreateFunctionOp),
+    40 => DropFunction(DropFunctionOp), 41 => RenameFunction(RenameFunctionOp),
+    42 => DescribeFunction(DescribeFunctionOp), 43 => ExportFunction(ExportFunctionOp),
+    44 => CheckFunction(CheckFunctionOp), 45 => AlterFunction(AlterFunctionOp),
+    46 => CreateValidator(CreateValidatorOp), 47 => DropValidator(DropValidatorOp),
+    48 => RenameValidator(RenameValidatorOp), 49 => BindValidator(BindValidatorOp),
+    50 => UnbindValidator(UnbindValidatorOp), 51 => ListValidators(ListValidatorsOp),
+    52 => SetTableSchema(SetTableSchemaOp), 53 => AddSchemaRule(AddSchemaRuleOp),
+    54 => RemoveSchemaRule(RemoveSchemaRuleOp), 55 => GetTableSchema(GetTableSchemaOp),
+    56 => DescribeTable(DescribeTableOp), 57 => DescribeRepo(DescribeRepoOp),
+    58 => CreateFunctionFolder(CreateFunctionFolderOp),
+    59 => RenameFunctionFolder(RenameFunctionFolderOp), 60 => InternerDump(InternerDumpOp),
+    61 => InternerTouch(InternerTouchOp), 62 => PurgeHistory(PurgeHistoryOp),
+    63 => SetRetention(SetRetentionOp), 64 => ChangesSince(ChangesSinceOp), 65 => Call(CallOp),
+    66 => Batch(SubBatchOp), 67 => ForEach(ForEachOp), 68 => Subscribe(SubscribeOp),
+    69 => Unsubscribe(UnsubscribeOp), 70 => CreateReplicationProfile(CreateReplicationProfileOp),
+    71 => DropReplicationProfile(DropReplicationProfileOp),
+    72 => CreatePublication(CreatePublicationOp), 73 => DropPublication(DropPublicationOp),
+    74 => CreateSubscription(CreateSubscriptionOp), 75 => DropSubscription(DropSubscriptionOp),
+    76 => AlterSubscription(AlterSubscriptionOp), 77 => ListPublications(ListPublicationsOp),
+    78 => ListSubscriptions(ListSubscriptionsOp), 79 => ReplicationStatus(ReplicationStatusOp),
+    80 => ApplicationSchema(SchemaMigrationAdminOp), 81 => StartBackup(StartBackupOp),
+    82 => BackupStatus(BackupStatusOp), 83 => CancelBackup(CancelBackupOp),
+    84 => ListActivity(ListActivityReq), 85 => StartExport(StartExportOp),
+    86 => ExportStatus(ExportStatusOp), 87 => CancelExport(CancelExportOp),
+    88 => CancelRequest(RequestExecId), 89 => CancelTx(u64),
+    90 => CancelCursorAdmin(CursorId), 91 => ListShapeStats(ListShapeStatsReq),
+    92 => ResetShapeStats(ResetShapeStatsReq),
+);

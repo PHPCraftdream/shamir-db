@@ -234,8 +234,14 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
     ]
 }
 
+const UNKNOWN_EQ_FIELD_PROBE: &[u8] = &[
+    0x81, 0x00, // {0: Eq payload}
+    0x83, // payload map with three entries — member 2 does not exist for Eq
+    0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x01,
+];
+
 #[test]
-fn all_filter_ids_have_numeric_prefix_and_named_refusal() {
+fn all_filter_ids_have_numeric_prefix_and_numeric_parity() {
     let cases = cases();
     assert_eq!(cases.len(), 27);
     for (sample, id, name) in cases {
@@ -246,12 +252,12 @@ fn all_filter_ids_have_numeric_prefix_and_named_refusal() {
             numeric_round_trip, sample,
             "numeric round trip for {id} ({name})"
         );
-        assert!(
-            rmp_serde::to_vec_named(&sample).is_err(),
-            "Filter must refuse named serialization for {id} ({name})"
+        assert_eq!(
+            rmp_serde::to_vec_named(&sample).unwrap(),
+            numeric,
+            "direct numeric serialization must equal wire bytes for {id} ({name})"
         );
     }
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
@@ -332,7 +338,6 @@ fn filter_variants_match_complete_hand_derived_wire_bytes() {
         assert_eq!(wire_encode(&sample).unwrap(), golden);
         assert_eq!(wire_decode::<Filter>(golden).unwrap(), sample);
     }
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 fn assert_filter_error(bytes: &[u8], expected: Expected) {
@@ -376,30 +381,33 @@ fn filter_has_filter_specific_typed_error_contract() {
     assert_filter_error(&[0xc0], Expected::InvalidShape);
     assert_filter_error(&[0x00], Expected::InvalidShape);
     assert_filter_error(&[0x81, 0x01, 0x81, 0x00, 0xa1, b'x'], Expected::Decode);
+    // An unknown numeric payload member exercises deny_unknown_fields.
+    assert!(wire_decode::<Filter>(UNKNOWN_EQ_FIELD_PROBE).is_err());
     assert!(matches!(
         wire_decode::<Filter>(&[0x81, 0x00, 0x92, 0x90, 0xc0]),
         Err(StrictIdsError::PositionalStruct)
     ));
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
-fn filter_named_serialization_refuses_field_paths() {
-    // Numeric-only Filter must refuse even in a mixed named parent tree.
+fn filter_serializes_field_paths_numerically_and_refuses_named_frames() {
+    // Numeric-only Filter serializes identically on every channel.
     let sample = Filter::Eq {
         field: crate::read::FieldTarget::Source(
             IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
         ),
         value: FilterValue::String("y".into()),
     };
-    assert!(rmp_serde::to_vec_named(&sample).is_err());
+    assert_eq!(
+        rmp_serde::to_vec_named(&sample).unwrap(),
+        wire_encode(&sample).unwrap()
+    );
     // The legacy named source-map form is refused by the strict wire decoder.
     assert!(wire_decode::<Filter>(&[
         0x83, 0xa2, b'o', b'p', 0xa2, b'e', b'q', 0xa5, b'f', b'i', b'e', b'l', b'd', 0x91, 0xa1,
         b'x', 0xa5, b'v', b'a', b'l', b'u', b'e', 0x01,
     ])
     .is_err());
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
@@ -435,7 +443,6 @@ fn filter_exhaustive_variant_match_is_pinned() {
             Filter::Computed { .. } => 26,
         };
     }
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
@@ -460,5 +467,4 @@ fn filter_validation_rejects_only_one_level_beyond_limit_after_decode() {
     let over_bytes = wire_encode(&over_limit).unwrap();
     let decoded_over: Filter = wire_decode(&over_bytes).unwrap();
     assert!(crate::read::filter::check_filter_depth(&decoded_over).is_err());
-    assert!(!crate::wire::codec::is_wire_mode());
 }

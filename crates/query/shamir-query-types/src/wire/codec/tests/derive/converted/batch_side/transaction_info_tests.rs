@@ -1,5 +1,5 @@
 use crate::batch::{TransactionInfo, TransactionStatus, VisibilityPendingReason, VisibilityState};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 // Numeric populates every optional slot so the golden covers ids 2-7; visibility stays None.
 // WireFault encodes in wire mode as the one-entry map {0: code} (design §15).
@@ -54,7 +54,6 @@ fn transaction_info_numeric_drift_oracle_covers_all_serialized_fields() {
         wire_decode::<TransactionInfo>(POPULATED_NUMERIC).unwrap(),
         value
     );
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -97,19 +96,11 @@ fn transaction_info_numeric_decoder_rejects_malformed_fields_and_validation() {
             wire_decode::<TransactionInfo>(bytes),
             Err(StrictIdsError::Decode(_))
         ));
-        assert!(
-            !is_wire_mode(),
-            "wire mode must be restored after decode errors"
-        );
     }
     assert!(matches!(
         wire_decode::<TransactionInfo>(&positional),
         Err(StrictIdsError::PositionalStruct)
     ));
-    assert!(
-        !is_wire_mode(),
-        "wire mode must be restored after positional errors"
-    );
 
     // TransactionInfo.Fields is permissive: unknown numeric ids are ignored.
     let unknown_id = [0x83, 0x00, 0x01, 0x01, 0x01, 0x09, 0xc0];
@@ -117,14 +108,12 @@ fn transaction_info_numeric_decoder_rejects_malformed_fields_and_validation() {
         wire_decode::<TransactionInfo>(&unknown_id).unwrap(),
         minimal()
     );
-    assert!(!is_wire_mode());
 
     let trailing = [0x83, 0x00, 0x01, 0x01, 0x01, 0x07, 0xc3, 0xff];
     assert!(matches!(
         wire_decode::<TransactionInfo>(&trailing),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
 
     // The indeterminate reason and version rules, plus a committed frame that
     // carries a `reason` (committed must have no `reason`).
@@ -144,10 +133,6 @@ fn transaction_info_numeric_decoder_rejects_malformed_fields_and_validation() {
             wire_decode::<TransactionInfo>(bytes),
             Err(StrictIdsError::Decode(_))
         ));
-        assert!(
-            !is_wire_mode(),
-            "wire mode must be restored after validation errors"
-        );
     }
 }
 
@@ -231,5 +216,4 @@ fn transaction_info_numeric_visibility_field_keeps_id_eight() {
         wire_decode::<TransactionInfo>(&pending_numeric).unwrap(),
         pending
     );
-    assert!(!is_wire_mode());
 }

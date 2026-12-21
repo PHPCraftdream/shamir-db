@@ -12,7 +12,10 @@ use std::fmt;
 use rmpv::Value as RmpvValue;
 
 use crate::filter::{Filter, FilterValue};
+use crate::read::filter::filter_enum::numeric_serde::NumericKeys;
 use crate::read::FieldTarget;
+use crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER;
+use crate::wire::codec::serialize_indexed;
 use crate::write::insert_conflict::InsertConflict;
 use crate::write::operand::{deserialize_write_dval, serialize_write_dval};
 use crate::TableRef;
@@ -104,8 +107,7 @@ impl From<ReturningFieldsRepr> for InsertSelect {
 // ============================================================================
 
 /// Mode for returning records from UPDATE operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UpdateReturnMode {
     /// Return all records that matched the filter.
     All,
@@ -116,6 +118,104 @@ pub enum UpdateReturnMode {
 
     /// Return only records that matched but were not changed.
     Unchanged,
+}
+
+impl Serialize for UpdateReturnMode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(match self {
+            UpdateReturnMode::All => 0,
+            UpdateReturnMode::Changed => 1,
+            UpdateReturnMode::Unchanged => 2,
+        })
+    }
+}
+
+struct UpdateReturnModeVisitor;
+
+impl<'de> Visitor<'de> for UpdateReturnModeVisitor {
+    type Value = UpdateReturnMode;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("numeric update return mode identifier 0..=2")
+    }
+
+    fn visit_u8<E: serde::de::Error>(self, value: u8) -> Result<Self::Value, E> {
+        self.visit_u64(u64::from(value))
+    }
+
+    fn visit_u16<E: serde::de::Error>(self, value: u16) -> Result<Self::Value, E> {
+        self.visit_u64(u64::from(value))
+    }
+
+    fn visit_u32<E: serde::de::Error>(self, value: u32) -> Result<Self::Value, E> {
+        self.visit_u64(u64::from(value))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        match value {
+            0 => Ok(UpdateReturnMode::All),
+            1 => Ok(UpdateReturnMode::Changed),
+            2 => Ok(UpdateReturnMode::Unchanged),
+            _ => Err(E::custom("unknown update return mode identifier")),
+        }
+    }
+
+    fn visit_u128<E: serde::de::Error>(self, value: u128) -> Result<Self::Value, E> {
+        match u64::try_from(value) {
+            Ok(value) => self.visit_u64(value),
+            Err(_) => Err(E::custom("unknown update return mode identifier")),
+        }
+    }
+
+    fn visit_i8<E: serde::de::Error>(self, _: i8) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+    }
+
+    fn visit_i16<E: serde::de::Error>(self, _: i16) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+    }
+
+    fn visit_i32<E: serde::de::Error>(self, _: i32) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+    }
+
+    fn visit_i128<E: serde::de::Error>(self, _: i128) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+    }
+
+    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+    }
+
+    fn visit_borrowed_str<E: serde::de::Error>(self, _: &'de str) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+    }
+
+    fn visit_string<E: serde::de::Error>(self, _: String) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+    }
+
+    fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+    }
+
+    fn visit_borrowed_bytes<E: serde::de::Error>(self, _: &'de [u8]) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+    }
+
+    fn visit_byte_buf<E: serde::de::Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+    }
+}
+
+impl<'de> Deserialize<'de> for UpdateReturnMode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(UpdateReturnModeVisitor)
+    }
 }
 
 /// Configuration for selecting results from UPDATE operation.
@@ -140,11 +240,13 @@ impl Serialize for UpdateSelect {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             fields: &'a Option<Vec<FieldTarget>>,
         }
-        Repr {
-            return_mode: self.return_mode,
-            fields: &self.fields,
-        }
-        .serialize(serializer)
+        serialize_indexed(
+            &Repr {
+                return_mode: self.return_mode,
+                fields: &self.fields,
+            },
+            serializer,
+        )
     }
 }
 
@@ -185,10 +287,12 @@ impl Serialize for DeleteSelect {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             fields: &'a Option<Vec<FieldTarget>>,
         }
-        Repr {
-            fields: &self.fields,
-        }
-        .serialize(serializer)
+        serialize_indexed(
+            &Repr {
+                fields: &self.fields,
+            },
+            serializer,
+        )
     }
 }
 
@@ -213,28 +317,30 @@ impl Serialize for InsertSelect {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             fields: &'a Option<Vec<FieldTarget>>,
         }
-        Repr {
-            fields: &self.fields,
-        }
-        .serialize(serializer)
+        serialize_indexed(
+            &Repr {
+                fields: &self.fields,
+            },
+            serializer,
+        )
     }
 }
 
 impl<'de> Deserialize<'de> for UpdateSelect {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        UpdateSelectRepr::deserialize(deserializer).map(Self::from)
+        UpdateSelectRepr::deserialize(NumericKeys::new(deserializer)).map(Self::from)
     }
 }
 
 impl<'de> Deserialize<'de> for DeleteSelect {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        ReturningFieldsRepr::deserialize(deserializer).map(Self::from)
+        ReturningFieldsRepr::deserialize(NumericKeys::new(deserializer)).map(Self::from)
     }
 }
 
 impl<'de> Deserialize<'de> for InsertSelect {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        ReturningFieldsRepr::deserialize(deserializer).map(Self::from)
+        ReturningFieldsRepr::deserialize(NumericKeys::new(deserializer)).map(Self::from)
     }
 }
 
@@ -516,6 +622,15 @@ fn valid_template_top_level_operand(value: &FilterValue) -> bool {
 
 struct IndexedInsertValue<'a, T>(&'a T);
 
+/// Serializes a DVal through the write-slot rules (no reflective keys).
+struct WriteDValField<'a>(&'a crate::write::DVal);
+
+impl Serialize for WriteDValField<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_write_dval(self.0, serializer)
+    }
+}
+
 impl<T: Serialize> Serialize for IndexedInsertValue<'_, T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         crate::wire::codec::serialize_indexed(self.0, serializer)
@@ -524,11 +639,6 @@ impl<T: Serialize> Serialize for IndexedInsertValue<'_, T> {
 
 impl Serialize for InsertOp {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !crate::wire::codec::is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "InsertOp requires numeric wire encoding",
-            ));
-        }
         for record in &self.records_idmsgpack {
             validate_insert_record(record).map_err(serde::ser::Error::custom)?;
         }
@@ -584,6 +694,45 @@ impl<'de> Deserialize<'de> for InsertOpKey {
                     .map(InsertOpKey)
                     .map_err(|_| E::custom("invalid InsertOp member id"))
             }
+            fn visit_i8<E: serde::de::Error>(self, _: i8) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i16<E: serde::de::Error>(self, _: i16) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i32<E: serde::de::Error>(self, _: i32) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i128<E: serde::de::Error>(self, _: i128) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                _: &'de str,
+            ) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_string<E: serde::de::Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_borrowed_bytes<E: serde::de::Error>(
+                self,
+                _: &'de [u8],
+            ) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_byte_buf<E: serde::de::Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
         }
         deserializer.deserialize_identifier(KeyVisitor)
     }
@@ -591,11 +740,6 @@ impl<'de> Deserialize<'de> for InsertOpKey {
 
 impl<'de> Deserialize<'de> for InsertOp {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !crate::wire::codec::is_wire_mode() {
-            return Err(serde::de::Error::custom(
-                "InsertOp requires numeric wire encoding",
-            ));
-        }
         struct InsertOpVisitor;
         impl<'de> Visitor<'de> for InsertOpVisitor {
             type Value = InsertOp;
@@ -637,29 +781,22 @@ impl<'de> Deserialize<'de> for InsertOp {
                 ))
             }
         }
-        deserializer.deserialize_map(InsertOpVisitor)
+        NumericKeys::new(deserializer).deserialize_map(InsertOpVisitor)
     }
 }
 
 /// Update operation - updates records matching a filter.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UpdateOp {
     /// Target table (optionally qualified with repo).
     pub update: TableRef,
 
     /// Filter condition (all records if omitted).
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "where")]
     pub where_clause: Option<Filter>,
 
-    #[serde(
-        serialize_with = "serialize_write_dval",
-        deserialize_with = "deserialize_write_dval"
-    )]
     pub set: crate::write::DVal,
 
     /// Optional select configuration for returning updated records.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub select: Option<UpdateSelect>,
 
     /// Optimistic concurrency control: when `Some(v)`, every row this
@@ -674,8 +811,55 @@ pub struct UpdateOp {
     /// Combined with the existing SSI read-set contour (the executor
     /// registers each matched key as a tx read at `expected_version`), this
     /// closes the race window between the check and commit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename = "UpdateOp", deny_unknown_fields)]
+struct UpdateOpRepr {
+    update: TableRef,
+    #[serde(default, rename = "where")]
+    where_clause: Option<Filter>,
+    #[serde(deserialize_with = "deserialize_write_dval")]
+    set: crate::write::DVal,
+    #[serde(default)]
+    select: Option<UpdateSelect>,
+    #[serde(default)]
+    expected_version: Option<u64>,
+}
+
+impl<'de> Deserialize<'de> for UpdateOp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        UpdateOpRepr::deserialize(NumericKeys::new(deserializer)).map(|repr| UpdateOp {
+            update: repr.update,
+            where_clause: repr.where_clause,
+            set: repr.set,
+            select: repr.select,
+            expected_version: repr.expected_version,
+        })
+    }
+}
+
+impl Serialize for UpdateOp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let member_count = 2
+            + usize::from(self.where_clause.is_some())
+            + usize::from(self.select.is_some())
+            + usize::from(self.expected_version.is_some());
+        let mut map = serializer.serialize_map(Some(member_count))?;
+        map.serialize_entry(&0u64, &self.update)?;
+        if let Some(where_clause) = &self.where_clause {
+            map.serialize_entry(&1u64, where_clause)?;
+        }
+        map.serialize_entry(&2u64, &WriteDValField(&self.set))?;
+        if let Some(select) = &self.select {
+            map.serialize_entry(&3u64, select)?;
+        }
+        if let Some(expected_version) = &self.expected_version {
+            map.serialize_entry(&4u64, expected_version)?;
+        }
+        map.end()
+    }
 }
 
 /// Set operation - upsert by key (update if exists, insert if not).
@@ -685,48 +869,105 @@ pub struct UpdateOp {
 /// `ConflictAction::Select`, a concurrent commit-time unique violation on
 /// the upsert key inside an implicit batch is retried (re-run merges into
 /// the committed row); explicit transactions surface `unique_violation`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SetOp {
     /// Target table (optionally qualified with repo).
     pub set: TableRef,
 
     /// Key to match (id or unique field, format-agnostic).
-    #[serde(
-        serialize_with = "serialize_write_dval",
-        deserialize_with = "deserialize_write_dval"
-    )]
     pub key: crate::write::DVal,
 
     /// Value to set (merged with existing on update, format-agnostic).
-    #[serde(
-        serialize_with = "serialize_write_dval",
-        deserialize_with = "deserialize_write_dval"
-    )]
     pub value: crate::write::DVal,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename = "SetOp", deny_unknown_fields)]
+struct SetOpRepr {
+    set: TableRef,
+    #[serde(deserialize_with = "deserialize_write_dval")]
+    key: crate::write::DVal,
+    #[serde(deserialize_with = "deserialize_write_dval")]
+    value: crate::write::DVal,
+}
+
+impl<'de> Deserialize<'de> for SetOp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        SetOpRepr::deserialize(NumericKeys::new(deserializer)).map(|repr| SetOp {
+            set: repr.set,
+            key: repr.key,
+            value: repr.value,
+        })
+    }
+}
+
+impl Serialize for SetOp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry(&0u64, &self.set)?;
+        map.serialize_entry(&1u64, &WriteDValField(&self.key))?;
+        map.serialize_entry(&2u64, &WriteDValField(&self.value))?;
+        map.end()
+    }
+}
+
 /// Delete operation - deletes records matching a filter.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DeleteOp {
     /// Target table (optionally qualified with repo).
     pub delete_from: TableRef,
 
     /// Filter condition (required for safety).
-    #[serde(rename = "where")]
     pub where_clause: Filter,
 
     /// Optional RETURNING configuration. When `None`, no rows are returned
     /// (only `affected`). When `Some`, the matched-and-deleted rows are
     /// returned, optionally restricted to a field projection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub select: Option<DeleteSelect>,
 
     /// Optimistic concurrency control — see [`UpdateOp::expected_version`].
     /// Same semantics: when `Some(v)`, every matched row must currently be
     /// at version `v` or the whole delete aborts with `version_conflict`
     /// and no row is removed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename = "DeleteOp", deny_unknown_fields)]
+struct DeleteOpRepr {
+    delete_from: TableRef,
+    #[serde(rename = "where")]
+    where_clause: Filter,
+    #[serde(default)]
+    select: Option<DeleteSelect>,
+    #[serde(default)]
+    expected_version: Option<u64>,
+}
+
+impl<'de> Deserialize<'de> for DeleteOp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        DeleteOpRepr::deserialize(NumericKeys::new(deserializer)).map(|repr| DeleteOp {
+            delete_from: repr.delete_from,
+            where_clause: repr.where_clause,
+            select: repr.select,
+            expected_version: repr.expected_version,
+        })
+    }
+}
+
+impl Serialize for DeleteOp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let member_count =
+            2 + usize::from(self.select.is_some()) + usize::from(self.expected_version.is_some());
+        let mut map = serializer.serialize_map(Some(member_count))?;
+        map.serialize_entry(&0u64, &self.delete_from)?;
+        map.serialize_entry(&1u64, &self.where_clause)?;
+        if let Some(select) = &self.select {
+            map.serialize_entry(&2u64, select)?;
+        }
+        if let Some(expected_version) = &self.expected_version {
+            map.serialize_entry(&3u64, expected_version)?;
+        }
+        map.end()
+    }
 }

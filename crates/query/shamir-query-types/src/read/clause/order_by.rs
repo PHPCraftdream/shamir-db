@@ -7,7 +7,6 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::read::FieldTarget;
-use crate::wire::codec::is_wire_mode;
 
 /// ORDER BY clause
 #[derive(Debug, Clone, PartialEq)]
@@ -39,11 +38,6 @@ impl OrderBy {
 
 impl Serialize for OrderBy {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "OrderBy requires numeric wire encoding",
-            ));
-        }
         let mut map = serializer.serialize_map(Some(1))?;
         map.serialize_entry(&0u8, &self.items)?;
         map.end()
@@ -52,11 +46,6 @@ impl Serialize for OrderBy {
 
 impl<'de> Deserialize<'de> for OrderBy {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(serde::de::Error::custom(
-                "OrderBy requires numeric wire decoding",
-            ));
-        }
         struct OrderByVisitor;
         impl<'de> Visitor<'de> for OrderByVisitor {
             type Value = OrderBy;
@@ -140,11 +129,6 @@ impl OrderByItem {
 
 impl Serialize for OrderByItem {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "OrderByItem requires numeric wire encoding",
-            ));
-        }
         let len = if self.nulls.is_some() { 3 } else { 2 };
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry(&0u8, &self.field)?;
@@ -158,11 +142,6 @@ impl Serialize for OrderByItem {
 
 impl<'de> Deserialize<'de> for OrderByItem {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(serde::de::Error::custom(
-                "OrderByItem requires numeric wire decoding",
-            ));
-        }
         struct ItemVisitor;
         impl<'de> Visitor<'de> for ItemVisitor {
             type Value = OrderByItem;

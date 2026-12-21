@@ -32,7 +32,7 @@ const PREFIXED_ID: &[u8] = &[
 ];
 
 #[test]
-fn corrupt_record_ref_exact_bytes_round_trip_and_named_form() {
+fn corrupt_record_ref_exact_bytes_round_trip_and_plain_serde() {
     let zero = CorruptRecordRef {
         table: "users".into(),
         id: RecordId([0u8; 16]),

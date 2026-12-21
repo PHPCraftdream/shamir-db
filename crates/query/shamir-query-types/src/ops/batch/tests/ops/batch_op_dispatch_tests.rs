@@ -225,21 +225,14 @@ fn numeric_wire_refuses_named_operation_fields() {
 }
 
 #[test]
-fn table_ref_map_is_validated() {
-    let default_repo: crate::TableRef = serde_json::from_str(
-        r#"{
-            "table": "t"
-        }"#,
-    )
-    .unwrap();
-    assert_eq!(default_repo, crate::TableRef::new("t"));
-    let qualified: crate::TableRef = serde_json::from_str(
-        r#"{
-            "repo": "other",
-            "table": "t"
-        }"#,
-    )
-    .unwrap();
+fn table_ref_accepts_only_the_string_and_pair_forms() {
+    // Legacy map forms are refused on decode.
+    assert!(serde_json::from_str::<crate::TableRef>(r#"{"table": "t"}"#).is_err());
+    assert!(serde_json::from_str::<crate::TableRef>(r#"{"repo": "other", "table": "t"}"#).is_err());
+    // Only the bare string and (repo, table) pair forms are accepted.
+    let default_repo: crate::TableRef = serde_json::from_str(r#""users""#).unwrap();
+    assert_eq!(default_repo, crate::TableRef::new("users"));
+    let qualified: crate::TableRef = serde_json::from_str(r#"["other", "t"]"#).unwrap();
     assert_eq!(qualified, crate::TableRef::with_repo("other", "t"));
     let value: QueryValue = serde_json::from_str(
         r#"{

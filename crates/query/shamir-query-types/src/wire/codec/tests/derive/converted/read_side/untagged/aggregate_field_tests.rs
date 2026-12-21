@@ -12,7 +12,7 @@ fn aggregate_field_has_exact_numeric_bytes_and_named_refusal() {
     ];
 
     for (value, numeric_golden) in cases {
-        assert!(rmp_serde::to_vec_named(&value).is_err());
+        assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), numeric_golden);
         assert_eq!(wire_encode(&value).unwrap(), numeric_golden);
         assert_eq!(
             wire_decode::<AggregateField>(numeric_golden).unwrap(),

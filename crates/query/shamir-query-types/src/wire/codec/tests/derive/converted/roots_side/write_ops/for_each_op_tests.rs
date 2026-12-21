@@ -3,7 +3,7 @@ use crate::filter::FilterValue;
 use crate::filter::{FieldId, Filter, IdPath};
 use crate::read::ReadQuery;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode};
 use shamir_collections::TMap;
 
 /// The NESTED BatchRequest subframe under `ForEachOp.batch` (mirrors the
@@ -125,9 +125,11 @@ fn for_each_op_exact_numeric_bytes_cover_the_over_hole_shapes() {
             value,
             "nested §B batch subframe must decode positively"
         );
-        // Named form is refused because its nested batch contains numeric-only slots.
-        assert!(rmp_serde::to_vec_named(&value).is_err());
-        assert!(!is_wire_mode());
+        // Plain serde still emits the named outer map, but the strict
+        // numeric wire decoder refuses it.
+        let plain =
+            rmp_serde::to_vec_named(&value).expect("plain serializer emits the named outer map");
+        assert!(wire_decode::<ForEachOp>(&plain).is_err());
     }
     let named = [
         0x81, 0xa8, b'f', b'o', b'r', b'_', b'e', b'a', b'c', b'h', 0x80,
@@ -141,7 +143,6 @@ fn assert_rejected(bytes: &[u8], expected: Expected) {
         typed_error_contract::matches(&error, expected),
         "{bytes:02x?} gave {error:?}, expected {expected:?}"
     );
-    assert!(!is_wire_mode(), "wire mode must be restored after errors");
 }
 
 #[test]

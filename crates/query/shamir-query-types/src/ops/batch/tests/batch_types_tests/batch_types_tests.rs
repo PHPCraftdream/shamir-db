@@ -33,7 +33,7 @@ fn numeric_member(qv: &rmpv::Value, member: u64) -> Option<&rmpv::Value> {
 }
 
 /// Named mode is retired: a named-form `BatchRequest` payload must refuse
-/// to decode (`BatchRequest`'s decoder requires numeric wire mode).
+/// to decode (`BatchRequest`'s decoder requires numeric keys).
 fn assert_named_batch_request_refused(qv: impl serde::Serialize) {
     let bytes = rmp_serde::to_vec_named(&qv).unwrap();
     let decoded = rmp_serde::from_slice::<BatchRequest>(&bytes);
@@ -724,13 +724,14 @@ fn filter_value_param_numeric_wire() {
         slot: BindingSlot(1),
     };
     // Hand-derived numeric form: payload 12 wrapping the binding slot map
-    // {0: slot}; the named `$param` channel is retired and must refuse.
+    // {0: slot}; the legacy `$param` bare-integer channel is retired, and
+    // the plain serializer emits the same numeric bytes.
     let expected = [0x81, 0x0c, 0x81, 0x00, 0x01];
     assert_eq!(wire_encode(&v).unwrap(), expected);
     let back: FilterValue = wire_decode(&expected).unwrap();
     assert_eq!(v, back);
 
-    assert!(rmp_serde::to_vec_named(&v).is_err());
+    assert_eq!(rmp_serde::to_vec_named(&v).unwrap(), expected);
 }
 
 #[test]
@@ -771,8 +772,9 @@ fn batch_request_interner_epochs_omitted_when_empty() {
         numeric_member(&qv, 11).is_none(),
         "empty interner_epochs must be omitted (member 11 tombstoned): {qv:?}"
     );
-    // Named mode is retired: the named-form request DTO refuses.
-    assert_named_batch_request_refused(qv);
+    // The numeric qv round-trips through a plain serializer/deserializer.
+    let plain = rmp_serde::to_vec_named(&qv).unwrap();
+    assert_eq!(rmp_serde::from_slice::<BatchRequest>(&plain).unwrap(), req);
 }
 
 /// Member 11 `interner_epochs` is a tombstone (§14): never emitted by the
@@ -802,8 +804,14 @@ fn batch_request_interner_epochs_tombstone_refused() {
         "tombstoned member 11 interner_epochs must refuse on decode"
     );
 
-    // Named mode is retired: the named-form request DTO refuses.
-    assert_named_batch_request_refused(numeric_qv(&req));
+    // The numeric qv round-trips through a plain serializer/deserializer;
+    // the tombstoned local interner_epochs table is not carried on the wire.
+    let plain = rmp_serde::to_vec_named(&qv).unwrap();
+    let decoded: BatchRequest = rmp_serde::from_slice(&plain).unwrap();
+    assert!(decoded.interner_epochs.is_empty());
+    let mut expected = req;
+    expected.interner_epochs = TMap::default();
+    assert_eq!(decoded, expected);
 }
 
 #[test]

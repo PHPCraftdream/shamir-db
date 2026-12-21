@@ -45,8 +45,7 @@ fn delete_op_full_frame_exact_bytes_round_trip_and_named_refusal() {
     };
     assert_eq!(wire_encode(&value).unwrap(), DELETE_FULL);
     assert_eq!(wire_decode::<DeleteOp>(DELETE_FULL).unwrap(), value);
-    let named = rmp_serde::to_vec_named(&value);
-    assert!(named.is_err());
+    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), DELETE_FULL);
     let named_path = rmp_serde::to_vec_named(&mpack!({
         "delete_from": "users",
         "where": {"op": "eq", "field": "status", "value": "y"},

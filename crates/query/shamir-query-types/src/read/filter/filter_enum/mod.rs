@@ -1,10 +1,9 @@
 //! Filter enum for WHERE, HAVING, UPDATE, DELETE clauses.
 
 mod depth;
-mod filter_deserialize;
-mod filter_serialize;
 mod filter_type;
 mod navigation_step;
+pub(crate) mod numeric_serde;
 mod value_compare_op;
 
 pub use depth::{

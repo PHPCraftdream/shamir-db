@@ -1,9 +1,10 @@
 use crate::filter::{FieldId, Filter, FilterValue, IdPath};
 use crate::read::FieldTarget;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode};
 use crate::write::{DVal, UpdateOp, UpdateReturnMode, UpdateSelect};
 use crate::TableRef;
+use shamir_types::mpack;
 
 fn filter_eq() -> Filter {
     Filter::Eq {
@@ -151,17 +152,22 @@ fn update_op_exact_numeric_bytes_skip_holes_and_dollar_slot() {
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(golden.len(), len, "hand-count mismatch");
         assert_eq!(wire_decode::<UpdateOp>(golden).unwrap(), value);
-        let named = rmp_serde::to_vec_named(&value);
-        assert!(named.is_err(), "DVal must reject named encoding");
-        assert!(!is_wire_mode());
+        assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), golden);
     }
-    // DVal's numeric-only contract intentionally rejects named serialization.
-    assert!(rmp_serde::to_vec_named(&UpdateOp {
-        where_clause: None,
-        set: DVal::String("v".into()),
-        ..update_min()
-    })
-    .is_err());
+    // The plain serializer emits the same numeric bytes as `wire_encode`
+    // (UPDATE_MIN = {0: "users", 2: "v"}, identical to this UpdateOp).
+    assert_eq!(
+        rmp_serde::to_vec_named(&UpdateOp {
+            where_clause: None,
+            set: DVal::String("v".into()),
+            ..update_min()
+        })
+        .unwrap(),
+        UPDATE_MIN
+    );
+    // Legacy string-keyed field names are refused by the plain decoder too.
+    let legacy = rmp_serde::to_vec_named(&mpack!({ "update": "users", "set": "v" })).unwrap();
+    assert!(rmp_serde::from_slice::<UpdateOp>(&legacy).is_err());
 }
 
 #[test]
@@ -199,7 +205,6 @@ fn update_op_expected_version_u64_width_boundaries() {
         let golden = [golden.as_slice(), encoding].concat();
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(wire_decode::<UpdateOp>(&golden).unwrap(), value);
-        assert!(!is_wire_mode());
     }
 }
 
@@ -236,7 +241,6 @@ fn update_op_select_omitted_return_mode_defaults_to_changed() {
     assert_eq!(wire_encode(&decoded).unwrap(), canonical);
     assert_eq!(input.len(), 16);
     assert_eq!(canonical.len(), 18);
-    assert!(!is_wire_mode());
 }
 
 fn assert_rejected(bytes: &[u8], expected: Expected) {
@@ -245,7 +249,6 @@ fn assert_rejected(bytes: &[u8], expected: Expected) {
         typed_error_contract::matches(&error, expected),
         "{bytes:02x?} gave {error:?}, expected {expected:?}"
     );
-    assert!(!is_wire_mode(), "wire mode must be restored after errors");
 }
 
 #[test]

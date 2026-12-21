@@ -41,7 +41,7 @@ fn select_item_supported_variants_have_exact_numeric_bytes() {
         ),
     ];
     for (item, golden) in cases {
-        assert!(rmp_serde::to_vec_named(&item).is_err());
+        assert_eq!(rmp_serde::to_vec_named(&item).unwrap(), golden);
         assert_eq!(wire_encode(&item).unwrap(), golden);
         assert_eq!(wire_decode::<SelectItem>(&golden).unwrap(), item);
     }
@@ -139,7 +139,7 @@ fn select_item_aggregate_variants_have_exact_numeric_bytes() {
         ),
     ];
     for (item, golden) in cases {
-        assert!(rmp_serde::to_vec_named(&item).is_err());
+        assert_eq!(rmp_serde::to_vec_named(&item).unwrap(), golden);
         assert_eq!(wire_encode(&item).unwrap(), golden);
         assert_eq!(wire_decode::<SelectItem>(&golden).unwrap(), item);
     }
@@ -166,7 +166,7 @@ fn select_wrapper_pins_ordinals_and_rejects_all_with_items() {
     ];
     assert_eq!(wire_encode(&select).unwrap(), golden);
     assert_eq!(wire_decode::<Select>(&golden).unwrap(), select);
-    assert!(rmp_serde::to_vec_named(&select).is_err());
+    assert_eq!(rmp_serde::to_vec_named(&select).unwrap(), golden);
 
     let wrong_slot = [
         0x81, 0x00, 0x91, 0x81, 0x01, 0x82, 0x00, 0x91, 0x11, 0x01, 0x01,
@@ -244,7 +244,10 @@ fn select_item_refuses_missing_or_malformed_alias_and_paths() {
         path: field_target(17),
         alias: crate::read::OutputSlot(0),
     };
-    assert!(rmp_serde::to_vec_named(&item).is_err());
+    assert_eq!(
+        rmp_serde::to_vec_named(&item).unwrap(),
+        wire_encode(&item).unwrap()
+    );
     assert!(rmp_serde::from_slice::<SelectItem>(&[
         0x81, 0xa5, b'F', b'i', b'e', b'l', b'd', 0x82, 0xa4, b'p', b'a', b't', b'h', 0x91, 0x11,
         0xa5, b'a', b'l', b'i', b'a', b's', 0x00

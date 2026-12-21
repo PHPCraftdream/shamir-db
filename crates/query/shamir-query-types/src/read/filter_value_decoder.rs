@@ -1,123 +1,13 @@
-//! Deterministic decoding of filter values and marker maps.
+//! Deterministic numeric decoding of filter values.
 
-use std::fmt;
-
-use serde::de::{Error, MapAccess, SeqAccess, Visitor};
 use serde::Deserializer;
 
 use super::FilterValue;
-
-pub(super) fn deserialize_named<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<FilterValue, D::Error> {
-    deserializer.deserialize_any(FilterValueVisitor)
-}
 
 pub(super) fn deserialize_wire<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<FilterValue, D::Error> {
     wire::deserialize(deserializer)
-}
-
-struct FilterValueVisitor;
-
-impl<'de> Visitor<'de> for FilterValueVisitor {
-    type Value = FilterValue;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a filter value")
-    }
-
-    fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
-        Ok(FilterValue::Null)
-    }
-
-    // The previous untagged derive accepted both nil callbacks as `Null`.
-    fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
-        Ok(FilterValue::Null)
-    }
-
-    fn visit_bool<E: Error>(self, value: bool) -> Result<Self::Value, E> {
-        Ok(FilterValue::Bool(value))
-    }
-
-    fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
-        Ok(FilterValue::Int(value))
-    }
-
-    fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
-        i64::try_from(value)
-            .map(FilterValue::Int)
-            .map_err(|_| E::custom("unsigned filter integer exceeds signed 64-bit range"))
-    }
-
-    fn visit_f64<E: Error>(self, value: f64) -> Result<Self::Value, E> {
-        Ok(FilterValue::Float(value))
-    }
-
-    fn visit_f32<E: Error>(self, value: f32) -> Result<Self::Value, E> {
-        Ok(FilterValue::Float(f64::from(value)))
-    }
-
-    fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(FilterValue::String(value.to_owned()))
-    }
-
-    fn visit_string<E: Error>(self, value: String) -> Result<Self::Value, E> {
-        Ok(FilterValue::String(value))
-    }
-
-    fn visit_bytes<E: Error>(self, value: &[u8]) -> Result<Self::Value, E> {
-        Ok(FilterValue::Binary(value.to_vec()))
-    }
-
-    fn visit_byte_buf<E: Error>(self, value: Vec<u8>) -> Result<Self::Value, E> {
-        Ok(FilterValue::Binary(value))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut values = Vec::new();
-        while let Some(value) = seq.next_element()? {
-            values.push(value);
-        }
-        Ok(FilterValue::Array(values))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut marker: Option<(&str, FilterValue)> = None;
-        while let Some(key) = map.next_key::<String>()? {
-            let name = match key.as_str() {
-                "$ref" => return Err(A::Error::custom("named field references are not supported")),
-                "$query" => return Err(A::Error::custom("named query references are local-only")),
-                "$fn" => "$fn",
-                "$expr" => "$expr",
-                "$cond" => "$cond",
-                "$param" => {
-                    return Err(A::Error::custom(
-                        "named parameter references are local-only",
-                    ));
-                }
-                _ => return Err(A::Error::custom(format!("unexpected key {key}"))),
-            };
-            if let Some((previous, _)) = &marker {
-                return Err(A::Error::custom(format!(
-                    "conflicting keys {previous} and {name}"
-                )));
-            }
-            let value = match name {
-                "$fn" => map.next_value().map(|call| FilterValue::FnCall { call }),
-                "$expr" => map.next_value().map(|expr| FilterValue::Expr { expr }),
-                "$cond" => map.next_value().map(|cond| FilterValue::Cond { cond }),
-                _ => return Err(A::Error::custom("invalid discriminator")),
-            }
-            .map_err(|e| A::Error::custom(format!("invalid {name}: {e}")))?;
-            marker = Some((name, value));
-        }
-        match marker {
-            Some((_, value)) => Ok(value),
-            None => Err(A::Error::custom("missing filter value discriminator")),
-        }
-    }
 }
 
 mod wire {
@@ -129,6 +19,7 @@ mod wire {
 
     use super::FilterValue;
     use crate::ops::write::operand::DVal;
+    use crate::read::filter::filter_enum::numeric_serde::next_numeric_value;
     use crate::read::filter::filter_enum::Row10NavStepsOwned;
     use crate::read::filter::filter_value::ReactiveEventField;
     use crate::read::filter::{Cond, FilterExpr, FnCall};
@@ -487,36 +378,28 @@ mod wire {
                 7 => map
                     .next_value::<SingleTarget>()
                     .map(|SingleTarget(path)| FilterValue::FieldRef { path }),
-                8 => map
-                    .next_value::<QueryRefFields>()
+                8 => next_numeric_value::<QueryRefFields>(&mut map)
                     .map(|value| FilterValue::QueryRef { reference: value.0 }),
-                9 => map
-                    .next_value::<Single<FnCall>>()
+                9 => next_numeric_value::<Single<FnCall>>(&mut map)
                     .map(|Single(call)| FilterValue::FnCall { call }),
-                10 => map
-                    .next_value::<Single<FilterExpr>>()
+                10 => next_numeric_value::<Single<FilterExpr>>(&mut map)
                     .map(|Single(expr)| FilterValue::Expr { expr }),
-                11 => map
-                    .next_value::<Single<Box<Cond>>>()
+                11 => next_numeric_value::<Single<Box<Cond>>>(&mut map)
                     .map(|Single(cond)| FilterValue::Cond { cond }),
-                12 => map
-                    .next_value::<Single<BindingSlot>>()
+                12 => next_numeric_value::<Single<BindingSlot>>(&mut map)
                     .map(|Single(slot)| FilterValue::Param { slot }),
-                13 => map
-                    .next_value::<Single<crate::read::FieldId>>()
+                13 => next_numeric_value::<Single<crate::read::FieldId>>(&mut map)
                     .map(|Single(key)| FilterValue::LiteralKey { key }),
-                14 => map
-                    .next_value::<Single<Row10NavStepsOwned>>()
+                14 => next_numeric_value::<Single<Row10NavStepsOwned>>(&mut map)
                     .map(|Single(Row10NavStepsOwned(steps))| FilterValue::Navigation { steps }),
-                15 => map.next_value::<Single<DVal>>().and_then(|Single(value)| {
+                15 => next_numeric_value::<Single<DVal>>(&mut map).and_then(|Single(value)| {
                     super::super::validate_literal_document(&value)
                         .map(|()| FilterValue::LiteralDocument {
                             value: Box::new(value),
                         })
                         .map_err(A::Error::custom)
                 }),
-                16 => map
-                    .next_value::<Single<ReactiveEventFieldWire>>()
+                16 => next_numeric_value::<Single<ReactiveEventFieldWire>>(&mut map)
                     .map(|Single(ReactiveEventFieldWire(field))| FilterValue::Reactive { field }),
                 _ => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
             }?;

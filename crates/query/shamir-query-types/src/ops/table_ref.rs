@@ -1,14 +1,13 @@
 //! Table reference with optional repository qualifier.
 //!
-//! Supports three input wire formats:
+//! Supports two input wire formats:
 //! - `"users"` → repo="main", table="users"
 //! - `["hot", "sessions"]` → repo="hot", table="sessions"
-//! - `{ "repo": "hot", "table": "sessions" }` → explicit map (repo optional)
 
 use serde::de;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::wire::codec::{external_enum::EXTERNAL_ENUM_INVALID_SHAPE, is_wire_mode};
+use crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE;
 
 const DEFAULT_REPO: &str = "main";
 
@@ -43,14 +42,7 @@ impl<S: Into<String>> From<S> for TableRef {
 
 impl Serialize for TableRef {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if is_wire_mode() {
-            // This branch is the conversion proof counted by the ledger detector.
-            if self.repo == DEFAULT_REPO {
-                self.table.serialize(serializer)
-            } else {
-                (&self.repo, &self.table).serialize(serializer)
-            }
-        } else if self.repo == DEFAULT_REPO {
+        if self.repo == DEFAULT_REPO {
             self.table.serialize(serializer)
         } else {
             (&self.repo, &self.table).serialize(serializer)
@@ -60,66 +52,7 @@ impl Serialize for TableRef {
 
 impl<'de> Deserialize<'de> for TableRef {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if is_wire_mode() {
-            return deserializer.deserialize_any(WireTableRefVisitor);
-        }
-
-        struct TableRefVisitor;
-
-        impl<'de> de::Visitor<'de> for TableRefVisitor {
-            type Value = TableRef;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a table string, [repo, table] array, or {repo, table} map")
-            }
-
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<TableRef, E> {
-                Ok(TableRef::new(v))
-            }
-
-            fn visit_string<E: de::Error>(self, v: String) -> Result<TableRef, E> {
-                Ok(TableRef::new(v))
-            }
-
-            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<TableRef, A::Error> {
-                let mut repo = None;
-                let mut table = None;
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "repo" => {
-                            if repo.is_some() {
-                                return Err(de::Error::duplicate_field("repo"));
-                            }
-                            repo = Some(map.next_value::<String>()?);
-                        }
-                        "table" => {
-                            if table.is_some() {
-                                return Err(de::Error::duplicate_field("table"));
-                            }
-                            table = Some(map.next_value::<String>()?);
-                        }
-                        _ => return Err(de::Error::unknown_field(&key, &["repo", "table"])),
-                    }
-                }
-                let table = table.ok_or_else(|| de::Error::missing_field("table"))?;
-                Ok(TableRef::with_repo(
-                    repo.unwrap_or_else(|| DEFAULT_REPO.to_string()),
-                    table,
-                ))
-            }
-
-            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<TableRef, A::Error> {
-                let repo: String = seq
-                    .next_element()?
-                    .ok_or_else(|| de::Error::invalid_length(0, &"2"))?;
-                let table: String = seq
-                    .next_element()?
-                    .ok_or_else(|| de::Error::invalid_length(1, &"2"))?;
-                Ok(TableRef::with_repo(repo, table))
-            }
-        }
-
-        deserializer.deserialize_any(TableRefVisitor)
+        deserializer.deserialize_any(WireTableRefVisitor)
     }
 }
 

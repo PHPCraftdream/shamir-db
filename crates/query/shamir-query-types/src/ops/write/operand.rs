@@ -5,7 +5,7 @@ use shamir_types::types::common::TMap;
 
 use crate::filter::FilterValue;
 use crate::read::FieldId;
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode};
 
 const OPERAND_EXTENSION_TAG: i8 = 1;
 const REFLECTIVE_KEY_EXTENSION_TAG: i8 = 2;
@@ -41,11 +41,6 @@ struct DValRef<'a>(&'a DVal);
 
 impl Serialize for DValRef<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "DVal requires numeric wire encoding",
-            ));
-        }
         match self.0 {
             DVal::Null => serializer.serialize_unit(),
             DVal::Bool(value) => serializer.serialize_bool(*value),
@@ -109,11 +104,6 @@ impl Serialize for DVal {
 
 impl<'de> Deserialize<'de> for DVal {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(serde::de::Error::custom(
-                "DVal requires numeric wire encoding",
-            ));
-        }
         let value = rmpv::Value::deserialize(deserializer)?;
         decode_dval(value).map_err(serde::de::Error::custom)
     }
