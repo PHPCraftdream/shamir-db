@@ -32,7 +32,7 @@ function toAdapterResponse(response: Record<string, unknown>): { kind: string } 
 }
 
 
-export async function fixture(requestTimeoutMs = 0): Promise<{
+export async function fixture(requestTimeoutMs = 0, transport: 'browser' | 'ipc' = 'browser'): Promise<{
   client: ShamirClient;
   requests: Record<string, unknown>[];
   nextRequest: () => Promise<Record<string, unknown>>;
@@ -78,11 +78,17 @@ export async function fixture(requestTimeoutMs = 0): Promise<{
     hmacSha256: () => new Uint8Array(32), sha256: () => new Uint8Array(32),
     randomBytes: (n) => new Uint8Array(n), timingSafeEqual: () => true,
     argon2id: async () => new Uint8Array(32), openSocket: async () => socket,
+    ...(transport === 'ipc' ? { openIpcSocket: async () => socket } : {}),
   };
-  const client = await ShamirClient.resume(platform, {
-    host: 'localhost', port: 9999, ticket: new Uint8Array([1]),
-    serverPubKey: new Uint8Array(32), requestTimeoutMs,
-  });
+  const client = transport === 'ipc'
+    ? await ShamirClient.resumeLocal(platform, {
+        addr: 'shamir-test-ipc', ticket: new Uint8Array([1]),
+        serverPubKey: new Uint8Array(32), requestTimeoutMs,
+      })
+    : await ShamirClient.resume(platform, {
+        host: 'localhost', port: 9999, ticket: new Uint8Array([1]),
+        serverPubKey: new Uint8Array(32), requestTimeoutMs,
+      });
   return { client, requests, nextRequest: () => {
     const request = queue.shift();
     return request !== undefined ? Promise.resolve(request)

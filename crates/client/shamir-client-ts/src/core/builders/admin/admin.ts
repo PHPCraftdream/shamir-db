@@ -41,6 +41,7 @@ import type { Filter } from '../../types/read/filter.js';
 import type { WireValue } from '../../types/write/write.js';
 
 import { canonicalBatchOp, canonicalDbRequest } from '../../protocol/hmac.js';
+import { listAuthKeys, beginAuthKeyEnrollment, addAuthKey, revokeAuthKey } from './auth-key/wire.js';
 
 // ── ResourceRef constructors (access.rs, untagged, single-key) ──────
 
@@ -357,4 +358,8 @@ export const admin = {
   setReplicator,
   grantRole,
   revokeRole,
+  listAuthKeys,
+  beginAuthKeyEnrollment,
+  addAuthKey,
+  revokeAuthKey,
 };

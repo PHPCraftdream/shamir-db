@@ -69,6 +69,23 @@ import {
   type SuperuserSet,
   type ReplicatorSet,
 } from './client-internals.js';
+import { assertAuthKeyChannelAllowed } from '../builders/admin/auth-key/channel.js';
+import {
+  sendAddAuthKey,
+  sendBeginAuthKeyEnrollment,
+  sendListAuthKeys,
+  sendRevokeAuthKey,
+} from '../builders/admin/auth-key/client.js';
+import type {
+  AuthKeyAddOptions,
+  AuthKeyAdded,
+  AuthKeyEnrollmentChallenge,
+  AuthKeyEnrollmentOptions,
+  AuthKeyListOptions,
+  AuthKeyRevoked,
+  AuthKeyRevokeOptions,
+  AuthKeysListed,
+} from '../builders/admin/auth-key/model.js';
 
 export type { TxOpened, ScramUserCreated, SuperuserSet, ReplicatorSet } from './client-internals.js';
 
@@ -763,6 +780,39 @@ export class ShamirClient {
    */
   async setReplicator(user: string, on: boolean): Promise<ReplicatorSet> {
     return setReplicator(user, on, (req) => this.sendDbRequest(req), (canonical) => this.hmacTagHex(canonical));
+  }
+
+  /** List the authenticated principal's auth keys. Forbidden over the browser-profile channel; REST has no client binding (server enforces). */
+  async listAuthKeys(options?: AuthKeyListOptions): Promise<AuthKeysListed> {
+    assertAuthKeyChannelAllowed(this._channelBinding);
+    return sendListAuthKeys((req) => this.sendDbRequest(req), options);
+  }
+
+  /** Begin auth-key enrollment: server issues a challenge to be signed. */
+  async beginAuthKeyEnrollment(
+    publicKey: Uint8Array,
+    label: string,
+    options?: AuthKeyEnrollmentOptions,
+  ): Promise<AuthKeyEnrollmentChallenge> {
+    assertAuthKeyChannelAllowed(this._channelBinding);
+    return sendBeginAuthKeyEnrollment((req) => this.sendDbRequest(req), publicKey, label, options);
+  }
+
+  /** Complete auth-key enrollment with the challenge signature. */
+  async addAuthKey(
+    challengeId: string,
+    publicKey: Uint8Array,
+    signature: Uint8Array,
+    options?: AuthKeyAddOptions,
+  ): Promise<AuthKeyAdded> {
+    assertAuthKeyChannelAllowed(this._channelBinding);
+    return sendAddAuthKey((req) => this.sendDbRequest(req), challengeId, publicKey, signature, options);
+  }
+
+  /** Revoke an auth key by id. */
+  async revokeAuthKey(kid: string, options?: AuthKeyRevokeOptions): Promise<AuthKeyRevoked> {
+    assertAuthKeyChannelAllowed(this._channelBinding);
+    return sendRevokeAuthKey((req) => this.sendDbRequest(req), kid, options);
   }
 
   /**
