@@ -19,7 +19,7 @@
 //! valid on boot #2).
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use shamir_query_types::read::OpSlot;
@@ -34,6 +34,9 @@ use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 
+use shamir_test_diag::ring::shared_ring;
+use shamir_test_diag::{try_install_global_tracing_ring, FlakeGuard};
+
 use shamir_scram_test_support::decode_auth_ok;
 
 use shamir_transport_tcp::framing::{read_frame, write_frame, FrameError, MAX_FRAME_SIZE_DEFAULT};
@@ -46,6 +49,8 @@ use shamir_server::config::{
 };
 use shamir_server::db_handler::{DbRequest, DbResponse};
 use shamir_server::server::{BootstrapMode, ServerHandle, ServerLauncher};
+
+const PERSISTENCE_WATCHDOG: Duration = Duration::from_secs(120);
 
 // --------------------------------------------------------------------------
 // Shared wire-frame mirrors (same as mvp_e2e.rs)
@@ -125,19 +130,38 @@ fn make_config(data_dir: PathBuf, port: u16) -> Config {
 /// Boot a server on `data_dir`. No retry: `ServerHandle::shutdown()` returns only
 /// once the connections ended and the stores released their locks, so an
 /// immediate relaunch must succeed.
-async fn launch(data_dir: PathBuf, port: u16, password: &[u8]) -> ServerHandle {
+async fn launch(data_dir: PathBuf, port: u16, password: &[u8], guard: &FlakeGuard) -> ServerHandle {
+    guard.mark(format!("launch: server starting (port {port})"));
     let bootstrap = BootstrapMode::Password {
         username: "admin".into(),
         password: Zeroizing::new(password.to_vec()),
     };
-    (ServerLauncher {
+    let handle = (ServerLauncher {
         config: make_config(data_dir, port),
         bootstrap,
         node_mode: Default::default(),
     })
     .launch()
     .await
-    .unwrap_or_else(|e| panic!("launcher boot: {e:?}"))
+    .unwrap_or_else(|e| panic!("launcher boot: {e:?}"));
+    guard.mark("launch: server ready");
+    handle
+}
+
+/// Extract the server-side close reason from the shared tracing ring if a
+/// matching warn was emitted since the attempt started.
+fn server_close_reason_since(started: Instant) -> Option<String> {
+    shared_ring()
+        .snapshot()
+        .into_iter()
+        .rev()
+        .find(|record| {
+            record.at >= started
+                && record
+                    .message
+                    .contains("connection closed before SCRAM challenge")
+        })
+        .map(|record| format!("{} {}", record.level, record.message))
 }
 
 /// Drive a SCRAM client through to authentication, returning the open
@@ -150,12 +174,13 @@ async fn launch(data_dir: PathBuf, port: u16, password: &[u8]) -> ServerHandle {
 async fn login(
     addr: std::net::SocketAddr,
     password: &[u8],
+    guard: &FlakeGuard,
 ) -> (
     tokio::io::ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     tokio::io::WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     [u8; 32],
 ) {
-    match login_once(addr, password).await {
+    match login_once(addr, password, guard).await {
         Ok(halves) => halves,
         Err(LoginError::ChallengeEof) => {
             // The server closes pre-challenge rejects without writing any
@@ -165,7 +190,8 @@ async fn login(
             // test's 4-worker runtime and boot churn can starve the client
             // past it. One fresh-connection retry; a deterministic boot bug
             // (decode/policy/version/lockout) fails the retry too.
-            login_once(addr, password)
+            guard.mark("login: retrying after silent pre-challenge EOF");
+            login_once(addr, password, guard)
                 .await
                 .unwrap_or_else(|e| panic!("login retry after silent pre-challenge close: {e}"))
         }
@@ -196,6 +222,7 @@ impl std::fmt::Display for LoginError {
 async fn login_once(
     addr: std::net::SocketAddr,
     password: &[u8],
+    guard: &FlakeGuard,
 ) -> Result<
     (
         tokio::io::ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>,
@@ -204,6 +231,8 @@ async fn login_once(
     ),
     LoginError,
 > {
+    let attempt_started = Instant::now();
+    guard.mark(format!("login attempt: connecting (port {})", addr.port()));
     let username = NormalizedUsername::from_raw("admin").expect("username");
     let client_cfg =
         make_client_config_app_authenticated(AppLayerServerAuth::exporter_bound()).unwrap();
@@ -227,6 +256,7 @@ async fn login_once(
     .accept_new_host(true)
     .build()
     .expect("handshake builder");
+    guard.mark("login attempt: tls ready, sending auth_init");
 
     // auth_init
     let init = hs.auth_init_version(ProtocolVersion(2));
@@ -239,14 +269,31 @@ async fn login_once(
     write_frame(&mut w, &rmp_serde::to_vec(&init_wire).unwrap())
         .await
         .expect("send auth_init");
+    guard.mark("login attempt: auth_init sent, awaiting first frame");
 
     // challenge
     let ch_bytes = match read_frame(&mut r, MAX_FRAME_SIZE_DEFAULT).await {
-        Ok(b) => b,
+        Ok(b) => {
+            guard.mark("login attempt: first frame = challenge");
+            b
+        }
         // Clean EOF before any frame — the server's silent pre-challenge
         // reject family (handshake.rs closes rejects with no wire error).
-        Err(FrameError::PeerEof) => return Err(LoginError::ChallengeEof),
-        Err(e) => return Err(LoginError::Other(format!("read challenge: {e}"))),
+        Err(FrameError::PeerEof) => {
+            guard.mark("login attempt: first frame = EOF (silent pre-challenge close)");
+            match server_close_reason_since(attempt_started) {
+                Some(reason) => guard.note("login attempt: server-side close reason", reason),
+                None => guard.note(
+                    "login attempt: server-side close reason",
+                    "not available in the tracing ring",
+                ),
+            }
+            return Err(LoginError::ChallengeEof);
+        }
+        Err(e) => {
+            guard.mark(format!("login attempt: first frame read error: {e}"));
+            return Err(LoginError::Other(format!("read challenge: {e}")));
+        }
     };
     let challenge = crate::common::decode_signed_challenge(&ch_bytes, &hs);
 
@@ -261,6 +308,7 @@ async fn login_once(
     write_frame(&mut w, &rmp_serde::to_vec(&proof_wire).unwrap())
         .await
         .expect("send proof");
+    guard.mark("login attempt: proof sent, awaiting auth_ok");
 
     // auth_ok
     let ok_bytes = read_frame(&mut r, MAX_FRAME_SIZE_DEFAULT)
@@ -289,6 +337,7 @@ async fn login_once(
     let _success = hs
         .process_auth_ok(&auth_ok, &derived, &am, |_pin| {})
         .expect("process auth_ok");
+    guard.mark("login attempt: auth_ok accepted");
 
     Ok((r, w, session_id))
 }
@@ -377,16 +426,33 @@ fn read_req(table: &str) -> DbRequest {
 async fn data_written_via_wire_survives_restart() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
+    let guard = FlakeGuard::with_watchdog(
+        "data_written_via_wire_survives_restart",
+        PERSISTENCE_WATCHDOG,
+    );
+    let tracing_ring = try_install_global_tracing_ring();
+    guard.note(
+        "tracing ring",
+        if tracing_ring {
+            "installed"
+        } else {
+            "not installed (a global subscriber was already set)"
+        },
+    );
+    guard.mark("test start");
+
     let temp = TempDir::new().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
     let password: &[u8] = b"correct horse battery staple";
 
     // ----- BOOT #1: create table + write data -----
     let port: u16 = {
-        let handle = launch(data_dir.clone(), 0, password).await;
+        let handle = launch(data_dir.clone(), 0, password, &guard).await;
+        guard.mark("boot #1 launched");
         let addr = handle.first_tls_exporter_addr().expect("bound");
 
-        let (mut r, mut w, sid) = login(addr, password).await;
+        let (mut r, mut w, sid) = login(addr, password, &guard).await;
+        guard.mark("boot #1 authenticated");
 
         // create_table requires superuser — admin is bootstrapped as such.
         let create = roundtrip(&create_table_req("widgets"), sid, 1, &mut w, &mut r).await;
@@ -394,6 +460,7 @@ async fn data_written_via_wire_survives_restart() {
             DbResponse::Batch { .. } => {}
             other => panic!("create_table failed: {:?}", other),
         }
+        guard.mark("boot #1 table created");
 
         let dict_client = shamir_client::Client::connect(shamir_client::ConnectOptions {
             addr,
@@ -443,24 +510,29 @@ async fn data_written_via_wire_survives_restart() {
             }
             other => panic!("read failed inside boot #1: {:?}", other),
         }
+        guard.mark("boot #1 write and read verified");
         dict_client.close().await;
 
+        guard.mark("boot #1 closing clients");
         let _ = w.shutdown().await;
         let mut tmp = [0u8; 1];
         let _ = r.read(&mut tmp).await;
         let port = addr.port();
         handle.shutdown().await;
+        guard.mark("boot #1 shutdown done");
         port
     };
 
     // ----- BOOT #2: same data_dir, expect data + table to still be there -----
-    let handle = launch(data_dir.clone(), port, password).await;
+    let handle = launch(data_dir.clone(), port, password, &guard).await;
+    guard.mark("boot #2 launched");
     let addr = handle
         .first_tls_exporter_addr()
         .expect("bound after restart");
     assert_eq!(addr.port(), port, "second boot must reuse the same port");
 
-    let (mut r, mut w, sid) = login(addr, password).await;
+    let (mut r, mut w, sid) = login(addr, password, &guard).await;
+    guard.mark("boot #2 authenticated");
     let dict_client = shamir_client::Client::connect(shamir_client::ConnectOptions {
         addr,
         server_name: "localhost".to_string(),
@@ -506,6 +578,7 @@ async fn data_written_via_wire_survives_restart() {
         }
         other => panic!("expected Batch on second boot read, got {:?}", other),
     }
+    guard.mark("boot #2 persisted record read");
 
     dict_client.close().await;
     let _ = w.shutdown().await;
