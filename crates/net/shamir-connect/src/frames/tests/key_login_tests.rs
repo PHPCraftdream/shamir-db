@@ -4,12 +4,12 @@ use crate::common::credential::{CredentialAlgorithm, HolderProof, UserPublicKey,
 use crate::common::key_login::{
     KeyLoginChallenge, KeyLoginClientProofs, KEY_LOGIN_CHALLENGE_ID_BYTES,
 };
-use crate::common::messages::frames::key_login::{
+use crate::common::wire::ChallengeRotationPayload;
+use crate::frames::key_login::{
     KeyLoginChallengeFrame, KeyLoginGrantFrame, KeyLoginHelloFrame, KeyLoginProofsFrame,
     KEY_LOGIN_CHALLENGE_TAG, KEY_LOGIN_GRANT_TAG, KEY_LOGIN_HELLO_TAG, KEY_LOGIN_PROOFS_TAG,
 };
-use crate::common::messages::frames::session::SessionGrant;
-use crate::common::wire::ChallengeRotationPayload;
+use crate::frames::session::SessionGrant;
 
 fn sample_hello() -> KeyLoginHelloFrame {
     KeyLoginHelloFrame {

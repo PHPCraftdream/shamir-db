@@ -8,8 +8,8 @@ use std::time::Duration;
 use shamir_connect::common::credential::HolderSigner;
 use shamir_connect::common::crypto::Ed25519Keypair;
 use shamir_connect::common::envelope::RequestEnvelope;
-use shamir_connect::common::frames::session::SessionFrame;
 use shamir_connect::common::proof_envelope::{AuthenticatedRequestEnvelope, ProofRequestFrame};
+use shamir_connect::frames::session::SessionFrame;
 use zeroize::Zeroizing;
 
 use super::super::request::RequestSequence;

@@ -2,11 +2,11 @@
 
 use crate::common::activation::ActivationChallenge;
 use crate::common::handle::SessionIdentity;
-use crate::common::messages::frames::activation::{
+use crate::frames::activation::{
     ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
     ACTIVATION_CHALLENGE_TAG, ACTIVATION_CONFIRM_TAG, ACTIVATION_GRANT_TAG,
 };
-use crate::common::messages::frames::session::SessionGrant;
+use crate::frames::session::SessionGrant;
 
 fn sample_session_grant() -> SessionGrant {
     SessionGrant {

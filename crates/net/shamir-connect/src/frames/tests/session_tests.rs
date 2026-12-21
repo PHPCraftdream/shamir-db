@@ -1,17 +1,17 @@
 //! Round-trip and rejection tests for the post-handshake session frames.
 
-use crate::common::credential::{HolderProof, HolderSigner};
+use crate::common::credential::HolderSigner;
 use crate::common::crypto::Ed25519Keypair;
 use crate::common::envelope::{ErrorEnvelope, ResponseEnvelope};
 use crate::common::handle::{
     ConnectionNonce, Generation, GenerationNonce, HandleDigest, SessionHandle, SessionIdentity,
 };
-use crate::common::messages::frames::activation::ActivationGrantFrame;
-use crate::common::messages::frames::session::{SessionFrame, SessionGrant};
-use crate::common::messages::wire::RepoDictionarySnapshot;
 use crate::common::proof_envelope::{
     AuthenticatedRequestEnvelope, ProofRequestFrame, PROOF_ROLE_REQUEST,
 };
+use crate::common::wire::RepoDictionarySnapshot;
+use crate::frames::activation::ActivationGrantFrame;
+use crate::frames::session::{SessionFrame, SessionGrant};
 
 fn sample_session_grant() -> SessionGrant {
     SessionGrant {
@@ -47,7 +47,7 @@ fn request_frame_round_trip() {
     let bytes = frame.to_msgpack().expect("encode");
     assert_eq!(bytes[1], PROOF_ROLE_REQUEST);
     let decoded = SessionFrame::decode(&bytes).expect("decode");
-    match decoded {
+    match &decoded {
         SessionFrame::Request(request) => assert_eq!(request.proof(), frame.proof()),
         other => panic!("expected request frame, got {other:?}"),
     }

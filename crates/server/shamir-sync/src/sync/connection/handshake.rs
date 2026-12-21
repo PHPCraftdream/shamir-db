@@ -165,14 +165,14 @@ fn classify_first_frame(buf: &[u8]) -> Option<FirstFrameKind> {
     let first = fields.first()?;
     if first.as_u64()
         == Some(u64::from(
-            shamir_connect::common::frames::key_login::KEY_LOGIN_HELLO_TAG,
+            shamir_connect::frames::key_login::KEY_LOGIN_HELLO_TAG,
         ))
     {
         return Some(FirstFrameKind::KeyLogin);
     }
     if first.as_u64()
         == Some(u64::from(
-            shamir_connect::common::frames::reconnect::RECONNECT_REQUEST_TAG,
+            shamir_connect::frames::reconnect::RECONNECT_REQUEST_TAG,
         ))
     {
         return Some(FirstFrameKind::Reconnect);

@@ -1,8 +1,8 @@
 //! Private helpers shared by the positional session frame codecs.
 
 use crate::common::error::{Error, Result};
-use crate::common::messages::wire::RepoDictionarySnapshot;
 use crate::common::msgpack_extent;
+use crate::common::wire::RepoDictionarySnapshot;
 
 /// Encode one positional array frame.
 pub(super) fn encode_fields(fields: &[rmpv::Value]) -> Result<Vec<u8>> {

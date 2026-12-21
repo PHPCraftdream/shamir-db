@@ -12,9 +12,7 @@ mod user;
 #[cfg(test)]
 mod tests;
 
-pub use messages::{
-    auth_message, bootstrap_message, changepw, envelope, frames, push_envelope, wire,
-};
+pub use messages::{auth_message, bootstrap_message, changepw, envelope, push_envelope, wire};
 pub use model::session::{activation, credential, handle, key_login, proof_envelope, transcript};
 pub use model::{admit, error, session, types};
 pub use primitives::{crypto, domain_tags, kdf_params, msgpack_extent, password, scram};

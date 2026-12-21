@@ -10,12 +10,12 @@
 
 use std::time::Duration;
 
-use shamir_connect::common::frames::reconnect::{
-    ReconnectChallengeFrame, ReconnectGrantFrame, ReconnectProofFrame, ReconnectRequestFrame,
-};
-use shamir_connect::common::frames::session::SessionGrant;
 use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::limits::MAX_PRE_AUTH_FRAME;
+use shamir_connect::frames::reconnect::{
+    ReconnectChallengeFrame, ReconnectGrantFrame, ReconnectProofFrame, ReconnectRequestFrame,
+};
+use shamir_connect::frames::session::SessionGrant;
 use shamir_connect::server::family::error::FamilyError;
 use shamir_connect::server::family::reconnect::ReconnectRequest;
 use shamir_connect::server::family::snapshot::SESSION_ABSOLUTE_TTL_NS;
@@ -206,13 +206,6 @@ pub(crate) async fn run<F: Framer>(
             .map_err(|_| HandshakeError::Io)?;
 
         Ok(ConnectionSession {
-            internal_identity: outcome.internal_identity,
-            user_id: family_snapshot.user_id,
-            credential_id: family_snapshot.credential_id.clone(),
-            credential_epoch: family_snapshot.credential_epoch,
-            audience: family_snapshot.audience.clone(),
-            origin: family_snapshot.origin.clone(),
-            binding: family_snapshot.binding.clone(),
             handle: outcome.handle,
             connection_nonce: *outcome.connection_nonce.as_bytes(),
         })

@@ -6,8 +6,7 @@ use crate::common::key_login::{
     KeyLoginChallenge, KeyLoginClientProofs, KeyLoginGrant, KeyLoginHello,
     KEY_LOGIN_CHALLENGE_ID_BYTES,
 };
-use crate::common::messages::wire::ChallengeRotationWire;
-use crate::common::wire::ChallengeRotationPayload;
+use crate::common::wire::ChallengeRotationWire;
 use rmpv::Value;
 
 use super::codec::{

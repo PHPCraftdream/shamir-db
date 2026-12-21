@@ -6,13 +6,13 @@ use std::sync::{Arc, Barrier};
 
 use shamir_connect::common::credential::HolderSigner;
 use shamir_connect::common::crypto::Ed25519Keypair;
-use shamir_connect::common::frames::reconnect::{
-    ReconnectChallengeFrame, ReconnectGrantFrame, ReconnectProofFrame, ReconnectRequestFrame,
-};
-use shamir_connect::common::frames::session::listener_profile_name;
-use shamir_connect::common::frames::session::SessionFrame;
 use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::{BindingMode, TransportKind};
+use shamir_connect::frames::reconnect::{
+    ReconnectChallengeFrame, ReconnectGrantFrame, ReconnectProofFrame, ReconnectRequestFrame,
+};
+use shamir_connect::frames::session::listener_profile_name;
+use shamir_connect::frames::session::SessionFrame;
 use shamir_connect::server::family::error::FamilyError;
 use shamir_connect::server::family::reconnect::{
     build_reconnect_challenge_transcript, build_reconnect_proof_transcript,

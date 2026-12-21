@@ -19,13 +19,6 @@ use shamir_connect::common::credential::{
     CredentialAlgorithm, HolderProof, HolderSigner, UserPublicKey, UserSignature,
 };
 use shamir_connect::common::crypto::{sha256, Ed25519Keypair, StoredKey};
-use shamir_connect::common::frames::activation::{
-    ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
-};
-use shamir_connect::common::frames::key_login::{
-    KeyLoginChallengeFrame, KeyLoginGrantFrame, KeyLoginHelloFrame, KeyLoginProofsFrame,
-};
-use shamir_connect::common::frames::session::{listener_profile_name, SessionFrame, SessionGrant};
 use shamir_connect::common::handle::SessionIdentity;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::key_login::{
@@ -40,6 +33,13 @@ use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
+use shamir_connect::frames::activation::{
+    ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
+};
+use shamir_connect::frames::key_login::{
+    KeyLoginChallengeFrame, KeyLoginGrantFrame, KeyLoginHelloFrame, KeyLoginProofsFrame,
+};
+use shamir_connect::frames::session::{listener_profile_name, SessionFrame, SessionGrant};
 use shamir_connect::server::admin::UserDirectory as _;
 use shamir_connect::server::argon2_semaphore::Argon2Semaphore;
 use shamir_connect::server::audit_chain::{

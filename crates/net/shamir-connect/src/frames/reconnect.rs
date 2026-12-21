@@ -11,8 +11,8 @@ use crate::common::types::{BindingMode, TransportKind};
 use rmpv::Value;
 
 use super::codec::{
-    decode_fields, encode_fields, expect_tag, field_bin_exact, field_opt_str, field_str, field_u64,
-    field_u8,
+    decode_fields, encode_fields, expect_tag, field_bin, field_bin_exact, field_opt_str, field_str,
+    field_u64, field_u8,
 };
 use super::session::SessionGrant;
 

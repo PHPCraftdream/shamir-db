@@ -4,8 +4,8 @@
 use std::sync::{Arc, Mutex};
 
 use shamir_connect::common::crypto::Ed25519Keypair;
-use shamir_connect::common::frames::key_login::KeyLoginChallengeFrame;
-use shamir_connect::common::frames::session::SessionFrame;
+use shamir_connect::frames::key_login::KeyLoginChallengeFrame;
+use shamir_connect::frames::session::SessionFrame;
 
 use super::support;
 use super::support::{

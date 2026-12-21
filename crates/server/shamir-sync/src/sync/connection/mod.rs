@@ -23,6 +23,7 @@ mod support;
 // `sync` (replication follower loop) can reach it.
 pub(crate) use support::strict_decode;
 
+pub use flow::request::ConnectionSession;
 #[cfg(test)]
 pub(crate) use handshake::checked_query_version;
 pub use handshake::handle_connection;

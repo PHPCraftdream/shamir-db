@@ -9,16 +9,17 @@
 //! activation-grant frame is emitted.
 
 use shamir_connect::common::auth_message::{AuthMessage, AuthMessageInputs};
-use shamir_connect::common::frames::activation::{
-    ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
-};
-use shamir_connect::common::frames::session::SessionGrant;
 use shamir_connect::common::handle::SessionIdentity;
 use shamir_connect::common::scram::verify_client_proof_recover_key;
 use shamir_connect::common::types::limits::MAX_PRE_AUTH_FRAME;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion};
 use shamir_connect::common::username::NormalizedUsername;
+use shamir_connect::frames::activation::{
+    ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
+};
+use shamir_connect::frames::session::SessionGrant;
 use shamir_connect::server::activation::{ActivationBinding, ActivationServer};
+use shamir_connect::server::admin::UserDirectory as _;
 use shamir_connect::server::admission::{Admission, AdmitReject};
 use shamir_connect::server::family::snapshot::{NewFamily, SESSION_ABSOLUTE_TTL_NS};
 use shamir_connect::server::handshake::{
@@ -35,7 +36,7 @@ use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 use crate::connection::handshake::{
     audit_emit, checked_query_version, handshake_budget, prefix_8, HandshakeError,
 };
-use crate::connection::session::{auth_ok_hints, dict::auth_ok_dictionaries};
+use crate::connection::session::{auth_ok_hints::auth_ok_hints, dict::auth_ok_dictionaries};
 use crate::connection::strict_decode::decode_strict;
 use crate::connection::wire;
 use crate::connection::ConnectionContext;
@@ -232,12 +233,12 @@ pub(crate) async fn run<F: Framer>(
             HandshakeError::Decode
         })?;
         if framer
-        .write_frame_into(&bytes, write_scratch)
-        .await
-        .is_err()
+            .write_frame_into(&bytes, write_scratch)
+            .await
+            .is_err()
         {
-        note_pre_challenge_close("challenge_write");
-        return Err(HandshakeError::Io);
+            note_pre_challenge_close("challenge_write");
+            return Err(HandshakeError::Io);
         }
 
         // 5. Read client_proof (Argon2id ran on the client side, ~2s).
@@ -246,71 +247,71 @@ pub(crate) async fn run<F: Framer>(
         //    reachable before the proof is verified.
         let mut proof_frame_buf = Vec::new();
         if let Err(error) = framer
-        .read_frame_into(MAX_PRE_AUTH_FRAME, &mut proof_frame_buf)
-        .await
+            .read_frame_into(MAX_PRE_AUTH_FRAME, &mut proof_frame_buf)
+            .await
         {
-        return Err(HandshakeError::Framer(error));
+            return Err(HandshakeError::Framer(error));
         }
         let proof_msg: wire::ClientProof = match decode_strict(&proof_frame_buf) {
-        Ok(v) => v,
-        Err(_) => return Err(HandshakeError::Decode),
+            Ok(v) => v,
+            Err(_) => return Err(HandshakeError::Decode),
         };
         if proof_msg.client_proof.len() != 32 {
-        return Err(HandshakeError::Decode);
+            return Err(HandshakeError::Decode);
         }
         let mut proof = [0u8; 32];
         proof.copy_from_slice(&proof_msg.client_proof);
 
         let outcome = match hs.verify_proof(&proof, &snapshot, SESSION_MAX_AGE_NS) {
-        Ok(o) => o,
-        // Internal verify error (crypto failure, not an attacker's wrong
-        // guess) — surface as a generic auth failure with no per-pair
-        // backoff (we did not `register_failure`), so the floor pad applies.
-        Err(_) => return Err(HandshakeError::BadProof { backoff_ms: 0 }),
+            Ok(o) => o,
+            // Internal verify error (crypto failure, not an attacker's wrong
+            // guess) — surface as a generic auth failure with no per-pair
+            // backoff (we did not `register_failure`), so the floor pad applies.
+            Err(_) => return Err(HandshakeError::BadProof { backoff_ms: 0 }),
         };
 
         let auth_ok: AuthOkView = match outcome {
-        ProofOutcome::Accepted(ok) => {
-            // RV-SERVER-17329FC9: the proof read above awaited an untrusted,
-            // potentially unbounded client delay (Argon2id alone is ~2s).
-            // Re-capture the clock HERE so the bootstrap-token TTL decision
-            // (and everything downstream: lockout registration, activation
-            // TTLs, session grant) is judged at proof time, not at the
-            // stale authentication-start timestamp.
-            now_ns = now_unix_nanos(ctx)
-                .map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?;
-            *ok
-        }
-        ProofOutcome::Rejected => {
-            // Register the failure and APPLY the resulting per-pair
-            // exponential backoff (spec §5.2.5 NORMATIVE, NEW-2). The
-            // returned delay is plumbed out via `HandshakeError::BadProof`
-            // and folded into the negative-path latency pad as
-            // `max(constant_time_floor, backoff_ms)` by `handle_connection`.
-            //
-            // Safety (no user-existence oracle): `register_failure` is keyed
-            // by `(subnet, username_hash)` and `ProofOutcome::Rejected` is
-            // reached identically for a real user with a wrong password and
-            // for a non-existent user (shamir-connect verifies against an
-            // internally-derived FakeBlob).
-            let backoff_ms = match ctx.lockout.register_failure(pair, now_ns) {
-                FailureOutcome::Backoff { delay_ms } => delay_ms,
-                // Threshold crossed → pair is now locked out. Treat this
-                // final response as the maximum backoff.
-                FailureOutcome::LockedOut => BACKOFF_CAP_MS,
-            };
-            // Audit C3: see the comment on the `locked_out` arm above.
-            tracing::info!(user_hash = %hex::encode(uhash), "auth_failed: bad proof");
-            audit_emit(
-                ctx,
-                "auth_failed",
-                username.as_str(),
-                subnet,
-                None,
-                "bad_proof",
-            );
-            return Err(HandshakeError::BadProof { backoff_ms });
-        }
+            ProofOutcome::Accepted(ok) => {
+                // RV-SERVER-17329FC9: the proof read above awaited an untrusted,
+                // potentially unbounded client delay (Argon2id alone is ~2s).
+                // Re-capture the clock HERE so the bootstrap-token TTL decision
+                // (and everything downstream: lockout registration, activation
+                // TTLs, session grant) is judged at proof time, not at the
+                // stale authentication-start timestamp.
+                now_ns =
+                    now_unix_nanos(ctx).map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?;
+                *ok
+            }
+            ProofOutcome::Rejected => {
+                // Register the failure and APPLY the resulting per-pair
+                // exponential backoff (spec §5.2.5 NORMATIVE, NEW-2). The
+                // returned delay is plumbed out via `HandshakeError::BadProof`
+                // and folded into the negative-path latency pad as
+                // `max(constant_time_floor, backoff_ms)` by `handle_connection`.
+                //
+                // Safety (no user-existence oracle): `register_failure` is keyed
+                // by `(subnet, username_hash)` and `ProofOutcome::Rejected` is
+                // reached identically for a real user with a wrong password and
+                // for a non-existent user (shamir-connect verifies against an
+                // internally-derived FakeBlob).
+                let backoff_ms = match ctx.lockout.register_failure(pair, now_ns) {
+                    FailureOutcome::Backoff { delay_ms } => delay_ms,
+                    // Threshold crossed → pair is now locked out. Treat this
+                    // final response as the maximum backoff.
+                    FailureOutcome::LockedOut => BACKOFF_CAP_MS,
+                };
+                // Audit C3: see the comment on the `locked_out` arm above.
+                tracing::info!(user_hash = %hex::encode(uhash), "auth_failed: bad proof");
+                audit_emit(
+                    ctx,
+                    "auth_failed",
+                    username.as_str(),
+                    subnet,
+                    None,
+                    "bad_proof",
+                );
+                return Err(HandshakeError::BadProof { backoff_ms });
+            }
         };
 
         // F-25 (#818, P0) + F-38 (#846, P0): fail-closed bootstrap TTL check.
@@ -327,67 +328,70 @@ pub(crate) async fn run<F: Framer>(
         // outside observer. Must run BEFORE `reset_on_success` — a login that's
         // about to be rejected must not reset the pair's lockout counter.
         match ctx.meta.read_bootstrap_token_state(now_ns) {
-        Ok(state)
-            if state.active
-                && state.username.as_deref() == Some(username.as_str())
-                && state.expired =>
-        {
-            let backoff_ms = match ctx.lockout.register_failure(pair, now_ns) {
-                FailureOutcome::Backoff { delay_ms } => delay_ms,
-                FailureOutcome::LockedOut => BACKOFF_CAP_MS,
-            };
-            tracing::info!(user_hash = %hex::encode(uhash), "auth_failed: bootstrap token expired");
-            audit_emit(
-                ctx,
-                "auth_failed",
-                username.as_str(),
-                subnet,
-                None,
-                "bootstrap_token_expired",
-            );
-            return Err(HandshakeError::BadProof { backoff_ms });
-        }
-        Ok(_) => { /* not an outstanding-expired-bootstrap-for-this-user case — proceed */ }
-        Err(e) => {
-            // F-38 FAIL-CLOSED: a metadata read error after a valid
-            // password proof must reject the login, never grant it.
-            tracing::warn!(
-                ?e,
-                user_hash = %hex::encode(uhash),
-                "auth_failed: bootstrap metadata read error -- failing closed"
-            );
-            let backoff_ms = match ctx.lockout.register_failure(pair, now_ns) {
-                FailureOutcome::Backoff { delay_ms } => delay_ms,
-                FailureOutcome::LockedOut => BACKOFF_CAP_MS,
-            };
-            audit_emit(
-                ctx,
-                "auth_failed",
-                username.as_str(),
-                subnet,
-                None,
-                "bootstrap_meta_read_error",
-            );
-            return Err(HandshakeError::BadProof { backoff_ms });
-        }
+            Ok(state)
+                if state.active
+                    && state.username.as_deref() == Some(username.as_str())
+                    && state.expired =>
+            {
+                let backoff_ms = match ctx.lockout.register_failure(pair, now_ns) {
+                    FailureOutcome::Backoff { delay_ms } => delay_ms,
+                    FailureOutcome::LockedOut => BACKOFF_CAP_MS,
+                };
+                tracing::info!(
+                    user_hash = %hex::encode(uhash),
+                    "auth_failed: bootstrap token expired"
+                );
+                audit_emit(
+                    ctx,
+                    "auth_failed",
+                    username.as_str(),
+                    subnet,
+                    None,
+                    "bootstrap_token_expired",
+                );
+                return Err(HandshakeError::BadProof { backoff_ms });
+            }
+            Ok(_) => { /* not an outstanding-expired-bootstrap-for-this-user case — proceed */ }
+            Err(e) => {
+                // F-38 FAIL-CLOSED: a metadata read error after a valid
+                // password proof must reject the login, never grant it.
+                tracing::warn!(
+                    ?e,
+                    user_hash = %hex::encode(uhash),
+                    "auth_failed: bootstrap metadata read error -- failing closed"
+                );
+                let backoff_ms = match ctx.lockout.register_failure(pair, now_ns) {
+                    FailureOutcome::Backoff { delay_ms } => delay_ms,
+                    FailureOutcome::LockedOut => BACKOFF_CAP_MS,
+                };
+                audit_emit(
+                    ctx,
+                    "auth_failed",
+                    username.as_str(),
+                    subnet,
+                    None,
+                    "bootstrap_meta_read_error",
+                );
+                return Err(HandshakeError::BadProof { backoff_ms });
+            }
         }
 
         // Directory lookup and authorization actor (captured BEFORE
         // `user_state.roles` is moved into `SessionPermissions::new`).
         let user_id = ctx
-        .user_dir
-        .user_id(username.as_str())
-        .ok_or(HandshakeError::UnknownUser)?;
+            .user_dir
+            .user_id(username.as_str())
+            .ok_or(HandshakeError::UnknownUser)?;
         let user_state = ctx
-        .user_dir
-        .state_by_user_id(&user_id)
-        .ok_or(HandshakeError::UnknownUser)?;
+            .user_dir
+            .state_by_user_id(&user_id)
+            .ok_or(HandshakeError::UnknownUser)?;
         let is_superuser = user_state.superuser;
         let id = shamir_types::access::principal64(user_id);
         let actor = if is_superuser {
-        Actor::Admin(id)
+            Actor::Admin(id)
         } else {
-        Actor::User(id)
+            Actor::User(id)
         };
 
         // Rebuild the canonical auth_message from the issued challenge values,
@@ -395,25 +399,26 @@ pub(crate) async fn run<F: Framer>(
         // activation holder key is derived from it, so it must never be taken
         // from the wire `auth_ok` view.
         let auth_message = AuthMessage::build(AuthMessageInputs {
-        username: &username,
-        client_nonce: &client_nonce,
-        server_nonce: &challenge_server_nonce,
-        salt: &challenge_salt,
-        kdf_params: challenge_kdf,
-        transport_kind: ctx.transport_kind,
-        binding_mode,
-        tls_exporter_or_zeros: &exporter,
-        supported_version: ProtocolVersion(2),
+            username: &username,
+            client_nonce: &client_nonce,
+            server_nonce: &challenge_server_nonce,
+            salt: &challenge_salt,
+            kdf_params: challenge_kdf,
+            transport_kind: ctx.transport_kind,
+            binding_mode,
+            tls_exporter_or_zeros: &exporter,
+            supported_version: ProtocolVersion(2),
         })
         .map_err(|_| HandshakeError::Io)?;
         let user_record = ctx
-        .user_dir
-        .lookup_by_name(username.as_str())
-        .ok_or(HandshakeError::UnknownUser)?;
-        let client_key = verify_client_proof_recover_key(&proof, &user_record.stored_key, &auth_message)
-        .ok_or(HandshakeError::BadProof { backoff_ms: 0 })?;
+            .user_dir
+            .lookup_by_name(username.as_str())
+            .ok_or(HandshakeError::UnknownUser)?;
+        let client_key =
+            verify_client_proof_recover_key(&proof, &user_record.stored_key, &auth_message)
+                .ok_or(HandshakeError::BadProof { backoff_ms: 0 })?;
         let activation_identity =
-        SessionIdentity::try_generate().map_err(|_| HandshakeError::Io)?;
+            SessionIdentity::try_generate().map_err(|_| HandshakeError::Io)?;
 
         // Auth_ok wire emission (11-slot frame, always fully present). The
         // session id is the fresh activation identity; resumption tickets are
@@ -421,28 +426,28 @@ pub(crate) async fn run<F: Framer>(
         let (rotation_hint, kdf_hint) = auth_ok_hints(&hs, &auth_ok, &snapshot, kdf);
         let dictionaries = auth_ok_dictionaries(ctx, &actor).await;
         let bytes = match rmp_serde::to_vec(&wire::AuthOk {
-        server_signature: auth_ok.server_signature.to_vec(),
-        server_pub_key: auth_ok.server_pub_key.to_vec(),
-        identity_sig: auth_ok.identity_sig.to_vec(),
-        session_id: activation_identity.as_bytes().to_vec(),
-        expires_at_ns: auth_ok.expires_at_ns,
-        resumption_ticket: Vec::new(),
-        resumption_expires_at_ns: 0,
-        server_query_version: checked_query_version(CURRENT_QUERY_LANG_VERSION)
-            .map_err(|_| HandshakeError::Io)?,
-        rotation_in_progress: rotation_hint.map(|payload| (&payload).into()),
-        kdf_upgrade_required: kdf_hint,
-        dictionaries: dictionaries.clone(),
+            server_signature: auth_ok.server_signature.to_vec(),
+            server_pub_key: auth_ok.server_pub_key.to_vec(),
+            identity_sig: auth_ok.identity_sig.to_vec(),
+            session_id: activation_identity.as_bytes().to_vec(),
+            expires_at_ns: auth_ok.expires_at_ns,
+            resumption_ticket: Vec::new(),
+            resumption_expires_at_ns: 0,
+            server_query_version: checked_query_version(CURRENT_QUERY_LANG_VERSION)
+                .map_err(|_| HandshakeError::Io)?,
+            rotation_in_progress: rotation_hint.map(|payload| (&payload).into()),
+            kdf_upgrade_required: kdf_hint,
+            dictionaries: dictionaries.clone(),
         }) {
-        Ok(b) => b,
-        Err(_) => return Err(HandshakeError::Io),
+            Ok(b) => b,
+            Err(_) => return Err(HandshakeError::Io),
         };
         if framer
-        .write_frame_into(&bytes, write_scratch)
-        .await
-        .is_err()
+            .write_frame_into(&bytes, write_scratch)
+            .await
+            .is_err()
         {
-        return Err(HandshakeError::Io);
+            return Err(HandshakeError::Io);
         }
 
         // Mandatory activation exchange (before any session admission): the
@@ -451,73 +456,78 @@ pub(crate) async fn run<F: Framer>(
         let profile = super::request::binding_profile(ctx, exporter);
         let mut activation = ActivationServer::new();
         let binding = ActivationBinding {
-        session_identity: &activation_identity,
-        audience: ctx.session.audience.as_str(),
-        origin: ctx.session.origin.as_deref(),
-        profile: &profile,
+            session_identity: &activation_identity,
+            audience: ctx.session.audience.as_str(),
+            origin: ctx.session.origin.as_deref(),
+            profile: &profile,
         };
         let activation_challenge = activation
-        .begin(&client_key, auth_message.as_bytes(), &binding, now_ns)
-        .map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?;
+            .begin(&client_key, auth_message.as_bytes(), &binding, now_ns)
+            .map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?;
         let frame = ActivationChallengeFrame {
-        challenge: activation_challenge,
-        session_identity: activation_identity,
+            challenge: activation_challenge,
+            session_identity: activation_identity,
         };
         let bytes = frame.encode().map_err(|_| HandshakeError::Io)?;
         framer
-        .write_frame_into(&bytes, write_scratch)
-        .await
-        .map_err(|_| HandshakeError::Io)?;
+            .write_frame_into(&bytes, write_scratch)
+            .await
+            .map_err(|_| HandshakeError::Io)?;
         let mut confirm_buf = Vec::new();
         framer
-        .read_frame_into(MAX_PRE_AUTH_FRAME, &mut confirm_buf)
-        .await
-        .map_err(HandshakeError::Framer)?;
-        let confirm = ActivationConfirmFrame::decode(&confirm_buf).map_err(|_| HandshakeError::Decode)?;
+            .read_frame_into(MAX_PRE_AUTH_FRAME, &mut confirm_buf)
+            .await
+            .map_err(HandshakeError::Framer)?;
+        let confirm =
+            ActivationConfirmFrame::decode(&confirm_buf).map_err(|_| HandshakeError::Decode)?;
         let holder = activation
-        .confirm(&confirm.challenge, &confirm.mac, now_ns)
-        .map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?;
+            .confirm(&confirm.challenge, &confirm.mac, now_ns)
+            .map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?;
 
         // Open the session family (password family => empty credential_id).
         let credential_epoch = user_state.credential_epoch;
-        let permissions =
-        SessionPermissions::new(user_state.superuser, user_state.replicator, user_state.roles);
+        let permissions = SessionPermissions::new(
+            user_state.superuser,
+            user_state.replicator,
+            user_state.roles,
+        );
         let new_family = NewFamily {
-        user_id,
-        credential_id: String::new(),
-        credential_epoch,
-        audience: ctx.session.audience.clone(),
-        origin: ctx.session.origin.clone(),
-        binding: profile.clone(),
-        holder,
+            user_id,
+            credential_id: String::new(),
+            credential_epoch,
+            audience: ctx.session.audience.clone(),
+            origin: ctx.session.origin.clone(),
+            binding: profile.clone(),
+            holder,
         };
         let opened = ctx
-        .session
-        .family_store
-        .open_family(new_family, now_ns)
-        .map_err(|_| HandshakeError::Admission)?;
+            .session
+            .family_store
+            .open_family(new_family, now_ns)
+            .map_err(|_| HandshakeError::Admission)?;
         let family_snapshot = ctx
-        .session
-        .family_store
-        .snapshot_for_handle(&opened.handle)
-        .ok_or(HandshakeError::Admission)?;
+            .session
+            .family_store
+            .snapshot_for_handle(&opened.handle)
+            .ok_or(HandshakeError::Admission)?;
 
         // Admit the legacy session into the store, keyed by the family internal
         // identity, under the per-user cap (spec §7.4).
         let session = Session::new(
-        user_id,
-        username.as_str().to_string(),
-        permissions,
-        ctx.transport_kind,
-        binding_mode,
-        exporter,
-        now_ns,
+            user_id,
+            username.as_str().to_string(),
+            permissions,
+            ctx.transport_kind,
+            binding_mode,
+            exporter,
+            now_ns,
         );
-        let evicted =
-        match ctx
-            .session_store
-            .admit(*opened.internal_identity.as_bytes(), session, now_ns, MAX_SESSIONS_PER_USER)
-        {
+        let evicted = match ctx.session_store.admit(
+            *opened.internal_identity.as_bytes(),
+            session,
+            now_ns,
+            MAX_SESSIONS_PER_USER,
+        ) {
             Admission::Admitted { evicted, .. } => evicted,
             Admission::Rejected(reason) => {
                 // Spec §7.4: every existing session active within 60 s (or
@@ -558,96 +568,94 @@ pub(crate) async fn run<F: Framer>(
         // otherwise-successful login. F-3: ordering is rotate-FIRST →
         // consume-on-success → delete-file-last.
         if ctx.meta.bootstrap_token_active()
-        && ctx.meta.bootstrap_username().as_deref() == Some(username.as_str())
+            && ctx.meta.bootstrap_username().as_deref() == Some(username.as_str())
         {
-        match ctx
-            .meta
-            .rotate_bootstrap_credential_to_random(&ctx.user_dir, username.as_str(), kdf, now_ns)
-            .await
-        {
-            Ok(()) => {
-                // Read the token file path BEFORE `consume_bootstrap_token()`
-                // clears the row.
-                let token_path = ctx.meta.bootstrap_token_path();
-                if let Err(e) = ctx.meta.consume_bootstrap_token() {
-                    tracing::warn!(?e, "bootstrap: failed to consume token record on login");
-                }
-                if let Some(path) = token_path {
-                    if let Err(e) = std::fs::remove_file(&path) {
-                        if e.kind() != std::io::ErrorKind::NotFound {
-                            tracing::warn!(
-                                ?path,
-                                ?e,
-                                "bootstrap: failed to delete token file on login"
-                            );
+            match ctx
+                .meta
+                .rotate_bootstrap_credential_to_random(
+                    &ctx.user_dir,
+                    username.as_str(),
+                    kdf,
+                    now_ns,
+                )
+                .await
+            {
+                Ok(()) => {
+                    // Read the token file path BEFORE `consume_bootstrap_token()`
+                    // clears the row.
+                    let token_path = ctx.meta.bootstrap_token_path();
+                    if let Err(e) = ctx.meta.consume_bootstrap_token() {
+                        tracing::warn!(?e, "bootstrap: failed to consume token record on login");
+                    }
+                    if let Some(path) = token_path {
+                        if let Err(e) = std::fs::remove_file(&path) {
+                            if e.kind() != std::io::ErrorKind::NotFound {
+                                tracing::warn!(
+                                    ?path,
+                                    ?e,
+                                    "bootstrap: failed to delete token file on login"
+                                );
+                            }
                         }
                     }
                 }
-            }
-            Err(e) => {
-                tracing::warn!(
-                    ?e,
-                    "bootstrap: failed to rotate SCRAM credential on login \
+                Err(e) => {
+                    tracing::warn!(
+                        ?e,
+                        "bootstrap: failed to rotate SCRAM credential on login \
                      -- token left active for retry"
-                );
+                    );
+                }
             }
-        }
         }
 
         // Eviction audits from the capped admission (idle LRU, spec §7.4).
         for victim_sid in &evicted {
-        audit_emit(
-            ctx,
-            "session_evicted",
-            username.as_str(),
-            subnet,
-            Some(&prefix_8(victim_sid)),
-            "max_sessions_lru",
-        );
+            audit_emit(
+                ctx,
+                "session_evicted",
+                username.as_str(),
+                subnet,
+                Some(&prefix_8(victim_sid)),
+                "max_sessions_lru",
+            );
         }
         audit_emit(
-        ctx,
-        "auth_success",
-        username.as_str(),
-        subnet,
-        Some(&prefix_8(opened.internal_identity.as_bytes())),
-        "ok",
+            ctx,
+            "auth_success",
+            username.as_str(),
+            subnet,
+            Some(&prefix_8(opened.internal_identity.as_bytes())),
+            "ok",
         );
 
         // Session grant carried inside the activation-grant frame.
         let grant = SessionGrant {
-        internal_identity: opened.internal_identity,
-        handle: opened.handle,
-        generation: opened.generation,
-        generation_nonce: opened.generation_nonce,
-        connection_nonce: family_snapshot.connection_nonce,
-        expires_at_ns: family_snapshot
-            .created_at_ns
-            .saturating_add(SESSION_ABSOLUTE_TTL_NS),
-        server_query_version: checked_query_version(CURRENT_QUERY_LANG_VERSION)
-            .map_err(|_| HandshakeError::Io)?,
-        dictionaries,
+            internal_identity: opened.internal_identity,
+            handle: opened.handle,
+            generation: opened.generation,
+            generation_nonce: opened.generation_nonce,
+            connection_nonce: family_snapshot.connection_nonce,
+            expires_at_ns: family_snapshot
+                .created_at_ns
+                .saturating_add(SESSION_ABSOLUTE_TTL_NS),
+            server_query_version: checked_query_version(CURRENT_QUERY_LANG_VERSION)
+                .map_err(|_| HandshakeError::Io)?,
+            dictionaries,
         };
         let bytes = ActivationGrantFrame { session: grant }
-        .encode()
-        .map_err(|_| HandshakeError::Io)?;
+            .encode()
+            .map_err(|_| HandshakeError::Io)?;
         framer
-        .write_frame_into(&bytes, write_scratch)
-        .await
-        .map_err(|_| HandshakeError::Io)?;
+            .write_frame_into(&bytes, write_scratch)
+            .await
+            .map_err(|_| HandshakeError::Io)?;
 
         Ok(ConnectionSession {
-        internal_identity: opened.internal_identity,
-        user_id,
-        credential_id: String::new(),
-        credential_epoch,
-        audience: ctx.session.audience.clone(),
-        origin: ctx.session.origin.clone(),
-        binding: profile,
-        handle: opened.handle,
-        connection_nonce: *family_snapshot.connection_nonce.as_bytes(),
+            handle: opened.handle,
+            connection_nonce: *family_snapshot.connection_nonce.as_bytes(),
         })
-        })
+    })
     .await
     .unwrap_or_else(|_elapsed| {
         tracing::info!(

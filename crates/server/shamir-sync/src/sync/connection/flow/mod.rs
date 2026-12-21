@@ -6,5 +6,3 @@ pub(crate) mod request;
 pub(crate) mod scram_activation;
 #[cfg(test)]
 mod tests;
-
-pub(crate) use request::ConnectionSession;

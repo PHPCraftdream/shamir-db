@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use shamir_connect::common::credential::{HolderVerifier, UserPublicKey};
 use shamir_connect::common::crypto::Ed25519Keypair;
-use shamir_connect::common::frames::key_login::{
-    KeyLoginChallengeFrame, KeyLoginGrantFrame, KeyLoginHelloFrame, KeyLoginProofsFrame,
-};
-use shamir_connect::common::frames::session::SessionGrant;
 use shamir_connect::common::handle::ConnectionNonce;
 use shamir_connect::common::key_login::KeyLoginContext;
 use shamir_connect::common::types::limits::MAX_PRE_AUTH_FRAME;
 use shamir_connect::common::username::NormalizedUsername;
+use shamir_connect::frames::key_login::{
+    KeyLoginChallengeFrame, KeyLoginGrantFrame, KeyLoginHelloFrame, KeyLoginProofsFrame,
+};
+use shamir_connect::frames::session::SessionGrant;
 use shamir_connect::server::admin::UserDirectory as _;
 use shamir_connect::server::family::snapshot::{NewFamily, SESSION_ABSOLUTE_TTL_NS};
 use shamir_connect::server::key_login::{sign_key_login_receipt, KeyLoginServer};
@@ -274,13 +274,6 @@ pub(crate) async fn run<F: Framer>(
         .map_err(|_| HandshakeError::Io)?;
 
     Ok(ConnectionSession {
-        internal_identity: opened.internal_identity,
-        user_id,
-        credential_id: hello.kid,
-        credential_epoch: state.credential_epoch,
-        audience: hello.audience,
-        origin: ctx.session.origin.clone(),
-        binding: profile,
         handle: opened.handle,
         connection_nonce: *family_snapshot.connection_nonce.as_bytes(),
     })

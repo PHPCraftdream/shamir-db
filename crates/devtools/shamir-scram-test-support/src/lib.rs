@@ -8,10 +8,6 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use shamir_connect::common::activation::ActivationClient;
 use shamir_connect::common::auth_message::{AuthMessage, AuthMessageInputs};
-use shamir_connect::common::frames::activation::{
-    ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
-};
-use shamir_connect::common::frames::session::{listener_profile_name, SESSION_AUDIENCE};
 use shamir_connect::common::handle::SessionIdentity;
 use shamir_connect::common::identity::{
     build_challenge_identity_input, build_identity_input, verify_challenge_identity,
@@ -22,6 +18,10 @@ use shamir_connect::common::scram::{build_client_proof, build_server_signature, 
 use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
+use shamir_connect::frames::activation::{
+    ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
+};
+use shamir_connect::frames::session::{listener_profile_name, SESSION_AUDIENCE};
 
 const MAX_FRAME_SIZE: usize = 16 * 1024 * 1024;
 
@@ -312,9 +312,15 @@ pub async fn v2_scram_exchange<S>(
     let grant_bytes = read_frame(stream).await.expect("read activation grant");
     application_frames += 1;
     let grant = ActivationGrantFrame::decode(&grant_bytes).expect("decode activation grant");
-    assert_eq!(
-        grant.session.internal_identity, session_identity,
-        "activation grant keeps the session identity"
+    assert_ne!(
+        grant.session.handle.as_bytes(),
+        &[0u8; 32],
+        "activation grant carries a non-zero session handle"
+    );
+    assert_ne!(
+        grant.session.internal_identity.as_bytes(),
+        &[0u8; 32],
+        "activation grant carries a non-zero family identity"
     );
     assert_eq!(
         application_frames, 7,

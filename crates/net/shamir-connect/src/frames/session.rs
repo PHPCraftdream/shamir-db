@@ -6,11 +6,11 @@ use crate::common::error::{Error, Result};
 use crate::common::handle::{
     ConnectionNonce, Generation, GenerationNonce, SessionHandle, SessionIdentity,
 };
-use crate::common::messages::wire::RepoDictionarySnapshot;
 use crate::common::msgpack_extent;
 pub use crate::common::proof_envelope::ProofRequestFrame;
 use crate::common::proof_envelope::PROOF_ROLE_REQUEST;
 use crate::common::types::TransportKind;
+use crate::common::wire::RepoDictionarySnapshot;
 use rmpv::Value;
 
 use super::codec::{dictionaries_to_value, field_bin_exact, field_u64, parse_dictionaries};
@@ -133,7 +133,7 @@ impl SessionGrant {
 #[derive(Debug)]
 pub enum SessionFrame {
     /// Client → server proof-carrying request (role 4).
-    Request(ProofRequestFrame),
+    Request(Box<ProofRequestFrame>),
     /// Server → client success response (role 1).
     Response(ResponseEnvelope),
     /// Server → client error (role 2).
@@ -178,7 +178,9 @@ impl SessionFrame {
                 Error::Encoding("session frame: expected positional array".to_owned())
             })?;
         match u8::try_from(role) {
-            Ok(PROOF_ROLE_REQUEST) => ProofRequestFrame::from_msgpack(buf).map(Self::Request),
+            Ok(PROOF_ROLE_REQUEST) => {
+                ProofRequestFrame::from_msgpack(buf).map(|frame| Self::Request(Box::new(frame)))
+            }
             Ok(ROLE_RESPONSE) => ResponseEnvelope::from_msgpack(buf).map(Self::Response),
             Ok(ROLE_ERROR) => ErrorEnvelope::from_msgpack(buf).map(Self::Error),
             _ => Err(Error::Encoding(

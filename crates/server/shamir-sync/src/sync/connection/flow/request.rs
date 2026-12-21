@@ -1,6 +1,6 @@
 //! Connection session state, directory rechecks and strict sequence gate.
 
-use shamir_connect::common::handle::{SessionHandle, SessionIdentity};
+use shamir_connect::common::handle::SessionHandle;
 use shamir_connect::common::proof_envelope::ProofRequestFrame;
 use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::server::family::snapshot::FamilyGenerationSnapshot;
@@ -11,29 +11,24 @@ use crate::user_directory::UserDirectoryState;
 
 /// Per-connection authenticated session established by a handshake flow.
 ///
-/// Carries everything the request loop needs to bind, admit and sequence
-/// incoming request frames: the connection nonce, the resolved identity
-/// and handle, and the transcript binding profile.
+/// Carries the session-family handle and connection nonce the request loop
+/// uses to bind, admit and sequence incoming request frames.
 #[derive(Clone)]
-pub(crate) struct ConnectionSession {
-    /// Process-internal identity of the authenticated principal.
-    pub(crate) internal_identity: SessionIdentity,
-    /// Directory user id backing the session.
-    pub(crate) user_id: [u8; 16],
-    /// Credential id that authenticated this session.
-    pub(crate) credential_id: String,
-    /// Credential epoch at authentication time.
-    pub(crate) credential_epoch: u64,
-    /// Target audience bound into the login transcript.
-    pub(crate) audience: String,
-    /// Optional web origin bound into the login transcript.
-    pub(crate) origin: Option<String>,
-    /// Session binding profile fixed at handshake time.
-    pub(crate) binding: SessionBindingProfile,
+pub struct ConnectionSession {
     /// Session family handle admitted by the family store.
     pub(crate) handle: SessionHandle,
     /// Connection nonce every request frame must echo.
     pub(crate) connection_nonce: [u8; 32],
+}
+
+impl ConnectionSession {
+    /// Bind a session-family handle to the connection nonce its frames must echo.
+    pub fn new(handle: SessionHandle, connection_nonce: [u8; 32]) -> Self {
+        Self {
+            handle,
+            connection_nonce,
+        }
+    }
 }
 
 /// Derive the session binding profile for a connection from the listener

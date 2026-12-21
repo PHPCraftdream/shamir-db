@@ -2,12 +2,12 @@
 
 use crate::common::credential::HolderProof;
 use crate::common::handle::{HandleDigest, SessionHandle};
-use crate::common::messages::frames::reconnect::{
+use crate::common::types::{BindingMode, TransportKind};
+use crate::frames::reconnect::{
     ReconnectChallengeFrame, ReconnectGrantFrame, ReconnectProofFrame, ReconnectRequestFrame,
     RECONNECT_CHALLENGE_TAG, RECONNECT_GRANT_TAG, RECONNECT_PROOF_TAG, RECONNECT_REQUEST_TAG,
 };
-use crate::common::messages::frames::session::SessionGrant;
-use crate::common::types::{BindingMode, TransportKind};
+use crate::frames::session::SessionGrant;
 
 fn sample_session_grant() -> SessionGrant {
     SessionGrant {

@@ -8,22 +8,22 @@ use crate::common::handle::{
     ConnectionNonce, Generation, GenerationNonce, HandleDigest, SessionHandle, SessionIdentity,
 };
 use crate::common::key_login::{KeyLoginChallenge, KeyLoginClientProofs, KeyLoginGrant};
-use crate::common::messages::frames::activation::{
-    ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
-};
-use crate::common::messages::frames::key_login::{
-    KeyLoginChallengeFrame, KeyLoginGrantFrame, KeyLoginHelloFrame, KeyLoginProofsFrame,
-};
-use crate::common::messages::frames::reconnect::{
-    ReconnectChallengeFrame, ReconnectGrantFrame, ReconnectProofFrame, ReconnectRequestFrame,
-};
-use crate::common::messages::frames::session::{SessionFrame, SessionGrant};
-use crate::common::messages::wire::RepoDictionarySnapshot;
 use crate::common::proof_envelope::AuthenticatedRequestEnvelope;
 use crate::common::types::{BindingMode, TransportKind};
+use crate::common::wire::RepoDictionarySnapshot;
+use crate::frames::activation::{
+    ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
+};
+use crate::frames::key_login::{
+    KeyLoginChallengeFrame, KeyLoginGrantFrame, KeyLoginHelloFrame, KeyLoginProofsFrame,
+};
+use crate::frames::reconnect::{
+    ReconnectChallengeFrame, ReconnectGrantFrame, ReconnectProofFrame, ReconnectRequestFrame,
+};
+use crate::frames::session::{SessionFrame, SessionGrant};
 
-const TOML_TEXT: &str = include_str!("../../../../../test-vectors/session_frames_v1.toml");
-const JSON_TEXT: &str = include_str!("../../../../../test-vectors/session_frames_v1.json");
+const TOML_TEXT: &str = include_str!("../../../test-vectors/session_frames_v1.toml");
+const JSON_TEXT: &str = include_str!("../../../test-vectors/session_frames_v1.json");
 
 #[derive(Deserialize)]
 struct VectorFile {
@@ -439,7 +439,7 @@ fn session_frame_vectors() {
         HolderProof::decode(&hex_to_vec(&v.fixed.request_proof_hex)).expect("proof"),
     )
     .expect("frame");
-    let bytes = SessionFrame::Request(request_frame)
+    let bytes = SessionFrame::Request(Box::new(request_frame))
         .encode()
         .expect("encode");
     assert_vector(&bytes, &v.expected.session_request_hex);

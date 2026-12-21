@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use shamir_connect::common::envelope::RequestEnvelope;
-use shamir_connect::common::frames::activation::ActivationChallengeFrame;
+use shamir_connect::frames::activation::ActivationChallengeFrame;
 
 use super::support::{duplex, expect_close, recv_frame, EchoHandler, FixtureCores, PeerHandle};
 use crate::connection::ConnectionContext;
