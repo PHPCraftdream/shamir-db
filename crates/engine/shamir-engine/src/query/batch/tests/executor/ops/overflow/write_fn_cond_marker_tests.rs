@@ -7,16 +7,18 @@
 //! FK1 typing: `resolve_write_value` takes TYPED `DVal` operands
 //! (`DVal::Map` keyed by `FieldId`, `DVal::Executable(FilterValue)`), so the
 //! direct resolver unit tests below build `DVal` operands directly — they
-//! never construct name-keyed `QueryValue` marker maps. The refusal of
-//! `$ref` on the *named* decode path is a codec-boundary contract of
-//! `shamir-query-types` (`read/filter_value_decoder.rs`) and is asserted
-//! there (`named_decode_refuses_*` test), not against the resolver.
+//! never construct name-keyed `QueryValue` marker maps. The refusal of a
+//! name-keyed `$ref` marker is a codec-boundary contract of
+//! `shamir-query-types` (the numeric-only FilterValue decoder refuses it
+//! with `EXTERNAL_ENUM_INVALID_IDENTIFIER`) and is asserted there
+//! (`named_decode_refuses_*` test), not against the resolver.
 
 use super::*;
 
 use crate::query::batch::tests::executor::common::default_repo_scope;
 use shamir_query_types::filter::{FilterExpr, FilterExprOp};
 use shamir_query_types::read::{FieldTarget, IdPath};
+use shamir_query_types::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER;
 
 /// A single-segment `$ref` operand pointing at the field with numeric `id`
 /// (typed: no named decode involved).
@@ -51,21 +53,21 @@ fn resolve_write_value_passes_through_fn_call_with_field_ref_unchanged() {
     );
 }
 
-/// CODEC BOUNDARY: on the named (non-wire) decode path a `$ref` marker is a
-/// TYPED REFUSAL ("named field references are not supported" in
-/// `read/filter_value_decoder.rs`), so a name-keyed `{"$ref": [...]}` map
-/// can never become a `FilterValue`/`DVal::Executable` operand in the first
-/// place. This refusal lives in the codec, not in the `DVal` resolver.
+/// CODEC BOUNDARY: a name-keyed `{"$ref": [...]}` map can never become a
+/// `FilterValue`/`DVal::Executable` operand in the first place — the decoder
+/// in `read/filter_value_decoder.rs` is numeric-only and refuses the string
+/// key with `EXTERNAL_ENUM_INVALID_IDENTIFIER`. This refusal lives in the
+/// codec, not in the `DVal` resolver.
 #[test]
 fn named_decode_refuses_field_ref_marker_at_codec_boundary() {
     let bytes = rmp_serde::to_vec_named(&mpack!({"$ref": ["email"]}))
         .expect("QueryValue named serialization is infallible");
     let err = rmp_serde::from_slice::<FilterValue>(&bytes)
-        .expect_err("named $ref markers must be a typed decode refusal");
+        .expect_err("name-keyed $ref markers must be a decode refusal");
     let msg = err.to_string();
     assert!(
-        msg.contains("named field references are not supported"),
-        "expected the typed named-decode refusal, got: {msg}"
+        msg.contains(EXTERNAL_ENUM_INVALID_IDENTIFIER),
+        "expected the numeric-only decoder's identifier refusal, got: {msg}"
     );
 }
 

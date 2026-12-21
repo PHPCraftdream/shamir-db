@@ -265,7 +265,12 @@ async fn plan_returns_the_typed_plan_for_the_next_migration() {
     assert_eq!(field(planned_predecessor, "ordinal").as_i64(), Some(1));
     assert_eq!(
         field(planned_predecessor, "checksum"),
-        &QueryValue::Bin(applied_digest.to_vec())
+        &QueryValue::List(
+            applied_digest
+                .iter()
+                .map(|byte| QueryValue::Int(i64::from(*byte)))
+                .collect()
+        )
     );
     let operations = match field(&value, "operations") {
         QueryValue::List(operations) => operations,

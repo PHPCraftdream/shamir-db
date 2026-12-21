@@ -101,16 +101,17 @@ fn expression_aggregates_refuse_named_wire_and_roundtrip_numeric_wire() {
         select::agg_fn_with_args_of("percentile", input.clone(), 4, [lit(0.5)]),
     ] {
         // FK1: the named JSON/msgpack wire surface of SelectItem is removed;
-        // both named encoders refuse with the typed numeric-codec error.
-        let json_error = serde_json::to_string(&item).unwrap_err().to_string();
-        assert!(
-            json_error.contains("SelectItem requires numeric wire encoding"),
-            "named JSON encode must refuse: {json_error}"
+        // the unconditionally numeric Serialize emits the wire bytes, and the
+        // named JSON decode is refused by the numeric identifier visitor.
+        assert_eq!(
+            rmp_serde::to_vec_named(&item).expect("numeric msgpack encode"),
+            shamir_query_types::wire::codec::wire_encode(&item).expect("wire encode"),
+            "named-path msgpack equals the numeric wire bytes"
         );
-        let msgpack_error = rmp_serde::to_vec_named(&item).unwrap_err().to_string();
+        let json = serde_json::to_string(&item).expect("numeric keys encode as JSON strings");
         assert!(
-            msgpack_error.contains("SelectItem requires numeric wire encoding"),
-            "named msgpack encode must refuse: {msgpack_error}"
+            serde_json::from_str::<SelectItem>(&json).is_err(),
+            "named JSON decode must be refused: {json}"
         );
         // The numeric wire codec is canonical: it round-trips the aggregate
         // and preserves its expression input.

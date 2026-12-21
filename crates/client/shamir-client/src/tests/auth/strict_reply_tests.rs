@@ -283,20 +283,15 @@ fn realistic_builder_request_bodies_pass_shared_preflight() {
         batch: batch.build(),
     };
 
-    // The named request surface is removed (§14): a named frame carrying a
-    // BatchOp cannot even be encoded, and the refusal is the exact typed
-    // `BatchOp` named-surface error.
+    // The BatchOp payload now serializes numerically through any msgpack
+    // serializer, so a named-root frame still encodes — but the numeric-only
+    // preflight refuses any Named root at the boundary.
     let named = rmp_serde::to_vec_named(&request)
-        .expect_err("named builder request must be refused at encode");
-    match named {
-        rmp_serde::encode::Error::Syntax(message) => assert_eq!(
-            message,
-            "BatchOp requires the numeric wire codec; the named surface is removed"
-        ),
-        other => {
-            panic!("named builder request must be refused with the typed error, got {other:?}")
-        }
-    }
+        .expect("named outer frame encodes with the numeric batch payload");
+    assert!(
+        decode_db_request(&named).is_err(),
+        "a named-root request frame must be refused by the numeric-only preflight"
+    );
 
     let numeric = wire_encode(&request).expect("numeric request body");
     let decoded = decode_db_request(&numeric).expect("builder numeric request passes");

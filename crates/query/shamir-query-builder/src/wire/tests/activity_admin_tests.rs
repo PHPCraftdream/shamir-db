@@ -1,7 +1,7 @@
 //! Wire golden for the activity-view listing builder (R4b step 1).
 //!
 //! FK1: `BatchOp` travels only under the numeric wire codec (the named
-//! encode/decode surface is removed); the golden asserts that every typed
+//! decode surface is removed); the golden asserts that every typed
 //! request member — including absent options — survives the numeric round
 //! trip, and that the old named frame is refused.
 
@@ -31,11 +31,11 @@ fn list_activity_golden_flat_discriminator_shape() {
     // FK1: the named BatchOp surface is removed; the golden travels only
     // under the numeric wire codec. Every request member must survive the
     // round trip (equivalent to the old flat-map key set).
-    assert!(
-        rmp_serde::to_vec_named(&op).is_err(),
-        "named encode refused"
-    );
     let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("operation encodes");
+    assert_eq!(
+        rmp_serde::to_vec_named(&op).expect("BatchOp serializes numerically"),
+        bytes
+    );
     let decoded: BatchOp =
         shamir_query_types::wire::codec::wire_decode(&bytes).expect("golden decodes");
     assert_eq!(decoded, op, "every request member survives the round trip");
@@ -52,11 +52,11 @@ fn list_activity_absent_options_are_omitted_not_null() {
     let op = list_activity(request);
     // FK1: absence must survive as None after the numeric round trip —
     // a null placeholder would decode as Some(None-shaped garbage).
-    assert!(
-        rmp_serde::to_vec_named(&op).is_err(),
-        "named encode refused"
-    );
     let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("operation encodes");
+    assert_eq!(
+        rmp_serde::to_vec_named(&op).expect("BatchOp serializes numerically"),
+        bytes
+    );
     let decoded: BatchOp =
         shamir_query_types::wire::codec::wire_decode(&bytes).expect("golden decodes");
     assert_eq!(decoded, op, "absent options stay absent, not null");
@@ -142,12 +142,12 @@ fn cancel_request_builds_one_typed_nontransactional_operation() {
 #[test]
 fn cancel_tx_golden_flat_discriminator_shape() {
     let op = cancel_tx(42);
-    // FK1: numeric wire codec only; the named frame is refused.
-    assert!(
-        rmp_serde::to_vec_named(&op).is_err(),
-        "named encode refused"
-    );
+    // FK1: numeric wire codec only; the named frame is refused on decode.
     let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("operation encodes");
+    assert_eq!(
+        rmp_serde::to_vec_named(&op).expect("BatchOp serializes numerically"),
+        bytes
+    );
     let decoded: BatchOp =
         shamir_query_types::wire::codec::wire_decode(&bytes).expect("golden decodes");
     assert_eq!(decoded, op, "exactly the cancel_tx discriminator survives");
@@ -156,12 +156,12 @@ fn cancel_tx_golden_flat_discriminator_shape() {
 #[test]
 fn cancel_cursor_admin_golden_flat_discriminator_shape() {
     let op = cancel_cursor_admin(CursorId(9));
-    // FK1: numeric wire codec only; the named frame is refused.
-    assert!(
-        rmp_serde::to_vec_named(&op).is_err(),
-        "named encode refused"
-    );
+    // FK1: numeric wire codec only; the named frame is refused on decode.
     let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("operation encodes");
+    assert_eq!(
+        rmp_serde::to_vec_named(&op).expect("BatchOp serializes numerically"),
+        bytes
+    );
     let decoded: BatchOp =
         shamir_query_types::wire::codec::wire_decode(&bytes).expect("golden decodes");
     assert_eq!(

@@ -9,16 +9,16 @@
 //! never construct name-keyed `QueryValue` marker maps. Malformed *named*
 //! marker refusals (malformed `$fn` payloads, named `Filter` conditions,
 //! named `$ref` markers) are asserted at the CODEC BOUNDARY of
-//! `shamir-query-types` (`read/filter_value_decoder.rs`,
-//! `read/filter/filter_enum/filter_{de,serialize}.rs`): the `DVal` resolver
-//! never performs a named decode, so those payloads can never reach it as
-//! operands.
+//! `shamir-query-types`: the numeric-only `FilterValue` decoder refuses any
+//! name-keyed marker map with `EXTERNAL_ENUM_INVALID_IDENTIFIER`, so those
+//! payloads can never reach the `DVal` resolver as operands.
 
 use super::*;
 
 use crate::query::batch::tests::executor::common::default_repo_scope;
 use shamir_query_types::filter::{FilterExpr, FilterExprOp};
 use shamir_query_types::read::{FieldTarget, IdPath};
+use shamir_query_types::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER;
 use shamir_query_types::wire::codec::wire_encode;
 
 // ---------------------------------------------------------------------------
@@ -134,26 +134,25 @@ async fn insert_value_with_query_ref_to_unknown_alias_fails_at_plan_time() {
     );
 }
 
-/// CODEC BOUNDARY: a malformed marker payload (a `$fn` value that is not a
-/// valid `FnCall` shape — e.g. a bare integer instead of a string/complex
-/// object) is refused by the NAMED DECODE of `FilterValue` in
-/// `shamir-query-types` (`read/filter_value_decoder.rs`: `invalid $fn: ...`),
-/// NOT by `resolve_write_value` — the resolver receives already-typed
-/// `DVal::Executable` operands, so an undecodable `$fn` payload can never
-/// reach it, let alone be written as the literal marker map.
+/// CODEC BOUNDARY: a name-keyed `{"$fn": 123}` marker map is refused by the
+/// numeric-only `FilterValue` decoder (the first map key is a string →
+/// `EXTERNAL_ENUM_INVALID_IDENTIFIER`), NOT by `resolve_write_value` — the
+/// resolver receives already-typed `DVal::Executable` operands, so an
+/// undecodable `$fn` payload can never reach it, let alone be written as the
+/// literal marker map.
 #[test]
 fn named_decode_refuses_malformed_fn_marker_payload_at_codec_boundary() {
-    // {"$fn": 123} — a bare integer is not a valid FnCall shape.
+    // {"$fn": 123} — the numeric-only decoder refuses the string key.
     let bytes = rmp_serde::to_vec_named(&mpack!({"$fn": 123}))
         .expect("QueryValue named serialization is infallible");
     let err = rmp_serde::from_slice::<FilterValue>(&bytes).expect_err(
-        "a malformed $fn payload must be refused at the named decode \
+        "a name-keyed $fn marker map must be refused at the decode \
          boundary, not silently accepted as a literal marker map",
     );
     let msg = err.to_string();
     assert!(
-        msg.contains("$fn"),
-        "expected a clear malformed-$fn decode refusal, got: {msg}"
+        msg.contains(EXTERNAL_ENUM_INVALID_IDENTIFIER),
+        "expected the numeric-only decoder's identifier refusal, got: {msg}"
     );
 }
 
@@ -346,9 +345,9 @@ async fn insert_value_with_top_level_expr_literal_resolves() {
 /// (the row itself is what's being constructed), so a `$ref` in a write
 /// value cannot resolve and fails closed.
 ///
-/// NOTE on the named path: a NAME-KEYED `$ref` marker can never even become
-/// a `FilterValue` operand — the named decode refuses it outright
-/// ("named field references are not supported"). That refusal is a codec
+/// NOTE on the codec: a NAME-KEYED `$ref` marker can never even become
+/// a `FilterValue` operand — the numeric-only decode refuses it outright
+/// (`EXTERNAL_ENUM_INVALID_IDENTIFIER`). That refusal is a codec
 /// boundary contract pinned by the sibling overflow module's
 /// `named_decode_refuses_field_ref_marker_at_codec_boundary` test.
 #[test]
@@ -377,20 +376,19 @@ fn resolve_write_value_top_level_expr_with_field_ref_errors() {
 }
 
 // ============================================================================
-// §2 gap 2b: `$cond` whose CONDITION is a named Filter — the named decode
-// refuses `Filter` payloads outright ("Filter requires numeric wire
-// encoding", `read/filter/filter_enum/filter_serialize.rs` /
-// `filter_deserialize.rs`). That refusal is a CODEC BOUNDARY contract: the
-// `DVal` resolver never performs a named decode, so it is pinned here
-// against the codec, not against the resolver.
+// §2 gap 2b: `$cond` whose CONDITION is a named Filter — the numeric-only
+// decode refuses any name-keyed `Filter` payload with
+// `EXTERNAL_ENUM_INVALID_IDENTIFIER`. That refusal is a CODEC BOUNDARY
+// contract: the `DVal` resolver never performs a decode, so it is pinned
+// here against the codec, not against the resolver.
 // ============================================================================
 
 /// CODEC BOUNDARY: a `$cond` marker whose `condition` is a field-based
 /// comparison (a named `Filter`, NOT a value-vs-value compare) cannot be
-/// decoded as a `FilterValue` at all — `Filter`'s named serde is a typed
-/// refusal, so the marker fails closed before any branch could be picked.
-/// The comparison operator is irrelevant: the decode refuses the `Filter`
-/// payload regardless.
+/// decoded as a `FilterValue` at all — the numeric-only decoder refuses the
+/// name-keyed map, so the marker fails closed before any branch could be
+/// picked. The comparison operator is irrelevant: the decode refuses the
+/// `Filter` payload regardless.
 #[test]
 fn named_decode_refuses_named_filter_cond_condition_at_codec_boundary() {
     let cond_bytes = |op: &str| {
@@ -409,13 +407,13 @@ fn named_decode_refuses_named_filter_cond_condition_at_codec_boundary() {
         let bytes = cond_bytes(op);
         let err = rmp_serde::from_slice::<FilterValue>(&bytes).expect_err(
             "a $cond with a field-based (named Filter) condition must fail \
-             closed at the named decode boundary — the Filter payload cannot \
+             closed at the decode boundary — the Filter payload cannot \
              resolve silently in either direction",
         );
         let msg = err.to_string();
         assert!(
-            msg.contains("Filter requires numeric wire encoding"),
-            "op {op}: expected the typed named-Filter decode refusal, got: {msg}"
+            msg.contains(EXTERNAL_ENUM_INVALID_IDENTIFIER),
+            "op {op}: expected the numeric-only decoder's identifier refusal, got: {msg}"
         );
     }
 }

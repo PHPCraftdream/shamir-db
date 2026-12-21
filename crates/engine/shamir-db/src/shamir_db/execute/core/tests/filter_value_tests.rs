@@ -15,16 +15,16 @@
 //! Inventing one for a single warning is explicitly out of scope for this
 //! task.
 
-use shamir_query_types::filter::FnCall;
+use crate::query::admin::{ConstraintsDto, FieldRuleDto};
+use crate::query::FilterValue;
+use crate::shamir_db::execute::helpers::filter_value_to_query_value;
+use crate::shamir_db::execute::schema_codec::{dto_list_from_catalogue, serialise_rules};
+use crate::types::common::TMap;
+use shamir_query_types::filter::{FilterExpr, FilterExprOp, FnCall};
 use shamir_query_types::read::query_result::{QueryResult, QueryResultValue};
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
-
-use crate::query::FilterValue;
-use crate::types::common::TMap;
-
-use crate::shamir_db::execute::helpers::filter_value_to_query_value;
 
 #[test]
 fn malformed_foreign_key_actions_do_not_round_trip() {
@@ -152,4 +152,94 @@ fn array_with_nested_dynamic_marker_collapses_element_to_null() {
         qv,
         QueryValue::List(vec![QueryValue::Int(1), QueryValue::Null])
     );
+}
+
+// ── catalogue default round-trip (named marker maps) ─────────────────────────
+
+#[test]
+fn expression_default_round_trips_through_catalogue() {
+    let interner = shamir_types::core::interner::Interner::new();
+
+    let marker = |name: &str, body: QueryValue| {
+        let mut m = crate::types::common::new_map();
+        m.insert(name.to_string(), body);
+        QueryValue::Map(m)
+    };
+
+    let cases: Vec<(FilterValue, QueryValue)> = vec![
+        // FnCall::Simple → {"$fn": "NOW"}
+        (
+            FilterValue::FnCall {
+                call: FnCall::simple("NOW"),
+            },
+            marker("$fn", QueryValue::Str("NOW".into())),
+        ),
+        // FnCall::Complex → {"$fn": {"name": ..., "args": [...]}}
+        (
+            FilterValue::FnCall {
+                call: FnCall::Complex {
+                    name: "COALESCE".into(),
+                    args: vec![FilterValue::String("x".into())],
+                },
+            },
+            marker(
+                "$fn",
+                QueryValue::Map({
+                    let mut m = crate::types::common::new_map();
+                    m.insert("name".to_string(), QueryValue::Str("COALESCE".into()));
+                    m.insert(
+                        "args".to_string(),
+                        QueryValue::List(vec![QueryValue::Str("x".into())]),
+                    );
+                    m
+                }),
+            ),
+        ),
+        // Expr → {"$expr": {"op": ..., "args": [...]}}
+        (
+            FilterValue::Expr {
+                expr: FilterExpr::new(
+                    FilterExprOp::Lower,
+                    vec![FilterValue::String("NAME".into())],
+                ),
+            },
+            marker(
+                "$expr",
+                QueryValue::Map({
+                    let mut m = crate::types::common::new_map();
+                    m.insert("op".to_string(), QueryValue::Str("lower".into()));
+                    m.insert(
+                        "args".to_string(),
+                        QueryValue::List(vec![QueryValue::Str("NAME".into())]),
+                    );
+                    m
+                }),
+            ),
+        ),
+    ];
+
+    for (fv, expected_qv) in cases {
+        let rule = FieldRuleDto {
+            path: IdPath::new(vec![FieldId::new(1).expect("nonzero field id")])
+                .expect("nonempty path"),
+            r#type: "string".into(),
+            constraints: ConstraintsDto {
+                default: Some(fv.clone()),
+                ..Default::default()
+            },
+            keyset_safe: false,
+        };
+        let catalogue = serialise_rules(&[rule], &interner).expect("serialise rules");
+        // The persisted catalogue form must be the historical named marker map.
+        let QueryValue::List(items) = &catalogue else {
+            panic!("catalogue schema must be a List");
+        };
+        let QueryValue::Map(item) = &items[0] else {
+            panic!("catalogue rule must be a Map");
+        };
+        assert_eq!(item.get("default"), Some(&expected_qv));
+        // The default survives the read path as the same typed FilterValue.
+        let back = dto_list_from_catalogue(&catalogue, &interner).expect("parse back");
+        assert_eq!(back[0].constraints.default, Some(fv));
+    }
 }

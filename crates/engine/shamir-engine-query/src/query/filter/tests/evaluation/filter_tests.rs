@@ -4,9 +4,8 @@
 //! refused; every Filter/FilterValue round-trips through the numeric wire
 //! codec with `IdPath` field paths and slot/typed operands.
 
-use shamir_query_types::wire::codec::{wire_decode, wire_encode, with_named_mode};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
 
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 
@@ -727,14 +726,14 @@ fn test_named_wire_grammar_is_refused() {
         decoded.is_err(),
         "the retired named grammar must not decode as a numeric Filter"
     );
-    // Even with the named-mode override (used for marker payload trees), a
-    // bare named Filter map is not an admitted shape.
-    let named_decoded: Result<Filter, _> = with_named_mode(|| wire_decode::<Filter>(&bytes));
-    assert!(named_decoded.is_err());
+    // Even through the plain serde decode, a bare named Filter map is not an
+    // admitted shape: the Deserialize is numeric-only.
+    let direct: Result<Filter, _> = rmp_serde::from_slice(&bytes);
+    assert!(direct.is_err());
 }
 
-/// A numeric `Filter` must not be decoded through the named path either —
-/// the two grammars never mix.
+/// A numeric `Filter` decodes only through the one numeric serde decoder —
+/// there is no separate named decode path.
 #[test]
 fn test_numeric_filter_is_not_named_decodable() {
     let filter = Filter::Eq {
@@ -742,11 +741,8 @@ fn test_numeric_filter_is_not_named_decodable() {
         value: FilterValue::String("active".to_string()),
     };
     let bytes = wire_encode(&filter).expect("numeric encode");
-    let named_attempt: Result<Filter, _> =
-        with_named_mode(|| rmp_serde::from_slice::<Filter>(&bytes));
-    assert!(
-        named_attempt.is_err(),
-        "numeric bytes must not decode through the named path"
-    );
-    let _ = QueryValue::Null;
+    let direct: Filter =
+        rmp_serde::from_slice(&bytes).expect("numeric bytes decode through the numeric path");
+    assert_eq!(direct, filter);
+    assert_eq!(wire_decode::<Filter>(&bytes).expect("wire decode"), filter);
 }

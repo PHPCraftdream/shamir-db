@@ -194,8 +194,9 @@ fn create_repo_with_durability() {
 
 /// S5c-X PR1b — the `alter_repo` builder produces `BatchOp::AlterRepo`, the
 /// msgpack round trip decodes back through the `"alter_repo"` dispatch key,
-/// and serde_json (a dev-dependency here) round-trips the same op — proving
-/// the custom `BatchOp::Deserialize` is format-agnostic for the new variant.
+/// and the named JSON decode (serde_json is a dev-dependency here) is
+/// refused, proving the custom `BatchOp::Deserialize` stays numeric-only
+/// for the new variant.
 #[test]
 fn alter_repo_builder_round_trip() {
     let override_dto = DurabilityOverride {
@@ -222,11 +223,12 @@ fn alter_repo_builder_round_trip() {
     assert_eq!(alter2.alter_repo, "main");
     assert_eq!(alter2.durability, Some(override_dto));
 
-    // The named JSON serde surface is removed (FK1): BatchOp travels only
-    // under the numeric wire codec, so a named serialize is refused.
+    // FK1: the named JSON decode surface is removed — BatchOp now serializes
+    // numeric map keys (JSON strings), so the decode is refused instead.
+    let json = serde_json::to_string(&op).expect("numeric keys encode as JSON strings");
     assert!(
-        serde_json::to_string(&op).is_err(),
-        "named serde surface must be refused"
+        serde_json::from_str::<BatchOp>(&json).is_err(),
+        "named JSON decode must be refused: {json}"
     );
 }
 

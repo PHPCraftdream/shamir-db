@@ -239,12 +239,10 @@ fn main() {
                                         .records
                                         .iter()
                                         .map(|r| {
-                                            // Direct map serialization preserves the
-                                            // explicitly materialized physical-ID field.
-                                            let bytes = rmp_serde::to_vec_named(r).unwrap();
-                                            let back: shamir_engine::query::read::QueryRecord =
-                                                rmp_serde::from_slice(&bytes).unwrap();
-                                            back.get_value_str("physical_id").unwrap().to_owned()
+                                            // The Direct row keeps the explicitly
+                                            // materialized physical-ID field in-process
+                                            // (Direct rows are not wire-serializable).
+                                            r.get_value_str("physical_id").unwrap().to_owned()
                                         })
                                         .collect();
                                     let expected_ids: Vec<_> =

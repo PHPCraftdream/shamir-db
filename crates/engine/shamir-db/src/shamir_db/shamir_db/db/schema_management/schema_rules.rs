@@ -58,8 +58,10 @@ pub fn parse_schema(schema: &QueryValue, interner: &Interner) -> DbResult<Vec<Fi
 /// Convert a catalogue [`QueryValue`] `default` field back to a [`FilterValue`].
 ///
 /// Strategy (boot-path READ):
-/// 1. Literal variants → direct match via [`qv_to_fv_literal`] (no msgpack).
-/// 2. `Map` (expression defaults such as `{"$fn": ...}`) → msgpack round-trip.
+/// 1. Literal variants → direct match via [`qv_to_fv_literal`] (no lowering).
+/// 2. Marker maps (`{"$fn": ...}`/`{"$expr": ...}`) and exotic types
+///    (Dec/Big/Set) → typed lowering via
+///    [`FilterValue::try_from_query_value_ref`].
 /// 3. Genuine failure → `log::warn!` with the rule path for context; returns
 ///    `None` so the boot-pass continues (boot-resilience) but the failure is
 ///    now visible rather than silently discarded.
@@ -68,11 +70,8 @@ fn parse_one_rule_default(qv: &QueryValue, item: &QueryValue) -> Option<FilterVa
     if let Some(fv) = qv_to_fv_literal(qv) {
         return Some(fv);
     }
-    // Tier 2: msgpack for Map (expression defaults) and exotic types.
-    if let Some(fv) = rmp_serde::to_vec_named(qv)
-        .ok()
-        .and_then(|bytes| rmp_serde::from_slice::<FilterValue>(&bytes).ok())
-    {
+    // Tier 2: typed lowering for marker maps and exotic types (Dec/Big/Set).
+    if let Some(fv) = FilterValue::try_from_query_value_ref(qv).ok() {
         return Some(fv);
     }
     // Tier 3: genuine decode failure — log visibly, drop gracefully.
@@ -153,9 +152,9 @@ fn parse_one_rule(item: &QueryValue, interner: &Interner) -> DbResult<FieldRule>
 
     // ③.2c — default (literal or expression; extends ②.4b literal-only).
     // READ: QueryValue → FilterValue.
-    // Literals use a direct match (no msgpack allocation). Map (expression
-    // defaults like {"$fn":...}) and exotic types fall back to msgpack.
-    // On genuine decode failure we log a warning and drop the default so
+    // Literals use a direct match. Marker maps ({"$fn":...}/{"$expr":...})
+    // and exotic types use the typed lowering. On genuine decode failure we
+    // log a warning and drop the default so
     // the boot-pass continues — failure is visible, not silent.
     let default: Option<FilterValue> = item
         .get("default")

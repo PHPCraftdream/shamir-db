@@ -14,7 +14,6 @@ use shamir_query_types::wire::{
     DbRequest, DbResponse, OperatorStatus, StatusRole, StatusStampOutcome,
 };
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
 
 fn test_key() -> RecordId {
     RecordId([0xAB; 16])
@@ -170,11 +169,20 @@ fn status_reply_roundtrips_json() {
     assert_eq!(re_encoded, text, "round trip preserves the reply");
 }
 
+/// Numeric record row fixture (tag 24, non-map DVal): serializable on the
+/// named reply path (field_value → `{24: {0: 1}}`) and on the wire.
+fn numeric_record_reply() -> DbResponse {
+    DbResponse::Record {
+        record: shamir_query_types::read::QueryRecord::Result(
+            shamir_query_types::write::DVal::Int(1),
+            None,
+        ),
+    }
+}
+
 #[test]
 fn record_reply_roundtrips_named_msgpack() {
-    let response = DbResponse::Record {
-        record: shamir_query_types::read::QueryRecord::Direct(QueryValue::Null),
-    };
+    let response = numeric_record_reply();
     let bytes = rmp_serde::to_vec_named(&response).expect("reply encodes");
     let decoded: DbResponse = rmp_serde::from_slice(&bytes).expect("reply decodes");
     let re_encoded = rmp_serde::to_vec_named(&decoded).expect("decoded re-encodes");
@@ -183,13 +191,23 @@ fn record_reply_roundtrips_named_msgpack() {
 
 #[test]
 fn record_reply_roundtrips_json() {
-    let response = DbResponse::Record {
-        record: shamir_query_types::read::QueryRecord::Direct(QueryValue::Null),
-    };
-    let text = serde_json::to_string(&response).expect("reply encodes as JSON");
-    let decoded: DbResponse = serde_json::from_str(&text).expect("reply decodes");
-    let re_encoded = serde_json::to_string(&decoded).expect("decoded re-encodes");
-    assert_eq!(re_encoded, text, "round trip preserves the reply");
+    // FK1: JSON encode succeeds (integer row keys stringify as "24"/"0"),
+    // but the named JSON record row is not a numeric row, so the decode is
+    // refused. The positive path travels under the numeric wire codec.
+    let response = numeric_record_reply();
+    let text = serde_json::to_string(&response).expect("numeric keys encode as JSON strings");
+    assert!(text.contains("\"24\""), "stringified row tag in {text}");
+    assert!(
+        serde_json::from_str::<DbResponse>(&text).is_err(),
+        "named JSON record decode must be refused: {text}"
+    );
+    let bytes = shamir_query_types::wire::codec::wire_encode(&response).expect("wire encode");
+    let decoded: DbResponse =
+        shamir_query_types::wire::codec::wire_decode(&bytes).expect("wire decode");
+    assert!(
+        matches!(decoded, DbResponse::Record { .. }),
+        "numeric wire round trip preserves the reply"
+    );
 }
 
 // ── Hand-written msgpack frames ──────────────────────────────────────
@@ -228,9 +246,9 @@ const STATUS_FRAME: &[u8] = &[
     0xA6, b's', b't', b'a', b't', b'u', b's', // "status"
 ];
 
-/// `{"kind": "record", "record": {"n": 7}}` — the `record` field is the
-/// bare projected record value (`QueryRecord::Direct` serializes as its
-/// `QueryValue`).
+/// Refusal stimulus: the legacy NAMED direct-row record reply
+/// `{"kind": "record", "record": {"n": 7}}` — QueryRecord's Deserialize
+/// is numeric-only, so this frame must no longer decode.
 const RECORD_REPLY_FRAME: &[u8] = &[
     0x82, // map(2)
     0xA4, b'k', b'i', b'n', b'd', // "kind"
@@ -367,19 +385,34 @@ fn status_decodes_from_hand_written_msgpack() {
 
 #[test]
 fn record_reply_decodes_from_hand_written_msgpack() {
-    let decoded: DbResponse =
-        rmp_serde::from_slice(RECORD_REPLY_FRAME).expect("hand-written record reply decodes");
+    // FK1: the legacy named direct-row frame is refused (numeric-only
+    // QueryRecord deserialize).
+    assert!(
+        rmp_serde::from_slice::<DbResponse>(RECORD_REPLY_FRAME).is_err(),
+        "the legacy named record reply frame must be refused"
+    );
+    // Positive coverage: the numeric record reply derived from the encoder
+    // decodes back to the typed Result row.
+    let canonical = shamir_query_types::wire::codec::wire_encode(&DbResponse::Record {
+        record: shamir_query_types::read::QueryRecord::Result(
+            shamir_query_types::write::DVal::Int(7),
+            None,
+        ),
+    })
+    .expect("numeric record reply encodes");
+    let decoded: DbResponse = shamir_query_types::wire::codec::wire_decode(&canonical)
+        .expect("numeric record reply decodes");
     let DbResponse::Record { record } = decoded else {
         panic!("expected Record, got {decoded:?}");
     };
-    let shamir_query_types::read::QueryRecord::Direct(value) = record else {
-        panic!("expected a direct record, got {record:?}");
-    };
-    let QueryValue::Map(fields) = value else {
-        panic!("expected a map record, got {value:?}");
-    };
-    assert_eq!(fields.get("n"), Some(&QueryValue::Int(7)), "got {fields:?}");
-    assert_eq!(fields.len(), 1, "exactly the hand-written field");
+    assert_eq!(
+        record,
+        shamir_query_types::read::QueryRecord::Result(
+            shamir_query_types::write::DVal::Int(7),
+            None
+        ),
+        "exactly the numeric Result row survives"
+    );
 }
 
 #[test]

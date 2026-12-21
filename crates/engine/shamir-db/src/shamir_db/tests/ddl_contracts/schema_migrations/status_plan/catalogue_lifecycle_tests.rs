@@ -8,6 +8,7 @@ use shamir_query_types::read::receipts::{
     FunctionValidatorReceiptDto, ListValidatorsReceipt, TypedReplyDto,
 };
 use shamir_query_types::read::ScopeTable;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::{batch::BatchOp, WriteOp};
 use shamir_test_diag::FlakeGuard;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath, OWNER_SYSTEM};
@@ -62,14 +63,13 @@ async fn admin_typed(db: &ShamirDb, serving: &str, op: BatchOp) -> TypedReplyDto
 }
 
 /// Run one access-mutation admin op (chmod/chown/chgrp): the op answers with
-/// a typed access acknowledgement (the AccessTree reply family, id 16), and
-/// a typed access receipt REFUSES the legacy named projection by design —
-/// its serde serializer fails outside numeric wire mode with the stable
-/// message "access receipt requires numeric wire encoding" (see
-/// `AccessReceiptDto::serialize`). This helper asserts exactly that refusal
-/// (serde error class + stable message parts) on the reply record and leaves
-/// the effect verification to the caller's durable catalogue reads
-/// (`resource_meta`), so the mutation itself is still proven applied.
+/// a typed access acknowledgement (the AccessTree reply family, id 16).
+/// The numeric envelope serializes via `rmp_serde::to_vec_named` (integer
+/// outer key, numeric receipt members, mirror structs with string field
+/// names) and decodes back through `rmp_serde::from_slice::<TypedReplyDto>`;
+/// the wire codec's indexed form round-trips through
+/// `wire_decode::<TypedReplyDto>`. The effect verification stays with the
+/// caller's durable catalogue reads (`resource_meta`).
 async fn admin_access_ack(db: &ShamirDb, serving: &str, op: BatchOp) {
     let mut b = Batch::new();
     b.op("admin", op);
@@ -85,13 +85,18 @@ async fn admin_access_ack(db: &ShamirDb, serving: &str, op: BatchOp) {
         matches!(&**reply, TypedReplyDto::AccessAck(_)),
         "expected a typed access acknowledgement, got {reply:?}"
     );
-    let error = rmp_serde::to_vec_named(&**reply)
-        .expect_err("a typed access receipt must refuse the legacy named projection");
-    assert!(
-        error
-            .to_string()
-            .contains("access receipt requires numeric wire encoding"),
-        "unexpected named-projection refusal class/message: {error}"
+    let named_bytes = rmp_serde::to_vec_named(&**reply)
+        .expect("typed access acknowledgement encodes as the numeric envelope");
+    assert_eq!(
+        rmp_serde::from_slice::<TypedReplyDto>(&named_bytes).expect("the numeric envelope decodes"),
+        **reply,
+        "the numeric envelope round-trips through TypedReplyDto's Deserialize"
+    );
+    let wire_bytes = wire_encode(&**reply).expect("wire encodes the ack");
+    let decoded = wire_decode::<TypedReplyDto>(&wire_bytes).expect("wire decodes the ack");
+    assert_eq!(
+        decoded, **reply,
+        "the ack envelope round-trips through the wire codec"
     );
 }
 
@@ -545,7 +550,7 @@ async fn assert_foreign_effects(
         let mut expected = bounded(db.resource_meta(&path)).await.unwrap();
         for (case, op) in ops {
             // The chmod/chown/chgrp reply is a typed access acknowledgement
-            // whose named projection is refused by design; the effect is
+            // (round-tripped through the wire codec); the effect is
             // proven through the catalogue read below.
             admin_access_ack(db, SERVING, op).await;
             match case {

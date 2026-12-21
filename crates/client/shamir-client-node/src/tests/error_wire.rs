@@ -139,13 +139,13 @@ fn builder_id_subscription_batch_request_roundtrips_numeric_at_the_ffi_boundary(
         numeric,
         "numeric FFI normalization is idempotent"
     );
-    // `BatchRequest` carries no complete named serialization: the request
-    // header serializes numeric-only, and any embedded named op payload is
-    // refused outright — while a legacy string-keyed frame stays refused at
-    // the boundary (no codec fallback).
-    assert!(
-        rmp_serde::to_vec_named(&request).is_err(),
-        "no complete named encoding of the request exists"
+    // `BatchRequest` serializes numerically through ANY msgpack serializer:
+    // a named surface no longer exists, while a legacy string-keyed frame
+    // stays refused at the boundary (no codec fallback).
+    assert_eq!(
+        rmp_serde::to_vec_named(&request).expect("BatchRequest serializes numerically"),
+        numeric,
+        "the only msgpack encoding of the request is the numeric wire bytes"
     );
     numeric_decode::<core::BatchRequest>(LEGACY_NAMED_BATCH_REQUEST)
         .expect_err("named encoding must not decode on the numeric channel");
@@ -218,14 +218,19 @@ fn id_slot_batch_response_is_the_local_ffi_buffer_twin() {
         interner_delta: TMap::default(),
     };
 
-    // Result values carry no named serialization at all: the retired named
-    // output channel is structurally impossible, not merely unpreferred.
-    assert!(
-        rmp_serde::to_vec_named(&built).is_err(),
-        "result values refuse named encoding"
-    );
+    // Result values no longer consult a wire-mode flag: outside the numeric
+    // wire encoder `to_vec_named` succeeds (nested QueryResult fields are
+    // string-keyed), while the hand-written top-level BatchResponse map —
+    // including its member-0 numeric id key — is identical in both encodings.
+    let named =
+        rmp_serde::to_vec_named(&built).expect("BatchResponse serializes outside wire mode");
 
     let input = wire_encode(&built).expect("encode the numeric response");
+    assert_eq!(
+        &named[..3],
+        &input[..3],
+        "top-level numeric member header (map header + member-0 id key) is identical"
+    );
     assert_eq!(
         input[0], 0x84,
         "fixmap with the four emitted BatchResponse members (3 edge_provenance \
