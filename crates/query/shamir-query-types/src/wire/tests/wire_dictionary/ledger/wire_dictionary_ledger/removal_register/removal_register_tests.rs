@@ -96,7 +96,7 @@ fn register_data_file_passes_the_whole_ratchet() {
 #[test]
 fn slot_manifest_freezes_every_root_slot_and_tombstone() {
     let slots = manifest::check(SLOTS, corpus()).expect("the slot-manifest gate");
-    assert_eq!(slots, 118, "the frozen slab must keep every slot");
+    assert_eq!(slots, 126, "the frozen slab must keep every slot");
     let parsed = manifest::parse_slot_manifest(SLOTS).expect("parse");
     manifest::validate_roots(&parsed).expect("closed root set");
     manifest::validate_closure(&parsed).expect("contiguous slab");
@@ -139,9 +139,68 @@ fn slot_manifest_freezes_every_root_slot_and_tombstone() {
             .iter()
             .filter(|slot| slot.state == SlotState::Reserved)
             .count(),
-        12,
-        "the tombstones are reply-record ids 3, 14 and 19 plus the record-only hole 0..=8"
+        20,
+        "the tombstones are the retired token ids DbRequest 13-16 and DbResponse 7-10, \
+         reply-record ids 3, 14 and 19 plus the record-only hole 0..=8"
     );
+    // The retired token ids keep their old role names as Reserved slots.
+    for (id, name) in [
+        (13, "CreateApiToken"),
+        (14, "ListApiTokens"),
+        (15, "RevokeApiToken"),
+        (16, "RevokeUserTokens"),
+    ] {
+        assert!(
+            parsed.iter().any(|slot| slot.root == "DbRequest"
+                && slot.id == id
+                && slot.name == name
+                && slot.state == SlotState::Reserved),
+            "DbRequest {id} must stay the reserved tombstone {name}"
+        );
+    }
+    for (id, name) in [
+        (7, "ApiTokenCreated"),
+        (8, "ApiTokensListed"),
+        (9, "ApiTokenRevoked"),
+        (10, "ApiUserTokensRevoked"),
+    ] {
+        assert!(
+            parsed.iter().any(|slot| slot.root == "DbResponse"
+                && slot.id == id
+                && slot.name == name
+                && slot.state == SlotState::Reserved),
+            "DbResponse {id} must stay the reserved tombstone {name}"
+        );
+    }
+    // The surviving explicit ids around the holes stay Live and unchanged.
+    for (root, ids) in [("DbRequest", 17..=22u32), ("DbResponse", 11..=27)] {
+        for id in ids {
+            let slot = parsed
+                .iter()
+                .find(|slot| slot.root == root && slot.id == id)
+                .unwrap_or_else(|| panic!("{root} {id} missing from the manifest"));
+            assert_eq!(slot.state, SlotState::Live, "{root} {id} must stay live");
+        }
+    }
+    // The new key-admin slots are Live with their exact role names.
+    for (root, id, name) in [
+        ("DbRequest", 28, "ListAuthKeys"),
+        ("DbRequest", 29, "BeginAuthKeyEnrollment"),
+        ("DbRequest", 30, "AddAuthKey"),
+        ("DbRequest", 31, "RevokeAuthKey"),
+        ("DbResponse", 28, "AuthKeysListed"),
+        ("DbResponse", 29, "AuthKeyEnrollmentChallenge"),
+        ("DbResponse", 30, "AuthKeyAdded"),
+        ("DbResponse", 31, "AuthKeyRevoked"),
+    ] {
+        assert!(
+            parsed.iter().any(|slot| slot.root == root
+                && slot.id == id
+                && slot.name == name
+                && slot.state == SlotState::Live),
+            "{root} {id} must be the live slot {name}"
+        );
+    }
     assert!(parsed.iter().any(|slot| slot.root == "ReplyRecord"
         && slot.id == 3
         && slot.state == SlotState::Reserved));
@@ -276,6 +335,44 @@ fn removed_root_or_case_fails_the_slot_manifest() {
     assert!(error.contains("SubscriptionData"), "{error}");
 }
 
+/// The explicit-id DB roots may carry holes, so the tombstones and the new
+/// ids are pinned ONLY by the production comparison — prove it can fail.
+#[test]
+fn resurrecting_a_tombstone_or_moving_a_new_slot_fails_the_manifest() {
+    // Flipping the retired DbResponse 7 tombstone to Live breaks the
+    // production id set (nothing maps id 7 to a live role).
+    let resurrected = SLOTS
+        .lines()
+        .map(|line| {
+            if line.starts_with("DbResponse\t7\tApiTokenCreated\t") {
+                "DbResponse\t7\tApiTokenCreated\tlive"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let error = manifest::check(&resurrected, corpus())
+        .expect_err("a reserved tombstone flipped to live must fail");
+    assert!(error.contains("ApiTokenCreated"), "{error}");
+
+    // Moving DbRequest 28 to another id invents a production id that does
+    // not exist and orphans the real one.
+    let moved = SLOTS
+        .lines()
+        .map(|line| {
+            if line.starts_with("DbRequest\t28\tListAuthKeys\t") {
+                "DbRequest\t32\tListAuthKeys\tlive"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let error = manifest::check(&moved, corpus()).expect_err("moving a new DB slot must fail");
+    assert!(error.contains("ListAuthKeys"), "{error}");
+}
+
 #[test]
 fn swapped_fixture_path_at_constant_count_fails() {
     let rows = [
@@ -388,4 +485,51 @@ fn identity_rows_reject_an_unclassified_or_machine_local_shape() {
     assert!(error.contains("unknown register class"), "{error}");
     // The class vocabulary is the four counters and nothing else.
     assert_eq!(Class::ALL.len(), 4);
+}
+
+/// Explicit wire ids are CAPTURED from `wire_codec` attrs, never invented:
+/// `DbRequest` pins ids 0..=12 plus 17..=31 with 13..=16 reserved, while
+/// `DbResponse` variants carry NO ids (response ids come from the
+/// `db_response_ids` constants, not variant attributes).
+#[test]
+fn scan_captures_explicit_ids_and_reserved_exactly() {
+    let req = corpus().scan.get("DbRequest").expect("DbRequest scanned");
+    assert_eq!(req.reserved_ids, vec![13, 14, 15, 16]);
+    let expected: &[(&str, Option<u64>)] = &[
+        ("Ping", Some(0)),
+        ("WaitForVisibility", Some(1)),
+        ("Execute", Some(2)),
+        ("CreateScramUser", Some(3)),
+        ("TxBegin", Some(4)),
+        ("TxExecute", Some(5)),
+        ("TxCommit", Some(6)),
+        ("TxRollback", Some(7)),
+        ("Repl", Some(8)),
+        ("ChangePasswordChallenge", Some(9)),
+        ("ChangePasswordVerify", Some(10)),
+        ("SetSuperuser", Some(11)),
+        ("SetReplicator", Some(12)),
+        ("CreateCursor", Some(17)),
+        ("FetchNext", Some(18)),
+        ("CancelCursor", Some(19)),
+        ("GetDdlOpStatus", Some(20)),
+        ("Status", Some(21)),
+        ("GetRecord", Some(22)),
+        ("ListAuthKeys", Some(28)),
+        ("BeginAuthKeyEnrollment", Some(29)),
+        ("AddAuthKey", Some(30)),
+        ("RevokeAuthKey", Some(31)),
+    ];
+    let got: Vec<(String, Option<u64>)> = req
+        .variants
+        .iter()
+        .map(|v| (v.name.clone(), v.id))
+        .collect();
+    assert_eq!(&got, expected);
+    let rsp = corpus().scan.get("DbResponse").expect("DbResponse scanned");
+    assert_eq!(rsp.variants.len(), 28);
+    assert!(
+        rsp.variants.iter().all(|v| v.id.is_none()),
+        "DbResponse variants must not carry ids"
+    );
 }

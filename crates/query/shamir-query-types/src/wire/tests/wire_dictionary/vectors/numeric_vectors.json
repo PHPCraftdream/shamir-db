@@ -1233,9 +1233,9 @@
     "name": "dbresponse-api-token-revoked",
     "family": "root",
     "type": "DbResponse",
-    "kind": "accept",
+    "kind": "reject",
     "hex": "09",
-    "variant": "api_token_revoked"
+    "error": "invalid-identifier"
   },
   {
     "name": "dbresponse-shape-stats-reset",
@@ -1513,25 +1513,25 @@
     "name": "dbrequest-list-api-tokens",
     "family": "root",
     "type": "DbRequest",
-    "kind": "accept",
+    "kind": "reject",
     "hex": "810e8200c001a462616431",
-    "variant": "list_api_tokens"
+    "error": "invalid-identifier"
   },
   {
     "name": "dbrequest-revoke-api-token",
     "family": "root",
     "type": "DbRequest",
-    "kind": "accept",
+    "kind": "reject",
     "hex": "810f8200a3746f6b01c0",
-    "variant": "revoke_api_token"
+    "error": "invalid-identifier"
   },
   {
     "name": "dbrequest-revoke-user-tokens",
     "family": "root",
     "type": "DbRequest",
-    "kind": "accept",
+    "kind": "reject",
     "hex": "81108200c001a462656532",
-    "variant": "revoke_user_tokens"
+    "error": "invalid-identifier"
   },
   {
     "name": "dbrequest-get-ddl-op-status",
@@ -1577,9 +1577,9 @@
     "name": "dbresponse-api-user-tokens-revoked",
     "family": "root",
     "type": "DbResponse",
-    "kind": "accept",
+    "kind": "reject",
     "hex": "810a810003",
-    "variant": "api_user_tokens_revoked"
+    "error": "invalid-identifier"
   },
   {
     "name": "dbresponse-error",
@@ -1673,17 +1673,17 @@
     "name": "dbrequest-create-api-token",
     "family": "root",
     "type": "DbRequest",
-    "variant": "create_api_token",
-    "kind": "accept",
-    "hex": "810d8700a26369013c020003020491a364623005a3626f6206a466303064"
+    "kind": "reject",
+    "hex": "810d8700a26369013c020003020491a364623005a3626f6206a466303064",
+    "error": "invalid-identifier"
   },
   {
     "name": "dbrequest-create-api-token-none",
     "family": "root",
     "type": "DbRequest",
-    "variant": "create_api_token",
-    "kind": "accept",
-    "hex": "810d8700a2636901c002c003c004c005c006c0"
+    "kind": "reject",
+    "hex": "810d8700a2636901c002c003c004c005c006c0",
+    "error": "invalid-identifier"
   },
   {
     "name": "dbrequest-change-password-verify",
@@ -1713,33 +1713,33 @@
     "name": "dbresponse-api-tokens-listed",
     "family": "root",
     "type": "DbResponse",
-    "variant": "api_tokens_listed",
-    "kind": "accept",
-    "hex": "81088100918900a3746f6b01a2636902a3626f620300040005c00601070208c0"
+    "kind": "reject",
+    "hex": "81088100918900a3746f6b01a2636902a3626f620300040005c00601070208c0",
+    "error": "invalid-identifier"
   },
   {
     "name": "dbresponse-api-tokens-listed-empty",
     "family": "root",
     "type": "DbResponse",
-    "variant": "api_tokens_listed",
-    "kind": "accept",
-    "hex": "8108810090"
+    "kind": "reject",
+    "hex": "8108810090",
+    "error": "invalid-identifier"
   },
   {
     "name": "dbresponse-api-token-created",
     "family": "root",
     "type": "DbResponse",
-    "variant": "api_token_created",
-    "kind": "accept",
-    "hex": "81078900a46447397201a673336372657402a2636903a3626f620400050006c007010802"
+    "kind": "reject",
+    "hex": "81078900a46447397201a673336372657402a2636903a3626f620400050006c007010802",
+    "error": "invalid-identifier"
   },
   {
     "name": "dbresponse-api-token-created-some",
     "family": "root",
     "type": "DbResponse",
-    "variant": "api_token_created",
-    "kind": "accept",
-    "hex": "81078900a46447397201a673336372657402a2636903a3626f62040005000691a364623007010802"
+    "kind": "reject",
+    "hex": "81078900a46447397201a673336372657402a2636903a3626f62040005000691a364623007010802",
+    "error": "invalid-identifier"
   },
   {
     "name": "dbresponse-shape-stats-page",
@@ -1864,20 +1864,6 @@
     "hex": "00"
   },
   {
-    "name": "api-token-channels-canonical",
-    "family": "ApiTokenChannels",
-    "type": "ApiTokenChannels",
-    "kind": "accept",
-    "hex": "00"
-  },
-  {
-    "name": "api-token-mode-canonical",
-    "family": "ApiTokenMode",
-    "type": "ApiTokenMode",
-    "kind": "accept",
-    "hex": "00"
-  },
-  {
     "name": "status-role-canonical",
     "family": "StatusRole",
     "type": "StatusRole",
@@ -1918,13 +1904,6 @@
     "type": "AlterFunctionOp",
     "kind": "accept",
     "hex": "8200a364623001a3646230"
-  },
-  {
-    "name": "api-token-view-canonical",
-    "family": "ApiTokenView",
-    "type": "ApiTokenView",
-    "kind": "accept",
-    "hex": "8900a364623001a364623002a3646230030004000591a3646230060307030803"
   },
   {
     "name": "bind-validator-op-canonical",
@@ -2045,13 +2024,6 @@
     "kind": "reject",
     "hex": "8200a17602a178",
     "error": "decode"
-  },
-  {
-    "name": "created-api-token-canonical",
-    "family": "CreatedApiToken",
-    "type": "CreatedApiToken",
-    "kind": "accept",
-    "hex": "8900a364623001a2707702a364623003a3646230040005000691a364623007030803"
   },
   {
     "name": "drop-function-op-canonical",

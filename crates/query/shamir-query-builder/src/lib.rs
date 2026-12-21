@@ -28,10 +28,6 @@
 //! no query to construct at all — see that module's doc comment for the
 //! full rationale.
 //!
-//! `token_admin` is a second narrow exception: it prevents callers from
-//! hand-assembling API-token administration `DbRequest` variants, as forbidden
-//! by the builder-only rule.
-//!
 //! See `docs/dev-artifacts/roadmap/QUERY_BUILDER.md` for the full design.
 //!
 //! Modules are wired in here phase by phase as they land:
@@ -42,7 +38,7 @@
 //! - `write`    — Insert / Update / Upsert / Delete + the `Doc` value builder.
 //! - `batch`    — `Batch` + typed `Handle` dependency references.
 //! - `cursor`   — `DbRequest::{CreateCursor,FetchNext,CancelCursor}` constructors (FG-5a).
-//! - `admin`   — grouped top-level administration builders (former `token_admin`, kept alive as a re-export; a narrow `DbRequest`/`BatchOp` exception), including the R4b activity-view listing.
+//! - `admin`   — grouped top-level administration builders (a narrow `DbRequest`/`BatchOp` exception), including the R4b activity-view listing.
 //! - `response` — `BatchResponse` extraction helpers.
 //! - `macros`   — `doc!` / `vals!` declarative macros; `filter!` / `q!` DSL macros.
 
@@ -79,12 +75,12 @@ pub use wire::admin::{
     cancel_cursor_admin, cancel_request, cancel_tx, list_activity, list_shape_stats,
     reset_shape_stats,
 };
+pub use wire::auth_key;
 pub use wire::response;
 pub use wire::schema_migration::{
     application_schema_plan, application_schema_status, apply_application_schema_migration,
     SchemaMigration, SchemaMigrationSet,
 };
-pub use wire::token_admin;
 
 // Re-export the headline type for convenience.
 pub use query::{Conds, IntoSelectItem, Query};

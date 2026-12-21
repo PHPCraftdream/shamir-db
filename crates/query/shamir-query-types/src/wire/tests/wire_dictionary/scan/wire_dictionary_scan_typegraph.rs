@@ -443,7 +443,7 @@ fn path_edges(
     let qualified = path.segments.len() > 1;
     if qualified {
         // Only an AMBIGUOUS name needs the exact pin; a unique definition resolves by name (re-exports such as
-        // `crate::auth::token_admin::X` name a module that is not the defining file's own path).
+        // `crate::wire::repl::ReplRequest` name a module that is not the defining file's own path).
         if let Some(paths) = definitions.get(&head).filter(|paths| paths.len() > 1) {
             let display = super::wire_dictionary_scan_typegraph::path_to_string(&None, path);
             let candidates: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();

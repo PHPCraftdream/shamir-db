@@ -11,6 +11,7 @@
 //! 7. unit variants additionally decode from the `{id: nil}` map form.
 
 use super::fixtures::*;
+use crate::auth::auth_key::AuthKeyAlgorithm;
 use crate::auth::SecretString;
 use crate::batch::{IsolationLevel, VisibilityWait};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
@@ -38,16 +39,16 @@ fn variant_name(req: &DbRequest) -> &'static str {
         DbRequest::ChangePasswordVerify(_) => "ChangePasswordVerify",
         DbRequest::SetSuperuser { .. } => "SetSuperuser",
         DbRequest::SetReplicator { .. } => "SetReplicator",
-        DbRequest::CreateApiToken { .. } => "CreateApiToken",
-        DbRequest::ListApiTokens { .. } => "ListApiTokens",
-        DbRequest::RevokeApiToken { .. } => "RevokeApiToken",
-        DbRequest::RevokeUserTokens { .. } => "RevokeUserTokens",
         DbRequest::CreateCursor { .. } => "CreateCursor",
         DbRequest::FetchNext { .. } => "FetchNext",
         DbRequest::CancelCursor { .. } => "CancelCursor",
         DbRequest::GetDdlOpStatus { .. } => "GetDdlOpStatus",
         DbRequest::Status => "Status",
         DbRequest::GetRecord { .. } => "GetRecord",
+        DbRequest::ListAuthKeys { .. } => "ListAuthKeys",
+        DbRequest::BeginAuthKeyEnrollment { .. } => "BeginAuthKeyEnrollment",
+        DbRequest::AddAuthKey { .. } => "AddAuthKey",
+        DbRequest::RevokeAuthKey { .. } => "RevokeAuthKey",
     }
 }
 
@@ -170,43 +171,6 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
             },
         ),
         (
-            "CreateApiToken",
-            13,
-            DbRequest::CreateApiToken {
-                label: "ci".into(),
-                ttl_secs: Some(60),
-                mode: Some(crate::wire::ApiTokenMode::ReadOnly),
-                channels: Some(crate::wire::ApiTokenChannels::Both),
-                databases: Some(vec!["db0".into()]),
-                for_user: Some("bob".into()),
-                hmac: Some("f00d".into()),
-            },
-        ),
-        (
-            "ListApiTokens",
-            14,
-            DbRequest::ListApiTokens {
-                for_user: Some("bob".into()),
-                hmac: Some("bad1".into()),
-            },
-        ),
-        (
-            "RevokeApiToken",
-            15,
-            DbRequest::RevokeApiToken {
-                id: "tok".into(),
-                hmac: Some("dead".into()),
-            },
-        ),
-        (
-            "RevokeUserTokens",
-            16,
-            DbRequest::RevokeUserTokens {
-                user: Some("carol".into()),
-                hmac: Some("bee2".into()),
-            },
-        ),
-        (
             "CreateCursor",
             17,
             DbRequest::CreateCursor {
@@ -252,6 +216,41 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
                 table: "users".into(),
                 key: RecordId([7u8; 16]),
                 scopes: scope_table(),
+            },
+        ),
+        (
+            "ListAuthKeys",
+            28,
+            DbRequest::ListAuthKeys {
+                for_user: Some("alice".into()),
+            },
+        ),
+        (
+            "BeginAuthKeyEnrollment",
+            29,
+            DbRequest::BeginAuthKeyEnrollment {
+                for_user: None,
+                algorithm: AuthKeyAlgorithm::Ed25519,
+                public_key: vec![1, 2, 3],
+                label: "lab".into(),
+            },
+        ),
+        (
+            "AddAuthKey",
+            30,
+            DbRequest::AddAuthKey {
+                for_user: Some("bob".into()),
+                challenge_id: "ch-1".into(),
+                public_key: vec![4, 5],
+                signature: vec![6, 7, 8],
+            },
+        ),
+        (
+            "RevokeAuthKey",
+            31,
+            DbRequest::RevokeAuthKey {
+                for_user: None,
+                kid: "k-1".into(),
             },
         ),
     ]
@@ -474,4 +473,21 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+/// The token request ids 13-16 are permanent tombstones: historical numeric
+/// frames — both the bare `[id]` unit form and the `{id: nil}` map form — are
+/// refused with the typed `InvalidIdentifier` contract class.
+#[test]
+fn db_request_refuses_historical_numeric_token_frames_as_invalid_identifiers() {
+    for id in 13u8..=16 {
+        for bytes in [[id], [0x81, id, 0xc0]] {
+            let error = wire_decode::<DbRequest>(&bytes)
+                .expect_err("historical token request frames must be refused");
+            assert!(
+                typed_error_contract::matches(&error, Expected::InvalidIdentifier),
+                "historical request id {id} frame {bytes:02x?}: expected InvalidIdentifier, got {error:?}"
+            );
+        }
+    }
 }

@@ -12,6 +12,8 @@ pub struct Model {
     pub named_with: Option<syn::Path>,
     pub crate_path: syn::Path,
     pub deny_unknown_fields: bool,
+    pub variant_ids: Vec<u64>,
+    pub reserved_ids: Vec<u64>,
 }
 
 /// Analyze derive input without invoking procedural-macro APIs.
@@ -24,7 +26,12 @@ pub fn analyze(input: DeriveInput) -> syn::Result<Model> {
         return Err(reject(&name, "<enum>", "non-enum input"));
     };
 
-    let (crate_path, named_with) = parse_wire_codec_attrs(&input.attrs, &name)?;
+    let WireCodecAttrs {
+        crate_path,
+        named: named_with,
+        explicit_ids,
+        reserved_ids,
+    } = parse_wire_codec_attrs(&input.attrs, &name)?;
     let mut remote_attrs = Vec::new();
     let mut has_remote = false;
     let mut has_tag = false;
@@ -83,7 +90,56 @@ pub fn analyze(input: DeriveInput) -> syn::Result<Model> {
         return Err(reject(&name, "<enum>", "remote = \"Self\""));
     }
 
+    let mut variant_ids = Vec::with_capacity(data.variants.len());
     for variant in &data.variants {
+        let variant_name = variant.ident.to_string();
+        let mut explicit_id = None;
+        for attr in variant
+            .attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident("wire_codec"))
+        {
+            let Meta::List(list) = &attr.meta else {
+                continue;
+            };
+            let metas = Punctuated::<Meta, Token![,]>::parse_terminated
+                .parse2(list.tokens.clone())
+                .map_err(|_| reject(&name, &variant_name, "malformed id"))?;
+            for meta in metas {
+                if !meta.path().is_ident("id") {
+                    return Err(syn::Error::new_spanned(
+                        meta,
+                        "unsupported wire_codec attribute",
+                    ));
+                }
+                if !explicit_ids {
+                    return Err(reject(&name, &variant_name, "id without explicit_ids"));
+                }
+                if explicit_id.is_some() {
+                    return Err(reject(&name, &variant_name, "duplicate variant id"));
+                }
+                explicit_id = Some(parse_id_value(&meta, &name, &variant_name)?);
+            }
+        }
+        if explicit_ids {
+            let Some(id) = explicit_id else {
+                return Err(reject(&name, &variant_name, "missing variant id"));
+            };
+            if reserved_ids.contains(&id) {
+                return Err(reject(
+                    &name,
+                    &variant_name,
+                    "variant id collides with reserved id",
+                ));
+            }
+            if variant_ids.contains(&id) {
+                return Err(reject(&name, &variant_name, "duplicate variant id"));
+            }
+            variant_ids.push(id);
+        } else {
+            let id = variant_ids.len() as u64;
+            variant_ids.push(id);
+        }
         for meta in serde_metas(&variant.attrs)? {
             let key = meta
                 .path()
@@ -160,6 +216,8 @@ pub fn analyze(input: DeriveInput) -> syn::Result<Model> {
         named_with,
         crate_path,
         deny_unknown_fields,
+        variant_ids,
+        reserved_ids,
     })
 }
 
@@ -191,12 +249,18 @@ fn meta_value(meta: &Meta) -> syn::Result<String> {
     }
 }
 
-fn parse_wire_codec_attrs(
-    attrs: &[Attribute],
-    name: &syn::Ident,
-) -> syn::Result<(syn::Path, Option<syn::Path>)> {
+struct WireCodecAttrs {
+    crate_path: syn::Path,
+    named: Option<syn::Path>,
+    explicit_ids: bool,
+    reserved_ids: Vec<u64>,
+}
+
+fn parse_wire_codec_attrs(attrs: &[Attribute], name: &syn::Ident) -> syn::Result<WireCodecAttrs> {
     let mut crate_path = syn::parse_quote!(::shamir_query_types);
     let mut named_with = None;
+    let mut explicit_ids = false;
+    let mut reserved_ids = Vec::new();
     for attr in attrs
         .iter()
         .filter(|attr| attr.path().is_ident("wire_codec"))
@@ -223,6 +287,30 @@ fn parse_wire_codec_attrs(
                         "`named_with` must be a string literal containing a module path",
                     )
                 })?);
+            } else if meta.path().is_ident("explicit_ids") {
+                if !matches!(&meta, Meta::Path(_)) {
+                    return Err(reject(name, "<enum>", "malformed explicit_ids"));
+                }
+                explicit_ids = true;
+            } else if meta.path().is_ident("reserved") {
+                let Meta::List(list) = &meta else {
+                    return Err(reject(name, "<enum>", "malformed reserved"));
+                };
+                let ids = Punctuated::<syn::LitInt, Token![,]>::parse_terminated
+                    .parse2(list.tokens.clone())
+                    .map_err(|_| reject(name, "<enum>", "malformed reserved"))?;
+                if ids.is_empty() {
+                    return Err(reject(name, "<enum>", "malformed reserved"));
+                }
+                for id in ids {
+                    let id = id
+                        .base10_parse::<u64>()
+                        .map_err(|_| reject(name, "<enum>", "malformed reserved"))?;
+                    if reserved_ids.contains(&id) {
+                        return Err(reject(name, "<enum>", "duplicate reserved id"));
+                    }
+                    reserved_ids.push(id);
+                }
             } else {
                 return Err(syn::Error::new_spanned(
                     meta,
@@ -231,7 +319,29 @@ fn parse_wire_codec_attrs(
             }
         }
     }
-    Ok((crate_path, named_with))
+    if !explicit_ids && !reserved_ids.is_empty() {
+        return Err(reject(name, "<enum>", "reserved without explicit_ids"));
+    }
+    Ok(WireCodecAttrs {
+        crate_path,
+        named: named_with,
+        explicit_ids,
+        reserved_ids,
+    })
+}
+
+fn parse_id_value(meta: &Meta, name: &syn::Ident, variant: &str) -> syn::Result<u64> {
+    let Meta::NameValue(value) = meta else {
+        return Err(reject(name, variant, "malformed id"));
+    };
+    let syn::Expr::Lit(expr) = &value.value else {
+        return Err(reject(name, variant, "malformed id"));
+    };
+    let Lit::Int(lit) = &expr.lit else {
+        return Err(reject(name, variant, "malformed id"));
+    };
+    lit.base10_parse::<u64>()
+        .map_err(|_| reject(name, variant, "malformed id"))
 }
 
 fn string_meta_value(meta: &Meta, name: &syn::Ident, key: &str) -> syn::Result<String> {

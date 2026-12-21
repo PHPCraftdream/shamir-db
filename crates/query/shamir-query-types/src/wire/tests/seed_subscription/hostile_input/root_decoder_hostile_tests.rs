@@ -60,16 +60,16 @@ fn request_variant_name(request: &DbRequest) -> &'static str {
         DbRequest::ChangePasswordVerify { .. } => "change_password_verify",
         DbRequest::SetSuperuser { .. } => "set_superuser",
         DbRequest::SetReplicator { .. } => "set_replicator",
-        DbRequest::CreateApiToken { .. } => "create_api_token",
-        DbRequest::ListApiTokens { .. } => "list_api_tokens",
-        DbRequest::RevokeApiToken { .. } => "revoke_api_token",
-        DbRequest::RevokeUserTokens { .. } => "revoke_user_tokens",
         DbRequest::CreateCursor { .. } => "create_cursor",
         DbRequest::FetchNext { .. } => "fetch_next",
         DbRequest::CancelCursor { .. } => "cancel_cursor",
         DbRequest::GetDdlOpStatus { .. } => "get_ddl_op_status",
         DbRequest::Status => "status",
         DbRequest::GetRecord { .. } => "get_record",
+        DbRequest::ListAuthKeys { .. } => "list_auth_keys",
+        DbRequest::BeginAuthKeyEnrollment { .. } => "begin_auth_key_enrollment",
+        DbRequest::AddAuthKey { .. } => "add_auth_key",
+        DbRequest::RevokeAuthKey { .. } => "revoke_auth_key",
     }
 }
 
@@ -82,10 +82,6 @@ fn response_variant_name(response: &DbResponse) -> &'static str {
         DbResponse::UserCreated { .. } => "user_created",
         DbResponse::SuperuserSet { .. } => "superuser_set",
         DbResponse::ReplicatorSet { .. } => "replicator_set",
-        DbResponse::ApiTokenCreated(_) => "api_token_created",
-        DbResponse::ApiTokensListed { .. } => "api_tokens_listed",
-        DbResponse::ApiTokenRevoked => "api_token_revoked",
-        DbResponse::ApiUserTokensRevoked { .. } => "api_user_tokens_revoked",
         DbResponse::ActivityPage { .. } => "activity_page",
         DbResponse::ShapeStatsPage { .. } => "shape_stats_page",
         DbResponse::ShapeStatsReset => "shape_stats_reset",
@@ -103,6 +99,10 @@ fn response_variant_name(response: &DbResponse) -> &'static str {
         DbResponse::CancelOutcome { .. } => "cancel_outcome",
         DbResponse::Status { .. } => "status",
         DbResponse::Record { .. } => "record",
+        DbResponse::AuthKeysListed { .. } => "auth_keys_listed",
+        DbResponse::AuthKeyEnrollmentChallenge { .. } => "auth_key_enrollment_challenge",
+        DbResponse::AuthKeyAdded { .. } => "auth_key_added",
+        DbResponse::AuthKeyRevoked { .. } => "auth_key_revoked",
     }
 }
 
@@ -465,16 +465,16 @@ fn reject_vectors_stay_rejections_through_their_own_root() {
     assert_eq!(calls, reject_vectors().len(), "reject sweep incomplete");
 }
 
-/// CROSS-ROOT ID COLLISION (fixture-report, not a fixture defect):
+/// REQUEST-SIDE TOMBSTONE COLLISION (fixture-report, not a fixture defect):
 /// `dbresponse-reject-error-missing-member` is CORRECTLY labeled a numeric
-/// `DbResponse` reject — its `Error` payload (variant id 14) omits the
-/// required `message` member (`wire/db_message.rs:546-550`) — yet the same
-/// bytes are a VALID `DbRequest::ListApiTokens` frame (variant id 14 there,
-/// optional members only; `wire/db_message.rs:269-273`). Both facts are
-/// asserted: rejected through the numeric DbResponse decoder, accepted as
-/// `list_api_tokens` through the production request entrypoint.
+/// `DbResponse` reject — its `Error` payload (response variant id 14) omits
+/// the required `message` member. Its root id 14 is now ALSO a permanently
+/// tombstoned DbRequest id, so the production request decoder refuses the
+/// same bytes as an invalid identifier instead of decoding a request variant.
+/// Both facts are asserted: rejected through the numeric DbResponse decoder
+/// AND rejected through the production request entrypoint.
 #[test]
-fn dbresponse_error_missing_member_collides_with_list_api_tokens() {
+fn dbresponse_error_missing_member_is_rejected_by_both_roots() {
     let name = "dbresponse-reject-error-missing-member";
     let vector = reject_vectors()
         .into_iter()
@@ -491,12 +491,9 @@ fn dbresponse_error_missing_member_collides_with_list_api_tokens() {
     );
     let (request_outcome, _) =
         runner.run_case(&named_case(name, vector.bytes.clone()), decode_request);
-    let (variant, _, _) = request_outcome
-        .as_accepted()
-        .unwrap_or_else(|| panic!("`{name}`: expected the ListApiTokens collision accept"));
-    assert_eq!(
-        variant, "list_api_tokens",
-        "`{name}`: collision bytes must decode as DbRequest::ListApiTokens"
+    assert!(
+        request_outcome.is_rejected(),
+        "`{name}`: the tombstoned request id 14 must be refused by the request decoder"
     );
 }
 

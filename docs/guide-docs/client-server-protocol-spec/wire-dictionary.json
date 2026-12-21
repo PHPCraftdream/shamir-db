@@ -401,120 +401,6 @@
      ]
     },
     {
-     "name": "CreateApiToken",
-     "wire": "create_api_token",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "label",
-       "wire": "label",
-       "type": "String",
-       "serde": []
-      },
-      {
-       "name": "ttl_secs",
-       "wire": "ttl_secs",
-       "type": "Option<u64>",
-       "serde": [
-        {
-         "name": "default"
-        }
-       ]
-      },
-      {
-       "name": "mode",
-       "wire": "mode",
-       "type": "Option<ApiTokenMode>",
-       "serde": []
-      },
-      {
-       "name": "channels",
-       "wire": "channels",
-       "type": "Option<ApiTokenChannels>",
-       "serde": []
-      },
-      {
-       "name": "databases",
-       "wire": "databases",
-       "type": "Option<Vec<String>>",
-       "serde": []
-      },
-      {
-       "name": "for_user",
-       "wire": "for_user",
-       "type": "Option<String>",
-       "serde": []
-      },
-      {
-       "name": "hmac",
-       "wire": "hmac",
-       "type": "Option<String>",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "ListApiTokens",
-     "wire": "list_api_tokens",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "for_user",
-       "wire": "for_user",
-       "type": "Option<String>",
-       "serde": []
-      },
-      {
-       "name": "hmac",
-       "wire": "hmac",
-       "type": "Option<String>",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "RevokeApiToken",
-     "wire": "revoke_api_token",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "id",
-       "wire": "id",
-       "type": "String",
-       "serde": []
-      },
-      {
-       "name": "hmac",
-       "wire": "hmac",
-       "type": "Option<String>",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "RevokeUserTokens",
-     "wire": "revoke_user_tokens",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "user",
-       "wire": "user",
-       "type": "Option<String>",
-       "serde": []
-      },
-      {
-       "name": "hmac",
-       "wire": "hmac",
-       "type": "Option<String>",
-       "serde": []
-      }
-     ]
-    },
-    {
      "name": "CreateCursor",
      "wire": "create_cursor",
      "shape": "struct",
@@ -661,6 +547,119 @@
          "value": "record_id_wire"
         }
        ]
+      }
+     ]
+    },
+    {
+     "name": "ListAuthKeys",
+     "wire": "list_auth_keys",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "for_user",
+       "wire": "for_user",
+       "type": "Option<String>",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "BeginAuthKeyEnrollment",
+     "wire": "begin_auth_key_enrollment",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "for_user",
+       "wire": "for_user",
+       "type": "Option<String>",
+       "serde": []
+      },
+      {
+       "name": "algorithm",
+       "wire": "algorithm",
+       "type": "AuthKeyAlgorithm",
+       "serde": []
+      },
+      {
+       "name": "public_key",
+       "wire": "public_key",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "label",
+       "wire": "label",
+       "type": "String",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "AddAuthKey",
+     "wire": "add_auth_key",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "for_user",
+       "wire": "for_user",
+       "type": "Option<String>",
+       "serde": []
+      },
+      {
+       "name": "challenge_id",
+       "wire": "challenge_id",
+       "type": "String",
+       "serde": []
+      },
+      {
+       "name": "public_key",
+       "wire": "public_key",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "signature",
+       "wire": "signature",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "name": "RevokeAuthKey",
+     "wire": "revoke_auth_key",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "for_user",
+       "wire": "for_user",
+       "type": "Option<String>",
+       "serde": []
+      },
+      {
+       "name": "kid",
+       "wire": "kid",
+       "type": "String",
+       "serde": []
       }
      ]
     }
@@ -831,54 +830,6 @@
        "name": "on",
        "wire": "on",
        "type": "bool",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "ApiTokenCreated",
-     "wire": "api_token_created",
-     "shape": "newtype",
-     "serde": [],
-     "fields": [
-      {
-       "name": "0",
-       "wire": "0",
-       "type": "crate::auth::token_admin::CreatedApiToken",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "ApiTokensListed",
-     "wire": "api_tokens_listed",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "tokens",
-       "wire": "tokens",
-       "type": "Vec<ApiTokenView>",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "ApiTokenRevoked",
-     "wire": "api_token_revoked",
-     "shape": "unit",
-     "serde": []
-    },
-    {
-     "name": "ApiUserTokensRevoked",
-     "wire": "api_user_tokens_revoked",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "count",
-       "wire": "count",
-       "type": "u64",
        "serde": []
       }
      ]
@@ -1171,6 +1122,79 @@
        "name": "record",
        "wire": "record",
        "type": "QueryRecord",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "AuthKeysListed",
+     "wire": "auth_keys_listed",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "keys",
+       "wire": "keys",
+       "type": "Vec<AuthKeyView>",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "AuthKeyEnrollmentChallenge",
+     "wire": "auth_key_enrollment_challenge",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "challenge_id",
+       "wire": "challenge_id",
+       "type": "String",
+       "serde": []
+      },
+      {
+       "name": "nonce",
+       "wire": "nonce",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "expires_at_ns",
+       "wire": "expires_at_ns",
+       "type": "u64",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "AuthKeyAdded",
+     "wire": "auth_key_added",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "key",
+       "wire": "key",
+       "type": "AuthKeyView",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "AuthKeyRevoked",
+     "wire": "auth_key_revoked",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "kid",
+       "wire": "kid",
+       "type": "String",
        "serde": []
       }
      ]
@@ -17269,200 +17293,6 @@
    ],
    "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
-  "ApiTokenMode": {
-   "crate": "shamir-query-types",
-   "path": "src/security/auth/token_admin/mode.rs",
-   "kind": "enum",
-   "impl": "derived",
-   "verdict": "indexed",
-   "reason": "plain unit enum (externally tagged); reachable from DbRequest::CreateApiToken.mode",
-   "serde": [
-    {
-     "name": "rename_all",
-     "value": "snake_case"
-    }
-   ],
-   "variants": [
-    {
-     "name": "ReadOnly",
-     "wire": "read_only",
-     "shape": "unit",
-     "serde": []
-    },
-    {
-     "name": "ReadWrite",
-     "wire": "read_write",
-     "shape": "unit",
-     "serde": []
-    }
-   ],
-   "note": "round-2 audit: unit-variant enum VALUES reached through a buffered context (flatten/internally-tagged payloads) stay string-named - serde's ContentDeserializer::deserialize_enum accepts a string or a single-entry map, not a bare integer (serde-1.0.229 src/private/de.rs:1429-1459)"
-  },
-  "ApiTokenChannels": {
-   "crate": "shamir-query-types",
-   "path": "src/security/auth/token_admin/channels.rs",
-   "kind": "enum",
-   "impl": "derived",
-   "verdict": "indexed",
-   "reason": "plain unit enum (externally tagged); reachable from DbRequest::CreateApiToken.channels",
-   "serde": [
-    {
-     "name": "rename_all",
-     "value": "snake_case"
-    }
-   ],
-   "variants": [
-    {
-     "name": "Rest",
-     "wire": "rest",
-     "shape": "unit",
-     "serde": []
-    },
-    {
-     "name": "Ws",
-     "wire": "ws",
-     "shape": "unit",
-     "serde": []
-    },
-    {
-     "name": "Both",
-     "wire": "both",
-     "shape": "unit",
-     "serde": []
-    }
-   ],
-   "note": "round-2 audit: unit-variant enum VALUES reached through a buffered context (flatten/internally-tagged payloads) stay string-named - serde's ContentDeserializer::deserialize_enum accepts a string or a single-entry map, not a bare integer (serde-1.0.229 src/private/de.rs:1429-1459)"
-  },
-  "ApiTokenView": {
-   "crate": "shamir-query-types",
-   "path": "src/security/auth/token_admin/view.rs",
-   "kind": "struct",
-   "impl": "derived",
-   "verdict": "indexed",
-   "reason": "plain struct; reachable from DbResponse::ApiTokensListed.tokens",
-   "serde": [],
-   "fields": [
-    {
-     "name": "id",
-     "wire": "id",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "label",
-     "wire": "label",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "owner",
-     "wire": "owner",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "mode",
-     "wire": "mode",
-     "type": "ApiTokenMode",
-     "serde": []
-    },
-    {
-     "name": "channels",
-     "wire": "channels",
-     "type": "ApiTokenChannels",
-     "serde": []
-    },
-    {
-     "name": "databases",
-     "wire": "databases",
-     "type": "Option<Vec<String>>",
-     "serde": []
-    },
-    {
-     "name": "created_at_ns",
-     "wire": "created_at_ns",
-     "type": "u64",
-     "serde": []
-    },
-    {
-     "name": "expires_at_ns",
-     "wire": "expires_at_ns",
-     "type": "u64",
-     "serde": []
-    },
-    {
-     "name": "revoked_at_ns",
-     "wire": "revoked_at_ns",
-     "type": "Option<u64>",
-     "serde": []
-    }
-   ]
-  },
-  "CreatedApiToken": {
-   "crate": "shamir-query-types",
-   "path": "src/security/auth/token_admin/created.rs",
-   "kind": "struct",
-   "impl": "derived",
-   "verdict": "indexed",
-   "reason": "plain struct; reachable from DbResponse::ApiTokenCreated",
-   "serde": [],
-   "fields": [
-    {
-     "name": "id",
-     "wire": "id",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "token",
-     "wire": "token",
-     "type": "SecretString",
-     "serde": []
-    },
-    {
-     "name": "label",
-     "wire": "label",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "owner",
-     "wire": "owner",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "mode",
-     "wire": "mode",
-     "type": "ApiTokenMode",
-     "serde": []
-    },
-    {
-     "name": "channels",
-     "wire": "channels",
-     "type": "ApiTokenChannels",
-     "serde": []
-    },
-    {
-     "name": "databases",
-     "wire": "databases",
-     "type": "Option<Vec<String>>",
-     "serde": []
-    },
-    {
-     "name": "created_at_ns",
-     "wire": "created_at_ns",
-     "type": "u64",
-     "serde": []
-    },
-    {
-     "name": "expires_at_ns",
-     "wire": "expires_at_ns",
-     "type": "u64",
-     "serde": []
-    }
-   ]
-  },
   "FieldRuleWire": {
    "crate": "shamir-query-types",
    "path": "src/admin/types/db/schema_ops.rs",
@@ -19589,6 +19419,92 @@
    "verdict": "indexed",
    "reason": "backup schedule counters; members 0-7 scheduled_started, scheduled_skipped_busy, scheduled_skipped_window, scheduled_failed, scheduled_completed, failure_streak, retention_deleted, retention_failed",
    "serde": []
+  },
+  "AuthKeyAlgorithm": {
+   "crate": "shamir-query-types",
+   "path": "src/security/auth/auth_key/algorithm.rs",
+   "kind": "enum",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain unit enum (externally tagged); reachable from DbRequest::BeginAuthKeyEnrollment.algorithm and AuthKeyView.algorithm",
+   "serde": [
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
+   ],
+   "variants": [
+    {
+     "name": "Ed25519",
+     "wire": "ed25519",
+     "shape": "unit",
+     "serde": []
+    }
+   ]
+  },
+  "AuthKeyView": {
+   "crate": "shamir-query-types",
+   "path": "src/security/auth/auth_key/view.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain struct; reachable from DbResponse::AuthKeysListed.keys",
+   "serde": [],
+   "fields": [
+    {
+     "name": "kid",
+     "wire": "kid",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "algorithm",
+     "wire": "algorithm",
+     "type": "AuthKeyAlgorithm",
+     "serde": []
+    },
+    {
+     "name": "public_key",
+     "wire": "public_key",
+     "type": "Vec<u8>",
+     "serde": [
+      {
+       "name": "with",
+       "value": "serde_bytes"
+      }
+     ]
+    },
+    {
+     "name": "fingerprint",
+     "wire": "fingerprint",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "label",
+     "wire": "label",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "created_at_ns",
+     "wire": "created_at_ns",
+     "type": "u64",
+     "serde": []
+    },
+    {
+     "name": "revoked_at_ns",
+     "wire": "revoked_at_ns",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "credential_version",
+     "wire": "credential_version",
+     "type": "u64",
+     "serde": []
+    }
+   ]
   }
  }
 }

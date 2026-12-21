@@ -9,16 +9,15 @@
 //! file; only `InvalidIdentifier` matching is reused here.
 
 use crate::admin::{ActivityPage, CancelOutcome, ShapeStatsPage, ShapeStatsTotals};
-use crate::auth::SecretString;
+use crate::auth::auth_key::{AuthKeyAlgorithm, AuthKeyView};
 use crate::batch::EdgeKind;
 use crate::batch::{BatchResponse, TransactionInfo, VisibilityState};
 use crate::read::{DdlOpKind, DdlOpState, DdlOpStatus, FieldId, QueryRecord, QueryResult};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::wire::{
-    ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken, CursorId, DbResponse,
-    OperatorStatus, ReplResponse, StatusReplication, StatusRepository, StatusRole,
-    StatusStampOutcome, StatusWal,
+    CursorId, DbResponse, OperatorStatus, ReplResponse, StatusReplication, StatusRepository,
+    StatusRole, StatusStampOutcome, StatusWal,
 };
 use crate::write::DVal;
 use shamir_collections::TMap;
@@ -37,20 +36,6 @@ fn batch_response() -> BatchResponse {
         execution_time_us: 5,
         transaction: None,
         interner_delta: TMap::default(),
-    }
-}
-
-fn api_token_view() -> ApiTokenView {
-    ApiTokenView {
-        id: "dG9r".into(),
-        label: "ci".into(),
-        owner: "bob".into(),
-        mode: ApiTokenMode::ReadOnly,
-        channels: ApiTokenChannels::Rest,
-        databases: Some(vec!["db0".into()]),
-        created_at_ns: 1,
-        expires_at_ns: 2,
-        revoked_at_ns: Some(3),
     }
 }
 
@@ -95,6 +80,19 @@ fn nonce_bytes(n: u8) -> Vec<u8> {
     vec![n; 16]
 }
 
+fn auth_key_view() -> AuthKeyView {
+    AuthKeyView {
+        kid: "k-1".into(),
+        algorithm: AuthKeyAlgorithm::Ed25519,
+        public_key: vec![1, 2, 3],
+        fingerprint: "fp".into(),
+        label: "lab".into(),
+        created_at_ns: 1000,
+        revoked_at_ns: None,
+        credential_version: 4,
+    }
+}
+
 /// Full numeric row (tag 22): `FieldId(1)` -> `Int(7)`, no record id.
 /// Design §14 forbids `Direct` (and `Name`/`Inserted`/`IdBytes`) rows on
 /// the wire, so the sample uses a supported numeric row tag (22/23/24)
@@ -119,10 +117,6 @@ fn variant_name(response: &DbResponse) -> &'static str {
         DbResponse::UserCreated { .. } => "UserCreated",
         DbResponse::SuperuserSet { .. } => "SuperuserSet",
         DbResponse::ReplicatorSet { .. } => "ReplicatorSet",
-        DbResponse::ApiTokenCreated(_) => "ApiTokenCreated",
-        DbResponse::ApiTokensListed { .. } => "ApiTokensListed",
-        DbResponse::ApiTokenRevoked => "ApiTokenRevoked",
-        DbResponse::ApiUserTokensRevoked { .. } => "ApiUserTokensRevoked",
         DbResponse::ActivityPage { .. } => "ActivityPage",
         DbResponse::ShapeStatsPage { .. } => "ShapeStatsPage",
         DbResponse::ShapeStatsReset => "ShapeStatsReset",
@@ -140,6 +134,10 @@ fn variant_name(response: &DbResponse) -> &'static str {
         DbResponse::CancelOutcome { .. } => "CancelOutcome",
         DbResponse::Status { .. } => "Status",
         DbResponse::Record { .. } => "Record",
+        DbResponse::AuthKeysListed { .. } => "AuthKeysListed",
+        DbResponse::AuthKeyEnrollmentChallenge { .. } => "AuthKeyEnrollmentChallenge",
+        DbResponse::AuthKeyAdded { .. } => "AuthKeyAdded",
+        DbResponse::AuthKeyRevoked { .. } => "AuthKeyRevoked",
     }
 }
 
@@ -199,34 +197,6 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
                 user: "carol".into(),
                 on: false,
             },
-        ),
-        (
-            "ApiTokenCreated",
-            7,
-            DbResponse::ApiTokenCreated(CreatedApiToken {
-                id: "dG9r".into(),
-                token: SecretString::new("s3cret".into()),
-                label: "ci".into(),
-                owner: "bob".into(),
-                mode: ApiTokenMode::ReadOnly,
-                channels: ApiTokenChannels::Rest,
-                databases: Some(vec!["db0".into()]),
-                created_at_ns: 1,
-                expires_at_ns: 2,
-            }),
-        ),
-        (
-            "ApiTokensListed",
-            8,
-            DbResponse::ApiTokensListed {
-                tokens: vec![api_token_view()],
-            },
-        ),
-        ("ApiTokenRevoked", 9, DbResponse::ApiTokenRevoked),
-        (
-            "ApiUserTokensRevoked",
-            10,
-            DbResponse::ApiUserTokensRevoked { count: 2 },
         ),
         (
             "ActivityPage",
@@ -360,6 +330,34 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
                 record: record_sample(),
             },
         ),
+        (
+            "AuthKeysListed",
+            28,
+            DbResponse::AuthKeysListed {
+                keys: vec![auth_key_view()],
+            },
+        ),
+        (
+            "AuthKeyEnrollmentChallenge",
+            29,
+            DbResponse::AuthKeyEnrollmentChallenge {
+                challenge_id: "ch-1".into(),
+                nonce: vec![7, 8, 9],
+                expires_at_ns: 5000,
+            },
+        ),
+        (
+            "AuthKeyAdded",
+            30,
+            DbResponse::AuthKeyAdded {
+                key: auth_key_view(),
+            },
+        ),
+        (
+            "AuthKeyRevoked",
+            31,
+            DbResponse::AuthKeyRevoked { kid: "k-1".into() },
+        ),
     ]
 }
 
@@ -394,10 +392,7 @@ fn db_response_numeric_oracle_exhaustive_all_28_variants() {
     let mut failures: Vec<String> = Vec::new();
 
     for (name, id, value) in table {
-        let is_unit = matches!(
-            name,
-            "Pong" | "ApiTokenRevoked" | "ShapeStatsReset" | "ChangePasswordOk"
-        );
+        let is_unit = matches!(name, "Pong" | "ShapeStatsReset" | "ChangePasswordOk");
 
         // Sample integrity: the value really is the named variant.
         if variant_name(&value) != name {
@@ -766,4 +761,40 @@ fn db_response_batch_minimal_frame_and_typed_rejects() {
         Err(crate::wire::codec::StrictIdsError::PositionalStruct)
     ));
     assert!(!is_wire_mode());
+}
+
+/// The token response ids 7-10 are permanent tombstones: historical numeric
+/// frames — both the bare `[id]` unit form and the payload `{id: ..}` map
+/// forms — are refused with the typed `InvalidIdentifier` contract class.
+#[test]
+fn db_response_refuses_historical_token_frames_as_invalid_identifiers() {
+    let payload_map = |id: u8, payload: &[u8]| {
+        let mut bytes = vec![0x81, id];
+        bytes.extend_from_slice(payload);
+        bytes
+    };
+    let frames = [
+        vec![7u8],
+        vec![8],
+        vec![9],
+        vec![10],
+        // {7: {..}} created-token payload shape
+        payload_map(
+            7,
+            &[0x89, 0x00, 0xa1, b't', 0x01, 0xa1, b's', 0x02, 0xa1, b'u'],
+        ),
+        // {8: [..]} listed-token rows
+        payload_map(8, &[0x90]),
+        // {10: {0: 3}} user-tokens-revoked count payload
+        payload_map(10, &[0x81, 0x00, 0x03]),
+    ];
+    for bytes in &frames {
+        let error = wire_decode::<DbResponse>(bytes)
+            .expect_err("historical token response frames must be refused");
+        assert!(
+            typed_error_contract::matches(&error, Expected::InvalidIdentifier),
+            "historical response frame {bytes:02x?}: expected InvalidIdentifier, got {error:?}"
+        );
+        assert!(!is_wire_mode(), "wire mode left installed after refusal");
+    }
 }

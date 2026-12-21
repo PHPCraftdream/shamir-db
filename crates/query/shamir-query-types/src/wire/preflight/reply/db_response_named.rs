@@ -99,16 +99,6 @@ fn named_map(value: &DbResponse) -> Result<Value, String> {
             (Value::from("user"), field_value(user)?),
             (Value::from("on"), field_value(on)?),
         ],
-        DbResponse::ApiTokenCreated(inner) => inlined_newtype("api_token_created", inner)?,
-        DbResponse::ApiTokensListed { tokens } => vec![
-            tag("api_tokens_listed"),
-            (Value::from("tokens"), field_value(tokens)?),
-        ],
-        DbResponse::ApiTokenRevoked => vec![tag("api_token_revoked")],
-        DbResponse::ApiUserTokensRevoked { count } => vec![
-            tag("api_user_tokens_revoked"),
-            (Value::from("count"), field_value(count)?),
-        ],
         DbResponse::ActivityPage { page } => vec![
             tag("activity_page"),
             (Value::from("page"), field_value(page)?),
@@ -201,6 +191,32 @@ fn named_map(value: &DbResponse) -> Result<Value, String> {
         DbResponse::Record { record } => {
             vec![tag("record"), (Value::from("record"), field_value(record)?)]
         }
+        DbResponse::AuthKeysListed { keys } => vec![
+            tag("auth_keys_listed"),
+            (Value::from("keys"), field_value(keys)?),
+        ],
+        DbResponse::AuthKeyEnrollmentChallenge {
+            challenge_id,
+            nonce,
+            expires_at_ns,
+        } => vec![
+            tag("auth_key_enrollment_challenge"),
+            (Value::from("challenge_id"), field_value(challenge_id)?),
+            (Value::from("nonce"), field_value(&BytesWire(nonce))?),
+            (Value::from("expires_at_ns"), field_value(expires_at_ns)?),
+        ],
+        DbResponse::AuthKeyAdded { key } => {
+            vec![
+                tag("auth_key_added"),
+                (Value::from("key"), field_value(key)?),
+            ]
+        }
+        DbResponse::AuthKeyRevoked { kid } => {
+            vec![
+                tag("auth_key_revoked"),
+                (Value::from("kid"), field_value(kid)?),
+            ]
+        }
     };
     Ok(Value::Map(entries))
 }
@@ -272,14 +288,8 @@ pub(super) fn deserialize_named<'de, D: serde::Deserializer<'de>>(
     let bytes = &payload_bytes;
     match kind.as_str() {
         "pong" => Ok(DbResponse::Pong),
-        "api_token_revoked" => Ok(DbResponse::ApiTokenRevoked),
         "shape_stats_reset" => Ok(DbResponse::ShapeStatsReset),
         "change_password_ok" => Ok(DbResponse::ChangePasswordOk),
-        "api_token_created" => {
-            rmp_serde::from_slice::<crate::auth::token_admin::CreatedApiToken>(bytes)
-                .map(DbResponse::ApiTokenCreated)
-                .map_err(|_| serde::de::Error::custom(NAMED_DECODE_FAILED))
-        }
         "repl" => rmp_serde::from_slice::<super::ReplResponse>(bytes)
             .map(DbResponse::Repl)
             .map_err(|_| serde::de::Error::custom(NAMED_DECODE_FAILED)),

@@ -746,15 +746,14 @@ impl ShamirDbHandler {
                 )
                 .await
             }
-            // API tokens were removed (session-only auth). The token-admin
-            // wire variants stay until the generated tables go; dispatch
-            // refuses them with the typed not-supported fault.
-            DbRequest::CreateApiToken { .. }
-            | DbRequest::ListApiTokens { .. }
-            | DbRequest::RevokeApiToken { .. }
-            | DbRequest::RevokeUserTokens { .. } => crate::db_handler::db_error_response(
+            // AUTH-KEY-IMPL: placeholder only — lane 5 replaces this with the
+            // real auth-key administration behaviour.
+            DbRequest::ListAuthKeys { .. }
+            | DbRequest::BeginAuthKeyEnrollment { .. }
+            | DbRequest::AddAuthKey { .. }
+            | DbRequest::RevokeAuthKey { .. } => crate::db_handler::db_error_response(
                 "not_supported",
-                "API token operations are no longer supported",
+                "auth key administration is not implemented",
             ),
             // --- FG-5b: server-side result cursors ---
             // See `crate::cursor_registry` and `db_handler::cursor_handlers`

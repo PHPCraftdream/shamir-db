@@ -43,9 +43,8 @@ use crate::security::validator::WriteOp;
 use crate::subscribe::{DeliverMode, SubscribeOp};
 use crate::wire::repl::ReplResponse;
 use crate::wire::{
-    ApiTokenChannels, ApiTokenMode, ApiTokenView, ChangePasswordSecrets, CreatedApiToken, CursorId,
-    DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome,
-    StatusWal, WireFault,
+    ChangePasswordSecrets, CursorId, DbRequest, DbResponse, ReplRequest, StatusReplication,
+    StatusRole, StatusStampOutcome, StatusWal, WireFault,
 };
 use crate::write::{
     DeleteOp, DeleteSelect, InsertOp, InsertSelect, InsertedRecord, UpdateReturnMode, UpdateSelect,
@@ -116,9 +115,6 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("ActivityTxState", roundtrip::<ActivityTxState>),
     ("AggFunc", roundtrip::<AggFunc>),
     ("AlterFunctionOp", roundtrip::<AlterFunctionOp>),
-    ("ApiTokenChannels", roundtrip::<ApiTokenChannels>),
-    ("ApiTokenMode", roundtrip::<ApiTokenMode>),
-    ("ApiTokenView", roundtrip::<ApiTokenView>),
     ("BindValidatorOp", roundtrip::<BindValidatorOp>),
     ("CancelOutcome", roundtrip::<CancelOutcome>),
     // Task #242 continuation 2: the simple batch-op payload structs, pinned
@@ -133,7 +129,6 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("CompareDto", roundtrip::<CompareDto>),
     ("CreateFunctionOp", roundtrip::<CreateFunctionOp>),
     ("CreateValidatorOp", roundtrip::<CreateValidatorOp>),
-    ("CreatedApiToken", roundtrip::<CreatedApiToken>),
     ("CursorId", roundtrip::<CursorId>),
     ("DropFunctionOp", roundtrip::<DropFunctionOp>),
     ("DropTableOp", roundtrip::<DropTableOp>),

@@ -9,9 +9,12 @@
 //! [`decode_payload`] below.
 
 use super::{
-    ActivityPage, ApiTokenView, BatchResponse, CancelOutcome, CursorId, DbResponse, OperatorStatus,
-    QueryRecord, QueryResult, ReplResponse, ShapeStatsPage, TransactionInfo, VisibilityState,
+    ActivityPage, BatchResponse, CancelOutcome, CursorId, DbResponse, OperatorStatus, QueryRecord,
+    QueryResult, ReplResponse, ShapeStatsPage, TransactionInfo, VisibilityState,
 };
+
+use crate::auth::auth_key::AuthKeyView;
+use crate::wire::preflight::reply::db_response_ids as ids;
 
 use serde::ser::SerializeMap as _;
 
@@ -83,22 +86,6 @@ struct __WireCodecDbResponseReplicatorSetRef<'__wire_codec> {
 struct __WireCodecDbResponseReplicatorSetPayload {
     user: String,
     on: bool,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseApiTokensListedRef<'__wire_codec> {
-    tokens: &'__wire_codec Vec<ApiTokenView>,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseApiTokensListedPayload {
-    tokens: Vec<ApiTokenView>,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseApiUserTokensRevokedRef<'__wire_codec> {
-    count: &'__wire_codec u64,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseApiUserTokensRevokedPayload {
-    count: u64,
 }
 #[derive(serde::Serialize)]
 struct __WireCodecDbResponseActivityPageRef<'__wire_codec> {
@@ -222,6 +209,42 @@ struct __WireCodecDbResponseRecordRef<'__wire_codec> {
 struct __WireCodecDbResponseRecordPayload {
     record: QueryRecord,
 }
+#[derive(serde::Serialize)]
+struct __WireCodecDbResponseAuthKeysListedRef<'__wire_codec> {
+    keys: &'__wire_codec Vec<AuthKeyView>,
+}
+#[derive(serde::Deserialize)]
+struct __WireCodecDbResponseAuthKeysListedPayload {
+    keys: Vec<AuthKeyView>,
+}
+#[derive(serde::Serialize)]
+struct __WireCodecDbResponseAuthKeyEnrollmentChallengeRef<'__wire_codec> {
+    challenge_id: &'__wire_codec String,
+    nonce: &'__wire_codec serde_bytes::Bytes,
+    expires_at_ns: &'__wire_codec u64,
+}
+#[derive(serde::Deserialize)]
+struct __WireCodecDbResponseAuthKeyEnrollmentChallengePayload {
+    challenge_id: String,
+    nonce: serde_bytes::ByteBuf,
+    expires_at_ns: u64,
+}
+#[derive(serde::Serialize)]
+struct __WireCodecDbResponseAuthKeyAddedRef<'__wire_codec> {
+    key: &'__wire_codec AuthKeyView,
+}
+#[derive(serde::Deserialize)]
+struct __WireCodecDbResponseAuthKeyAddedPayload {
+    key: AuthKeyView,
+}
+#[derive(serde::Serialize)]
+struct __WireCodecDbResponseAuthKeyRevokedRef<'__wire_codec> {
+    kid: &'__wire_codec String,
+}
+#[derive(serde::Deserialize)]
+struct __WireCodecDbResponseAuthKeyRevokedPayload {
+    kid: String,
+}
 
 impl serde::Serialize for DbResponse {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -229,7 +252,7 @@ impl serde::Serialize for DbResponse {
             return super::db_response_named::serialize_named(self, serializer);
         }
         match self {
-            Self::Pong => serializer.serialize_u64(0),
+            Self::Pong => serializer.serialize_u64(ids::PONG),
             Self::VisibilityObserved {
                 version,
                 visibility,
@@ -239,7 +262,7 @@ impl serde::Serialize for DbResponse {
                     visibility,
                 };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&1u64, &payload)?;
+                map.serialize_entry(&ids::VISIBILITY_OBSERVED, &payload)?;
                 map.end()
             }
             Self::AsOfVisibilityTimeout {
@@ -255,13 +278,13 @@ impl serde::Serialize for DbResponse {
                     blocking_version,
                 };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&2u64, &payload)?;
+                map.serialize_entry(&ids::AS_OF_VISIBILITY_TIMEOUT, &payload)?;
                 map.end()
             }
             Self::Batch { response } => {
                 let payload = __WireCodecDbResponseBatchRef { response };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&3u64, &payload)?;
+                map.serialize_entry(&ids::BATCH, &payload)?;
                 map.end()
             }
             Self::UserCreated { name, user_id } => {
@@ -270,57 +293,39 @@ impl serde::Serialize for DbResponse {
                     user_id: serde_bytes::Bytes::new(user_id),
                 };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&4u64, &payload)?;
+                map.serialize_entry(&ids::USER_CREATED, &payload)?;
                 map.end()
             }
             Self::SuperuserSet { user, on } => {
                 let payload = __WireCodecDbResponseSuperuserSetRef { user, on };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&5u64, &payload)?;
+                map.serialize_entry(&ids::SUPERUSER_SET, &payload)?;
                 map.end()
             }
             Self::ReplicatorSet { user, on } => {
                 let payload = __WireCodecDbResponseReplicatorSetRef { user, on };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&6u64, &payload)?;
-                map.end()
-            }
-            Self::ApiTokenCreated(value) => {
-                let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&7u64, value)?;
-                map.end()
-            }
-            Self::ApiTokensListed { tokens } => {
-                let payload = __WireCodecDbResponseApiTokensListedRef { tokens };
-                let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&8u64, &payload)?;
-                map.end()
-            }
-            Self::ApiTokenRevoked => serializer.serialize_u64(9),
-            Self::ApiUserTokensRevoked { count } => {
-                let payload = __WireCodecDbResponseApiUserTokensRevokedRef { count };
-                let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&10u64, &payload)?;
+                map.serialize_entry(&ids::REPLICATOR_SET, &payload)?;
                 map.end()
             }
             Self::ActivityPage { page } => {
                 let payload = __WireCodecDbResponseActivityPageRef { page };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&11u64, &payload)?;
+                map.serialize_entry(&ids::ACTIVITY_PAGE, &payload)?;
                 map.end()
             }
             Self::ShapeStatsPage { page } => {
                 let payload = __WireCodecDbResponseShapeStatsPageRef { page };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&12u64, &payload)?;
+                map.serialize_entry(&ids::SHAPE_STATS_PAGE, &payload)?;
                 map.end()
             }
-            Self::ShapeStatsReset => serializer.serialize_u64(13),
+            Self::ShapeStatsReset => serializer.serialize_u64(ids::SHAPE_STATS_RESET),
             // FW-3 (FK1 §A.15): flat external form — `{14: <WireFault>}` —
             // not the derived `{14: {fault: <WireFault>}}` wrapper.
             Self::Error { fault } => {
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&14u64, fault)?;
+                map.serialize_entry(&ids::ERROR, fault)?;
                 map.end()
             }
             Self::TxOpened {
@@ -334,30 +339,30 @@ impl serde::Serialize for DbResponse {
                     isolation,
                 };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&15u64, &payload)?;
+                map.serialize_entry(&ids::TX_OPENED, &payload)?;
                 map.end()
             }
             Self::TxBatch { response } => {
                 let payload = __WireCodecDbResponseTxBatchRef { response };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&16u64, &payload)?;
+                map.serialize_entry(&ids::TX_BATCH, &payload)?;
                 map.end()
             }
             Self::TxCommitted { transaction } => {
                 let payload = __WireCodecDbResponseTxCommittedRef { transaction };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&17u64, &payload)?;
+                map.serialize_entry(&ids::TX_COMMITTED, &payload)?;
                 map.end()
             }
             Self::TxRolledBack { tx_handle } => {
                 let payload = __WireCodecDbResponseTxRolledBackRef { tx_handle };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&18u64, &payload)?;
+                map.serialize_entry(&ids::TX_ROLLED_BACK, &payload)?;
                 map.end()
             }
             Self::Repl(value) => {
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&19u64, value)?;
+                map.serialize_entry(&ids::REPL, value)?;
                 map.end()
             }
             Self::ChangePasswordChallenge {
@@ -377,10 +382,10 @@ impl serde::Serialize for DbResponse {
                     kdf_argon2_version,
                 };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&20u64, &payload)?;
+                map.serialize_entry(&ids::CHANGE_PASSWORD_CHALLENGE, &payload)?;
                 map.end()
             }
-            Self::ChangePasswordOk => serializer.serialize_u64(21),
+            Self::ChangePasswordOk => serializer.serialize_u64(ids::CHANGE_PASSWORD_OK),
             Self::CursorPage {
                 cursor_id,
                 page,
@@ -392,37 +397,69 @@ impl serde::Serialize for DbResponse {
                     has_more,
                 };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&22u64, &payload)?;
+                map.serialize_entry(&ids::CURSOR_PAGE, &payload)?;
                 map.end()
             }
             Self::CursorClosed { cursor_id } => {
                 let payload = __WireCodecDbResponseCursorClosedRef { cursor_id };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&23u64, &payload)?;
+                map.serialize_entry(&ids::CURSOR_CLOSED, &payload)?;
                 map.end()
             }
             Self::DdlOpStatus { status } => {
                 let payload = __WireCodecDbResponseDdlOpStatusRef { status };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&24u64, &payload)?;
+                map.serialize_entry(&ids::DDL_OP_STATUS, &payload)?;
                 map.end()
             }
             Self::CancelOutcome { outcome } => {
                 let payload = __WireCodecDbResponseCancelOutcomeRef { outcome };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&25u64, &payload)?;
+                map.serialize_entry(&ids::CANCEL_OUTCOME, &payload)?;
                 map.end()
             }
             Self::Status { status } => {
                 let payload = __WireCodecDbResponseStatusRef { status };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&26u64, &payload)?;
+                map.serialize_entry(&ids::STATUS, &payload)?;
                 map.end()
             }
             Self::Record { record } => {
                 let payload = __WireCodecDbResponseRecordRef { record };
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry(&27u64, &payload)?;
+                map.serialize_entry(&ids::RECORD, &payload)?;
+                map.end()
+            }
+            Self::AuthKeysListed { keys } => {
+                let payload = __WireCodecDbResponseAuthKeysListedRef { keys };
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(&ids::AUTH_KEYS_LISTED, &payload)?;
+                map.end()
+            }
+            Self::AuthKeyEnrollmentChallenge {
+                challenge_id,
+                nonce,
+                expires_at_ns,
+            } => {
+                let payload = __WireCodecDbResponseAuthKeyEnrollmentChallengeRef {
+                    challenge_id,
+                    nonce: serde_bytes::Bytes::new(nonce),
+                    expires_at_ns,
+                };
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(&ids::AUTH_KEY_ENROLLMENT_CHALLENGE, &payload)?;
+                map.end()
+            }
+            Self::AuthKeyAdded { key } => {
+                let payload = __WireCodecDbResponseAuthKeyAddedRef { key };
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(&ids::AUTH_KEY_ADDED, &payload)?;
+                map.end()
+            }
+            Self::AuthKeyRevoked { kid } => {
+                let payload = __WireCodecDbResponseAuthKeyRevokedRef { kid };
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(&ids::AUTH_KEY_REVOKED, &payload)?;
                 map.end()
             }
         }
@@ -476,12 +513,40 @@ impl<'de> serde::Deserialize<'de> for DbResponse {
             }
             fn visit_u64<E: serde::de::Error>(self, id: u64) -> Result<Self::Value, E> {
                 match id {
-                    0 => Ok(DbResponse::Pong),
-                    9 => Ok(DbResponse::ApiTokenRevoked),
-                    13 => Ok(DbResponse::ShapeStatsReset),
-                    21 => Ok(DbResponse::ChangePasswordOk),
-                    1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 14 | 15 | 16 | 17 | 18 | 19
-                    | 20 | 22 | 23 | 24 | 25 | 26 | 27 => Err(serde::de::Error::custom(
+                    ids::PONG => Ok(DbResponse::Pong),
+                    ids::SHAPE_STATS_RESET => Ok(DbResponse::ShapeStatsReset),
+                    ids::CHANGE_PASSWORD_OK => Ok(DbResponse::ChangePasswordOk),
+                    ids::RESERVED_API_TOKEN_CREATED
+                    | ids::RESERVED_API_TOKENS_LISTED
+                    | ids::RESERVED_API_TOKEN_REVOKED
+                    | ids::RESERVED_API_USER_TOKENS_REVOKED => Err(serde::de::Error::custom(
+                        crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                    )),
+                    ids::VISIBILITY_OBSERVED
+                    | ids::AS_OF_VISIBILITY_TIMEOUT
+                    | ids::BATCH
+                    | ids::USER_CREATED
+                    | ids::SUPERUSER_SET
+                    | ids::REPLICATOR_SET
+                    | ids::ACTIVITY_PAGE
+                    | ids::SHAPE_STATS_PAGE
+                    | ids::ERROR
+                    | ids::TX_OPENED
+                    | ids::TX_BATCH
+                    | ids::TX_COMMITTED
+                    | ids::TX_ROLLED_BACK
+                    | ids::REPL
+                    | ids::CHANGE_PASSWORD_CHALLENGE
+                    | ids::CURSOR_PAGE
+                    | ids::CURSOR_CLOSED
+                    | ids::DDL_OP_STATUS
+                    | ids::CANCEL_OUTCOME
+                    | ids::STATUS
+                    | ids::RECORD
+                    | ids::AUTH_KEYS_LISTED
+                    | ids::AUTH_KEY_ENROLLMENT_CHALLENGE
+                    | ids::AUTH_KEY_ADDED
+                    | ids::AUTH_KEY_REVOKED => Err(serde::de::Error::custom(
                         crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE,
                     )),
                     _ => Err(serde::de::Error::custom(
@@ -527,14 +592,14 @@ impl<'de> serde::Deserialize<'de> for DbResponse {
                     })?
                     .0;
                 let value = match id {
-                    0 => map.next_value::<()>().map(|()| DbResponse::Pong),
-                    1 => map
+                    ids::PONG => map.next_value::<()>().map(|()| DbResponse::Pong),
+                    ids::VISIBILITY_OBSERVED => map
                         .next_value::<__WireCodecDbResponseVisibilityObservedPayload>()
                         .map(|payload| DbResponse::VisibilityObserved {
                             version: payload.version,
                             visibility: payload.visibility,
                         }),
-                    2 => map
+                    ids::AS_OF_VISIBILITY_TIMEOUT => map
                         .next_value::<__WireCodecDbResponseAsOfVisibilityTimeoutPayload>()
                         .map(|payload| DbResponse::AsOfVisibilityTimeout {
                             fault: payload.fault,
@@ -542,80 +607,76 @@ impl<'de> serde::Deserialize<'de> for DbResponse {
                             visible_through: payload.visible_through,
                             blocking_version: payload.blocking_version,
                         }),
-                    3 => map
-                        .next_value::<__WireCodecDbResponseBatchPayload>()
-                        .map(|payload| DbResponse::Batch {
-                            response: payload.response,
-                        }),
-                    4 => map
+                    ids::BATCH => {
+                        map.next_value::<__WireCodecDbResponseBatchPayload>()
+                            .map(|payload| DbResponse::Batch {
+                                response: payload.response,
+                            })
+                    }
+                    ids::USER_CREATED => map
                         .next_value::<__WireCodecDbResponseUserCreatedPayload>()
                         .map(|payload| DbResponse::UserCreated {
                             name: payload.name,
                             user_id: payload.user_id.into_vec(),
                         }),
-                    5 => map
+                    ids::SUPERUSER_SET => map
                         .next_value::<__WireCodecDbResponseSuperuserSetPayload>()
                         .map(|payload| DbResponse::SuperuserSet {
                             user: payload.user,
                             on: payload.on,
                         }),
-                    6 => map
+                    ids::REPLICATOR_SET => map
                         .next_value::<__WireCodecDbResponseReplicatorSetPayload>()
                         .map(|payload| DbResponse::ReplicatorSet {
                             user: payload.user,
                             on: payload.on,
                         }),
-                    7 => map
-                        .next_value::<crate::auth::token_admin::CreatedApiToken>()
-                        .map(DbResponse::ApiTokenCreated),
-                    8 => map
-                        .next_value::<__WireCodecDbResponseApiTokensListedPayload>()
-                        .map(|payload| DbResponse::ApiTokensListed {
-                            tokens: payload.tokens,
-                        }),
-                    9 => map.next_value::<()>().map(|()| DbResponse::ApiTokenRevoked),
-                    10 => map
-                        .next_value::<__WireCodecDbResponseApiUserTokensRevokedPayload>()
-                        .map(|payload| DbResponse::ApiUserTokensRevoked {
-                            count: payload.count,
-                        }),
-                    11 => map
+                    ids::RESERVED_API_TOKEN_CREATED
+                    | ids::RESERVED_API_TOKENS_LISTED
+                    | ids::RESERVED_API_TOKEN_REVOKED
+                    | ids::RESERVED_API_USER_TOKENS_REVOKED => Err(serde::de::Error::custom(
+                        crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
+                    )),
+                    ids::ACTIVITY_PAGE => map
                         .next_value::<__WireCodecDbResponseActivityPagePayload>()
                         .map(|payload| DbResponse::ActivityPage { page: payload.page }),
-                    12 => map
+                    ids::SHAPE_STATS_PAGE => map
                         .next_value::<__WireCodecDbResponseShapeStatsPagePayload>()
                         .map(|payload| DbResponse::ShapeStatsPage { page: payload.page }),
-                    13 => map.next_value::<()>().map(|()| DbResponse::ShapeStatsReset),
+                    ids::SHAPE_STATS_RESET => {
+                        map.next_value::<()>().map(|()| DbResponse::ShapeStatsReset)
+                    }
                     // FW-3 (FK1 §A.15): decode ONLY the flat external form
                     // `{14: <WireFault>}` — the derived inner payload map
                     // shape is rejected as an invalid identifier.
-                    14 => map
+                    ids::ERROR => map
                         .next_value::<Box<crate::wire::WireFault>>()
                         .map(|fault| DbResponse::Error { fault }),
-                    15 => map
+                    ids::TX_OPENED => map
                         .next_value::<__WireCodecDbResponseTxOpenedPayload>()
                         .map(|payload| DbResponse::TxOpened {
                             tx_handle: payload.tx_handle,
                             snapshot_version: payload.snapshot_version,
                             isolation: payload.isolation,
                         }),
-                    16 => map
-                        .next_value::<__WireCodecDbResponseTxBatchPayload>()
-                        .map(|payload| DbResponse::TxBatch {
-                            response: payload.response,
-                        }),
-                    17 => map
+                    ids::TX_BATCH => {
+                        map.next_value::<__WireCodecDbResponseTxBatchPayload>()
+                            .map(|payload| DbResponse::TxBatch {
+                                response: payload.response,
+                            })
+                    }
+                    ids::TX_COMMITTED => map
                         .next_value::<__WireCodecDbResponseTxCommittedPayload>()
                         .map(|payload| DbResponse::TxCommitted {
                             transaction: payload.transaction,
                         }),
-                    18 => map
+                    ids::TX_ROLLED_BACK => map
                         .next_value::<__WireCodecDbResponseTxRolledBackPayload>()
                         .map(|payload| DbResponse::TxRolledBack {
                             tx_handle: payload.tx_handle,
                         }),
-                    19 => map.next_value::<ReplResponse>().map(DbResponse::Repl),
-                    20 => map
+                    ids::REPL => map.next_value::<ReplResponse>().map(DbResponse::Repl),
+                    ids::CHANGE_PASSWORD_CHALLENGE => map
                         .next_value::<__WireCodecDbResponseChangePasswordChallengePayload>()
                         .map(|payload| DbResponse::ChangePasswordChallenge {
                             server_nonce_cp: payload.server_nonce_cp.into_vec(),
@@ -625,41 +686,59 @@ impl<'de> serde::Deserialize<'de> for DbResponse {
                             kdf_parallelism: payload.kdf_parallelism,
                             kdf_argon2_version: payload.kdf_argon2_version,
                         }),
-                    21 => map
+                    ids::CHANGE_PASSWORD_OK => map
                         .next_value::<()>()
                         .map(|()| DbResponse::ChangePasswordOk),
-                    22 => map
+                    ids::CURSOR_PAGE => map
                         .next_value::<__WireCodecDbResponseCursorPagePayload>()
                         .map(|payload| DbResponse::CursorPage {
                             cursor_id: payload.cursor_id,
                             page: payload.page,
                             has_more: payload.has_more,
                         }),
-                    23 => map
+                    ids::CURSOR_CLOSED => map
                         .next_value::<__WireCodecDbResponseCursorClosedPayload>()
                         .map(|payload| DbResponse::CursorClosed {
                             cursor_id: payload.cursor_id,
                         }),
-                    24 => map
+                    ids::DDL_OP_STATUS => map
                         .next_value::<__WireCodecDbResponseDdlOpStatusPayload>()
                         .map(|payload| DbResponse::DdlOpStatus {
                             status: payload.status,
                         }),
-                    25 => map
+                    ids::CANCEL_OUTCOME => map
                         .next_value::<__WireCodecDbResponseCancelOutcomePayload>()
                         .map(|payload| DbResponse::CancelOutcome {
                             outcome: payload.outcome,
                         }),
-                    26 => map
-                        .next_value::<__WireCodecDbResponseStatusPayload>()
-                        .map(|payload| DbResponse::Status {
-                            status: payload.status,
+                    ids::STATUS => {
+                        map.next_value::<__WireCodecDbResponseStatusPayload>()
+                            .map(|payload| DbResponse::Status {
+                                status: payload.status,
+                            })
+                    }
+                    ids::RECORD => {
+                        map.next_value::<__WireCodecDbResponseRecordPayload>()
+                            .map(|payload| DbResponse::Record {
+                                record: payload.record,
+                            })
+                    }
+                    ids::AUTH_KEYS_LISTED => map
+                        .next_value::<__WireCodecDbResponseAuthKeysListedPayload>()
+                        .map(|payload| DbResponse::AuthKeysListed { keys: payload.keys }),
+                    ids::AUTH_KEY_ENROLLMENT_CHALLENGE => map
+                        .next_value::<__WireCodecDbResponseAuthKeyEnrollmentChallengePayload>()
+                        .map(|payload| DbResponse::AuthKeyEnrollmentChallenge {
+                            challenge_id: payload.challenge_id,
+                            nonce: payload.nonce.into_vec(),
+                            expires_at_ns: payload.expires_at_ns,
                         }),
-                    27 => map
-                        .next_value::<__WireCodecDbResponseRecordPayload>()
-                        .map(|payload| DbResponse::Record {
-                            record: payload.record,
-                        }),
+                    ids::AUTH_KEY_ADDED => map
+                        .next_value::<__WireCodecDbResponseAuthKeyAddedPayload>()
+                        .map(|payload| DbResponse::AuthKeyAdded { key: payload.key }),
+                    ids::AUTH_KEY_REVOKED => map
+                        .next_value::<__WireCodecDbResponseAuthKeyRevokedPayload>()
+                        .map(|payload| DbResponse::AuthKeyRevoked { kid: payload.kid }),
                     _ => Err(serde::de::Error::custom(
                         crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
                     )),
@@ -803,14 +882,6 @@ pub(super) fn decode_payload(kind: &str, bytes: &[u8]) -> Result<DbResponse, Str
                 on: p.on,
             })
         }
-        "api_tokens_listed" => {
-            let p: __WireCodecDbResponseApiTokensListedPayload = payload(bytes)?;
-            Ok(DbResponse::ApiTokensListed { tokens: p.tokens })
-        }
-        "api_user_tokens_revoked" => {
-            let p: __WireCodecDbResponseApiUserTokensRevokedPayload = payload(bytes)?;
-            Ok(DbResponse::ApiUserTokensRevoked { count: p.count })
-        }
         "activity_page" => {
             let p: __WireCodecDbResponseActivityPagePayload = payload(bytes)?;
             Ok(DbResponse::ActivityPage { page: p.page })
@@ -885,6 +956,26 @@ pub(super) fn decode_payload(kind: &str, bytes: &[u8]) -> Result<DbResponse, Str
         "record" => {
             let p: __WireCodecDbResponseRecordPayload = payload(bytes)?;
             Ok(DbResponse::Record { record: p.record })
+        }
+        "auth_keys_listed" => {
+            let p: __WireCodecDbResponseAuthKeysListedPayload = payload(bytes)?;
+            Ok(DbResponse::AuthKeysListed { keys: p.keys })
+        }
+        "auth_key_enrollment_challenge" => {
+            let p: __WireCodecDbResponseAuthKeyEnrollmentChallengePayload = payload(bytes)?;
+            Ok(DbResponse::AuthKeyEnrollmentChallenge {
+                challenge_id: p.challenge_id,
+                nonce: p.nonce.into_vec(),
+                expires_at_ns: p.expires_at_ns,
+            })
+        }
+        "auth_key_added" => {
+            let p: __WireCodecDbResponseAuthKeyAddedPayload = payload(bytes)?;
+            Ok(DbResponse::AuthKeyAdded { key: p.key })
+        }
+        "auth_key_revoked" => {
+            let p: __WireCodecDbResponseAuthKeyRevokedPayload = payload(bytes)?;
+            Ok(DbResponse::AuthKeyRevoked { kid: p.kid })
         }
         // Fixed diagnostic: the kind tag is untrusted input and is never
         // echoed back.
