@@ -4,10 +4,9 @@
 //! [`LocalFieldDictionary`] backed by the `rows` table's REAL interner
 //! (`touch_ind`), so every [`FieldId`] carried by seed rows, query/filter
 //! refs and projections matches the table's published dictionary. Per design
-//! §C (`field-id-wire.md`), in-process results stay the engine's local
-//! name-keyed [`QueryRecord::Direct`] rows — the row BIN is only chosen at
-//! the final wire projection — so assertions use the standard named
-//! getters.
+//! §C (`field-id-wire.md`), in-process results keep ID-native slot-keyed
+//! [`QueryRecord::Projection`] rows — the row BIN is only chosen at the
+//! final wire projection — so assertions read output slots.
 
 use std::rc::Rc;
 
@@ -21,7 +20,6 @@ use shamir_query_types::read::{FieldId, OpSlot, OutputSlot, QueryRecord};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
-use shamir_types::types::value::QueryValue;
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::tests::executor::common::default_repo_scope;
@@ -149,10 +147,9 @@ async fn setup() -> (Resolver, Rc<dyn FieldResolver>) {
 }
 
 /// Red before B14: SELECT contributes no DAG edge and evaluates with empty
-/// refs. Function SELECT rows are name-keyed under the function's own name;
-/// q1's plain field projection stays a local Direct (name-keyed) row
+/// refs. Explicit SELECT projections are slot-keyed Projection rows
 /// in-process (design §C: the row BIN is chosen only at final wire
-/// projection).
+/// projection): q2's function output is slot 0, q1's field output is slot 0.
 #[tokio::test]
 async fn select_arithmetic_ref_is_staged_and_resolved() {
     let (resolver, scope) = setup().await;
@@ -195,7 +192,7 @@ async fn select_arithmetic_ref_is_staged_and_resolved() {
         .unwrap();
     assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
     assert_eq!(
-        response.results[&OpSlot(q2.slot())].records[0].get_value_i64("math/max"),
+        projection_i64(&response.results[&OpSlot(q2.slot())].records[0], 0),
         Some(10)
     );
     // q1's projection row stays a slot-keyed Projection row in-process.
@@ -249,7 +246,7 @@ async fn repeated_batch_select_query_ref_uses_current_execution() {
         );
         assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
         assert_eq!(
-            response.results[&OpSlot(q2.slot())].records[0].get_value_i64("math/max"),
+            projection_i64(&response.results[&OpSlot(q2.slot())].records[0], 0),
             Some(expected)
         );
     }
@@ -257,7 +254,7 @@ async fn repeated_batch_select_query_ref_uses_current_execution() {
 
 /// Red before B14: both tags were Null. Exact per-iteration outputs also
 /// catch a projection/parameter snapshot reused from the first iteration.
-/// The function SELECT row stays name-keyed under the function's own name.
+/// The function SELECT output is slot 0 of the slot-keyed Projection row.
 #[tokio::test]
 async fn foreach_select_params_are_fresh_per_iteration() {
     let (resolver, _scope) = setup().await;
@@ -300,17 +297,18 @@ async fn foreach_select_params_are_fresh_per_iteration() {
             .get(&OpSlot(tagged.slot()))
             .expect("each iteration must carry the body op's result");
         assert_eq!(result.records.len(), 1);
-        let tag = result.records[0]
-            .get_value_owned("math/max")
-            .expect("projected row must carry the function output");
-        assert_eq!(tag, QueryValue::Int(expected));
+        assert_eq!(
+            projection_i64(&result.records[0], 0),
+            Some(expected),
+            "projected row must carry the function output in slot 0"
+        );
     }
 }
 
 /// Red before B14: the function slot in aggregate.rs emitted Null even
 /// though q1 had completed. Also exercises GROUP BY's context forwarding.
-/// Aggregate/function rows fall back to name-keyed records (derived labels:
-/// `count` for COUNT(*), the function's own name for a scalar function).
+/// Aggregate projections stay slot-keyed Projection rows (slot 0 =
+/// COUNT(*), slot 1 = the scalar function).
 #[tokio::test]
 async fn aggregate_select_function_argument_resolves_query_ref() {
     let (resolver, scope) = setup().await;
