@@ -169,6 +169,7 @@ impl FjallUserDirectory {
         }
 
         user.superuser = on;
+        user.credential_epoch = user.credential_epoch.saturating_add(1);
         // Spec §12.6: privilege change must invalidate existing sessions.
         if now_ns > user.tickets_invalid_before_ns {
             user.tickets_invalid_before_ns = now_ns;
@@ -217,6 +218,7 @@ impl FjallUserDirectory {
         }
 
         user.replicator = on;
+        user.credential_epoch = user.credential_epoch.saturating_add(1);
         // Spec §12.6-style: privilege change must invalidate existing sessions.
         if now_ns > user.tickets_invalid_before_ns {
             user.tickets_invalid_before_ns = now_ns;
