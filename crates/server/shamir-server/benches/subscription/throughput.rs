@@ -20,7 +20,6 @@ use bench_scale_tool::Harness;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::time::timeout;
 
-use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::{ConnectionServices, PushRejected, PushSink};
 use shamir_connect::server::dispatch::RequestHandler;
@@ -41,10 +40,13 @@ use std::rc::Rc;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::batch::BatchRequest;
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, ScopeTable};
-use shamir_query_types::subscription_wire::SubscriptionResultValue;
+use shamir_query_types::subscription_wire::{
+    decode_push, PushKind, SubscriptionResultValue,
+};
 use shamir_query_types::TableRef;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
 use shamir_server::subscriptions::SubscriptionRegistry;
@@ -90,10 +92,21 @@ fn conn_with(push: Arc<dyn PushSink>, registry: Arc<SubscriptionRegistry>) -> Co
 }
 
 fn encode(req: &DbRequest) -> Vec<u8> {
-    rmp_serde::to_vec_named(req).expect("encode")
+    wire_encode(req).expect("encode")
 }
 fn decode(bytes: &[u8]) -> DbResponse {
-    rmp_serde::from_slice(bytes).expect("decode")
+    let mut response: DbResponse = wire_decode(bytes).expect("decode");
+    if let DbResponse::Batch {
+        response: batch_response,
+    } = &mut response
+    {
+        if let Some(result) = batch_response.results.get_mut(&OpSlot(0)) {
+            result
+                .resolve_value(QueryResultValueKind::Grant)
+                .expect("grant slot resolves");
+        }
+    }
+    response
 }
 fn execute_built(db: &str, batch: BatchRequest) -> DbRequest {
     DbRequest::Execute {
@@ -139,11 +152,11 @@ async fn drain_events_for(
             break;
         };
         let Some(frame) = frame else { break };
-        let env: PushEnvelope = match rmp_serde::from_slice(&frame) {
+        let env = match decode_push(&frame) {
             Ok(e) => e,
             Err(_) => continue,
         };
-        if env.sub == sub_id && env.push == PushKind::Event {
+        if env.sub == sub_id && env.kind == PushKind::Event {
             got += 1;
         }
     }
