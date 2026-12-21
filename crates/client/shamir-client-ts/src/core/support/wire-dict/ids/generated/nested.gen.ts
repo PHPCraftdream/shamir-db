@@ -63,15 +63,14 @@ export const SLICE_ENUMS = Object.freeze({
   'SchemaMigrationWarning': Object.freeze(['server_global_registration_blast_radius', 'maintenance_fence_required', 'recovery_requires_postcondition', 'dependency_list_must_be_reviewed', 'data_dml_not_admitted']),
   'SchemaMigrationChecksumValidation': Object.freeze(['valid', 'missing_body', 'mismatch', 'unknown_version', 'not_checked']),
   'WriteOp': Object.freeze(['insert', 'update', 'upsert', 'delete']),
-  'ApiTokenMode': Object.freeze(['read_only', 'read_write']),
-  'ApiTokenChannels': Object.freeze(['rest', 'ws', 'both']),
   'PushKind': Object.freeze(['Event', 'Gap', 'SlowConsumer', 'Ready', 'Closed']),
   'SubscriptionDataOp': Object.freeze(['Put', 'Delete']),
-  'WireFaultCode': Object.freeze(['InvalidRequest', 'UnknownFieldId', 'DictionaryMismatch', 'AccessDenied', 'InternerQuotaExceeded', 'BadSlot', 'Validation', 'UniqueViolation', 'FkViolation', 'UnsupportedOperation', 'Internal', 'ConflictingBinding', 'MissingBinding', 'AmbiguousOutput', 'WalDurability', 'TxConflict', 'VersionConflict', 'WalRequiresReopen', 'WalOutcomeUnknown', 'WalRetentionExceeded', 'CommitAdmissionRefused', 'Cancelled', 'MigrationFrozen', 'CallInTxNotSupported', 'UnboundParam', 'TxExpired', 'SkipAborted', 'AsOfFutureVersion', 'AsOfReopenRequired', 'VisibilityFutureVersion', 'VisibilityWaitInvalid', 'WriteCommittedVisibilityPending', 'ResyncRequired', 'AsOfVisibilityTimeout']),
+  'WireFaultCode': Object.freeze(['InvalidRequest', 'UnknownFieldId', 'DictionaryMismatch', 'AccessDenied', 'InternerQuotaExceeded', 'BadSlot', 'Validation', 'UniqueViolation', 'FkViolation', 'UnsupportedOperation', 'Internal', 'ConflictingBinding', 'MissingBinding', 'AmbiguousOutput', 'WalDurability', 'TxConflict', 'VersionConflict', 'WalRequiresReopen', 'WalOutcomeUnknown', 'WalRetentionExceeded', 'CommitAdmissionRefused', 'Cancelled', 'MigrationFrozen', 'CallInTxNotSupported', 'UnboundParam', 'TxExpired', 'SkipAborted', 'AsOfFutureVersion', 'AsOfReopenRequired', 'VisibilityFutureVersion', 'VisibilityWaitInvalid', 'WriteCommittedVisibilityPending', 'ResyncRequired', 'AsOfVisibilityTimeout', 'CursorExpired', 'CursorLimitExceeded', 'CursorPageTooLarge', 'CursorTemporalNotSupported', 'UnknownDb', 'UnknownRepo', 'UnknownTable', 'CursorNotFound', 'NotFound', 'AlreadyExists', 'StillReferenced', 'OnlineExportNotFound', 'OnlineExportUnavailable', 'OnlineExportAlreadyRunning', 'OnlineExportScopeUnavailable', 'BackupAlreadyRunning', 'BackupUnavailable', 'MigrationRestartRequired', 'MigrationStateChanged', 'MigrationResidualLag', 'ReplicationDestinationBound', 'ReplicationDestinationQuarantined', 'PendingCreationBarrier', 'IndexDrainInProgress', 'ServerShuttingDown', 'ResultTooLarge']),
   'ReactiveEventField': Object.freeze(['Table', 'Op', 'Key', 'CommitVersion']),
   'SchemaMigrationOperationKind': Object.freeze(['CreateTable', 'DropTable', 'RenameTable', 'CreateIndex', 'DropIndex', 'RenameIndex', 'SetTableSchema', 'AddSchemaRule', 'RemoveSchemaRule', 'CreateFunction', 'DropFunction', 'RenameFunction', 'CheckFunction', 'AlterFunction', 'CreateValidator', 'DropValidator', 'RenameValidator', 'BindValidator', 'UnbindValidator']),
   'SchemaMigrationRecoveryAdvice': Object.freeze(['ResumeUnderNewFence', 'Reconcile', 'Restore', 'UnresolvedDependencies', 'ReviewDeclaredDependencies']),
   'TransactionStatus': Object.freeze(['Committed', 'Aborted', 'Indeterminate']),
+  'AuthKeyAlgorithm': Object.freeze(['ed25519']),
 });
 
 export const SLICE_EXT_ENUMS = Object.freeze({
@@ -1305,38 +1304,23 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 2, wire: 'hmac', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
-  'ApiTokenView': Object.freeze({
-    deny: false,
-    fields: Object.freeze([
-      Object.freeze({ index: 0, wire: 'id', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 1, wire: 'label', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 2, wire: 'owner', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 3, wire: 'mode', type: 'ApiTokenMode', option: false, serde: [] }),
-      Object.freeze({ index: 4, wire: 'channels', type: 'ApiTokenChannels', option: false, serde: [] }),
-      Object.freeze({ index: 5, wire: 'databases', type: 'string-array', option: true, serde: [] }),
-      Object.freeze({ index: 6, wire: 'created_at_ns', type: 'u64', option: false, serde: [] }),
-      Object.freeze({ index: 7, wire: 'expires_at_ns', type: 'u64', option: false, serde: [] }),
-      Object.freeze({ index: 8, wire: 'revoked_at_ns', type: 'u64', option: true, serde: [] }),
-    ]),
-  }),
-  'CreatedApiToken': Object.freeze({
-    deny: false,
-    fields: Object.freeze([
-      Object.freeze({ index: 0, wire: 'id', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 1, wire: 'token', type: 'SecretString', option: false, serde: [] }),
-      Object.freeze({ index: 2, wire: 'label', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 3, wire: 'owner', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 4, wire: 'mode', type: 'ApiTokenMode', option: false, serde: [] }),
-      Object.freeze({ index: 5, wire: 'channels', type: 'ApiTokenChannels', option: false, serde: [] }),
-      Object.freeze({ index: 6, wire: 'databases', type: 'string-array', option: true, serde: [] }),
-      Object.freeze({ index: 7, wire: 'created_at_ns', type: 'u64', option: false, serde: [] }),
-      Object.freeze({ index: 8, wire: 'expires_at_ns', type: 'u64', option: false, serde: [] }),
-    ]),
-  }),
   'ReactiveError': Object.freeze({
     deny: true,
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'error', type: 'WireFault', option: false, serde: [] }),
+    ]),
+  }),
+  'AuthKeyView': Object.freeze({
+    deny: false,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'kid', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'algorithm', type: 'AuthKeyAlgorithm', option: false, serde: [] }),
+      Object.freeze({ index: 2, wire: 'public_key', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+      Object.freeze({ index: 3, wire: 'fingerprint', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 4, wire: 'label', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 5, wire: 'created_at_ns', type: 'u64', option: false, serde: [] }),
+      Object.freeze({ index: 6, wire: 'revoked_at_ns', type: 'u64', option: true, serde: [] }),
+      Object.freeze({ index: 7, wire: 'credential_version', type: 'u64', option: false, serde: [] }),
     ]),
   }),
 });

@@ -27,16 +27,16 @@ export const DB_REQUEST_IDS = Object.freeze({
   'change_password_verify': Object.freeze({ id: 10, unit: false, rust: 'ChangePasswordVerify' }),
   'set_superuser': Object.freeze({ id: 11, unit: false, rust: 'SetSuperuser' }),
   'set_replicator': Object.freeze({ id: 12, unit: false, rust: 'SetReplicator' }),
-  'create_api_token': Object.freeze({ id: 13, unit: false, rust: 'CreateApiToken' }),
-  'list_api_tokens': Object.freeze({ id: 14, unit: false, rust: 'ListApiTokens' }),
-  'revoke_api_token': Object.freeze({ id: 15, unit: false, rust: 'RevokeApiToken' }),
-  'revoke_user_tokens': Object.freeze({ id: 16, unit: false, rust: 'RevokeUserTokens' }),
-  'create_cursor': Object.freeze({ id: 17, unit: false, rust: 'CreateCursor' }),
-  'fetch_next': Object.freeze({ id: 18, unit: false, rust: 'FetchNext' }),
-  'cancel_cursor': Object.freeze({ id: 19, unit: false, rust: 'CancelCursor' }),
-  'get_ddl_op_status': Object.freeze({ id: 20, unit: false, rust: 'GetDdlOpStatus' }),
-  'status': Object.freeze({ id: 21, unit: true, rust: 'Status' }),
-  'get_record': Object.freeze({ id: 22, unit: false, rust: 'GetRecord' }),
+  'create_cursor': Object.freeze({ id: 13, unit: false, rust: 'CreateCursor' }),
+  'fetch_next': Object.freeze({ id: 14, unit: false, rust: 'FetchNext' }),
+  'cancel_cursor': Object.freeze({ id: 15, unit: false, rust: 'CancelCursor' }),
+  'get_ddl_op_status': Object.freeze({ id: 16, unit: false, rust: 'GetDdlOpStatus' }),
+  'status': Object.freeze({ id: 17, unit: true, rust: 'Status' }),
+  'get_record': Object.freeze({ id: 18, unit: false, rust: 'GetRecord' }),
+  'list_auth_keys': Object.freeze({ id: 19, unit: false, rust: 'ListAuthKeys' }),
+  'begin_auth_key_enrollment': Object.freeze({ id: 20, unit: false, rust: 'BeginAuthKeyEnrollment' }),
+  'add_auth_key': Object.freeze({ id: 21, unit: false, rust: 'AddAuthKey' }),
+  'revoke_auth_key': Object.freeze({ id: 22, unit: false, rust: 'RevokeAuthKey' }),
 });
 
 export const DB_REQUEST_COUNT = 23;
@@ -49,27 +49,27 @@ export const DB_RESPONSE_IDS = Object.freeze({
   'user_created': Object.freeze({ id: 4, unit: false, rust: 'UserCreated' }),
   'superuser_set': Object.freeze({ id: 5, unit: false, rust: 'SuperuserSet' }),
   'replicator_set': Object.freeze({ id: 6, unit: false, rust: 'ReplicatorSet' }),
-  'api_token_created': Object.freeze({ id: 7, unit: false, rust: 'ApiTokenCreated' }),
-  'api_tokens_listed': Object.freeze({ id: 8, unit: false, rust: 'ApiTokensListed' }),
-  'api_token_revoked': Object.freeze({ id: 9, unit: true, rust: 'ApiTokenRevoked' }),
-  'api_user_tokens_revoked': Object.freeze({ id: 10, unit: false, rust: 'ApiUserTokensRevoked' }),
-  'activity_page': Object.freeze({ id: 11, unit: false, rust: 'ActivityPage' }),
-  'shape_stats_page': Object.freeze({ id: 12, unit: false, rust: 'ShapeStatsPage' }),
-  'shape_stats_reset': Object.freeze({ id: 13, unit: true, rust: 'ShapeStatsReset' }),
-  'error': Object.freeze({ id: 14, unit: false, rust: 'Error' }),
-  'tx_opened': Object.freeze({ id: 15, unit: false, rust: 'TxOpened' }),
-  'tx_batch': Object.freeze({ id: 16, unit: false, rust: 'TxBatch' }),
-  'tx_committed': Object.freeze({ id: 17, unit: false, rust: 'TxCommitted' }),
-  'tx_rolled_back': Object.freeze({ id: 18, unit: false, rust: 'TxRolledBack' }),
-  'repl': Object.freeze({ id: 19, unit: false, rust: 'Repl' }),
-  'change_password_challenge': Object.freeze({ id: 20, unit: false, rust: 'ChangePasswordChallenge' }),
-  'change_password_ok': Object.freeze({ id: 21, unit: true, rust: 'ChangePasswordOk' }),
-  'cursor_page': Object.freeze({ id: 22, unit: false, rust: 'CursorPage' }),
-  'cursor_closed': Object.freeze({ id: 23, unit: false, rust: 'CursorClosed' }),
-  'ddl_op_status': Object.freeze({ id: 24, unit: false, rust: 'DdlOpStatus' }),
-  'cancel_outcome': Object.freeze({ id: 25, unit: false, rust: 'CancelOutcome' }),
-  'status': Object.freeze({ id: 26, unit: false, rust: 'Status' }),
-  'record': Object.freeze({ id: 27, unit: false, rust: 'Record' }),
+  'activity_page': Object.freeze({ id: 7, unit: false, rust: 'ActivityPage' }),
+  'shape_stats_page': Object.freeze({ id: 8, unit: false, rust: 'ShapeStatsPage' }),
+  'shape_stats_reset': Object.freeze({ id: 9, unit: true, rust: 'ShapeStatsReset' }),
+  'error': Object.freeze({ id: 10, unit: false, rust: 'Error' }),
+  'tx_opened': Object.freeze({ id: 11, unit: false, rust: 'TxOpened' }),
+  'tx_batch': Object.freeze({ id: 12, unit: false, rust: 'TxBatch' }),
+  'tx_committed': Object.freeze({ id: 13, unit: false, rust: 'TxCommitted' }),
+  'tx_rolled_back': Object.freeze({ id: 14, unit: false, rust: 'TxRolledBack' }),
+  'repl': Object.freeze({ id: 15, unit: false, rust: 'Repl' }),
+  'change_password_challenge': Object.freeze({ id: 16, unit: false, rust: 'ChangePasswordChallenge' }),
+  'change_password_ok': Object.freeze({ id: 17, unit: true, rust: 'ChangePasswordOk' }),
+  'cursor_page': Object.freeze({ id: 18, unit: false, rust: 'CursorPage' }),
+  'cursor_closed': Object.freeze({ id: 19, unit: false, rust: 'CursorClosed' }),
+  'ddl_op_status': Object.freeze({ id: 20, unit: false, rust: 'DdlOpStatus' }),
+  'cancel_outcome': Object.freeze({ id: 21, unit: false, rust: 'CancelOutcome' }),
+  'status': Object.freeze({ id: 22, unit: false, rust: 'Status' }),
+  'record': Object.freeze({ id: 23, unit: false, rust: 'Record' }),
+  'auth_keys_listed': Object.freeze({ id: 24, unit: false, rust: 'AuthKeysListed' }),
+  'auth_key_enrollment_challenge': Object.freeze({ id: 25, unit: false, rust: 'AuthKeyEnrollmentChallenge' }),
+  'auth_key_added': Object.freeze({ id: 26, unit: false, rust: 'AuthKeyAdded' }),
+  'auth_key_revoked': Object.freeze({ id: 27, unit: false, rust: 'AuthKeyRevoked' }),
 });
 
 export const DB_RESPONSE_COUNT = 28;
@@ -134,27 +134,6 @@ export const DB_REQUEST_PAYLOAD_FIELDS = Object.freeze({
     Object.freeze({ index: 1, wire: 'on', type: 'bool', option: false, serde: [] }),
     Object.freeze({ index: 2, wire: 'hmac', type: 'string', option: true, serde: [] }),
   ]),
-  'create_api_token': Object.freeze([
-    Object.freeze({ index: 0, wire: 'label', type: 'string', option: false, serde: [] }),
-    Object.freeze({ index: 1, wire: 'ttl_secs', type: 'u64', option: true, dv: null, serde: [['default']] }),
-    Object.freeze({ index: 2, wire: 'mode', type: 'ApiTokenMode', option: true, serde: [] }),
-    Object.freeze({ index: 3, wire: 'channels', type: 'ApiTokenChannels', option: true, serde: [] }),
-    Object.freeze({ index: 4, wire: 'databases', type: 'string-array', option: true, serde: [] }),
-    Object.freeze({ index: 5, wire: 'for_user', type: 'string', option: true, serde: [] }),
-    Object.freeze({ index: 6, wire: 'hmac', type: 'string', option: true, serde: [] }),
-  ]),
-  'list_api_tokens': Object.freeze([
-    Object.freeze({ index: 0, wire: 'for_user', type: 'string', option: true, serde: [] }),
-    Object.freeze({ index: 1, wire: 'hmac', type: 'string', option: true, serde: [] }),
-  ]),
-  'revoke_api_token': Object.freeze([
-    Object.freeze({ index: 0, wire: 'id', type: 'string', option: false, serde: [] }),
-    Object.freeze({ index: 1, wire: 'hmac', type: 'string', option: true, serde: [] }),
-  ]),
-  'revoke_user_tokens': Object.freeze([
-    Object.freeze({ index: 0, wire: 'user', type: 'string', option: true, serde: [] }),
-    Object.freeze({ index: 1, wire: 'hmac', type: 'string', option: true, serde: [] }),
-  ]),
   'create_cursor': Object.freeze([
     Object.freeze({ index: 0, wire: 'query_version', type: 'u32', option: false, dv: 0, serde: [['default', 'default_query_version']] }),
     Object.freeze({ index: 1, wire: 'db', type: 'string', option: false, serde: [] }),
@@ -179,6 +158,25 @@ export const DB_REQUEST_PAYLOAD_FIELDS = Object.freeze({
     Object.freeze({ index: 1, wire: 'repo', type: 'string', option: false, serde: [] }),
     Object.freeze({ index: 2, wire: 'table', type: 'string', option: false, serde: [] }),
     Object.freeze({ index: 3, wire: 'key', type: 'RecordId', option: false, serde: [['with', 'record_id_wire']] }),
+  ]),
+  'list_auth_keys': Object.freeze([
+    Object.freeze({ index: 0, wire: 'for_user', type: 'string', option: true, serde: [] }),
+  ]),
+  'begin_auth_key_enrollment': Object.freeze([
+    Object.freeze({ index: 0, wire: 'for_user', type: 'string', option: true, serde: [] }),
+    Object.freeze({ index: 1, wire: 'algorithm', type: 'AuthKeyAlgorithm', option: false, serde: [] }),
+    Object.freeze({ index: 2, wire: 'public_key', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+    Object.freeze({ index: 3, wire: 'label', type: 'string', option: false, serde: [] }),
+  ]),
+  'add_auth_key': Object.freeze([
+    Object.freeze({ index: 0, wire: 'for_user', type: 'string', option: true, serde: [] }),
+    Object.freeze({ index: 1, wire: 'challenge_id', type: 'string', option: false, serde: [] }),
+    Object.freeze({ index: 2, wire: 'public_key', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+    Object.freeze({ index: 3, wire: 'signature', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+  ]),
+  'revoke_auth_key': Object.freeze([
+    Object.freeze({ index: 0, wire: 'for_user', type: 'string', option: true, serde: [] }),
+    Object.freeze({ index: 1, wire: 'kid', type: 'string', option: false, serde: [] }),
   ]),
 });
 
@@ -208,23 +206,6 @@ export const DB_RESPONSE_PAYLOAD_FIELDS = Object.freeze({
   'replicator_set': Object.freeze([
     Object.freeze({ index: 0, wire: 'user', type: 'string', option: false, serde: [] }),
     Object.freeze({ index: 1, wire: 'on', type: 'bool', option: false, serde: [] }),
-  ]),
-  'api_token_created': Object.freeze([
-    Object.freeze({ index: 0, wire: 'id', type: 'string', option: false, serde: [] }),
-    Object.freeze({ index: 1, wire: 'token', type: 'SecretString', option: false, serde: [] }),
-    Object.freeze({ index: 2, wire: 'label', type: 'string', option: false, serde: [] }),
-    Object.freeze({ index: 3, wire: 'owner', type: 'string', option: false, serde: [] }),
-    Object.freeze({ index: 4, wire: 'mode', type: 'ApiTokenMode', option: false, serde: [] }),
-    Object.freeze({ index: 5, wire: 'channels', type: 'ApiTokenChannels', option: false, serde: [] }),
-    Object.freeze({ index: 6, wire: 'databases', type: 'string-array', option: true, serde: [] }),
-    Object.freeze({ index: 7, wire: 'created_at_ns', type: 'u64', option: false, serde: [] }),
-    Object.freeze({ index: 8, wire: 'expires_at_ns', type: 'u64', option: false, serde: [] }),
-  ]),
-  'api_tokens_listed': Object.freeze([
-    Object.freeze({ index: 0, wire: 'tokens', type: 'ApiTokenView', option: false, vec: true, serde: [] }),
-  ]),
-  'api_user_tokens_revoked': Object.freeze([
-    Object.freeze({ index: 0, wire: 'count', type: 'u64', option: false, serde: [] }),
   ]),
   'activity_page': Object.freeze([
     Object.freeze({ index: 0, wire: 'page', type: 'ActivityPage', option: false, serde: [] }),
@@ -277,6 +258,20 @@ export const DB_RESPONSE_PAYLOAD_FIELDS = Object.freeze({
   ]),
   'record': Object.freeze([
     Object.freeze({ index: 0, wire: 'record', type: 'QueryRecord', option: false, serde: [] }),
+  ]),
+  'auth_keys_listed': Object.freeze([
+    Object.freeze({ index: 0, wire: 'keys', type: 'AuthKeyView', option: false, vec: true, serde: [] }),
+  ]),
+  'auth_key_enrollment_challenge': Object.freeze([
+    Object.freeze({ index: 0, wire: 'challenge_id', type: 'string', option: false, serde: [] }),
+    Object.freeze({ index: 1, wire: 'nonce', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+    Object.freeze({ index: 2, wire: 'expires_at_ns', type: 'u64', option: false, serde: [] }),
+  ]),
+  'auth_key_added': Object.freeze([
+    Object.freeze({ index: 0, wire: 'key', type: 'AuthKeyView', option: false, serde: [] }),
+  ]),
+  'auth_key_revoked': Object.freeze([
+    Object.freeze({ index: 0, wire: 'kid', type: 'string', option: false, serde: [] }),
   ]),
 });
 
