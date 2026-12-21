@@ -7,11 +7,11 @@
 //! Compares the two client request-encode paths over a real `duplex` pipe
 //! (the write must be actual I/O or the optimizer could drop it):
 //!
-//! - `client/envelope/preframed/<size>` — **new path**: serialize
-//!   `RequestEnvelopeRef` (borrowed body) with
-//!   `rmp_serde::encode::write_named` directly into a scratch `Vec<u8>`
-//!   whose first 4 bytes are a placeholder, patch the BE length prefix in
-//!   place, then `write_frame_prereserved` (no payload memcpy).
+//! - `client/envelope/preframed/<size>` — **new path**: write the borrowed
+//!   positional request envelope with `rmp_serde::encode::write` directly
+//!   into a scratch `Vec<u8>` whose first 4 bytes are a placeholder, patch
+//!   the BE length prefix in place, then `write_frame_prereserved` (no
+//!   payload memcpy).
 //! - `client/envelope/to_msgpack_baseline/<size>` — **old path**:
 //!   `RequestEnvelopeRef::to_msgpack()` allocates its own buffer, then
 //!   `write_frame` copies length + payload into the socket.
@@ -31,7 +31,9 @@
 use std::hint::black_box;
 
 use bench_scale_tool::Harness;
-use shamir_connect::common::envelope::RequestEnvelopeRef;
+use serde_bytes::Bytes;
+use shamir_connect::common::envelope::{RequestEnvelopeRef, ROLE_REQUEST};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbRequest;
 use shamir_transport_tcp::framing::{write_frame, write_frame_prereserved};
 use tokio::io::duplex;
@@ -50,7 +52,7 @@ fn make_body(size: usize) -> Vec<u8> {
     let req = DbRequest::ChangePasswordChallenge {
         client_nonce_cp: vec![0xaau8; size],
     };
-    rmp_serde::to_vec_named(&req).expect("DbRequest encodes")
+    wire_encode(&req).expect("DbRequest encodes")
 }
 
 fn main() {
@@ -74,13 +76,14 @@ fn main() {
                 let (mut w, r) = duplex(buf_cap);
                 buf.clear();
                 buf.extend_from_slice(&[0; 4]); // placeholder length prefix
-                rmp_serde::encode::write_named(
+                rmp_serde::encode::write(
                     &mut buf,
-                    &RequestEnvelopeRef {
-                        session_id: &SESSION_ID,
-                        request_id: Some(1),
-                        req: &body,
-                    },
+                    &(
+                        ROLE_REQUEST,
+                        Bytes::new(&SESSION_ID),
+                        Some(1u32),
+                        Bytes::new(&body),
+                    ),
                 )
                 .expect("envelope encodes into Vec");
                 let inner = (buf.len() - 4) as u32;

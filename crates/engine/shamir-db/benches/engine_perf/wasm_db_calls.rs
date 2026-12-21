@@ -25,6 +25,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_types::types::value::QueryValue;
 use tokio::runtime::Runtime;
 
@@ -188,7 +189,7 @@ fn main() {
         read.scopes([scope.stable]);
         read.build()
     };
-    let execute_bytes = rmp_serde::to_vec_named(&read_request).expect("request bytes");
+    let execute_bytes = wire_encode(&read_request).expect("request bytes");
 
     let table = TABLE.as_bytes().to_vec();
     let functions: Vec<(String, Vec<u8>)> = vec![
