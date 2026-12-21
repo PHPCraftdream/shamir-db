@@ -116,9 +116,10 @@ async fn rv_db_6540dc7b_bootstrap_default_database_success_is_idempotent() {
 }
 
 /// Live dictionary resolver (`items` fields) and scope fence for
-/// `app.main`, built the public write-admission way.
+/// `<db>.main`, built the public write-admission way.
 pub(super) async fn repo_scope(
     db: &shamir_db::ShamirDb,
+    db_name: &str,
     fields: &[&str],
 ) -> (
     std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>,
@@ -126,7 +127,7 @@ pub(super) async fn repo_scope(
 ) {
     use shamir_query_builder::dict::LocalFieldDictionary;
     use shamir_query_types::read::{FieldId, ScopeTable};
-    let database = db.get_db("app").expect("db exists");
+    let database = db.get_db(db_name).expect("db exists");
     let repo = database.get_repo("main").expect("repo exists");
     let permit = repo.write_domain().admit().await.expect("write admission");
     let fence = repo

@@ -325,7 +325,7 @@ async fn run() {
     // future shape the parked writes below use — not a private method.
     let seed = async {
         let (resolver, scope) =
-            super::default_database_tests::repo_scope(db.as_ref(), &["id", "v"]).await;
+            super::default_database_tests::repo_scope(db.as_ref(), "app", &["id", "v"]).await;
         let mut b = Batch::new();
         b.scopes([scope]);
         for i in 0..4 {
@@ -387,13 +387,14 @@ async fn run() {
 
     // Two real UN-DRAINED cursors through the actual wire
     // `CreateCursor` path (first page returned, never fetched again).
+    // The server's dictionary fence refuses an empty scope list: present
+    // the live dictionary incarnation for the boot DB.
+    let (_, cursor_scope) =
+        super::default_database_tests::repo_scope(db.as_ref(), "app", &["id", "v"]).await;
     let mut cursor_ids = Vec::new();
     for i in 0..2 {
         let req = DbRequest::CreateCursor {
-            // TODO(FK1 scopes): success-path tests must present the live
-            // dictionary incarnation fence; the empty scope here only keeps the
-            // literal compiling and will be refused by the server fence check.
-            scopes: Vec::new(),
+            scopes: vec![cursor_scope.clone()],
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: "app".into(),
             query: Query::from("items").build().expect("cursor query"),
@@ -442,7 +443,8 @@ async fn run() {
     let mut parked: Vec<Pin<Box<dyn Future<Output = DbResponse> + '_>>> = Vec::new();
     for i in 0..4 {
         let (resolver, scope) =
-            super::default_database_tests::repo_scope(db.as_ref(), &["id", "v", "note"]).await;
+            super::default_database_tests::repo_scope(db.as_ref(), "app", &["id", "v", "note"])
+                .await;
         let mut b = Batch::new();
         b.limits(BatchLimits {
             max_result_size: 4096,
@@ -635,7 +637,7 @@ async fn run_live_cancel() {
         .as_ref()
         .expect("boot activity seam");
     let (resolver, scope) =
-        super::default_database_tests::repo_scope(seam.handler.db(), &["id"]).await;
+        super::default_database_tests::repo_scope(seam.handler.db(), CANCEL_DB, &["id"]).await;
     let mut write = Batch::new();
     write.limits(BatchLimits {
         max_result_size: 4096,

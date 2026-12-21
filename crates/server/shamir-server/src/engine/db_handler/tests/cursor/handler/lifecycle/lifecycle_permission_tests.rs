@@ -480,8 +480,12 @@ async fn create_cursor_rejects_asof_temporal_not_silently_downgraded() {
     .await;
     match resp2 {
         DbResponse::Error { fault } => {
+            // History shares the AsOf scope-cut: one typed
+            // `cursor_temporal_not_supported` variant folds onto
+            // `not_supported` — MORE specific than the generic
+            // `invalid_request` fallback the label was pinned to before.
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "not_supported")
         }
         other => panic!("History temporal must be rejected, got {other:?}"),
     }

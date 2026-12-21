@@ -317,8 +317,13 @@ async fn run(guard: &FlakeGuard) {
         panic!("wire refusal must be a typed Db error")
     };
     assert_eq!(code, "invalid_request", "wire busy code");
+    // FK1 §15: the wire fault carries no server prose — `server_busy` has no
+    // dedicated numeric code, so it folds onto the generic `InvalidRequest`
+    // refusal and the client renders the code locally (see
+    // `repo_admin/support/wire_faults.rs`). The in-process port path below
+    // still carries the full `ScramDerivationError::Busy` text.
     assert_eq!(
-        message, "password derivation is busy; retry later",
+        message, "the request was refused as invalid (invalid_request)",
         "wire busy message"
     );
     assert_argon2(&scrape(obs).await, 0, 1);
