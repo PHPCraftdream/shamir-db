@@ -231,8 +231,9 @@ where
 /// sibling (`when=false`, cascade-skip — `QueryResult::skipped`) and a
 /// filtered sibling (`return_result=false` / `return_only` — value
 /// cleared) spawn no bridge and reserve no slot. Nested `Batch`/`ForEach`
-/// subscribe markers are never live handles (only top-level aliases are
-/// visited); `TxBatch` never reaches this handler. An actual executed
+/// subscribes are refused at pre-validation and never reach this handler
+/// (only top-level aliases are visited); `TxBatch` never reaches this
+/// handler. An actual executed
 /// unsubscribe is preserved even when its result is suppressed — but a
 /// skipped unsubscribe removes nothing. Named/embedded grant results and
 /// the all-source authorization/denial precedence are unchanged.

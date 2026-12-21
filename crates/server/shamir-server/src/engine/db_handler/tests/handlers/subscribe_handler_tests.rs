@@ -408,7 +408,7 @@ async fn bridge_self_exit_releases_registry_slot() {
     );
 }
 
-async fn activation_revalidates_source(cap: Option<usize>, nested_vanish: bool) {
+async fn activation_revalidates_source(cap: Option<usize>) {
     struct RecordingPush {
         frames: std::sync::Mutex<Vec<Vec<u8>>>,
         pushed: tokio::sync::Notify,
@@ -461,19 +461,10 @@ async fn activation_revalidates_source(cap: Option<usize>, nested_vanish: bool) 
             .with_initial()
             .build(),
     );
-    if nested_vanish {
-        let mut inner = shamir_query_builder::batch::Batch::new();
-        inner.subscribe(
-            "z_vanish",
-            shamir_query_builder::batch::subscribe::Subscribe::table("vanish").build(),
-        );
-        batch.sub_batch_no_bind("nested", inner.build());
-    } else {
-        batch.subscribe(
-            "z_vanish",
-            shamir_query_builder::batch::subscribe::Subscribe::table("vanish").build(),
-        );
-    }
+    batch.subscribe(
+        "z_vanish",
+        shamir_query_builder::batch::subscribe::Subscribe::table("vanish").build(),
+    );
     let request = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "test_db".into(),
@@ -495,7 +486,7 @@ async fn activation_revalidates_source(cap: Option<usize>, nested_vanish: bool) 
     })
     .await
     .expect("activation pause deadline");
-    let reserved_count = cap.unwrap_or(if nested_vanish { 1 } else { 2 });
+    let reserved_count = cap.unwrap_or(2);
     assert_eq!(
         registry.count(),
         reserved_count,
@@ -562,17 +553,12 @@ async fn activation_revalidates_source(cap: Option<usize>, nested_vanish: bool) 
 
 #[tokio::test]
 async fn activation_revalidates_reserved_source_via_request_handler() {
-    activation_revalidates_source(None, false).await;
+    activation_revalidates_source(None).await;
 }
 
 #[tokio::test]
 async fn activation_revalidates_cap_skipped_source_via_request_handler() {
-    activation_revalidates_source(Some(1), false).await;
-}
-
-#[tokio::test]
-async fn activation_revalidates_nested_source_via_request_handler() {
-    activation_revalidates_source(None, true).await;
+    activation_revalidates_source(Some(1)).await;
 }
 
 // Typed grant projection: the numeric wire carries typed grants only; the

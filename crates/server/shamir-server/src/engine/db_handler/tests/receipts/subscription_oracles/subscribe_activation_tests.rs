@@ -10,6 +10,7 @@ use shamir_connect::server::dispatch::RequestHandler;
 use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_query_builder::batch::subscribe::Subscribe;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::val::lit;
 use shamir_query_types::batch::BatchRequest;
 use shamir_query_types::filter::Filter;
 use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
@@ -219,4 +220,100 @@ async fn unsubscribe_unknown_id_echoes_the_grant_through_handler() {
     assert!(grant.unsubscribe_grant);
     assert_eq!(grant.sub_id, 42, "the original unsigned id is echoed");
     assert_eq!(registry.count(), 0, "an unknown id removes nothing");
+}
+
+#[tokio::test]
+async fn nested_in_batch_subscribe_is_refused_through_handler() {
+    let Fixture {
+        registry,
+        conn,
+        session,
+        handler,
+        scope,
+    } = fixture().await;
+    let mut inner = Batch::new();
+    inner.subscribe(
+        "inner_s",
+        Subscribe::table(TableRef::with_repo("main", "users")).build(),
+    );
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.scopes([scope]);
+    batch.sub_batch_no_bind("nested", inner.build());
+    let response = execute_through_handler(&handler, &session, &conn, batch.build()).await;
+    assert!(
+        matches!(
+            &response,
+            DbResponse::Error { fault } if fault.code == WireFaultCode::UnsupportedOperation
+        ),
+        "the nested in-batch subscribe refuses the whole request, got {response:?}"
+    );
+    assert_eq!(registry.count(), 0, "no subscription may be reserved");
+}
+
+#[tokio::test]
+async fn nested_in_for_each_subscribe_is_refused_through_handler() {
+    let Fixture {
+        registry,
+        conn,
+        session,
+        handler,
+        scope,
+    } = fixture().await;
+    let mut inner = Batch::new();
+    inner.subscribe(
+        "inner_s",
+        Subscribe::table(TableRef::with_repo("main", "users")).build(),
+    );
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.scopes([scope]);
+    batch.for_each("loop", vec![lit(1)], 0, inner.build());
+    let response = execute_through_handler(&handler, &session, &conn, batch.build()).await;
+    assert!(
+        matches!(
+            &response,
+            DbResponse::Error { fault } if fault.code == WireFaultCode::UnsupportedOperation
+        ),
+        "the nested in-for-each subscribe refuses the whole request, got {response:?}"
+    );
+    assert_eq!(registry.count(), 0, "no subscription may be reserved");
+}
+
+#[tokio::test]
+async fn top_level_subscribe_with_nested_sibling_is_refused_whole_request() {
+    let Fixture {
+        registry,
+        conn,
+        session,
+        handler,
+        scope,
+    } = fixture().await;
+    let mut inner = Batch::new();
+    inner.subscribe(
+        "inner_s",
+        Subscribe::table(TableRef::with_repo("main", "users")).build(),
+    );
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.scopes([scope]);
+    batch.subscribe(
+        "top",
+        Subscribe::table(TableRef::with_repo("main", "users")).build(),
+    );
+    batch.sub_batch_no_bind("nested", inner.build());
+    let response = execute_through_handler(&handler, &session, &conn, batch.build()).await;
+    assert!(
+        matches!(
+            &response,
+            DbResponse::Error { fault } if fault.code == WireFaultCode::UnsupportedOperation
+        ),
+        "a nested subscribe refuses the whole request including the top-level subscribe, got \
+         {response:?}"
+    );
+    assert_eq!(
+        registry.count(),
+        0,
+        "no top-level bridge or grant may be reserved"
+    );
 }
