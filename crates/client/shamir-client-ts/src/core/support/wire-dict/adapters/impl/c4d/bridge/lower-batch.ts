@@ -38,6 +38,7 @@ import { sliceCodec } from '../../../slice-codec.js';
 import { fieldIdToKey } from '../../c4e/dval.js';
 import { OperandExt } from '../../c4j/query-value.js';
 import { DictionaryFieldError } from '../../../../../dictionary/dictionary-cache.js';
+import { dictionaryFor, withRepository } from '../field-path.js';
 import {
   BridgeUnsupportedError,
   type BridgeContext,
@@ -255,6 +256,17 @@ function lowerSchemaMigrationRequest(
   return out;
 }
 
+/** The repository an operation's own table reference addresses, or undefined. */
+function repositoryOfOpMembers(value: Record<string, unknown>): string | undefined {
+  if ('insert_into' in value) return lowerTableRef(value['insert_into'], 'InsertOp.insert_into').repo;
+  if ('update' in value) return lowerTableRef(value['update'], 'UpdateOp.update').repo;
+  if ('delete_from' in value) return lowerTableRef(value['delete_from'], 'DeleteOp.delete_from').repo;
+  if ('from' in value) return lowerTableRef(value['from'], 'ReadQuery.from').repo;
+  if ('set' in value) return lowerTableRef(value['set'], 'SetOp.set').repo;
+  if (typeof value['repo'] === 'string') return value['repo'];
+  return undefined;
+}
+
 /** Lower one flat BatchOp into the adapter's discriminated object. */
 export function lowerBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
   if (!isPlainRecord(value)) shapeError('BatchOp requires a "variant"-discriminated object');
@@ -293,20 +305,22 @@ export function lowerBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn)
     if (typeof operation !== 'string' || !isPlainRecord(rawPayload)) {
       shapeError('application_schema requires an {operation, payload} value');
     }
+    const branchCtx = withRepository(ctx, repositoryOfOpMembers(value));
     let payload: Record<string, unknown>;
     if (operation === 'application_schema_status') {
-      payload = lower('SchemaMigrationStatusRequest', rawPayload, ctx) as Record<string, unknown>;
+      payload = lower('SchemaMigrationStatusRequest', rawPayload, branchCtx) as Record<string, unknown>;
     } else if (operation === 'application_schema_plan') {
-      payload = lowerSchemaMigrationRequest(rawPayload, ['protocol_version', 'target', 'expected_predecessor', 'migrations'], ctx, lower);
+      payload = lowerSchemaMigrationRequest(rawPayload, ['protocol_version', 'target', 'expected_predecessor', 'migrations'], branchCtx, lower);
     } else if (operation === 'apply_application_schema_migration') {
-      payload = lowerSchemaMigrationRequest(rawPayload, ['protocol_version', 'target', 'expected_predecessor', 'expected_fence_generation', 'migration'], ctx, lower);
+      payload = lowerSchemaMigrationRequest(rawPayload, ['protocol_version', 'target', 'expected_predecessor', 'expected_fence_generation', 'migration'], branchCtx, lower);
     } else {
       shapeError(`SchemaMigrationAdminOp has undeclared operation "${operation}"`);
     }
     return { variant: wire, [wire]: { variant: operation, ...payload } };
   }
   const operandSlot = OPERAND_SLOTS[wire] !== undefined;
-  const lowered = lower(payloadType, members, operandSlot ? { ...ctx, operandSlot: true } : ctx);
+  const opCtx = withRepository(ctx, repositoryOfOpMembers(value));
+  const lowered = lower(payloadType, members, operandSlot ? { ...opCtx, operandSlot: true } : opCtx);
   if (BATCH_OP_ENUM_PAYLOADS.has(payloadType)) {
     // An enum payload remains nested under the BatchOp discriminator.
     return { variant: wire, [wire]: lowered };
@@ -532,21 +546,23 @@ function lowerQueryEntry(value: unknown, ctx: BridgeContext, lower: LowerFn): Re
     // instead of a second, possibly different, interpretation.
     return { ...value };
   }
-  const out: Record<string, unknown> = {};
   const opMembers: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
-    if (BATCH_METADATA_KEYS.has(key)) {
-      if (raw === undefined) continue;
-      if (key === 'after' && Array.isArray(raw)) {
-        out[key] = raw.map((alias) => slotFor(ctx, alias, 'QueryEntry.after'));
-        continue;
-      }
-      out[key] = key === 'when'
-        ? (raw === null ? null : lower('Filter', raw, ctx))
-        : raw;
+    if (BATCH_METADATA_KEYS.has(key)) continue;
+    opMembers[key] = raw;
+  }
+  const entryCtx = withRepository(ctx, repositoryOfOpMembers(opMembers));
+  const out: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (!BATCH_METADATA_KEYS.has(key)) continue;
+    if (raw === undefined) continue;
+    if (key === 'after' && Array.isArray(raw)) {
+      out[key] = raw.map((alias) => slotFor(entryCtx, alias, 'QueryEntry.after'));
       continue;
     }
-    opMembers[key] = raw;
+    out[key] = key === 'when'
+      ? (raw === null ? null : lower('Filter', raw, entryCtx))
+      : raw;
   }
   return { ...out, op: lower('BatchOp', opMembers, ctx) };
 }
@@ -567,25 +583,16 @@ function lowerSubscriptionSource(value: unknown, ctx: BridgeContext, lower: Lowe
   }
   if (value['table'] === undefined) shapeError('SubscriptionSource requires "table"');
   if (value['events'] === undefined) shapeError('SubscriptionSource requires "events"');
+  const table = lowerTableRef(value['table'], 'SubscriptionSource.table');
+  const sourceCtx = withRepository(ctx, table.repo);
   const out: Record<string, unknown> = {
-    table: lowerTableRef(value['table'], 'SubscriptionSource.table'),
-    events: lower('EventMask', value['events'], ctx),
+    table,
+    events: lower('EventMask', value['events'], sourceCtx),
   };
   if (value['filter'] !== null && value['filter'] !== undefined) {
-    out['filter'] = lower('Filter', value['filter'], ctx);
+    out['filter'] = lower('Filter', value['filter'], sourceCtx);
   }
   return out;
-}
-
-/**
- * §B.6: the dictionary scope of ONE repo — the per-repo map of a multi-repo
- * batch first, then the single default scope when it matches the repo.
- */
-function dictionaryFor(ctx: BridgeContext, repo: string): BridgeDictionary | undefined {
-  const mapped = ctx.dictionaries?.get(repo);
-  if (mapped !== undefined) return mapped;
-  if (ctx.dictionary !== undefined && ctx.dictionary.repo() === repo) return ctx.dictionary;
-  return undefined;
 }
 
 /**
@@ -612,7 +619,8 @@ function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Reco
   const target = 'insert_into' in value
     ? lowerTableRef(value['insert_into'], 'InsertOp.insert_into').repo
     : 'main';
-  const rowDictionary = dictionaryFor(ctx, target);
+  const rowCtx = withRepository(ctx, target);
+  const rowDictionary = dictionaryFor(rowCtx, target);
   const out: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
     if (raw === undefined) continue;
@@ -626,7 +634,7 @@ function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Reco
       if (dictionary === undefined) {
         shapeError('InsertOp values requires a dictionary scope: field names are lowered to FieldIds, never a placeholder');
       }
-      out['records_idmsgpack'] = raw.map((row) => lowerInsertRowWithTouch(row, dictionary as BridgeDictionary, lower));
+      out['records_idmsgpack'] = raw.map((row) => lowerInsertRowWithTouch(row, dictionary as BridgeDictionary, lower, rowCtx));
       continue;
     }
     const field = table.fields.find((candidate) => candidate.wire === key);
@@ -635,7 +643,7 @@ function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Reco
       out[key] = null;
       continue;
     }
-    out[key] = lowerField(field, raw, ctx, lower, 'InsertOp');
+    out[key] = lowerField(field, raw, rowCtx, lower, 'InsertOp');
   }
   return out;
 }
@@ -657,12 +665,12 @@ function isRowOperandMap(record: Record<string, unknown>): boolean {
 }
 
 /** Encode one operand map as the ext-type-1 payload (numeric FilterValue). */
-function rowOperandExt(record: Record<string, unknown>, lower: LowerFn): OperandExt {
+function rowOperandExt(record: Record<string, unknown>, lower: LowerFn, ctx: BridgeContext): OperandExt {
   const executable = Object.keys(record).filter((key) => ROW_EXECUTABLE_KEYS.includes(key));
   if (executable.length !== 1) {
     shapeError(`a reserved operand map must carry exactly one of ${ROW_EXECUTABLE_KEYS.join(', ')} (got ${executable.length})`);
   }
-  const operand = lower('FilterValue', record, {});
+  const operand = lower('FilterValue', record, ctx);
   const frameWriter = new WireWriter();
   sliceCodec().write(frameWriter, 'FilterValue', operand, SLICE_DEPTH_BUDGET);
   return new OperandExt(frameWriter.finish());
@@ -670,7 +678,7 @@ function rowOperandExt(record: Record<string, unknown>, lower: LowerFn): Operand
 
 /** Write one literal `DVal` value; data map keys are lowered to `K(F)` BINs,
  * an executable operand map becomes the ext-type-1 extension. */
-function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDictionary, lower: LowerFn): void {
+function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDictionary, lower: LowerFn, ctx: BridgeContext): void {
   if (value === null || value === undefined) {
     writer.writeNil();
     return;
@@ -697,12 +705,12 @@ function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDic
   }
   if (Array.isArray(value)) {
     writer.writeArrayHeader(value.length);
-    for (const item of value) writeRowValue(writer, item, dictionary, lower);
+    for (const item of value) writeRowValue(writer, item, dictionary, lower, ctx);
     return;
   }
   const record = value as Record<string, unknown>;
   if (isRowOperandMap(record)) {
-    writer.writeExt(1, rowOperandExt(record, lower).data);
+    writer.writeExt(1, rowOperandExt(record, lower, ctx).data);
     return;
   }
   // A data map: lower every key through the dictionary; an unresolved
@@ -718,14 +726,14 @@ function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDic
   writer.writeMapHeader(entries.length);
   for (const [id, child] of entries) {
     writer.writeBin(fieldIdToKey(id));
-    writeRowValue(writer, child, dictionary, lower);
+    writeRowValue(writer, child, dictionary, lower, ctx);
   }
 }
 
 /** Encode one row into its id-keyed msgpack BIN (`records_idmsgpack` item). */
-function encodeInsertRow(row: unknown, dictionary: BridgeDictionary, lower: LowerFn): Uint8Array {
+function encodeInsertRow(row: unknown, dictionary: BridgeDictionary, lower: LowerFn, ctx: BridgeContext): Uint8Array {
   const writer = new WireWriter();
-  writeRowValue(writer, row === undefined ? null : row, dictionary, lower);
+  writeRowValue(writer, row === undefined ? null : row, dictionary, lower, ctx);
   return writer.finish();
 }
 
@@ -754,9 +762,9 @@ function collectRowSpellings(value: unknown, out: string[]): void {
  * op-61 touch through the scope, retry the encoding ONCE; a second miss (or
  * a touch-less scope) raises `DictionaryFieldError` naming the spelling.
  */
-function lowerInsertRowWithTouch(row: unknown, dictionary: BridgeDictionary, lower: LowerFn): Uint8Array {
+function lowerInsertRowWithTouch(row: unknown, dictionary: BridgeDictionary, lower: LowerFn, ctx: BridgeContext): Uint8Array {
   try {
-    return encodeInsertRow(row, dictionary, lower);
+    return encodeInsertRow(row, dictionary, lower, ctx);
   } catch (error) {
     if (!(error instanceof DictionaryFieldError)) throw error;
     const spellings: string[] = [];
@@ -772,7 +780,7 @@ function lowerInsertRowWithTouch(row: unknown, dictionary: BridgeDictionary, low
     }
     dictionary.touch(candidates);
     // Exactly one retry; a second miss fails closed.
-    return encodeInsertRow(row, dictionary, lower);
+    return encodeInsertRow(row, dictionary, lower, ctx);
   }
 }
 
@@ -814,7 +822,8 @@ function lowerCreateIndexOp(value: unknown, ctx: BridgeContext, lower: LowerFn):
   if (table === undefined) throw new BridgeUnsupportedError('CreateIndexOp has no generated struct table');
   if (!isPlainRecord(value)) shapeError('CreateIndexOp requires an object');
   const indexRepo = typeof value['repo'] === 'string' ? value['repo'] : 'main';
-  const dictionary = dictionaryFor(ctx, indexRepo);
+  const opCtx = withRepository(ctx, indexRepo);
+  const dictionary = dictionaryFor(opCtx, indexRepo);
   if (dictionary === undefined) {
     shapeError('CreateIndexOp requires a dictionary scope: field paths are lowered to numeric FieldIds, never a placeholder');
   }
@@ -832,7 +841,7 @@ function lowerCreateIndexOp(value: unknown, ctx: BridgeContext, lower: LowerFn):
       out[key] = null;
       continue;
     }
-    out[key] = lowerField(field, raw, ctx, lower, 'CreateIndexOp');
+    out[key] = lowerField(field, raw, opCtx, lower, 'CreateIndexOp');
   }
   return out;
 }

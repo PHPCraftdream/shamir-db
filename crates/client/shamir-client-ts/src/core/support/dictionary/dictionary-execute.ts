@@ -253,6 +253,12 @@ function extractRepoOf(entry: Record<string, unknown>): string | undefined {
     const repo = entry['repo'];
     return typeof repo === 'string' ? repo : 'main';
   }
+  if ('call' in entry) return typeof entry['repo'] === 'string' ? entry['repo'] : 'main';
+  if ('create_index' in entry || 'create_table' in entry || 'set_table_schema' in entry
+    || 'add_schema_rule' in entry || 'remove_schema_rule' in entry) {
+    return typeof entry['repo'] === 'string' ? entry['repo'] : 'main';
+  }
+  if (typeof entry['repo'] === 'string') return entry['repo'];
   return undefined;
 }
 
@@ -263,11 +269,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * The `queries` map of the NESTED body one entry carries, or `undefined`:
- * a SubBatchOp builder form carries `{batch: {id, queries}}` and a
+ * a SubBatchOp builder form carries `{batch: {id, queries}}`, a
  * ForEachOp builder form carries `{over, bind_row, for_each: {id, queries}}`
- * — the entry's `for_each` VALUE IS the nested body (field-id-wire.md §A:
- * nested bodies are their own bodies but inherit the outermost scope
- * table).
+ * and a subscribe deliver carries `{deliver: {batch: {batch: {id, queries}}}}`
+ * — nested bodies inherit the outermost scope table.
  */
 function nestedQueriesOf(
   entry: Record<string, unknown>,
@@ -281,6 +286,17 @@ function nestedQueriesOf(
   if (isPlainRecord(forEach)) {
     const queries = forEach['queries'];
     if (isPlainRecord(queries)) return queries as Record<string, Record<string, unknown>>;
+  }
+  const deliver = entry['deliver'];
+  if (isPlainRecord(deliver)) {
+    const subBatch = deliver['batch'];
+    if (isPlainRecord(subBatch)) {
+      const body = subBatch['batch'];
+      if (isPlainRecord(body)) {
+        const queries = body['queries'];
+        if (isPlainRecord(queries)) return queries as Record<string, Record<string, unknown>>;
+      }
+    }
   }
   return undefined;
 }
@@ -363,7 +379,8 @@ export function prepareDictionaryRequest(
   databaseOf: (req: object) => string | undefined,
 ): PreparedDictionaryRequest {
   const record = req as Record<string, unknown>;
-  if (record['op'] !== 'execute') return { request: req };
+  const op = record['op'];
+  if (op !== 'execute' && op !== 'tx_execute') return { request: req };
   const batch = record['batch'];
   if (batch === null || typeof batch !== 'object' || Array.isArray(batch)) return { request: req };
   const db = databaseOf(req);
