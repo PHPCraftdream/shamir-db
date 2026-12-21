@@ -314,7 +314,7 @@ async fn list_validators_all_over_wire() {
     assert_eq!(entries.len(), 1, "one registered validator");
     assert_eq!(entries[0].name, "v_list_all");
     assert!(
-        entries[0].bound_in.iter().any(|t| t == "users"),
+        entries[0].bound_in.iter().any(|t| t == "testdb/main/users"),
         "bound_in names the bound table, got {:?}",
         entries[0].bound_in
     );

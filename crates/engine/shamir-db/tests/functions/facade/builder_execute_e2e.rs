@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use shamir_db::engine::repo::repo_types::BoxRepoFactory;
+use shamir_db::engine::repo::RepoConfig;
 use shamir_db::query::batch::{BatchError, BatchRequest, BatchResponse};
 use shamir_db::ShamirDb;
 use shamir_engine::function::{FnBatch, FnCtx, FunctionError, Params, ShamirFunction};
@@ -132,6 +134,20 @@ impl ShamirFunction for RunBatchProc {
 async fn setup_shamir() -> ShamirDb {
     let shamir = ShamirDb::init_memory().await.unwrap();
     shamir.create_db("testdb").await.expect("create_db");
+    shamir
+}
+
+/// Same as `setup_shamir` but with a bare in-memory repo named `main`:
+/// the refusal tests call a stored procedure, and the invoker resolves the
+/// Call's repo (`main`) before the guest body runs, where the gateway
+/// refuses the nested op.
+async fn setup_shamir_with_bare_main() -> ShamirDb {
+    let shamir = setup_shamir().await;
+    let config = RepoConfig::new("main", BoxRepoFactory::in_memory());
+    shamir
+        .add_repo("testdb", config)
+        .await
+        .expect("add main repo");
     shamir
 }
 
@@ -341,7 +357,7 @@ fn assert_function_gateway_op_refused(error: impl std::fmt::Display, kind: &str)
 /// Bounds old gateway recursion at three depth limits; refusal must occur on the first call.
 #[tokio::test]
 async fn db_gateway_execute_refuses_bounded_self_call_recursion() {
-    let shamir = setup_shamir().await;
+    let shamir = setup_shamir_with_bare_main().await;
     let invocations = Arc::new(AtomicUsize::new(0));
     register_native_fn(
         &shamir,
@@ -369,7 +385,7 @@ async fn db_gateway_execute_refuses_bounded_self_call_recursion() {
 
 #[tokio::test]
 async fn db_gateway_execute_refuses_direct_call_without_invoking_target() {
-    let shamir = setup_shamir().await;
+    let shamir = setup_shamir_with_bare_main().await;
     let target_invocations = Arc::new(AtomicUsize::new(0));
     register_native_fn(
         &shamir,
@@ -454,7 +470,7 @@ async fn db_gateway_execute_refuses_call_buried_in_batch_before_write_dispatch()
 
 #[tokio::test]
 async fn db_gateway_execute_refuses_call_buried_in_for_each() {
-    let shamir = setup_shamir().await;
+    let shamir = setup_shamir_with_bare_main().await;
     let target_invocations = Arc::new(AtomicUsize::new(0));
     register_native_fn(
         &shamir,
@@ -487,7 +503,7 @@ async fn db_gateway_execute_refuses_call_buried_in_for_each() {
 
 #[tokio::test]
 async fn db_gateway_execute_refuses_call_in_transactional_request() {
-    let shamir = setup_shamir().await;
+    let shamir = setup_shamir_with_bare_main().await;
     let target_invocations = Arc::new(AtomicUsize::new(0));
     register_native_fn(
         &shamir,

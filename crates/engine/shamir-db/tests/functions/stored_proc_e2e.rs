@@ -172,6 +172,14 @@ async fn setup_shamir() -> ShamirDb {
     shamir
 }
 
+/// Same as setup_shamir but WITHOUT the bare `main` repo: for fixtures that
+/// batch-create `main` themselves (create_repo would otherwise collide).
+async fn setup_shamir_fresh() -> ShamirDb {
+    let shamir = ShamirDb::init_memory().await.unwrap();
+    shamir.create_db("testdb").await.expect("create_db");
+    shamir
+}
+
 /// Add the bare `main` repo for tests that only call procedures (no
 /// batched create_repo fixture) but still intern fields and stamp a wire
 /// scope against a live repo handle.
@@ -428,7 +436,7 @@ async fn call_returns_null() {
 /// exercise setuid-driven table reads, so the db + store ancestors are opened
 /// here so traversal-Execute does not mask the table-level setuid behaviour.
 async fn setup_with_secrets() -> ShamirDb {
-    let shamir = setup_shamir().await;
+    let shamir = setup_shamir_fresh().await;
 
     let mut b = Batch::new();
     b.id(4);
@@ -649,7 +657,7 @@ impl ShamirFunction for ConstObjectProc {
 ///   (b) p's `value` equals the `id` from q1's first record (not Null).
 #[tokio::test]
 async fn phase2_params_from_read_ref() {
-    let shamir = setup_shamir().await;
+    let shamir = setup_shamir_fresh().await;
 
     // Create repo + table + seed data.
     let mut setup = Batch::new();
@@ -827,7 +835,7 @@ async fn phase2_params_from_call_ref() {
 ///   (b) q returns exactly the row with id=5.
 #[tokio::test]
 async fn phase2_call_result_as_read_filter_ref() {
-    let shamir = setup_shamir().await;
+    let shamir = setup_shamir_fresh().await;
 
     // Create repo + table + seed.
     let mut setup = Batch::new();
