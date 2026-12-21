@@ -456,7 +456,10 @@ async fn create_cursor_rejects_asof_temporal_not_silently_downgraded() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "not_supported");
+            // The temporal refusal keeps its dedicated code 37
+            // (`WireFaultCode::CursorTemporalNotSupported`), not the
+            // generic `not_supported` fold.
+            assert_eq!(code, "cursor_temporal_not_supported");
         }
         other => panic!(
             "AsOf temporal must be rejected with a distinct error, not silently \
@@ -480,12 +483,11 @@ async fn create_cursor_rejects_asof_temporal_not_silently_downgraded() {
     .await;
     match resp2 {
         DbResponse::Error { fault } => {
-            // History shares the AsOf scope-cut: one typed
-            // `cursor_temporal_not_supported` variant folds onto
-            // `not_supported` — MORE specific than the generic
-            // `invalid_request` fallback the label was pinned to before.
+            // History shares the AsOf scope-cut: both temporal shapes yield
+            // the same typed `cursor_temporal_not_supported` code 37
+            // (`WireFaultCode::CursorTemporalNotSupported`).
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "not_supported")
+            assert_eq!(code, "cursor_temporal_not_supported")
         }
         other => panic!("History temporal must be rejected, got {other:?}"),
     }

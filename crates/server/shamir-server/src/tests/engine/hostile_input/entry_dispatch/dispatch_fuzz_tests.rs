@@ -15,12 +15,16 @@
 //! decoding must
 //! answer only the typed `invalid_request` refusal; a body that decodes
 //! to a value whose canonical named re-encoding EQUALS the seed must
-//! dispatch exactly like the seed, i.e. `unknown_db`; a body that decodes
-//! to a DIFFERENT value is a changed VALID request, which the handler may
-//! legitimately refuse with any typed code — for example
+//! dispatch exactly like the seed, i.e. the DB layer's `unknown_db`
+//! refusal, which the closed `WireFaultCode` namespace safe-folds onto
+//! `InvalidRequest` / `invalid_request` (no `unknown_db` code exists) and
+//! which is distinguishable from a decoder refusal only by shape (no
+//! `grammar_member`), since FK1 §15 removed wire message text; a body that
+//! decodes to a DIFFERENT value is a changed VALID request, which the
+//! handler may legitimately refuse with any typed code — for example
 //! `unsupported_query_version`
-//! (`engine/db_handler/repo_admin/execute.rs:84-99`) or `unknown_db` —
-//! or answer with another valid typed response (e.g. a changed op).
+//! (`engine/db_handler/repo_admin/execute.rs:84-99`) or `invalid_request`
+//! — or answer with another valid typed response (e.g. a changed op).
 //! Acceptance of every differing valid request is NOT asserted: refusal
 //! with a typed code is lawful handler behaviour.
 
@@ -55,25 +59,36 @@ fn assert_refused(case: &str, req: &[u8], response: &DbResponse) {
 
 /// Valid under-gate producer bytes reach the DB layer and stop at its
 /// typed database lookup: the fixture database (`prod`) does not exist,
-/// so `execute_with_admin_options` answers `unknown_db` (`get_db` refusal,
-/// `core.rs` legacy heuristic) — a code ONLY a request that passed the
-/// decode gate and dispatched into the execute path can return (the gate
-/// itself answers only `invalid_request`). No live dictionary incarnation
-/// is obtainable for a nonexistent database, so a scope-fence
-/// (`AccessDenied`) ending is not reachable through this fixture.
+/// so `execute_with_admin_options` answers the DB-layer `unknown_db`
+/// refusal (`get_db` refusal, `core.rs` legacy heuristic). The closed
+/// `WireFaultCode` namespace has no `unknown_db` code, so it safe-folds
+/// onto `InvalidRequest` / `invalid_request`. Unlike a decoder refusal,
+/// this DB-layer lookup refusal carries no `grammar_member`, and since
+/// FK1 §15 removed wire message text, that shape is the only observable
+/// distinction. No live dictionary incarnation is obtainable for a
+/// nonexistent database, so a scope-fence (`AccessDenied`) ending is not
+/// reachable through this fixture.
 fn assert_db_layer_typed(case: &str, response: &DbResponse) {
     match response {
         DbResponse::Error { fault } => {
-            let code = crate::db_handler::db_fault_label(fault);
             assert_eq!(
-                code, "unknown_db",
-                "case {case}: valid bytes must reach the DB layer's typed \
-                 database lookup (`unknown_db`), got `{code}`"
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::InvalidRequest,
+                "case {case}: valid bytes must reach the DB layer's safe-fold \
+                 `invalid_request` refusal (the closed code namespace has no \
+                 `unknown_db` code), got {:?}",
+                fault.code
+            );
+            assert!(
+                fault.grammar_member.is_none(),
+                "case {case}: the DB-layer lookup refusal carries no decoder \
+                 grammar member, got {:?}",
+                fault.grammar_member
             );
         }
         other => panic!(
-            "case {case}: valid bytes must reach the DB layer's typed database \
-             lookup (`unknown_db`), got {other:?}"
+            "case {case}: valid bytes must reach the DB layer's safe-fold \
+             `invalid_request` refusal, got {other:?}"
         ),
     }
 }
@@ -113,10 +128,12 @@ async fn empty_every_prefix_and_every_replacement_refuse_typed() {
         // (`invalid_request`). A successful decode is classified by its
         // canonical `rmp_serde` named re-encoding: EQUAL to the seed means
         // the body is the same request and must dispatch exactly like the
-        // seed (`unknown_db` under the fixture, since `prod` is missing);
+        // seed (the DB layer's `unknown_db` refusal, safe-folded onto
+        // `invalid_request` under the fixture, since `prod` is missing);
         // DIFFERENT means a changed VALID request, which may lawfully be
         // refused with any typed code (e.g. `unsupported_query_version`,
-        // `engine/db_handler/repo_admin/execute.rs:84-99`, or `unknown_db`)
+        // `engine/db_handler/repo_admin/execute.rs:84-99`, or
+        // `invalid_request`)
         // or answered with another valid typed response (e.g. a changed
         // op) — both accepted without further assertion. A panic, a hang,
         // or an untyped reply cannot reach this loop at all: `dispatch`
@@ -156,22 +173,31 @@ async fn empty_every_prefix_and_every_replacement_refuse_typed() {
                 hex_head(body)
             ),
             (DecodeClass::SeedEquivalent, DbResponse::Error { fault }) => {
-                let code = crate::db_handler::db_fault_label(fault);
                 assert_eq!(
-                    code,
-                    "unknown_db",
+                    fault.code,
+                    shamir_query_types::wire::WireFaultCode::InvalidRequest,
                     "case {case}: seed-equivalent decode must dispatch exactly like the \
-                     seed (the DB layer's typed database lookup), got `{code}`; hex {}",
+                     seed (the DB layer's safe-fold `invalid_request` refusal; the \
+                     closed code namespace has no `unknown_db` code), got {:?}; hex {}",
+                    fault.code,
+                    hex_head(body)
+                );
+                assert!(
+                    fault.grammar_member.is_none(),
+                    "case {case}: the DB-layer lookup refusal carries no decoder \
+                     grammar member, got {:?}; hex {}",
+                    fault.grammar_member,
                     hex_head(body)
                 );
             }
             (DecodeClass::SeedEquivalent, other) => panic!(
                 "case {case}: seed-equivalent decode must dispatch exactly like the seed \
-                 (the DB layer's typed database lookup), got {other:?}; hex {}",
+                 (the DB layer's safe-fold `invalid_request` refusal), got {other:?}; \
+                 hex {}",
                 hex_head(body)
             ),
             // Changed valid request: any typed response is lawful — a
-            // typed refusal (`unsupported_query_version`, `unknown_db`,
+            // typed refusal (`unsupported_query_version`, `invalid_request`,
             // ...) or another valid typed result. Nothing to assert.
             (DecodeClass::Changed, _) => {}
         }
@@ -285,8 +311,9 @@ const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
 /// before `rmp_serde::from_slice` — so a body nested past
 /// `msgpack_extent::DEFAULT_MAX_DEPTH` is deterministically
 /// refused typed at the gate; the recursion never starts. The deep case
-/// therefore ASSERTS the typed `invalid_request` refusal (the
-/// `unknown_db` ending is no longer reachable at this depth). The
+/// therefore ASSERTS the typed `invalid_request` refusal (the DB-layer
+/// `unknown_db` refusal, also safe-folded onto `invalid_request`, is no
+/// longer reachable at this depth). The
 /// decoded-request counter is inaccessible from this subtree (see module
 /// doc) and is NOT asserted; the depth guard remains unreachable through
 /// this fixture and is NOT asserted here.
