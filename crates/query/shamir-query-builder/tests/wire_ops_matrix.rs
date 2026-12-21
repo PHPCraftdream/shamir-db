@@ -13,6 +13,7 @@ use shamir_query_builder::{
 };
 use shamir_query_types::batch::{BatchOp, BatchRequest};
 use shamir_query_types::read::{FieldId, IdPath, OpSlot};
+use shamir_query_types::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER;
 use shamir_query_types::WriteOp;
 
 /// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
@@ -300,8 +301,14 @@ fn unknown_operation_key_is_rejected_by_both_decoders() {
     let msgpack_err = rmp_serde::from_slice::<BatchOp>(bytes)
         .unwrap_err()
         .to_string();
-    assert!(json_err.contains("numeric wire codec"), "{json_err}");
-    assert!(msgpack_err.contains("numeric wire codec"), "{msgpack_err}");
+    assert!(
+        json_err.contains(EXTERNAL_ENUM_INVALID_IDENTIFIER),
+        "{json_err}"
+    );
+    assert!(
+        msgpack_err.contains(EXTERNAL_ENUM_INVALID_IDENTIFIER),
+        "{msgpack_err}"
+    );
     // An unknown numeric member is refused on the numeric channel too:
     // variant key 99 (0x63) is outside the BatchOp dispatch table.
     let unknown_variant: &[u8] = &[0x81, 0x63, 0x01];

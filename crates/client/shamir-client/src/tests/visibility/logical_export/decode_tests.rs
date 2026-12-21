@@ -34,25 +34,39 @@ async fn respond_named_direct<W: tokio::io::AsyncWriteExt + Unpin>(
     slot: OpSlot,
     payload: QueryValue,
 ) {
-    let mut results = shamir_collections::new_map();
-    results.insert(
-        slot,
-        QueryResult {
-            records: vec![QueryRecord::Direct(payload)],
-            ..QueryResult::default()
-        },
-    );
-    let response = BatchResponse {
-        id: 0,
-        results,
-        execution_plan: Vec::new(),
-        edge_provenance: shamir_collections::new_map(),
-        execution_time_us: 0,
-        transaction: None,
-        interner_delta: shamir_collections::new_map(),
-    };
-    let body =
-        rmp_serde::to_vec_named(&DbResponse::Batch { response }).expect("named DbResponse encodes");
+    // Build the legacy NAMED-root reply frame WITHOUT serializing the
+    // QueryRecord (Direct rows are local-only): encode the payload QueryValue
+    // via named msgpack and hand-assemble a string-keyed map body.
+    let payload_bytes = rmp_serde::to_vec_named(&payload).expect("payload QueryValue encodes");
+    let payload_value = rmpv::decode::read_value(&mut std::io::Cursor::new(&payload_bytes))
+        .expect("payload msgpack decodes to rmpv");
+    let body_value = rmpv::Value::Map(vec![
+        (
+            rmpv::Value::String("kind".into()),
+            rmpv::Value::String("batch".into()),
+        ),
+        (
+            rmpv::Value::String("response".into()),
+            rmpv::Value::Map(vec![
+                (
+                    rmpv::Value::String("id".into()),
+                    rmpv::Value::Integer(rmpv::Integer::from(0)),
+                ),
+                (
+                    rmpv::Value::String("results".into()),
+                    rmpv::Value::Map(vec![(
+                        rmpv::Value::Integer(rmpv::Integer::from(u64::from(slot.0))),
+                        rmpv::Value::Map(vec![(
+                            rmpv::Value::String("records".into()),
+                            rmpv::Value::Array(vec![payload_value]),
+                        )]),
+                    )]),
+                ),
+            ]),
+        ),
+    ]);
+    let mut body = Vec::new();
+    rmpv::encode::write_value(&mut body, &body_value).expect("named body encodes");
     let envelope = ResponseEnvelope::ok(rid, body);
     write_frame(
         writer,

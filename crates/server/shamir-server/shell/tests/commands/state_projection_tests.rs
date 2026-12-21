@@ -419,8 +419,10 @@ fn subscriptions_render_a_present_but_empty_identity() {
 }
 
 /// A `u64` identity epoch above `i64::MAX` is `QueryValue::Big` in-process
-/// and canonical decimal TEXT on the wire; the real named codec round trip
-/// must keep it projectable and exact (no float, no wraparound).
+/// and canonical decimal TEXT on the wire; the `to_qv`-equivalent named
+/// msgpack encode/decode round trip must keep it projectable and exact (no
+/// float, no wraparound). The record stays a local `Direct` row (not
+/// wire-serializable).
 #[test]
 fn subscriptions_project_a_large_unsigned_identity_through_the_wire_codec() {
     // The SAME two calls the engine's `to_qv` runs
@@ -445,11 +447,7 @@ fn subscriptions_project_a_large_unsigned_identity_through_the_wire_codec() {
     );
     let result = subscriptions_result(recorded_identity);
 
-    let record = result.records.into_iter().next().expect("one record");
-    let bytes = rmp_serde::to_vec_named(&record).expect("encode");
-    let decoded: QueryRecord = rmp_serde::from_slice(&bytes).expect("decode");
-    let out = project_subscriptions(&result_with(vec![decoded]))
-        .expect("the wire-decoded identity renders");
+    let out = project_subscriptions(&result).expect("the decoded identity renders");
     let recorded = &out["subscriptions"][0]["recorded_identity"];
     assert_eq!(
         recorded["history_epoch"].as_str(),

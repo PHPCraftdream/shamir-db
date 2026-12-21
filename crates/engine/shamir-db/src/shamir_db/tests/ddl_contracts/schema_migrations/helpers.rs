@@ -643,44 +643,58 @@ pub(super) async fn run_admin_op(
     Ok(reply_value(&response.results[&OpSlot(0)].records[0]))
 }
 
+/// Unwrap the typed reply's numeric one-entry envelope: `TypedReplyDto::
+/// serialize` always emits `{reply_type_id: payload}` with an unsigned
+/// integer key, which `QueryValue`'s own Deserialize rejects. This
+/// newtype's hand-written Deserialize accepts exactly one entry and keeps
+/// the payload map (decoded as `QueryValue`); a second entry is refused.
+struct TypedReplyEnvelope(QueryValue);
+
+impl<'de> serde::Deserialize<'de> for TypedReplyEnvelope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = TypedReplyEnvelope;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("the one-entry numeric typed reply envelope")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<TypedReplyEnvelope, A::Error> {
+                let _reply_type_id: u64 = map
+                    .next_key()?
+                    .ok_or_else(|| serde::de::Error::custom("empty typed reply envelope"))?;
+                let payload: QueryValue = map.next_value()?;
+                if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(serde::de::Error::custom(
+                        "typed reply envelope must be one-entry",
+                    ));
+                }
+                Ok(TypedReplyEnvelope(payload))
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
 /// Project a reply record into its payload `QueryValue` view.
 ///
 /// Admin success rows are numeric: `Result(DVal, None)` — a scalar payload
 /// decodes directly, a map payload decodes to a `QueryValue::List` of the
 /// declaration-order VALUES (keys are dropped). Typed records serialize
-/// through the carrier's named form (the same bytes the named wire writer
-/// emits), so the historical field assertions keep reading the same
-/// projection. Genuinely `Direct` rows (plain read rows) keep working.
+/// through `rmp_serde::to_vec_named` as the numeric one-entry envelope
+/// `{reply_type_id: payload}`; the envelope is unwrapped and its payload
+/// decoded as `QueryValue`. Genuinely `Direct` rows (plain read rows) keep
+/// working.
 pub(super) fn reply_value(record: &shamir_query_types::read::QueryRecord) -> QueryValue {
     match record {
         shamir_query_types::read::QueryRecord::Direct(value) => value.clone(),
         shamir_query_types::read::QueryRecord::TypedReply(reply) => {
-            // A typed access receipt (the AccessTree reply family: the typed
-            // access acknowledgements and BackupReceipt) refuses the legacy
-            // named projection BY DESIGN — its serde serializer fails outside
-            // numeric wire mode with the stable message "access receipt
-            // requires numeric wire encoding" (see
-            // `AccessReceiptDto::serialize` / `BackupReceiptDto::serialize`).
-            // Assert exactly that refusal (serde error class + stable message
-            // parts) instead of surfacing an opaque projection failure; tests
-            // exercising such ops must decode the numeric typed form instead.
-            match rmp_serde::to_vec_named(reply) {
-                Ok(bytes) => {
-                    rmp_serde::from_slice(&bytes).expect("typed reply payload is a map value")
-                }
-                Err(error) => {
-                    assert!(
-                        error
-                            .to_string()
-                            .contains("access receipt requires numeric wire encoding"),
-                        "unexpected typed→named projection refusal: {error}"
-                    );
-                    panic!(
-                        "typed access receipts refuse the legacy named projection by design \
-                         (numeric wire encoding only)"
-                    );
-                }
-            }
+            let bytes = rmp_serde::to_vec_named(reply).expect("typed reply encodes");
+            let TypedReplyEnvelope(payload) = rmp_serde::from_slice::<TypedReplyEnvelope>(&bytes)
+                .expect("typed reply payload is a QueryValue map");
+            payload
         }
         shamir_query_types::read::QueryRecord::Result(dval, _) => dval_to_query_value(dval),
         other => panic!(

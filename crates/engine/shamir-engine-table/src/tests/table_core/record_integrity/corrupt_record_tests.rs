@@ -223,9 +223,16 @@ async fn no_corrupt_records_when_all_rows_valid() {
         "no corrupt rows were injected — corrupt_records must be empty"
     );
 
-    // Wire round-trip: the field is skipped when empty (backward-compatible
-    // default), so a peer that doesn't know the field never observes it.
-    let bytes = rmp_serde::to_vec_named(&result).expect("msgpack serialization failed");
+    // Wire round-trip on a wire-serializable stand-in result (the scanned
+    // Direct rows are local-only): the field is skipped when empty
+    // (backward-compatible default), so a peer that doesn't know the field
+    // never observes it.
+    let mut wire_result = result.clone();
+    wire_result.records = vec![shamir_query_types::read::QueryRecord::Result(
+        shamir_query_types::write::DVal::Int(1),
+        None,
+    )];
+    let bytes = rmp_serde::to_vec_named(&wire_result).expect("msgpack serialization failed");
     let back: shamir_query_types::read::QueryResult =
         rmp_serde::from_slice(&bytes).expect("msgpack deserialization failed");
     assert!(back.corrupt_records.is_empty());

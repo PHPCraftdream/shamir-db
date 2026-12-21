@@ -6,7 +6,6 @@ use shamir_query_types::read::ddl::DdlOpState;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::TypedReplyDto;
-use shamir_query_types::wire::codec::with_named_mode;
 use shamir_query_types::write::DVal;
 use shamir_types::types::common::TMap;
 use shamir_types::types::record_id::RecordId;
@@ -90,25 +89,20 @@ impl ResultSize {
         ValueBytes::sequence(len)
     }
 
-    /// One typed reply record's materialized charge, independent of the wire
+    /// A typed reply record's materialized charge, independent of the wire
     /// codec the reply is later written with.
     ///
-    /// A typed reply's own `Serialize` selects the numeric `{id: payload}`
-    /// envelope in wire mode, and that envelope's unsigned key is not a
-    /// `QueryValue` map key — a mode-dependent conversion therefore collapses
-    /// the whole payload to a bare `Null`, which would free the bytes of
-    /// exactly the families whose payloads grow (status rows, changes-since
-    /// events, migration plans). The NAMED payload view is charged instead, so
-    /// the estimate stays the codec-independent materialization figure this
-    /// module promises. The conversion cannot fail for the registered DTOs
-    /// (structs of scalars, strings, lists and enums); a future payload that
-    /// did fail would surface as an undercharge, which the typed-reply
-    /// byte-budget oracle refuses by asserting the charge covers the record's
-    /// encoded length in both modes.
+    /// The reply's own `Serialize` always emits the one-entry numeric
+    /// `{id: payload}` envelope; the unsigned reply-id key is stringified by
+    /// the serializer when the payload tree is built, and the charge (payload
+    /// plus envelope) is codec-independent — no mode switch is involved. The
+    /// conversion cannot fail for the registered DTOs (structs of scalars,
+    /// strings, lists and enums); a future payload that did fail would
+    /// surface as an undercharge, which the typed-reply byte-budget oracle
+    /// refuses by asserting the charge covers the record's encoded length.
     pub(in crate::query::batch) fn typed_reply(reply: &TypedReplyDto) -> u64 {
-        let payload =
-            with_named_mode(|| crate::query::batch::query_value_serializer::to_query_value(reply))
-                .unwrap_or(QueryValue::Null);
+        let payload = crate::query::batch::query_value_serializer::to_query_value(reply)
+            .unwrap_or(QueryValue::Null);
         ValueBytes::row_bytes(&payload)
     }
 

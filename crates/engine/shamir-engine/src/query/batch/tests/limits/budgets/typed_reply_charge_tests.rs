@@ -2,13 +2,11 @@
 //!
 //! A typed reply record (`QueryRecord::TypedReply`) is the record-slot carrier
 //! of the registered admin reply families (reply ids 0–2, 4–8). Its charge is
-//! computed from the reply's own `Serialize`, which selects the numeric
-//! `{id: payload}` envelope in wire mode — and that envelope's unsigned key is
-//! not a `QueryValue` map key. A mode-dependent walk therefore collapses the
-//! whole payload to a bare `Null` and silently frees the budget of exactly the
-//! families whose payloads grow (status rows, changes-since events, migration
-//! plans). These oracles pin the charge to the NAMED payload in both modes and
-//! pin it to grow with the payload.
+//! computed from the reply's own `Serialize`, which always emits the numeric
+//! `{id: payload}` envelope; the envelope's unsigned reply-id key is
+//! stringified by the serializer when the payload tree is built. These
+//! oracles pin the charge to be codec-independent and to grow with the
+//! payload.
 
 use serde::{Serialize, Serializer};
 use shamir_query_types::admin::types::{

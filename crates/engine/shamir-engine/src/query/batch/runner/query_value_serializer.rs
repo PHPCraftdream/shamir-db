@@ -18,10 +18,9 @@
 //! *maps* (field-name keys). This serializer mirrors that by routing
 //! `serialize_struct` through the same map builder as `serialize_map`.
 //! `Value::Dec` / `Value::Big` become `Value::Str` (their `Serialize` emits a
-//! string), and `Value::Set` becomes `Value::List` — exactly what the old
-//! `ValueVisitor` produced after re-parsing the bytes. The exhaustive
-//! differential test in `tests/query_value_serializer_tests.rs` asserts
-//! `PartialEq` parity across every representative shape.
+//! string), and `Value::Set` becomes `Value::List`. The contract test in
+//! `tests/query_value_serializer_tests.rs` asserts these shapes against
+//! explicit expected trees.
 //!
 //! `ValueVisitor::visit_map` also applies a key-prefix coercion convention
 //! (`"i:field"`, `"dec:field"`, …) on the *deserialise* side. Engine-built
@@ -392,14 +391,17 @@ impl SerializeStruct for QvMap {
 }
 
 /// Convert a serialized map key into the `String` a `Value<String>` map
-/// requires. Every key in the `TMap<String, QueryResult>` tree is a string
-/// (alias names, serde struct field names, record field names, `"_id"`); a
-/// non-string key is a contract violation, not a runtime input.
+/// requires. String keys are field names/aliases; unsigned numeric keys are
+/// the envelope keys the numeric wire records emit (`TypedReplyDto`'s reply
+/// id, numeric `QueryRecord` envelopes) and are stringified. Any other key
+/// type is a contract violation, not a runtime input.
 fn key_to_string(k: QueryValue) -> Result<String, QvSerError> {
     match k {
         QueryValue::Str(s) => Ok(s),
+        QueryValue::Int(i) => Ok(i.to_string()),
+        QueryValue::Big(b) => Ok(b.to_string()),
         other => Err(QvSerError(format!(
-            "QueryValueSerializer: map key must be a string, got {other:?}"
+            "QueryValueSerializer: map key must be a string or unsigned number, got {other:?}"
         ))),
     }
 }

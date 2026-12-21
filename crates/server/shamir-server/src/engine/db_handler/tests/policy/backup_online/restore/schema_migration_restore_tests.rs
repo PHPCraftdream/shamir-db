@@ -180,17 +180,52 @@ async fn predecessor_of(
     }
 }
 
+/// Unwrap the typed reply's numeric one-entry envelope `{reply_type_id:
+/// payload}` (see `TypedReplyDto::serialize`) and keep only the payload.
+struct TypedReplyEnvelope(shamir_types::types::value::QueryValue);
+
+impl<'de> serde::Deserialize<'de> for TypedReplyEnvelope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = TypedReplyEnvelope;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("the one-entry numeric typed reply envelope")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<TypedReplyEnvelope, A::Error> {
+                let _reply_type_id: u64 = map
+                    .next_key()?
+                    .ok_or_else(|| serde::de::Error::custom("empty typed reply envelope"))?;
+                let payload: shamir_types::types::value::QueryValue = map.next_value()?;
+                if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(serde::de::Error::custom(
+                        "typed reply envelope must be one-entry",
+                    ));
+                }
+                Ok(TypedReplyEnvelope(payload))
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
 /// Project a reply record into its payload `QueryValue` view: typed
-/// records serialize through the carrier's named form, so the historical
-/// field assertions keep reading the same projection.
+/// records serialize as the numeric one-entry envelope
+/// `{reply_type_id: payload}`, whose envelope is unwrapped and whose
+/// payload is decoded as `QueryValue`.
 fn reply_value(
     record: &shamir_query_types::read::QueryRecord,
 ) -> shamir_types::types::value::QueryValue {
     match record {
         shamir_query_types::read::QueryRecord::Direct(value) => value.clone(),
         shamir_query_types::read::QueryRecord::TypedReply(reply) => {
-            let bytes = rmp_serde::to_vec_named(reply).expect("typed reply projects to named");
-            rmp_serde::from_slice(&bytes).expect("typed reply payload is a map value")
+            let bytes = rmp_serde::to_vec_named(reply).expect("typed reply encodes");
+            let TypedReplyEnvelope(payload) = rmp_serde::from_slice::<TypedReplyEnvelope>(&bytes)
+                .expect("typed reply payload is a QueryValue map");
+            payload
         }
         other => other.as_value().into_owned(),
     }
