@@ -4082,6 +4082,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "shamir-transport-http"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "rustls",
+ "shamir-connect",
+ "shamir-transport-tcp",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+]
+
+[[package]]
 name = "shamir-transport-ipc"
 version = "0.1.0-alpha.1"
 dependencies = [
