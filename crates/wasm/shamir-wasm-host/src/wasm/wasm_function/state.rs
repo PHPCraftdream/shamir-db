@@ -78,19 +78,10 @@ pub(crate) struct HostState {
     pub(in crate::wasm) store_id: u64,
 }
 
-/// Test-only: build a bare [`Store`] wrapping a minimal [`HostState`] plus
-/// the fully-registered [`Linker`], for
-/// `tests::wasm::admission::sanitizer_tests::sanctioned_list_matches_linker_registrations`
-/// to enumerate the linker's real `(module, name)` surface via
-/// [`Linker::iter`] and cross-check it against
-/// [`super::admission::SANCTIONED_HOST_IMPORTS`]. Never compiled into
-/// non-test builds.
+/// Test-only: minimal [`HostState`] with the given gateway and repo.
 #[cfg(test)]
-pub(crate) fn test_linker_and_store(
-    engine: &WasmEngine,
-) -> FnResult<(Linker<HostState>, Store<HostState>)> {
-    let linker = build_linker(engine.engine())?;
-    let state = HostState {
+fn test_state(db: Option<Arc<dyn DbGateway>>, repo: String) -> HostState {
+    HostState {
         limits: StoreLimitsBuilder::new().build(),
         batch: Arc::new(BatchContext::new()),
         globals: Arc::new(GlobalVars::new()),
@@ -101,8 +92,8 @@ pub(crate) fn test_linker_and_store(
         depth: 0,
         depth_limit: 0,
         actor: Actor::System,
-        db: None,
-        repo: String::new(),
+        db,
+        repo,
         db_name: None,
         metrics: resolve(None, ""),
         net: None,
@@ -115,7 +106,34 @@ pub(crate) fn test_linker_and_store(
         observer: None,
         #[cfg(test)]
         store_id: 0,
-    };
-    let store = Store::new(engine.engine(), state);
+    }
+}
+
+/// Test-only: build a bare [`Store`] wrapping a minimal [`HostState`] plus
+/// the fully-registered [`Linker`], for
+/// `tests::wasm::admission::sanitizer_tests::sanctioned_list_matches_linker_registrations`
+/// to enumerate the linker's real `(module, name)` surface via
+/// [`Linker::iter`] and cross-check it against
+/// [`super::admission::SANCTIONED_HOST_IMPORTS`]. Never compiled into
+/// non-test builds.
+#[cfg(test)]
+pub(crate) fn test_linker_and_store(
+    engine: &WasmEngine,
+) -> FnResult<(Linker<HostState>, Store<HostState>)> {
+    let linker = build_linker(engine.engine())?;
+    let store = Store::new(engine.engine(), test_state(None, String::new()));
+    Ok((linker, store))
+}
+
+/// Test-only: like [`test_linker_and_store`], with a live DB gateway and
+/// repo name in the Store's state.
+#[cfg(test)]
+pub(crate) fn test_linker_and_store_with_db(
+    engine: &WasmEngine,
+    db: Arc<dyn DbGateway>,
+    repo: &str,
+) -> FnResult<(Linker<HostState>, Store<HostState>)> {
+    let linker = build_linker(engine.engine())?;
+    let store = Store::new(engine.engine(), test_state(Some(db), repo.to_owned()));
     Ok((linker, store))
 }

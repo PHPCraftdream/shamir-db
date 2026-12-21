@@ -107,18 +107,20 @@ fn touch_merges_minted_ids_in_request_order() {
             incarnation: snapshot.inc.to_vec(),
         },
     };
-    let ids: Vec<u64> = vec![9, 4];
-    let reply = rmp_serde::to_vec(&ids).expect("encode ids");
+    let reply = DictionarySnapshot {
+        repo: "main".into(),
+        inc: snapshot.inc,
+        watermark: 3,
+        pairs: vec![(9, "x".into()), (4, "extra".into())],
+    }
+    .encode()
+    .expect("encode touch reply");
     with_native_imports(
         move |operation, table, request| {
             assert_eq!(operation, "db_touch_fields");
             assert_eq!(table, "");
-            // Names blob: u32 LE count, then per name u32 LE length + UTF-8.
-            assert_eq!(request[0..4], 2u32.to_le_bytes());
-            assert_eq!(request[4..8], 1u32.to_le_bytes());
-            assert_eq!(request[8..9], *b"x");
-            assert_eq!(request[9..13], 5u32.to_le_bytes());
-            assert_eq!(request[13..18], *b"extra");
+            let names: Vec<String> = rmp_serde::from_slice(request).expect("decode touch names");
+            assert_eq!(names, vec!["x", "extra"]);
             NativeReply::Raw(reply.clone())
         },
         || {
@@ -133,6 +135,154 @@ fn touch_merges_minted_ids_in_request_order() {
             );
             // Sparse touch never raises the contiguous watermark.
             assert_eq!(scope.dict.watermark(), 3);
+        },
+    );
+}
+
+#[test]
+fn touch_deduplicates_names_and_keeps_request_order() {
+    let snapshot = fixture_snapshot("main");
+    let mut scope = FieldScope {
+        dict: LocalFieldDictionary::from_snapshot(fixture_snapshot("main"))
+            .expect("fixture dictionary"),
+        scope: ScopeTable {
+            repo: "main".into(),
+            incarnation: snapshot.inc.to_vec(),
+        },
+    };
+    let reply = DictionarySnapshot {
+        repo: "main".into(),
+        inc: snapshot.inc,
+        watermark: 3,
+        pairs: vec![(9, "x".into()), (4, "extra".into())],
+    }
+    .encode()
+    .expect("encode touch reply");
+    with_native_imports(
+        move |operation, table, request| {
+            assert_eq!(operation, "db_touch_fields");
+            assert_eq!(table, "");
+            let names: Vec<String> = rmp_serde::from_slice(request).expect("decode touch names");
+            assert_eq!(names, vec!["x", "extra"]);
+            NativeReply::Raw(reply.clone())
+        },
+        || {
+            scope.touch(&["x", "x", "extra"]).expect("touch");
+            assert_eq!(
+                FieldResolver::field(&scope.dict, "x").expect("x"),
+                FieldId::new(9).unwrap()
+            );
+            assert_eq!(
+                FieldResolver::field(&scope.dict, "extra").expect("extra"),
+                FieldId::new(4).unwrap()
+            );
+            assert_eq!(scope.dict.watermark(), 3);
+        },
+    );
+}
+
+#[test]
+fn touch_refuses_an_incarnation_mismatch() {
+    let fixture = fixture_snapshot("main");
+    let mut scope = FieldScope {
+        dict: LocalFieldDictionary::from_snapshot(fixture_snapshot("main"))
+            .expect("fixture dictionary"),
+        scope: ScopeTable {
+            repo: "main".into(),
+            incarnation: fixture.inc.to_vec(),
+        },
+    };
+    let mut other_inc = fixture.inc;
+    other_inc[0] ^= 0xff;
+    let reply = DictionarySnapshot {
+        repo: "main".into(),
+        inc: other_inc,
+        watermark: 3,
+        pairs: vec![(9, "x".into())],
+    }
+    .encode()
+    .expect("encode touch reply");
+    with_native_imports(
+        move |operation, _, _| {
+            assert_eq!(operation, "db_touch_fields");
+            NativeReply::Raw(reply.clone())
+        },
+        || {
+            let error = scope.touch(&["x"]).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Codec);
+            assert!(
+                error.message().contains("incarnation"),
+                "{}",
+                error.message()
+            );
+            assert!(FieldResolver::field(&scope.dict, "x").is_err());
+        },
+    );
+}
+
+#[test]
+fn touch_refuses_a_regressed_watermark() {
+    let fixture = fixture_snapshot("main");
+    let mut scope = FieldScope {
+        dict: LocalFieldDictionary::from_snapshot(fixture_snapshot("main"))
+            .expect("fixture dictionary"),
+        scope: ScopeTable {
+            repo: "main".into(),
+            incarnation: fixture.inc.to_vec(),
+        },
+    };
+    let reply = DictionarySnapshot {
+        repo: "main".into(),
+        inc: fixture.inc,
+        watermark: 2,
+        pairs: vec![(9, "x".into())],
+    }
+    .encode()
+    .expect("encode touch reply");
+    with_native_imports(
+        move |operation, _, _| {
+            assert_eq!(operation, "db_touch_fields");
+            NativeReply::Raw(reply.clone())
+        },
+        || {
+            let error = scope.touch(&["x"]).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Codec);
+            assert!(error.message().contains("watermark"), "{}", error.message());
+            assert!(FieldResolver::field(&scope.dict, "x").is_err());
+            assert_eq!(scope.dict.watermark(), 3);
+        },
+    );
+}
+
+#[test]
+fn touch_refuses_a_zero_id_and_does_not_merge() {
+    let fixture = fixture_snapshot("main");
+    let mut scope = FieldScope {
+        dict: LocalFieldDictionary::from_snapshot(fixture_snapshot("main"))
+            .expect("fixture dictionary"),
+        scope: ScopeTable {
+            repo: "main".into(),
+            incarnation: fixture.inc.to_vec(),
+        },
+    };
+    let reply = DictionarySnapshot {
+        repo: "main".into(),
+        inc: fixture.inc,
+        watermark: 3,
+        pairs: vec![(0, "x".into())],
+    }
+    .encode()
+    .expect("encode touch reply");
+    with_native_imports(
+        move |operation, _, _| {
+            assert_eq!(operation, "db_touch_fields");
+            NativeReply::Raw(reply.clone())
+        },
+        || {
+            let error = scope.touch(&["x"]).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Codec);
+            assert!(error.message().contains("zero id"), "{}", error.message());
+            assert!(FieldResolver::field(&scope.dict, "x").is_err());
         },
     );
 }
@@ -165,6 +315,118 @@ fn refresh_applies_entries_above_the_watermark() {
             assert_eq!(
                 FieldResolver::field(&scope.dict, "late").expect("late"),
                 FieldId::new(3).unwrap()
+            );
+        },
+    );
+}
+
+#[test]
+fn refresh_refuses_an_incarnation_mismatch_without_updating_the_scope() {
+    let fixture = fixture_snapshot("main");
+    let original_inc = fixture.inc.to_vec();
+    let mut scope = FieldScope {
+        dict: LocalFieldDictionary::from_snapshot(fixture_snapshot("main"))
+            .expect("fixture dictionary"),
+        scope: ScopeTable {
+            repo: "main".into(),
+            incarnation: original_inc.clone(),
+        },
+    };
+    let mut delta = fixture_snapshot("main");
+    delta.inc[0] ^= 0xff;
+    let bytes = delta.encode().expect("encode refresh payload");
+    with_native_imports(
+        move |operation, _, _| {
+            assert_eq!(operation, "db_refresh");
+            NativeReply::Raw(bytes.clone())
+        },
+        || {
+            let error = scope.refresh().unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Codec);
+            assert!(
+                error.message().contains("incarnation"),
+                "{}",
+                error.message()
+            );
+            assert_eq!(scope.scope.incarnation, original_inc);
+            assert_eq!(
+                scope.dict,
+                LocalFieldDictionary::from_snapshot(fixture_snapshot("main"))
+                    .expect("fixture dictionary")
+            );
+        },
+    );
+}
+
+#[test]
+fn refresh_refuses_a_regressed_watermark() {
+    let fixture = fixture_snapshot("main");
+    let original_inc = fixture.inc.to_vec();
+    let mut scope = FieldScope {
+        dict: LocalFieldDictionary::from_snapshot(fixture_snapshot("main"))
+            .expect("fixture dictionary"),
+        scope: ScopeTable {
+            repo: "main".into(),
+            incarnation: original_inc.clone(),
+        },
+    };
+    let mut delta = fixture_snapshot("main");
+    delta.watermark = 2;
+    delta.pairs.push((3, "late".into()));
+    let bytes = delta.encode().expect("encode refresh payload");
+    with_native_imports(
+        move |operation, _, _| {
+            assert_eq!(operation, "db_refresh");
+            NativeReply::Raw(bytes.clone())
+        },
+        || {
+            let error = scope.refresh().unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Codec);
+            assert!(error.message().contains("watermark"), "{}", error.message());
+            assert_eq!(scope.scope.incarnation, original_inc);
+            assert_eq!(
+                scope.dict,
+                LocalFieldDictionary::from_snapshot(fixture_snapshot("main"))
+                    .expect("fixture dictionary")
+            );
+        },
+    );
+}
+
+#[test]
+fn refresh_refuses_a_zero_id_entry() {
+    let fixture = fixture_snapshot("main");
+    let original_inc = fixture.inc.to_vec();
+    let mut scope = FieldScope {
+        dict: LocalFieldDictionary::from_snapshot(fixture_snapshot("main"))
+            .expect("fixture dictionary"),
+        scope: ScopeTable {
+            repo: "main".into(),
+            incarnation: original_inc.clone(),
+        },
+    };
+    let mut delta = fixture_snapshot("main");
+    delta.watermark = 4;
+    delta.pairs = vec![(0, "bad".into())];
+    let bytes = delta.encode().expect("encode refresh payload");
+    with_native_imports(
+        move |operation, _, _| {
+            assert_eq!(operation, "db_refresh");
+            NativeReply::Raw(bytes.clone())
+        },
+        || {
+            let error = scope.refresh().unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Codec);
+            assert!(
+                error.message().contains("nonzero") || error.message().contains("id"),
+                "{}",
+                error.message()
+            );
+            assert_eq!(scope.scope.incarnation, original_inc);
+            assert_eq!(
+                scope.dict,
+                LocalFieldDictionary::from_snapshot(fixture_snapshot("main"))
+                    .expect("fixture dictionary")
             );
         },
     );

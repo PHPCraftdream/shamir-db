@@ -26,9 +26,10 @@ pub const IMPORT_DB_DICTIONARY: &str = "db_dictionary";
 /// Dictionary touch import: `(names_ptr: i32, names_len: i32,
 /// out_ptr: i32, out_cap: i32) -> i64`.
 ///
-/// `names_blob` is a length-prefixed UTF-8 name list (deduplicated);
-/// the reply returns field ids in request order (same length
-/// convention as [`IMPORT_DB_DICTIONARY`]). Semantics of §B.4: the
+/// `names_blob` is a MessagePack array of UTF-8 names (deduplicated);
+/// the reply is a `DictionarySnapshot` payload `{1: Inc, 2: W,
+/// 3: [[id, name], ..]}` carrying the requested names' pairs in
+/// request order. Semantics of §B.4: the
 /// server checks Write on the repo and quota, persists before success;
 /// a denial or a second miss fails closed — zero data frames. Only the
 /// server may mint ids; a read-only principal's touch always fails

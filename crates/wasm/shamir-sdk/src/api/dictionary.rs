@@ -45,25 +45,52 @@ impl FieldScope {
         Ok(Self { dict, scope })
     }
 
-    /// Register missing spellings (FK1 §B.4): the names blob goes to the
-    /// touch import once; the minted ids are merged sparsely. A denial or a
-    /// second miss fails closed — the caller sends no data frame.
+    /// Register missing spellings (FK1 §B.4): the requested names go to the
+    /// touch import as a msgpack array of UTF-8 names once; the minted ids
+    /// in the reply snapshot are merged sparsely in request order. A denial
+    /// or a second miss fails closed — the caller sends no data frame.
     pub fn touch(&mut self, names: &[&str]) -> Result<()> {
-        let blob = names_blob(names);
+        let mut unique: Vec<&str> = Vec::with_capacity(names.len());
+        for &name in names {
+            if !unique.contains(&name) {
+                unique.push(name);
+            }
+        }
+        let blob = encode_touch_names(&unique)?;
         let bytes = host_imports::db_touch_fields(&blob)?;
-        let ids = decode_touch_reply(&bytes)?;
-        if ids.len() != names.len() {
+        let repo = self.scope.repo.clone();
+        let snapshot = decode_dictionary_reply(&repo, &bytes)?;
+        if snapshot.inc.as_slice() != self.scope.incarnation.as_slice() {
+            return Err(Error::codec(
+                "dictionary touch reply incarnation differs from the held scope",
+            ));
+        }
+        if snapshot.watermark < self.dict.watermark() {
+            return Err(Error::codec(
+                "dictionary touch reply regresses the watermark",
+            ));
+        }
+        if snapshot.pairs.len() != unique.len() {
             return Err(Error::codec(
                 "touch reply cardinality does not match the request",
             ));
         }
-        for (name, id) in names.iter().zip(ids) {
-            let id = sqt::read::FieldId::new(id)
+        let mut pairs: Vec<(&str, sqt::read::FieldId)> = Vec::with_capacity(unique.len());
+        for (name, (id, reply_name)) in unique.iter().copied().zip(&snapshot.pairs) {
+            if name != reply_name.as_str() {
+                return Err(Error::codec("touch reply names are not in request order"));
+            }
+            let id = sqt::read::FieldId::new(*id)
                 .ok_or_else(|| Error::codec("touch reply carried a zero id"))?;
-            self.dict
+            pairs.push((name, id));
+        }
+        let mut merged = self.dict.clone();
+        for (name, id) in pairs {
+            merged
                 .touch(name, id)
                 .map_err(|e| Error::codec(format!("merge touched field {name:?}: {e}")))?;
         }
+        self.dict = merged;
         Ok(())
     }
 
@@ -73,10 +100,16 @@ impl FieldScope {
         let bytes = host_imports::db_refresh(since)?;
         let repo = self.scope.repo.clone();
         let snapshot = decode_dictionary_reply(&repo, &bytes)?;
-        self.scope.incarnation = snapshot.inc.to_vec();
+        if snapshot.inc.as_slice() != self.scope.incarnation.as_slice() {
+            return Err(Error::codec(
+                "dictionary refresh reply incarnation differs from the held scope",
+            ));
+        }
         self.dict
             .apply_snapshot(&snapshot)
-            .map_err(|e| Error::codec(format!("apply dictionary refresh: {e}")))
+            .map_err(|e| Error::codec(format!("apply dictionary refresh: {e}")))?;
+        self.scope.incarnation = snapshot.inc.to_vec();
+        Ok(())
     }
 
     /// Reverse view for response decode.
@@ -152,17 +185,6 @@ fn decode_dictionary_reply(repo: &str, bytes: &[u8]) -> Result<DictionarySnapsho
     Err(Error::codec("decode dictionary reply"))
 }
 
-/// Decode a touch reply: ids in request order (`[F…]`), or a flat fault.
-fn decode_touch_reply(bytes: &[u8]) -> Result<Vec<u64>> {
-    if let Ok(ids) = rmp_serde::from_slice::<Vec<u64>>(bytes) {
-        return Ok(ids);
-    }
-    if let Ok(fault) = wire_decode::<WireFault>(bytes) {
-        return Err(fault_error(&fault));
-    }
-    Err(Error::codec("decode touch reply"))
-}
-
 /// Decode a `db_execute` reply: numeric [`BatchResponse`], or a flat numeric
 /// `WireFault` mapped through the shared fault table. Anything else is a
 /// codec error.
@@ -190,14 +212,9 @@ pub fn fault_error(fault: &WireFault) -> Error {
     }
 }
 
-/// Names blob for `db_touch_fields`: `u32` LE name count, then per name a
-/// `u32` LE byte length + UTF-8 bytes. Deduplication is the caller's duty.
-fn names_blob(names: &[&str]) -> Vec<u8> {
-    let mut blob = Vec::with_capacity(4 + names.len() * 8);
-    blob.extend_from_slice(&(names.len() as u32).to_le_bytes());
-    for name in names {
-        blob.extend_from_slice(&(name.len() as u32).to_le_bytes());
-        blob.extend_from_slice(name.as_bytes());
-    }
-    blob
+/// Names payload for `db_touch_fields`: msgpack array of UTF-8 names in
+/// request order. Deduplication is the caller's duty.
+fn encode_touch_names(names: &[&str]) -> Result<Vec<u8>> {
+    rmp_serde::to_vec(names)
+        .map_err(|e| Error::codec_with_source(format!("encode touch names: {e}"), e))
 }

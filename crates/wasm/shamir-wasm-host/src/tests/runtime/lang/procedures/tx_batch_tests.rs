@@ -7,15 +7,19 @@ use shamir_lang::{compile, CompileOptions, Stage};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter::value_eq;
 use shamir_query_builder::query::Query;
-use shamir_query_builder::shamir_query_types::batch::BatchRequest;
+use shamir_query_builder::shamir_query_types::batch::{
+    BatchRequest, BatchResponse, TransactionAbortReason, TransactionInfo,
+};
 use shamir_query_builder::shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_builder::shamir_query_types::read::{FieldId, OpSlot};
-use shamir_query_builder::shamir_query_types::wire::codec::wire_decode;
+use shamir_query_builder::shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_builder::shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_query_builder::val::{func, qref, NavStepInput};
 use shamir_query_builder::write::dict::DictionarySnapshot;
 use shamir_query_builder::write::{doc, insert, FieldResolver, LocalFieldDictionary};
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +27,7 @@ const SKIP_MESSAGE: &str = "batch reference did not resolve to the expected scal
 const CONFLICT_MESSAGE: &str = "transactional batch aborted by a conflict";
 const ABORT_MESSAGE: &str = "transactional batch aborted";
 const INDETERMINATE_MESSAGE: &str = "transactional batch outcome is unknown";
-const SECRET_REASON: &str = "private-table-value-must-not-leak";
+const ABORT_DIAGNOSTIC: u64 = 987_654_321;
 
 const TX_REFERENCE_PLAN: &str = r#"@entry procedure p() -> i64 {
     let b0 = batch_read(batch_tx(), "source", "people", null);
@@ -97,8 +101,12 @@ impl DbGateway for RecordingDb {
     async fn touch_fields(&self, _: &str, names: &[u8]) -> Result<Vec<u8>, DbGatewayError> {
         let requested = fixture_names_from_blob(names)?;
         let mut mint = self.mint.lock().expect("dictionary mint lock");
+        let mut seen = BTreeSet::new();
         let mut touched = Vec::with_capacity(requested.len());
         for name in requested {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
             let id = match mint.pairs.iter().find(|(_, existing)| *existing == name) {
                 Some((id, _)) => *id,
                 None => {
@@ -110,7 +118,6 @@ impl DbGateway for RecordingDb {
             };
             touched.push((id, name));
         }
-        touched.sort_by_key(|(id, _)| *id);
         Ok(fixture_snapshot_payload(&touched, mint.next_id - 1))
     }
     async fn refresh(&self, _: &str, since: u64) -> Result<Vec<u8>, DbGatewayError> {
@@ -175,37 +182,20 @@ fn ref_field(op: u64, scope: &dyn FieldResolver, field: &str) -> FilterValue {
     .expect("reference resolves in test scope")
 }
 
-/// A canned reply whose `transaction` member is an ARBITRARY value: the
-/// numeric `TransactionInfo` fault channel cannot express the string abort
-/// labels the runtime classifier matches, so every fixture builds the named
-/// reply map by hand (every other member is valid).
-fn response_with_transaction(transaction: Option<QueryValue>) -> Vec<u8> {
-    let mut root = new_map();
-    root.insert("id".to_string(), QueryValue::Null);
-    root.insert("results".to_string(), QueryValue::Map(new_map()));
-    root.insert("execution_plan".to_string(), QueryValue::List(Vec::new()));
-    root.insert("execution_time_us".to_string(), QueryValue::Int(0));
-    root.insert("edge_provenance".to_string(), QueryValue::Map(new_map()));
-    root.insert("interner_delta".to_string(), QueryValue::Map(new_map()));
-    if let Some(transaction) = transaction {
-        root.insert("transaction".to_string(), transaction);
-    }
-    QueryValue::Map(root)
-        .to_bytes()
-        .expect("canned response encodes")
-        .to_vec()
-}
-
-fn transaction(status: &str, reason: Option<QueryValue>, error: Option<&str>) -> QueryValue {
-    let mut fields = new_map();
-    fields.insert("status".to_string(), QueryValue::Str(status.to_string()));
-    if let Some(reason) = reason {
-        fields.insert("reason".to_string(), reason);
-    }
-    if let Some(error) = error {
-        fields.insert("error".to_string(), QueryValue::Str(error.to_string()));
-    }
-    QueryValue::Map(fields)
+/// A canned numeric `BatchResponse` carrying the given transaction info.
+fn response_with_transaction(transaction: Option<TransactionInfo>) -> Vec<u8> {
+    let bytes = wire_encode(&BatchResponse {
+        id: 0,
+        results: new_map(),
+        execution_plan: Vec::new(),
+        execution_time_us: 0,
+        edge_provenance: Default::default(),
+        transaction,
+        interner_delta: Default::default(),
+    })
+    .expect("canned response encodes");
+    wire_decode::<BatchResponse>(&bytes).expect("canned response decodes strictly");
+    bytes
 }
 
 fn gateway(responses: Vec<Vec<u8>>) -> Arc<RecordingDb> {
@@ -337,14 +327,22 @@ fn assert_kind_three(error: &FunctionError) {
     );
 }
 
+fn assert_gateway_refusal(error: &FunctionError, marker: &str) {
+    match error {
+        FunctionError::DbRefused { message, .. } => assert!(
+            message.contains(marker),
+            "expected refusal message containing {marker:?}, got {message:?}"
+        ),
+        other => panic!("expected FunctionError::DbRefused, got {other}"),
+    }
+}
+
 #[tokio::test]
 async fn transactional_reference_read_and_insert_match_native_builder_bytes() {
     let function = compiled(TX_REFERENCE_PLAN).await;
-    let db = gateway(vec![response_with_transaction(Some(transaction(
-        "committed",
-        None,
-        None,
-    )))]);
+    let db = gateway(vec![response_with_transaction(Some(
+        TransactionInfo::committed(1, 0, 0, true),
+    ))]);
     assert_eq!(
         call_with(&function, Arc::clone(&db))
             .await
@@ -413,44 +411,44 @@ async fn transaction_response_table_maps_commits_and_aborts_without_reason_leaka
     let cases = [
         (
             "committed without reason",
-            transaction("committed", None, None),
+            TransactionInfo::committed(1, 0, 0, true),
             None,
         ),
         (
             "committed with WAL durability warning",
-            transaction("committed", None, Some("wal_durability")),
+            TransactionInfo::committed_with_error(
+                1,
+                0,
+                0,
+                true,
+                WireFault::code(WireFaultCode::WalDurability),
+            ),
             None,
         ),
         (
             "skip-aborted reference",
-            transaction(
-                "aborted",
-                Some(QueryValue::Str("skip_aborted".to_string())),
-                None,
-            ),
+            TransactionInfo::aborted_reason(1, TransactionAbortReason::SkipAborted),
             Some(SKIP_MESSAGE),
         ),
         (
             "transaction conflict",
-            transaction(
-                "aborted",
-                Some(QueryValue::Str("tx_conflict".to_string())),
-                None,
-            ),
+            TransactionInfo::aborted_reason(1, TransactionAbortReason::TxConflict),
             Some(CONFLICT_MESSAGE),
         ),
         (
             "arbitrary secret abort reason",
-            transaction(
-                "aborted",
-                Some(QueryValue::Str(SECRET_REASON.to_string())),
-                None,
+            TransactionInfo::aborted(
+                1,
+                WireFault {
+                    row_index: Some(ABORT_DIAGNOSTIC),
+                    ..WireFault::code(WireFaultCode::Internal)
+                },
             ),
             Some(ABORT_MESSAGE),
         ),
         (
             "indeterminate outcome",
-            transaction("indeterminate", None, Some("wal_outcome_unknown")),
+            TransactionInfo::indeterminate(1, 0, 0),
             Some(INDETERMINATE_MESSAGE),
         ),
     ];
@@ -472,7 +470,7 @@ async fn transaction_response_table_maps_commits_and_aborts_without_reason_leaka
                 assert_kind_two(&error, message);
                 if case == "arbitrary secret abort reason" {
                     assert!(
-                        !error.to_string().contains(SECRET_REASON),
+                        !error.to_string().contains(&ABORT_DIAGNOSTIC.to_string()),
                         "transaction reason must never appear in guest-visible errors"
                     );
                 }
@@ -482,65 +480,40 @@ async fn transaction_response_table_maps_commits_and_aborts_without_reason_leaka
 }
 
 #[tokio::test]
-async fn malformed_transaction_and_invalid_reason_shapes_are_kind_three() {
+async fn missing_transaction_is_kind_three_and_malformed_replies_are_gateway_refusals() {
     let function = compiled(TX_REFERENCE_PLAN).await;
+    let error = call_with(&function, gateway(vec![response_with_transaction(None)]))
+        .await
+        .expect_err("transactional plan rejects a reply without transaction metadata");
+    assert_kind_three(&error);
+
+    let mut truncated = response_with_transaction(None);
+    truncated.pop();
+    let named_reply = QueryValue::Map({
+        let mut root = new_map();
+        root.insert("results".to_string(), QueryValue::Map(new_map()));
+        root
+    })
+    .to_bytes()
+    .expect("named reply fixture encodes")
+    .to_vec();
     let malformed = [
-        ("missing transaction", response_with_transaction(None)),
+        ("truncated numeric reply", truncated),
+        ("named reply map", named_reply),
         (
-            "non-map transaction",
-            response_with_transaction(Some(QueryValue::Int(7))),
-        ),
-        (
-            "missing status",
-            response_with_transaction(Some(QueryValue::Map(new_map()))),
-        ),
-        (
-            "non-string status",
-            response_with_transaction(Some({
-                let mut fields = new_map();
-                fields.insert("status".to_string(), QueryValue::Bool(true));
-                QueryValue::Map(fields)
-            })),
-        ),
-        (
-            "unknown status",
-            response_with_transaction(Some(transaction("pending", None, None))),
-        ),
-        (
-            "aborted reason missing",
-            response_with_transaction(Some(transaction("aborted", None, None))),
-        ),
-        (
-            "aborted reason non-string",
-            response_with_transaction(Some(transaction("aborted", Some(QueryValue::Int(9)), None))),
-        ),
-        (
-            "committed present non-string reason",
-            response_with_transaction(Some(transaction(
-                "committed",
-                Some(QueryValue::Int(9)),
-                None,
-            ))),
-        ),
-        (
-            "indeterminate present non-string reason",
-            response_with_transaction(Some(transaction(
-                "indeterminate",
-                Some(QueryValue::Int(9)),
-                Some("wal_outcome_unknown"),
-            ))),
+            "non-map root",
+            QueryValue::List(Vec::new())
+                .to_bytes()
+                .expect("list fixture encodes")
+                .to_vec(),
         ),
     ];
 
     for (case, response) in malformed {
         let error = call_with(&function, gateway(vec![response]))
             .await
-            .unwrap_err();
-        assert_kind_three(&error);
-        assert!(
-            !error.to_string().contains(SECRET_REASON),
-            "malformed transaction fixture {case} does not expose reason data"
-        );
+            .expect_err(case);
+        assert_gateway_refusal(&error, "execute: response decode error");
     }
 }
 
@@ -555,7 +528,7 @@ async fn nontransactional_execute_in_tx_using_module_accepts_missing_transaction
 }"#;
     let function = compiled(source).await;
     let db = gateway(vec![
-        response_with_transaction(Some(transaction("committed", None, None))),
+        response_with_transaction(Some(TransactionInfo::committed(1, 0, 0, true))),
         response_with_transaction(None),
     ]);
     assert_eq!(

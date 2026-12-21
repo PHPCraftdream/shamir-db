@@ -169,8 +169,8 @@ mod imp {
         raw_dictionary_reply(|out_ptr, out_cap| unsafe { host_db_dictionary(out_ptr, out_cap) })
     }
 
-    /// Touch: register `names_blob` (length-prefixed UTF-8 name list, see the
-    /// dictionary module) and get the minted ids in request order.
+    /// Touch: register `names_blob` (msgpack array of UTF-8 names, see the
+    /// dictionary module) and get the `DictionarySnapshot` reply payload.
     #[cfg(feature = "query-builder")]
     pub fn db_touch_fields(names_blob: &[u8]) -> Result<Vec<u8>> {
         let names_ptr = names_blob.as_ptr() as i32;

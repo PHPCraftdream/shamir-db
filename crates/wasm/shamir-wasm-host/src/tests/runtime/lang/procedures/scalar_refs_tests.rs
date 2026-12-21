@@ -15,6 +15,7 @@ use shamir_query_builder::val::{func, qref, NavStepInput};
 use shamir_query_builder::write::dict::DictionarySnapshot;
 use shamir_query_builder::write::{doc, insert, FieldResolver, LocalFieldDictionary};
 use shamir_types::types::value::QueryValue;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -84,8 +85,12 @@ impl DbGateway for RecordingDb {
     async fn touch_fields(&self, _: &str, names: &[u8]) -> Result<Vec<u8>, DbGatewayError> {
         let requested = fixture_names_from_blob(names)?;
         let mut mint = self.mint.lock().expect("dictionary mint lock");
+        let mut seen = BTreeSet::new();
         let mut touched = Vec::with_capacity(requested.len());
         for name in requested {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
             let id = match mint.pairs.iter().find(|(_, existing)| *existing == name) {
                 Some((id, _)) => *id,
                 None => {
@@ -97,7 +102,6 @@ impl DbGateway for RecordingDb {
             };
             touched.push((id, name));
         }
-        touched.sort_by_key(|(id, _)| *id);
         Ok(fixture_snapshot_payload(&touched, mint.next_id - 1))
     }
     async fn refresh(&self, _: &str, since: u64) -> Result<Vec<u8>, DbGatewayError> {

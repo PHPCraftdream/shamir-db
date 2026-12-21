@@ -1,12 +1,14 @@
 //! Test helper: a [`DbGateway`] serving dictionary snapshots, touches and
-//! refreshes (fkw4 §2; consumed by the lane-7 fixture migration). The
-//! reply payloads are hand-encoded to the BatchOp-60 wire shape
-//! `{1: Inc(BIN16), 2: W, 3: [[F, name]…]}` — byte-identical to the
-//! lane-1 codec's output.
+//! refreshes (fkw4 §2; consumed by the lane-7 fixture migration). All three
+//! dictionary methods reply with the BatchOp-60 `DictionarySnapshot`
+//! payload shape `{1:Inc, 2:W, 3:[[F,name]…]}` — the same shape the real
+//! gateway returns.
 
 use super::db_gateway::{DbGateway, DbGatewayError};
 use async_trait::async_trait;
+use shamir_query_builder::write::dict::DictionarySnapshot;
 use shamir_types::types::value::QueryValue;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 /// In-memory dictionary gateway for host tests.
@@ -57,50 +59,32 @@ impl MockDictionaryGateway {
         self
     }
 
+    /// Encode a real `DictionarySnapshot` payload with the live watermark
+    /// (`next_id - 1`) and `pairs` in the provided order.
+    fn encode_snapshot(
+        &self,
+        mint: &MintState,
+        pairs: Vec<(u64, String)>,
+    ) -> Result<Vec<u8>, DbGatewayError> {
+        DictionarySnapshot {
+            repo: self.repo.clone(),
+            inc: self.inc,
+            watermark: mint.next_id.saturating_sub(1),
+            pairs,
+        }
+        .encode()
+        .map_err(|e| DbGatewayError::Execution(format!("dictionary: snapshot encode error: {e}")))
+    }
+
     /// Encoded snapshot payload, entries with id > `since` only.
-    fn snapshot_payload(&self, since: u64) -> Result<Vec<u8>, DbGatewayError> {
-        let mint = self
-            .mint_state
-            .lock()
-            .map_err(|_| DbGatewayError::Execution("dictionary: mint state poisoned".into()))?;
-        let mut out = Vec::new();
-        out.push(0x83); // fixmap 3
-        out.push(0x01); // member 1: Inc
-        out.extend_from_slice(&[0xc5, 0x00, 0x10]); // BIN16, len 16
-        out.extend_from_slice(&self.inc);
-        out.push(0x02); // member 2: W
-        write_mp_uint(&mut out, self.watermark);
-        out.push(0x03); // member 3: pairs
-        let pairs: Vec<(u64, &str)> = mint
+    fn snapshot_payload(&self, mint: &MintState, since: u64) -> Result<Vec<u8>, DbGatewayError> {
+        let pairs = mint
             .pairs
             .iter()
             .filter(|(id, _)| *id > since)
-            .map(|(id, name)| (*id, name.as_str()))
+            .map(|(id, name)| (*id, name.clone()))
             .collect();
-        write_mp_array_header(&mut out, pairs.len());
-        for (id, name) in pairs {
-            out.push(0x92); // fixarray 2
-            write_mp_uint(&mut out, id);
-            write_mp_str(&mut out, name);
-        }
-        Ok(out)
-    }
-}
-
-fn write_mp_uint(out: &mut Vec<u8>, value: u64) {
-    if value < 0x80 {
-        out.push(value as u8);
-    } else if value <= u64::from(u8::MAX) {
-        out.extend_from_slice(&[0xcc, value as u8]);
-    } else if value <= u64::from(u16::MAX) {
-        out.push(0xcd);
-        out.extend_from_slice(&(value as u16).to_be_bytes());
-    } else if value <= u64::from(u32::MAX) {
-        out.push(0xce);
-        out.extend_from_slice(&(value as u32).to_be_bytes());
-    } else {
-        out.push(0xcf);
-        out.extend_from_slice(&value.to_be_bytes());
+        self.encode_snapshot(mint, pairs)
     }
 }
 
@@ -200,7 +184,11 @@ impl DbGateway for MockDictionaryGateway {
                 )),
             });
         }
-        self.snapshot_payload(0)
+        let mint = self
+            .mint_state
+            .lock()
+            .map_err(|_| DbGatewayError::Execution("dictionary: mint state poisoned".into()))?;
+        self.snapshot_payload(&mint, 0)
     }
 
     async fn touch_fields(&self, repo: &str, names_blob: &[u8]) -> Result<Vec<u8>, DbGatewayError> {
@@ -228,8 +216,12 @@ impl DbGateway for MockDictionaryGateway {
         let mut mint = self.mint_state.lock().map_err(|_| {
             DbGatewayError::Execution("db_touch_fields: mint state poisoned".into())
         })?;
-        let mut ids = Vec::with_capacity(names.len());
+        let mut seen = BTreeSet::new();
+        let mut pairs = Vec::with_capacity(names.len());
         for name in names {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
             let existing = mint
                 .pairs
                 .iter()
@@ -240,18 +232,13 @@ impl DbGateway for MockDictionaryGateway {
                 None => {
                     let id = mint.next_id;
                     mint.next_id += 1;
-                    mint.pairs.push((id, name));
+                    mint.pairs.push((id, name.clone()));
                     id
                 }
             };
-            ids.push(id);
+            pairs.push((id, name));
         }
-        let mut out = Vec::new();
-        write_mp_array_header(&mut out, ids.len());
-        for id in ids {
-            write_mp_uint(&mut out, id);
-        }
-        Ok(out)
+        self.encode_snapshot(&mint, pairs)
     }
 
     async fn refresh(&self, repo: &str, since: u64) -> Result<Vec<u8>, DbGatewayError> {
@@ -265,7 +252,11 @@ impl DbGateway for MockDictionaryGateway {
                 )),
             });
         }
-        self.snapshot_payload(since)
+        let mint = self
+            .mint_state
+            .lock()
+            .map_err(|_| DbGatewayError::Execution("dictionary: mint state poisoned".into()))?;
+        self.snapshot_payload(&mint, since)
     }
 }
 
