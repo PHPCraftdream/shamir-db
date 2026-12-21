@@ -16,12 +16,17 @@ use shamir_db::SystemStoreConfig;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::query::Query;
+use shamir_query_types::admin::{
+    SeedInstallationState, SeedRepositoryLiveStatus, SeedStatusRow, SeedSubscriptionLiveStatus,
+};
 use shamir_query_types::batch::BatchError;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::receipts::TypedReplyDto;
+use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_query_types::wire::repl::ReplRequest;
 use shamir_server::replication::prod_factory::build_prod_factory;
 use shamir_server::replication::supervisor::SubscriptionSupervisor;
 use shamir_server::replication::ReplicatorPassword;
+use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::QueryValue;
 use zeroize::Zeroizing;
 
@@ -122,8 +127,16 @@ pub async fn bookmark(home: &ShamirDb) -> u64 {
         .expect("bookmark read")
 }
 
-/// The subscription's status entry (SEED-4 enriched record) as a map, or
-/// `None` while the catalogue has no such subscription.
+/// The subscription's status entry (SEED-4 enriched record) as a value map,
+/// or `None` while the catalogue has no such subscription.
+///
+/// The numeric wire carries the status as the typed reply record
+/// `TypedReplyDto::SeedRepositoryStatusLive` (reply id 8); `QueryRecord`
+/// deliberately has NO generic named-field view for typed replies
+/// (`QueryRecord::as_value` returns `Null`), so the row is projected into a
+/// `QueryValue` map here — the same key spellings the producer's record
+/// uses ("state", "installation_state", ...) — and every downstream
+/// `str_field`/`u64_field` reader is unchanged.
 pub async fn status_of(home: &ShamirDb, name: &str) -> Option<QueryValue> {
     let mut batch = Batch::new();
     batch.id(3);
@@ -133,14 +146,127 @@ pub async fn status_of(home: &ShamirDb, name: &str) -> Option<QueryValue> {
         .await
         .expect("status");
     let entry = &response.results[&OpSlot(0)];
-    let value = entry.records.first()?.as_value().into_owned();
-    let QueryValue::List(subscriptions) = value.get("subscriptions")? else {
-        panic!("status without subscription list: {value:?}");
+    let record = entry.records.first()?;
+    let QueryRecord::TypedReply(dto) = record else {
+        panic!(
+            "replication status must arrive as the typed SeedRepositoryStatusLive reply, got {record:?}"
+        );
     };
-    subscriptions
-        .iter()
-        .find(|sub| sub.get("name").and_then(QueryValue::as_str) == Some(name))
-        .cloned()
+    let TypedReplyDto::SeedRepositoryStatusLive(SeedSubscriptionLiveStatus { subscriptions }) =
+        &**dto
+    else {
+        panic!("replication status reply id mismatch: {dto:?}");
+    };
+    subscriptions.iter().find_map(|row| match row {
+        SeedStatusRow::Repository(row) if row.name == name => {
+            Some(repository_row_value(row))
+        }
+        SeedStatusRow::Catalogue(row) => {
+            let fields = row.fields();
+            if fields.get("name").and_then(QueryValue::as_str) == Some(name) {
+                Some(fields.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    })
+}
+
+/// Opt/nested-literal helpers for the repository-row value projection.
+fn opt_str(value: &Option<String>) -> QueryValue {
+    value
+        .as_ref()
+        .map(|s| QueryValue::Str(s.clone()))
+        .unwrap_or(QueryValue::Null)
+}
+
+fn opt_u64(value: &Option<u64>) -> QueryValue {
+    value.map(|v| QueryValue::Int(i64::try_from(v).expect("status u64 fits i64")))
+        .unwrap_or(QueryValue::Null)
+}
+
+fn opt_identity(value: &Option<shamir_query_types::admin::SeedLineageIdentity>) -> QueryValue {
+    let Some(identity) = value else {
+        return QueryValue::Null;
+    };
+    let mut map = new_map_wc(2);
+    map.insert(
+        "lineage_id".to_string(),
+        QueryValue::Bin(identity.lineage_id.to_vec()),
+    );
+    map.insert(
+        "history_epoch".to_string(),
+        QueryValue::Int(i64::try_from(identity.history_epoch).expect("epoch fits i64")),
+    );
+    QueryValue::Map(map)
+}
+
+fn installation_state_str(state: &SeedInstallationState) -> QueryValue {
+    QueryValue::Str(
+        match state {
+            SeedInstallationState::Ordinary => "ordinary",
+            SeedInstallationState::Installing => "installing",
+            SeedInstallationState::Complete => "complete",
+        }
+        .to_string(),
+    )
+}
+
+/// The typed 23-field repository row projected to the producer's named
+/// key spellings (all 23 keys always present; absent facts are NIL).
+fn repository_row_value(row: &SeedRepositoryLiveStatus) -> QueryValue {
+    let mut map = new_map_wc(23);
+    let mut put = |key: &str, value: QueryValue| {
+        map.insert(key.to_string(), value);
+    };
+    put("db", QueryValue::Str(row.db.clone()));
+    put("repo", QueryValue::Str(row.repo.clone()));
+    put("name", QueryValue::Str(row.name.clone()));
+    put("state", QueryValue::Str(row.state.clone()));
+    put(
+        "subscription_state",
+        QueryValue::Str(row.subscription_state.clone()),
+    );
+    put("status_message", opt_str(&row.status_message));
+    put(
+        "last_terminal_reason",
+        opt_str(&row.last_terminal_reason),
+    );
+    put("recorded_identity", opt_identity(&row.recorded_identity));
+    put("observed_identity", opt_identity(&row.observed_identity));
+    put("upstream_bookmark", opt_u64(&row.upstream_bookmark));
+    put("next_pull_version", opt_u64(&row.next_pull_version));
+    put(
+        "local_consistent_version",
+        opt_u64(&row.local_consistent_version),
+    );
+    put("certified_gap_first", opt_u64(&row.certified_gap_first));
+    put(
+        "certified_gap_through",
+        opt_u64(&row.certified_gap_through),
+    );
+    put("artifact_digest", opt_str(&row.artifact_digest));
+    put("source_db", opt_str(&row.source_db));
+    put("source_repo", opt_str(&row.source_repo));
+    put(
+        "source_lineage_id",
+        row.source_lineage_id
+            .map(|id| QueryValue::Bin(id.to_vec()))
+            .unwrap_or(QueryValue::Null),
+    );
+    put("source_history_epoch", opt_u64(&row.source_history_epoch));
+    put("seed_source_version", opt_u64(&row.seed_source_version));
+    put(
+        "local_baseline_version",
+        opt_u64(&row.local_baseline_version),
+    );
+    put("schema_digest", opt_str(&row.schema_digest));
+    put(
+        "installation_state",
+        installation_state_str(&row.installation_state),
+    );
+    QueryValue::Map(map)
 }
 
 pub fn field<'a>(entry: &'a QueryValue, key: &str) -> &'a QueryValue {
