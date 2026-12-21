@@ -236,7 +236,7 @@ export const ARTIFACT_REFUSAL_MEMBER_KEYS: ReadonlySet<string> = new Set([
  * numeric mode explicitly; their variants/members still follow the slice
  * table rules). */
 export const HAND_WRITTEN_EXT_ENUM_SEEDS: ReadonlySet<string> = new Set([
-  'SelectItem', 'SelectExpr', 'AggregateField',
+  'SelectItem', 'SelectExpr', 'AggregateField', 'SelectExprValue',
 ]);
 
 /** Round numeric-fktsgen (task #2331): the CLOSED hand-written plain-struct
@@ -245,6 +245,7 @@ export const HAND_WRITTEN_EXT_ENUM_SEEDS: ReadonlySet<string> = new Set([
 export const PLAIN_HAND_WRITTEN_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   'UpdateSelect', 'DeleteSelect', 'InsertSelect', 'ReadQuery', 'Select',
   'GroupBy', 'OrderBy', 'OrderByItem', 'ForeignKeyDto', 'CompareDto',
+  'UpdateOp', 'SetOp', 'DeleteOp',
 ]);
 
 /** Round numeric-fktsgen (task #2331): the closed `with` fact allowlist for
