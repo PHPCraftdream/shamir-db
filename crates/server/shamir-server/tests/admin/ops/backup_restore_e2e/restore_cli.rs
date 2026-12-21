@@ -27,7 +27,7 @@ use shamir_server::db_handler::DbResponse;
 use shamir_server::restore;
 
 use super::common::{
-    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row,
+    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row, FixtureRow,
     WireAuthInit, WireAuthOk, WireClientProof,
 };
 
@@ -219,7 +219,19 @@ async fn restore_cli_rolls_back_data_and_invalidates_tickets() {
 
         let res = roundtrip(&create_table_req("ri11_items"), sid, 1, &mut w, &mut r).await;
         assert!(matches!(res, DbResponse::Batch { .. }), "create_table");
-        let res = write_row(&dicts, "ri11_items", "PRE", 1, sid, 2, &mut w, &mut r).await;
+        let res = write_row(
+            &dicts,
+            FixtureRow {
+                table: "ri11_items",
+                sku: "PRE",
+                qty: 1,
+            },
+            sid,
+            2,
+            &mut w,
+            &mut r,
+        )
+        .await;
         assert!(matches!(res, DbResponse::Batch { .. }), "pre-backup write");
 
         let _ = w.shutdown().await;
@@ -248,7 +260,19 @@ async fn restore_cli_rolls_back_data_and_invalidates_tickets() {
         let addr = handle.first_tls_exporter_addr().unwrap();
         let (mut r, mut w, sid, post_dicts) = login(addr, password).await;
 
-        let res = write_row(&post_dicts, "ri11_items", "POST", 2, sid, 1, &mut w, &mut r).await;
+        let res = write_row(
+            &post_dicts,
+            FixtureRow {
+                table: "ri11_items",
+                sku: "POST",
+                qty: 2,
+            },
+            sid,
+            1,
+            &mut w,
+            &mut r,
+        )
+        .await;
         assert!(matches!(res, DbResponse::Batch { .. }), "post-backup write");
 
         let _ = w.shutdown().await;

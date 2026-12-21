@@ -12,7 +12,7 @@ use shamir_server::restore;
 use shamir_tx::ChangeOp;
 
 use super::common::{
-    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row,
+    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row, FixtureRow,
 };
 
 #[test]
@@ -45,9 +45,11 @@ fn backup_unclean_server_restore_certifies_before_serving_pull() {
             );
             let response = write_row(
                 &dicts,
-                "unclean_backup_items",
-                "CRASH",
-                71,
+                FixtureRow {
+                    table: "unclean_backup_items",
+                    sku: "CRASH",
+                    qty: 71,
+                },
                 sid,
                 2,
                 &mut w,

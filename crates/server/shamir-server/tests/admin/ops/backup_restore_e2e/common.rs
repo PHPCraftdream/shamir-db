@@ -409,6 +409,13 @@ pub(crate) async fn touch_fields<R, W>(
     }
 }
 
+/// One fixture row: target table plus the `sku`/`qty` values.
+pub(crate) struct FixtureRow<'a> {
+    pub(crate) table: &'a str,
+    pub(crate) sku: &'a str,
+    pub(crate) qty: i64,
+}
+
 /// Write one row (`sku`/`qty`) on the numeric wire: lowers the row keys
 /// through the authorization-delivered dictionary (op-61 touch for names
 /// not yet interned), attaches the repo scope with the REAL 16-byte
@@ -416,9 +423,7 @@ pub(crate) async fn touch_fields<R, W>(
 /// response.
 pub(crate) async fn write_row<R, W>(
     dicts: &[RepoDictionarySnapshot],
-    table: &str,
-    sku: &str,
-    qty: i64,
+    row: FixtureRow<'_>,
     sid: [u8; 32],
     rid: u32,
     w: &mut W,
@@ -444,8 +449,8 @@ where
     }]);
     b.op(
         "ins",
-        Insert::with_repo(FIXTURE_REPO, table)
-            .row(shamir_query_builder::doc! { "sku" => sku, "qty" => qty })
+        Insert::with_repo(FIXTURE_REPO, row.table)
+            .row(shamir_query_builder::doc! { "sku" => row.sku, "qty" => row.qty })
             .build(&dict)
             .expect("row lowers through the delivered dictionary"),
     );

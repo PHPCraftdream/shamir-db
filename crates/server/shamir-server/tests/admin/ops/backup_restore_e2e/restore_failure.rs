@@ -14,7 +14,9 @@ use shamir_server::restore;
 
 use shamir_test_diag::FlakeGuard;
 
-use super::common::{create_table_req, launch, login, read_req, roundtrip, row_str, write_row};
+use super::common::{
+    create_table_req, launch, login, read_req, roundtrip, row_str, write_row, FixtureRow,
+};
 
 /// Snapshot every file's relative path + contents under `dir`, so a later
 /// call can assert nothing changed at all (not just "same file count").
@@ -96,7 +98,19 @@ async fn restore_failure_at_pre_swap_invalidation_leaves_data_dir_untouched() {
 
         let res = roundtrip(&create_table_req("crb7_items"), sid, 1, &mut w, &mut r).await;
         assert!(matches!(res, DbResponse::Batch { .. }), "create_table");
-        let res = write_row(&dicts, "crb7_items", "ORIG", 7, sid, 2, &mut w, &mut r).await;
+        let res = write_row(
+            &dicts,
+            FixtureRow {
+                table: "crb7_items",
+                sku: "ORIG",
+                qty: 7,
+            },
+            sid,
+            2,
+            &mut w,
+            &mut r,
+        )
+        .await;
         assert!(matches!(res, DbResponse::Batch { .. }), "write");
         guard.mark("table created and row written (boot #1)");
 

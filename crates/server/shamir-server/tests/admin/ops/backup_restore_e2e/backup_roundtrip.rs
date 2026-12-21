@@ -10,7 +10,7 @@ use shamir_server::backup;
 use shamir_server::db_handler::DbResponse;
 
 use super::common::{
-    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row,
+    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row, FixtureRow,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -32,7 +32,19 @@ async fn backup_then_restore_recovers_data() {
         let res = roundtrip(&create_table_req("backup_items"), sid, 1, &mut w, &mut r).await;
         assert!(matches!(res, DbResponse::Batch { .. }), "create_table");
 
-        let res = write_row(&dicts, "backup_items", "X1", 42, sid, 2, &mut w, &mut r).await;
+        let res = write_row(
+            &dicts,
+            FixtureRow {
+                table: "backup_items",
+                sku: "X1",
+                qty: 42,
+            },
+            sid,
+            2,
+            &mut w,
+            &mut r,
+        )
+        .await;
         assert!(matches!(res, DbResponse::Batch { .. }), "write");
 
         let _ = w.shutdown().await;
