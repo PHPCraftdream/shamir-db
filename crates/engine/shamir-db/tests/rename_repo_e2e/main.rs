@@ -69,20 +69,12 @@ async fn rename_repo_preserves_table_data_and_index() {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("analytics"));
-    let _ = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let _ = exec(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
     b.create_table("ct", ddl::create_table("events").repo("analytics"));
-    let _ = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let _ = exec(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // Insert 3 rows so the table is populated.
     let scope = field_scope(&shamir, "testdb", "analytics", &["name"]).await;
@@ -97,11 +89,7 @@ async fn rename_repo_preserves_table_data_and_index() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let _ = exec(
-            &shamir,
-            b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await;
+        let _ = exec(&shamir, b.try_build().expect("batch request encoding")).await;
     }
 
     // Build a secondary index on `name` under analytics/events.
@@ -116,21 +104,13 @@ async fn rename_repo_preserves_table_data_and_index() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let _ = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let _ = exec(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // Rename analytics → telemetry.
     let mut b = Batch::new();
     b.id(5);
     b.rename_repo("rn", ddl::rename_repo("analytics", "telemetry"));
-    let resp = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec(&shamir, b.try_build().expect("batch request encoding")).await;
     assert_eq!(
         admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("analytics")
@@ -151,11 +131,7 @@ async fn rename_repo_preserves_table_data_and_index() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let err = exec_err(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let err = exec_err(&shamir, b.try_build().expect("batch request encoding")).await;
     assert!(
         matches!(err, BatchError::QueryError { .. }),
         "expected QueryError for old repo name, got {:?}",
@@ -172,11 +148,7 @@ async fn rename_repo_preserves_table_data_and_index() {
     b.scopes([post_scope.clone()]);
     b.try_query("all", Query::with_repo("telemetry", "events"))
         .unwrap();
-    let resp = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec(&shamir, b.try_build().expect("batch request encoding")).await;
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
         records.len(),
@@ -196,11 +168,7 @@ async fn rename_repo_preserves_table_data_and_index() {
     let mut b = Batch::new();
     b.id(8);
     b.list_indexes("ixs", ddl::list_indexes("events").repo("telemetry"));
-    let resp = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec(&shamir, b.try_build().expect("batch request encoding")).await;
     let receipt = list_indexes_receipt(
         resp.results[&OpSlot(0)]
             .records
@@ -226,22 +194,14 @@ async fn rename_repo_preserves_table_data_and_index() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let _ = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let _ = exec(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(11);
     b.scopes([post_scope]);
     b.try_query("final", Query::with_repo("telemetry", "events"))
         .unwrap();
-    let resp = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec(&shamir, b.try_build().expect("batch request encoding")).await;
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
         records.len(),
@@ -265,21 +225,13 @@ async fn rename_repo_refuses_destination_exists() {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("target"));
-    let _ = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let _ = exec(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // main → target must fail.
     let mut b = Batch::new();
     b.id(2);
     b.rename_repo("rn", ddl::rename_repo("main", "target"));
-    let err = exec_err(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let err = exec_err(&shamir, b.try_build().expect("batch request encoding")).await;
     assert!(
         matches!(err, BatchError::QueryError { .. }),
         "expected QueryError for destination-exists, got {:?}",
@@ -295,11 +247,7 @@ async fn rename_repo_refuses_source_absent() {
     let mut b = Batch::new();
     b.id(1);
     b.rename_repo("rn", ddl::rename_repo("ghost", "phantom"));
-    let err = exec_err(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let err = exec_err(&shamir, b.try_build().expect("batch request encoding")).await;
     assert!(
         matches!(err, BatchError::QueryError { .. }),
         "expected QueryError for source-absent, got {:?}",

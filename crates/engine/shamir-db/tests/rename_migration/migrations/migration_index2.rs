@@ -72,11 +72,7 @@ async fn migration_preserves_fts_index() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
@@ -120,11 +116,7 @@ async fn migration_preserves_fts_index() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(3);
@@ -136,11 +128,7 @@ async fn migration_preserves_fts_index() {
             .fts("body", "hello world", "and"),
     )
     .unwrap();
-    let src_resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let src_resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     let src_records = &src_resp.results[&OpSlot(0)].records;
     assert_eq!(
         src_records.len(),
@@ -163,11 +151,7 @@ async fn migration_preserves_fts_index() {
             .build()
             .expect("build StartMigration"),
     );
-    let mig = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let mig = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     let migration_id = crate::admin_str::admin_get_str(&mig.results[&OpSlot(0)].records[0], 0)
         .expect("migration_id must be a string")
         .to_string();
@@ -181,11 +165,7 @@ async fn migration_preserves_fts_index() {
             .build()
             .expect("build CommitMigration"),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(6);
@@ -198,11 +178,7 @@ async fn migration_preserves_fts_index() {
             .fts("body", "hello world", "and"),
     )
     .unwrap();
-    let dst_resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let dst_resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     let dst_records = &dst_resp.results[&OpSlot(0)].records;
     assert_eq!(
         dst_records.len(),
@@ -240,11 +216,7 @@ async fn migration_preserves_functional_index() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
@@ -280,11 +252,7 @@ async fn migration_preserves_functional_index() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(3);
@@ -305,11 +273,7 @@ async fn migration_preserves_functional_index() {
             ),
     )
     .unwrap();
-    let src_resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let src_resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     let src_count = src_resp.results[&OpSlot(0)].records.len();
     assert_eq!(src_count, 2, "src functional: expected 2");
 
@@ -323,11 +287,7 @@ async fn migration_preserves_functional_index() {
             .build()
             .expect("build StartMigration"),
     );
-    let mig = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let mig = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     let migration_id = crate::admin_str::admin_get_str(&mig.results[&OpSlot(0)].records[0], 0)
         .expect("migration_id must be a string")
         .to_string();
@@ -341,11 +301,7 @@ async fn migration_preserves_functional_index() {
             .build()
             .expect("build CommitMigration"),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(6);
@@ -368,11 +324,7 @@ async fn migration_preserves_functional_index() {
             ),
     )
     .unwrap();
-    let dst_resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let dst_resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     assert_eq!(dst_resp.results[&OpSlot(0)].records.len(), src_count);
 }
 
@@ -397,11 +349,7 @@ async fn migration_preserves_vector_index() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
@@ -460,11 +408,7 @@ async fn migration_preserves_vector_index() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(3);
@@ -484,11 +428,7 @@ async fn migration_preserves_vector_index() {
             ),
     )
     .unwrap();
-    let src_resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let src_resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     let src_records = &src_resp.results[&OpSlot(0)].records;
     assert_eq!(src_records.len(), 3);
     let src_label_strs: Vec<String> = src_records
@@ -516,11 +456,7 @@ async fn migration_preserves_vector_index() {
             .build()
             .expect("build StartMigration"),
     );
-    let mig = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let mig = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     let migration_id = crate::admin_str::admin_get_str(&mig.results[&OpSlot(0)].records[0], 0)
         .expect("migration_id must be a string")
         .to_string();
@@ -534,11 +470,7 @@ async fn migration_preserves_vector_index() {
             .build()
             .expect("build CommitMigration"),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(6);
@@ -561,11 +493,7 @@ async fn migration_preserves_vector_index() {
             ),
     )
     .unwrap();
-    let dst_resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let dst_resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     let dst_records = &dst_resp.results[&OpSlot(0)].records;
     assert_eq!(dst_records.len(), 3);
     let dst_label_strs: Vec<String> = dst_records
@@ -632,13 +560,7 @@ async fn assert_committed_crash_retry(seed_marker: bool) {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, batch.try_build().expect("batch request encoding")).await;
     let mut batch = Batch::new();
     batch.start_migration(
         "migration",
@@ -648,13 +570,7 @@ async fn assert_committed_crash_retry(seed_marker: bool) {
             .build()
             .expect("build StartMigration"),
     );
-    let response = exec_built(
-        &shamir,
-        batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await;
+    let response = exec_built(&shamir, batch.try_build().expect("batch request encoding")).await;
     let id = crate::admin_str::admin_get_str(&response.results[&OpSlot(0)].records[0], 0)
         .unwrap()
         .to_string();
@@ -734,13 +650,7 @@ async fn assert_committed_crash_retry(seed_marker: bool) {
             .build()
             .expect("build CommitMigration"),
     );
-    exec_built(
-        &shamir,
-        batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, batch.try_build().expect("batch request encoding")).await;
     assert_eq!(rebuilt.finalisation_progress().await.unwrap(), 2);
     assert!(shamir.active_migrations().is_empty());
     assert_eq!(mvcc.version_of(key.as_ref()), version);
@@ -763,13 +673,7 @@ async fn assert_committed_crash_retry(seed_marker: bool) {
     assert_eq!(ranked.sum_doc_len(), 2);
     // Crash after both markers, before cleanup (empty active map); retry
     // must recover the receipt and skip both completed collaborators.
-    exec_built(
-        &shamir,
-        batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, batch.try_build().expect("batch request encoding")).await;
     assert!(shamir.active_migrations().is_empty());
     assert_eq!(ranked.doc_count(), 1);
     assert_eq!(mvcc.version_of(key.as_ref()), version);
@@ -784,13 +688,7 @@ async fn assert_committed_crash_retry(seed_marker: bool) {
                 .fts("body", "rust", "and"),
         )
         .unwrap();
-    let response = exec_built(
-        &shamir,
-        query
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await;
+    let response = exec_built(&shamir, query.try_build().expect("batch request encoding")).await;
     assert_eq!(response.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
         response.results[&OpSlot(0)]

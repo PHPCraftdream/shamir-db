@@ -26,7 +26,7 @@ async fn apply_on_other_db(
 ) -> Result<QueryValue, BatchError> {
     let mut batch = Batch::new();
     batch.op("apply", apply_application_schema_migration(request));
-    let request = batch.to_request_via_msgpack().unwrap();
+    let request = batch.try_build().unwrap();
     let response = bounded(
         "execute on other database",
         db.execute_as(OWNER, OTHER_DB, &request),

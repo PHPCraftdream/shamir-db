@@ -99,7 +99,7 @@ impl ShamirFunction for RunBatchProc {
         )
         .unwrap();
 
-        let req: BatchRequest = b.to_request_via_msgpack().expect("batch request encoding");
+        let req: BatchRequest = b.try_build().expect("batch request encoding");
         let bytes = wire_encode(&req)
             .map_err(|e| FunctionError::Compute(format!("encode BatchRequest: {e}")))?;
 
@@ -258,7 +258,7 @@ impl ShamirFunction for GatewayExecuteProc {
         }
 
         let req: BatchRequest = request
-            .to_request_via_msgpack()
+            .try_build()
             .map_err(|e| FunctionError::Compute(format!("encode BatchRequest: {e}")))?;
         let bytes = wire_encode(&req)
             .map_err(|e| FunctionError::Compute(format!("encode BatchRequest: {e}")))?;
@@ -301,9 +301,7 @@ async fn setup_shamir_with_items() -> ShamirDb {
     shamir
         .execute(
             "testdb",
-            &setup
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &setup.try_build().expect("batch request encoding"),
         )
         .await
         .expect("create items table");
@@ -323,9 +321,7 @@ async fn setup_shamir_with_hot_items() -> ShamirDb {
     shamir
         .execute(
             "testdb",
-            &setup
-                .to_request_via_msgpack()
-                .expect("hot repository request"),
+            &setup.try_build().expect("hot repository request"),
         )
         .await
         .expect("create hot repository and items table");
@@ -339,9 +335,7 @@ async fn invoke_native(shamir: &ShamirDb, name: &str) -> Result<BatchResponse, B
     shamir
         .execute(
             "testdb",
-            &request
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &request.try_build().expect("batch request encoding"),
         )
         .await
 }
@@ -454,12 +448,7 @@ async fn db_gateway_execute_refuses_call_buried_in_batch_before_write_dispatch()
     read.scopes([scope.1.clone()]);
     read.query("rows", Query::from("items").unwrap_build());
     let response = shamir
-        .execute(
-            "testdb",
-            &read
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
-        )
+        .execute("testdb", &read.try_build().expect("batch request encoding"))
         .await
         .expect("read items after refusal");
     assert!(
@@ -572,7 +561,7 @@ async fn db_gateway_execute_refuses_transactional_cross_repo_before_any_write() 
         .execute(
             "testdb",
             &main_read
-                .to_request_via_msgpack()
+                .try_build()
                 .expect("main repository verification request"),
         )
         .await
@@ -591,7 +580,7 @@ async fn db_gateway_execute_refuses_transactional_cross_repo_before_any_write() 
         .execute(
             "testdb",
             &hot_read
-                .to_request_via_msgpack()
+                .try_build()
                 .expect("hot repository verification request"),
         )
         .await
@@ -625,9 +614,7 @@ async fn db_gateway_execute_returns_correct_batch_response() {
     shamir
         .execute(
             "testdb",
-            &setup
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &setup.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -644,12 +631,7 @@ async fn db_gateway_execute_returns_correct_batch_response() {
     )
     .unwrap();
     shamir
-        .execute(
-            "testdb",
-            &seed
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
-        )
+        .execute("testdb", &seed.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -678,10 +660,7 @@ async fn db_gateway_execute_returns_correct_batch_response() {
         [] as [shamir_query_types::filter::FilterValue; 0],
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 

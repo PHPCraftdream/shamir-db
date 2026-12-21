@@ -70,7 +70,7 @@ async fn buffered_commit_survives_graceful_flush_all() {
             &*rs.resolver,
         )
         .expect("fixture insert build");
-        let insert = b.to_request_via_msgpack().expect("batch request encoding");
+        let insert = b.try_build().expect("batch request encoding");
         let resp = shamir.execute("appdb", &insert).await.unwrap();
         assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
@@ -95,7 +95,7 @@ async fn buffered_commit_survives_graceful_flush_all() {
         Query::with_repo("data", "items").with_scope(std::rc::Rc::clone(&rs.resolver)),
     )
     .expect("fixture query build");
-    let read = b.to_request_via_msgpack().expect("batch request encoding");
+    let read = b.try_build().expect("batch request encoding");
     let resp = shamir.execute("appdb", &read).await.unwrap();
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
@@ -132,7 +132,7 @@ async fn flush_all_is_safe_on_in_memory_home() {
         &*rs.resolver,
     )
     .expect("fixture insert build");
-    let insert = b.to_request_via_msgpack().expect("batch request encoding");
+    let insert = b.try_build().expect("batch request encoding");
     let resp = shamir.execute("testdb", &insert).await.unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 

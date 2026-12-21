@@ -44,9 +44,7 @@ async fn rv_collections_da7d2cd3_builder_insert_cap_is_validated_before_decode()
         .build(&field_dict())
         .expect("insert builds");
     batch.op("insert", insert);
-    let batch_request = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let batch_request = batch.try_build().expect("batch request encoding");
     let bytes = wire_encode(&DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "prod".into(),

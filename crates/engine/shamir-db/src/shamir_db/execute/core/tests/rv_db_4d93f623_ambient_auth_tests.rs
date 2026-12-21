@@ -50,9 +50,7 @@ async fn ordinary_empty_batch_response_never_contains_dictionary_entries() {
 
     let mut batch = Batch::new();
     batch.id(0);
-    let mut request = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let mut request = batch.try_build().expect("batch request encoding");
     request.interner_epochs.insert("secret".into(), 0);
 
     // Positive control: database and store both permit this actor.

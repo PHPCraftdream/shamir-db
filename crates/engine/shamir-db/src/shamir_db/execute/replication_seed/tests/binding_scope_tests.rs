@@ -86,10 +86,7 @@ async fn seed_row(shamir: &ShamirDb, db: &str, repo: &str, name: &str) {
     )
     .expect("fixture insert build");
     shamir
-        .execute(
-            db,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db, &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 }
@@ -114,10 +111,7 @@ async fn read_users(db_handle: &ShamirDb, db: &str, repo: &str) -> Result<QueryV
     )
     .expect("fixture query build");
     let resp = db_handle
-        .execute(
-            db,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db, &b.try_build().expect("batch request encoding"))
         .await?;
     let Some(rec) = resp.results[&OpSlot(0)].records.first() else {
         // The op served no records: an empty table legitimately serves zero
@@ -145,10 +139,7 @@ async fn quarantine(shamir: &ShamirDb, sub: &str, profile: &str, destinations: &
     b.op("profile", builder);
     b.op("sub", subscription(sub, "tcp://peer:9000", "pub", profile));
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     shamir
@@ -373,10 +364,7 @@ async fn binding_scope_overlap_clearing_through_real_reseed_resume() {
     b.try_op("alt", alter_subscription("sub1").resume())
         .unwrap();
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -415,10 +403,7 @@ async fn binding_scope_resume_removes_quarantine_marker_durably() {
     b.id(3);
     b.try_op("alt", alter_subscription("sub").resume()).unwrap();
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -483,10 +468,7 @@ async fn binding_scope_resume_marker_removal_survives_reopen() {
         b.id(3);
         b.try_op("alt", alter_subscription("sub").resume()).unwrap();
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
     }
@@ -650,9 +632,7 @@ async fn resume_releases_stale_same_name_claim_after_recovery() {
     shamir
         .execute(
             "testdb",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &batch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -718,10 +698,7 @@ async fn set_profile_alone_preserves_complete_row_through_reopen() {
             subscription("sub", "tcp://peer:9000", "pub", "prof_a"),
         );
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
         before = super::super::catalogue::rows(&shamir, "subscriptions")
@@ -743,9 +720,7 @@ async fn set_profile_alone_preserves_complete_row_through_reopen() {
         shamir
             .execute(
                 "testdb",
-                &change
-                    .to_request_via_msgpack()
-                    .expect("batch request encoding"),
+                &change.try_build().expect("batch request encoding"),
             )
             .await
             .unwrap();
@@ -828,10 +803,7 @@ async fn pause_and_set_profile_persist_exact_durable_row() {
             subscription("sub", "tcp://peer:9000", "pub", "prof_a"),
         );
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
 
@@ -841,10 +813,7 @@ async fn pause_and_set_profile_persist_exact_durable_row() {
         b.try_op("alt", alter_subscription("sub").set_profile("prof_b"))
             .unwrap();
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
         let rows = super::super::catalogue::rows(&shamir, "subscriptions")
@@ -864,10 +833,7 @@ async fn pause_and_set_profile_persist_exact_durable_row() {
         b.id(4);
         b.try_op("alt", alter_subscription("sub").pause()).unwrap();
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
         let rows = super::super::catalogue::rows(&shamir, "subscriptions")

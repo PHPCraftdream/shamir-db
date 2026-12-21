@@ -62,7 +62,7 @@ fn rv_query_builder_ee1751fb_returns_build_error_instead_of_panicking() {
     batch.try_query("duplicate", Query::from("second")).unwrap();
 
     assert!(matches!(
-        batch.to_request_via_msgpack(),
+        batch.try_build(),
         Err(BuildError::DuplicateAlias { alias }) if alias == "duplicate"
     ));
 }
@@ -81,7 +81,7 @@ fn round_trip_matches_build() {
     );
 
     let via_build = b.build();
-    let via_msgpack = b.to_request_via_msgpack().unwrap();
+    let via_msgpack = b.try_build().unwrap();
     assert_eq!(via_build, via_msgpack);
 }
 
@@ -95,7 +95,7 @@ fn named_batch_with_options_survives_round_trip() {
     b.try_query("q", Query::from("items")).unwrap();
 
     let via_build = b.build();
-    let via_msgpack = b.to_request_via_msgpack().unwrap();
+    let via_msgpack = b.try_build().unwrap();
     assert_eq!(via_build, via_msgpack);
 }
 
@@ -105,6 +105,6 @@ fn empty_batch_round_trips() {
     let b = Batch::new();
 
     let via_build = b.build();
-    let via_msgpack = b.to_request_via_msgpack().unwrap();
+    let via_msgpack = b.try_build().unwrap();
     assert_eq!(via_build, via_msgpack);
 }

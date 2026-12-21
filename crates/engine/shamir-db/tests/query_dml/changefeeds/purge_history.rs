@@ -81,10 +81,7 @@ async fn insert_record(shamir: &ShamirDb, db: &str, table: &str, name: &str) {
     )
     .unwrap();
     shamir
-        .execute(
-            db,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db, &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 }
@@ -109,10 +106,7 @@ async fn update_record(shamir: &ShamirDb, db: &str, table: &str, name: &str, new
     )
     .unwrap();
     shamir
-        .execute(
-            db,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db, &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 }
@@ -177,10 +171,7 @@ async fn purge_older_than_age_removes_old_versions() {
             .expect("build PurgeHistory"),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -261,10 +252,7 @@ async fn purge_older_than_absolute_timestamp() {
             .expect("build PurgeHistory"),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -378,10 +366,7 @@ async fn purge_denied_without_permission() {
     );
     b.after(&chmod_h, &chown_h);
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -399,7 +384,7 @@ async fn purge_denied_without_permission() {
         .execute_as(
             Actor::User(999),
             "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+            &b.try_build().expect("batch request encoding"),
         )
         .await
         .expect_err("User(999) must be denied PurgeHistory");

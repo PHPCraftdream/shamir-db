@@ -47,13 +47,10 @@ async fn try_insert_autocommit(
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
-    db.execute(
-        db_name,
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+    db.execute(db_name, &b.try_build().expect("batch request encoding"))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tokio::test]
@@ -68,12 +65,9 @@ async fn fk_autocommit_accepts_existing_rejects_missing() {
         "cr",
         ddl::create_repo("main").tables(["departments", "employees"]),
     );
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Index on departments.dept_id (required for FK).
     let idx_scope = field_scope(&db, "testdb", "main", &["dept_id"]).await;
@@ -87,12 +81,9 @@ async fn fk_autocommit_accepts_existing_rejects_missing() {
             .build(idx_scope.resolver.as_ref())
             .expect("build create_index"),
     );
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Insert a valid parent row via autocommit.
     let parent = try_insert_autocommit(
@@ -130,12 +121,9 @@ async fn fk_autocommit_accepts_existing_rejects_missing() {
     b.id(3);
     b.scopes([scope.scope.clone()]);
     b.set_table_schema("ss", ddl::set_table_schema("employees").rules(rules));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Valid: dept_id=100 exists in parent — inserted via plain AUTOCOMMIT
     // batch (no BeginTx/CommitTx). Before the F-28 Step 1 fix this was

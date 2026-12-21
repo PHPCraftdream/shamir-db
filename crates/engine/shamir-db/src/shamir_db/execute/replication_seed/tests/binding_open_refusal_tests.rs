@@ -259,7 +259,7 @@ async fn binding_cancellation_dropped_at_final_write_boundary_leaves_pending_dur
     let mut b = Batch::new();
     b.id(2);
     b.op("sub", subscription("sub", "tcp://peer:9000", "pub", "prof"));
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let mut create = Box::pin(shamir.execute("testdb", &request));
     let mut wait = Box::pin(shamir.final_write_arrived.notified());
     // Biased order polls `wait` first, so the seam's notify_one cannot be

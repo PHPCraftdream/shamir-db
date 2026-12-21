@@ -89,7 +89,7 @@ fn status_op(identity: DatabaseIdentity) -> shamir_query_types::batch::BatchOp {
 async fn run_status(db: &ShamirDb, identity: DatabaseIdentity) -> QueryValue {
     let mut b = Batch::new();
     b.op("status", status_op(identity));
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute("testdb", &request).await.unwrap();
     super::super::helpers::reply_value(&response.results[&OpSlot(0)].records[0])
 }
@@ -289,7 +289,7 @@ async fn status_refuses_a_journal_whose_stored_body_no_longer_matches_its_checks
 
     let mut b = Batch::new();
     b.op("status", status_op(identity));
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let error = db
         .execute("testdb", &request)
         .await
@@ -337,7 +337,7 @@ async fn status_requires_database_read() {
 
     let mut b = Batch::new();
     b.op("status", status_op(identity));
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
 
     // A user with no grant is refused.
     let denied = db

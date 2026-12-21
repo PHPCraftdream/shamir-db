@@ -38,9 +38,7 @@ async fn describe_repo_receipt(db: &ShamirDb, name: &str) -> DescribeRepoReceipt
     let response = db
         .execute(
             "testdb",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &batch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap_or_else(|e| panic!("describe of '{name}' must succeed, got {e}"));
@@ -73,9 +71,7 @@ async fn alter_repo_receipt(db: &ShamirDb, batch: Batch) -> AlterRepoDurabilityR
     let response = db
         .execute(
             "testdb",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &batch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap_or_else(|e| panic!("the ALTER must succeed and echo its receipt, got {e}"));
@@ -181,9 +177,7 @@ async fn create_with_override_describe_and_restart_reload() {
     );
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -193,9 +187,7 @@ async fn create_with_override_describe_and_restart_reload() {
     batch.create_repo("create_plain", ddl::create_repo("plain"));
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -263,9 +255,7 @@ async fn alter_live_swaps_and_merges_open_repo_policy() {
     batch.create_repo("create", ddl::create_repo("r1"));
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -339,9 +329,7 @@ async fn invalid_create_overrides_leave_no_repo() {
         let error = db
             .execute(
                 "testdb",
-                &batch
-                    .to_request_via_msgpack()
-                    .expect("batch request encoding"),
+                &batch.try_build().expect("batch request encoding"),
             )
             .await
             .unwrap_err();
@@ -359,9 +347,7 @@ async fn invalid_create_overrides_leave_no_repo() {
     );
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -377,9 +363,7 @@ async fn invalid_alter_has_no_effect_on_live_policy_or_record() {
     batch.create_repo("create", ddl::create_repo("r1"));
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -394,9 +378,7 @@ async fn invalid_alter_has_no_effect_on_live_policy_or_record() {
     let error = db
         .execute(
             "testdb",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &batch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap_err();
@@ -415,9 +397,7 @@ async fn alter_repo_requires_write_permission() {
     batch.create_repo("create", ddl::create_repo("r1"));
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -432,9 +412,7 @@ async fn alter_repo_requires_write_permission() {
         .execute_as(
             Actor::User(999),
             "testdb",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &batch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap_err();
@@ -477,9 +455,7 @@ async fn alter_and_describe_missing_repo_refused() {
     assert!(db
         .execute(
             "testdb",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding")
+            &batch.try_build().expect("batch request encoding")
         )
         .await
         .is_err());
@@ -490,9 +466,7 @@ async fn alter_and_describe_missing_repo_refused() {
     assert!(db
         .execute(
             "testdb",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding")
+            &batch.try_build().expect("batch request encoding")
         )
         .await
         .is_err());
@@ -513,9 +487,7 @@ async fn in_memory_override_is_stored_but_not_effective_for_wal() {
     );
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -564,9 +536,7 @@ async fn hybrid_repo_accepts_durability_override() {
     );
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -623,9 +593,7 @@ async fn alter_repo_synced_commit_has_recoverable_prefix_after_return() {
     batch.create_repo("create", ddl::create_repo("r1").engine("fjall"));
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -652,9 +620,7 @@ async fn alter_repo_synced_commit_has_recoverable_prefix_after_return() {
     create_items.create_table("create_items", ddl::create_table("items").repo("r1"));
     db.execute(
         "testdb",
-        &create_items
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &create_items.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -672,9 +638,7 @@ async fn alter_repo_synced_commit_has_recoverable_prefix_after_return() {
     );
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -713,9 +677,7 @@ async fn direct_record_only_update_does_not_live_swap_policy() {
     batch.create_repo("create", ddl::create_repo("r1"));
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -757,9 +719,7 @@ async fn concurrent_alters_preserve_both_patches() {
     batch.create_repo("create", ddl::create_repo("r1"));
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .unwrap();
@@ -776,12 +736,8 @@ async fn concurrent_alters_preserve_both_patches() {
         "alter_retention",
         ddl::alter_repo("r1").durability(Some(big_retention_override())),
     );
-    let tier_request = tier_batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
-    let retention_request = retention_batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let tier_request = tier_batch.try_build().expect("batch request encoding");
+    let retention_request = retention_batch.try_build().expect("batch request encoding");
     db.execute("testdb", &tier_request).await.unwrap();
     db.execute("testdb", &retention_request).await.unwrap();
     // Both ALTERs persist and echo their typed id-15 receipts; each one

@@ -51,7 +51,7 @@ async fn admin(db: &ShamirDb, serving: &str, op: BatchOp) -> Result<QueryValue, 
 async fn admin_typed(db: &ShamirDb, serving: &str, op: BatchOp) -> TypedReplyDto {
     let mut b = Batch::new();
     b.op("admin", op);
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = bounded(db.execute(serving, &request))
         .await
         .unwrap_or_else(|e| panic!("typed admin op must succeed: {e}"));
@@ -73,7 +73,7 @@ async fn admin_typed(db: &ShamirDb, serving: &str, op: BatchOp) -> TypedReplyDto
 async fn admin_access_ack(db: &ShamirDb, serving: &str, op: BatchOp) {
     let mut b = Batch::new();
     b.op("admin", op);
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = bounded(db.execute(serving, &request))
         .await
         .unwrap_or_else(|e| panic!("access mutation must be admitted: {e}"));
@@ -96,7 +96,7 @@ async fn admin_access_ack(db: &ShamirDb, serving: &str, op: BatchOp) {
 }
 
 async fn execute(db: &ShamirDb, serving: &str, batch: &Batch) -> Result<BatchResponse, BatchError> {
-    let request = batch.to_request_via_msgpack().unwrap();
+    let request = batch.try_build().unwrap();
     bounded(db.execute(serving, &request)).await
 }
 
@@ -816,7 +816,7 @@ fn same_target_ddl_refuses_transactional_and_interactive_transactions_before_fir
             batch.op("create_c", ddl::create_db(&fresh).build());
             let leaf = batch.op("drop_b", drop_db(SERVING, false));
             let leaf_alias = leaf.slot().to_string();
-            let request = batch.to_request_via_msgpack().unwrap();
+            let request = batch.try_build().unwrap();
             let error = bounded(db.tx_execute(SERVING, &request, &mut tx))
                 .await
                 .expect_err("interactive tx execute of a same-target write must refuse");

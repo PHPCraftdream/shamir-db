@@ -37,7 +37,7 @@ async fn commit_one(shamir: &ShamirDb, db: &str, repo: &str, table: &str) -> u64
         &*rs.resolver,
     )
     .expect("fixture insert build");
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = shamir.execute(db, &req).await.unwrap();
     resp.transaction
         .and_then(|t| t.commit_version)

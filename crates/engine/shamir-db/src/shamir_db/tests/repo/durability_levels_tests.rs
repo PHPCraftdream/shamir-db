@@ -72,7 +72,7 @@ async fn synced_batch_survives_immediate_drop() {
             &*rs.resolver,
         )
         .expect("fixture insert build");
-        let insert = b.to_request_via_msgpack().expect("batch request encoding");
+        let insert = b.try_build().expect("batch request encoding");
         let resp = shamir.execute("appdb", &insert).await.unwrap();
         assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
@@ -91,7 +91,7 @@ async fn synced_batch_survives_immediate_drop() {
         Query::with_repo("data", "items").with_scope(std::rc::Rc::clone(&rs.resolver)),
     )
     .expect("fixture query build");
-    let read = b.to_request_via_msgpack().expect("batch request encoding");
+    let read = b.try_build().expect("batch request encoding");
     let resp = shamir.execute("appdb", &read).await.unwrap();
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1, "synced batch must survive immediate drop");
@@ -143,7 +143,7 @@ async fn buffered_batch_executes_successfully() {
         &*rs.resolver,
     )
     .expect("fixture insert build");
-    let insert = b.to_request_via_msgpack().expect("batch request encoding");
+    let insert = b.try_build().expect("batch request encoding");
     let resp = shamir.execute("appdb", &insert).await.unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     let ins_row = crate::shamir_db::dict_scope::served_row(

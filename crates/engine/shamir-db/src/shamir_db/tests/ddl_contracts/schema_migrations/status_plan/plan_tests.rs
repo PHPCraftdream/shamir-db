@@ -153,7 +153,7 @@ async fn run_plan(
 ) -> Result<QueryValue, crate::query::batch::BatchError> {
     let mut b = Batch::new();
     b.op("plan", application_schema_plan(request));
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute("testdb", &request).await?;
     Ok(super::super::helpers::reply_value(
         &response.results[&OpSlot(0)].records[0],
@@ -209,7 +209,7 @@ async fn plan_requires_manage_and_is_refused_with_read_only() {
     .unwrap();
     let mut denied_batch = Batch::new();
     denied_batch.op("plan", application_schema_plan(request.clone()));
-    let denied_request = denied_batch.to_request_via_msgpack().unwrap();
+    let denied_request = denied_batch.try_build().unwrap();
     let denied = db
         .execute_as(Actor::User(8), "testdb", &denied_request)
         .await
@@ -233,7 +233,7 @@ async fn plan_requires_manage_and_is_refused_with_read_only() {
     .unwrap();
     let mut allowed_batch = Batch::new();
     allowed_batch.op("plan", application_schema_plan(request));
-    let allowed_request = allowed_batch.to_request_via_msgpack().unwrap();
+    let allowed_request = allowed_batch.try_build().unwrap();
     db.execute_as(Actor::User(7), "testdb", &allowed_request)
         .await
         .expect("the owner holds Manage and plan is admitted");
@@ -551,7 +551,7 @@ async fn lifecycle_reserved_validator_holder_is_in_progress_for_status_plan_and_
     .unwrap();
     let mut create_table = Batch::new();
     create_table.op("table", ddl::create_table("sentinel").repo("main").build());
-    db.execute("testdb", &create_table.to_request_via_msgpack().unwrap())
+    db.execute("testdb", &create_table.try_build().unwrap())
         .await
         .unwrap();
     let wasm = wat::parse_str(
@@ -838,7 +838,7 @@ async fn run_status(db: &ShamirDb, identity: DatabaseIdentity) -> QueryValue {
             },
         }),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute("testdb", &request).await.unwrap();
     super::super::helpers::reply_value(&response.results[&OpSlot(0)].records[0])
 }
@@ -854,7 +854,7 @@ async fn run_apply(
         "apply",
         shamir_query_builder::apply_application_schema_migration(request),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute("testdb", &request).await?;
     Ok(super::super::helpers::reply_value(
         &response.results[&OpSlot(0)].records[0],

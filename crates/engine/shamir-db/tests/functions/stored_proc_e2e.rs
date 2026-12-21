@@ -281,10 +281,7 @@ async fn call_returns_object() {
         [FilterValue::from(10_i64), FilterValue::from(32_i64)],
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap_or_else(|e| panic!("a registered map return must decode, got {e}"));
 
@@ -321,10 +318,7 @@ async fn call_map_unregistered_key_refused_with_unknown_field_id() {
         [FilterValue::from(10_i64), FilterValue::from(32_i64)],
     );
     let error = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .expect_err("an unregistered map key must be refused");
     assert_eq!(
@@ -355,10 +349,7 @@ async fn call_returns_array() {
         ],
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -385,10 +376,7 @@ async fn call_returns_scalar() {
     // Exercises the q!(call ...) macro on the e2e path (scalar return).
     b.call("result", "forty_two", [] as [FilterValue; 0]);
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -410,10 +398,7 @@ async fn call_returns_null() {
     b.id(3);
     b.call("result", "null_fn", [] as [FilterValue; 0]);
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -447,10 +432,7 @@ async fn setup_with_secrets() -> ShamirDb {
             .tables(["secrets"]),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -479,12 +461,7 @@ async fn setup_with_secrets() -> ShamirDb {
     )
     .unwrap();
     shamir
-        .execute(
-            "testdb",
-            &seed
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
-        )
+        .execute("testdb", &seed.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -534,7 +511,7 @@ async fn setuid_call_lets_stranger_read_via_owner() {
         .execute_as(
             user_b.clone(),
             "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+            &b.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -575,7 +552,7 @@ async fn without_setuid_call_is_denied() {
         .execute_as(
             user_b.clone(),
             "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+            &b.try_build().expect("batch request encoding"),
         )
         .await;
 
@@ -671,9 +648,7 @@ async fn phase2_params_from_read_ref() {
     shamir
         .execute(
             "testdb",
-            &setup
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &setup.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -692,12 +667,7 @@ async fn phase2_params_from_read_ref() {
     )
     .unwrap();
     shamir
-        .execute(
-            "testdb",
-            &seed
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
-        )
+        .execute("testdb", &seed.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -728,10 +698,7 @@ async fn phase2_params_from_read_ref() {
         .unwrap()],
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -798,10 +765,7 @@ async fn phase2_params_from_call_ref() {
         [qref(0, scope.resolver.as_ref(), [NavStepInput::Index(0)]).unwrap()],
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -849,9 +813,7 @@ async fn phase2_call_result_as_read_filter_ref() {
     shamir
         .execute(
             "testdb",
-            &setup
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &setup.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -871,12 +833,7 @@ async fn phase2_call_result_as_read_filter_ref() {
     )
     .unwrap();
     shamir
-        .execute(
-            "testdb",
-            &seed
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
-        )
+        .execute("testdb", &seed.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -897,10 +854,7 @@ async fn phase2_call_result_as_read_filter_ref() {
     )
     .unwrap();
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 

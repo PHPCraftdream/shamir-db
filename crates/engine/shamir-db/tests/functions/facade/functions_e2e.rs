@@ -54,10 +54,7 @@ async fn setup() -> ShamirDb {
             .tables(["users"]),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     shamir
@@ -117,9 +114,7 @@ async fn seed_users(shamir: &ShamirDb) -> RepoScope {
             scope.resolver.as_ref(),
         )
         .unwrap();
-    let insert_batch = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let insert_batch = batch.try_build().expect("batch request encoding");
     shamir.execute("testdb", &insert_batch).await.unwrap();
     scope
 }
@@ -142,9 +137,7 @@ async fn e2e_computed_value_persisted_on_insert() {
                 .where_eq("name", "alice"),
         )
         .unwrap();
-    let read = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let read = batch.try_build().expect("batch request encoding");
 
     let resp = shamir.execute("testdb", &read).await.unwrap();
     let recs = &resp.results[&OpSlot(0)].records;
@@ -177,9 +170,7 @@ async fn e2e_filter_with_fn_call() {
                 .where_eq("name", func("strings/lower", [lit("ALICE")])),
         )
         .unwrap();
-    let read = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let read = batch.try_build().expect("batch request encoding");
 
     let resp = shamir.execute("testdb", &read).await.unwrap();
     let recs = &resp.results[&OpSlot(0)].records;
@@ -213,9 +204,7 @@ async fn e2e_group_by_library_aggregate() {
                 .group_by("city"),
         )
         .unwrap();
-    let read = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let read = batch.try_build().expect("batch request encoding");
 
     let resp = shamir.execute("testdb", &read).await.unwrap();
     let groups = &resp.results[&OpSlot(0)].records;
@@ -256,9 +245,7 @@ async fn e2e_select_scalar_function() {
                 .where_eq("name", "alice"),
         )
         .unwrap();
-    let read = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let read = batch.try_build().expect("batch request encoding");
 
     let resp = shamir.execute("testdb", &read).await.unwrap();
     let recs = &resp.results[&OpSlot(0)].records;

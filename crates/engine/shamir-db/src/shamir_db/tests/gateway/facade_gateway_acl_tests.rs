@@ -72,7 +72,7 @@ async fn execute_as_user_denied_on_restricted_database() {
     b.scopes([rs.scope]);
     b.try_query("r", Query::from("items").with_scope(rs.resolver))
         .expect("fixture query build");
-    let read_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let read_req = b.try_build().expect("batch request encoding");
 
     // System bypasses — must succeed.
     assert!(
@@ -139,7 +139,7 @@ async fn execute_as_user_denied_on_restricted_table() {
     b.scopes([rs.scope]);
     b.try_query("r", Query::from("items").with_scope(rs.resolver))
         .expect("fixture query build");
-    let read_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let read_req = b.try_build().expect("batch request encoding");
 
     // System bypasses.
     assert!(

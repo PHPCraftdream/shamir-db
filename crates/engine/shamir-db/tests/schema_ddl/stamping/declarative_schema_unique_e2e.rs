@@ -82,10 +82,7 @@ async fn exec_set_schema(
     }
     b.set_table_schema(alias, builder);
     let resp = db
-        .execute(
-            db_name,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db_name, &b.try_build().expect("batch request encoding"))
         .await
         .map_err(|e| e.to_string())?;
     Ok(crate::record_names::schema_mutation_receipt(
@@ -117,10 +114,7 @@ async fn try_insert_tx(
     )
     .unwrap();
     let resp = db
-        .execute(
-            db_name,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db_name, &b.try_build().expect("batch request encoding"))
         .await
         .map_err(|e| e.to_string())?;
 
@@ -169,10 +163,7 @@ async fn try_insert_tx_two_stmts(
     )
     .unwrap();
     let resp = db
-        .execute(
-            db_name,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db_name, &b.try_build().expect("batch request encoding"))
         .await
         .map_err(|e| e.to_string())?;
 
@@ -213,12 +204,9 @@ async fn try_insert_autocommit(
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
-    db.execute(
-        db_name,
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    db.execute(db_name, &b.try_build().expect("batch request encoding"))
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -246,12 +234,9 @@ async fn seed_with_index(db: &ShamirDb) {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("main").tables(["users"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Create an index on users.email.
     let scope = field_scope(db, "testdb", "main", &["email"]).await;
@@ -265,12 +250,9 @@ async fn seed_with_index(db: &ShamirDb) {
             .build(scope.resolver.as_ref())
             .expect("build create_index"),
     );
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -365,12 +347,9 @@ async fn unique_without_index_rejected_at_ddl() {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("main").tables(["users"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Try to set unique schema without an index on the field.
     let result = exec_set_schema(
@@ -683,10 +662,7 @@ async fn unique_update_skip_if_unchanged() {
     )
     .unwrap();
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .map_err(|e| e.to_string());
 
@@ -786,12 +762,9 @@ async fn unique_bare_index_without_rule_rejects_duplicate() {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("main").tables(["items"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Create a UNIQUE index on items.sku — but do NOT set a schema unique
     // rule (no set_table_schema call at all).
@@ -808,10 +781,7 @@ async fn unique_bare_index_without_rule_rejects_duplicate() {
             .expect("build create_index"),
     );
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await;
     assert!(
         resp.is_ok(),

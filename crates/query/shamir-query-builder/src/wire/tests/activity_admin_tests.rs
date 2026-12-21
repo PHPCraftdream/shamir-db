@@ -69,9 +69,7 @@ fn list_activity_round_trips_via_msgpack_batch() {
     b.op("activity", list_activity(request.clone()));
 
     let via_build = b.build();
-    let via_msgpack = b
-        .to_request_via_msgpack()
-        .expect("batch encodes and decodes");
+    let via_msgpack = b.try_build().expect("batch encodes and decodes");
     assert_eq!(via_build, via_msgpack, "round trip preserves the batch");
 
     let entry = via_msgpack
@@ -133,7 +131,7 @@ fn cancel_request_builds_one_typed_nontransactional_operation() {
     builder.op("cancel_request", cancel_request(id));
 
     let built = builder.build();
-    let decoded = builder.to_request_via_msgpack().expect("batch round trip");
+    let decoded = builder.try_build().expect("batch round trip");
     assert_eq!(built, decoded);
     assert!(!decoded.transactional);
     assert_eq!(decoded.queries.len(), 1);
@@ -178,7 +176,7 @@ fn cancel_tx_builds_one_typed_nontransactional_operation() {
     builder.op("cancel_tx", cancel_tx(42));
 
     let built = builder.build();
-    let decoded = builder.to_request_via_msgpack().expect("batch round trip");
+    let decoded = builder.try_build().expect("batch round trip");
     assert_eq!(built, decoded);
     assert!(!decoded.transactional);
     assert_eq!(decoded.queries.len(), 1);
@@ -192,7 +190,7 @@ fn cancel_cursor_admin_builds_one_typed_nontransactional_operation() {
     builder.op("cancel_cursor_admin", cancel_cursor_admin(CursorId(9)));
 
     let built = builder.build();
-    let decoded = builder.to_request_via_msgpack().expect("batch round trip");
+    let decoded = builder.try_build().expect("batch round trip");
     assert_eq!(built, decoded);
     assert!(!decoded.transactional);
     assert_eq!(decoded.queries.len(), 1);

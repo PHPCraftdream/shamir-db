@@ -63,11 +63,7 @@ async fn create_table(shamir: &ShamirDb, name: &str) {
     let mut b = Batch::new();
     b.id(1);
     b.create_table("ct", ddl::create_table(name).repo("main"));
-    let _ = exec(
-        shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let _ = exec(shamir, b.try_build().expect("batch request encoding")).await;
 }
 
 async fn exec(shamir: &ShamirDb, req: BatchRequest) -> BatchResponse {
@@ -91,11 +87,7 @@ async fn rename_table_migrates_empty_table() {
     let mut b = Batch::new();
     b.id(1);
     b.rename_table("rn", ddl::rename_table("users", "people").repo("main"));
-    let resp = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec(&shamir, b.try_build().expect("batch request encoding")).await;
     assert_eq!(
         crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("users")
@@ -116,11 +108,7 @@ async fn rename_table_migrates_empty_table() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let err = exec_err(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let err = exec_err(&shamir, b.try_build().expect("batch request encoding")).await;
     assert!(
         matches!(err, BatchError::QueryError { .. }),
         "expected QueryError, got {:?}",
@@ -138,11 +126,7 @@ async fn rename_table_migrates_empty_table() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let _ = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let _ = exec(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(4);
@@ -152,11 +136,7 @@ async fn rename_table_migrates_empty_table() {
         Query::from("people").with_scope(std::rc::Rc::clone(&scope.resolver)),
     )
     .unwrap();
-    let resp = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec(&shamir, b.try_build().expect("batch request encoding")).await;
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
     assert_eq!(
@@ -168,11 +148,7 @@ async fn rename_table_migrates_empty_table() {
     let mut b = Batch::new();
     b.id(5);
     b.list_tables("tables", ddl::list_tables().repo("main"));
-    let resp = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec(&shamir, b.try_build().expect("batch request encoding")).await;
     let rec = &resp.results[&OpSlot(0)].records[0];
     let tables = admin_str_list(rec, 0);
     assert!(tables.iter().any(|v| v == "people"));
@@ -189,21 +165,13 @@ async fn rename_table_refuses_destination_exists() {
     let mut b = Batch::new();
     b.id(1);
     b.create_table("ct", ddl::create_table("other").repo("main"));
-    let _ = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let _ = exec(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // users → other must fail.
     let mut b = Batch::new();
     b.id(2);
     b.rename_table("rn", ddl::rename_table("users", "other").repo("main"));
-    let err = exec_err(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let err = exec_err(&shamir, b.try_build().expect("batch request encoding")).await;
     assert!(
         matches!(err, BatchError::QueryError { .. }),
         "expected QueryError, got {:?}",
@@ -234,21 +202,13 @@ async fn rename_table_refuses_schema_bearing() {
                 .build(scope.resolver.as_ref())
                 .unwrap()]),
     );
-    let _ = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let _ = exec(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // users → accounts must fail with a QueryError mentioning schema.
     let mut b = Batch::new();
     b.id(2);
     b.rename_table("rn", ddl::rename_table("users", "accounts").repo("main"));
-    let err = exec_err(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let err = exec_err(&shamir, b.try_build().expect("batch request encoding")).await;
     match err {
         BatchError::QueryError { message, .. } => {
             assert!(
@@ -287,22 +247,14 @@ async fn rename_table_migrates_populated() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let _ = exec(
-            &shamir,
-            b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await;
+        let _ = exec(&shamir, b.try_build().expect("batch request encoding")).await;
     }
 
     // Rename users → people (must succeed — F.2 force-drains the overlay).
     let mut b = Batch::new();
     b.id(2);
     b.rename_table("rn", ddl::rename_table("users", "people").repo("main"));
-    let resp = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec(&shamir, b.try_build().expect("batch request encoding")).await;
     assert_eq!(
         crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("users")
@@ -319,11 +271,7 @@ async fn rename_table_migrates_populated() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let err = exec_err(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let err = exec_err(&shamir, b.try_build().expect("batch request encoding")).await;
     assert!(
         matches!(err, BatchError::QueryError { .. }),
         "expected QueryError for old name, got {:?}",
@@ -339,11 +287,7 @@ async fn rename_table_migrates_populated() {
         Query::from("people").with_scope(std::rc::Rc::clone(&scope.resolver)),
     )
     .unwrap();
-    let resp = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec(&shamir, b.try_build().expect("batch request encoding")).await;
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
         records.len(),
@@ -371,11 +315,7 @@ async fn rename_table_migrates_populated() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let _ = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let _ = exec(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(6);
@@ -385,11 +325,7 @@ async fn rename_table_migrates_populated() {
         Query::from("people").with_scope(std::rc::Rc::clone(&scope.resolver)),
     )
     .unwrap();
-    let resp = exec(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec(&shamir, b.try_build().expect("batch request encoding")).await;
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
         records.len(),

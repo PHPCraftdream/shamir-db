@@ -83,7 +83,7 @@ async fn insert_request(
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
-    b.to_request_via_msgpack().expect("batch request encoding")
+    b.try_build().expect("batch request encoding")
 }
 
 async fn read_all_request(_id: &str, table: &str, shamir: &ShamirDb) -> BatchRequest {
@@ -93,7 +93,7 @@ async fn read_all_request(_id: &str, table: &str, shamir: &ShamirDb) -> BatchReq
     let rd_scope = field_scope(shamir, "testdb", "main", &[]).await;
     b.scopes([rd_scope.scope.clone()]);
     b.query("all", Query::from(table).unwrap_build());
-    b.to_request_via_msgpack().expect("batch request encoding")
+    b.try_build().expect("batch request encoding")
 }
 
 /// Synchronous schema check — mirrors [`SchemaValidator::validate`] logic

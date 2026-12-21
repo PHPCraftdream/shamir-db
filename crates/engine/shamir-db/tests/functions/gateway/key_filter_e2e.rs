@@ -162,7 +162,7 @@ async fn rv_sdk_f956c637_unsupported_key_shapes_fail_closed() {
             .engine("in_memory")
             .tables(["items"]),
     );
-    db.execute("testdb", &setup.to_request_via_msgpack().unwrap())
+    db.execute("testdb", &setup.try_build().unwrap())
         .await
         .unwrap();
 
@@ -179,7 +179,7 @@ async fn rv_sdk_f956c637_unsupported_key_shapes_fail_closed() {
         scope.resolver.as_ref(),
     )
     .unwrap();
-    db.execute("testdb", &seed.to_request_via_msgpack().unwrap())
+    db.execute("testdb", &seed.try_build().unwrap())
         .await
         .unwrap();
 
@@ -205,7 +205,7 @@ async fn rv_sdk_f956c637_unsupported_key_shapes_fail_closed() {
     call.id(2);
     call.call("result", "key_probe", [] as [FilterValue; 0]);
     let response = db
-        .execute("testdb", &call.to_request_via_msgpack().unwrap())
+        .execute("testdb", &call.try_build().unwrap())
         .await
         .unwrap();
     let text: Vec<String> = call_text(
@@ -243,7 +243,7 @@ async fn rv_sdk_f956c637_unsupported_key_shapes_fail_closed() {
     query_call.id(3);
     query_call.call("result", "query_probe", [] as [FilterValue; 0]);
     let query_response = db
-        .execute("testdb", &query_call.to_request_via_msgpack().unwrap())
+        .execute("testdb", &query_call.try_build().unwrap())
         .await
         .unwrap();
     let query_outcomes = call_text(

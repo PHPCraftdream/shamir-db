@@ -114,7 +114,7 @@ async fn all_six_non_null_scalar_reference_kinds_work_through_real_database() {
     .unwrap();
     db.execute(
         super::support::DB_NAME,
-        &seed.to_request_via_msgpack().expect("seed request"),
+        &seed.try_build().expect("seed request"),
     )
     .await
     .expect("seed all scalar source fields");
@@ -155,9 +155,7 @@ async fn all_six_non_null_scalar_reference_kinds_work_through_real_database() {
     let response = db
         .execute(
             super::support::DB_NAME,
-            &verify
-                .to_request_via_msgpack()
-                .expect("verification request"),
+            &verify.try_build().expect("verification request"),
         )
         .await
         .expect("native builder read of inserted row");

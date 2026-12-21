@@ -17,14 +17,9 @@ use crate::scope_util::field_scope;
 
 /// Execute a batch and return the response.
 async fn exec(db: &ShamirDb, db_name: &str, batch: &Batch) -> shamir_db::query::BatchResponse {
-    db.execute(
-        db_name,
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await
-    .expect("batch should succeed")
+    db.execute(db_name, &batch.try_build().expect("batch request encoding"))
+        .await
+        .expect("batch should succeed")
 }
 
 fn set_retention_ok(resp: &shamir_db::query::BatchResponse, slot: u64) -> Option<bool> {

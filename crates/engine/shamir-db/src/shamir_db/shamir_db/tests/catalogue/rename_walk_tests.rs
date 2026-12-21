@@ -36,12 +36,9 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
             "cr",
             ddl::create_repo("main").tables(["departments", "employees"]),
         );
-        db.execute(
-            "fk-walk",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
+        db.execute("fk-walk", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap();
 
         // The rule path is a numeric IdPath (field-ID wire): mint the
         // dictionary entry first, then lower `dept_id` through the resolver.
@@ -85,12 +82,9 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
             &*rs.resolver,
         )
         .unwrap();
-        db.execute(
-            "fk-walk",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
+        db.execute("fk-walk", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap();
 
         let mut b = Batch::new();
         b.id(3);
@@ -107,12 +101,9 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
             &*rs.resolver,
         )
         .unwrap();
-        db.execute(
-            "fk-walk",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
+        db.execute("fk-walk", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap();
 
         // Force the CHILD rename into the in-doubt (fenced) state: the direct
         // engine-level `rename_table_stores_with` + `InDoubt` outcome (same
@@ -153,10 +144,7 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
         )
         .unwrap();
         let resp = db
-            .execute(
-                "fk-walk",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("fk-walk", &b.try_build().expect("batch request encoding"))
             .await
             .expect("parent update must succeed while the child is fenced");
         assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
@@ -175,10 +163,7 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
         )
         .unwrap();
         let resp = db
-            .execute(
-                "fk-walk",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("fk-walk", &b.try_build().expect("batch request encoding"))
             .await
             .expect("parent delete must succeed while the child is fenced");
         assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);

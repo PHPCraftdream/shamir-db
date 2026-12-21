@@ -1,10 +1,14 @@
 //! [`ResponseError`] and the [`BatchResponseExt`] extension trait for
 //! typed extraction from [`BatchResponse`].
 
+use std::borrow::Cow;
+
 use shamir_query_types::batch::{BatchResponse, TransactionInfo};
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
 use shamir_query_types::wire::WireFault;
+use shamir_types::types::value::QueryValue;
 
+use super::value_de;
 use crate::batch::Handle;
 use crate::wire::WireError;
 
@@ -30,8 +34,7 @@ pub enum ResponseError {
     },
     /// A record failed to deserialize into the requested type `T`.
     ///
-    /// The source is a [`WireError`] from the msgpack round-trip through
-    /// `QueryValue`: encoding the record or decoding it into `T` failed.
+    /// The source is a [`WireError`] from decoding the record's `QueryValue` representation into `T`.
     #[error("failed to deserialize record for alias '{alias}': {source}")]
     Deserialize {
         /// Alias whose record failed.
@@ -72,27 +75,17 @@ pub(super) fn codec_setup_count() -> usize {
     CODEC_SETUP_COUNT.with(std::cell::Cell::get)
 }
 
-/// Deserialize a single `QueryRecord` into `T` via a msgpack round-trip
-/// through its `QueryValue` representation.
-///
-/// Encodes the record as msgpack (via `rmp_serde::to_vec_named`) and decodes
-/// it into `T` (via `rmp_serde::from_slice`).  Because `QueryValue`'s
-/// `Serialize` impl is byte-identical to the msgpack wire encoding, this
-/// round-trip is lossless.
+/// Deserialize a single `QueryRecord` into `T` by reading its `QueryValue`
+/// representation directly.
 fn deserialize_record<T: serde::de::DeserializeOwned>(
     alias: &str,
     record: &QueryRecord,
 ) -> Result<T, ResponseError> {
     codec_setup();
-    let bytes = rmp_serde::to_vec_named(record.as_value().as_ref()).map_err(|error| {
-        ResponseError::Deserialize {
-            alias: alias.to_owned(),
-            source: WireError::Encode(error.to_string()),
-        }
-    })?;
-    rmp_serde::from_slice(&bytes).map_err(|error| ResponseError::Deserialize {
+    let value = record.as_value();
+    value_de::deserialize_value(value.as_ref()).map_err(|message| ResponseError::Deserialize {
         alias: alias.to_owned(),
-        source: WireError::Decode(error.to_string()),
+        source: WireError::Decode(message),
     })
 }
 
@@ -182,15 +175,13 @@ impl BatchResponseExt for BatchResponse {
             .result_slot(slot)
             .ok_or_else(|| ResponseError::MissingAlias(label.clone()))?;
         codec_setup();
-        let records: Vec<_> = qr.records.iter().map(|record| record.as_value()).collect();
-        let bytes =
-            rmp_serde::to_vec_named(&records).map_err(|error| ResponseError::Deserialize {
-                alias: label.clone(),
-                source: WireError::Encode(error.to_string()),
-            })?;
-        rmp_serde::from_slice(&bytes).map_err(|error| ResponseError::Deserialize {
-            alias: label,
-            source: WireError::Decode(error.to_string()),
+        let records: Vec<Cow<'_, QueryValue>> =
+            qr.records.iter().map(|record| record.as_value()).collect();
+        value_de::deserialize_sequence::<Vec<T>>(&records).map_err(|message| {
+            ResponseError::Deserialize {
+                alias: label,
+                source: WireError::Decode(message),
+            }
         })
     }
 

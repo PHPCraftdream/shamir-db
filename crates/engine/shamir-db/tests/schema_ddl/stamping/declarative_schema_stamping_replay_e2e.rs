@@ -75,12 +75,9 @@ async fn exec_set_schema(
     b.id(1);
     b.scopes([scope.scope.clone()]);
     b.set_table_schema("ss", ddl::set_table_schema("events").rules(rules));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -95,12 +92,9 @@ async fn try_insert(db: &ShamirDb, record: QueryValue) -> Result<(), String> {
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -126,12 +120,9 @@ async fn try_update(
             .set(record_doc(&set_map, upd_scope.resolver.as_ref())),
     )
     .unwrap();
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -142,10 +133,7 @@ async fn read_all(db: &ShamirDb) -> (Vec<shamir_query_types::read::QueryRecord>,
     b.scopes([rd_scope.scope.clone()]);
     b.query("all", Query::from("events").unwrap_build());
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .map_err(|e| e.to_string())
         .unwrap();
@@ -198,12 +186,9 @@ async fn auto_now_timestamps_not_restamped_on_durable_reopen() {
         let mut b = Batch::new();
         b.id(1);
         b.create_repo("cr", ddl::create_repo("main").tables(["events"]));
-        db.execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
+        db.execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap();
 
         exec_set_schema(
             &db,
@@ -316,12 +301,9 @@ async fn default_before_one_of_check_passes_when_default_is_valid() {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("main").tables(["events"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Schema: status has default "active" AND one_of ["active", "inactive"].
     // The default "active" is a valid one_of member, so an absent field
@@ -395,12 +377,9 @@ async fn default_before_one_of_check_rejects_when_default_is_invalid() {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("main").tables(["events"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Schema: status has default "draft" (not in one_of) + one_of ["active", "inactive"].
     // This is a deliberately invalid schema combination to exercise the ordering.

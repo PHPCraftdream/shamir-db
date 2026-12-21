@@ -567,10 +567,7 @@ async fn execute_batch(
     b.scopes([scope]);
     build(&mut b, resolver.as_ref());
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .expect("batch executes");
 }

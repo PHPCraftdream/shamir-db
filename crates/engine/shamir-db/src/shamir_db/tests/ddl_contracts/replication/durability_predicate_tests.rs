@@ -37,7 +37,7 @@ async fn publication_over_ephemeral_backend_requires_completed_reseed() {
     b.id(1);
     b.op("cr", create_repo("r1"));
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -49,7 +49,7 @@ async fn publication_over_ephemeral_backend_requires_completed_reseed() {
         publication("pub_x").scope(repl_scope("testdb").repo("r1").build()),
     );
     let error = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap_err();
     assert_eq!(
@@ -84,7 +84,7 @@ async fn publication_over_ephemeral_backend_requires_completed_reseed() {
         }),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -95,7 +95,7 @@ async fn publication_over_ephemeral_backend_requires_completed_reseed() {
         publication("pub_y").scope(repl_scope("testdb").repo("r2").build()),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .expect("explicit completed_reseed override must allow publication");
 
@@ -160,7 +160,7 @@ async fn resync_required_subscription_covering_predicate() {
         subscription("sub_a", "tcp://leader:9000", "pub_a", "cluster"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 

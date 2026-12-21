@@ -35,13 +35,13 @@ async fn create_optimize_never_describes_never_and_fast_tier() {
             .build()
             .expect("valid create function"),
     );
-    let create_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let create_req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &create_req).await.unwrap();
 
     let mut b = Batch::new();
     b.id(2);
     b.describe_function("op", ddl::describe_function("fn_never"));
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     // The describe reply is now the typed id-17 receipt: optimize "never"
     // and the fast tier decode verbatim.
     let resp = db.execute("testdb", &req).await.unwrap();
@@ -79,14 +79,14 @@ async fn export_returns_uploaded_bytes_and_hash() {
             .build()
             .expect("valid create function"),
     );
-    let create_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let create_req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &create_req).await.unwrap();
 
     // Describe first: capture the hash (never assert a hard-coded hex).
     let mut b = Batch::new();
     b.id(2);
     b.describe_function("op", ddl::describe_function("fn_export"));
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     // The typed id-17 receipt carries the hash.
     let resp = db.execute("testdb", &req).await.unwrap();
     let described_hash = describe_function_receipt(&resp)
@@ -97,7 +97,7 @@ async fn export_returns_uploaded_bytes_and_hash() {
     let mut b = Batch::new();
     b.id(3);
     b.export_function("op", ddl::export_function("fn_export"));
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     let rec = resp_record(&resp);
 
@@ -126,7 +126,7 @@ async fn check_valid_module_reports_and_persists_nothing() {
     b.id(4);
     b.try_check_function("op", ddl::check_function().wasm(wasm_b64(&wasm)))
         .expect("valid check function");
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     let rec = resp_record(&resp);
 
@@ -160,7 +160,7 @@ async fn check_simd_module_names_the_rejected_feature() {
     b.id(4);
     b.try_check_function("op", ddl::check_function().wasm(wasm_b64(&wasm)))
         .expect("valid check function");
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &req).await.unwrap_err();
     let msg = err.to_string().to_lowercase();
     assert!(
@@ -187,13 +187,13 @@ async fn alter_changes_described_mode() {
             .build()
             .expect("valid create function"),
     );
-    let create_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let create_req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &create_req).await.unwrap();
 
     let mut b = Batch::new();
     b.id(5);
     b.alter_function("op", ddl::alter_function("fn_alter", "now"));
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     let rec = resp_record(&resp);
     assert_eq!(admin_str(&rec, 0), "fn_alter");
@@ -202,7 +202,7 @@ async fn alter_changes_described_mode() {
     let mut b = Batch::new();
     b.id(2);
     b.describe_function("op", ddl::describe_function("fn_alter"));
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     // The typed id-17 receipt echoes the committed optimize mode.
     let resp = db.execute("testdb", &req).await.unwrap();
     let receipt = describe_function_receipt(&resp);
@@ -228,7 +228,7 @@ async fn create_lang_shamir_with_wasm_payload_is_rejected() {
             .build()
             .expect("valid create function"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &req).await.unwrap_err();
     assert!(
         err.to_string().contains("requires the \"source\" field"),
@@ -249,7 +249,7 @@ async fn create_lang_shamir_compiles_and_succeeds() {
             .build()
             .expect("valid create function"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     let rec = resp_record(&resp);
     assert_eq!(admin_str(&rec, 0), "fn_shamir");
@@ -269,7 +269,7 @@ async fn check_lang_shamir_source_reports_and_persists_nothing() {
             .lang("shamir"),
     )
     .expect("valid check function");
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     let rec = resp_record(&resp);
 
@@ -294,7 +294,7 @@ async fn create_lang_shamir_compile_error_is_a_positioned_code_string() {
             .build()
             .expect("valid create function"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &req).await.unwrap_err();
     // Diagnostics render as `CODE:line:column: message`; the broken token is
     // on line 1.
@@ -318,7 +318,7 @@ async fn create_lang_shamir_procedure_with_database_calls_succeeds() {
             .build()
             .expect("valid create function"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     let rec = resp_record(&resp);
     // Derivation: procedures compile at the procedures stage the facade uses.
@@ -342,7 +342,7 @@ async fn create_lang_shamir_scalar_with_database_calls_is_rejected_with_t007() {
             .build()
             .expect("valid create function"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &req).await.unwrap_err();
     // Derivation: a scalar entry may not use the stage-2 intrinsics.
     assert!(err.to_string().contains("T007"), "got: {err}");
@@ -363,7 +363,7 @@ async fn create_lang_rust_with_wasm_payload_is_rejected() {
             .build()
             .expect("valid create function"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &req).await.unwrap_err();
     assert!(
         err.to_string().contains("requires the \"source\" field"),
@@ -385,7 +385,7 @@ async fn create_unknown_lang_is_rejected() {
             .build()
             .expect("valid create function"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &req).await.unwrap_err();
     assert!(err.to_string().contains("unknown lang"), "got: {err}");
 }
@@ -404,7 +404,7 @@ async fn create_unknown_optimize_is_rejected() {
             .build()
             .expect("valid create function"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &req).await.unwrap_err();
     assert!(err.to_string().contains("unknown optimize"), "got: {err}");
 }
@@ -433,7 +433,7 @@ async fn describe_export_alter_denied_for_non_privileged_actor() {
             .build()
             .expect("valid create function"),
     );
-    let create_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let create_req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &create_req).await.unwrap();
 
     let user = shamir_types::access::Actor::User(42);
@@ -441,7 +441,7 @@ async fn describe_export_alter_denied_for_non_privileged_actor() {
     let mut b = Batch::new();
     b.id(2);
     b.describe_function("op", ddl::describe_function("fn_guarded"));
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db
         .execute_as(user.clone(), "testdb", &req)
         .await
@@ -459,7 +459,7 @@ async fn describe_export_alter_denied_for_non_privileged_actor() {
     let mut b = Batch::new();
     b.id(3);
     b.export_function("op", ddl::export_function("fn_guarded"));
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db
         .execute_as(user.clone(), "testdb", &req)
         .await
@@ -473,7 +473,7 @@ async fn describe_export_alter_denied_for_non_privileged_actor() {
     let mut b = Batch::new();
     b.id(5);
     b.alter_function("op", ddl::alter_function("fn_guarded", "now"));
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db.execute_as(user, "testdb", &req).await.unwrap_err();
     assert_eq!(err.code(), Some("access_denied"), "alter_function: {err}");
     assert!(

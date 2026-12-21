@@ -84,10 +84,7 @@ async fn create_profile(follower: &ShamirDb) {
         ),
     );
     follower
-        .execute(
-            "app",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("app", &b.try_build().expect("batch request encoding"))
         .await
         .expect("create profile");
 }
@@ -102,12 +99,7 @@ async fn execute_op(
     batch.id(id);
     batch.op("op", op);
     follower
-        .execute(
-            "app",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
-        )
+        .execute("app", &batch.try_build().expect("batch request encoding"))
         .await
 }
 

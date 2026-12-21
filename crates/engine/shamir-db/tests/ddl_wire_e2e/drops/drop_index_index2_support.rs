@@ -54,7 +54,7 @@ async fn drop_index2_backend_by_name_via_ddl() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req)
             .await
             .expect("create functional index");
@@ -74,7 +74,7 @@ async fn drop_index2_backend_by_name_via_ddl() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req).await.expect("insert rows");
     }
 
@@ -120,7 +120,7 @@ async fn drop_index2_backend_by_name_via_ddl() {
                 .build()
                 .expect("build op"),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop index");
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
@@ -180,7 +180,7 @@ async fn drop_sorted_index_by_name_via_ddl() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req)
             .await
             .expect("create sorted index");
@@ -199,7 +199,7 @@ async fn drop_sorted_index_by_name_via_ddl() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req).await.expect("insert rows");
     }
 
@@ -223,7 +223,7 @@ async fn drop_sorted_index_by_name_via_ddl() {
                 .build()
                 .expect("build op"),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop sorted index");
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
@@ -286,7 +286,7 @@ async fn drop_index_if_exists_reports_existed_true_for_index2_and_sorted() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req).await.expect("create indexes");
     }
 
@@ -302,7 +302,7 @@ async fn drop_index_if_exists_reports_existed_true_for_index2_and_sorted() {
                 .build()
                 .expect("build op"),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop index2");
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
@@ -324,7 +324,7 @@ async fn drop_index_if_exists_reports_existed_true_for_index2_and_sorted() {
                 .build()
                 .expect("build op"),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop sorted");
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
@@ -364,7 +364,7 @@ async fn drop_index_nonexistent_without_if_exists_returns_error() {
             .build()
             .expect("build op"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db
         .execute("testdb", &req)
         .await

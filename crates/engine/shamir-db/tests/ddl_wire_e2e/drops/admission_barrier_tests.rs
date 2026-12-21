@@ -41,7 +41,7 @@ async fn drop_table_cascade_acquires_write_barrier() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
 
     // Grab the TableManager BEFORE issuing the cascade drop, so the test can
@@ -62,7 +62,7 @@ async fn drop_table_cascade_acquires_write_barrier() {
             .build()
             .expect("drop table builder requires HMAC"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
 
     let db_drop = db.clone();
     let drop_task = tokio::spawn(async move { db_drop.execute("testdb", &req).await });
@@ -111,7 +111,7 @@ async fn drop_table_cascade_completes_without_external_contention() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
 
     let mut b = Batch::new();
@@ -125,7 +125,7 @@ async fn drop_table_cascade_completes_without_external_contention() {
             .build()
             .expect("drop table builder requires HMAC"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),

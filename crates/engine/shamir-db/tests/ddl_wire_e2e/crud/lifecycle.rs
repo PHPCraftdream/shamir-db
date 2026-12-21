@@ -30,7 +30,7 @@ async fn create_validator_bind_reject_unbind_roundtrip() {
             .build()
             .expect("valid create validator"),
     );
-    let create_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let create_req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &create_req).await.unwrap();
     let rec = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(crate::helpers::admin_get_str(rec, 0), Some("v_reject"));
@@ -49,7 +49,7 @@ async fn create_validator_bind_reject_unbind_roundtrip() {
             .ops([WriteOp::Insert])
             .priority(1500),
     );
-    let bind_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let bind_req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &bind_req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
@@ -67,7 +67,7 @@ async fn create_validator_bind_reject_unbind_roundtrip() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let insert_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let insert_req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &insert_req).await.unwrap_err();
     let msg = err.to_string();
     assert!(
@@ -82,7 +82,7 @@ async fn create_validator_bind_reject_unbind_roundtrip() {
         "op",
         ddl::unbind_validator("v_reject", "users").db("testdb"),
     );
-    let unbind_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let unbind_req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &unbind_req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
@@ -100,7 +100,7 @@ async fn create_validator_bind_reject_unbind_roundtrip() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let insert_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let insert_req = b.try_build().expect("batch request encoding");
     assert!(
         db.execute("testdb", &insert_req).await.is_ok(),
         "insert should succeed after unbind"
@@ -125,7 +125,7 @@ async fn create_function_over_wire() {
             .build()
             .expect("valid create function"),
     );
-    let create_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let create_req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &create_req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
@@ -158,7 +158,7 @@ async fn create_function_replace_over_wire() {
             .build()
             .expect("valid create function"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
 
     // Replace with same name
@@ -173,7 +173,7 @@ async fn create_function_replace_over_wire() {
             .build()
             .expect("valid replacement function"),
     );
-    let req2 = b.to_request_via_msgpack().expect("batch request encoding");
+    let req2 = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req2).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
@@ -192,7 +192,7 @@ async fn create_function_folder_over_wire() {
     let mut b = Batch::new();
     b.id(8);
     b.create_function_folder("op", ddl::create_function_folder(["reports", "daily"]));
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     let rec = &resp.results[&OpSlot(0)].records[0];
     assert_eq!(
@@ -220,7 +220,7 @@ async fn create_validator_duplicate_rejected() {
             .build()
             .expect("valid create validator"),
     );
-    let create_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let create_req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &create_req).await.unwrap();
 
     // Second create with replace=false → should fail
@@ -250,7 +250,7 @@ async fn drop_function_over_wire() {
             .build()
             .expect("valid create function"),
     );
-    let create_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let create_req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &create_req).await.unwrap();
 
     let mut b = Batch::new();
@@ -262,7 +262,7 @@ async fn drop_function_over_wire() {
             .build()
             .expect("valid drop function"),
     );
-    let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let drop_req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &drop_req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -295,13 +295,13 @@ async fn rename_function_over_wire() {
             .build()
             .expect("valid create function"),
     );
-    let create_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let create_req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &create_req).await.unwrap();
 
     let mut b = Batch::new();
     b.id(11);
     b.rename_function("op", ddl::rename_function("fn_old", "fn_new"));
-    let rename_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let rename_req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &rename_req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
@@ -336,13 +336,13 @@ async fn rename_validator_over_wire() {
             .build()
             .expect("valid create validator"),
     );
-    let create_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let create_req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &create_req).await.unwrap();
 
     let mut b = Batch::new();
     b.id(12);
     b.rename_validator("op", ddl::rename_validator("v_old", "v_new"));
-    let rename_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let rename_req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &rename_req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
@@ -373,7 +373,7 @@ async fn list_validators_over_wire() {
             .build()
             .expect("valid create validator"),
     );
-    let create_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let create_req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &create_req).await.unwrap();
 
     // Bind it
@@ -386,14 +386,14 @@ async fn list_validators_over_wire() {
             .ops([WriteOp::Insert, WriteOp::Update])
             .priority(2000),
     );
-    let bind_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let bind_req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &bind_req).await.unwrap();
 
     // List
     let mut b = Batch::new();
     b.id(13);
     b.list_validators("op", ddl::list_validators("users").db("testdb"));
-    let list_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let list_req = b.try_build().expect("batch request encoding");
     // The table-scoped LIST VALIDATORS reply is the typed id-17 receipt:
     // the bound entry and the table name decode verbatim.
     let resp = db.execute("testdb", &list_req).await.unwrap();

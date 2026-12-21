@@ -146,7 +146,7 @@ async fn insert_request(db: &ShamirDb, id: u64, record: QueryValue) -> BatchRequ
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    b.to_request_via_msgpack().expect("batch request encoding")
+    b.try_build().expect("batch request encoding")
 }
 
 async fn read_all_request(db: &ShamirDb, id: u64) -> BatchRequest {
@@ -159,7 +159,7 @@ async fn read_all_request(db: &ShamirDb, id: u64) -> BatchRequest {
         Query::from("users").with_scope(std::rc::Rc::clone(&scope.resolver)),
     )
     .unwrap();
-    b.to_request_via_msgpack().expect("batch request encoding")
+    b.try_build().expect("batch request encoding")
 }
 
 // ============================================================================
@@ -677,10 +677,7 @@ async fn three_planes_native_function_validator_scalar_independent() {
     b.scopes([scope.scope.clone()]);
     b.try_query("result", query).unwrap();
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     // The query executed successfully — the scalar dispatched through the

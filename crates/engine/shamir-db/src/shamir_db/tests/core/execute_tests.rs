@@ -120,7 +120,7 @@ async fn test_execute_single_insert() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().unwrap();
+    let req = b.try_build().unwrap();
 
     let resp = shamir.execute("testdb", &req).await.unwrap();
 
@@ -143,7 +143,7 @@ async fn test_execute_single_read() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let seed = b.to_request_via_msgpack().unwrap();
+    let seed = b.try_build().unwrap();
     shamir.execute("testdb", &seed).await.unwrap();
 
     // Read
@@ -152,7 +152,7 @@ async fn test_execute_single_read() {
     b.scopes([scope.scope.clone()]);
     b.try_query("users", Query::from("users"))
         .expect("query build");
-    let req = b.to_request_via_msgpack().unwrap();
+    let req = b.try_build().unwrap();
     let resp = shamir.execute("testdb", &req).await.unwrap();
 
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 2);
@@ -178,7 +178,7 @@ async fn test_execute_crud_pipeline() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let q1 = b.to_request_via_msgpack().unwrap();
+    let q1 = b.try_build().unwrap();
     shamir.execute("testdb", &q1).await.unwrap();
 
     // 2. Update: activate Bob
@@ -194,7 +194,7 @@ async fn test_execute_crud_pipeline() {
             .returning(UpdateReturnMode::Changed),
     )
     .unwrap();
-    let q2 = b.to_request_via_msgpack().unwrap();
+    let q2 = b.try_build().unwrap();
     let resp = shamir.execute("testdb", &q2).await.unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
@@ -218,7 +218,7 @@ async fn test_execute_crud_pipeline() {
     .unwrap();
     b.try_query("remaining", Query::from("users"))
         .expect("query build");
-    let q3 = b.to_request_via_msgpack().unwrap();
+    let q3 = b.try_build().unwrap();
     let resp = shamir.execute("testdb", &q3).await.unwrap();
 
     assert_eq!(resp.results[&OpSlot(1)].records.len(), 2);
@@ -245,7 +245,7 @@ async fn test_execute_delete_returning_returns_deleted_rows() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let q1 = b.to_request_via_msgpack().unwrap();
+    let q1 = b.try_build().unwrap();
     shamir.execute("testdb", &q1).await.unwrap();
 
     // Delete active users with RETURNING — wire-roundtrip through the batch
@@ -260,7 +260,7 @@ async fn test_execute_delete_returning_returns_deleted_rows() {
             .returning(),
     )
     .unwrap();
-    let q2 = b.to_request_via_msgpack().unwrap();
+    let q2 = b.try_build().unwrap();
     let resp = shamir.execute("testdb", &q2).await.unwrap();
 
     // `QueryResult` does not surface `affected` (that's a WriteResult-only
@@ -301,7 +301,7 @@ async fn test_execute_insert_returning_fields_projects() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().unwrap();
+    let req = b.try_build().unwrap();
     let resp = shamir.execute("testdb", &req).await.unwrap();
 
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
@@ -350,7 +350,7 @@ async fn test_execute_multi_table_with_dependency() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let seed = b.to_request_via_msgpack().unwrap();
+    let seed = b.try_build().unwrap();
     shamir.execute("testdb", &seed).await.unwrap();
 
     // Query: find VIP users, then find their orders
@@ -380,7 +380,7 @@ async fn test_execute_multi_table_with_dependency() {
             ),
     )
     .expect("query build");
-    let req = b.to_request_via_msgpack().unwrap();
+    let req = b.try_build().unwrap();
 
     let resp = shamir.execute("testdb", &req).await.unwrap();
 
@@ -400,7 +400,7 @@ async fn test_execute_unknown_db() {
     let mut b = Batch::new();
     b.id(1);
     b.try_query("r", Query::from("users")).expect("query build");
-    let req = b.to_request_via_msgpack().unwrap();
+    let req = b.try_build().unwrap();
 
     let err = shamir.execute("nonexistent", &req).await.unwrap_err();
     assert!(matches!(
@@ -463,7 +463,7 @@ async fn create_repo_via_execute_persists_to_catalogue() {
                 .engine("in_memory")
                 .tables(["events"]),
         );
-        let req = b.to_request_via_msgpack().unwrap();
+        let req = b.try_build().unwrap();
         let resp = shamir.execute("production", &req).await.unwrap();
         // payload order: created_repo, created, existed
         let vals = admin_dvals(&resp.results[&OpSlot(0)].records[0]);
@@ -528,14 +528,14 @@ async fn drop_repo_via_execute_clears_catalogue() {
         let mut b = Batch::new();
         b.id(1);
         b.create_repo("cr", ddl::create_repo("scratch_repo").engine("in_memory"));
-        let create = b.to_request_via_msgpack().unwrap();
+        let create = b.try_build().unwrap();
         shamir.execute("production", &create).await.unwrap();
 
         let mut b = Batch::new();
         b.id(2);
         b.try_op("dr", ddl::drop_repo("scratch_repo").hmac("x"))
             .expect("build op");
-        let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
+        let drop_req = b.try_build().expect("batch request encoding");
         let resp = shamir.execute("production", &drop_req).await.unwrap();
         // payload order: dropped_repo, existed
         let vals = admin_dvals(&resp.results[&OpSlot(0)].records[0]);
@@ -568,7 +568,7 @@ async fn test_execute_unknown_repo() {
     b.id(1);
     b.try_query("r", Query::with_repo("nonexistent", "users"))
         .expect("query build");
-    let req = b.to_request_via_msgpack().unwrap();
+    let req = b.try_build().unwrap();
 
     let err = shamir.execute("testdb", &req).await.unwrap_err();
     assert!(matches!(
@@ -587,7 +587,7 @@ async fn create_repo_rejects_dotdot_name() {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("..").engine("in_memory"));
-    let req = b.to_request_via_msgpack().unwrap();
+    let req = b.try_build().unwrap();
     let err = shamir.execute("testdb", &req).await.unwrap_err();
     let msg = format!("{:?}", err);
     assert!(
@@ -603,7 +603,7 @@ async fn create_repo_rejects_slash_in_name() {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("a/b").engine("in_memory"));
-    let req = b.to_request_via_msgpack().unwrap();
+    let req = b.try_build().unwrap();
     let err = shamir.execute("testdb", &req).await.unwrap_err();
     let msg = format!("{:?}", err);
     assert!(
@@ -619,7 +619,7 @@ async fn create_repo_accepts_valid_name() {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("my-repo_01").engine("in_memory"));
-    let req = b.to_request_via_msgpack().unwrap();
+    let req = b.try_build().unwrap();
     let resp = shamir.execute("testdb", &req).await.unwrap();
     // payload order: created_repo, created, existed
     let vals = admin_dvals(&resp.results[&OpSlot(0)].records[0]);
@@ -635,7 +635,7 @@ async fn create_db_rejects_dotdot_name() {
     let mut b = Batch::new();
     b.id(1);
     b.create_db("cd", ddl::create_db(".."));
-    let req = b.to_request_via_msgpack().unwrap();
+    let req = b.try_build().unwrap();
     // Use execute_as with System actor so the unknown-db auth check
     // passes; we need to reach CreateDb validation.
     // Actually, CreateDb is an admin op so we just use execute.
@@ -700,7 +700,7 @@ async fn concurrent_create_db_if_not_exists_is_consistent() {
         let mut b = Batch::new();
         b.id(1);
         b.create_db("cd", ddl::create_db("racedb").if_not_exists());
-        b.to_request_via_msgpack().unwrap()
+        b.try_build().unwrap()
     };
     let req_a = make_req();
     let req_b = make_req();
@@ -769,7 +769,7 @@ async fn concurrent_create_repo_if_not_exists_is_consistent() {
                 .engine("in_memory")
                 .if_not_exists(),
         );
-        b.to_request_via_msgpack().unwrap()
+        b.try_build().unwrap()
     };
     let req_a = make_req();
     let req_b = make_req();

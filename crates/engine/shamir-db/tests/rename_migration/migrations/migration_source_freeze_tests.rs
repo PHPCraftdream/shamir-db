@@ -65,9 +65,7 @@ async fn insert(db: &ShamirDb, body: &str) -> BatchRequest {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding")
+    batch.try_build().expect("batch request encoding")
 }
 
 fn start_request() -> BatchRequest {
@@ -80,9 +78,7 @@ fn start_request() -> BatchRequest {
             .build()
             .expect("build StartMigration"),
     );
-    batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding")
+    batch.try_build().expect("batch request encoding")
 }
 
 async fn start(db: &ShamirDb) -> String {
@@ -103,13 +99,7 @@ async fn commit(db: &ShamirDb, id: &str) {
             .build()
             .expect("build CommitMigration"),
     );
-    let response = exec(
-        db,
-        batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await;
+    let response = exec(db, batch.try_build().expect("batch request encoding")).await;
     assert_eq!(
         crate::admin_str::admin_get_str(&response.results[&OpSlot(0)].records[0], 1),
         Some("committed"),
@@ -128,13 +118,7 @@ async fn rows(db: &ShamirDb, repo: &str) -> BatchResponse {
                 .order_by_asc("body"),
         )
         .unwrap();
-    exec(
-        db,
-        batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await
+    exec(db, batch.try_build().expect("batch request encoding")).await
 }
 
 async fn assert_frozen(db: &ShamirDb, request: BatchRequest) {
@@ -225,13 +209,7 @@ async fn r3_update_is_rejected_without_changing_original_data() {
             .build()
             .unwrap(),
     );
-    assert_frozen(
-        &db,
-        batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await;
+    assert_frozen(&db, batch.try_build().expect("batch request encoding")).await;
     assert_eq!(
         rows(&db, "src").await.results[&OpSlot(0)].records,
         baseline.results[&OpSlot(0)].records,
@@ -257,13 +235,7 @@ async fn r4_rollback_releases_source_freeze() {
             .build()
             .expect("build RollbackMigration"),
     );
-    exec(
-        &db,
-        batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await;
+    exec(&db, batch.try_build().expect("batch request encoding")).await;
     assert!(!db.active_migrations().contains_key(&id));
     exec(&db, insert(&db, "after rollback").await).await;
     assert_eq!(rows(&db, "src").await.results[&OpSlot(0)].records.len(), 2);
@@ -286,13 +258,7 @@ async fn r4_failed_start_releases_source_freeze() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec(
-        &db,
-        batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await;
+    exec(&db, batch.try_build().expect("batch request encoding")).await;
     let database = db.get_db("testdb").unwrap();
     let source = database.get_table("src", "docs").await.unwrap();
     let registry = source.index2_registry_for_test();
@@ -364,9 +330,7 @@ async fn r5_commit_error_after_final_drain_releases_source_freeze() {
     let error = db
         .execute(
             "testdb",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &batch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap_err();
@@ -416,9 +380,7 @@ async fn concurrent_commit_waiters_share_serialized_freeze_and_receipt() {
             .build()
             .expect("build CommitMigration"),
     );
-    let request = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let request = batch.try_build().expect("batch request encoding");
     let mut first = Box::pin(db.execute("testdb", &request));
     let mut second = Box::pin(db.execute("testdb", &request));
     assert!(futures::poll!(first.as_mut()).is_pending());
@@ -456,9 +418,7 @@ async fn cancelled_commit_waiter_does_not_steal_successors_freeze() {
             .build()
             .expect("build CommitMigration"),
     );
-    let request = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let request = batch.try_build().expect("batch request encoding");
     let mut first = Box::pin(db.execute("testdb", &request));
     let mut second = Box::pin(db.execute("testdb", &request));
     assert!(futures::poll!(first.as_mut()).is_pending());

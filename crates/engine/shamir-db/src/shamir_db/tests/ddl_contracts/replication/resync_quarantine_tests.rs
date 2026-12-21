@@ -51,7 +51,7 @@ async fn resync_required_round_trips_through_status_and_list_then_refuses_recove
         subscription("sub_a", "tcp://leader:9000", "pub_a", "profile_a"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -89,7 +89,7 @@ async fn resync_required_round_trips_through_status_and_list_then_refuses_recove
         .execute_with_admin_options(
             Actor::System,
             "testdb",
-            &b.to_request_via_msgpack().unwrap(),
+            &b.try_build().unwrap(),
             AdminExecOptions {
                 policy: shamir_query_types::batch::ExecPolicy::EMBEDDED,
                 repo_admin_observer: None,
@@ -133,7 +133,7 @@ async fn resync_required_round_trips_through_status_and_list_then_refuses_recove
         b.id(4);
         b.try_op(alias, action).unwrap();
         let error = shamir
-            .execute("testdb", &b.to_request_via_msgpack().unwrap())
+            .execute("testdb", &b.try_build().unwrap())
             .await
             .unwrap_err();
         assert_eq!(error.code(), Some("resync_required"), "{error}");
@@ -161,7 +161,7 @@ async fn resync_required_round_trips_through_status_and_list_then_refuses_recove
             .expect("drop subscription builder"),
     );
     let error = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap_err();
     assert_eq!(
@@ -227,7 +227,7 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
         subscription("sub_a", "tcp://leader:9000", "pub_a", "profile_a"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -274,7 +274,7 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
             .expect("drop replication profile builder"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -303,7 +303,7 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
     )
     .expect("fixture insert build");
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     let mut b = Batch::new();
@@ -315,7 +315,7 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
     )
     .expect("fixture query build");
     let resp = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
@@ -330,7 +330,7 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
         .execute_with_admin_options(
             Actor::System,
             "testdb",
-            &b.to_request_via_msgpack().unwrap(),
+            &b.try_build().unwrap(),
             AdminExecOptions {
                 policy: shamir_query_types::batch::ExecPolicy::EMBEDDED,
                 repo_admin_observer: None,

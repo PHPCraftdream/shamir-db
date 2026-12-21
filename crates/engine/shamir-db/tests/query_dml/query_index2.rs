@@ -75,11 +75,7 @@ async fn fts_index_and_query() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
@@ -105,11 +101,7 @@ async fn fts_index_and_query() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(3);
@@ -121,11 +113,7 @@ async fn fts_index_and_query() {
             .fts("body", "hello world", "and"),
     )
     .unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1, "expected 1 record, got {records:?}");
@@ -157,11 +145,7 @@ async fn fts_or_query() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
@@ -187,11 +171,7 @@ async fn fts_or_query() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(3);
@@ -203,11 +183,7 @@ async fn fts_or_query() {
             .fts("body", "apple banana", "or"),
     )
     .unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 2);
@@ -234,11 +210,7 @@ async fn functional_lower_eq() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
@@ -257,11 +229,7 @@ async fn functional_lower_eq() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(3);
@@ -272,11 +240,7 @@ async fn functional_lower_eq() {
         q!(Rc::clone(&scope.resolver); from posts where computed("lower", email, "eq", "alice@foo.com"))
             .unwrap(),
     );
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
     assert_eq!(
@@ -309,11 +273,7 @@ async fn vector_hnsw_similarity() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
@@ -348,11 +308,7 @@ async fn vector_hnsw_similarity() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(3);
@@ -372,11 +328,7 @@ async fn vector_hnsw_similarity() {
             ),
     )
     .unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 2, "expected top-2, got {records:?}");
@@ -424,11 +376,7 @@ async fn fts_brute_force_fallback() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
@@ -440,11 +388,7 @@ async fn fts_brute_force_fallback() {
             .fts("body", "hello", "and"),
     )
     .unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
@@ -497,11 +441,7 @@ async fn create_index_persists_metadata() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // Verify: all 3 should appear.
     let mut b = Batch::new();
@@ -514,11 +454,7 @@ async fn create_index_persists_metadata() {
             .fts("body", "test", "and"),
     )
     .unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // Even with no data, the planner should find the FTS index and return empty results
     // via the index path (not fall through to full-scan).
@@ -555,11 +491,7 @@ async fn fts_stemmed_en_query() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
@@ -571,11 +503,7 @@ async fn fts_stemmed_en_query() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // Query the INFLECTED form "running" -- the fix stems it to "run"
     // which matches the stored stem. On the old code "running" hashed
@@ -590,11 +518,7 @@ async fn fts_stemmed_en_query() {
             .fts("body", "running", "and"),
     )
     .unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
@@ -629,11 +553,7 @@ async fn fts_stopwords_filtered() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
@@ -645,11 +565,7 @@ async fn fts_stopwords_filtered() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // Query "the cat" -- "the" is a stopword and gets filtered both at
     // index time and query time, so the lookup matches by "cat" only.
@@ -663,11 +579,7 @@ async fn fts_stopwords_filtered() {
             .fts("body", "the cat", "and"),
     )
     .unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
@@ -719,11 +631,7 @@ async fn fts_ngram_query() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
@@ -739,11 +647,7 @@ async fn fts_ngram_query() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // Query the FULL word "hello" (5 chars, NOT a single trigram).
     // The fix ngram-tokenizes the query -> [hel,ell,llo]. With mode
@@ -759,11 +663,7 @@ async fn fts_ngram_query() {
             .fts("body", "hello", "and"),
     )
     .unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
@@ -805,11 +705,7 @@ async fn fts_stemmed_fr_query() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let mut b = Batch::new();
     b.id(2);
@@ -824,11 +720,7 @@ async fn fts_stemmed_fr_query() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // Query the INFLECTED plural "chats" -- the fix stems it to "chat"
     // which matches the stored stem. On the old code "chats" hashed
@@ -843,11 +735,7 @@ async fn fts_stemmed_fr_query() {
             .fts("body", "chats", "and"),
     )
     .unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
@@ -893,11 +781,7 @@ async fn covering_index_include_stored_in_meta() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // Inspect the in-memory sorted-index catalogue.
     let table = shamir.get_table("testdb", "main", "users").await.unwrap();
@@ -929,7 +813,7 @@ async fn covering_index_include_on_non_sorted_is_error() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     // DDL errors are returned as Err(DbError) from execute().
     let err = shamir.execute("testdb", &req).await.unwrap_err();
     let msg = err.to_string();

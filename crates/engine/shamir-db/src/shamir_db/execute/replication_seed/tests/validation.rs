@@ -180,7 +180,7 @@ pub(super) async fn numeric_status_response(
         .execute_with_admin_options(
             Actor::System,
             database,
-            &batch.to_request_via_msgpack().unwrap(),
+            &batch.try_build().unwrap(),
             numeric_admin_options(),
         )
         .await

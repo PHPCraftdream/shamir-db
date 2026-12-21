@@ -118,7 +118,7 @@ async fn create_with_table(db: &ShamirDb, root: &Path, name: &str, suffix: &str)
         .unwrap();
     let mut batch = Batch::new();
     batch.op("table", ddl::create_table(TABLE).repo(REPO).build());
-    let request = batch.to_request_via_msgpack().unwrap();
+    let request = batch.try_build().unwrap();
     bounded(db.execute(name, &request)).await.unwrap();
 }
 
@@ -146,7 +146,7 @@ async fn create_with_buffered_table(db: &ShamirDb, name: &str) {
     .unwrap();
     let mut batch = Batch::new();
     batch.op("table", ddl::create_table(TABLE).repo(REPO).build());
-    let request = batch.to_request_via_msgpack().unwrap();
+    let request = batch.try_build().unwrap();
     bounded(db.execute(name, &request)).await.unwrap();
 }
 
@@ -867,7 +867,7 @@ fn buffered_bindings_are_visible_to_foreign_validator_admission() {
             "lazy",
             ddl::create_table("lazy_untouched").repo(REPO).build(),
         );
-        bounded(db.execute(SERVING, &lazy.to_request_via_msgpack().unwrap()))
+        bounded(db.execute(SERVING, &lazy.try_build().unwrap()))
             .await
             .unwrap();
         let serving = db.get_db(SERVING).unwrap();

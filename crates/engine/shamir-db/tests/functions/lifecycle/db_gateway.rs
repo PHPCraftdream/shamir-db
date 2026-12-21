@@ -88,11 +88,7 @@ async fn wasm_function_inserts_and_queries() {
             .clone(),
     )
     .unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
         records.len(),
@@ -141,11 +137,7 @@ async fn wasm_function_get_by_key() {
             .clone(),
     )
     .unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
     assert_eq!(

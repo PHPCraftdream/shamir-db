@@ -38,12 +38,9 @@ async fn setup() -> ShamirDb {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("main").tables(["events"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
     db
 }
 
@@ -61,12 +58,9 @@ async fn exec_set_schema(
     b.id(1);
     b.scopes([scope.scope.clone()]);
     b.set_table_schema("ss", ddl::set_table_schema("events").rules(rules));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -81,12 +75,9 @@ async fn try_insert_autocommit(db: &ShamirDb, record: QueryValue) -> Result<(), 
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -112,12 +103,9 @@ async fn try_update_autocommit(
             .set(record_doc(&set_map, upd_scope.resolver.as_ref())),
     )
     .unwrap();
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -128,10 +116,7 @@ async fn read_all(db: &ShamirDb) -> (Vec<shamir_query_types::read::QueryRecord>,
     b.scopes([rd_scope.scope.clone()]);
     b.query("all", Query::from("events").unwrap_build());
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .map_err(|e| e.to_string())
         .unwrap();

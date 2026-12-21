@@ -345,7 +345,7 @@ async fn preinsert_rows(db: &ShamirDb, scope: &RepoScope) {
     )
     .expect("insert build");
     b.scopes([scope.scope.clone()]);
-    let request = b.to_request_via_msgpack().expect("batch request encoding");
+    let request = b.try_build().expect("batch request encoding");
     bounded(db.execute_as(Actor::System, "testdb", &request))
         .await
         .expect("typed insert batch succeeds");
@@ -365,7 +365,7 @@ async fn query_computed(
     b.id(2);
     b.try_query("q", query.with_scope(scope.resolver.clone()))
         .expect("query build");
-    let request = b.to_request_via_msgpack().expect("batch request encoding");
+    let request = b.try_build().expect("batch request encoding");
     bounded(db.execute_as(Actor::System, "testdb", &request))
         .await
         .expect("computed-equality query succeeds")

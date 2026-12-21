@@ -125,9 +125,7 @@ async fn compile_table_schema_waits_for_repository_write_admission() {
     batch.create_repo("cr", ddl::create_repo("main").tables(["users"]));
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .expect("create_repo must succeed");
@@ -283,12 +281,9 @@ async fn retry_after_failed_first_schema_activates_cleanly() {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("main").tables(["users"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .expect("create_repo must succeed");
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .expect("create_repo must succeed");
 
     // ── Retry: the DDL path mints a FRESH id (the rolled-back catalogue has
     //    no `schema_validator_id`), distinct from id1.
@@ -544,12 +539,9 @@ async fn alter_replace_artifact_keeps_new_artifact_on_success() {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("main").tables(["users"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .expect("create_repo must succeed");
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .expect("create_repo must succeed");
 
     // Full happy-path ALTER: replace_artifact swaps in "new", and activation
     // (get_table + add_validator_binding + add_binding) succeeds.
@@ -603,12 +595,9 @@ async fn fk_cache_reflects_restored_state_after_rolled_back_alter_elsewhere_in_r
         "cr",
         ddl::create_repo("main").tables(["departments", "employees"]),
     );
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // The rule paths are numeric IdPaths on the field-ID wire: mint the
     // dictionary entries first, then lower `dept_id` through the resolver.
@@ -653,12 +642,9 @@ async fn fk_cache_reflects_restored_state_after_rolled_back_alter_elsewhere_in_r
         &*rs.resolver,
     )
     .unwrap();
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     let mut b = Batch::new();
     b.id(3);
@@ -675,12 +661,9 @@ async fn fk_cache_reflects_restored_state_after_rolled_back_alter_elsewhere_in_r
         &*rs.resolver,
     )
     .unwrap();
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Warm the cache: deleting the department must be REJECTED (RESTRICT) —
     // this is a real cache-aside miss+rebuild via the production delete path.
@@ -693,10 +676,7 @@ async fn fk_cache_reflects_restored_state_after_rolled_back_alter_elsewhere_in_r
     )
     .unwrap();
     let pre = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await;
     assert!(
         pre.is_err(),
@@ -739,10 +719,7 @@ async fn fk_cache_reflects_restored_state_after_rolled_back_alter_elsewhere_in_r
     )
     .unwrap();
     let post = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await;
     assert!(
         post.is_err(),

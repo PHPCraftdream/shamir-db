@@ -46,7 +46,7 @@ async fn create_table_then_insert_via_after_non_tx() {
             .unwrap(),
     );
     b.after(&rows, &mk);
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
 
     let resp = db
         .execute("testdb", &req)
@@ -68,7 +68,7 @@ async fn create_table_then_insert_via_after_non_tx() {
     b.id(2);
     b.try_query("q", shamir_query_builder::Query::from("items"))
         .unwrap();
-    let read_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let read_req = b.try_build().expect("batch request encoding");
     let read_resp = db.execute("testdb", &read_req).await.unwrap();
     let records = &read_resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 2, "should have 2 inserted records");
@@ -86,7 +86,7 @@ async fn create_table_duplicate_without_if_not_exists_fails() {
     let mut b = Batch::new();
     b.id(3);
     b.create_table("op", ddl::create_table("orders").repo("main"));
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
@@ -117,7 +117,7 @@ async fn create_table_with_if_not_exists_idempotent() {
         "op",
         ddl::create_table("orders").repo("main").if_not_exists(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
@@ -148,7 +148,7 @@ async fn create_db_with_if_not_exists_idempotent() {
     let mut b = Batch::new();
     b.id(5);
     b.create_db("op", ddl::create_db("newdb").if_not_exists());
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = shamir.execute("bootstrap", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 0),
@@ -184,7 +184,7 @@ async fn create_repo_with_if_not_exists_idempotent() {
             .engine("in_memory")
             .if_not_exists(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -219,7 +219,7 @@ async fn drop_db_with_repos_no_cascade_fails() {
     let mut b = Batch::new();
     b.id(7);
     b.drop_db("op", ddl::drop_db("testdb").hmac("dummy").build().unwrap());
-    let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let drop_req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &drop_req).await.unwrap_err();
     let msg = err.to_string();
     assert!(
@@ -248,7 +248,7 @@ async fn drop_db_with_cascade_succeeds() {
             .build()
             .unwrap(),
     );
-    let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let drop_req = b.try_build().expect("batch request encoding");
     let resp = shamir.execute("bootstrap", &drop_req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -267,7 +267,7 @@ async fn drop_repo_with_tables_no_cascade_fails() {
     let mut b = Batch::new();
     b.id(8);
     b.drop_repo("op", ddl::drop_repo("main").hmac("dummy").build().unwrap());
-    let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let drop_req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &drop_req).await.unwrap_err();
     let msg = err.to_string();
     assert!(
@@ -291,7 +291,7 @@ async fn drop_repo_with_cascade_succeeds() {
             .build()
             .unwrap(),
     );
-    let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let drop_req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &drop_req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -323,7 +323,7 @@ async fn drop_table_cleans_validator_bound_in() {
             .build()
             .unwrap(),
     );
-    let create_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let create_req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &create_req).await.unwrap();
 
     let mut b = Batch::new();
@@ -335,7 +335,7 @@ async fn drop_table_cleans_validator_bound_in() {
             .ops([WriteOp::Insert])
             .priority(1500),
     );
-    let bind_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let bind_req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &bind_req).await.unwrap();
 
     // Step 2: drop the table -> should clean bound_in
@@ -349,7 +349,7 @@ async fn drop_table_cleans_validator_bound_in() {
             .build()
             .unwrap(),
     );
-    let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let drop_req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &drop_req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -366,7 +366,7 @@ async fn drop_table_cleans_validator_bound_in() {
             .build()
             .unwrap(),
     );
-    let drop_val_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let drop_val_req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &drop_val_req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -397,7 +397,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
 
     // 2. Create a validator and bind it to "users".
@@ -412,7 +412,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
             .build()
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
 
     let mut b = Batch::new();
@@ -424,7 +424,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
             .ops([WriteOp::Insert])
             .priority(1500),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
 
     // 3. Set a schema on "users".
@@ -438,7 +438,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
             .build(scope.resolver.as_ref())
             .unwrap()]),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
 
     // 4. Drop with cascade — should succeed and clean everything.
@@ -453,7 +453,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
             .build()
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -478,7 +478,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
             .build()
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -505,7 +505,7 @@ async fn drop_table_without_cascade_still_works() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
 
     // Drop without cascade — should succeed (current behavior).
@@ -519,7 +519,7 @@ async fn drop_table_without_cascade_still_works() {
             .build()
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -575,7 +575,7 @@ async fn drop_table_if_exists_nonexistent_is_noop() {
             .build()
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -598,7 +598,7 @@ async fn drop_table_without_if_exists_existing_succeeds() {
             .build()
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -620,7 +620,7 @@ async fn drop_index_if_exists_nonexistent_is_noop() {
             .build()
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -642,7 +642,7 @@ async fn drop_index_if_exists_missing_table_is_noop() {
             .build()
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -665,7 +665,7 @@ async fn drop_db_if_exists_nonexistent_is_noop() {
             .build()
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = shamir.execute("bootstrap", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -687,7 +687,7 @@ async fn drop_repo_if_exists_nonexistent_is_noop() {
             .build()
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -709,7 +709,7 @@ async fn drop_function_if_exists_nonexistent_is_noop() {
             .build()
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -731,7 +731,7 @@ async fn drop_validator_if_exists_nonexistent_is_noop() {
             .build()
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1),
@@ -773,7 +773,7 @@ async fn create_sorted_index_with_if_not_exists_idempotent() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
 
     // Second CREATE SORTED INDEX with IF NOT EXISTS on the same name
@@ -790,7 +790,7 @@ async fn create_sorted_index_with_if_not_exists_idempotent() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db
         .execute("testdb", &req)
         .await
@@ -822,7 +822,7 @@ async fn create_fts_index_with_if_not_exists_idempotent() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
 
     // Second CREATE INDEX (fts) with IF NOT EXISTS on the same name
@@ -839,7 +839,7 @@ async fn create_fts_index_with_if_not_exists_idempotent() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db
         .execute("testdb", &req)
         .await
@@ -883,7 +883,7 @@ async fn create_sorted_index_duplicate_without_if_not_exists_now_errors() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
 
     // Second CREATE SORTED INDEX on the same name WITHOUT if_not_exists
@@ -899,7 +899,7 @@ async fn create_sorted_index_duplicate_without_if_not_exists_now_errors() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &req).await.unwrap_err();
     let msg = err.to_string();
     assert!(

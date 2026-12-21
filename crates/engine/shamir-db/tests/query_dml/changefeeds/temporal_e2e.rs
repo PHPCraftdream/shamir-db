@@ -128,10 +128,7 @@ async fn insert_record(shamir: &ShamirDb, db: &str, table: &str, name: &str, age
     )
     .unwrap();
     shamir
-        .execute(
-            db,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db, &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 }
@@ -151,10 +148,7 @@ async fn update_record(shamir: &ShamirDb, db: &str, table: &str, name: &str, new
     )
     .unwrap();
     shamir
-        .execute(
-            db,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db, &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 }
@@ -187,10 +181,7 @@ async fn run_query(shamir: &ShamirDb, db: &str, q: Query) -> Vec<QueryRecord> {
     )
     .unwrap();
     let resp = shamir
-        .execute(
-            db,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db, &b.try_build().expect("batch request encoding"))
         .await
         .expect("query execute");
     resp.results[&OpSlot(0)].records.clone()
@@ -203,10 +194,7 @@ async fn run_changes_since(shamir: &ShamirDb, db: &str, cursor: u64) -> QueryVal
     b.id(4);
     b.changes_since("cs", ddl::changes_since(cursor));
     let resp = shamir
-        .execute(
-            db,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db, &b.try_build().expect("batch request encoding"))
         .await
         .expect("ChangesSince execute");
     let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {
@@ -259,10 +247,7 @@ async fn temporal_lifecycle_e2e() {
         }),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(
@@ -413,10 +398,7 @@ async fn temporal_lifecycle_e2e() {
             .expect("build PurgeHistory"),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     let rec = &resp.results[&OpSlot(0)].records[0];
@@ -489,10 +471,7 @@ async fn temporal_lifecycle_e2e() {
         .expect("build SetRetention"),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(
@@ -572,10 +551,7 @@ async fn as_of_timestamp_resolves_point_in_time() {
         }),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 

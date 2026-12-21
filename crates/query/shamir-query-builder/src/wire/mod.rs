@@ -13,11 +13,8 @@
 //! let bytes = Query::from("users").build().to_msgpack().unwrap();
 //! ```
 //!
-//! FK1: the former named `.to_query_value()` projection is removed from the
-//! documented surface — named serialization refuses for the numeric-only
-//! DTOs (ReadQuery, Select, InsertOp, BatchOp). It remains on the blanket
-//! trait until the public API removal is decided (see the field-id wire
-//! program report).
+//! FK1: the former named `.to_query_value()` projection is removed; the
+//! numeric wire codec is the only serialization surface.
 
 mod error;
 mod to_wire;

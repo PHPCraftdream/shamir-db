@@ -156,7 +156,7 @@ async fn list_indexes_owner_sees_seeded_index() {
             .unwrap(),
     );
     seed.scopes([scope.scope.clone()]);
-    let req = seed.to_request_via_msgpack().unwrap();
+    let req = seed.try_build().unwrap();
     tokio::time::timeout(Duration::from_secs(10), db.execute(DB, &req))
         .await
         .unwrap()
@@ -229,7 +229,7 @@ async fn get_buffer_config_owner_sees_seeded_config() {
     let mut seed = Batch::new();
     seed.id(0);
     seed.set_buffer_config("set", ddl::set_buffer_config(TABLE, cfg.clone()).repo(REPO));
-    let req = seed.to_request_via_msgpack().unwrap();
+    let req = seed.try_build().unwrap();
     tokio::time::timeout(Duration::from_secs(10), db.execute(DB, &req))
         .await
         .unwrap()
@@ -321,7 +321,7 @@ async fn list_validators_owner_sees_seeded_binding() {
     seed.id(0);
     seed.op("create", create);
     seed.op("bind", bind);
-    let req = seed.to_request_via_msgpack().unwrap();
+    let req = seed.try_build().unwrap();
     tokio::time::timeout(Duration::from_secs(10), db.execute(DB, &req))
         .await
         .unwrap()

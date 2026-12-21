@@ -28,12 +28,9 @@ pub(super) async fn setup(tables: &[&str]) -> ShamirDb {
             .engine("in_memory")
             .tables(tables.iter().copied()),
     );
-    db.execute(
-        DB_NAME,
-        &batch.to_request_via_msgpack().expect("create-repo request"),
-    )
-    .await
-    .expect("create repository and tables");
+    db.execute(DB_NAME, &batch.try_build().expect("create-repo request"))
+        .await
+        .expect("create repository and tables");
     db
 }
 
@@ -112,12 +109,9 @@ pub(super) async fn seed_text(db: &ShamirDb, table: &str, id: i64, value: &str) 
             scope.resolver.as_ref(),
         )
         .unwrap();
-    db.execute(
-        DB_NAME,
-        &batch.to_request_via_msgpack().expect("seed request"),
-    )
-    .await
-    .expect("seed source row");
+    db.execute(DB_NAME, &batch.try_build().expect("seed request"))
+        .await
+        .expect("seed source row");
 }
 
 pub(super) async fn seed_number(db: &ShamirDb, table: &str, id: i64, value: QueryValue) {
@@ -132,12 +126,9 @@ pub(super) async fn seed_number(db: &ShamirDb, table: &str, id: i64, value: Quer
             scope.resolver.as_ref(),
         )
         .unwrap();
-    db.execute(
-        DB_NAME,
-        &batch.to_request_via_msgpack().expect("seed request"),
-    )
-    .await
-    .expect("seed source row");
+    db.execute(DB_NAME, &batch.try_build().expect("seed request"))
+        .await
+        .expect("seed source row");
 }
 
 pub(super) async fn native_text(db: &ShamirDb, table: &str, id: i64) -> Option<String> {
@@ -154,10 +145,7 @@ pub(super) async fn native_text(db: &ShamirDb, table: &str, id: i64) -> Option<S
         )
         .unwrap();
     let response = db
-        .execute(
-            DB_NAME,
-            &batch.to_request_via_msgpack().expect("verify request"),
-        )
+        .execute(DB_NAME, &batch.try_build().expect("verify request"))
         .await
         .expect("native builder verification");
     let rows = &response.results[&OpSlot(0)].records;
@@ -184,10 +172,7 @@ pub(super) async fn native_i64(db: &ShamirDb, table: &str, id: i64) -> Option<i6
         )
         .unwrap();
     let response = db
-        .execute(
-            DB_NAME,
-            &batch.to_request_via_msgpack().expect("verify request"),
-        )
+        .execute(DB_NAME, &batch.try_build().expect("verify request"))
         .await
         .expect("native builder verification");
     let rows = &response.results[&OpSlot(0)].records;
@@ -250,10 +235,7 @@ pub(super) async fn native_exists(db: &ShamirDb, table: &str, id: i64) -> bool {
         )
         .unwrap();
     let response = db
-        .execute(
-            DB_NAME,
-            &batch.to_request_via_msgpack().expect("verify request"),
-        )
+        .execute(DB_NAME, &batch.try_build().expect("verify request"))
         .await
         .expect("native builder verification");
     let rows = &response.results[&OpSlot(0)].records;

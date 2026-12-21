@@ -36,9 +36,7 @@ async fn schema_activation_refuses_an_in_doubt_table_before_replacing_the_artifa
     batch.create_repo("cr", ddl::create_repo("main").tables(["users", "orders"]));
     db.execute(
         "testdb",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
+        &batch.try_build().expect("batch request encoding"),
     )
     .await
     .expect("create_repo must succeed");
@@ -153,9 +151,7 @@ async fn admitted_schema_activation_refuses_an_in_doubt_table_before_replacing_t
             batch.create_repo("cr", ddl::create_repo("main").tables(["users", "orders"]));
             db.execute(
                 "testdb",
-                &batch
-                    .to_request_via_msgpack()
-                    .expect("batch request encoding"),
+                &batch.try_build().expect("batch request encoding"),
             )
             .await
             .expect("create_repo must succeed");

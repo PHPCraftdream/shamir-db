@@ -47,10 +47,7 @@ async fn setup_shamir() -> ShamirDb {
     b.id(1);
     b.create_repo("cr", ddl::create_repo("main").engine("in_memory"));
     let _ = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     shamir
@@ -90,7 +87,7 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     let _ = exec(
         &shamir,
         "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
 
@@ -108,7 +105,7 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     let _ = exec(
         &shamir,
         "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
 
@@ -127,7 +124,7 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
         let _ = exec(
             &shamir,
             "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+            &b.try_build().expect("batch request encoding"),
         )
         .await;
     }
@@ -146,7 +143,7 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     let _ = exec(
         &shamir,
         "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
 
@@ -157,7 +154,7 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     let resp = exec(
         &shamir,
         "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
     assert_eq!(
@@ -192,7 +189,7 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     let resp = exec(
         &shamir,
         "production",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
     let records = &resp.results[&OpSlot(0)].records;
@@ -206,7 +203,7 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     let resp = exec(
         &shamir,
         "production",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
     let receipt = schema_get_receipt(&resp.results[&OpSlot(0)].records[0]);
@@ -235,7 +232,7 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     let resp = exec(
         &shamir,
         "production",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
     let receipt = list_indexes_receipt(
@@ -310,7 +307,7 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     let _ = exec(
         &shamir,
         "production",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
 
@@ -326,7 +323,7 @@ async fn rename_db_rekeys_all_catalogues_and_preserves_data() {
     let resp = exec(
         &shamir,
         "production",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
     let records = &resp.results[&OpSlot(0)].records;
@@ -389,10 +386,7 @@ async fn rename_db_survives_durable_reopen() {
         // Default engine (fjall when data_root is set) so data survives reopen.
         b.create_repo("cr", ddl::create_repo("main").tables(["items"]));
         let _ = shamir
-            .execute(
-                "olddb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("olddb", &b.try_build().expect("batch request encoding"))
             .await;
         let scope = crate::scope_util::field_scope(&shamir, "olddb", "main", &["sku"]).await;
 
@@ -408,20 +402,14 @@ async fn rename_db_survives_durable_reopen() {
                 .unwrap(),
         );
         let _ = shamir
-            .execute(
-                "olddb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("olddb", &b.try_build().expect("batch request encoding"))
             .await;
 
         let mut b = Batch::new();
         b.id(4);
         b.rename_db("rn", ddl::rename_db("olddb", "newdb"));
         let _ = shamir
-            .execute(
-                "olddb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("olddb", &b.try_build().expect("batch request encoding"))
             .await;
 
         // Flush MemBuffer-wrapped stores so the catalogue re-key is
@@ -486,10 +474,7 @@ async fn rename_db_survives_durable_reopen() {
     )
     .unwrap();
     let resp = shamir
-        .execute(
-            "newdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("newdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     let records = &resp.results[&OpSlot(0)].records;
@@ -526,7 +511,7 @@ async fn rename_db_refuses_source_absent() {
     let err = exec_err(
         &shamir,
         "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
     assert!(
@@ -548,7 +533,7 @@ async fn rename_db_refuses_destination_exists() {
     let err = exec_err(
         &shamir,
         "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
     assert!(
@@ -569,7 +554,7 @@ async fn rename_db_refuses_system_db() {
     let err = exec_err(
         &shamir,
         "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
     assert!(
@@ -603,7 +588,7 @@ async fn rename_db_preserves_table_data_on_same_handle() {
     let _ = exec(
         &shamir,
         "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
 
@@ -621,7 +606,7 @@ async fn rename_db_preserves_table_data_on_same_handle() {
     let _ = exec(
         &shamir,
         "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
 
@@ -632,7 +617,7 @@ async fn rename_db_preserves_table_data_on_same_handle() {
     let _ = exec(
         &shamir,
         "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
 
@@ -649,7 +634,7 @@ async fn rename_db_preserves_table_data_on_same_handle() {
     let resp = exec(
         &shamir,
         "renamed",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+        &b.try_build().expect("batch request encoding"),
     )
     .await;
     let records = &resp.results[&OpSlot(0)].records;

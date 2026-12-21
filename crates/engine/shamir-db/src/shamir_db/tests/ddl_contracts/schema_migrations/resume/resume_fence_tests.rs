@@ -33,7 +33,7 @@ use crate::shamir_db::dict_scope::field_scope;
 async fn create_table(db: &ShamirDb, name: &str) {
     let mut b = Batch::new();
     b.op("ct", ddl::create_table(name).build());
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     db.execute_as(super::helpers::OWNER, "testdb", &request)
         .await
         .unwrap();
@@ -97,7 +97,7 @@ async fn writers_refused_in_doubt_after_restart_until_resume() {
         .execute_as(
             super::helpers::OWNER,
             "testdb",
-            &write_batch(&db).await.to_request_via_msgpack().unwrap(),
+            &write_batch(&db).await.try_build().unwrap(),
         )
         .await
         .expect_err("a write against the in-doubt database must be refused");
@@ -112,13 +112,9 @@ async fn writers_refused_in_doubt_after_restart_until_resume() {
         Query::from("probe").with_scope(std::rc::Rc::clone(&scope.resolver)),
     )
     .unwrap();
-    db.execute_as(
-        super::helpers::OWNER,
-        "testdb",
-        &read.to_request_via_msgpack().unwrap(),
-    )
-    .await
-    .expect("reads stay available under the in-doubt marker");
+    db.execute_as(super::helpers::OWNER, "testdb", &read.try_build().unwrap())
+        .await
+        .expect("reads stay available under the in-doubt marker");
 
     // The resume resolves the journal, releases the fence and clears the
     // marker.
@@ -135,7 +131,7 @@ async fn writers_refused_in_doubt_after_restart_until_resume() {
     db.execute_as(
         super::helpers::OWNER,
         "testdb",
-        &write_batch(&db).await.to_request_via_msgpack().unwrap(),
+        &write_batch(&db).await.try_build().unwrap(),
     )
     .await
     .expect("the same write is admitted after the resume");
@@ -160,7 +156,7 @@ async fn the_fence_distinguishes_in_doubt_marker_live_gate_and_free() {
         .execute_as(
             super::helpers::OWNER,
             "testdb",
-            &write_batch(&db).await.to_request_via_msgpack().unwrap(),
+            &write_batch(&db).await.try_build().unwrap(),
         )
         .await
         .expect_err("marker-only must refuse writes with in doubt");
@@ -177,7 +173,7 @@ async fn the_fence_distinguishes_in_doubt_marker_live_gate_and_free() {
         .execute_as(
             super::helpers::OWNER,
             "testdb",
-            &write_batch(&db).await.to_request_via_msgpack().unwrap(),
+            &write_batch(&db).await.try_build().unwrap(),
         )
         .await
         .expect_err("a live gate must refuse writes with in progress");
@@ -189,7 +185,7 @@ async fn the_fence_distinguishes_in_doubt_marker_live_gate_and_free() {
     db.execute_as(
         super::helpers::OWNER,
         "testdb",
-        &write_batch(&db).await.to_request_via_msgpack().unwrap(),
+        &write_batch(&db).await.try_build().unwrap(),
     )
     .await
     .expect("the write is admitted once nothing is held");
