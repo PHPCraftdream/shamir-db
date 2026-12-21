@@ -9,7 +9,10 @@ use shamir_storage::types::{RecordKey, Store};
 // version) through the current encoder: the missing frame is what every old
 // file has in common, and it is what the loaders refuse.
 use shamir_types::codecs::basic::postcard;
-use shamir_types::core::interner::{InternerKey, InternerQuota, UserKey};
+use shamir_types::core::interner::{
+    process_resident_bytes, InternerError, InternerKey, InternerQuota, InternerQuotaKind,
+    ProcessBudgetUsage, ProcessInternerBudget, ProcessInternerQuota, UserKey,
+};
 use shamir_types::types::record_id::RecordId;
 use std::sync::Arc;
 
@@ -652,4 +655,182 @@ async fn chunk_with_trailing_byte_is_refused() {
         Err(other) => panic!("expected a typed DbError::Codec refusal, got {other:?}"),
         Ok(_) => panic!("a chunk with trailing bytes must be refused"),
     }
+}
+
+#[tokio::test]
+async fn process_budget_charges_persisted_dictionary_at_boot_and_releases_on_drop() {
+    let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    seed_chunks(
+        &store,
+        &[vec![
+            (InternerKey::new(1), UserKey::from_str("alpha")),
+            (InternerKey::new(2), UserKey::from_str("beta")),
+            (InternerKey::new(3), UserKey::from_str("gamma")),
+        ]],
+    )
+    .await;
+
+    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(4, 16)));
+
+    {
+        let manager = InternerManager::new(Arc::clone(&store))
+            .with_process_budget_for_test(Arc::clone(&budget));
+        let interner = manager.get().await.unwrap();
+        assert_eq!(
+            budget.usage(),
+            ProcessBudgetUsage {
+                names: 3,
+                logical_bytes: 14,
+                resident_bytes: process_resident_bytes(3, 14),
+                max_names: 4,
+                max_bytes: 16,
+                rejections: 0,
+            }
+        );
+
+        assert!(interner.touch_ind("dd").unwrap().is_new());
+        assert_eq!(
+            budget.usage(),
+            ProcessBudgetUsage {
+                names: 4,
+                logical_bytes: 16,
+                resident_bytes: process_resident_bytes(4, 16),
+                max_names: 4,
+                max_bytes: 16,
+                rejections: 0,
+            }
+        );
+
+        assert!(matches!(
+            interner.touch_ind("ee"),
+            Err(InternerError::QuotaExceeded {
+                kind: InternerQuotaKind::Names,
+                limit: 4,
+                ..
+            })
+        ));
+        assert_eq!(interner.len(), 4);
+        assert!(interner.get_ind("ee").is_none());
+        assert_eq!(
+            budget.usage(),
+            ProcessBudgetUsage {
+                names: 4,
+                logical_bytes: 16,
+                resident_bytes: process_resident_bytes(4, 16),
+                max_names: 4,
+                max_bytes: 16,
+                rejections: 1,
+            }
+        );
+    }
+    assert_eq!(
+        budget.usage(),
+        ProcessBudgetUsage {
+            names: 0,
+            logical_bytes: 0,
+            resident_bytes: 0,
+            max_names: 4,
+            max_bytes: 16,
+            rejections: 1,
+        }
+    );
+
+    // Boot recovery re-derives counters after the "restart".
+    {
+        let manager = InternerManager::new(Arc::clone(&store))
+            .with_process_budget_for_test(Arc::clone(&budget));
+        let reopened = manager.get().await.unwrap();
+        assert_eq!(reopened.len(), 3);
+        assert_eq!(
+            budget.usage(),
+            ProcessBudgetUsage {
+                names: 3,
+                logical_bytes: 14,
+                resident_bytes: process_resident_bytes(3, 14),
+                max_names: 4,
+                max_bytes: 16,
+                rejections: 1,
+            }
+        );
+    }
+    assert_eq!(
+        budget.usage(),
+        ProcessBudgetUsage {
+            names: 0,
+            logical_bytes: 0,
+            resident_bytes: 0,
+            max_names: 4,
+            max_bytes: 16,
+            rejections: 1,
+        }
+    );
+}
+
+#[tokio::test]
+async fn process_budget_refusal_at_boot_is_quota_error_and_leaves_cell_empty() {
+    let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    seed_chunks(
+        &store,
+        &[vec![
+            (InternerKey::new(1), UserKey::from_str("alpha")),
+            (InternerKey::new(2), UserKey::from_str("beta")),
+        ]],
+    )
+    .await;
+
+    // Case A: names limit refuses hydration.
+    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(1, 9)));
+    let manager = InternerManager::new_labeled(Arc::clone(&store), "repo-a".to_string())
+        .with_process_budget_for_test(Arc::clone(&budget));
+    match manager.get().await {
+        Err(DbError::InternerQuotaExceeded { repo, kind, limit }) => {
+            assert_eq!(repo, "repo-a");
+            assert_eq!(kind, InternerQuotaKind::Names);
+            assert_eq!(limit, 1);
+        }
+        other => panic!(
+            "expected InternerQuotaExceeded, got: {:?}",
+            other.map(|_| ())
+        ),
+    }
+    assert!(manager.interner_cell().get().is_none());
+    assert_eq!(
+        budget.usage(),
+        ProcessBudgetUsage {
+            names: 0,
+            logical_bytes: 0,
+            resident_bytes: 0,
+            max_names: 1,
+            max_bytes: 9,
+            rejections: 1,
+        }
+    );
+
+    // Case B: byte limit refuses hydration (9 logical > 8).
+    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(10, 8)));
+    let manager = InternerManager::new_labeled(Arc::clone(&store), "repo-a".to_string())
+        .with_process_budget_for_test(Arc::clone(&budget));
+    match manager.get().await {
+        Err(DbError::InternerQuotaExceeded { repo, kind, limit }) => {
+            assert_eq!(repo, "repo-a");
+            assert_eq!(kind, InternerQuotaKind::Bytes);
+            assert_eq!(limit, 8);
+        }
+        other => panic!(
+            "expected InternerQuotaExceeded, got: {:?}",
+            other.map(|_| ())
+        ),
+    }
+    assert!(manager.interner_cell().get().is_none());
+    assert_eq!(
+        budget.usage(),
+        ProcessBudgetUsage {
+            names: 0,
+            logical_bytes: 0,
+            resident_bytes: 0,
+            max_names: 10,
+            max_bytes: 8,
+            rejections: 1,
+        }
+    );
 }

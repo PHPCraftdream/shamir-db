@@ -195,10 +195,10 @@ pub enum DbError {
     ReplicationDestinationQuarantined { detail: String },
 
     /// RU8 (P1-FIX-PLAN G10): a metered interner touch exceeded the per-repo
-    /// admission quota. Non-retryable at the same size; the operator raises
-    /// `SHAMIR_INTERNER_MAX_NAMES` / `SHAMIR_INTERNER_MAX_NAME_BYTES`.
+    /// admission quota. Non-retryable; the operator raises per-repo `SHAMIR_INTERNER_MAX_NAMES` / `SHAMIR_INTERNER_MAX_NAME_BYTES`
+    /// or the process-wide `SHAMIR_INTERNER_PROCESS_MAX_NAMES` / `SHAMIR_INTERNER_PROCESS_MAX_NAME_BYTES`.
     /// Wire code: `interner_quota_exceeded` (via [`DbError::code`]).
-    #[error("interner quota exceeded for repo {repo}: {kind:?} limit {limit} — raise SHAMIR_INTERNER_MAX_NAMES / SHAMIR_INTERNER_MAX_NAME_BYTES")]
+    #[error("interner quota exceeded for repo {repo}: {kind:?} limit {limit} — raise SHAMIR_INTERNER_MAX_NAMES / SHAMIR_INTERNER_MAX_NAME_BYTES (per repository) or SHAMIR_INTERNER_PROCESS_MAX_NAMES / SHAMIR_INTERNER_PROCESS_MAX_NAME_BYTES (process-wide)")]
     InternerQuotaExceeded {
         repo: String,
         kind: InternerQuotaKind,

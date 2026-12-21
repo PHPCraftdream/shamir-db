@@ -37,6 +37,8 @@ fn rv_types_2eb39dfd_quota_error_maps_to_wire_code() {
     assert!(message.contains("7"));
     assert!(message.contains("SHAMIR_INTERNER_MAX_NAMES"));
     assert!(message.contains("SHAMIR_INTERNER_MAX_NAME_BYTES"));
+    assert!(message.contains("SHAMIR_INTERNER_PROCESS_MAX_NAMES"));
+    assert!(message.contains("SHAMIR_INTERNER_PROCESS_MAX_NAME_BYTES"));
 
     let via_codec = DbError::from(CodecError::Interner(InternerError::QuotaExceeded {
         label: "repo-17".to_string(),
