@@ -80,9 +80,13 @@ Size / limit rules:
   bounded by the dump cap of `shamir-db/src/shamir_db/execute/admin_meta/admin_interner.rs:50–95`
   (OBSERVED today; lane reuses it, no new cap family).
 - **Never truncate-and-claim completeness** (§B.2 rule applies verbatim):
-  if a repo's dictionary does not fit, emit the snapshot with
-  `complete=false, entries=[]` (Inc and W still accurate); the client
-  bootstraps that repo with control op 60 exactly as a cold client does.
+  the snapshot size is measured with exact MessagePack header widths
+  (fixint/fixstr/fixarray and their wider forms) against the remaining
+  reply frame budget, and a repo's dictionary that does not fit is marked
+  incomplete (`complete=false, entries=[]`, Inc and W still accurate)
+  rather than exceeding the frame cap; the client bootstraps that repo
+  with control op 60 exactly as a cold client does. The sizing lives in
+  `crates/server/shamir-server/src/engine/db_handler/handlers/dictionary_snapshot.rs`.
 - A repo with an empty dictionary is `complete=true, W=0, entries=[]`.
 - Names are the registered spellings only; no guest strings, no
   language-dictionary members (§1 of the owner decision: the language
@@ -119,6 +123,16 @@ request order (§B.4 as written). Registration requires Write on that repo
 (§B.5; write-only principals keep the owner default in field-id-wire.md
 §"Owner questions"). Failure rules — zero data frames on any denial,
 stale Inc, incomplete reply or second miss — are §B.4, not re-decided.
+
+**Registration limits.** A registered field name is at most 256 bytes on
+every registration path — admin touch, guest `db_insert` and the interner
+itself (`crates/foundation/shamir-types/src/core/interner/quota.rs`,
+`Interner::validate_registration_name`). The guest insert path authorizes
+`Write` on the repo before it registers any name and enforces the same
+per-request caps as the admin touch path — at most 256 names and 60 KiB
+of name bytes per request
+(`crates/foundation/shamir-types/src/core/interner/quota.rs`,
+`crates/engine/shamir-db/src/shamir_db/shamir_db/db/db_gateway/guest_insert.rs`).
 
 The client never guesses, hashes or auto-mints; a failed touch fails the
 plan locally (builder `Result` APIs already return typed errors).
