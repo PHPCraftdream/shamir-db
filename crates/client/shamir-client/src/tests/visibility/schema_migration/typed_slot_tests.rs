@@ -2,9 +2,8 @@
 //! migration replies as typed records at the record slot, keeps the
 //! additive `in_flight.in_doubt_reason` evidence (present from the first
 //! numeric form, decision O2), and refuses CLOSED a numeric reply that is
-//! a generic direct record or carries a wrong typed reply id. The legacy
-//! named path keeps its own module coverage; these proofs pin only the
-//! numeric slot behavior.
+//! a generic direct record or carries a wrong typed reply id. These proofs
+//! pin only the numeric slot behavior.
 
 use std::future::Future;
 use std::str::FromStr;
@@ -15,7 +14,6 @@ use shamir_query_types::admin::types::schema_migration::{
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::write::DVal;
 use shamir_types::types::record_id::RecordId;
 
@@ -84,12 +82,7 @@ fn numeric_client(
     client_reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
     client_to_server: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
 ) -> crate::Client {
-    crate::Client::for_test_with_codec(
-        client_reader,
-        client_to_server,
-        LifecycleHooks::default(),
-        BodyCodec::Numeric,
-    )
+    crate::Client::for_test(client_reader, client_to_server, LifecycleHooks::default())
 }
 
 async fn drain<F: Future>(future: F) -> F::Output {

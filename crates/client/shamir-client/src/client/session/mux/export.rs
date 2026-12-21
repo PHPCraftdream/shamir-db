@@ -29,9 +29,7 @@ use shamir_query_builder::ddl::migration::{
 use shamir_query_types::admin::{ExportCancelReceipt, ExportStartReceipt, ExportStatusReceipt};
 use shamir_query_types::batch::{BatchOp, BatchResponse};
 use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
-use shamir_types::types::value::QueryValue;
 
 use crate::client::Client;
 use crate::error::ClientError;
@@ -89,7 +87,7 @@ impl Client {
         let (response, slot) = self
             .execute_export_op(db, START_EXPORT_ALIAS, start.build())
             .await?;
-        export_receipt(&response, slot, START_EXPORT_ALIAS, self.body_codec)
+        export_receipt(&response, slot, START_EXPORT_ALIAS)
     }
 
     /// Query the status of this session's logical-export job (read-only;
@@ -106,7 +104,7 @@ impl Client {
         let (response, slot) = self
             .execute_export_op(db, EXPORT_STATUS_ALIAS, export_status_op())
             .await?;
-        export_receipt(&response, slot, EXPORT_STATUS_ALIAS, self.body_codec)
+        export_receipt(&response, slot, EXPORT_STATUS_ALIAS)
     }
 
     /// Cancel this session's logical-export job.
@@ -130,7 +128,7 @@ impl Client {
         let (response, slot) = self
             .execute_export_op(db, CANCEL_EXPORT_ALIAS, cancel_export_op())
             .await?;
-        export_receipt(&response, slot, CANCEL_EXPORT_ALIAS, self.body_codec)
+        export_receipt(&response, slot, CANCEL_EXPORT_ALIAS)
     }
 
     async fn execute_export_op(
@@ -144,8 +142,8 @@ impl Client {
         let batch = batch
             .try_build()
             .map_err(crate::error::client_batch_error)?;
-        let (response, _codec) = self
-            .roundtrip_with_codec(&DbRequest::Execute {
+        let response = self
+            .roundtrip(&DbRequest::Execute {
                 query_version: CURRENT_QUERY_LANG_VERSION,
                 db: db.to_string(),
                 batch,
@@ -162,7 +160,6 @@ fn export_receipt<T: DeserializeOwned + ExportReceiptDto>(
     response: &BatchResponse,
     slot: OpSlot,
     alias: &str,
-    codec: BodyCodec,
 ) -> Result<T, ClientError> {
     let result = response.results.get(&slot).ok_or_else(|| {
         ClientError::Protocol(format!(
@@ -181,17 +178,6 @@ fn export_receipt<T: DeserializeOwned + ExportReceiptDto>(
         )));
     };
     match record {
-        QueryRecord::Direct(payload) if codec == BodyCodec::Named => {
-            let QueryValue::Map(payload) = payload else {
-                return Err(ClientError::Protocol(format!(
-                    "{alias} payload is not a direct map record"
-                )));
-            };
-            let bytes = rmp_serde::to_vec_named(payload)
-                .map_err(|_| ClientError::Protocol(format!("{alias} payload encode failed")))?;
-            rmp_serde::from_slice(&bytes)
-                .map_err(|_| ClientError::Protocol(format!("{alias} payload decode failed")))
-        }
         QueryRecord::Direct(_) => Err(ClientError::Protocol(format!(
             "{alias} numeric payload is not a typed receipt record"
         ))),

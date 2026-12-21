@@ -77,9 +77,6 @@ pub struct Client {
     pub(in crate::client) rotation_in_progress: Option<RotationInProgressPayload>,
     /// `auth_ok` KDF-upgrade request (spec §13).
     pub(in crate::client) kdf_upgrade_required: bool,
-    /// Request body codec chosen by the caller (wire-dict-3). Read ONCE per
-    /// request in `roundtrip`; plain constructors default to Numeric.
-    pub(in crate::client) body_codec: shamir_query_types::wire::preflight::BodyCodec,
     /// Test-only lifecycle hooks (P0 C1). The type is zero-sized in
     /// production; the fields (and this field's readers) are test-only.
     #[cfg(test)]
@@ -133,7 +130,6 @@ impl Client {
             request_timeout: meta.request_timeout,
             rotation_in_progress: meta.rotation_in_progress,
             kdf_upgrade_required: meta.kdf_upgrade_required,
-            body_codec: shamir_query_types::wire::preflight::BodyCodec::Numeric,
             #[cfg(test)]
             hooks,
         }
@@ -185,25 +181,6 @@ impl Client {
             },
             hooks,
         )
-    }
-
-    /// [`Self::for_test`] with an explicit request body codec (wire-dict-3):
-    /// lets tests exercise a non-default session codec without a real
-    /// handshake. Goes through the SAME [`Self::assemble`] path; only the
-    /// post-assemble `body_codec` field differs.
-    pub(crate) fn for_test_with_codec<R, W>(
-        reader: R,
-        writer: W,
-        hooks: LifecycleHooks,
-        body_codec: shamir_query_types::wire::preflight::BodyCodec,
-    ) -> Self
-    where
-        R: tokio::io::AsyncRead + Unpin + Send + 'static,
-        W: tokio::io::AsyncWrite + Send + Unpin + 'static,
-    {
-        let mut client = Self::for_test(reader, writer, hooks);
-        client.body_codec = body_codec;
-        client
     }
 
     /// Test accessor: take the reader task's join handle so tests can await

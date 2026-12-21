@@ -4,7 +4,7 @@ use shamir_client::builder::doc;
 use shamir_client::builder::val::lit_u64;
 use shamir_client::builder::write::{delete, insert, update};
 use shamir_client::builder::Query;
-use shamir_client::{BodyCodec, Client};
+use shamir_client::Client;
 use shamir_query_types::batch::TransactionStatus;
 use shamir_query_types::read::{OpSlot, OutputSlot, QueryRecord, ScopeTable};
 use shamir_query_types::wire::WireFaultCode;
@@ -19,11 +19,9 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     let guard = FlakeGuard::new("A5 public Rust client wire matrix");
     let matrix = boot().await;
     guard.mark("stock server booted");
-    let client = Client::connect_plain_with_body_codec(
-        options(matrix.plain).with_body_codec(BodyCodec::Numeric),
-    )
-    .await
-    .expect("public numeric client connects to stock server");
+    let client = Client::connect_plain(options(matrix.plain))
+        .await
+        .expect("public numeric client connects to stock server");
     client.ping().await.expect("typed Pong");
     guard.mark("typed ping passed");
 

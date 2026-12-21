@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use shamir_client::{BodyCodec, Client};
+use shamir_client::Client;
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::db_message::DbResponse;
 use shamir_query_types::wire::preflight::{sniff_root, BodyCodec as SniffCodec};
@@ -156,15 +156,10 @@ async fn numeric_plain_tcp_ping_with_named_control_and_batch_equality() {
     let matrix = boot().await;
     guard.mark("boot done");
 
-    let numeric = tokio::time::timeout(
-        AWAIT,
-        Client::connect_plain_with_body_codec(
-            options(matrix.plain).with_body_codec(BodyCodec::Numeric),
-        ),
-    )
-    .await
-    .expect("numeric plain connect timeout")
-    .expect("numeric plain connect");
+    let numeric = tokio::time::timeout(AWAIT, Client::connect_plain(options(matrix.plain)))
+        .await
+        .expect("numeric plain connect timeout")
+        .expect("numeric plain connect");
     let named = tokio::time::timeout(AWAIT, Client::connect_plain(options(matrix.plain)))
         .await
         .expect("named plain connect timeout")
@@ -208,13 +203,10 @@ async fn numeric_native_ws_ping_with_named_control_and_batch_equality() {
     let matrix = boot().await;
     guard.mark("boot done");
 
-    let numeric = tokio::time::timeout(
-        AWAIT,
-        Client::connect_ws_with_body_codec(options(matrix.ws).with_body_codec(BodyCodec::Numeric)),
-    )
-    .await
-    .expect("numeric ws connect timeout")
-    .expect("numeric ws connect");
+    let numeric = tokio::time::timeout(AWAIT, Client::connect_ws(options(matrix.ws)))
+        .await
+        .expect("numeric ws connect timeout")
+        .expect("numeric ws connect");
     let named = tokio::time::timeout(AWAIT, Client::connect_ws(options(matrix.ws)))
         .await
         .expect("named ws connect timeout")

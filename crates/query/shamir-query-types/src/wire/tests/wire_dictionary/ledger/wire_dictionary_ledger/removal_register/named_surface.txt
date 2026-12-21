@@ -32,10 +32,10 @@
 #
 # [counters] class<TAB>live rows; must equal the live rows of [identities].
 [counters]
-acceptor	17
-emitter	18
+acceptor	15
+emitter	17
 fixture	2
-selector	8
+selector	7
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
 [identities]
 acceptor	client-mux	SessionEnvelope	s2c	-	classify_frame	-	rust-mux	crates/client/shamir-client/src/client/session/mux/reader.rs	classify_frame	retired
@@ -67,12 +67,12 @@ acceptor	numeric-set-key	SetOp.key	c2s	-	-	-	shamir-query-types	crates/query/sha
 acceptor	numeric-set-value	SetOp.value	c2s	-	-	-	shamir-query-types	crates/query/shamir-query-types/src/ops/write/types.rs	deserialize_with = "deserialize_value"	retired
 acceptor	numeric-update-set	UpdateOp.set	c2s	-	-	-	shamir-query-types	crates/query/shamir-query-types/src/ops/write/types.rs	deserialize_with = "deserialize_value"	retired
 acceptor	reply-decode	DbResponse	s2c	-	decode_db_response_named_fallback	-	rust-client	crates/query/shamir-query-types/src/wire/preflight/reply/decode.rs	BodyCodec::Named	live
-acceptor	rust-client-api	DbResponse	s2c	-	client_decode_db_response	-	rust-client	crates/client/shamir-client/src/client/api/codec.rs	BodyCodec	live
-acceptor	rust-client-grant	QueryResult.value	s2c	-	grant_reader_sniff	-	rust-client	crates/client/shamir-client/src/client/subscription/grant_reader.rs	sniff_root	live
+acceptor	rust-client-api	DbResponse	s2c	-	client_decode_db_response	-	rust-client	crates/client/shamir-client/src/client/api/codec.rs	BodyCodec	retired
+acceptor	rust-client-grant	QueryResult.value	s2c	-	grant_reader_sniff	-	rust-client	crates/client/shamir-client/src/client/subscription/grant_reader.rs	sniff_root	retired
 acceptor	token-ws	DbRequest	c2s	-	token_loop_named_decode	-	token-ws-server	crates/server/shamir-sync/src/sync/connection/token_ws/token_loop.rs	BodyCodec::Named	retired
 acceptor	ts-client	QueryResult.value	s2c	-	namedGrantFromValue	-	ts-sdk	crates/client/shamir-client-ts/src/core/support/wire-dict/adapters/impl/c4k/subscription/grant.ts	namedGrantFromValue	live
 emitter	builder-public	BatchRequest	c2s	Batch::to_msgpack	-	-	builder-callers	crates/query/shamir-query-builder/src/batch/batch_refs.rs	to_vec_named	retired
-emitter	client-dial	DbRequest	c2s	encode_named_into	-	-	server-db-handler	crates/client/shamir-client/src/client/api/codec.rs	encode_named_into	live
+emitter	client-dial	DbRequest	c2s	encode_named_into	-	-	server-db-handler	crates/client/shamir-client/src/client/api/codec.rs	encode_named_into	retired
 emitter	db-body	DbResponse	s2c	encode_reply_named	-	-	rust-client	crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs	to_vec_named	retired
 emitter	db-rest	DbResponse	s2c	http_rest_encode_reply	-	-	rest-client	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	BodyCodec::Named	retired
 emitter	db-rest-ping	DbResponse.Pong	s2c	launcher_named_ping	-	-	python-reference-datadir	crates/server/shamir-server/src/engine/server/server_launcher/http/launcher.rs	to_vec_named	retired
@@ -120,7 +120,7 @@ selector	body-codec-enum	-	-	BodyCodec	-	-	every-dial	crates/query/shamir-query-
 selector	body-codec-header	-	-	parse_body_codec_header	-	-	http-rest	crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs	BodyCodecHeaderError	live
 selector	bridge-profile	-	-	BridgeProfile	-	-	subscription-bridge	crates/server/shamir-server/src/engine/subscriptions/core/bridge.rs	BridgeProfile	live
 selector	builder-msgpack-conversion	-	-	to_request_via_msgpack	-	-	builder-callers	crates/query/shamir-query-builder/src/batch/batch_refs.rs	to_request_via_msgpack	live
-selector	client-dial-option	-	-	with_body_codec	-	-	rust-client	crates/client/shamir-client/src/client/session/options.rs	with_body_codec	live
+selector	client-dial-option	-	-	with_body_codec	-	-	rust-client	crates/client/shamir-client/src/client/session/options.rs	with_body_codec	retired
 selector	cohort-selector	-	-	CohortSelector::DEFAULT	-	-	subscription-bridge	crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs	CohortSelector	live
 selector	http-header-knob	-	-	X-Shamir-Body-Codec	-	-	http-clients	crates/net/shamir-transport-http/src/gate.rs	X-Shamir-Body-Codec	retired
 selector	query-named-aggregate-order-group-returning	Aggregate/OrderBy/GroupBy/Returning	c2s	-	-	-	shamir-query-types	crates/query/shamir-query-types/src/read/clause/agg.rs	Field(Vec<String>)	retired
@@ -131,10 +131,6 @@ selector	ts-body-codec-option	-	-	bodyCodec	-	-	ts-sdk	crates/client/shamir-clie
 selector	ts-client-codec-default	-	-	_bodyCodec	-	-	ts-sdk	crates/client/shamir-client-ts/src/core/client/client.ts	_bodyCodec	retired
 selector	wire-mode-global	-	-	is_wire_mode	-	-	local-conversions	crates/query/shamir-query-types/src/wire/codec/entry.rs	is_wire_mode	live
 [tokens]
-client/shamir-client	BodyCodec::Named	16
-client/shamir-client	to_vec_named	23
-client/shamir-client	write_named	1
-client/shamir-client-node	to_vec_named	3
 engine/shamir-db	BodyCodec::Named	1
 engine/shamir-db	to_vec_named	12
 engine/shamir-engine	to_vec_named	7

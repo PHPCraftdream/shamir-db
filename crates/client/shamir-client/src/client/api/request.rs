@@ -44,18 +44,6 @@ thread_local! {
         RefCell::new(Zeroizing::new(Vec::with_capacity(1024)));
 }
 
-/// Card RV-CLIENT-35A189A9: envelope encoding failures keep their typed
-/// rmp_serde source (`ClientError::Encode`) instead of a stringly
-/// `Protocol` message. Generic over `T: Serialize` so it can be tested
-/// with a failing `Serialize` impl; partial output on failure is zeroized
-/// by the caller ([`ScratchReturn`]).
-pub(crate) fn encode_named_into<T: serde::Serialize>(
-    buf: &mut Vec<u8>,
-    value: &T,
-) -> Result<(), ClientError> {
-    rmp_serde::encode::write_named(buf, value).map_err(ClientError::Encode)
-}
-
 /// Which thread-local scratch slot a [`ScratchReturn`] guard hands its
 /// buffer back to.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -357,7 +345,7 @@ impl Client {
         db: &str,
         batch: BatchRequest,
     ) -> Result<BatchResponse, ClientError> {
-        self.execute_with_codec(db, batch).await.map(|(r, _)| r)
+        self.execute_with_grants(db, batch).await.map(|(r, _)| r)
     }
 }
 
@@ -450,39 +438,23 @@ impl Client {
     /// `cursor_stream`'s `CursorStream` — can drive their own
     /// request/response cycles without duplicating this primitive.
     pub(crate) async fn roundtrip(&self, req: &DbRequest) -> Result<DbResponse, ClientError> {
-        self.roundtrip_with_codec(req)
+        self.roundtrip_with_grants(req)
             .await
             .map(|(response, _)| response)
     }
 
-    pub(crate) async fn roundtrip_with_codec(
-        &self,
-        req: &DbRequest,
-    ) -> Result<(DbResponse, shamir_query_types::wire::preflight::BodyCodec), ClientError> {
-        self.roundtrip_with_grants(req)
-            .await
-            .map(|(response, codec, _)| (response, codec))
-    }
-
-    /// Same request path as [`Self::roundtrip_with_codec`], additionally
-    /// carrying the CHECKED subscription grant slots (designated alias +
-    /// exact unsigned ids) the reply passed. The ids come from the typed
-    /// grant, never from the lossy named projection.
+    /// Same request path as [`Self::roundtrip`], additionally carrying the
+    /// CHECKED subscription grant slots (designated alias + exact unsigned ids)
+    /// the reply passed. The ids come from the typed grant, never from the
+    /// lossy named projection.
     pub(crate) async fn roundtrip_with_grants(
         &self,
         req: &DbRequest,
-    ) -> Result<
-        (
-            DbResponse,
-            shamir_query_types::wire::preflight::BodyCodec,
-            Vec<crate::client::subscription::CheckedSlot>,
-        ),
-        ClientError,
-    > {
+    ) -> Result<(DbResponse, Vec<crate::client::subscription::CheckedSlot>), ClientError> {
         // Request-directed subscription expectations are captured from the
         // EXECUTED request before it is sent, so the reply's designated
         // value slots can be checked against the actual ops (never the
-        // last reply's codec or a wire-shape search).
+        // last reply or a wire-shape search).
         let expected_slots = crate::client::subscription::expected_slots(req);
         // FAST PATH ONLY: `closed_hint` is not authoritative; the locked
         // recheck below is the authoritative closed check.
@@ -501,7 +473,7 @@ impl Client {
         // request serialisation, reused across calls. Both buffers are taken
         // OUT of their `RefCell` slots (borrow released before any `.await`;
         // owning them across await is fine), the request body encodes into
-        // the body slot via the typed-source `encode_named_into` helper, and
+        // the body slot via the typed-source `encode_request_into` helper, and
         // the borrowed envelope encodes into the framed slot with its
         // 4-byte length prefix patched in place — zero per-call heap
         // allocations and no clone of the request bytes. The
@@ -541,8 +513,8 @@ impl Client {
             let body_vec: &mut Vec<u8> = &mut *body;
             // Zeroize-on-reuse: wipe whatever the previous request left.
             body_vec.zeroize();
-            // Encode the body once using the selected numeric DB codec.
-            let body_encoded = encode_request_into(body_vec, req, self.body_codec);
+            // Encode the body once using the numeric wire codec.
+            let body_encoded = encode_request_into(body_vec, req);
             // The `ScratchReturn` guards zeroize the partial output before
             // the slot is refilled (35A189A9 contract).
             body_encoded?;
@@ -671,9 +643,8 @@ impl Client {
                 if let DbRequest::Execute { batch, .. } | DbRequest::TxExecute { batch, .. } = req {
                     crate::client::api::validate_records_for_ops(&payload, batch)?;
                 }
-                let (response, codec, grants) =
-                    decode_db_response_checked(&payload, &expected_slots)?;
-                return Ok((crate::visibility::map_response(response)?, codec, grants));
+                let (response, grants) = decode_db_response_checked(&payload, &expected_slots)?;
+                return Ok((crate::visibility::map_response(response)?, grants));
             }
             return Err(ClientError::transport("send", e));
         }
@@ -688,8 +659,8 @@ impl Client {
         if let DbRequest::Execute { batch, .. } | DbRequest::TxExecute { batch, .. } = req {
             crate::client::api::validate_records_for_ops(&payload, batch)?;
         }
-        let (response, codec, grants) = decode_db_response_checked(&payload, &expected_slots)?;
-        Ok((crate::visibility::map_response(response)?, codec, grants))
+        let (response, grants) = decode_db_response_checked(&payload, &expected_slots)?;
+        Ok((crate::visibility::map_response(response)?, grants))
     }
 
     /// Read-only operator activity view (release-1 R4b step 1).

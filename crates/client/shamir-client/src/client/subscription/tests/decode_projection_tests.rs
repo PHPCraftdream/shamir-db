@@ -1,10 +1,9 @@
 //! The PUBLIC decode path (`decode_db_response_checked` — the function
 //! both receive paths call) over the §2 wire-oracle ack frames: every
-//! CHECKED grant is projected into the named `QueryResult.value` at its
-//! designated op slot only, ordinary slots stay on the generic decode,
+//! CHECKED grant is projected into the typed `QueryResultValue::Grant` at
+//! its designated op slot only, ordinary slots stay on the generic decode,
 //! and refusals produce no partial result. Ids are asserted through the
-//! checked `CheckedSlot` grant (exact `u64`), never through the lossy
-//! named projection.
+//! checked `CheckedSlot` grant (exact `u64`), never through a lossy cast.
 
 use shamir_query_builder::batch::{Batch, Subscribe};
 use shamir_query_types::read::query_result::QueryResultValue;
@@ -73,7 +72,6 @@ fn decode(
 ) -> Result<
     (
         shamir_query_types::wire::DbResponse,
-        shamir_query_types::wire::preflight::BodyCodec,
         Vec<crate::client::subscription::CheckedSlot>,
     ),
     crate::error::ClientError,
@@ -82,16 +80,16 @@ fn decode(
 }
 
 /// Granted + cap refusal in one batch: both CHECKED slots are projected
-/// into the named values (granted carries `sub`; the refusal carries the
-/// typed fault and no sub), and the exact ids come from the checked
-/// grants.
+/// into typed `QueryResultValue::Grant` values (granted carries `sub`;
+/// the refusal carries the typed fault and no sub), and the exact ids
+/// come from the checked grants.
 #[test]
 fn granted_and_refusal_project_the_typed_values() {
     // results: {0: {1:[],4:<granted>}, 1: {1:[],4:<refusal>}}.
     let body = batch_body(&format!(
         "820082019004{GRANTED_VALUE}0182019004{REFUSAL_VALUE}"
     ));
-    let (response, _, slots) = decode(&body, &subscribe_request(&["s1", "s2"]))
+    let (response, slots) = decode(&body, &subscribe_request(&["s1", "s2"]))
         .unwrap_or_else(|e| panic!("granted + refusal batch: {e} (body={})", hex(&body)));
     assert_eq!(slots.len(), 2, "slots={slots:?}");
     assert_eq!(slots[0].slot, OpSlot(0), "slots={slots:?}");
@@ -119,12 +117,12 @@ fn granted_and_refusal_project_the_typed_values() {
 }
 
 /// The unsubscribe grant echoes the ORIGINAL unsigned id (u64::MAX) —
-/// the projected named value keeps the legacy cast, the checked grant
-/// keeps the exact u64.
+/// the typed projection keeps the exact u64, and the checked grant
+/// preserves it too.
 #[test]
 fn unsubscribe_echo_projects_and_keeps_the_exact_id() {
     let body = batch_body(&format!("810082019004{UNSUB_MAX_VALUE}"));
-    let (response, _, slots) = decode(&body, &unsubscribe_request("u", u64::MAX))
+    let (response, slots) = decode(&body, &unsubscribe_request("u", u64::MAX))
         .unwrap_or_else(|e| panic!("unsubscribe echo batch: {e} (body={})", hex(&body)));
     assert_eq!(slots.len(), 1, "slots={slots:?}");
     assert_eq!(slots[0].slot, OpSlot(0), "slots={slots:?}");
@@ -154,7 +152,7 @@ fn unsubscribe_echo_projects_and_keeps_the_exact_id() {
 fn ordinary_slot_stays_on_the_generic_decode() {
     // results: {0: {1:[],4:<granted>}, 1: {1:[],4:"x"}}.
     let body = batch_body(&format!("820082019004{GRANTED_VALUE}0182019004a178"));
-    let (response, _, slots) = decode(&body, &subscribe_request(&["s"]))
+    let (response, slots) = decode(&body, &subscribe_request(&["s"]))
         .unwrap_or_else(|e| panic!("mixed batch: {e} (body={})", hex(&body)));
     assert_eq!(slots.len(), 1, "slots={slots:?}");
     let shamir_query_types::wire::DbResponse::Batch { response } = response else {
@@ -183,7 +181,7 @@ fn lookalike_at_nondesignated_slot_stays_data() {
     let body = batch_body(&format!(
         "820082019004{GRANTED_VALUE}018201900481a373756207"
     ));
-    let (response, _, slots) = decode(&body, &subscribe_request(&["s"])).unwrap_or_else(|e| {
+    let (response, slots) = decode(&body, &subscribe_request(&["s"])).unwrap_or_else(|e| {
         panic!(
             "lookalike sibling is data, not a refusal: {e} (body={})",
             hex(&body)

@@ -1,9 +1,9 @@
-//! Codec-aware batch execution: the same send path as [`Client::execute`]
-//! plus the body codec the REPLY arrived in, so typed reply slots (export
+//! Typed batch execution: the same send path as [`Client::execute`]
+//! plus the checked subscription grant slots, so typed reply slots (export
 //! receipts, changes-since, schema-migration families) can enforce the
-//! expected typed record and refuse a numeric reply that is not one.
+//! expected typed record and refuse a reply that is not one.
 
-use shamir_query_types::batch::BatchRequest;
+use shamir_query_types::batch::{BatchRequest, BatchResponse};
 use shamir_query_types::wire::{DbRequest, CURRENT_QUERY_LANG_VERSION};
 
 use super::execute_slot_check::check_batch_reply_slots;
@@ -13,24 +13,6 @@ use crate::client::Client;
 use crate::error::ClientError;
 
 impl Client {
-    /// Codec-aware variant of [`Client::execute`]: sends the same batch and
-    /// additionally reports the body codec the REPLY arrived in.
-    pub(crate) async fn execute_with_codec(
-        &self,
-        db: &str,
-        batch: BatchRequest,
-    ) -> Result<
-        (
-            shamir_query_types::batch::BatchResponse,
-            shamir_query_types::wire::preflight::BodyCodec,
-        ),
-        ClientError,
-    > {
-        self.execute_full(db, batch)
-            .await
-            .map(|(response, codec, _)| (response, codec))
-    }
-
     /// Public variant of [`Client::execute`] that additionally returns the
     /// CHECKED subscription grant slots of the reply: one
     /// [`CheckedSlot`] per executed, returned subscribe / unsubscribe
@@ -43,26 +25,17 @@ impl Client {
         &self,
         db: &str,
         batch: BatchRequest,
-    ) -> Result<(shamir_query_types::batch::BatchResponse, Vec<CheckedSlot>), ClientError> {
-        self.execute_full(db, batch)
-            .await
-            .map(|(response, _, grants)| (response, grants))
+    ) -> Result<(BatchResponse, Vec<CheckedSlot>), ClientError> {
+        self.execute_full(db, batch).await
     }
 
-    /// Shared execution body of [`Self::execute_with_codec`] and
+    /// Shared execution body of [`Self::execute`] and
     /// [`Self::execute_with_grants`].
     async fn execute_full(
         &self,
         db: &str,
         batch: BatchRequest,
-    ) -> Result<
-        (
-            shamir_query_types::batch::BatchResponse,
-            shamir_query_types::wire::preflight::BodyCodec,
-            Vec<CheckedSlot>,
-        ),
-        ClientError,
-    > {
+    ) -> Result<(BatchResponse, Vec<CheckedSlot>), ClientError> {
         // §B3: the ambient interner epoch-delta channel is TOMBSTONED on
         // the numeric wire (BatchRequest.11 `interner_epochs` and
         // BatchResponse.6 `interner_delta`): the client neither advertises
@@ -74,16 +47,16 @@ impl Client {
             db: db.to_string(),
             batch,
         };
-        let (response, codec, grants) = match self.roundtrip_with_grants(&req).await? {
-            (shamir_query_types::wire::DbResponse::Batch { response }, codec, grants) => {
-                (response, codec, grants)
+        let (response, grants) = match self.roundtrip_with_grants(&req).await? {
+            (shamir_query_types::wire::DbResponse::Batch { response }, grants) => {
+                (response, grants)
             }
             _ => return Err(ClientError::Protocol("expected Batch response".into())),
         };
 
         check_batch_reply_slots(&response, op_count)?;
 
-        Ok((response, codec, grants))
+        Ok((response, grants))
     }
 }
 
@@ -96,19 +69,13 @@ impl Client {
         db: &str,
         alias: &str,
         op: shamir_query_types::batch::BatchOp,
-    ) -> Result<
-        (
-            shamir_query_types::batch::BatchResponse,
-            shamir_query_types::read::OpSlot,
-        ),
-        ClientError,
-    > {
+    ) -> Result<(BatchResponse, shamir_query_types::read::OpSlot), ClientError> {
         let mut batch = shamir_query_builder::batch::Batch::new();
         let slot = shamir_query_types::read::OpSlot(batch.op(alias, op).slot());
         let batch = batch
             .try_build()
             .map_err(crate::error::client_batch_error)?;
-        let (response, _codec) = self.execute_with_codec(db, batch).await?;
+        let response = self.execute(db, batch).await?;
         Ok((response, slot))
     }
 }

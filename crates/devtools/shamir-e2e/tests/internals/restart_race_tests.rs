@@ -117,7 +117,7 @@ use shamir_client::schema_migration::{
     ApplicationMigrationSet, MigrationError, PrefixCoverage, SchemaMigrationAppliedEntry,
     SchemaMigrationApplyResult, SchemaMigrationErrorCode, SchemaMigrationTarget,
 };
-use shamir_client::{BodyCodec, Client, ClientError, ConnectOptions};
+use shamir_client::{Client, ClientError, ConnectOptions};
 
 use shamir_query_builder::apply_application_schema_migration;
 use shamir_query_builder::batch::Batch as RawBatch;
@@ -254,20 +254,17 @@ async fn launch_on_same_directory(
 async fn connect_client(addr: std::net::SocketAddr) -> Client {
     tokio::time::timeout(
         REQUEST_TIMEOUT,
-        Box::pin(Client::connect_with_body_codec(
-            ConnectOptions {
-                addr,
-                server_name: "localhost".into(),
-                username: "admin".into(),
-                password: password(),
-                accept_new_host: true,
-                trusted_pin: None,
-                connect_timeout: None,
-                handshake_timeout: None,
-                request_timeout: Some(REQUEST_TIMEOUT),
-            }
-            .with_body_codec(BodyCodec::Numeric),
-        )),
+        Box::pin(Client::connect(ConnectOptions {
+            addr,
+            server_name: "localhost".into(),
+            username: "admin".into(),
+            password: password(),
+            accept_new_host: true,
+            trusted_pin: None,
+            connect_timeout: None,
+            handshake_timeout: None,
+            request_timeout: Some(REQUEST_TIMEOUT),
+        })),
     )
     .await
     .expect("client connect deadline")

@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use zeroize::Zeroizing;
 
-use shamir_client::{BodyCodec, Client, ClientError, ConnectLocalOptions, ConnectOptions};
+use shamir_client::{Client, ClientError, ConnectLocalOptions, ConnectOptions};
 use shamir_connect::Error as ConnectError;
 use shamir_transport_ipc::validate_endpoint;
 use shamir_transport_tcp::framing::FrameError;
@@ -200,9 +200,9 @@ impl Connection {
         // the typed primary outcome, this only fires if it cannot.
         tokio::time::timeout_at(auth_deadline, async {
             if native_wss {
-                Client::connect_ws_with_body_codec(opts.with_body_codec(BodyCodec::Numeric)).await
+                Client::connect_ws(opts).await
             } else {
-                Client::connect_with_body_codec(opts.with_body_codec(BodyCodec::Numeric)).await
+                Client::connect(opts).await
             }
         })
         .await
@@ -224,12 +224,9 @@ impl Connection {
             connect_timeout: Some(DIAL_TIMEOUT),
             request_timeout: Some(REQUEST_TIMEOUT),
         };
-        tokio::time::timeout_at(
-            auth_deadline,
-            Client::connect_local_with_body_codec(opts.with_body_codec(BodyCodec::Numeric)),
-        )
-        .await
-        .map_err(|_| ClientError::HandshakeTimeout(CONNECT_TOTAL, "scram".into()))?
+        tokio::time::timeout_at(auth_deadline, Client::connect_local(opts))
+            .await
+            .map_err(|_| ClientError::HandshakeTimeout(CONNECT_TOTAL, "scram".into()))?
     }
 }
 

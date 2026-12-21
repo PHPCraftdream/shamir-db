@@ -4,12 +4,10 @@
 //! return paths: the request description (which top-level aliases are
 //! subscribe / unsubscribe ops and their sources count / original
 //! unsigned id) is captured when the request is sent, then the REPLY
-//! body is classified by its own bytes ([`sniff_root`] — never the last
-//! reply's codec) and only a numeric reply carrying a batch root has its
-//! designated value slots enforced strictly through
-//! [`GrantSlot::read`]. Named replies keep the legacy behavior
-//! byte-identical. Whole-request DB errors have no batch root, so they
-//! fall through untouched and stay DB errors.
+//! body is classified by its own bytes (never the last reply) and only a
+//! numeric reply carrying a batch root has its designated value slots
+//! enforced strictly through [`GrantSlot::read`]. Whole-request DB errors
+//! have no batch root, so they fall through untouched and stay DB errors.
 //!
 //! Refusals (a lookalike grant in ordinary data, a direct numeric-slot
 //! substitute, a wrong tag, a count mismatch, both `sub` and `error`,
@@ -20,7 +18,6 @@
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::subscription_wire::{CheckedGrant, ExpectedGrant, GrantSlot};
-use shamir_query_types::wire::preflight::root_sniff::{sniff_root, BodyCodec};
 use shamir_query_types::wire::DbRequest;
 
 use crate::error::ClientError;
@@ -100,11 +97,6 @@ pub(crate) fn check_reply_slots(
     expected: &[ExpectedSlot],
 ) -> Result<Vec<CheckedSlot>, ClientError> {
     if expected.is_empty() {
-        return Ok(Vec::new());
-    }
-    // An explicitly selected Named session keeps its legacy reader; Numeric
-    // sessions fail closed on any non-numeric body.
-    if sniff_root(body).unwrap_or(BodyCodec::Named) == BodyCodec::Named {
         return Ok(Vec::new());
     }
     let Some(results) = batch_results_span(body) else {

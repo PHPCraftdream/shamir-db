@@ -54,12 +54,10 @@ pub(crate) fn connect_ws_browser(
             .await
             .map_err(infra_error)?;
         core_opts.handshake_timeout = budget.map(|b| b.saturating_sub(started.elapsed()));
-        let client = core::Client::connect_ws_browser(
-            core::BrowserWsOptions::new(core_opts, origin, trust)
-                .with_body_codec(core::BodyCodec::Numeric),
-        )
-        .await
-        .map_err(infra_error)?;
+        let client =
+            core::Client::connect_ws_browser(core::BrowserWsOptions::new(core_opts, origin, trust))
+                .await
+                .map_err(infra_error)?;
         Ok(from_core(client, req_timeout))
     })
 }

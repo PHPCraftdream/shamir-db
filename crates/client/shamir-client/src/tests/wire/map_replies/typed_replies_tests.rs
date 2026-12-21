@@ -24,7 +24,6 @@ use shamir_query_types::read::receipts::{
 };
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_query_types::write::DVal;
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
@@ -41,12 +40,7 @@ async fn await_bounded<F: Future>(future: F) -> F::Output {
 fn client_for_test() -> (Client, tokio::io::DuplexStream, tokio::io::DuplexStream) {
     let (client_to_server, server_reader) = tokio::io::duplex(64 * 1024);
     let (server_writer, client_reader) = tokio::io::duplex(64 * 1024);
-    let client = Client::for_test_with_codec(
-        client_reader,
-        client_to_server,
-        LifecycleHooks::default(),
-        BodyCodec::Numeric,
-    );
+    let client = Client::for_test(client_reader, client_to_server, LifecycleHooks::default());
     (client, server_reader, server_writer)
 }
 

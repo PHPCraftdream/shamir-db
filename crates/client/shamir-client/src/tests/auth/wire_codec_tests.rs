@@ -1,5 +1,5 @@
-//! Wire-dict-3 client-codec oracles (brief 234): the request encode entry
-//! and the sniffing reply decode entry, Named and Numeric.
+//! Wire-dict-3 client-codec oracles (brief 234): the numeric-only request
+//! encode and strict reply decode entries; named replies are refused.
 //!
 //! All literals are derived, never invented: `00` for the numeric `Ping`
 //! root is the bare declaration id 0 (roots oracle
@@ -12,7 +12,6 @@
 //! entry on this branch — reported in the round notes).
 
 use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::client::{decode_db_response, encode_request_into};
@@ -28,21 +27,7 @@ fn payload_request() -> DbRequest {
     }
 }
 
-/// (a) Named: byte-identical to `rmp_serde::to_vec_named` of the same typed
-/// value, for the unit `Ping` and one payload request.
-#[test]
-fn named_request_bytes_equal_to_vec_named() {
-    for req in [DbRequest::Ping, payload_request()] {
-        let mut buf = Vec::new();
-        encode_request_into(&mut buf, &req, BodyCodec::Named).expect("named encode");
-        assert_eq!(
-            buf,
-            rmp_serde::to_vec_named(&req).expect("reference encode")
-        );
-    }
-}
-
-/// (b) Numeric: equals `wire_encode` of the same typed value; `Ping` is the
+/// Numeric: equals `wire_encode` of the same typed value; `Ping` is the
 /// single byte `00` (bare declaration id 0). For the payload request the
 /// root is asserted directly — not only helper-vs-helper — as the one-entry
 /// map `{20: payload}`: fixmap header `81` followed by the declaration
@@ -51,7 +36,7 @@ fn named_request_bytes_equal_to_vec_named() {
 #[test]
 fn numeric_request_bytes_equal_wire_encode() {
     let mut buf = Vec::new();
-    encode_request_into(&mut buf, &DbRequest::Ping, BodyCodec::Numeric).expect("numeric encode");
+    encode_request_into(&mut buf, &DbRequest::Ping).expect("numeric encode");
     assert_eq!(buf, vec![0x00]);
     assert_eq!(
         buf,
@@ -60,7 +45,7 @@ fn numeric_request_bytes_equal_wire_encode() {
 
     let req = payload_request();
     let mut buf = Vec::new();
-    encode_request_into(&mut buf, &req, BodyCodec::Numeric).expect("numeric encode");
+    encode_request_into(&mut buf, &req).expect("numeric encode");
     assert_eq!(buf, wire_encode(&req).expect("reference encode"));
     // The actual root, independent of both helpers: the numeric external-enum
     // map `{20: payload}` (index 20 from the request_tests.rs oracle above).
@@ -79,18 +64,15 @@ fn reply_entry_refuses_named_pong() {
     }
 }
 
-/// The reply entry accepts the numeric `Pong` bytes (`00`, bare id 0) and
-/// reports `Numeric` — a numeric reply is accepted whatever the request
-/// codec is.
+/// The reply entry accepts the numeric `Pong` bytes (`00`, bare id 0).
 #[test]
 fn reply_entry_accepts_numeric_pong() {
-    let (response, codec) = decode_db_response(&[0x00]).expect("numeric pong decodes");
+    let response = decode_db_response(&[0x00]).expect("numeric pong decodes");
     assert!(matches!(response, DbResponse::Pong));
-    assert_eq!(codec, BodyCodec::Numeric);
 }
 
-/// The reply entry accepts the numeric `tx_rolled_back` response and
-/// reports `Numeric`. The bytes are `wire_encode` of the typed value; the
+/// The reply entry accepts the numeric `tx_rolled_back` response. The
+/// bytes are `wire_encode` of the typed value; the
 /// root is the one-entry map `{18: payload}` (fixmap header `81` followed
 /// by the declaration index 18 of `TxRolledBack`).
 #[test]
@@ -99,12 +81,11 @@ fn reply_entry_accepts_numeric_tx_rolled_back() {
     let bytes = wire_encode(&value).expect("numeric tx_rolled_back");
     assert_eq!(bytes[0], 0x81, "one-entry numeric root map");
     assert_eq!(bytes[1], 18, "TxRolledBack declaration index");
-    let (response, codec) = decode_db_response(&bytes).expect("numeric reply decodes");
+    let response = decode_db_response(&bytes).expect("numeric reply decodes");
     assert!(matches!(
         response,
         DbResponse::TxRolledBack { tx_handle: 9 }
     ));
-    assert_eq!(codec, BodyCodec::Numeric);
 }
 
 /// Shared root reject vectors that apply to a reply: trailing bytes,
