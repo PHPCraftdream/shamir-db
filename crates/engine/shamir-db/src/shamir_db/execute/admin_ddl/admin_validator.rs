@@ -431,7 +431,11 @@ impl ShamirAdminExecutor {
         let validators = bindings
             .iter()
             .map(|b| ValidatorBindingRow {
-                validator_id: b.validator_id.to_string(),
+                validator_id: self
+                    .shamir
+                    .validators()
+                    .name_for_id(&b.validator_id)
+                    .unwrap_or_else(|| b.validator_id.to_string()),
                 priority: b.priority,
             })
             .collect();

@@ -18,7 +18,7 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::read::dispatch::explain::apply_select_value_bytes;
-use crate::read::execution::dispatch::collect_versions;
+use crate::read::execution::dispatch::{collect_versions, is_select_simple};
 use crate::read::numeric_row::RowContract;
 use shamir_query_types::write::DVal;
 
@@ -52,6 +52,27 @@ impl TableManager {
         if needs_full_collect {
             // S-read fallback: ORDER BY / GROUP BY / DISTINCT / aggregates
             // require in-memory collection and QueryValue-based post-processing.
+            self.read_collecting(
+                query,
+                ctx,
+                interner,
+                filter_cb.as_deref(),
+                filter_cb.as_ref().map(Arc::clone),
+                batch_size,
+                start,
+                tx,
+                contract,
+            )
+            .await
+        } else if contract.is_numeric() && !is_select_simple(&query.select, query.group_by.as_ref())
+        {
+            // Numeric wire contract with Function/Expression select items:
+            // `read_streaming`'s bytes-level numeric row builder refuses such
+            // items and would silently demote the reply to name-keyed local
+            // `Direct` rows. `read_collecting` projects through the
+            // `SelectProjection` (funcs evaluated per record) and converts
+            // via `records_from_qvs`, which emits the slot-keyed `Projection`
+            // rows the numeric contract requires.
             self.read_collecting(
                 query,
                 ctx,
