@@ -655,8 +655,32 @@ pub(super) fn reply_value(record: &shamir_query_types::read::QueryRecord) -> Que
     match record {
         shamir_query_types::read::QueryRecord::Direct(value) => value.clone(),
         shamir_query_types::read::QueryRecord::TypedReply(reply) => {
-            let bytes = rmp_serde::to_vec_named(reply).expect("typed reply projects to named");
-            rmp_serde::from_slice(&bytes).expect("typed reply payload is a map value")
+            // A typed access receipt (the AccessTree reply family: the typed
+            // access acknowledgements and BackupReceipt) refuses the legacy
+            // named projection BY DESIGN — its serde serializer fails outside
+            // numeric wire mode with the stable message "access receipt
+            // requires numeric wire encoding" (see
+            // `AccessReceiptDto::serialize` / `BackupReceiptDto::serialize`).
+            // Assert exactly that refusal (serde error class + stable message
+            // parts) instead of surfacing an opaque projection failure; tests
+            // exercising such ops must decode the numeric typed form instead.
+            match rmp_serde::to_vec_named(reply) {
+                Ok(bytes) => {
+                    rmp_serde::from_slice(&bytes).expect("typed reply payload is a map value")
+                }
+                Err(error) => {
+                    assert!(
+                        error
+                            .to_string()
+                            .contains("access receipt requires numeric wire encoding"),
+                        "unexpected typed→named projection refusal: {error}"
+                    );
+                    panic!(
+                        "typed access receipts refuse the legacy named projection by design \
+                         (numeric wire encoding only)"
+                    );
+                }
+            }
         }
         shamir_query_types::read::QueryRecord::Result(dval, _) => dval_to_query_value(dval),
         other => panic!(

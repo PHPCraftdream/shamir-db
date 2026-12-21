@@ -192,32 +192,73 @@ fn reply_consumption_depth_and_kind_refusals_are_typed() {
     expect_decode_refusal(decode_db_response(&numeric_trailing));
 
     // The named depth arms are gone with the named surface (§14): the
-    // depth ceiling is pinned on the numeric frames only. A numeric
-    // DbResponse::Batch frame carries five enclosing containers (the
-    // variant map, its payload map, the BatchResponse map, the results map
-    // and the outer QueryResult map). Each additional QueryResultValue::Loop
-    // layer contributes three more containers (the value array, its slot
-    // map and the child QueryResult map), and the leaf Call DVal carries
-    // `LEAF_ARRAYS` nested arrays. DVal itself refuses nesting beyond 64
-    // levels, so the depth must come from the loop envelope, not from one
-    // deep DVal.
-    const BATCH_FRAME_CONTAINERS: usize = 5;
-    const LOOP_LAYER_CONTAINERS: usize = 3;
+    // depth ceiling is pinned on the numeric frames only. The exact
+    // nesting is calibrated by MEASURING the encoded depth (see
+    // `leaf_arrays_for_depth` in shamir-query-types' strict_body_tests),
+    // never by formula: DVal itself refuses nesting beyond 64 levels, so
+    // the depth must come from the loop envelope, not from one deep DVal.
     const LEAF_ARRAYS: usize = 2;
     let limit = MAX_RAW_WIRE_DEPTH;
-    let levels = (limit - BATCH_FRAME_CONTAINERS - LEAF_ARRAYS) / LOOP_LAYER_CONTAINERS + 1;
-    let deepest = BATCH_FRAME_CONTAINERS + LOOP_LAYER_CONTAINERS * (levels - 1) + LEAF_ARRAYS;
+
+    /// Deepest container nesting of an encoded fixture, counted from the
+    /// body root (scalar = 0, root container = 1). Decodes via `rmpv`, so
+    /// the measurement is independent of the production depth walker.
+    fn measured_depth(bytes: &[u8]) -> usize {
+        fn depth(value: &rmpv::Value) -> usize {
+            match value {
+                rmpv::Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+                rmpv::Value::Map(entries) => {
+                    1 + entries
+                        .iter()
+                        .map(|(key, val)| depth(key).max(depth(val)))
+                        .max()
+                        .unwrap_or(0)
+                }
+                _ => 0,
+            }
+        }
+        let decoded =
+            rmpv::decode::read_value(&mut &bytes[..]).expect("fixture must decode as msgpack");
+        depth(&decoded)
+    }
+
+    // Start one loop layer below the formula estimate so the measured
+    // depth is at or under the bound, then fill the remainder with leaf
+    // arrays (each contributes exactly one container).
+    let mut levels = (limit.saturating_sub(5 + LEAF_ARRAYS)) / 3 + 1;
+    loop {
+        let bytes = wire_encode(&deep_loop_reply(levels, 1)).expect("numeric depth probe");
+        if measured_depth(&bytes) + (LEAF_ARRAYS - 1) <= limit {
+            break;
+        }
+        levels -= 1;
+    }
+
+    // Smallest leaf-array count whose encoded reply nests exactly at the
+    // bound (measured on the produced bytes, never derived by formula).
+    let ok_leaf_arrays = (LEAF_ARRAYS..=LEAF_ARRAYS + 64)
+        .find(|&leaf_arrays| {
+            let bytes = wire_encode(&deep_loop_reply(levels, leaf_arrays)).expect("numeric reply");
+            measured_depth(&bytes) == limit
+        })
+        .expect("a leaf-array count reaches the depth bound");
+    let numeric_ok =
+        wire_encode(&deep_loop_reply(levels, ok_leaf_arrays)).expect("numeric depth limit");
     assert_eq!(
-        deepest, limit,
+        measured_depth(&numeric_ok),
+        limit,
         "fixture must encode exactly at the depth bound"
     );
-    let numeric_ok =
-        wire_encode(&deep_loop_reply(levels, LEAF_ARRAYS)).expect("numeric depth limit");
     let (numeric, codec) = decode_db_response(&numeric_ok).expect("numeric depth limit passes");
     assert!(matches!(numeric, DbResponse::Batch { .. }));
     assert_eq!(codec, BodyCodec::Numeric);
     let numeric_over =
-        wire_encode(&deep_loop_reply(levels, LEAF_ARRAYS + 1)).expect("numeric depth 257");
+        wire_encode(&deep_loop_reply(levels, ok_leaf_arrays + 1)).expect("numeric depth 257");
+    assert_eq!(
+        measured_depth(&numeric_over),
+        limit + 1,
+        "over-bound fixture must exceed the depth bound by one"
+    );
     expect_depth_refusal(decode_db_response(&numeric_over));
 
     let numeric_kind = [0x81, 0xa4, b'k', b'i', b'n', b'd', 0x00];

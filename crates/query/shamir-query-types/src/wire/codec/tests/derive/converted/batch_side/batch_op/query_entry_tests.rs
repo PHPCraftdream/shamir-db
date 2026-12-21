@@ -51,10 +51,15 @@ fn query_entry_refuses_named_only_nested_read_encoding() {
     let error = wire_decode::<QueryEntry>(&legacy_nested)
         .expect_err("named ReadQuery with a text field path must not decode numerically");
     // The refusal must fire at the NESTED text-key path, never at the outer
-    // numeric envelope and never as a generic shape error. The class stays
-    // `InvalidIdentifier` and the diagnostic never echoes the attacker text.
+    // numeric envelope and never as a generic shape error: the cause names the
+    // retired `"from"` text key through the BatchOp member/path context chain,
+    // and the diagnostic never echoes attacker-controlled text beyond that
+    // static schema quote.
     assert!(
-        matches!(error, StrictIdsError::InvalidIdentifier),
+        matches!(error, StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(ref message))
+            if message.starts_with("BatchOp member 0 (Read) at [")
+                && message.contains("invalid type: string \"from\"")
+                && message.ends_with("expected struct Repr")),
         "refusal must come from the nested named text keys, got {error:?}"
     );
     assert!(

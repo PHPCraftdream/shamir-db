@@ -188,7 +188,14 @@ fn projected_int(row: &QueryRecord, field: &str) -> i64 {
             QueryValue::Int(value) => *value,
             other => panic!("expected strict Int at {field:?}, got {other:?}"),
         },
-        other => panic!("Projection or Direct row expected, got {other:?}"),
+        // LocalDirect contract rows staged inside the tx (write overlay):
+        // name-keyed fields with the record id in the carrier (see
+        // read_asof_seek.rs / read_index_scan.rs `RowContract::LocalDirect`).
+        QueryRecord::Inserted(rec) => match rec.fields.get(field) {
+            Some(QueryValue::Int(value)) => *value,
+            other => panic!("expected strict Int at {field:?} in the inserted overlay row, got {other:?}"),
+        },
+        other => panic!("Projection, Direct or Inserted row expected, got {other:?}"),
     }
 }
 
@@ -205,7 +212,11 @@ fn scores(result: &QueryResult) -> Vec<i64> {
                 QueryValue::Int(score) => *score,
                 other => panic!("expected strict Int at \"score\", got {other:?}"),
             },
-            other => panic!("Projection or Direct row expected, got {other:?}"),
+            QueryRecord::Inserted(rec) => match rec.fields.get("score") {
+                Some(QueryValue::Int(score)) => *score,
+                other => panic!("expected strict Int at \"score\" in the inserted overlay row, got {other:?}"),
+            },
+            other => panic!("Projection, Direct or Inserted row expected, got {other:?}"),
         })
         .collect()
 }
@@ -328,7 +339,13 @@ fn assert_oracle(result: &QueryResult, class: &str, rows: &[(RecordId, i64, bool
                 &QueryValue::Int(answer),
                 "{label} aggregate keyed by the aggregate label, got {qv:?}",
             ),
-            other => panic!("Projection or Direct row expected, got {other:?}"),
+            QueryRecord::Inserted(rec) => assert_eq!(
+                rec.fields.get(label),
+                Some(&QueryValue::Int(answer)),
+                "{label} aggregate keyed by the aggregate label in the inserted overlay row, got {:?}",
+                rec.fields,
+            ),
+            other => panic!("Projection, Direct or Inserted row expected, got {other:?}"),
         }
     } else if matches!(class, "order" | "keyset") {
         expected.truncate(2);
