@@ -426,9 +426,7 @@ impl FacadeDbGateway {
                 mgr.persist()
                     .await
                     .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
-                return Err(DbGatewayError::Execution(format!(
-                    "field registration quota exceeded for {name:?}"
-                )));
+                return Err(registration_quota_error(name));
             }
             match interner.touch_ind(name) {
                 Ok(touch) => {
@@ -444,9 +442,7 @@ impl FacadeDbGateway {
                     mgr.persist()
                         .await
                         .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
-                    return Err(DbGatewayError::Execution(format!(
-                        "field registration quota exceeded for {name:?}"
-                    )));
+                    return Err(registration_quota_error(name));
                 }
             }
         }
@@ -637,6 +633,16 @@ pub(crate) fn classify_batch_error(e: BatchError) -> DbGatewayError {
             code: e.code().map(str::to_owned),
             source: Box::new(e),
         },
+    }
+}
+
+/// Registration refusal that keeps the structured quota code, so the guest
+/// host reports the quota fault instead of folding it to `Internal`.
+fn registration_quota_error(name: &str) -> DbGatewayError {
+    DbGatewayError::ExecutionSource {
+        message: format!("field registration quota exceeded for {name:?}"),
+        code: Some("interner_quota_exceeded".to_string()),
+        source: Box::new(std::io::Error::other("field registration quota exceeded")),
     }
 }
 

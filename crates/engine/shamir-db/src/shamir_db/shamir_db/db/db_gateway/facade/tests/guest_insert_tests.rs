@@ -1,6 +1,6 @@
 use super::super::FacadeDbGateway;
 use crate::access::{Actor, ResourceMeta, ResourcePath};
-use crate::engine::function::DbGateway;
+use crate::engine::function::{DbGateway, DbGatewayError};
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::engine::table::TableConfig;
@@ -186,4 +186,15 @@ async fn guest_insert_enforces_per_request_name_and_byte_caps() {
         .expect_err("oversized request must be refused");
     assert!(error.to_string().contains("request too large"));
     assert_eq!(dictionary_len(&shamir).await, 0);
+}
+
+#[test]
+fn registration_quota_refusal_keeps_the_structured_code() {
+    match super::super::registration_quota_error("field") {
+        DbGatewayError::ExecutionSource { code, message, .. } => {
+            assert_eq!(code.as_deref(), Some("interner_quota_exceeded"));
+            assert!(message.contains("field"), "{message}");
+        }
+        other => panic!("expected a structured quota refusal, got {other:?}"),
+    }
 }
