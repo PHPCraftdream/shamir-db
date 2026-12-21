@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use shamir_query_types::admin::DictionaryReceipt;
+use shamir_query_types::read::query_result::QueryResultValueKind;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::receipts::{
     DescribeFunctionReceipt, DescribeFunctionState, DescribeTableReceipt,
@@ -697,9 +698,18 @@ async fn open_and_observe(data_dir: &TempDir) -> SemanticView {
             .results
             .get(&OpSlot(0))
             .and_then(|qr| qr.value.as_ref())
-            .and_then(|v| match v {
-                QueryResultValue::Call(DVal::Int(i)) => Some(*i),
-                _ => None,
+            // Generic wire decode leaves the value slot Unresolved
+            // (request-directed interpretation); resolve it as a Call
+            // value exactly like the client does
+            // (shamir-client `call_dval_from_value`).
+            .and_then(|v| {
+                v.clone()
+                    .resolve(QueryResultValueKind::Call)
+                    .ok()
+                    .and_then(|resolved| match resolved {
+                        QueryResultValue::Call(DVal::Int(i)) => Some(i),
+                        _ => None,
+                    })
             });
         let resp = execute(access_tree_req(), sid, 7, &mut w, &mut r).await;
         view.access_tree_present = resp.results.contains_key(&OpSlot(0));

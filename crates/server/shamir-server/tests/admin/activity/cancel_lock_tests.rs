@@ -111,6 +111,7 @@ async fn update(fixture: &Fixture, n: i64) -> shamir_query_types::write::UpdateO
     write::Update::with_repo(REPO, TABLE)
         .where_(filter::eq(resolver.as_ref(), "n", n).expect("resolve fixture field n"))
         .set(doc! { "n" => -n })
+        .scoped(resolver)
         .build()
         .expect("build fixture update")
 }
