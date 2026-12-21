@@ -48,8 +48,11 @@ export {
   HandshakeVersionMismatchError,
   isRetryableCode,
   isVersionConflict,
+  faultCodeClientAction,
+  isCursorHandleLost,
   RETRYABLE_ERROR_CODES,
 } from './core/support/errors.js';
+export type { FaultClientAction } from './core/support/errors.js';
 export type { TxOpened, ScramUserCreated } from './core/client/client.js';
 export type { Db, Tx } from './core/client/db.js';
 export * from './core/builders/index.js';

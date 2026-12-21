@@ -60,12 +60,12 @@ function mapIntegers(value, encoding) {
 
 // ---------------------------------------------------------------------------
 // Local WireFault rendering (FK1 §15): the SDK renders prose locally from the
-// typed fault. The numeric code namespace mirrors the Rust `WireFaultCode`
+// typed fault. The numeric code namespace (0..=59) mirrors the Rust
+// `WireFaultCode`
 // (crates/query/shamir-query-types/src/wire/scalars/wire_fault.rs) — keep the
-// two lists in sync. None of these codes is transient: the legacy retryable
-// string vocabulary has no numeric counterpart yet, so typed faults are never
-// retryable; `RETRYABLE_ERROR_CODES` / `isRetryableCode` stay exported for
-// callers that classify legacy string codes.
+// two lists in sync. Typed faults render locally from the numeric code;
+// retryability follows the same label classification as the TS SDK
+// (`RETRYABLE_ERROR_CODES` / `isRetryableCode`).
 // ---------------------------------------------------------------------------
 
 const FAULT_CODE_NAMES = {
@@ -107,6 +107,28 @@ const FAULT_CODE_NAMES = {
   35: 'cursor_limit_exceeded',
   36: 'cursor_page_too_large',
   37: 'cursor_temporal_not_supported',
+  38: 'unknown_db',
+  39: 'unknown_repo',
+  40: 'unknown_table',
+  41: 'cursor_not_found',
+  42: 'not_found',
+  43: 'exists',
+  44: 'still_referenced',
+  45: 'online_export_not_found',
+  46: 'online_export_unavailable',
+  47: 'online_export_already_running',
+  48: 'online_export_scope_unavailable',
+  49: 'backup_already_running',
+  50: 'backup_unavailable',
+  51: 'migration_restart_required',
+  52: 'migration_state_changed',
+  53: 'migration_residual_lag',
+  54: 'replication_destination_bound',
+  55: 'replication_destination_quarantined',
+  56: 'pending_creation_barrier',
+  57: 'index_drain_in_progress',
+  58: 'server_shutting_down',
+  59: 'result_too_large',
 };
 
 /** Local prose for the typed fault's optional numeric members. */
@@ -127,8 +149,7 @@ function renderFault(fault) {
 /**
  * Server error codes that are transient — the same request may succeed on a
  * retry (possibly after a backoff, or against the leader for
- * `read_only_replica`). Legacy string-code vocabulary; numeric `WireFault`
- * codes (FK1) have no retryable member.
+ * `read_only_replica`). Legacy string codes plus the retryable wire-fault labels; mirrors the TS SDK classification.
  */
 const RETRYABLE_ERROR_CODES = new Set([
   'timeout',
@@ -136,6 +157,9 @@ const RETRYABLE_ERROR_CODES = new Set([
   'tx_conflict',
   'read_only_replica',
   'server_busy',
+  'online_export_scope_unavailable',
+  'migration_residual_lag',
+  'index_drain_in_progress',
 ]);
 
 /** `true` if `code` is a transient failure worth retrying. */

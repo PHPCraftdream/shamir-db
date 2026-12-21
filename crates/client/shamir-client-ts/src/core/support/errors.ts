@@ -15,7 +15,7 @@
 
 /**
  * Numeric WireFault contract (FK1 §15): the server error reply carries ONLY
- * the numeric fault code (0..=37) — the design forbids free text on the wire
+ * the numeric fault code (0..=59) — the design forbids free text on the wire
  * (`wire/scalars/wire_fault.rs` has no `message` member). The SDK renders
  * readable prose LOCALLY from this single code -> text table; no consumer
  * may rely on server-provided error text.
@@ -59,11 +59,85 @@ export const FAULT_CODE_TEXT: Readonly<Record<string, string>> = Object.freeze({
   cursor_limit_exceeded: 'Cursor limit exceeded',
   cursor_page_too_large: 'Cursor page too large',
   cursor_temporal_not_supported: 'Cursor temporal navigation not supported',
+  unknown_db: 'Unknown database',
+  unknown_repo: 'Unknown repository',
+  unknown_table: 'Unknown table',
+  cursor_not_found: 'Cursor not found',
+  not_found: 'Not found',
+  exists: 'Already exists',
+  still_referenced: 'Still referenced',
+  online_export_not_found: 'Online export not found',
+  online_export_unavailable: 'Online export unavailable',
+  online_export_already_running: 'Online export already running',
+  online_export_scope_unavailable: 'Online export scope unavailable',
+  backup_already_running: 'Backup already running',
+  backup_unavailable: 'Backup unavailable',
+  migration_restart_required: 'Migration restart required',
+  migration_state_changed: 'Migration state changed',
+  migration_residual_lag: 'Migration residual lag',
+  replication_destination_bound: 'Replication destination bound',
+  replication_destination_quarantined: 'Replication destination quarantined',
+  pending_creation_barrier: 'Subscription creation pending',
+  index_drain_in_progress: 'Index drain in progress',
+  server_shutting_down: 'Server shutting down',
+  result_too_large: 'Result too large',
 });
 
 /** Local prose for a wire fault code; unknown labels render verbatim. */
 export function dbFaultDetail(code: string): string {
   return FAULT_CODE_TEXT[code] ?? code;
+}
+
+/** Required client recovery action for the dedicated M1 wire fault codes. */
+export type FaultClientAction =
+  | 'correct_or_refresh_selection'
+  | 'refresh_schema_or_correct_table'
+  | 'discard_handle'
+  | 'refresh_handle'
+  | 'inspect_or_idempotent'
+  | 'remove_dependencies_or_cascade'
+  | 'check_availability'
+  | 'inspect_or_wait_job'
+  | 'refresh_or_backoff'
+  | 'restart_migration'
+  | 'refresh_state'
+  | 'retry_after_catch_up'
+  | 'resolve_binding'
+  | 'quarantine_recovery'
+  | 'finish_pending_creation'
+  | 'wait_for_transition'
+  | 'reconnect_and_reconcile'
+  | 'reduce_result_size';
+
+/** Required client action per dedicated fault label (codes 38..=59). */
+export const FAULT_CODE_CLIENT_ACTION: Readonly<Record<string, FaultClientAction>> = Object.freeze({
+  unknown_db: 'correct_or_refresh_selection',
+  unknown_repo: 'correct_or_refresh_selection',
+  unknown_table: 'refresh_schema_or_correct_table',
+  cursor_not_found: 'discard_handle',
+  not_found: 'refresh_handle',
+  exists: 'inspect_or_idempotent',
+  still_referenced: 'remove_dependencies_or_cascade',
+  online_export_not_found: 'discard_handle',
+  online_export_unavailable: 'check_availability',
+  online_export_already_running: 'inspect_or_wait_job',
+  online_export_scope_unavailable: 'refresh_or_backoff',
+  backup_already_running: 'inspect_or_wait_job',
+  backup_unavailable: 'check_availability',
+  migration_restart_required: 'restart_migration',
+  migration_state_changed: 'refresh_state',
+  migration_residual_lag: 'retry_after_catch_up',
+  replication_destination_bound: 'resolve_binding',
+  replication_destination_quarantined: 'quarantine_recovery',
+  pending_creation_barrier: 'finish_pending_creation',
+  index_drain_in_progress: 'wait_for_transition',
+  server_shutting_down: 'reconnect_and_reconcile',
+  result_too_large: 'reduce_result_size',
+});
+
+/** Required client recovery action for a fault label; undefined for codes 0..=37 and unknown labels. */
+export function faultCodeClientAction(code: string): FaultClientAction | undefined {
+  return FAULT_CODE_CLIENT_ACTION[code];
 }
 
 /**
@@ -84,6 +158,11 @@ export function dbFaultDetail(code: string): string {
  *   user-administration write; the refused creation itself made no change,
  *   so retrying it after a backoff is safe (this is not a promise that other
  *   operations in a surrounding batch did not mutate state).
+ * - `online_export_scope_unavailable` — new M1 wire-fault label; retry with
+ *   bounded backoff.
+ * - `migration_residual_lag` — new M1 wire-fault label; retry after catch-up.
+ * - `index_drain_in_progress` — new M1 wire-fault label; wait for the drain
+ *   to finish.
  */
 export const RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'timeout',
@@ -92,6 +171,9 @@ export const RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'read_only_replica',
   'wal_retention_exceeded',
   'server_busy',
+  'online_export_scope_unavailable',
+  'migration_residual_lag',
+  'index_drain_in_progress',
 ]);
 
 /** `true` if `code` is a transient failure worth retrying. */
@@ -112,6 +194,14 @@ export function isVersionConflict(err: unknown): boolean {
   );
 }
 
+/** `true` when a cursor handle was rejected as not found or expired: discard it. */
+export function isCursorHandleLost(err: unknown): boolean {
+  return (
+    err instanceof ShamirDbError &&
+    (err.code === 'cursor_not_found' || err.code === 'cursor_expired')
+  );
+}
+
 /**
  * A typed DB-layer error carrying the server's `code` and a `retryable`
  * classification. Thrown/rejected in place of a plain `Error` for every
@@ -127,6 +217,8 @@ export class ShamirDbError extends Error {
   readonly detail: string;
   /** Whether retrying the same request may succeed (see {@link isRetryableCode}). */
   readonly retryable: boolean;
+  /** Required client recovery action, if this code has one (see {@link faultCodeClientAction}). */
+  readonly clientAction: FaultClientAction | undefined;
 
   constructor(code: string, detail: string) {
     super(`db error [${code}]: ${detail}`);
@@ -134,6 +226,7 @@ export class ShamirDbError extends Error {
     this.code = code;
     this.detail = detail;
     this.retryable = isRetryableCode(code);
+    this.clientAction = faultCodeClientAction(code);
     // Restore prototype chain (TS target < ES2015 interop safety).
     Object.setPrototypeOf(this, ShamirDbError.prototype);
   }

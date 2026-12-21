@@ -478,6 +478,12 @@ describe('root codec slice: struct payload members (Rust parity)', () => {
       .toBe('810e810025');
     expect(decodeDbResponse(bytesOfHex('810e810025')))
       .toEqual({ kind: 'error', code: 'cursor_temporal_not_supported' });
+    // M1: legacy input alias `already_exists` encodes code 43 and decodes canonically.
+    const alias = encodeDbResponse({ kind: 'error', code: 'already_exists' });
+    expect(hexOf(alias)).toBe('810e81002b');
+    expect(decodeDbResponse(alias)).toEqual({ kind: 'error', code: 'exists' });
+    expect(hexOf(encodeDbResponse({ kind: 'error', code: 'exists' }))).toBe('810e81002b');
+    expect(hexOf(encodeDbResponse({ kind: 'error', code: 'cursor_not_found' }))).toBe('810e810029');
     expect(decodeDbResponse(bytesOfHex('810e810022')))
       .toEqual({ kind: 'error', code: 'cursor_expired' });
   });

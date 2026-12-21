@@ -770,7 +770,7 @@ describe('round C2 terminal payload variants: vectors', () => {
 
   it('strictness on the encode side: wrong member type is a TypeError, missing required member is invalid-shape', () => {
     expect(() => encodeDbResponse({ kind: 'error', code: 7, message: 'no row' })).toThrowError(TypeError);
-    expect(() => encodeDbResponse({ kind: 'error', code: 'not_found' })).toThrowError(
+    expect(() => encodeDbResponse({ kind: 'error', code: 'unknown_code' })).toThrowError(
       expect.objectContaining({ kind: 'invalid-shape' }),
     );
     expect(() => encodeDbResponse({ kind: 'error', code: 'x', message: 'y', extra: 1 })).toThrowError(

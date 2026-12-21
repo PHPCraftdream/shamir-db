@@ -16,7 +16,7 @@ import {
 import { SLICE_CODEC } from './nested.js';
 import { SLICE_DEPTH_BUDGET } from '../primitives/reader.js';
 import { WireStrictError } from '../primitives/errors.js';
-import { WIRE_FAULT_CODE_LABELS as FAULT_CODE_LABELS } from '../primitives/fault-codes.js';
+import { WIRE_FAULT_CODE_LABELS as FAULT_CODE_LABELS, wireFaultCodeFromLabel } from '../primitives/fault-codes.js';
 import type { StrictReader } from '../primitives/reader.js';
 import type { WireWriter } from '../primitives/writer.js';
 
@@ -25,7 +25,7 @@ import type { WireWriter } from '../primitives/writer.js';
 // `DB_RESPONSE_PAYLOAD_FIELDS['error']` table still carries the retired
 // `{code: string, message: string}` shape; the Rust codec is authoritative:
 // `WireFault` (wire/scalars/wire_fault.rs) is a keyed map with numeric member
-// slots — 0 code (fault code 0..=37), 1 FORBIDDEN, 2 repo, 3 path, 4 op_trace,
+// slots — 0 code (fault code 0..=59), 1 FORBIDDEN, 2 repo, 3 path, 4 op_trace,
 // 5 row_index, 6 column, 7 iteration_index, 8 grammar_member, 9 numeric_limit,
 // 10 faults (leaf faults, top level only). Every malformed frame is the
 // `decode` class (signed markers included); duplicate/unknown/forbidden
@@ -142,7 +142,7 @@ function readFaultMembers(reader: StrictReader, leaf: boolean): FaultValue {
 }
 
 function faultCodeOf(value: FaultValue): number {
-  return FAULT_CODE_LABELS.indexOf(value['code'] as string);
+  return wireFaultCodeFromLabel(value['code'] as string) ?? -1;
 }
 
 /** Rust `WireFault::validate` — every violation is the `decode` class here. */
@@ -202,16 +202,16 @@ function writeLeafFault(writer: WireWriter, value: unknown): void {
       shapeFail(`WireFault refuses the unknown member "${wire}"`);
     }
   }
-  if (typeof fault['code'] !== 'string' || FAULT_CODE_LABELS.indexOf(fault['code'] as string) < 0) {
-    shapeFail('WireFault leaf requires a known fault-code label');
-  }
+  const rawCode = fault['code'];
+  const code = typeof rawCode === 'string' ? wireFaultCodeFromLabel(rawCode) : undefined;
+  if (code === undefined) shapeFail('WireFault leaf requires a known fault-code label');
   if (fault['faults'] !== undefined) shapeFail('nested WireFault member 10 is forbidden');
   validateFault(fault, true);
   const present = FAULT_MEMBERS.filter((wire) => wire !== 'faults' && fault[wire] !== undefined);
   writer.writeMapHeader(present.length);
   for (const wire of present) {
     writer.writeUnsigned(faultSlotOf(wire));
-    if (wire === 'code') writer.writeUnsigned(FAULT_CODE_LABELS.indexOf(fault['code'] as string));
+    if (wire === 'code') writer.writeUnsigned(code);
     else writeFaultUnsigneds(writer, fault, wire);
   }
 }
@@ -223,7 +223,8 @@ function writeWireFault(writer: WireWriter, value: unknown): void {
   const fault = value as FaultValue;
   const code = fault['code'];
   if (typeof code !== 'string') throw new TypeError('WireFault code requires a fault-code label string');
-  if (FAULT_CODE_LABELS.indexOf(code) < 0) shapeFail(`unknown fault code label "${code}"`);
+  const codeNumber = wireFaultCodeFromLabel(code);
+  if (codeNumber === undefined) shapeFail(`unknown fault code label "${code}"`);
   for (const wire of Object.keys(fault)) {
     if (!FAULT_MEMBERS.includes(wire as (typeof FAULT_MEMBERS)[number])) {
       shapeFail(`WireFault refuses the unknown member "${wire}"`);
@@ -241,7 +242,7 @@ function writeWireFault(writer: WireWriter, value: unknown): void {
   writer.writeMapHeader(present.length);
   for (const wire of present) {
     writer.writeUnsigned(faultSlotOf(wire));
-    if (wire === 'code') writer.writeUnsigned(FAULT_CODE_LABELS.indexOf(code));
+    if (wire === 'code') writer.writeUnsigned(codeNumber);
     else if (wire === 'faults') {
       writer.writeArrayHeader((faults as FaultValue[]).length);
       for (const leaf of faults as FaultValue[]) writeLeafFault(writer, leaf);

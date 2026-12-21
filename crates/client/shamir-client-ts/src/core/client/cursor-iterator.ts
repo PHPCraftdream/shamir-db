@@ -56,6 +56,7 @@ import type { ReadQuery } from '../types/read/query.js';
 import type { WireValue } from '../types/write/write.js';
 import type { CursorId, CursorPageResponse } from '../types/read/cursor.js';
 import { createCursor, fetchNext, cancelCursor } from '../builders/read/cursor.js';
+import { isCursorHandleLost } from '../support/errors.js';
 
 /** Something that has a `.build()` method returning a `ReadQuery`. */
 export interface QueryBuildable {
@@ -165,7 +166,13 @@ export class CursorIterator implements AsyncIterableIterator<CursorRecord> {
           const resp = await this.sendRequest(createCursor(this.db, this.query, this.pageSize));
           this.applyPage(resp);
         } else if (this.hasMore) {
-          const resp = await this.sendRequest(fetchNext(this._cursorId, this.pageSize));
+          let resp: Record<string, unknown>;
+          try {
+            resp = await this.sendRequest(fetchNext(this._cursorId, this.pageSize));
+          } catch (err) {
+            if (isCursorHandleLost(err)) this.discard();
+            throw err;
+          }
           this.applyPage(resp);
         } else {
           this.done = true;
@@ -182,6 +189,15 @@ export class CursorIterator implements AsyncIterableIterator<CursorRecord> {
       // empty page with has_more still true) — loop to try the next page
       // rather than yielding a bogus `done` or recursing.
     }
+  }
+
+  /** Drop a server-invalidated cursor handle; the error still propagates. */
+  private discard(): void {
+    this.done = true;
+    this.hasMore = false;
+    this._cursorId = undefined;
+    this.buffer = [];
+    this.position = 0;
   }
 
   /**
