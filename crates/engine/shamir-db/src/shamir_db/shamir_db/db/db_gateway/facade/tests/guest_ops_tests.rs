@@ -87,7 +87,11 @@ async fn assert_disallowed(gateway: &FacadeDbGateway, op: BatchOp, kind: &str) -
     match &err {
         DbGatewayError::ExecutionSource { message, code, .. } => {
             assert_eq!(code.as_deref(), Some("gateway_op_disallowed"), "{kind}");
-            assert_eq!(message.as_str(), disallowed_message(kind).as_str(), "{kind}");
+            assert_eq!(
+                message.as_str(),
+                disallowed_message(kind).as_str(),
+                "{kind}"
+            );
         }
         other => panic!("{kind}: expected coded ExecutionSource, got {other:?}"),
     }
