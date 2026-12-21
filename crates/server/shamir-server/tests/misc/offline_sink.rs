@@ -17,6 +17,12 @@
 //! compile-time property) unconditionally in
 //! `run_async`, so the sink was always created and the `!exists()` assertion
 //! below fails there too. The parent's fix (`ef4ef5b5d`) already passes.
+//!
+//! Unix only: the offline command used here, `replication-seed-export`,
+//! refuses on every other platform before it reaches the maintenance lock
+//! ("durable seed publication is supported only on Unix"), so the lock
+//! refusal this test pins cannot be produced there.
+#![cfg(unix)]
 
 use std::io::Read;
 use std::path::Path;
