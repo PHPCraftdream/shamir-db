@@ -3,10 +3,9 @@
 //!
 //! Invariants under test:
 //! - `default: Some(FilterValue::Int(42))` round-trips through msgpack unchanged.
-//! - Literal FilterValue encodes identically to the equivalent `QueryValue`
-//!   wire shape (serde backward compatibility — ②.4b schemas round-trip).
-//! - Expression FilterValue (`$fn`) also round-trips through msgpack.
-//! - The wire key is exactly `"default"` (the field name — no serde-rename).
+//! - The member key is the numeric id 9 and the value is the tagged numeric
+//!   `FilterValue` form, on the direct serializer as well as on the wire codec.
+//! - Expression FilterValue (function call) also round-trips through msgpack.
 //! - `default: Some(...)` is emitted on the wire (NOT skipped).
 //! - A legacy `ConstraintsDto` stored WITHOUT `default` deserializes to
 //!   `None` (so existing persisted schemas do not change shape on reload).
@@ -103,30 +102,37 @@ fn constraints_one_of_uses_literal_dval_numeric_values() {
 
 // ── default round-trip + wire shape (literal defaults, ②.4b regression) ─────
 
-/// `default: Some(FilterValue::Int(42))` survives a msgpack round-trip and
-/// sits at the top-level `"default"` wire key with the scalar shape intact.
-/// Wire shape must match the `QueryValue::Int(42)` legacy shape (backward compat).
+/// Direct and wire-codec encodings are both exactly `expected`.
+fn assert_numeric_bytes(c: &ConstraintsDto, expected: &[u8]) {
+    assert_eq!(rmp_serde::to_vec_named(c).unwrap(), expected, "direct");
+    assert_eq!(
+        crate::wire::codec::wire_encode(c).unwrap(),
+        expected,
+        "wire codec"
+    );
+}
+
+/// `default: Some(FilterValue::Int(42))` is member 9 holding the tagged
+/// integer `{2: 42}` and survives a msgpack round-trip.
 #[test]
 fn constraints_default_int_round_trip() {
     let c = ConstraintsDto {
         default: Some(FilterValue::Int(42)),
         ..ConstraintsDto::default()
     };
-    // Wire shape must equal QueryValue::Int(42) (serde-untagged-compatible).
-    let qv = wire(&c);
-    assert_eq!(qv.get("default"), Some(&mpack!(42)));
+    assert_numeric_bytes(&c, &[0x81, 0x09, 0x81, 0x02, 0x2a]);
     assert_eq!(round_trip(&c), c);
 }
 
-/// `default: Some(FilterValue::String(...))` round-trips with the string shape
-/// intact — proves the field carries any literal FilterValue variant.
+/// `default: Some(FilterValue::String(...))` is member 9 holding `{5: text}` —
+/// proves the field carries any literal FilterValue variant.
 #[test]
 fn constraints_default_str_round_trip() {
     let c = ConstraintsDto {
         default: Some(FilterValue::String("guest".to_string())),
         ..ConstraintsDto::default()
     };
-    assert_eq!(wire(&c).get("default"), Some(&mpack!("guest")));
+    assert_numeric_bytes(&c, b"\x81\x09\x81\x05\xa5guest");
     assert_eq!(round_trip(&c), c);
 }
 
@@ -176,12 +182,6 @@ fn constraints_default_fn_call_expression_round_trip() {
         rt.default, c.default,
         "expression default must round-trip unchanged"
     );
-    // Wire shape must contain the `$fn` key at `"default"`.
-    let qv = wire(&c);
-    let default_qv = qv.get("default").expect("default must be present");
-    // The $fn key must survive as a map key at the wire level.
-    assert!(
-        default_qv.get("$fn").is_some(),
-        "expression default wire shape must contain '$fn', got: {default_qv:?}"
-    );
+    // Member 9 holds FilterValue::FnCall = {9: {0: call}}, call = {0: name}.
+    assert_numeric_bytes(&c, b"\x81\x09\x81\x09\x81\x00\x81\x00\xadstrings/upper");
 }

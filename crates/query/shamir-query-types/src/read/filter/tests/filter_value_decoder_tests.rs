@@ -298,9 +298,10 @@ fn rejects_ambiguous_or_invalid_marker_maps() {
     // The typed QueryValue route preserves the historical diagnostics;
     // the numeric decoder refuses the same shapes outright.
     let cases = [
-        (r#"{"$ref":42,"$query":"q"}"#, "field references"),
+        // Two refused markers: the first key in map order names the error.
+        (r#"{"$ref":42,"$query":"q"}"#, "references"),
         (r#"{"$query":"q","$ref":["x"]}"#, "query references"),
-        (r#"{"$ref":["a"],"path":["b"]}"#, "unexpected key path"),
+        (r#"{"$ref":["a"],"path":["b"]}"#, "field references"),
         // Well-typed `path` next to a non-query marker must still be refused.
         (r#"{"$ref":["a"],"path":"b"}"#, "field references"),
         (r#"{"$param":"x","path":"b"}"#, "parameter references"),

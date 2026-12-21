@@ -18,7 +18,7 @@ use crate::hmac::{
 };
 use crate::wire::codec::{is_wire_mode, wire_encode};
 use crate::wire::db_message::CURRENT_QUERY_LANG_VERSION;
-use crate::wire::preflight::{decode_db_request, BodyCodec, DecodedRequest};
+use crate::wire::preflight::{decode_db_request, BodyCodec, DecodedRequest, RequestDecodeError};
 use crate::wire::DbRequest;
 
 #[derive(Deserialize)]
@@ -519,9 +519,9 @@ fn decoded_drop_table(decoded: DecodedRequest, expected: BodyCodec) -> (String, 
     }
 }
 
-/// The named serde surface is removed: encoding the request through a named
-/// path must be refused statically, while the numeric encoding decodes to
-/// exactly the signed op and canonicalizes to the pinned reference bytes.
+/// The named request surface is removed: a named body must be refused by the
+/// request decoder, while the numeric encoding decodes to exactly the signed
+/// op and canonicalizes to the pinned reference bytes.
 #[test]
 fn named_surface_refused_numeric_execute_decodes_to_the_signed_canonical() {
     let fixture = vector_fixture();
@@ -533,11 +533,15 @@ fn named_surface_refused_numeric_execute_decodes_to_the_signed_canonical() {
     let (db, op) = drop_table_op(&v, None);
     let request = single_op_request(&db, op);
 
-    let named_error = rmp_serde::to_vec_named(&request)
-        .expect_err("named-form encode of a BatchOp must be refused");
+    let named = rmp_serde::to_vec_named(&request).expect("named body stimulus");
     assert!(
-        named_error.to_string().contains("numeric wire codec"),
-        "unexpected named-encode refusal: {named_error}"
+        matches!(
+            decode_db_request(&named),
+            Err(RequestDecodeError::NamedDecode(
+                rmp_serde::decode::Error::Syntax(ref message)
+            )) if message.as_str() == "numeric request required"
+        ),
+        "a named request body must be refused before any op is decoded"
     );
 
     let numeric = wire_encode(&request).expect("numeric encode");
