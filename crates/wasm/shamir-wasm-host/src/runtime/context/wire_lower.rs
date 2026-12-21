@@ -124,13 +124,31 @@ impl RequestLowerer {
                         self.repo
                     ))
                 })?;
-        for (id, spelling) in &snapshot.pairs {
-            if let Some(id) = FieldId::new(*id) {
-                self.dictionary.touch(spelling, id).map_err(|e| {
-                    DbGatewayError::Execution(format!("field touch merge refused: {e}"))
-                })?;
-            }
+        if self.dictionary.incarnation() != Some(snapshot.inc) {
+            return Err(DbGatewayError::Execution(format!(
+                "field touch reply for repo {:?} belongs to another dictionary incarnation",
+                self.repo
+            )));
         }
+        if snapshot.watermark < self.dictionary.watermark() {
+            return Err(DbGatewayError::Execution(format!(
+                "field touch reply for repo {:?} regresses the watermark",
+                self.repo
+            )));
+        }
+        let mut merged = self.dictionary.clone();
+        for (id, spelling) in &snapshot.pairs {
+            let id = FieldId::new(*id).ok_or_else(|| {
+                DbGatewayError::Execution(format!(
+                    "field touch reply for repo {:?} carries field id 0",
+                    self.repo
+                ))
+            })?;
+            merged.touch(spelling, id).map_err(|e| {
+                DbGatewayError::Execution(format!("field touch merge refused: {e}"))
+            })?;
+        }
+        self.dictionary = merged;
         for name in &missing {
             if self.dictionary.field(name).is_err() {
                 return Err(DbGatewayError::Execution(format!(

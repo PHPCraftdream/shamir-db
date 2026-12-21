@@ -75,8 +75,13 @@ impl DbGateway for RecordingDb {
     async fn touch_fields(&self, _: &str, names: &[u8]) -> Result<Vec<u8>, DbGatewayError> {
         let requested = fixture_names_from_blob(names)?;
         let mut mint = self.mint.lock().expect("dictionary mint lock");
+        // Match the gateway: dedupe in first-occurrence request order.
+        let mut seen = std::collections::BTreeSet::new();
         let mut touched = Vec::with_capacity(requested.len());
         for name in requested {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
             let id = match mint.pairs.iter().find(|(_, existing)| *existing == name) {
                 Some((id, _)) => *id,
                 None => {
@@ -88,7 +93,6 @@ impl DbGateway for RecordingDb {
             };
             touched.push((id, name));
         }
-        touched.sort_by_key(|(id, _)| *id);
         Ok(fixture_snapshot_payload(&touched, mint.next_id - 1))
     }
     async fn refresh(&self, _: &str, since: u64) -> Result<Vec<u8>, DbGatewayError> {
@@ -256,20 +260,13 @@ fn canned_response() -> Vec<u8> {
     bytes
 }
 
-/// A valid numeric reply whose slot-`slot` result carries `records_scanned`.
-/// This is the row-14/row-7 wire contract shape; `response_affected` success
-/// paths must be fed exactly this.
-fn numeric_affected_response(slot: u64, count: u64) -> Vec<u8> {
+/// A valid numeric reply whose slot-`slot` result carries `stats`.
+fn numeric_stats_response(slot: u64, stats: QueryStats) -> Vec<u8> {
     let mut results = new_map();
     results.insert(
         OpSlot(slot),
         QueryResult {
-            stats: Some(QueryStats {
-                index_used: None,
-                records_scanned: count,
-                records_returned: 0,
-                execution_time_us: 0,
-            }),
+            stats: Some(stats),
             ..Default::default()
         },
     );
@@ -282,9 +279,24 @@ fn numeric_affected_response(slot: u64, count: u64) -> Vec<u8> {
         transaction: None,
         interner_delta: Default::default(),
     })
-    .expect("affected response encodes as numeric wire bytes");
-    wire_decode::<BatchResponse>(&bytes).expect("affected response decodes strictly");
+    .expect("stats response encodes as numeric wire bytes");
+    wire_decode::<BatchResponse>(&bytes).expect("stats response decodes strictly");
     bytes
+}
+
+/// A valid numeric reply whose slot-`slot` result carries `records_scanned`.
+/// This is the row-14/row-7 wire contract shape; `response_affected` success
+/// paths must be fed exactly this.
+fn numeric_affected_response(slot: u64, count: u64) -> Vec<u8> {
+    numeric_stats_response(
+        slot,
+        QueryStats {
+            index_used: None,
+            records_scanned: count,
+            records_returned: 0,
+            execution_time_us: 0,
+        },
+    )
 }
 
 fn gateway(response: Vec<u8>) -> Arc<RecordingDb> {
@@ -337,13 +349,15 @@ fn assert_invalid_argument(error: &FunctionError, marker: &str) {
     );
 }
 
-/// kind 3 marker helper (`FunctionError::Compute("guest codec: ..")`).
-fn assert_codec(error: &FunctionError, marker: &str) {
-    assert!(
-        matches!(error, FunctionError::Compute(message)
-            if message.contains(&format!("guest codec: {marker}"))),
-        "expected codec marker {marker}, got {error}"
-    );
+/// Typed gateway refusal helper (`FunctionError::DbRefused`).
+fn assert_gateway_refusal(error: &FunctionError, marker: &str) {
+    match error {
+        FunctionError::DbRefused { message, .. } => assert!(
+            message.contains(marker),
+            "expected gateway refusal containing {marker:?}, got {message}"
+        ),
+        other => panic!("expected typed gateway refusal containing {marker:?}, got {other}"),
+    }
 }
 
 fn assert_matches_native_batch(guest_bytes: &[u8], batch: &Batch) -> Vec<OpSlot> {
@@ -485,18 +499,16 @@ async fn a_missing_alias_reads_as_null() {
 }
 
 #[tokio::test]
-async fn an_answer_without_results_is_a_codec_error() {
+async fn malformed_answer_is_refused_by_the_gateway() {
     let function = compiled(READ_ONE).await;
     let broken = map_of(&[("id", QueryValue::Null)])
         .to_bytes()
         .expect("encodes")
         .to_vec();
-    // derivation: the walk `results -> alias -> records` fails at `results`
-    // with the decode-class `arg` marker, never as null.
     let error = call_with(&function, gateway(broken))
         .await
-        .expect_err("missing results must fail");
-    assert_codec(&error, "arg");
+        .expect_err("malformed reply must fail");
+    assert_gateway_refusal(&error, "execute: response decode error");
 }
 
 #[tokio::test]
@@ -688,23 +700,6 @@ const AFFECTED_ONE: &str = r#"@entry procedure affected() -> i64 {
     return unwrap(count);
 }"#;
 
-fn response_with_results(results: QueryValue) -> Vec<u8> {
-    map_of(&[("results", results)])
-        .to_bytes()
-        .expect("response encodes")
-        .to_vec()
-}
-
-fn response_with_entry(alias: &str, entry: QueryValue) -> Vec<u8> {
-    response_with_results(map_of(&[(alias, entry)]))
-}
-
-fn affected_response_for(alias: &str, count: QueryValue) -> Vec<u8> {
-    response_with_entry(
-        alias,
-        map_of(&[("stats", map_of(&[("records_scanned", count)]))]),
-    )
-}
 #[tokio::test]
 async fn response_affected_projects_zero_and_i64_max() {
     let function = compiled(AFFECTED_ONE).await;
@@ -735,17 +730,21 @@ async fn response_affected_missing_alias_is_null_only_with_results_map() {
     )
     .await;
     // A valid numeric results map with no entry for the projected slot
-    // represents no result; the same absence at the root/results boundary
-    // is a kind-3 error below.
+    // represents no result; a root missing `results` is refused by the
+    // gateway instead of becoming null.
     let result = call_with(&function, gateway(numeric_empty_results_response()))
         .await
         .expect("missing alias in a valid results map is nullable");
     assert_eq!(result, int(-1));
 
-    let error = call_with(&function, gateway(response_root_missing_results()))
+    let malformed = map_of(&[])
+        .to_bytes()
+        .expect("malformed response fixture encodes")
+        .to_vec();
+    let error = call_with(&function, gateway(malformed))
         .await
         .expect_err("missing results root must not become null");
-    assert_codec(&error, "arg");
+    assert_gateway_refusal(&error, "execute: response decode error");
 }
 
 fn numeric_empty_results_response() -> Vec<u8> {
@@ -763,78 +762,78 @@ fn numeric_empty_results_response() -> Vec<u8> {
     bytes
 }
 
-fn response_root_missing_results() -> Vec<u8> {
-    map_of(&[])
-        .to_bytes()
-        .expect("malformed response fixture encodes")
-        .to_vec()
-}
-
-/// This is deliberately raw response data: `QueryValue` cannot represent an
-/// unsigned integer above `i64::MAX`, and query construction remains builder-only.
-fn response_with_u64_max_count() -> Vec<u8> {
-    vec![
-        0x81, 0xa7, b'r', b'e', b's', b'u', b'l', b't', b's', // root results map
-        0x81, 0xa1, b'u', // results alias
-        0x81, 0xa5, b's', b't', b'a', b't', b's', // alias stats map
-        0x81, 0xaf, b'r', b'e', b'c', b'o', b'r', b'd', b's', b'_', b's', b'c', b'a', b'n', b'n',
-        b'e', b'd', // count key
-        0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // u64::MAX
-    ]
-}
-
 #[tokio::test]
-async fn response_affected_rejects_malformed_and_invalid_projection_shapes_as_kind_three() {
+async fn response_affected_refuses_malformed_replies_and_over_range_stats() {
     let function = compiled(AFFECTED_ONE).await;
+    let truncated = {
+        let mut bytes = numeric_affected_response(0, 1);
+        bytes.pop();
+        bytes
+    };
     let malformed = [
         (
-            "wrong response root type",
+            "non-map root",
             QueryValue::List(Vec::new())
                 .to_bytes()
                 .expect("malformed response root encodes")
                 .to_vec(),
         ),
         (
-            "wrong results type",
-            response_with_results(QueryValue::List(Vec::new())),
+            "empty root map",
+            map_of(&[])
+                .to_bytes()
+                .expect("malformed response encodes")
+                .to_vec(),
         ),
-        ("missing stats", response_with_entry("u", map_of(&[]))),
-        (
-            "wrong stats type",
-            response_with_entry("u", map_of(&[("stats", text("not a map"))])),
-        ),
-        (
-            "missing count",
-            response_with_entry("u", map_of(&[("stats", map_of(&[]))])),
-        ),
-        (
-            "wrong count type",
-            affected_response_for("u", text("not an integer")),
-        ),
-        ("negative count", affected_response_for("u", int(-1))),
-        ("wrong alias entry type", response_with_entry("u", int(1))),
-        (
-            "unsigned count above i64::MAX",
-            response_with_u64_max_count(),
-        ),
+        ("truncated numeric response", truncated),
     ];
     for (case, response) in malformed {
-        let error = call_with(&function, gateway(response)).await.unwrap_err();
-        assert_codec(
-            &error,
-            if case == "unsigned count above i64::MAX" {
-                "u64"
-            } else {
-                "arg"
-            },
-        );
+        let error = call_with(&function, gateway(response))
+            .await
+            .expect_err(case);
+        assert_gateway_refusal(&error, "execute: response decode error");
     }
 
-    // Raw response bytes exercise the shared decoder's truncation rejection;
-    // this is response decoding, not hand-built query/request construction.
-    let truncated = vec![0x81, 0xa7, b'r', b'e', b's', b'u', b'l', b't', b's'];
-    let error = call_with(&function, gateway(truncated))
+    for field in ["records_scanned", "records_returned", "execution_time_us"] {
+        let stats = QueryStats {
+            index_used: None,
+            records_scanned: if field == "records_scanned" {
+                u64::MAX
+            } else {
+                0
+            },
+            records_returned: if field == "records_returned" {
+                u64::MAX
+            } else {
+                0
+            },
+            execution_time_us: if field == "execution_time_us" {
+                u64::MAX
+            } else {
+                0
+            },
+        };
+        let error = call_with(&function, gateway(numeric_stats_response(0, stats)))
+            .await
+            .expect_err("over-range stat must fail");
+        assert_gateway_refusal(&error, &format!("{field} overflows i64"));
+    }
+
+    let mut results = new_map();
+    results.insert(OpSlot(0), QueryResult::default());
+    let over_range_time = wire_encode(&BatchResponse {
+        id: 0,
+        results,
+        execution_plan: Vec::new(),
+        execution_time_us: u64::MAX,
+        edge_provenance: Default::default(),
+        transaction: None,
+        interner_delta: Default::default(),
+    })
+    .expect("over-range execution_time_us response encodes");
+    wire_decode::<BatchResponse>(&over_range_time).expect("response decodes strictly");
+    let error = call_with(&function, gateway(over_range_time))
         .await
-        .expect_err("truncated response must fail decoding");
-    assert_codec(&error, "trunc");
+        .expect_err("over-range execution_time_us must fail");
+    assert_gateway_refusal(&error, "execution_time_us overflows i64");
 }

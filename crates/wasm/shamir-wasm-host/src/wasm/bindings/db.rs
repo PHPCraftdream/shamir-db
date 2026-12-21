@@ -3,11 +3,11 @@ use super::super::wasm_function::{
 };
 use crate::gateway::db_gateway::DbGatewayError;
 use crate::runtime::context::wire_lower::{LoweredRequest, RequestLowerer};
-use crate::runtime::context::wire_named::decode_named_request;
+use crate::runtime::context::wire_request::{decode_wire_request, WireRequest};
 use crate::runtime::error::FunctionError;
 use shamir_query_builder::dict::{DictError, LocalFieldDictionary};
 use shamir_query_builder::shamir_query_types::batch::{BatchResponse, TransactionStatus};
-use shamir_query_builder::shamir_query_types::read::{FieldId, QueryRecord, QueryResult};
+use shamir_query_builder::shamir_query_types::read::{QueryRecord, QueryResult};
 use shamir_query_builder::shamir_query_types::wire::codec::wire_decode;
 use shamir_query_builder::shamir_query_types::wire::WireFaultCode;
 use shamir_query_builder::shamir_query_types::write::DVal;
@@ -197,11 +197,12 @@ pub(in crate::wasm) fn host_db_query(
 
 /// Host implementation of `db_execute(req_ptr, req_len) -> i64`.
 ///
-/// The guest sends the OLD named request DTO and expects a named reply;
-/// the gateway speaks only the numeric grammar. The request is decoded
-/// strictly (runtime context `wire_named`), lowered through the typed
-/// builder with dictionary minting (`wire_lower`), executed, and the
-/// numeric `BatchResponse` is raised back to the named guest form below.
+/// Serves both guest wire forms. A named shamir-lang guest request is
+/// decoded strictly, lowered through the typed builder with dictionary
+/// minting (`wire_lower`), executed, and the numeric `BatchResponse` is
+/// raised back to the named guest form. A numeric SDK guest request is
+/// passed through to the gateway unchanged, with the reply strictly
+/// validated before being returned verbatim.
 pub(in crate::wasm) fn host_db_execute(
     mut caller: wasmtime::Caller<'_, HostState>,
     (req_ptr, req_len): (i32, i32),
@@ -224,34 +225,47 @@ pub(in crate::wasm) fn host_db_execute(
             wasmtime::Error::msg("db_execute: no db gateway (invoke via invoke_function_in_db)")
         })?;
 
-        let lowerer = RequestLowerer::new(Arc::clone(&gateway), repo.clone())
-            .await
-            .map_err(|e| gateway_refusal("db_execute", e))?;
-        let named = decode_named_request(&req_bytes).map_err(|e| {
-            gateway_refusal(
-                "db_execute",
-                DbGatewayError::Execution(format!("execute: request decode error: {e}")),
-            )
-        })?;
-        let lowered = lowerer
-            .lower(named)
-            .await
-            .map_err(|e| gateway_refusal("db_execute", e))?;
-        let LoweredRequest {
-            bytes,
-            aliases,
-            dictionary,
-        } = lowered;
+        match decode_wire_request(&req_bytes)
+            .map_err(|e| gateway_refusal("db_execute", DbGatewayError::Execution(e)))?
+        {
+            WireRequest::Numeric => {
+                let raw = gateway
+                    .execute(&req_bytes)
+                    .await
+                    .map_err(|e| gateway_refusal("db_execute", e))?;
+                wire_decode::<BatchResponse>(&raw).map_err(|e| {
+                    gateway_refusal(
+                        "db_execute",
+                        DbGatewayError::Execution(format!("execute: response decode error: {e}")),
+                    )
+                })?;
+                write_bytes_to_guest(&mut caller, &raw).await
+            }
+            WireRequest::Named(named) => {
+                let lowerer = RequestLowerer::new(Arc::clone(&gateway), repo.clone())
+                    .await
+                    .map_err(|e| gateway_refusal("db_execute", e))?;
+                let lowered = lowerer
+                    .lower(named)
+                    .await
+                    .map_err(|e| gateway_refusal("db_execute", e))?;
+                let LoweredRequest {
+                    bytes,
+                    aliases,
+                    dictionary,
+                } = lowered;
 
-        let raw = gateway
-            .execute(&bytes)
-            .await
-            .map_err(|e| gateway_refusal("db_execute", e))?;
-        let mut dictionary = dictionary;
-        let named_reply = raise_reply(&gateway, &repo, &aliases, &mut dictionary, &raw)
-            .await
-            .map_err(|e| gateway_refusal("db_execute", e))?;
-        write_bytes_to_guest(&mut caller, &named_reply).await
+                let raw = gateway
+                    .execute(&bytes)
+                    .await
+                    .map_err(|e| gateway_refusal("db_execute", e))?;
+                let mut dictionary = dictionary;
+                let named_reply = raise_reply(&gateway, &repo, &aliases, &mut dictionary, &raw)
+                    .await
+                    .map_err(|e| gateway_refusal("db_execute", e))?;
+                write_bytes_to_guest(&mut caller, &named_reply).await
+            }
+        }
     })
 }
 
@@ -269,10 +283,7 @@ enum RowRaiseError {
     OpaqueRow,
 }
 
-/// Decode the numeric reply, or pass through bytes that are already named:
-/// the production gateway always emits the numeric form, so named bytes
-/// reaching here are the sanctioned WASM-boundary spelling adapter for
-/// in-process fixtures.
+/// Decode the numeric reply strictly; undecodable bytes are refused.
 async fn raise_reply(
     gateway: &Arc<dyn crate::gateway::db_gateway::DbGateway>,
     repo: &str,
@@ -280,14 +291,15 @@ async fn raise_reply(
     dictionary: &mut LocalFieldDictionary,
     reply: &[u8],
 ) -> Result<Vec<u8>, DbGatewayError> {
-    let response = match wire_decode::<BatchResponse>(reply) {
-        Ok(response) => response,
-        Err(_) => return Ok(reply.to_vec()),
-    };
+    let response = wire_decode::<BatchResponse>(reply)
+        .map_err(|e| DbGatewayError::Execution(format!("execute: response decode error: {e}")))?;
     let slot_labels: SlotLabels = new_map();
 
     let mut root: TMap<String, QueryValue> = new_map();
-    root.insert("id".to_owned(), QueryValue::Int(clamp_i64(response.id)));
+    root.insert(
+        "id".to_owned(),
+        QueryValue::Int(wire_i64(response.id, "id")?),
+    );
 
     let mut results: TMap<String, QueryValue> = new_map();
     for (slot, result) in &response.results {
@@ -302,7 +314,7 @@ async fn raise_reply(
         let mut entry: TMap<String, QueryValue> = new_map();
         entry.insert("records".to_owned(), QueryValue::List(records));
         if let Some(stats) = &result.stats {
-            entry.insert("stats".to_owned(), raise_stats(stats));
+            entry.insert("stats".to_owned(), raise_stats(stats)?);
         }
         if result.skipped {
             entry.insert("skipped".to_owned(), QueryValue::Bool(true));
@@ -314,7 +326,7 @@ async fn raise_reply(
     root.insert("execution_plan".to_owned(), QueryValue::List(vec![]));
     root.insert(
         "execution_time_us".to_owned(),
-        QueryValue::Int(clamp_i64(response.execution_time_us)),
+        QueryValue::Int(wire_i64(response.execution_time_us, "execution_time_us")?),
     );
     if let Some(transaction) = &response.transaction {
         root.insert("transaction".to_owned(), raise_transaction(transaction));
@@ -397,24 +409,26 @@ fn raise_record(
     }
 }
 
-fn raise_stats(stats: &shamir_query_builder::shamir_query_types::read::QueryStats) -> QueryValue {
+fn raise_stats(
+    stats: &shamir_query_builder::shamir_query_types::read::QueryStats,
+) -> Result<QueryValue, DbGatewayError> {
     let mut map: TMap<String, QueryValue> = new_map();
     map.insert(
         "records_scanned".to_owned(),
-        QueryValue::Int(clamp_i64(stats.records_scanned)),
+        QueryValue::Int(wire_i64(stats.records_scanned, "records_scanned")?),
     );
     map.insert(
         "records_returned".to_owned(),
-        QueryValue::Int(clamp_i64(stats.records_returned)),
+        QueryValue::Int(wire_i64(stats.records_returned, "records_returned")?),
     );
     map.insert(
         "execution_time_us".to_owned(),
-        QueryValue::Int(clamp_i64(stats.execution_time_us)),
+        QueryValue::Int(wire_i64(stats.execution_time_us, "execution_time_us")?),
     );
     if let Some(index) = &stats.index_used {
         map.insert("index_used".to_owned(), QueryValue::Str(index.clone()));
     }
-    QueryValue::Map(map)
+    Ok(QueryValue::Map(map))
 }
 
 fn raise_transaction(
@@ -470,19 +484,14 @@ async fn refresh_dictionary(
             "dictionary refresh for repo {repo:?} failed to decode: {e}"
         ))
     })?;
-    let pairs = snapshot
-        .pairs
-        .iter()
-        .filter_map(|(id, name)| FieldId::new(*id).map(|id| (name.as_str(), id)));
-    dictionary.refresh(pairs).map_err(|_| {
-        DbGatewayError::Execution(format!(
-            "dictionary refresh for repo {repo:?} is stale or regressive"
-        ))
+    dictionary.apply_snapshot(&snapshot).map_err(|e| {
+        DbGatewayError::Execution(format!("dictionary refresh for repo {repo:?} refused: {e}"))
     })
 }
 
-fn clamp_i64(value: u64) -> i64 {
-    i64::try_from(value).unwrap_or(i64::MAX)
+fn wire_i64(value: u64, field: &str) -> Result<i64, DbGatewayError> {
+    i64::try_from(value)
+        .map_err(|_| DbGatewayError::Execution(format!("execute: response {field} overflows i64")))
 }
 
 // ── Dictionary imports (fkw4, design field-id-wasm-guest §2) ──────────
