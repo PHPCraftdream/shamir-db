@@ -54,15 +54,9 @@ const NEW_ACCEPT_NAMES = [
   'dbrequest-fetch-next',
   'dbrequest-fetch-next-none',
   'dbrequest-cancel-cursor',
-  'dbrequest-create-api-token',
-  'dbrequest-create-api-token-none',
   'dbrequest-change-password-verify',
   'dbresponse-cancel-outcome',
   'dbresponse-cursor-closed',
-  'dbresponse-api-tokens-listed',
-  'dbresponse-api-tokens-listed-empty',
-  'dbresponse-api-token-created',
-  'dbresponse-api-token-created-some',
   'dbresponse-shape-stats-page',
 ] as const;
 
@@ -88,14 +82,6 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   'dbrequest-fetch-next': { cursor_id: 5, page_size: 7 },
   'dbrequest-fetch-next-none': { cursor_id: 5, page_size: null },
   'dbrequest-cancel-cursor': { cursor_id: 5 },
-  'dbrequest-create-api-token': {
-    label: 'ci', ttl_secs: 60, mode: 'read_only', channels: 'both',
-    databases: ['db0'], for_user: 'bob', hmac: 'f00d',
-  },
-  'dbrequest-create-api-token-none': {
-    label: 'ci', ttl_secs: null, mode: null, channels: null,
-    databases: null, for_user: null, hmac: null,
-  },
   'dbrequest-change-password-verify': {
     client_proof_old: new Uint8Array([2]),
     new_salt: new Uint8Array([3]),
@@ -104,23 +90,6 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   },
   'dbresponse-cancel-outcome': { outcome: 'not_cancellable' },
   'dbresponse-cursor-closed': { cursor_id: 5 },
-  'dbresponse-api-tokens-listed': {
-    tokens: [
-      {
-        id: 'tok', label: 'ci', owner: 'bob', mode: 'read_only', channels: 'rest',
-        databases: null, created_at_ns: 1, expires_at_ns: 2, revoked_at_ns: null,
-      },
-    ],
-  },
-  'dbresponse-api-tokens-listed-empty': { tokens: [] },
-  'dbresponse-api-token-created': {
-    id: 'dG9r', token: 's3cret', label: 'ci', owner: 'bob', mode: 'read_only',
-    channels: 'rest', databases: null, created_at_ns: 1, expires_at_ns: 2,
-  },
-  'dbresponse-api-token-created-some': {
-    id: 'dG9r', token: 's3cret', label: 'ci', owner: 'bob', mode: 'read_only',
-    channels: 'rest', databases: ['db0'], created_at_ns: 1, expires_at_ns: 2,
-  },
   'dbresponse-shape-stats-page': {
     page: {
       rows: [],
@@ -183,7 +152,9 @@ describe('round C3 nested slice: shared root accept vectors', () => {
       }
     }
     expect(failures, `${NEW_ACCEPT_NAMES.length} new vectors`).toEqual([]);
-    expect(NEW_ACCEPT_NAMES.length).toBe(17);
+    // The six retired api-token vectors are now JSON rejects (tombstoned slots
+    // in the frozen manifest), so 17 → 11.
+    expect(NEW_ACCEPT_NAMES.length).toBe(11);
   });
 
   it('the new reject vectors fail with the Rust decode class', () => {

@@ -8,7 +8,8 @@
  * `generateIdTables` / `generateNestedTables` and asserts byte equality with
  * the committed `ids.gen.ts` / `nested.gen.ts`. It also pins the generators'
  * semantics against the snapshot itself, recomputed INDEPENDENTLY here: the
- * variant counts, the contiguous `0..n-1` ids, the `Ping`/`Status` anchors,
+ * variant counts, the exact manifest-pinned ids (the live ids come from the
+ * frozen slot manifest, not declaration indices), the `Ping`/`Status` anchors,
  * every `unit` flag, the payload-variant selection (C3 slice rule plus the
  * C4d root-qualified seeded newtype-over-slice-enum rule), the nested slice
  * tables and the mutated-snapshot controls.
@@ -62,12 +63,23 @@ const snapshotUrl = new URL(
   '../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
   import.meta.url,
 );
+const manifestUrl = new URL('../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/wire_dictionary_ledger/removal_register/slot_manifest.txt', import.meta.url);
 const committedIdsUrl = new URL('../generated/ids.gen.ts', import.meta.url);
 const committedNestedUrl = new URL('../generated/nested.gen.ts', import.meta.url);
 
 const snapshot = JSON.parse(readFileSync(snapshotUrl, 'utf8')) as Snapshot;
 const committedIds = readFileSync(committedIdsUrl, 'utf8');
 const committedNested = readFileSync(committedNestedUrl, 'utf8');
+const manifestText = readFileSync(manifestUrl, 'utf8');
+
+interface ManifestSlot { readonly root: string; readonly id: number; readonly name: string; readonly state: string; }
+function manifestSlots(text: string): readonly ManifestSlot[] {
+  return text.split('\n').map((line) => line.replace(/\r$/, '')).filter((line) => line.trim().length > 0 && !line.trim().startsWith('#'))
+    .map((line) => {
+      const [root = '', idText = '', name = '', state = ''] = line.split('\t');
+      return { root, id: Number.parseInt(idText, 10), name, state };
+    });
+}
 
 const ROOTS = [
   {
@@ -524,7 +536,7 @@ function expectGenerated(generated: string, committed: string, regenerate: strin
 
 describe('wire dictionary id tables drift', () => {
   it('regenerating from the snapshot reproduces the committed ids.gen.ts exactly', () => {
-    expectGenerated(generateIdTables(snapshot), committedIds, 'generateIdTables(snapshot) from generate-ids.ts', 'ids.gen.ts');
+    expectGenerated(generateIdTables(snapshot, manifestText), committedIds, 'generateIdTables(snapshot, manifestText) from generate-ids.ts', 'ids.gen.ts');
   });
 
   it('regenerating from the snapshot reproduces the committed nested.gen.ts exactly', () => {
@@ -542,21 +554,21 @@ describe('wire dictionary id tables drift', () => {
     const requestVariants = mutated.types['DbRequest']!.variants ?? [];
     mutated.types['DbRequest'] = { ...mutated.types['DbRequest']!, variants: requestVariants.slice(1) };
     expect(mutated.types['DbRequest']!.variants!.length).toBe(DB_REQUEST_COUNT - 1);
-    expect(generateIdTables(mutated)).not.toBe(committedIds);
+    expect(generateIdTables(mutated, manifestText)).not.toBe(committedIds);
   });
 
   it('a mutated snapshot copy with a removed terminal variant also drifts', () => {
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
     const responseVariants = mutated.types['DbResponse']!.variants ?? [];
     mutated.types['DbResponse'] = { ...mutated.types['DbResponse']!, variants: responseVariants.filter((v) => v.wire !== 'error') };
-    expect(generateIdTables(mutated)).not.toBe(committedIds);
+    expect(generateIdTables(mutated, manifestText)).not.toBe(committedIds);
   });
 
   it('a mutated terminal field type also drifts', () => {
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
     const variant = (mutated.types['DbRequest']!.variants ?? []).find((v) => v.wire === 'tx_rollback')!;
     (variant.fields![1] as { type: string }).type = 'u32';
-    expect(generateIdTables(mutated)).not.toBe(committedIds);
+    expect(generateIdTables(mutated, manifestText)).not.toBe(committedIds);
   });
 
   it('serde facts on the fields of the now-selected execute variant are validated fail-closed', () => {
@@ -580,7 +592,7 @@ describe('wire dictionary id tables drift', () => {
       { name: 'skip_serializing_if', value: 'Option::is_none' },
       { name: 'deserialize_with', value: 'de_some' },
     ];
-    expect(() => generateIdTables(mutated)).toThrowError(
+    expect(() => generateIdTables(mutated, manifestText)).toThrowError(
       'wire dictionary nested tables: deserialize_with on nested field "query_version"',
     );
   });
@@ -594,10 +606,18 @@ describe('wire dictionary id tables drift', () => {
       expect(variants.length).toBe(count);
     });
 
-    it(`the ${root} ids are exactly 0..n-1 in declaration order`, () => {
+    it(`the ${root} ids are exactly the manifest's live slots, in id order`, () => {
+      const slots = manifestSlots(manifestText).filter((slot) => slot.root === root && slot.state === 'live').sort((a, b) => a.id - b.id);
+      const reserved = new Set(manifestSlots(manifestText).filter((slot) => slot.root === root && slot.state === 'reserved').map((slot) => slot.id));
       const entries = Object.entries(table);
-      entries.forEach(([wire, info], id) => {
-        expect([wire, info.id, info.rust]).toEqual([variants[id]!.wire, id, variants[id]!.name]);
+      expect(entries.length, `${root} generated count`).toBe(slots.length);
+      entries.forEach(([wire, info], index) => {
+        const slot = slots[index]!;
+        expect(wire, `${root} wire at ${index}`).toBe(variants[index]!.wire);
+        expect(info.rust, `${root} rust at ${index}`).toBe(variants[index]!.name);
+        expect(slot.name, `${root} slot at id ${slot.id}`).toBe(variants[index]!.name);
+        expect(info.id, `${root}.${wire} id`).toBe(slot.id);
+        expect(reserved.has(info.id), `${root} id ${info.id} is live, not reserved`).toBe(false);
       });
     });
 
@@ -658,7 +678,7 @@ describe('wire dictionary id tables drift', () => {
     // The external-not-all-unit gate: `DbRequest:repl` re-pointed at an ALL-UNIT slice enum loses the enum table.
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
     mutated.types['ReplRequest'] = JSON.parse(JSON.stringify(mutated.types['ActivityScope']!)) as (typeof mutated.types)[string];
-    const generated = generateIdTables(mutated);
+    const generated = generateIdTables(mutated, manifestText);
     expect(generated.includes('export const DB_REQUEST_PAYLOAD_ENUMS')).toBe(false);
     expect(generated.includes("'repl': Object.freeze({ id: 8")).toBe(true);
     expect(generated).not.toBe(committedIds);
@@ -765,7 +785,7 @@ describe('nested slice tables drift', () => {
   });
 
   it('the slice is exactly the rule closure with the pinned shape and impl constraints', () => {
-    expect(SLICE.size).toBeGreaterThanOrEqual(197); // round 373: +InsertConflict/+ConflictAction (the `InsertOp.on_conflict` closure; oracle `converted/roots_side/insert_conflict_tests.rs` pins the REAL-encoder bytes) // round C4k remainder: +Temporal/+ReadQuery/+QueryResult/+AddSchemaRuleOp/+CreateTableOp/+SetTableSchemaOp ADMITTED (oracle f1ec38025 pins their full reached shapes), on top of the 168 lower bound // round C4k: `Select` ADMITTED (the owner budget decision moved SLICE_DEPTH_BUDGET 4 -> 5), so on top of the lower-bound history below // grammar 146 + round C4d (+ReplRequest, +SchemaMigrationPredecessor) + round C4f (+5 base58-member structs, +ActivityPage, +SelectExpr, +StatusRepository, +OperatorStatus); round C4hi (+6 seeded adapter-riding structs) | Round C4f adds five seeded base58-member structs, item 2's ActivityPage, item 3's SelectExpr and item 4's StatusRepository/OperatorStatus; sibling rounds add more, so the shared-file totals are LOWER BOUNDS of the merged tree. Round C4hi adds six seeded adapter-riding structs. Round C4j adds four structs + two adapters (+QueryValue, +InsertedRecord, +SetOp, +UpdateOp, +SchemaMigrationStatusRequest, +UpdateSelect).
+    expect(SLICE.size).toBeGreaterThanOrEqual(195); // the removed token DTOs (ApiTokenMode/ApiTokenView) took two slice types out of the merged tree // round 373: +InsertConflict/+ConflictAction (the `InsertOp.on_conflict` closure; oracle `converted/roots_side/insert_conflict_tests.rs` pins the REAL-encoder bytes) // round C4k remainder: +Temporal/+ReadQuery/+QueryResult/+AddSchemaRuleOp/+CreateTableOp/+SetTableSchemaOp ADMITTED (oracle f1ec38025 pins their full reached shapes), on top of the 168 lower bound // round C4k: `Select` ADMITTED (the owner budget decision moved SLICE_DEPTH_BUDGET 4 -> 5), so on top of the lower-bound history below // grammar 146 + round C4d (+ReplRequest, +SchemaMigrationPredecessor) + round C4f (+5 base58-member structs, +ActivityPage, +SelectExpr, +StatusRepository, +OperatorStatus); round C4hi (+6 seeded adapter-riding structs) | Round C4f adds five seeded base58-member structs, item 2's ActivityPage, item 3's SelectExpr and item 4's StatusRepository/OperatorStatus; sibling rounds add more, so the shared-file totals are LOWER BOUNDS of the merged tree. Round C4hi adds six seeded adapter-riding structs. Round C4j adds four structs + two adapters (+QueryValue, +InsertedRecord, +SetOp, +UpdateOp, +SchemaMigrationStatusRequest, +UpdateSelect).
     let enums = 0;
     let newtypes = 0;
     let structs = 0;
@@ -828,9 +848,9 @@ describe('nested slice tables drift', () => {
         throw new Error(`unexpected slice kind ${String(entry.kind)} on ${name}`);
       }
     }
-    expect(enums).toBe(66); // 56 (the C4l pin) + SeedInstallationState + PushKind + SubscriptionDataOp (the generated SLICE_ENUMS additions of this batch) + Actor + ReplicatedChangeOp (the replicated-pull-DTO oracle enums; Actor's numeric enum IDs and both ReplicatedChangeOp variants are pinned by the shared Rust event oracle `wire/tests/replicated/event_tests.rs`, which round-trips Actor::System/Admin(42)/User(73) with ReplicatedChangeOp::Put/Delete through exact numeric bytes — ReplicatedChangeOp is a plain all-unit derived `indexed` enum selected by the plain rule, NOT an adapter)
+    expect(enums).toBe(65); // 66 (the C4l pin plus the later additions, minus the two removed token enums replaced by the auth-key ones; the removed token DTOs took two slice types out) // 56 (the C4l pin) + SeedInstallationState + PushKind + SubscriptionDataOp (the generated SLICE_ENUMS additions of this batch) + Actor + ReplicatedChangeOp (the replicated-pull-DTO oracle enums; Actor's numeric enum IDs and both ReplicatedChangeOp variants are pinned by the shared Rust event oracle `wire/tests/replicated/event_tests.rs`, which round-trips Actor::System/Admin(42)/User(73) with ReplicatedChangeOp::Put/Delete through exact numeric bytes — ReplicatedChangeOp is a plain all-unit derived `indexed` enum selected by the plain rule, NOT an adapter)
     expect(newtypes).toBe(3);
-    expect(structs).toBeGreaterThanOrEqual(128);
+    expect(structs).toBeGreaterThanOrEqual(127); // the removed token DTOs took ApiTokenView out of the merged tree
     expect(SLICE.has('ByteBuf')).toBe(false);
     expect(SLICE.has('DurabilityOverride')).toBe(false); for (const seeded of ['BufferConfigPatch', 'AlterBufferConfigOp', 'InternerDelta']) expect(SLICE.has(seeded), seeded).toBe(true); // round grammar: the exact three seeds; `BatchOp` stays out (rides `Filter`/`FilterValue`, checked in `__tests__/grammar-controls.test.ts`)
   });
@@ -891,12 +911,12 @@ describe('nested slice tables drift', () => {
 
   it('a snapshot copy with a demoted verdict shrinks the slice tables', () => {
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
-    mutated.types['ApiTokenMode'] = { ...mutated.types['ApiTokenMode']!, verdict: 'named' };
+    mutated.types['AuthKeyAlgorithm'] = { ...mutated.types['AuthKeyAlgorithm']!, verdict: 'named' };
     const generated = generateNestedTables(mutated) as unknown as string;
     expect(generated).not.toBe(committedNested);
     // The demoted type is gone from the enum table, and the struct that uses
     // it as a member type is excluded by the fixed point as well.
-    expect(generated.includes("'ApiTokenMode'")).toBe(false);
-    expect(generated.includes("'ApiTokenView'")).toBe(false);
+    expect(generated.includes('AuthKeyAlgorithm')).toBe(false);
+    expect(generated.includes('AuthKeyView')).toBe(false);
   });
 });

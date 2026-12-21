@@ -586,14 +586,14 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
     const second = client.ping();
     // Push BEFORE both acks; acks resolve out of order (second first).
     socket.pushFrame(numericPushEnvelope('event', 7, 2, { data: hexToBytes('010203') }));
-    socket.pushFrame(numericResponseEnvelope(2, encodeDbResponse({ kind: 'api_token_revoked' })));
+    socket.pushFrame(numericResponseEnvelope(2, encodeDbResponse({ kind: 'shape_stats_reset' })));
     // Gap for sub 7 (seq 100, gap_at 50) — same shape as GAP_HEX.
     socket.pushFrame(numericPushEnvelopeFromPayload(hexToBytes('840001010702640432')));
     socket.pushFrame(numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' })));
 
     expect(await Promise.all([first, second])).toEqual([
       { kind: 'pong' },
-      { kind: 'api_token_revoked' },
+      { kind: 'shape_stats_reset' },
     ]);
     await new Promise((r) => setTimeout(r, 10));
     // The two pushes for sub 7 arrived in wire order, interleaved with

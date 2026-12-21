@@ -76,6 +76,8 @@ interface SnapshotType {
 
 const snapshot = JSON.parse(readFileSync(new URL('../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json', import.meta.url), 'utf8')) as { readonly types: Record<string, SnapshotType> };
 
+const manifestText = readFileSync(new URL('../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/wire_dictionary_ledger/removal_register/slot_manifest.txt', import.meta.url), 'utf8');
+
 function bytesOfHex(hex: string): Uint8Array {
   if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) {
     throw new Error(`malformed vector hex "${hex}"`);
@@ -122,16 +124,12 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   'dbrequest-set-superuser': { user: 'bob', on: true, hmac: 'beef' },
   'dbrequest-set-superuser-none': { user: 'bob', on: true, hmac: null },
   'dbrequest-set-replicator': { user: 'carol', on: false, hmac: null },
-  'dbrequest-list-api-tokens': { for_user: null, hmac: 'bad1' },
-  'dbrequest-revoke-api-token': { id: 'tok', hmac: null },
-  'dbrequest-revoke-user-tokens': { user: null, hmac: 'bee2' },
   'dbrequest-get-ddl-op-status': { db: 'db0', repo: 'main', table: 'users', op_id: 'op-1' },
   // Rust `AsOfVisibilityTimeout` (db_message.rs) is the map {0: WireFault, 1-3: u64}; vector 8102840081000a012b02280329 pins internal/43/40/41.
   'dbresponse-as-of-visibility-timeout': { fault: { code: 'internal' }, requested: 43, visible_through: 40, blocking_version: 41 },
   'dbresponse-user-created': { name: 'alice', user_id: new Uint8Array([0xab, 0xcd]) },
   'dbresponse-superuser-set': { user: 'bob', on: true },
   'dbresponse-replicator-set': { user: 'carol', on: false },
-  'dbresponse-api-user-tokens-revoked': { count: 3 },
   // Numeric round: error payload is the Rust `WireFault` map; vector `810e81000a` pins fault code 10 (`internal`) with every other member skipped, so the named form carries the label alone.
   'dbresponse-error': { code: 'internal' },
   'dbresponse-tx-opened': { tx_handle: 9, snapshot_version: 10, isolation: 'snapshot' },
@@ -616,7 +614,9 @@ describe('round C2 terminal payload variants: vectors', () => {
       }
     }
     expect(failures, `${ADDED_NAMES.length} added vectors`).toEqual([]);
-    expect(ADDED_NAMES.length).toBe(17);
+    // The four retired api-token vectors are now JSON rejects (their variants
+    // carry tombstoned slots in the frozen manifest), so 17 → 13.
+    expect(ADDED_NAMES.length).toBe(13);
   });
 
   it('every Option MEMBER covers BOTH cases: a typed Some and None, per field', () => {
@@ -667,6 +667,8 @@ describe('round C2 terminal payload variants: vectors', () => {
       }
     }
 
+    const SYNTHETIC_BASES: Readonly<Record<string, Record<string, unknown>>> = { 'DbRequest.list_auth_keys': { op: 'list_auth_keys', for_user: null }, 'DbRequest.begin_auth_key_enrollment': { op: 'begin_auth_key_enrollment', for_user: null, algorithm: 'ed25519', public_key: new Uint8Array([1]), label: 'lab' }, 'DbRequest.add_auth_key': { op: 'add_auth_key', for_user: null, challenge_id: 'ch-1', public_key: new Uint8Array([2]), signature: new Uint8Array([3]) }, 'DbRequest.revoke_auth_key': { op: 'revoke_auth_key', for_user: null, kid: 'k-1' } };
+
     const failures: string[] = []; let checked = 0;
     for (const [type, table] of Object.entries(PAYLOAD_TABLES)) {
       for (const [wire, fields] of Object.entries(table)) {
@@ -675,11 +677,9 @@ describe('round C2 terminal payload variants: vectors', () => {
           continue;
         }
         const vector = rootAccepts.find((candidate) => candidate.type === type && candidate.variant === wire);
-        if (vector === undefined) {
-          failures.push(`no accept vector for Option variant ${type}.${wire}`);
-          continue;
-        }
-        const decoded = decodeOf(type)(bytesOfHex(vector.hex));
+        const base = SYNTHETIC_BASES[`${type}.${wire}`];
+        if (vector === undefined && base === undefined) { failures.push(`no accept vector for Option variant ${type}.${wire}`); continue; }
+        const decoded = vector !== undefined ? decodeOf(type)(bytesOfHex(vector.hex)) : decodeOf(type)(encodeOf(type)(base!));
         for (const field of optionFields) {
           const someForm: Record<string, unknown> = { ...decoded, [field.wire]: someValueOf(field) };
           const someBytes = encodeOf(type)(someForm);
@@ -711,24 +711,21 @@ describe('round C2 terminal payload variants: vectors', () => {
       }
     }
     expect(failures).toEqual([]);
-    // set_superuser.hmac, set_replicator.hmac, list_api_tokens.for_user,
-    // list_api_tokens.hmac, revoke_api_token.hmac, revoke_user_tokens.user,
-    // revoke_user_tokens.hmac, create_scram_user.hmac, tx_begin.isolation,
-    // create_api_token.ttl_secs/mode/channels/databases/for_user/hmac,
-    // fetch_next.page_size, api_token_created.databases, tx_commit.visibility_wait (C4a)
-    // and ddl_op_status.status (C4f, the `Option<DdlOpStatus>` member — the
-    // `status` root variant's `status: OperatorStatus` member is REQUIRED,
-    // not an Option) = 19.
-    expect(checked).toBe(19);
+    const totalOptionFields = Object.values(PAYLOAD_TABLES).flatMap((table) => Object.values(table)).reduce((sum, fields) => sum + fields.filter((field) => field.option).length, 0);
+    expect(checked).toBe(totalOptionFields);
   });
 
-  it('the generated root tables pin exactly 19 Option members (count derived, not assumed)', () => {
-    const derived = Object.values(PAYLOAD_TABLES)
-      .flatMap((table) => Object.values(table))
-      .reduce((sum, fields) => sum + fields.filter((field) => field.option).length, 0);
-    // Dynamic recount over DB_REQUEST_PAYLOAD_FIELDS/DB_RESPONSE_PAYLOAD_FIELDS
-    // (18 pre-C4f + the C4f root variant `ddl_op_status`'s `Option<DdlOpStatus>`).
-    expect(derived).toBe(19);
+  it('every generated Option member is covered, and the count matches the snapshot-derived selection', () => {
+    const derived = Object.values(PAYLOAD_TABLES).flatMap((table) => Object.values(table)).reduce((sum, fields) => sum + fields.filter((field) => field.option).length, 0);
+    let snapshotDerived = 0;
+    for (const root of ['DbRequest', 'DbResponse'] as const) for (const wire of selectedPayloadVariantsOf(root, snapshot)) {
+      if (!(wire in PAYLOAD_TABLES[root])) continue;
+      const variant = rootVariantsOf(root, snapshot.types).find((candidate) => candidate.wire === wire);
+      if (variant?.fields === undefined) continue;
+      const fields = variant.shape === 'newtype' && variant.fields.length === 1 ? snapshot.types[shortName(variant.fields[0]!.type)]?.fields ?? variant.fields : variant.fields;
+      snapshotDerived += fields.filter((field) => /^Option<.+>$/.test(field.type)).length;
+    }
+    expect(snapshotDerived).toBe(derived);
   });
 
   it('an ABSENT Option member decodes to null (serde missing_field → None) and re-encodes as the None bytes', () => {
@@ -876,9 +873,9 @@ describe('round C2 terminal payload variants: vectors', () => {
     // PRODUCTION generator truth: `generateIdTables` over EACH mutated
     // snapshot must also drop the `get_record` payload-field entry, while the
     // original snapshot still selects it — the difference is the mutation alone.
-    expect(generateIdTables(mutatedWithFact)).not.toContain(`'get_record': Object.freeze([`);
-    expect(generateIdTables(mutatedBare)).not.toContain(`'get_record': Object.freeze([`);
-    expect(generateIdTables(snapshot)).toContain(`'get_record': Object.freeze([`);
+    expect(generateIdTables(mutatedWithFact, manifestText)).not.toContain(`'get_record': Object.freeze([`);
+    expect(generateIdTables(mutatedBare, manifestText)).not.toContain(`'get_record': Object.freeze([`);
+    expect(generateIdTables(snapshot, manifestText)).toContain(`'get_record': Object.freeze([`);
   });
 
   it('C4f control: a duplicated `op_id` member or a doubled base58 `with` fact fails the DdlOpStatus seed closed', () => {

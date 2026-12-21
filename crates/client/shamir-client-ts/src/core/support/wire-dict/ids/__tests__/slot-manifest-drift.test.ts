@@ -26,6 +26,13 @@ import {
   DB_RESPONSE_IDS,
 } from '../generated/ids.gen.js';
 import {
+  decodeDbRequest,
+} from '../../root/request.js';
+import {
+  decodeDbResponse,
+} from '../../root/response.js';
+import { WireStrictError } from '../../primitives/errors.js';
+import {
   PUSH_KIND_IDS,
   SUBSCRIPTION_DATA_TAGS,
   SUBSCRIPTION_PUSH_FIELDS,
@@ -140,6 +147,15 @@ function namesById(rows: readonly SlotRow[], root: string): Readonly<Record<stri
   return table;
 }
 
+/** Inclusive integer range, for the per-root authorized id sets. */
+function range(start: number, end: number): readonly number[] {
+  const ids: number[] = [];
+  for (let id = start; id <= end; id += 1) {
+    ids.push(id);
+  }
+  return ids;
+}
+
 /** Local mirror of `manifest.rs::validate_closure` + `validate_roots`. */
 function assertFrozen(rows: readonly SlotRow[]): void {
   const present = [...new Set(rows.map((row) => row.root))].sort();
@@ -148,16 +164,20 @@ function assertFrozen(rows: readonly SlotRow[]): void {
     const ids = rowsOf(rows, root)
       .map((row) => row.id)
       .sort((left, right) => left - right);
-    // ReplyRecord is the sparse exception: its explicitly assigned
-    // ReplyTypeId wire tags are pinned as the complete authorized set
-    // (`manifest.rs::validate_closure`); every other root is the
-    // contiguous slab 0..=max.
-    const expected = root === 'ReplyRecord'
-      ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26, 27]
-      : ids.map((_id, index) => index);
-    expect(ids, `root ${root} must be ${root === 'ReplyRecord' ? 'the authorized sparse set' : 'the contiguous slab 0..=max'}`).toEqual(
-      expected,
-    );
+    // The authorized id set per root (`manifest.rs::validate_closure`):
+    // the DB roots keep their pinned tombstone holes and the key-admin
+    // ids 28-31 (DbResponse is a full contiguous slab again); ReplyRecord
+    // is the sparse exception; every other root is the contiguous slab
+    // 0..=max.
+    const expected = root === 'DbRequest'
+      ? [...range(0, 22), 28, 29, 30, 31]
+      : root === 'DbResponse'
+        ? range(0, 31)
+        : root === 'ReplyRecord'
+          ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26, 27]
+          : ids.map((_id, index) => index);
+    const shape = root === 'ReplyRecord' ? 'the authorized sparse set' : 'the pinned slot set';
+    expect(ids, `root ${root} must be ${shape}`).toEqual(expected);
   }
   const seen = new Set<string>();
   for (const row of rows) {
@@ -175,27 +195,38 @@ function assertDbRoot(
   rows: readonly SlotRow[],
 ): void {
   const slots = rowsOf(rows, root);
-  expect(slots.length, `${root} slot count`).toBe(count);
-  expect(reservedIds(rows, root), `${root} has no tombstone`).toEqual([]);
+  const live = slots.filter((row) => row.state === 'live').sort((left, right) => left.id - right.id);
+  const reserved = reservedIds(rows, root);
   const type = snapshot.types[root] as SnapshotType | undefined;
   const variants = type?.variants ?? [];
+  expect(reserved.length, `${root} has tombstone rows`).toBeGreaterThan(0);
+  expect(live.length, `${root} live slot count`).toBe(count);
   expect(variants.length, `${root} snapshot variants`).toBe(count);
   const generated = Object.keys(table).length;
   expect(generated, `${root} generated keys`).toBe(count);
+  const variantNames = new Set(variants.map((variant) => variant.name));
+  const entryIds = new Set(Object.values(table).map((entry) => (entry as HasId).id));
   for (const slot of slots) {
-    const variant = variants[slot.id] as SnapshotVariant | undefined;
-    expect(variant, `${root} variant at slot ${slot.id}`).toBeDefined();
-    if (variant === undefined) {
+    if (slot.state !== 'reserved') {
       continue;
     }
-    expect(slot.name, `${root} slot ${slot.id} role`).toBe(variant.name);
+    expect(variantNames.has(slot.name), `${root} reserved id ${slot.id} stays out of the snapshot`).toBe(false);
+    expect(entryIds.has(slot.id), `${root} reserved id ${slot.id} stays out of the generated table`).toBe(false);
+  }
+  live.forEach((slot, index) => {
+    const variant = variants[index] as SnapshotVariant | undefined;
+    expect(variant, `${root} variant at declaration ${index}`).toBeDefined();
+    if (variant === undefined) {
+      return;
+    }
+    expect(slot.name, `${root} live slot id ${slot.id} role`).toBe(variant.name);
     const entry = table[variant.wire] as HasId | undefined;
     expect(entry, `${root} generated table is missing ${variant.wire}`).toBeDefined();
     if (entry === undefined) {
-      continue;
+      return;
     }
     expect(entry.id, `${root}.${variant.wire} id`).toBe(slot.id);
-  }
+  });
 }
 
 /** A pinned name→tag record must equal the manifest's live rows of a root. */
@@ -215,9 +246,9 @@ function assertTagTable(
 const rows = parseManifest(manifestText);
 
 describe('frozen slot/role manifest', () => {
-  it('manifest_shape_is_a_unique_contiguous_slab_per_root', () => {
+  it('manifest_shape_is_the_pinned_slot_set_per_root', () => {
     assertFrozen(rows);
-    expect(rows.length, 'frozen slab size').toBe(118);
+    expect(rows.length, 'frozen manifest size').toBe(126);
   });
 
   it('db_roots_agree_with_the_generated_id_tables', () => {
@@ -225,6 +256,40 @@ describe('frozen slot/role manifest', () => {
     assertDbRoot('DbResponse', DB_RESPONSE_IDS, DB_RESPONSE_COUNT, rows);
     expect(DB_REQUEST_COUNT, 'request root size').toBe(23);
     expect(DB_RESPONSE_COUNT, 'response root size').toBe(28);
+    expect(reservedIds(rows, 'DbRequest'), 'request tombstones').toEqual([13, 14, 15, 16]);
+    expect(reservedIds(rows, 'DbResponse'), 'response tombstones').toEqual([7, 8, 9, 10]);
+  });
+
+  it('key_admin_variants_hold_ids_28_to_31', () => {
+    const requests = ['list_auth_keys', 'begin_auth_key_enrollment', 'add_auth_key', 'revoke_auth_key'];
+    for (const [index, wire] of requests.entries()) {
+      expect((DB_REQUEST_IDS as Readonly<Record<string, HasId>>)[wire]?.id, `DbRequest.${wire}`).toBe(28 + index);
+    }
+    const responses = ['auth_keys_listed', 'auth_key_enrollment_challenge', 'auth_key_added', 'auth_key_revoked'];
+    for (const [index, wire] of responses.entries()) {
+      expect((DB_RESPONSE_IDS as Readonly<Record<string, HasId>>)[wire]?.id, `DbResponse.${wire}`).toBe(28 + index);
+    }
+  });
+
+  it('reserved_tombstones_are_absent_and_refused_at_decode', () => {
+    for (const [root, decode] of [
+      ['DbRequest', decodeDbRequest],
+      ['DbResponse', decodeDbResponse],
+    ] as const) {
+      for (const id of reservedIds(rows, root)) {
+        const entries = Object.values(root === 'DbRequest' ? DB_REQUEST_IDS : DB_RESPONSE_IDS) as readonly HasId[];
+        expect(entries.some((entry) => entry.id === id), `${root} reserved id ${id} is not generated`).toBe(false);
+        for (const bytes of [Uint8Array.of(id), Uint8Array.of(0x81, id, 0xc0)]) {
+          try {
+            decode(bytes);
+            expect.unreachable(`${root} reserved id ${id} must not decode`);
+          } catch (error) {
+            expect(error).toBeInstanceOf(WireStrictError);
+            expect((error as WireStrictError).kind, `${root} reserved id ${id} (${Array.from(bytes).map((byte) => byte.toString(16)).join(' ')})`).toBe('invalid-identifier');
+          }
+        }
+      }
+    }
   });
 
   it('reply_records_keep_the_reserved_id_and_the_live_ids', () => {

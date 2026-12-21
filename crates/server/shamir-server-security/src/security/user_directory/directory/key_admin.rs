@@ -67,7 +67,7 @@ impl FjallUserDirectory {
         let fingerprint = auth_key_fingerprint(algorithm, public_key)?;
 
         let _guard = self.write_lock.lock();
-        let (user_id, mut user) = self.load_user_for_auth_key_op(username)?;
+        let (user_id, user) = self.load_user_for_auth_key_op(username)?;
         let existing = self.list_auth_key_records(&user_id)?;
 
         // Idempotent retry: an ACTIVE record with identical key material
@@ -473,7 +473,7 @@ impl FjallUserDirectory {
             .auth_keys
             .get(key.as_slice())
             .map_err(|e| Error::Encoding(format!("auth keys: get: {e}")))?;
-        Ok(entry.map(|v| decode_auth_key(kid, v.as_ref())).transpose())
+        entry.map(|v| decode_auth_key(kid, v.as_ref())).transpose()
     }
 
     /// All stored key records (active + revoked) for `user_id`, in fjall
