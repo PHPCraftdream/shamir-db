@@ -16,12 +16,13 @@ use shamir_db::SystemStoreConfig;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::query::Query;
+use shamir_query_builder::write::{named_row, FieldNames, SlotLabels};
 use shamir_query_types::admin::{
     SeedInstallationState, SeedRepositoryLiveStatus, SeedStatusRow, SeedSubscriptionLiveStatus,
 };
 use shamir_query_types::batch::BatchError;
 use shamir_query_types::read::receipts::TypedReplyDto;
-use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_query_types::wire::repl::ReplRequest;
 use shamir_server::replication::prod_factory::build_prod_factory;
 use shamir_server::replication::supervisor::SubscriptionSupervisor;
@@ -109,13 +110,46 @@ pub async fn rows(home: &ShamirDb, table: &str) -> Vec<QueryValue> {
         result.corrupt_records.is_empty(),
         "home read corrupt: {result:?}",
     );
+    let names = reverse_dictionary(home).await;
     let mut rows: Vec<QueryValue> = result
         .records
         .iter()
-        .map(|record| record.as_value().into_owned())
+        .map(|record| {
+            let fields = named_row(record, &names, &SlotLabels::default()).unwrap_or_else(|error| {
+                panic!("home row is not a named numeric row ({error}): {record:?}")
+            });
+            QueryValue::Map(fields)
+        })
         .collect();
     wire::sort_rows(&mut rows);
     rows
+}
+
+/// The follower home's reverse repo dictionary (id -> spelling). The
+/// in-process read contract is numeric: rows arrive as id-keyed
+/// `QueryRecord::Full` maps, so the harness resolves names through the repo
+/// interner the follower apply path interned into.
+async fn reverse_dictionary(home: &ShamirDb) -> FieldNames {
+    let instance = home
+        .get_db(wire::DB)
+        .and_then(|db| db.get_repo(wire::REPO))
+        .expect("home repo registered");
+    let manager = instance.repo_interner().await.expect("repo interner");
+    let interner = manager.get().await.expect("interner loaded");
+    let snapshot = interner
+        .dictionary_snapshot(0)
+        .expect("dictionary snapshot");
+    let pairs: Vec<(FieldId, &str)> = snapshot
+        .entries
+        .iter()
+        .map(|(key, name)| {
+            (
+                FieldId::new(key.id()).expect("dictionary ids are nonzero"),
+                name.as_str(),
+            )
+        })
+        .collect();
+    FieldNames::from_pairs(pairs).expect("reverse dictionary is a bijection")
 }
 
 pub async fn bookmark(home: &ShamirDb) -> u64 {

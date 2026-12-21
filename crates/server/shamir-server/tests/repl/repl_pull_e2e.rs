@@ -29,7 +29,11 @@ use crate::common;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use shamir_query_types::read::FieldId;
+use shamir_query_types::admin::DictionaryReceipt;
+use shamir_query_types::read::receipts::TypedReplyDto;
+use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
 use shamir_query_types::wire::WireFaultCode;
 use tempfile::TempDir;
 use tokio::io::{split, AsyncReadExt, AsyncWriteExt};
@@ -107,6 +111,104 @@ where
     let resp_envelope = ResponseEnvelope::from_msgpack(&resp_bytes).expect("response envelope");
     assert_eq!(resp_envelope.request_id, Some(rid), "request_id echoed");
     shamir_query_types::wire::codec::wire_decode(&resp_envelope.res).expect("decode DbResponse")
+}
+
+/// The delivered `sku`/`qty` repo dictionary scope, built through the real
+/// numeric op-60 dump and op-61 touch replies (server-issued incarnation and
+/// field ids; never stub ids the server interner does not know).
+async fn repo_dictionary<R, W>(
+    db: &str,
+    repo: &str,
+    sid: [u8; 32],
+    next_rid: &mut u32,
+    w: &mut W,
+    r: &mut R,
+) -> std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    const FIELDS: [&str; 2] = ["sku", "qty"];
+    let mut dump_batch = shamir_query_builder::batch::Batch::new();
+    dump_batch.id(20);
+    dump_batch.op(
+        "dump",
+        shamir_query_builder::ddl::interner_dump().repo(repo),
+    );
+    let req = DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: db.into(),
+        batch: dump_batch.build(),
+    };
+    let resp = roundtrip(&req, sid, next_rid, w, r).await;
+    let DbResponse::Batch { response } = resp else {
+        panic!("interner dump: {resp:?}");
+    };
+    let record = response
+        .results
+        .get(&OpSlot(0))
+        .and_then(|result| result.records.first())
+        .expect("interner dump returned a record");
+    let QueryRecord::TypedReply(dto) = record else {
+        panic!("interner dump must arrive as the typed DictionaryReceipt, got {record:?}");
+    };
+    let TypedReplyDto::DictionaryReceipt(DictionaryReceipt::Dump(dump)) = &**dto else {
+        panic!("interner dump reply mismatch: {dto:?}");
+    };
+
+    let mut touch_batch = shamir_query_builder::batch::Batch::new();
+    touch_batch.id(21);
+    touch_batch.op(
+        "touch",
+        shamir_query_builder::ddl::interner_touch(FIELDS.iter().copied())
+            .repo(repo)
+            .incarnation(dump.incarnation),
+    );
+    let req = DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: db.into(),
+        batch: touch_batch.build(),
+    };
+    let resp = roundtrip(&req, sid, next_rid, w, r).await;
+    let DbResponse::Batch { response } = resp else {
+        panic!("interner touch: {resp:?}");
+    };
+    let record = response
+        .results
+        .get(&OpSlot(0))
+        .and_then(|result| result.records.first())
+        .expect("interner touch returned a record");
+    let QueryRecord::TypedReply(dto) = record else {
+        panic!("interner touch must arrive as the typed DictionaryReceipt, got {record:?}");
+    };
+    let TypedReplyDto::DictionaryReceipt(DictionaryReceipt::Touch(touch)) = &**dto else {
+        panic!("interner touch reply mismatch: {dto:?}");
+    };
+    assert_eq!(
+        touch.incarnation, dump.incarnation,
+        "dictionary incarnation moved between dump and touch"
+    );
+    assert_eq!(
+        touch.ids.len(),
+        FIELDS.len(),
+        "touch returns one id per requested name"
+    );
+
+    let mut entries: Vec<(u64, String)> = dump
+        .entries
+        .iter()
+        .filter(|entry| {
+            !touch.ids.contains(&entry.0) && !FIELDS.contains(&entry.1.as_str())
+        })
+        .cloned()
+        .collect();
+    for (name, id) in FIELDS.iter().zip(&touch.ids) {
+        entries.push((*id, (*name).to_string()));
+    }
+    std::rc::Rc::new(
+        shamir_query_builder::RepoDictionaryScope::from_entries(repo, dump.incarnation, &entries)
+            .expect("delivered dictionary is a bijection"),
+    )
 }
 
 type HalfStream = tokio_rustls::client::TlsStream<TcpStream>;
@@ -405,7 +507,7 @@ async fn repl_deny_by_default_no_replicator_role() {
 /// `replicator` session:
 ///   1. `ReplHello` → `leader_epoch == 1`, `repos` contains `app/main`
 ///      with `current_version > 0`.
-///   2. `ReplPull { from_version: 0 }` → encoded `Vec<ChangelogEvent>`
+///   2. `ReplPull { from_version: 0 }` → numeric `Vec<ReplicatedEvent>` frames
 ///      containing changes on `items`, `current_version > 0`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repl_hello_and_pull_with_events() {
@@ -466,6 +568,16 @@ async fn repl_hello_and_pull_with_events() {
         );
     }
 
+    let dict = repo_dictionary(
+        db,
+        repo,
+        admin_sid,
+        &mut admin_rid,
+        &mut admin_w,
+        &mut admin_r,
+    )
+    .await;
+
     // --- Admin: write rows (each upsert commits → emits a changelog
     //     event). The journal writer is async, so we poll a ReplPull until
     //     events land. ---
@@ -477,7 +589,7 @@ async fn repl_hello_and_pull_with_events() {
         wb.try_upsert(
             "ins",
             shamir_query_builder::write::upsert(table)
-                .scoped(wire_stub_scope(repo))
+                .scoped(dict.clone())
                 .key(shamir_query_builder::doc! { "sku" => sku.clone() })
                 .value(shamir_query_builder::doc! { "sku" => sku, "qty" => i as i64 }),
         )
@@ -488,9 +600,16 @@ async fn repl_hello_and_pull_with_events() {
             batch: wb.build(),
         };
         let resp = roundtrip(&req, admin_sid, &mut admin_rid, &mut admin_w, &mut admin_r).await;
+        let DbResponse::Batch { response } = resp else {
+            panic!("write {i}: {resp:?}");
+        };
+        let tx = response
+            .transaction
+            .as_ref()
+            .expect("transactional write reports transaction info");
         assert!(
-            matches!(resp, DbResponse::Batch { .. }),
-            "write {i}: {resp:?}"
+            tx.is_committed() && tx.error.is_none(),
+            "write {i} did not commit: {tx:?}",
         );
     }
 
@@ -604,7 +723,7 @@ async fn repl_hello_and_pull_with_events() {
         main.current_version,
     );
 
-    // --- Pull from 0 → encoded Vec<ChangelogEvent> with changes on items. ---
+    // --- Pull from 0 → numeric Vec<ReplicatedEvent> frames with changes on items. ---
     let resp = roundtrip(
         &repl_pull(db, repo, 0, 100, None),
         repl_sid,
@@ -633,8 +752,8 @@ async fn repl_hello_and_pull_with_events() {
         "no gap expected on a fresh journal: {gap_at:?}"
     );
 
-    let decoded: Vec<shamir_db::engine::ChangelogEvent> =
-        rmp_serde::from_slice(&events_bytes).expect("events should decode");
+    let decoded: Vec<WireReplicatedEvent> =
+        wire_decode(&events_bytes).expect("Pull events are numeric frames");
     assert!(!decoded.is_empty(), "pull should return at least one event");
     assert!(
         decoded.iter().all(|e| e.repo == repo),
@@ -717,13 +836,23 @@ async fn repl_long_poll_empty_tail_does_not_hang() {
         );
     }
 
+    let dict = repo_dictionary(
+        db,
+        repo,
+        admin_sid,
+        &mut admin_rid,
+        &mut admin_w,
+        &mut admin_r,
+    )
+    .await;
+
     let mut wb = shamir_query_builder::batch::Batch::new();
     wb.id(200);
     wb.transactional();
     wb.try_upsert(
         "ins",
         shamir_query_builder::write::upsert(table)
-            .scoped(wire_stub_scope(repo))
+            .scoped(dict)
             .key(shamir_query_builder::doc! { "sku" => "S1" })
             .value(shamir_query_builder::doc! { "sku" => "S1", "qty" => 1i64 }),
     )
@@ -734,9 +863,16 @@ async fn repl_long_poll_empty_tail_does_not_hang() {
         batch: wb.build(),
     };
     let resp = roundtrip(&req, admin_sid, &mut admin_rid, &mut admin_w, &mut admin_r).await;
+    let DbResponse::Batch { response } = resp else {
+        panic!("seed write: {resp:?}");
+    };
+    let tx = response
+        .transaction
+        .as_ref()
+        .expect("transactional write reports transaction info");
     assert!(
-        matches!(resp, DbResponse::Batch { .. }),
-        "seed write: {resp:?}"
+        tx.is_committed() && tx.error.is_none(),
+        "seed write did not commit: {tx:?}",
     );
 
     // --- Admin: create the user, then grant the `replicator` capability
@@ -831,8 +967,8 @@ async fn repl_long_poll_empty_tail_does_not_hang() {
         other => panic!("expected Repl(Pull), got: {other:?}"),
     };
 
-    let decoded: Vec<shamir_db::engine::ChangelogEvent> =
-        rmp_serde::from_slice(&events_bytes).expect("events should decode");
+    let decoded: Vec<WireReplicatedEvent> =
+        wire_decode(&events_bytes).expect("decode empty Pull event bytes as numeric frames");
     assert!(decoded.is_empty(), "no events expected on the empty tail");
 
     // The poll budget was 200ms; allow generous headroom for scheduler
@@ -846,31 +982,4 @@ async fn repl_long_poll_empty_tail_does_not_hang() {
     cleanup(&mut repl_w, &mut repl_r).await;
     cleanup(&mut admin_w, &mut admin_r).await;
     handle.shutdown().await;
-}
-
-/// Deterministic stub dictionary + repo scope for wire-driven batches: the
-/// test client drives a real server over TLS+SCRAM and has no in-process
-/// handle to the repo interner, so textual keys are lowered against a local
-/// FNV stub. The repo scope entry is attached automatically by the scoped
-/// builder (the write arm resolves the repo's scope slot by name); these
-/// batches never read rows back by field name, so the ids need not match
-/// the server interner.
-fn wire_stub_scope(repo: &str) -> std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver> {
-    let pairs = ["sku", "qty"]
-        .into_iter()
-        .map(|name| (name.to_string(), stub_fid(name)))
-        .collect::<Vec<_>>();
-    std::rc::Rc::new(
-        shamir_query_builder::RepoDictionaryScope::from_pairs(repo, [0u8; 16], pairs)
-            .expect("stub repo scope builds"),
-    )
-}
-
-fn stub_fid(name: &str) -> FieldId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    FieldId::new(hash).expect("FNV-1a hash is nonzero")
 }
