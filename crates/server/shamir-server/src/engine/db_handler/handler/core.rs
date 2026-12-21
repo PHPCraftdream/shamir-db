@@ -9,7 +9,7 @@
 //! shared [`ShamirDb`] instance and routes the payload straight into
 //! [`ShamirDb::execute`] — i.e. into the canonical, fully-featured query
 //! entry point of the database.
-//! # Wire schema (msgpack, `rmp_serde::to_vec_named` / `from_slice`)
+//! # Wire schema (msgpack, numeric field-id encoding)
 //!
 //! - [`DbRequest::Ping`] — health check (zero DB cost; useful for keepalive).
 //! - [`DbRequest::Execute { db, batch }`] — wraps a complete
@@ -546,16 +546,17 @@ impl RequestHandler for ShamirDbHandler {
         request_id: Option<u32>,
     ) -> shamir_connect::server::dispatch::HandlerFuture<'a> {
         Box::pin(async move {
-            let DecodedRequest { request, codec } =
+            let DecodedRequest { request, .. } =
                 match super::super::native_handler::decode_request_gated(req) {
                     Ok(decoded) => decoded,
-                    Err((message, reply_codec)) => {
+                    Err((message, _)) => {
                         let response =
                             crate::db_handler::db_error_response("invalid_request", message);
-                        return encode_reply(&response, reply_codec)
+                        return encode_reply(&response, BodyCodec::Numeric)
                             .map_err(|encode_err| format!("response encode: {}", encode_err));
                     }
                 };
+            let codec = BodyCodec::Numeric;
             #[cfg(test)]
             self.begin_pause.note_decoded_request();
             crate::db_handler::subscribe_handler::with_projected_reply_slot(|| {

@@ -251,7 +251,7 @@ impl ShamirDbHandler {
 
     /// The tx-execute body, parameterized directly: the rid-carrying entry
     /// (above) reads both transport-scoped values (`client_rid`, `codec`)
-    /// from the dispatch ctx, the legacy test entry passes the named default.
+    /// from the dispatch ctx, the legacy test entry passes the numeric default.
     async fn tx_execute_inner(
         &self,
         session: &Session,
@@ -790,14 +790,14 @@ impl ShamirDbHandler {
         tx_handle: u64,
         batch: BatchRequest,
     ) -> DbResponse {
-        // Legacy test entry: named codec, identical semantics.
+        // Legacy test entry: numeric codec, identical semantics.
         self.tx_execute_inner(
             session,
             query_version,
             db_name,
             tx_handle,
             batch,
-            (None, shamir_query_types::wire::preflight::BodyCodec::Named),
+            (None, shamir_query_types::wire::preflight::BodyCodec::Numeric),
         )
         .await
     }
