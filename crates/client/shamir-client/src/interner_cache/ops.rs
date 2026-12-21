@@ -839,9 +839,7 @@ fn dval_to_value(
         DVal::Null => QueryValue::Null,
         DVal::Bool(v) => QueryValue::Bool(*v),
         DVal::Int(v) => QueryValue::Int(*v),
-        // Not produced by row payloads here (all scalars are signed);
-        // carried as Null rather than mis-typed.
-        DVal::Uint(_) => QueryValue::Null,
+        DVal::Uint(v) => QueryValue::from(*v),
         DVal::Float(v) => QueryValue::F64(*v),
         DVal::Binary(v) => QueryValue::Bin(v.clone()),
         DVal::String(v) => QueryValue::Str(v.clone()),
