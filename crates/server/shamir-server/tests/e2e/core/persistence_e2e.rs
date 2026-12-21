@@ -36,7 +36,7 @@ use shamir_connect::common::username::NormalizedUsername;
 
 use shamir_scram_test_support::decode_auth_ok;
 
-use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
+use shamir_transport_tcp::framing::{read_frame, write_frame, FrameError, MAX_FRAME_SIZE_DEFAULT};
 use shamir_transport_tcp::tls::{
     extract_tls_exporter, make_client_config_app_authenticated, AppLayerServerAuth,
 };
@@ -142,6 +142,11 @@ async fn launch(data_dir: PathBuf, port: u16, password: &[u8]) -> ServerHandle {
 
 /// Drive a SCRAM client through to authentication, returning the open
 /// connection halves and the session_id ready for post-auth use.
+///
+/// Retryable: a `PeerEof` on the challenge read (the server's silent
+/// pre-challenge reject — slow-loris `auth_init` window, warmup rate
+/// limit, policy). Everything after a challenge ARRIVED is a real bug
+/// and panics without retry.
 async fn login(
     addr: std::net::SocketAddr,
     password: &[u8],
@@ -150,6 +155,55 @@ async fn login(
     tokio::io::WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     [u8; 32],
 ) {
+    match login_once(addr, password).await {
+        Ok(halves) => halves,
+        Err(LoginError::ChallengeEof) => {
+            // The server closes pre-challenge rejects without writing any
+            // frame (anti-enumeration, handshake.rs), so the wire cannot
+            // say which one fired. The only nondeterministic one is the 5s
+            // slow-loris first-frame window: server and client share this
+            // test's 4-worker runtime and boot churn can starve the client
+            // past it. One fresh-connection retry; a deterministic boot bug
+            // (decode/policy/version/lockout) fails the retry too.
+            login_once(addr, password)
+                .await
+                .unwrap_or_else(|e| panic!("login retry after silent pre-challenge close: {e}"))
+        }
+        Err(e) => panic!("login: {e}"),
+    }
+}
+
+/// Failure kinds of one login attempt.
+enum LoginError {
+    /// Server closed before the challenge — the silent-reject family.
+    ChallengeEof,
+    Other(String),
+}
+
+impl std::fmt::Display for LoginError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LoginError::ChallengeEof => write!(
+                f,
+                "server closed before the SCRAM challenge (silent pre-challenge \
+                 reject: slow-loris auth_init window / warmup rate limit / policy)"
+            ),
+            LoginError::Other(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+async fn login_once(
+    addr: std::net::SocketAddr,
+    password: &[u8],
+) -> Result<
+    (
+        tokio::io::ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>,
+        tokio::io::WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>,
+        [u8; 32],
+    ),
+    LoginError,
+> {
     let username = NormalizedUsername::from_raw("admin").expect("username");
     let client_cfg =
         make_client_config_app_authenticated(AppLayerServerAuth::exporter_bound()).unwrap();
@@ -187,9 +241,13 @@ async fn login(
         .expect("send auth_init");
 
     // challenge
-    let ch_bytes = read_frame(&mut r, MAX_FRAME_SIZE_DEFAULT)
-        .await
-        .expect("read challenge");
+    let ch_bytes = match read_frame(&mut r, MAX_FRAME_SIZE_DEFAULT).await {
+        Ok(b) => b,
+        // Clean EOF before any frame — the server's silent pre-challenge
+        // reject family (handshake.rs closes rejects with no wire error).
+        Err(FrameError::PeerEof) => return Err(LoginError::ChallengeEof),
+        Err(e) => return Err(LoginError::Other(format!("read challenge: {e}"))),
+    };
     let challenge = crate::common::decode_signed_challenge(&ch_bytes, &hs);
 
     // proof
@@ -232,7 +290,7 @@ async fn login(
         .process_auth_ok(&auth_ok, &derived, &am, |_pin| {})
         .expect("process auth_ok");
 
-    (r, w, session_id)
+    Ok((r, w, session_id))
 }
 
 async fn roundtrip<R, W>(

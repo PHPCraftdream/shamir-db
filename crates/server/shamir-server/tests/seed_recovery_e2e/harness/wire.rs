@@ -15,7 +15,8 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_types::admin::CreatePublicationOp;
 use shamir_query_types::durability::{DurabilityOverride, WalCommitTier};
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::receipts::{DescribeRepoReceipt, RepoReceiptDto, RepoWalCommit, TypedReplyDto};
+use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_query_types::wire::repl::{ReplRepoInfo, ReplRequest, ReplResponse};
 use shamir_types::types::value::QueryValue;
 use zeroize::Zeroizing;
@@ -202,6 +203,12 @@ pub async fn set_wal_commit_tier(admin: &Client, tier: WalCommitTier) {
 
 /// Test-only (brief 194): the live effective WAL commit tier from
 /// DESCRIBE REPO (`durability.wal_commit`).
+///
+/// The numeric wire carries the describe reply as the typed record
+/// `TypedReplyDto::RepoReceipt(RepoReceiptDto::DescribeRepo)` (reply id
+/// 15); `QueryRecord::as_value` is deliberately `Null` for typed replies,
+/// so the tier is read from the receipt's `RepoDurability` — never from a
+/// generic value map.
 pub async fn effective_wal_commit(client: &Client) -> WalCommitTier {
     let mut batch = Batch::new();
     batch.id(8);
@@ -218,16 +225,22 @@ pub async fn effective_wal_commit(client: &Client) -> WalCommitTier {
         .records
         .first()
         .expect("describe returned a record");
-    let value = record.as_value();
-    let tier = value
-        .get("durability")
-        .and_then(|d| d.get("wal_commit"))
-        .and_then(QueryValue::as_str)
-        .expect("describe reports durability.wal_commit");
-    match tier {
-        "buffered" => WalCommitTier::Buffered,
-        "synced" => WalCommitTier::Synced,
-        other => panic!("unknown wal_commit tier reported: {other}"),
+    let QueryRecord::TypedReply(dto) = record else {
+        panic!("describe repo must arrive as a typed receipt, got {record:?}");
+    };
+    let TypedReplyDto::RepoReceipt(RepoReceiptDto::DescribeRepo(DescribeRepoReceipt {
+        durability,
+        ..
+    })) = &**dto
+    else {
+        panic!("describe repo reply id mismatch: {dto:?}");
+    };
+    match durability.wal_commit {
+        Some(Some(RepoWalCommit::Buffered)) => WalCommitTier::Buffered,
+        Some(Some(RepoWalCommit::Synced)) => WalCommitTier::Synced,
+        other => panic!(
+            "describe receipt reports no effective wal_commit tier: {other:?}"
+        ),
     }
 }
 
