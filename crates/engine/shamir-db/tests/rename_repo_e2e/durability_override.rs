@@ -283,7 +283,8 @@ async fn alter_live_swaps_and_merges_open_repo_policy() {
     assert!(receipt.altered);
     assert_eq!(
         receipt.durability.wal_commit,
-        Some(Some(RepoWalCommit::Synced))
+        Some(Some(RepoWalCommit::Buffered)),
+        "the receipt reports the backend-effective tier; the mem WAL stays buffered"
     );
     assert_eq!(open_policy(&db, "testdb", "r1"), WalCommitTier::Synced);
     assert_eq!(db.durability_policy().wal_commit(), WalCommitTier::Buffered);
@@ -303,8 +304,13 @@ async fn alter_live_swaps_and_merges_open_repo_policy() {
     );
     assert_eq!(
         receipt.durability.wal_commit,
-        Some(Some(RepoWalCommit::Synced)),
-        "the sparse patch preserved the earlier tier"
+        Some(Some(RepoWalCommit::Buffered)),
+        "the receipt stays backend-effective; the mem WAL stays buffered"
+    );
+    assert_eq!(
+        open_policy(&db, "testdb", "r1"),
+        WalCommitTier::Synced,
+        "the sparse patch preserved the earlier configured tier"
     );
     // The sparse patch merged with the earlier override in the persisted
     // record (observed in-process; the receipt above echoes the same merge).
@@ -785,8 +791,10 @@ async fn concurrent_alters_preserve_both_patches() {
     let retention_receipt = alter_repo_receipt(&db, retention_batch).await;
     assert_eq!(
         tier_receipt.durability.wal_commit,
-        Some(Some(RepoWalCommit::Synced))
+        Some(Some(RepoWalCommit::Buffered)),
+        "the receipt reports the backend-effective tier; the mem WAL stays buffered"
     );
+    assert_eq!(open_policy(&db, "testdb", "r1"), WalCommitTier::Synced);
     assert_eq!(
         retention_receipt.durability.wal_retention_max_bytes,
         Some(Some(64 * 1024 * 1024))
