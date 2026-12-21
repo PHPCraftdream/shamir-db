@@ -1,11 +1,15 @@
+use std::collections::BTreeMap;
+
 use crate::api::Span;
-use crate::front::{BinaryOp, ExprId, ExprKind, IntegerSuffix, UnaryOp};
+use crate::front::{BinaryOp, ExprId, ExprKind, FunctionId, IntegerSuffix, UnaryOp};
 use crate::sem::tables::{Callee, ResolvedTarget};
 use crate::sem::types::{TypeData, TypeId};
 
 use super::super::builtins;
+use super::declarations;
 use super::entry::{
-    error_type, expr_span, intern_list, intern_optional, primitive_type, report, Checker,
+    capability_of, error_type, expr_span, intern_list, intern_optional, primitive_type, report,
+    Checker, TopPosition,
 };
 use super::statement::FunctionFrame;
 
@@ -47,7 +51,7 @@ pub(in crate::sem::check) fn check_expression(
         ExprKind::Null => primitive_type(c, "null"),
         ExprKind::Group(inner) => check_expression(c, frame, expected, inner, next),
         ExprKind::List(items) => check_list(c, frame, expected, span, &items, next),
-        ExprKind::Record(fields) => check_record(c, frame, expected, span, &fields, next),
+        ExprKind::Record(fields) => check_record(c, frame, id, expected, span, &fields, next),
         ExprKind::Unary { op, operand } => check_unary(c, frame, op, operand, expected, next),
         ExprKind::Binary { op, left, right } => {
             check_binary(c, frame, op, left, right, expected, next)
@@ -113,6 +117,30 @@ pub(in crate::sem::check) fn check_expression(
         *slot = Some(result);
     }
     result
+}
+
+/// Checks one constant default expression outside any function body.
+pub(in crate::sem::check) fn check_constant_expression(
+    c: &mut Checker,
+    expected: Option<TypeId>,
+    id: ExprId,
+) -> TypeId {
+    let initial = error_type(c);
+    let mut frame = FunctionFrame {
+        fid: FunctionId(0),
+        return_ty: initial,
+        ceiling: capability_of(None),
+        loop_depth: 0,
+        local_types: Vec::new(),
+        local_plan_facts: Vec::new(),
+        ref_locals: Vec::new(),
+        ref_sites: BTreeMap::new(),
+        ref_sink: None,
+        in_entry: false,
+        kind: None,
+        flow_reported: false,
+    };
+    check_expression(c, &mut frame, expected, id, 0)
 }
 
 /// Types a variable reference through its resolved slot.
@@ -232,13 +260,55 @@ fn check_list(
 fn check_record(
     c: &mut Checker,
     frame: &mut FunctionFrame,
+    id: ExprId,
     expected: Option<TypeId>,
     span: Span,
     fields: &[crate::front::ValueFieldId],
     depth: u32,
 ) -> TypeId {
-    let expected_data = expected.map(|exp| c.types.data(exp));
-    let shape_index = match expected_data {
+    let mut named_record: Option<TypeId> = None;
+    if let Some(name) = c.module.record_name(id).map(str::to_string) {
+        let named_ty = declarations::resolve_named_type(
+            c,
+            &name,
+            TopPosition::Nested,
+            frame.in_entry,
+            frame.kind,
+            0,
+            span,
+        );
+        if c.types.is_error(named_ty) {
+            for &field_id in fields {
+                if let Some(field) = c.module.value_field(field_id) {
+                    let value = field.value;
+                    check_expression(c, frame, None, value, depth);
+                }
+            }
+            return error_type(c);
+        }
+        if !matches!(c.types.data(named_ty), Some(TypeData::Record(_))) {
+            report(c, "T003", format!("type {name} is not a record"), span);
+            for &field_id in fields {
+                if let Some(field) = c.module.value_field(field_id) {
+                    let value = field.value;
+                    check_expression(c, frame, None, value, depth);
+                }
+            }
+            return error_type(c);
+        }
+        if let Some(exp) = expected {
+            if !c.types.is_error(exp) && !assignable(c, exp, named_ty) {
+                report_mismatch(c, exp, named_ty, id, span, "record literal");
+            }
+        }
+        named_record = Some(named_ty);
+    }
+    let shape_expected = match expected {
+        Some(exp) if c.types.is_error(exp) => Some(exp),
+        _ => named_record.or(expected),
+    };
+    let shape_data = shape_expected.map(|exp| c.types.data(exp));
+    let shape_index = match shape_data {
         Some(Some(TypeData::Error)) => {
             for &field_id in fields {
                 if let Some(field) = c.module.value_field(field_id) {
@@ -318,7 +388,13 @@ fn check_record(
     }
     let missing: Vec<String> = field_names
         .iter()
-        .filter(|name| !seen.iter().any(|seen_name| seen_name == *name))
+        .filter(|name| {
+            !seen.iter().any(|seen_name| seen_name == *name)
+                && c.types
+                    .record(shape_index)
+                    .and_then(|shape| shape.field_default(name.as_str()))
+                    .is_none()
+        })
         .cloned()
         .collect();
     if !missing.is_empty() {
@@ -329,7 +405,13 @@ fn check_record(
             span,
         );
     }
-    expected.unwrap_or_else(|| error_type(c))
+    match expected {
+        Some(ty) => ty,
+        None => match named_record {
+            Some(ty) => ty,
+            None => error_type(c),
+        },
+    }
 }
 
 /// Checks unary operators.

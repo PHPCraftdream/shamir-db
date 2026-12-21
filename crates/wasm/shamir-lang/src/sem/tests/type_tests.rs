@@ -655,3 +655,115 @@ fn local_slot_types_survive_parameter_offsets() {
     ));
     assert_eq!(module.type_data(entry.locals[1].ty), Some(TypeData::I64));
 }
+
+// ---------------------------------------------------------------------------
+// Named structural records, aliases and defaults
+// ---------------------------------------------------------------------------
+
+#[test]
+fn struct_and_alias_structural_typing_is_clean() {
+    let source = "struct Point { x: i64; y: i64; };\nstruct Same { y: i64; x: i64; };\ntype Pair = Point;\n@entry scalar probe() -> bool {\n  let a: Point = Point { x: 1, y: 2 };\n  let b: Same = a;\n  let c: Pair = b;\n  let d: Same = Same { x: 1, y: 2 };\n  return c == d;\n}";
+    expect_clean(source);
+}
+
+#[test]
+fn named_struct_construction_rejects_shape_mismatch() {
+    let source = "struct A { x: i64; };\nstruct B { y: i64; };\n@entry scalar probe() -> i64 {\n  let a: A = B { y: 1 };\n  return a.x;\n}";
+    assert_eq!(expect_codes(source), vec!["T001"]);
+}
+
+#[test]
+fn duplicate_struct_field_names_the_field() {
+    let source = "struct A { x: i64; x: i64; };\n@entry scalar probe() -> i64 { return 1; }";
+    assert_eq!(expect_codes(source), vec!["N002"]);
+    let diagnostic = first_diagnostic(source);
+    assert!(diagnostic.message.contains("duplicate record field x"));
+}
+
+#[test]
+fn named_construction_unknown_field_names_the_field() {
+    let source = "struct A { x: i64; };\n@entry scalar probe() -> i64 {\n  let a: A = A { x: 1, z: 2 };\n  return a.x;\n}";
+    assert_eq!(expect_codes(source), vec!["T001"]);
+    let diagnostic = first_diagnostic(source);
+    assert!(diagnostic.message.contains("unknown record field z"));
+}
+
+#[test]
+fn named_construction_missing_field_without_default_names_the_field() {
+    let source = "struct A { x: i64; };\n@entry scalar probe() -> i64 {\n  let a: A = A { };\n  return a.x;\n}";
+    assert_eq!(expect_codes(source), vec!["T001"]);
+    let diagnostic = first_diagnostic(source);
+    assert!(diagnostic.message.contains("missing record field x"));
+}
+
+#[test]
+fn constant_field_defaults_fill_omitted_fields() {
+    let source = "struct A { x: i64 = 5; y: i64 = 6; };\n@entry scalar probe() -> i64 {\n  let a: A = A { y: 9 };\n  return a.x + a.y;\n}";
+    expect_clean(source);
+}
+
+#[test]
+fn non_literal_field_default_names_the_field() {
+    let source = "struct A { x: i64 = 1 + 2; };\n@entry scalar probe() -> i64 { return 1; }";
+    let diagnostic = first_diagnostic(source);
+    assert_eq!(diagnostic.code, "T001");
+    assert!(diagnostic.message.contains("default for field x"));
+}
+
+#[test]
+fn wrong_type_field_default_names_the_field() {
+    let source = "struct A { x: string = 1; };\n@entry scalar probe() -> i64 { return 1; }";
+    let diagnostic = first_diagnostic(source);
+    assert_eq!(diagnostic.code, "T001");
+    assert!(diagnostic.message.contains("default for field x"));
+}
+
+#[test]
+fn identifier_field_default_is_rejected_naming_the_field() {
+    let source = "struct A { x: i64 = value; };\n@entry scalar probe() -> i64 {\n  let value = 1;\n  return 1;\n}";
+    let diagnostic = first_diagnostic(source);
+    assert_eq!(diagnostic.code, "T001");
+    assert!(diagnostic.message.contains("default for field x"));
+}
+
+#[test]
+fn unknown_type_name_reports_n001_with_name() {
+    let source = "struct A { x: Missing; };\n@entry scalar probe() -> i64 { return 1; }";
+    assert_eq!(expect_codes(source), vec!["N001"]);
+    let diagnostic = first_diagnostic(source);
+    assert!(diagnostic.message.contains("Missing"));
+}
+
+#[test]
+fn duplicate_type_declaration_reports_n002_with_name() {
+    let source = "struct A { x: i64; };\ntype A = i64;\n@entry scalar probe() -> i64 { return 1; }";
+    assert_eq!(expect_codes(source), vec!["N002"]);
+    let diagnostic = first_diagnostic(source);
+    assert!(diagnostic.message.contains("duplicate type declaration A"));
+}
+
+#[test]
+fn contextual_keywords_still_work_as_identifiers() {
+    let source = "fn struct(type: i64) -> i64 {\n  let struct = type;\n  return struct;\n}\n@entry scalar type(struct: i64) -> i64 {\n  let type = struct;\n  let r: { struct: i64, type: i64 } = { struct: type, type: 1 };\n  return r.struct + r.type;\n}";
+    expect_clean(source);
+}
+
+#[test]
+fn recursive_alias_is_rejected() {
+    let source = "type A = A;\n@entry scalar probe() -> i64 { return 1; }";
+    assert_eq!(expect_codes(source), vec!["T009"]);
+}
+
+#[test]
+fn recursive_struct_is_rejected() {
+    let source = "struct S { s: S; };\n@entry scalar probe() -> i64 { return 1; }";
+    assert_eq!(expect_codes(source), vec!["T009"]);
+}
+
+#[test]
+fn named_construction_of_non_record_alias_reports_t003() {
+    let source = "type N = i64;\n@entry scalar probe() -> i64 {\n  let n = N { };\n  return 1;\n}";
+    assert_eq!(expect_codes(source), vec!["T003"]);
+    let diagnostic = first_diagnostic(source);
+    assert!(diagnostic.message.contains("N"));
+}
