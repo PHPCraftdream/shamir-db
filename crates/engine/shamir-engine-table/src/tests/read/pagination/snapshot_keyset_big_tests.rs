@@ -24,7 +24,6 @@ async fn make_table_with_big_scores() -> TableManager {
     let interner = tbl.interner().get().await.unwrap();
     let score_id = interner.touch_ind("score").unwrap().into_key().id();
     tbl.interner().persist().await.unwrap();
-    drop(interner);
 
     let score_field = FieldId::new(score_id).expect("nonzero field id");
     for value in [u64::MAX - 5, u64::MAX - 2, u64::MAX] {

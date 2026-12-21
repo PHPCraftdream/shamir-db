@@ -9,6 +9,7 @@
 
 use crate::support::test_seams::test_support::filter_field_target::field_target;
 use crate::TableManager;
+use shamir_collections::TFxMap;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::filter::{Filter, FilterValue};
@@ -26,7 +27,6 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -531,16 +531,15 @@ async fn latest_and_history_unchanged() {
 async fn seed_alice_asof_rows(
     tbl: &TableManager,
     mvcc: &MvccStore,
-) -> (u64, HashMap<i64, RecordId>) {
+) -> (u64, TFxMap<i64, RecordId>) {
     intern_fields(tbl).await;
     let interner = tbl.interner().get().await.unwrap();
     let name_key = interner.touch_ind("name").unwrap().into_key();
     let n_key = interner.touch_ind("n").unwrap().into_key();
     tbl.interner().persist().await.unwrap();
-    drop(interner);
 
     let mut ids = Vec::new();
-    let mut n_to_id = HashMap::new();
+    let mut n_to_id = TFxMap::default();
     for n in [1_i64, 2, 3] {
         let id = insert_first(tbl, &build_record(&name_key, &n_key, "alice", n)).await;
         ids.push(id);
@@ -669,7 +668,6 @@ async fn asof_keyset_after_with_where_is_refused() {
     let name_key = interner.touch_ind("name").unwrap().into_key();
     let n_key = interner.touch_ind("n").unwrap().into_key();
     tbl.interner().persist().await.unwrap();
-    drop(interner);
 
     let id = insert_first(&tbl, &build_record(&name_key, &n_key, "alice", 1)).await;
     let version = mvcc.version_of(&id.to_bytes());

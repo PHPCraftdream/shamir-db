@@ -30,7 +30,6 @@ async fn seed_rows(tbl: &TableManager) -> (RecordId, RecordId) {
     let embedding_key = interner.touch_ind("embedding").unwrap().into_key();
     let city_key = interner.touch_ind("city").unwrap().into_key();
     tbl.interner().persist().await.unwrap();
-    drop(interner);
 
     let embedding = InnerValue::List(vec![InnerValue::F64(1.0), InnerValue::F64(0.0)]);
 

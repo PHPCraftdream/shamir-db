@@ -534,7 +534,6 @@ async fn numeric_history_select_star_does_not_require_synthetic_interner_keys() 
     let name_key = interner.touch_ind("name").unwrap().into_key();
     let n_key = interner.touch_ind("n").unwrap().into_key();
     tbl.interner().persist().await.unwrap();
-    drop(interner);
 
     let id = insert_first(&tbl, &build_record(&name_key, &n_key, "alice", 1)).await;
     overwrite(&mvcc, id, &build_record(&name_key, &n_key, "alice", 2)).await;

@@ -9,6 +9,7 @@
 
 use crate::support::test_seams::test_support::filter_field_target::field_target;
 use crate::TableManager;
+use shamir_collections::TFxMap;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::filter::{Filter, FilterValue};
@@ -24,7 +25,6 @@ use shamir_types::core::interner::InternerKey;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 async fn make_plain_table() -> TableManager {
@@ -40,7 +40,6 @@ async fn field_keys(tbl: &TableManager, names: &[&str]) -> Vec<InternerKey> {
         .map(|name| interner.touch_ind(*name).unwrap().into_key())
         .collect();
     tbl.interner().persist().await.unwrap();
-    drop(interner);
     keys
 }
 
@@ -104,7 +103,7 @@ fn score_and_id_pairs(records: &[QueryRecord]) -> Vec<(i64, Option<RecordId>)> {
 async fn numeric_collecting_order_by_pagination_keeps_aligned_ids() {
     let tbl = make_plain_table().await;
     let keys = field_keys(&tbl, &["score", "label"]).await;
-    let mut score_to_id = HashMap::new();
+    let mut score_to_id = TFxMap::default();
     for (score, label) in [(10_i64, "a"), (30, "c"), (20, "b")] {
         let id = insert_fields(
             &tbl,
@@ -159,7 +158,7 @@ async fn numeric_collecting_order_by_pagination_keeps_aligned_ids() {
 async fn numeric_collecting_expression_select_keeps_ids() {
     let tbl = make_plain_table().await;
     let keys = field_keys(&tbl, &["age"]).await;
-    let mut age_to_id = HashMap::new();
+    let mut age_to_id = TFxMap::default();
     for age in [20_i64, 30, 40] {
         let id = insert_fields(&tbl, vec![(keys[0].clone(), InnerValue::Int(age))]).await;
         age_to_id.insert(age, id);
@@ -211,7 +210,7 @@ async fn numeric_collecting_expression_select_keeps_ids() {
 async fn numeric_index_scan_order_by_pagination_pairs_ids() {
     let tbl = make_plain_table().await;
     let keys = field_keys(&tbl, &["kind", "score"]).await;
-    let mut score_to_id = HashMap::new();
+    let mut score_to_id = TFxMap::default();
     for score in [30_i64, 10, 20] {
         let id = insert_fields(
             &tbl,
@@ -276,7 +275,7 @@ async fn numeric_sorted_index_scan_order_by_pairs_ids() {
         .await
         .unwrap();
     let keys = field_keys(&tbl, &["score"]).await;
-    let mut score_to_id = HashMap::new();
+    let mut score_to_id = TFxMap::default();
     for score in [30_i64, 10, 20] {
         let id = insert_fields(&tbl, vec![(keys[0].clone(), InnerValue::Int(score))]).await;
         score_to_id.insert(score, id);
@@ -345,7 +344,7 @@ async fn numeric_covering_range_returns_row_ids() {
         .unwrap();
 
     let keys = field_keys(&tbl, &["score", "email"]).await;
-    let mut email_to_id = HashMap::new();
+    let mut email_to_id = TFxMap::default();
     for (score, email) in [(10_i64, "e10"), (30, "e30"), (20, "e20")] {
         let id = insert_fields(
             &tbl,
