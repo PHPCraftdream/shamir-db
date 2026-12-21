@@ -221,6 +221,30 @@ fn abort_reason_enum_ids_are_the_stable_wire_fault_codes() {
             TransactionAbortReason::AsOfVisibilityTimeout,
             WireFaultCode::AsOfVisibilityTimeout,
         ),
+        (
+            34,
+            "cursor_expired",
+            TransactionAbortReason::CursorExpired,
+            WireFaultCode::CursorExpired,
+        ),
+        (
+            35,
+            "cursor_limit_exceeded",
+            TransactionAbortReason::CursorLimitExceeded,
+            WireFaultCode::CursorLimitExceeded,
+        ),
+        (
+            36,
+            "cursor_page_too_large",
+            TransactionAbortReason::CursorPageTooLarge,
+            WireFaultCode::CursorPageTooLarge,
+        ),
+        (
+            37,
+            "cursor_temporal_not_supported",
+            TransactionAbortReason::CursorTemporalNotSupported,
+            WireFaultCode::CursorTemporalNotSupported,
+        ),
     ];
     for (id, label, reason, code) in table {
         assert_eq!(reason.as_u64(), id);
@@ -232,7 +256,7 @@ fn abort_reason_enum_ids_are_the_stable_wire_fault_codes() {
         assert_eq!(TransactionAbortReason::from(code), reason);
         assert_eq!(reason.fault(), WireFault::code(code));
     }
-    assert_eq!(TransactionAbortReason::from_number(34), None);
+    assert_eq!(TransactionAbortReason::from_number(38), None);
     assert_eq!(TransactionAbortReason::from_number(u64::MAX), None);
 }
 

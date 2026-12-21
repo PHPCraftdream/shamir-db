@@ -543,9 +543,10 @@ fn fault_code_maps_evidenced_labels_to_intended_codes() {
     assert_eq!(fault_code("internal_error"), WireFaultCode::Internal);
 }
 
-/// Every classified limit / pagination / timeout label lands on
-/// `Validation` — the namespace has no per-limit codes, so the shared
-/// caller-shape refusal is the contract, never a silent `Internal`.
+/// Every classified limit / timeout label without a dedicated code lands on
+/// `Validation` — the shared caller-shape refusal is the contract, never a
+/// silent `Internal`. Cursor pagination refusals keep their dedicated codes
+/// 34..=36.
 #[test]
 fn fault_code_maps_limit_and_timeout_labels_to_validation() {
     let limits = [
@@ -556,9 +557,6 @@ fn fault_code_maps_limit_and_timeout_labels_to_validation() {
         "limits",
         "timeout",
         "lock_timeout",
-        "cursor_expired",
-        "cursor_limit_exceeded",
-        "cursor_page_too_large",
         "invalid_page_size",
     ];
     for label in limits {
@@ -567,6 +565,14 @@ fn fault_code_maps_limit_and_timeout_labels_to_validation() {
             WireFaultCode::Validation,
             "limit refusal {label:?} misclassified"
         );
+    }
+    for (label, code) in [
+        ("cursor_expired", WireFaultCode::CursorExpired),
+        ("cursor_limit_exceeded", WireFaultCode::CursorLimitExceeded),
+        ("cursor_page_too_large", WireFaultCode::CursorPageTooLarge),
+    ] {
+        assert_eq!(fault_code(label), code, "cursor refusal {label:?} misclassified");
+        assert_eq!(code.label(), label, "label round trip of {label:?}");
     }
 }
 
@@ -601,12 +607,13 @@ fn fault_code_pins_the_visibility_labels_to_their_dedicated_codes() {
     }
 }
 
-/// Every classified not-supported label lands on `UnsupportedOperation`.
+/// Every classified not-supported label without a dedicated code lands on
+/// `UnsupportedOperation`; `cursor_temporal_not_supported` keeps its dedicated
+/// code 37.
 #[test]
 fn fault_code_maps_not_supported_labels() {
     for label in [
         "tx_cross_repo_not_supported",
-        "cursor_temporal_not_supported",
         "cursor_with_version_not_supported",
     ] {
         assert_eq!(
@@ -615,6 +622,14 @@ fn fault_code_maps_not_supported_labels() {
             "not-supported refusal {label:?} misclassified"
         );
     }
+    assert_eq!(
+        fault_code("cursor_temporal_not_supported"),
+        WireFaultCode::CursorTemporalNotSupported
+    );
+    assert_eq!(
+        WireFaultCode::CursorTemporalNotSupported.label(),
+        "cursor_temporal_not_supported"
+    );
 }
 
 /// Unclassified labels keep the SAFE refusal (`InvalidRequest`): a wrong
