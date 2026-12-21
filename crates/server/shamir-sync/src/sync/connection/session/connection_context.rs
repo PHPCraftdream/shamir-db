@@ -1,12 +1,4 @@
-//! Per-connection orchestration — TLS accept → optional WS upgrade →
-//! pre-Argon2id binding-mode check → rate-limit → SCRAM handshake under
-//! Argon2 semaphore + latency padding → lockout register/reset →
-//! session insert with per-user cap → request loop with
-//! `dispatch_request_view` → 5s grace + audit emit on terminal events.
-//!
-//! This module wires every security primitive defined elsewhere in
-//! `shamir-connect` (lockout, rate_limit, argon2_semaphore,
-//! latency, audit_chain, ServerHandshake, dispatch_request_view).
+//! Listener-wide session settings and the per-connection context.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,15 +9,30 @@ use shamir_connect::server::argon2_semaphore::Argon2Semaphore;
 use shamir_connect::server::audit_chain::AuditChainWriter;
 use shamir_connect::server::config::ServerSecrets;
 use shamir_connect::server::dispatch::RequestHandler;
+use shamir_connect::server::family::store::SessionFamilyStore;
 use shamir_connect::server::lockout::LockoutStore;
 use shamir_connect::server::rate_limit::RateLimiter;
-use shamir_connect::server::resume::{ConsumedCounterStore, ResumeConfig};
 use shamir_connect::server::rotation::ServerIdentityState;
 use shamir_connect::server::session::SessionStore;
 
 use crate::connection::session::dict::DictionaryProvider;
 use crate::meta_port::BootstrapMeta;
 use crate::user_directory::FjallUserDirectory;
+
+/// Listener-wide session state shared by every authenticated flow.
+#[derive(Clone)]
+pub struct SessionSettings {
+    /// Process-local session-family store (one authority per server).
+    pub family_store: Arc<SessionFamilyStore>,
+    /// Target audience bound into login, activation and reconnect transcripts.
+    pub audience: String,
+    /// Canonical authority string bound into key-login transcripts.
+    pub canonical_authority: String,
+    /// Optional web origin bound into login and activation transcripts.
+    pub origin: Option<String>,
+    /// Listener profile name bound into the session binding profile.
+    pub listener_profile: String,
+}
 
 /// Live shared state passed into [`handle_connection`].
 pub struct ConnectionContext {
@@ -38,8 +45,8 @@ pub struct ConnectionContext {
     pub rate_limit: Arc<dyn RateLimiter>,
     pub argon2_sem: Arc<Argon2Semaphore>,
     pub audit: Arc<AuditChainWriter>,
-    pub resume_config: Arc<ResumeConfig>,
-    pub consumed_counters: Arc<dyn ConsumedCounterStore>,
+    /// Listener-wide session-family state bound into every authenticated flow.
+    pub session: SessionSettings,
     pub handler: Arc<dyn RequestHandler>,
     /// Listener-pinned `binding_mode` (0x00 / 0x01 / 0x02) — pre-Argon2id
     /// policy check rejects mismatched client claims.
@@ -95,8 +102,7 @@ impl ConnectionContext {
         rate_limit: Arc<dyn RateLimiter>,
         argon2_sem: Arc<Argon2Semaphore>,
         audit: Arc<AuditChainWriter>,
-        resume_config: Arc<ResumeConfig>,
-        consumed_counters: Arc<dyn ConsumedCounterStore>,
+        session: SessionSettings,
         handler: Arc<dyn RequestHandler>,
         binding_mode: BindingMode,
         transport_kind: TransportKind,
@@ -119,8 +125,7 @@ impl ConnectionContext {
             rate_limit,
             argon2_sem,
             audit,
-            resume_config,
-            consumed_counters,
+            session,
             handler,
             binding_mode,
             transport_kind,
