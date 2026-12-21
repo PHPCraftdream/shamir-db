@@ -101,7 +101,7 @@ fn mutation_rejects_nullable_predicate_records_with_t001() {
 }
 
 #[test]
-fn mutation_rejects_nonliteral_tables_with_t001() {
+fn mutation_rejects_nonliteral_tables_with_t012() {
     assert_diag_codes(
         &update_source(
             "\"u\"",
@@ -110,11 +110,11 @@ fn mutation_rejects_nonliteral_tables_with_t001() {
             "{ name: \"x\" }",
             "table: string",
         ),
-        &["T001"],
+        &["T012"],
     );
     assert_diag_codes(
         &delete_source("\"d\"", "table", "{ id: 1 }", "table: string"),
-        &["T001"],
+        &["T012"],
     );
 }
 
@@ -216,7 +216,7 @@ fn mutations_accept_scalar_parameters_and_nonempty_typed_sets() {
 }
 
 #[test]
-fn mutation_rejects_nonliteral_aliases_with_t001() {
+fn mutation_rejects_nonliteral_aliases_with_t012() {
     assert_diag_codes(
         &update_source(
             "alias",
@@ -225,11 +225,11 @@ fn mutation_rejects_nonliteral_aliases_with_t001() {
             "{ name: \"x\" }",
             "alias: string",
         ),
-        &["T001"],
+        &["T012"],
     );
     assert_diag_codes(
         &delete_source("alias", "\"users\"", "{ id: 1 }", "alias: string"),
-        &["T001"],
+        &["T012"],
     );
 }
 
@@ -620,7 +620,6 @@ fn checked_call_rejects_invalid_signatures_and_argument_contracts() {
     catalog.insert("remote".to_string(), b"procedure(value:i64)->i64".to_vec());
     for source in [
         "@entry procedure caller() -> i64 { return call(\"missing\", { value: 1 }); }",
-        "@entry procedure caller(target: string) -> i64 { return call(target, { value: 1 }); }",
         "@entry procedure caller() -> i64 { return call(\"remote\", { wrong: 1 }); }",
         "@entry procedure caller() -> i64 { return call(\"remote\", { value: 1, extra: 2 }); }",
         "@entry procedure caller(value: i32) -> i64 { return call(\"remote\", { value: value }); }",
@@ -669,6 +668,42 @@ fn checked_call_rejects_invalid_signatures_and_argument_contracts() {
         &result_mismatch,
         "T004",
     );
+}
+
+#[test]
+fn checked_call_rejects_nonliteral_targets_with_t012() {
+    let options = CompileOptions {
+        stage: Stage::Procedures,
+        callable_catalog: [("remote".to_string(), b"procedure(value:i64)->i64".to_vec())]
+            .into_iter()
+            .collect(),
+        ..CompileOptions::default()
+    };
+    for source in [
+        "@entry procedure caller(target: string) -> i64 { return call(target, { value: 1 }); }",
+        "@entry procedure caller() -> i64 { const name = \"remote\"; return call(name, { value: 1 }); }",
+        "fn target_name() -> string { return \"remote\"; }\n@entry procedure caller() -> i64 { return call(target_name(), { value: 1 }); }",
+    ] {
+        assert_call_diag_codes(source, &options, "T012");
+    }
+}
+
+#[test]
+fn checked_call_accepts_literal_and_parenthesized_targets() {
+    let mut options = CompileOptions {
+        stage: Stage::Procedures,
+        ..CompileOptions::default()
+    };
+    options
+        .callable_catalog
+        .insert("remote".to_string(), b"procedure(value:i64)->i64".to_vec());
+    for source in [
+        "@entry procedure caller(value: i64) -> i64 { return call(\"remote\", { value: value }); }",
+        "@entry procedure caller(value: i64) -> i64 { return call((\"remote\"), { value: value }); }",
+        "@entry procedure caller(value: i64) -> i64 { return call(((\"remote\")), { value: value }); }",
+    ] {
+        compile(source, &options).expect("literal call target compiles");
+    }
 }
 
 #[test]
