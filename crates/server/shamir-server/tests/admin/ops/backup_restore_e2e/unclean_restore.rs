@@ -5,7 +5,9 @@ use tempfile::TempDir;
 use tokio::runtime::Builder;
 
 use shamir_db::engine::tx::ReplicatedEvent;
+use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
+use shamir_query_types::write::DVal;
 use shamir_server::backup;
 use shamir_server::db_handler::{DbRequest, DbResponse};
 use shamir_server::restore;
@@ -37,11 +39,24 @@ fn backup_unclean_server_restore_certifies_before_serving_pull() {
             let DbResponse::Batch { response } = res else {
                 panic!("fixture create_table failed: {res:?}");
             };
-            assert!(
-                !response
-                    .results
-                    .contains_key(&shamir_query_types::read::OpSlot(0)),
-                "{response:?}"
+            let created = response
+                .results
+                .get(&OpSlot(0))
+                .expect("create_table reply slot");
+            assert_eq!(created.records.len(), 1, "{response:?}");
+            let QueryRecord::Result(DVal::Array(values), None) = &created.records[0] else {
+                panic!("create_table must return the numeric reply array: {response:?}");
+            };
+            let expected = [
+                DVal::String("unclean_backup_items".to_owned()),
+                DVal::String("main".to_owned()),
+                DVal::Bool(true),
+                DVal::Bool(false),
+            ];
+            assert_eq!(
+                values.as_slice(),
+                &expected[..],
+                "create_table reply [table, repo, created, existed]: {response:?}"
             );
             let response = write_row(
                 &dicts,
@@ -60,10 +75,8 @@ fn backup_unclean_server_restore_certifies_before_serving_pull() {
                 panic!("fixture write failed: {response:?}");
             };
             assert!(
-                !response
-                    .results
-                    .contains_key(&shamir_query_types::read::OpSlot(0)),
-                "{response:?}"
+                response.results.contains_key(&OpSlot(0)),
+                "write_row must return its per-op result: {response:?}"
             );
             // No ServerHandle::shutdown, flush_all or shutdown_clean. This
             // models unclean termination, not a guaranteed power-loss boundary.

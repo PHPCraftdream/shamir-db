@@ -620,13 +620,16 @@ fn export_online_local_gates_and_unavailable_are_typed() {
         &["--", "export", "online", "start", DB_NAME, "--yes"],
     );
     assert_safe_output(&fixture, &run);
-    // The runtime `online_export_unavailable` refusal has no dedicated
-    // `WireFaultCode`, so it folds onto the generic `InvalidRequest` wire
-    // fault (FK1 §15); the shell surfaces it as the fixed §5 `server_error`
-    // refusal with its own local message (server text never travels).
-    let record = refusal(&run, "export online start", "server_error", 5);
+    // The unconfigured-export refusal (`online_export_not_configured`) folds
+    // onto `WireFaultCode::UnsupportedOperation`; the shell surfaces its own
+    // typed `unsupported` refusal (exit 6, fixed local message; server text
+    // never travels).
+    let record = refusal(&run, "export online start", "unsupported", 6);
     assert_eq!(record["op"], "StartExport");
-    assert_eq!(record["message"], "the operation failed on the server");
+    assert_eq!(
+        record["message"],
+        "the requested command, transport or authentication combination is not supported"
+    );
 }
 
 #[test]
