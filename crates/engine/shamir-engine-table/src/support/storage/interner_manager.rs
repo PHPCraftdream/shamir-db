@@ -11,7 +11,10 @@ use shamir_storage::types::{RecordKey, Store};
 use shamir_tunables::instance_defaults;
 use shamir_tunables::store_defaults::MAINT_SCAN_BATCH;
 use shamir_types::codecs::basic::postcard;
-use shamir_types::core::interner::{Interner, InternerKey, InternerQuota, UserKey};
+use shamir_types::core::interner::{
+    configure_process_interner_budget, process_interner_budget, Interner, InternerError,
+    InternerKey, InternerQuota, ProcessInternerBudget, ProcessInternerQuota, UserKey,
+};
 use shamir_types::types::record_id::RecordId;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -91,6 +94,10 @@ pub struct InternerManager {
     /// must not mutate).
     #[cfg(any(test, feature = "test-util"))]
     test_quota: Option<InternerQuota>,
+    /// Test-only process-budget override: when set, hydration charges this
+    /// budget instead of the process-global one.
+    #[cfg(any(test, feature = "test-util"))]
+    test_process_budget: Option<Arc<ProcessInternerBudget>>,
 }
 
 /// System-record-name prefix for an incremental delta chunk. Combined
@@ -196,6 +203,8 @@ impl Clone for InternerManager {
             label: self.label.clone(),
             #[cfg(any(test, feature = "test-util"))]
             test_quota: self.test_quota,
+            #[cfg(any(test, feature = "test-util"))]
+            test_process_budget: self.test_process_budget.clone(),
         }
     }
 }
@@ -219,6 +228,8 @@ impl InternerManager {
             label,
             #[cfg(any(test, feature = "test-util"))]
             test_quota: None,
+            #[cfg(any(test, feature = "test-util"))]
+            test_process_budget: None,
         }
     }
 
@@ -227,6 +238,14 @@ impl InternerManager {
     #[cfg(any(test, feature = "test-util"))]
     pub fn with_quota_for_test(mut self, q: InternerQuota) -> Self {
         self.test_quota = Some(q);
+        self
+    }
+
+    /// Test-only process-budget injection: hydration charges `budget` instead
+    /// of the process-global budget.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn with_process_budget_for_test(mut self, budget: Arc<ProcessInternerBudget>) -> Self {
+        self.test_process_budget = Some(budget);
         self
     }
 
@@ -275,6 +294,10 @@ impl InternerManager {
         let label = self.label.clone();
         #[cfg(any(test, feature = "test-util"))]
         let test_quota = self.test_quota;
+        #[cfg(any(test, feature = "test-util"))]
+        let injected_process_budget = self.test_process_budget.clone();
+        #[cfg(not(any(test, feature = "test-util")))]
+        let injected_process_budget: Option<Arc<ProcessInternerBudget>> = None;
 
         self.interner
             .get_or_try_init(|| async move {
@@ -359,12 +382,31 @@ impl InternerManager {
                 if let Some(q) = test_quota {
                     quota = q;
                 }
-                let interner =
-                    Interner::with_labeled_quota(entries, quota, label).map_err(|e| {
+                let process_budget = match injected_process_budget {
+                    Some(budget) => budget,
+                    None => {
+                        configure_process_interner_budget(ProcessInternerQuota {
+                            max_names: instance_defaults::interner_process_max_names(),
+                            max_bytes: instance_defaults::interner_process_max_name_bytes(),
+                        });
+                        process_interner_budget()
+                    }
+                };
+                let interner = Interner::with_labeled_quota_and_process_budget(
+                    entries,
+                    quota,
+                    label,
+                    process_budget,
+                )
+                .map_err(|error| {
+                    if matches!(&error, InternerError::QuotaExceeded { .. }) {
+                        shamir_storage::error::DbError::from(error)
+                    } else {
                         shamir_storage::error::DbError::Codec(format!(
-                            "Corrupt interner state: {e}"
+                            "Corrupt interner state: {error}"
                         ))
-                    })?;
+                    }
+                })?;
                 last_persisted_generation.store(interner.generation() as usize, Ordering::Release);
                 // Acceptance 9: warn once at load when at/above 80% of
                 // either limit (new names will be refused soon).

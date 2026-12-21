@@ -18,7 +18,7 @@ pub struct InternerQuota {
 #[derive(Debug, thiserror::Error, Eq, PartialEq)]
 pub enum InternerError {
     #[error(
-        "interner quota exceeded for {label}: {kind:?} limit {limit} — raise SHAMIR_INTERNER_MAX_NAMES / SHAMIR_INTERNER_MAX_NAME_BYTES"
+        "interner quota exceeded for {label}: {kind:?} limit {limit} — raise SHAMIR_INTERNER_MAX_NAMES / SHAMIR_INTERNER_MAX_NAME_BYTES (per repository) or SHAMIR_INTERNER_PROCESS_MAX_NAMES / SHAMIR_INTERNER_PROCESS_MAX_NAME_BYTES (process-wide)"
     )]
     QuotaExceeded {
         label: String,
