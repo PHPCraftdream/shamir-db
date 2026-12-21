@@ -1,8 +1,10 @@
 //! Numeric `FilterValue` envelope walking: one-entry unsigned-keyed tag
-//! maps with per-tag payload dispatch (element-wise tag 6, executable tags
-//! 8–12 via their strict grammar modules, reactive tag 16, field-reference
-//! tag 7 via the strict `FieldTarget` grammar, structurally skipped tags
-//! 13–15).
+//! maps with per-tag payload dispatch (literal tags 1–5 validated by scalar
+//! marker class, element-wise tag 6, executable tags 8–12 via their strict
+//! grammar modules, reactive tag 16, field-reference tag 7 via the strict
+//! `FieldTarget` grammar, structurally skipped tags 13–15).
+use crate::read::filter::MAX_FILTER_DEPTH;
+
 use super::cursor::{
     enter_level, is_map_marker, read_frame, read_unsigned_id, skip_value_at_depth, Frame,
     RawCursor, RawCursorError,
@@ -22,14 +24,15 @@ pub(in crate::wire::preflight) fn walk_filter_value(
     cursor: &mut RawCursor<'_>,
     parent_depth: usize,
 ) -> Result<(), RawCursorError> {
-    walk_filter_value_fd(cursor, parent_depth, 0)
+    walk_filter_value_fd(cursor, parent_depth, 1)
 }
 
 /// Walk one numeric `FilterValue` envelope at the cursor (shared depth
 /// ledger semantics like [`skip_value_at_depth`]: `parent_depth` is the
 /// level of the owner; the envelope map itself occupies level
-/// `parent_depth + 1`). `fdepth` is the number of enclosing `Filter` nodes
-/// already descended, capped by `MAX_FILTER_DEPTH`. The envelope must be
+/// `parent_depth + 1`). `fdepth` is the logical depth of this FilterValue
+/// node (root 1, every child value +1), capped by `MAX_FILTER_DEPTH`; tags
+/// 1–5 validate their scalar payload marker. The envelope must be
 /// the bare unsigned `0` (tag 0, `Null`) or a ONE-entry map keyed by a
 /// known FilterValue tag (`0 < tag <=` [`MAX_FILTER_VALUE_TAG`]): tag 6
 /// recurses element-wise, tags 8–11 enforce their exact payload grammars
@@ -41,6 +44,9 @@ pub(super) fn walk_filter_value_fd(
     parent_depth: usize,
     fdepth: usize,
 ) -> Result<(), RawCursorError> {
+    if fdepth > MAX_FILTER_DEPTH {
+        return Err(RawCursorError::DepthExceeded);
+    }
     let marker = cursor.peek_marker()?;
     if marker == 0x00 {
         cursor.take(1)?;
@@ -66,23 +72,26 @@ pub(super) fn walk_filter_value_fd(
 
 /// Walk the payload of one known FilterValue tag; `level` is the level the
 /// envelope map occupies (payload containers start at `level + 1`) and
-/// `fdepth` is the inherited logical `Filter` nesting count.
+/// `fdepth` is the logical depth of this value node.
 pub(super) fn walk_filter_value_payload(
     cursor: &mut RawCursor<'_>,
     level: usize,
     tag: u64,
     fdepth: usize,
 ) -> Result<(), RawCursorError> {
+    if matches!(tag, 1..=5) {
+        return walk_scalar_tag_payload(cursor, tag);
+    }
     if tag == 6 {
         // Array: the only FilterValue shape whose payload is a sequence of
-        // FilterValues; recurse element-wise.
+        // FilterValues; recurse element-wise at the next logical depth.
         let array_level = enter_level(level)?;
         let elements = match read_frame(cursor)? {
             Frame::Array(elements) => elements,
             _ => return Err(RawCursorError::Malformed),
         };
         for _ in 0..elements {
-            walk_filter_value_fd(cursor, array_level, fdepth)?;
+            walk_filter_value_fd(cursor, array_level, fdepth + 1)?;
         }
         return Ok(());
     }
@@ -157,4 +166,25 @@ pub(super) fn walk_filter_value_payload(
     // Tags 13–15 carry no Filter/FilterValue recursion and are structurally
     // skipped at the envelope's level.
     skip_value_at_depth(cursor, level)
+}
+
+/// Validate and consume the scalar payload of literal tags 1–5 by marker
+/// class: bool (1), int (2), float (3), raw BIN (4), raw STR (5). Tag 4
+/// requires a raw BIN marker because rmp-serde's byte callback also accepts
+/// an invalid-UTF-8 STR; tag 5 requires a raw STR marker.
+fn walk_scalar_tag_payload(cursor: &mut RawCursor<'_>, tag: u64) -> Result<(), RawCursorError> {
+    let marker = cursor.peek_marker()?;
+    let accepted = match tag {
+        1 => matches!(marker, 0xc2 | 0xc3),
+        2 => matches!(marker, 0x00..=0x7f | 0xe0..=0xff | 0xcc..=0xd3),
+        3 => matches!(marker, 0xca | 0xcb),
+        4 => matches!(marker, 0xc4..=0xc6),
+        5 => matches!(marker, 0xa0..=0xbf | 0xd9..=0xdb),
+        _ => false,
+    };
+    if !accepted {
+        return Err(RawCursorError::Malformed);
+    }
+    read_frame(cursor)?;
+    Ok(())
 }

@@ -779,15 +779,16 @@ fn count_bind_map(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), AliasW
 
 /// Count `return_only`: nil/absent or an array of unsigned operation slots.
 ///
-/// Element 1001 is rejected before its bytes are consumed.
+/// `nil` is a scalar and takes no depth level; the slot array charges one
+/// container level. Element 1001 is rejected before its bytes are consumed.
 fn count_return_only(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), AliasWalkError> {
-    let _depth = enter(depth)?;
     match cursor.peek_marker().map_err(typed)? {
         0xc0 => {
             read_frame(cursor).map_err(typed)?;
             Ok(())
         }
         0x90..=0x9f | 0xdc | 0xdd => {
+            enter(depth)?;
             let elements = match read_frame(cursor).map_err(typed)? {
                 Frame::Array(elements) => elements,
                 _ => return Err(typed(RawCursorError::Malformed)),
@@ -805,6 +806,15 @@ fn count_return_only(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), Ali
         }
         _ => Err(typed(RawCursorError::Malformed)),
     }
+}
+
+/// Test-only access to [`count_return_only`] at an explicit base depth.
+#[cfg(test)]
+pub(super) fn count_return_only_at(
+    cursor: &mut RawCursor<'_>,
+    depth: usize,
+) -> Result<(), AliasWalkError> {
+    count_return_only(cursor, depth)
 }
 
 /// Walk a scope table (FK1 §B.6): an array whose entries are exact 2-tuples

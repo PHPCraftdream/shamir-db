@@ -108,7 +108,8 @@ fn walk_struct_fields(
     Ok(())
 }
 
-/// Walk an array of `FilterValue` envelopes at `level`.
+/// Walk an array of `FilterValue` envelopes at `level`; `fdepth` is the
+/// logical depth assigned to each element.
 fn walk_filter_value_array(
     cursor: &mut RawCursor<'_>,
     level: usize,
@@ -221,7 +222,7 @@ pub(super) fn walk_fn_call(
             1,
             |cursor, inner, key| match key {
                 0 => skip_str(cursor),
-                1 => walk_filter_value_array(cursor, inner, fdepth),
+                1 => walk_filter_value_array(cursor, inner, fdepth + 1),
                 _ => Err(RawCursorError::Malformed),
             },
         ),
@@ -251,15 +252,15 @@ pub(super) fn walk_filter_expr(
             0..=19 => Ok(()),
             _ => Err(RawCursorError::Malformed),
         },
-        1 => walk_filter_value_array(cursor, inner, fdepth),
+        1 => walk_filter_value_array(cursor, inner, fdepth + 1),
         _ => Err(RawCursorError::Malformed),
     })
 }
 
 /// Walk one `Cond` payload: exactly the one-entry wrapper map `{0: Cond}`,
 /// where `Cond` is the exact map `{0: Filter, 1: then FilterValue,
-/// 2: else FilterValue}` with all three members required; the condition
-/// `Filter` charges one logical depth.
+/// 2: else FilterValue}` with all three members required; condition, then
+/// and else sit one logical depth below the Cond value.
 pub(super) fn walk_cond(
     cursor: &mut RawCursor<'_>,
     level: usize,
@@ -276,13 +277,14 @@ pub(super) fn walk_cond(
     }
     walk_struct_fields(cursor, wrapped, 3, 0b111, |cursor, inner, key| match key {
         0 => walk_filter(cursor, inner, fdepth + 1),
-        1 | 2 => walk_filter_value_fd(cursor, inner, fdepth),
+        1 | 2 => walk_filter_value_fd(cursor, inner, fdepth + 1),
         _ => Err(RawCursorError::Malformed),
     })
 }
 
-/// Walk one `Filter` tree node at `fdepth` logical nesting (1-based):
-/// externally tagged one-entry map keyed by the variant's declaration index
+/// Walk one `Filter` tree node; `fdepth` is this Filter node's logical
+/// depth (root under a Cond starts at the Cond value depth + 1): externally
+/// tagged one-entry map keyed by the variant's declaration index
 /// in `read/filter/filter_enum/filter_type.rs` (Eq=0 … Computed=26), value
 /// the variant's struct payload keyed by field declaration index, with
 /// omittable `skip_serializing_if` Option fields.
@@ -303,7 +305,7 @@ fn walk_filter(
     // Comparison / FieldEq: {0: Target, 1: FilterValue}.
     let cmp = |cursor: &mut RawCursor<'_>, inner: usize, key: u64| match key {
         0 => walk_field_target(cursor, inner),
-        1 => walk_filter_value_fd(cursor, inner, fdepth),
+        1 => walk_filter_value_fd(cursor, inner, fdepth + 1),
         _ => Err(RawCursorError::Malformed),
     };
     // Like/ILike/Regex: {0: Target, 1: pattern string}.
@@ -315,7 +317,7 @@ fn walk_filter(
     // In/NotIn/ContainsAny/ContainsAll: {0: Target, 1: [FilterValue]}.
     let set = |cursor: &mut RawCursor<'_>, inner: usize, key: u64| match key {
         0 => walk_field_target(cursor, inner),
-        1 => walk_filter_value_array(cursor, inner, fdepth),
+        1 => walk_filter_value_array(cursor, inner, fdepth + 1),
         _ => Err(RawCursorError::Malformed),
     };
     // IsNull/IsNotNull/Exists/NotExists: {0: Target}.
@@ -335,7 +337,7 @@ fn walk_filter(
         // Between: {0: Target, 1: from, 2: to}.
         16 => walk_struct_fields(cursor, inner, 3, 0b111, |cursor, inner, key| match key {
             0 => walk_field_target(cursor, inner),
-            1 | 2 => walk_filter_value_fd(cursor, inner, fdepth),
+            1 | 2 => walk_filter_value_fd(cursor, inner, fdepth + 1),
             _ => Err(RawCursorError::Malformed),
         }),
         // And/Or: {0: [Filter, ...]}; Not: {0: Filter}.
@@ -361,7 +363,7 @@ fn walk_filter(
         }),
         // ValueCompare: {0: left, 1: cmp op index 0..=5, 2: right}.
         23 => walk_struct_fields(cursor, inner, 3, 0b111, |cursor, inner, key| match key {
-            0 | 2 => walk_filter_value_fd(cursor, inner, fdepth),
+            0 | 2 => walk_filter_value_fd(cursor, inner, fdepth + 1),
             1 => match read_unsigned_id(cursor)? {
                 0..=5 => Ok(()),
                 _ => Err(RawCursorError::Malformed),
@@ -407,8 +409,8 @@ fn walk_filter(
         26 => walk_struct_fields(cursor, inner, 5, 0b1_1011, |cursor, inner, key| match key {
             0 | 3 => skip_str(cursor),
             1 => walk_field_target(cursor, inner),
-            2 => walk_filter_value_array(cursor, inner, fdepth),
-            4 => walk_filter_value_fd(cursor, inner, fdepth),
+            2 => walk_filter_value_array(cursor, inner, fdepth + 1),
+            4 => walk_filter_value_fd(cursor, inner, fdepth + 1),
             _ => Err(RawCursorError::Malformed),
         }),
         _ => Err(RawCursorError::Malformed),
