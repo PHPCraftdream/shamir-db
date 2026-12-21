@@ -14,7 +14,6 @@ import {
   UNSUBSCRIBE_GRANT_TAG,
   decodeGrant,
   encodeGrant,
-  namedGrantFromValue,
   readWireFault,
   writeWireFault,
 } from '../grant.js';
@@ -170,39 +169,6 @@ describe('subscription grant union (tags 9/10)', () => {
     const reader = new StrictReader(bytes);
     expect(readWireFault(reader, 0)).toEqual({ code: 37 });
     reader.finish();
-  });
-});
-
-describe('named legacy grant projection (namedGrantFromValue)', () => {
-  it('accepts the strict named grant shape with an exact sub', () => {
-    expect(
-      namedGrantFromValue({ subscription_grant: true, sources_count: 1, sub: 7 }),
-    ).toEqual({ grant: 'subscribe', sourcesCount: 1, sub: 7 });
-    expect(
-      namedGrantFromValue({
-        subscription_grant: true,
-        sources_count: 1,
-        sub: 9007199254740993n,
-      })?.sub,
-    ).toBe(9007199254740993n);
-    expect(
-      namedGrantFromValue({
-        subscription_grant: true,
-        sources_count: 1,
-        error: CAP_FAULT,
-      })?.error,
-    ).toEqual(CAP_FAULT);
-  });
-
-  it('refuses lookalikes: row data, extra keys, wrong marker, imprecise ids', () => {
-    expect(namedGrantFromValue({ sub: 7 })).toBeUndefined();
-    expect(namedGrantFromValue({ subscription_grant: true, sub: 7 })).toBeUndefined();
-    expect(namedGrantFromValue({ subscription_grant: false, sources_count: 1 })).toBeUndefined();
-    expect(namedGrantFromValue({ subscription_grant: true, sources_count: 1.5 })).toBeUndefined();
-    expect(namedGrantFromValue({ subscription_grant: true, sources_count: 1, extra: 1 })).toBeUndefined();
-    expect(namedGrantFromValue(null)).toBeUndefined();
-    expect(namedGrantFromValue(new Uint8Array([1]))).toBeUndefined();
-    expect(namedGrantFromValue('users')).toBeUndefined();
   });
 });
 

@@ -22,7 +22,7 @@ import { WireStrictError } from '../../../../primitives/errors.js';
 import { MAX_WIRE_FAULT_CODE } from '../../../../primitives/fault-codes.js';
 import { MAX_SKIP_DEPTH, StrictReader } from '../../../../primitives/reader.js';
 import { WireWriter } from '../../../../primitives/writer.js';
-import { normalizeSubId, normalizeU64, type SubId } from './ids.js';
+import { normalizeU64, type SubId } from './ids.js';
 import type { WireDictAdapter } from '../../../adapter.js';
 
 /** Result-value slot tag of `SubscribeGrant`. */
@@ -390,53 +390,6 @@ export function encodeGrant(value: SubscriptionResultValue): Uint8Array {
     writer.writeUnsigned(value.grant.subId);
   }
   return writer.finish();
-}
-
-// ── named legacy projection (today's only live profile) ────────────────────
-
-/**
- * Strictly classify a GENERICALLY decoded named `QueryResult.value` as the
- * legacy named grant map `{subscription_grant:true, sources_count,
- * sub?, error?}` — today's only live wire shape (named profile, numeric
- * emission OFF). Returns `undefined` for anything else, including the
- * data lookalikes the report forbids registering: row data `{sub:7}`,
- * `{"0":…}`, `{}` and grant unions in ordinary data are never grants.
- *
- * `sub` keeps its exact u64 width: a safe number or a bigint, never a
- * rounded `Number`.
- */
-export function namedGrantFromValue(value: unknown):
-  | { grant: 'subscribe'; sourcesCount: SubId; sub?: SubId; error?: GrantWireFault }
-  | undefined {
-  if (value === null || typeof value !== 'object' || Array.isArray(value) || value instanceof Uint8Array) {
-    return undefined;
-  }
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record).sort().join(',');
-  const markerAndCount = 'sources_count,subscription_grant';
-  const withSub = 'sources_count,sub,subscription_grant';
-  const withError = 'error,sources_count,subscription_grant';
-  if (keys !== markerAndCount && keys !== withSub && keys !== withError) return undefined;
-  if (record['subscription_grant'] !== true) return undefined;
-  if ('error' in record && 'sub' in record) return undefined;
-  const sources = record['sources_count'];
-  if (typeof sources !== 'number' && typeof sources !== 'bigint') return undefined;
-  if (typeof sources === 'number' && (!Number.isSafeInteger(sources) || sources < 0)) return undefined;
-  let sub: SubId | undefined;
-  if ('sub' in record) {
-    const raw = record['sub'];
-    if (typeof raw === 'number' ? Number.isSafeInteger(raw) && raw >= 0 : typeof raw === 'bigint' && raw >= 0n) {
-      sub = normalizeSubId(raw as SubId);
-    } else {
-      return undefined;
-    }
-  }
-  let error: GrantWireFault | undefined;
-  if ('error' in record) {
-    if (typeof record['error'] !== 'object' || record['error'] === null) return undefined;
-    error = record['error'] as GrantWireFault;
-  }
-  return { grant: 'subscribe', sourcesCount: sources, ...(sub !== undefined ? { sub } : {}), ...(error !== undefined ? { error } : {}) };
 }
 
 /** The `WireFault` adapter (SLICE_ADAPTERS key `WireFault`, `wire-fault`). */
