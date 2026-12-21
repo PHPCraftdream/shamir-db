@@ -108,8 +108,8 @@ module.exports = async function ({ client, fixtures, test, assert, assertEq, ass
       assertEq(resp.results.sub.records.length, 0, 'grant alias carries no records');
       const grant = resp.results.sub.value;
       assert(grant, 'grant value present');
-      assertEq(grant.subscription_grant, true);
-      assertEq(grant.sources_count, 1);
+      assertEq(grant.subscriptionGrant, true);
+      assertEq(grant.sourcesCount, 1);
       assertEq(typeof grant.sub, 'number', 'granted sub id is a safe number');
       assert(grant.error === undefined, 'granted alias carries no error text');
       assertEq(resp.results.rd.records.length, 2, 'independent read unaffected');
@@ -121,8 +121,8 @@ module.exports = async function ({ client, fixtures, test, assert, assertEq, ass
       );
       const echo = off.results.off && off.results.off.value;
       assert(echo, 'unsubscribe echo present');
-      assertEq(echo.unsubscribe_grant, true);
-      assertEq(echo.sub_id, subId, 'echo returns the ORIGINAL id');
+      assertEq(echo.unsubscribeGrant, true);
+      assertEq(echo.subId, subId, 'echo returns the ORIGINAL id');
       subId = undefined;
     } finally {
       // Best-effort cleanup so a failed assertion cannot leak a stream.

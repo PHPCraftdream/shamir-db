@@ -336,7 +336,7 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     expect(capValue.error).toEqual({ code: 10 });
     expect(capValue.sub).toBeUndefined();
     expect(live.response.results.ok?.value).toEqual({
-      subscription_grant: true, sources_count: 1n, sub: 7,
+      subscriptionGrant: true, sourcesCount: 1n, sub: 7,
     });
     await client.close();
   });
@@ -361,7 +361,7 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     const live = await pending;
     expect(live.subs.big?.subId).toBe(big);
     const bye = live.response.results.bye?.value as Record<string, unknown>;
-    expect(bye).toEqual({ unsubscribe_grant: true, sub_id: 0xffff_ffff_ffff_ffffn });
+    expect(bye).toEqual({ unsubscribeGrant: true, subId: 0xffff_ffff_ffff_ffffn });
     expect(live.subs.bye).toBeUndefined(); // unsubscribe: no handle
     await client.close();
   });
@@ -438,8 +438,8 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     reply(socket, ridUnsub, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) }));
     reply(socket, ridSubscribe, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-grant-active')) }));
     const [subscribed, unsubscribed] = await Promise.all([first, second]);
-    expect(subscribed.results.a?.value).toEqual({ subscription_grant: true, sources_count: 1n, sub: 7 });
-    expect(unsubscribed.results.u?.value).toEqual({ unsubscribe_grant: true, sub_id: 7 });
+    expect(subscribed.results.a?.value).toEqual({ subscriptionGrant: true, sourcesCount: 1n, sub: 7 });
+    expect(unsubscribed.results.u?.value).toEqual({ unsubscribeGrant: true, subId: 7 });
     await client.close();
   });
 

@@ -24,8 +24,9 @@
  *   expectation, derived BEFORE the send.
  *
  * Consumers (the Rust-, TS- and napi-facing B2 work) keep names: a row is
- * `{field: value}`, a grant is `{subscription_grant: true, sources_count,
- * sub?}`, and no number ever reaches a public API.
+ * `{field: value}`, a grant is the typed numeric grant
+ * (`{subscriptionGrant: true, sourcesCount, sub?, error?}` or
+ * `{unsubscribeGrant: true, subId}`), and no number ever reaches a public API.
  *
  * ## Why the lowering is type-driven
  *
@@ -138,15 +139,15 @@ export function lowerDbRequest<T extends object>(req: T, ctx: BridgeContext = {}
   return out as T;
 }
 
-/** The legacy named projection of one checked grant (in-memory only). */
-function namedGrantValue(grant: CheckedGrant): Record<string, unknown> {
+/** The public result value of one checked grant: the typed numeric grant. */
+function grantValue(grant: CheckedGrant): Record<string, unknown> {
   if (grant.kind === 'unsubscribe') {
-    return { unsubscribe_grant: true, sub_id: grant.subId };
+    return { unsubscribeGrant: true, subId: grant.subId };
   }
   const { sourcesCount, sub, error } = grant.grant;
   return {
-    subscription_grant: true,
-    sources_count: sourcesCount,
+    subscriptionGrant: true,
+    sourcesCount,
     ...(sub !== undefined ? { sub } : {}),
     ...(error !== undefined ? { error } : {}),
   };
@@ -322,7 +323,7 @@ export function decodeDbReply(
       throw new WireStrictError('decode', `numeric dial: the designated alias "${alias}" carries no checked grant`);
     }
     checked.set(alias, grant);
-    resultsMap[baseAlias(alias)] = { records: [], value: namedGrantValue(grant) };
+    resultsMap[baseAlias(alias)] = { records: [], value: grantValue(grant) };
   }
   attachChecked(batch, checked);
   return projected;
