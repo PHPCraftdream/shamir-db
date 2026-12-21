@@ -378,28 +378,28 @@ mod wire {
                 7 => map
                     .next_value::<SingleTarget>()
                     .map(|SingleTarget(path)| FilterValue::FieldRef { path }),
-                8 => next_numeric_value::<QueryRefFields>(&mut map)
+                8 => next_numeric_value::<QueryRefFields, _>(&mut map)
                     .map(|value| FilterValue::QueryRef { reference: value.0 }),
-                9 => next_numeric_value::<Single<FnCall>>(&mut map)
+                9 => next_numeric_value::<Single<FnCall>, _>(&mut map)
                     .map(|Single(call)| FilterValue::FnCall { call }),
-                10 => next_numeric_value::<Single<FilterExpr>>(&mut map)
+                10 => next_numeric_value::<Single<FilterExpr>, _>(&mut map)
                     .map(|Single(expr)| FilterValue::Expr { expr }),
-                11 => next_numeric_value::<Single<Box<Cond>>>(&mut map)
+                11 => next_numeric_value::<Single<Box<Cond>>, _>(&mut map)
                     .map(|Single(cond)| FilterValue::Cond { cond }),
-                12 => next_numeric_value::<Single<BindingSlot>>(&mut map)
+                12 => next_numeric_value::<Single<BindingSlot>, _>(&mut map)
                     .map(|Single(slot)| FilterValue::Param { slot }),
-                13 => next_numeric_value::<Single<crate::read::FieldId>>(&mut map)
+                13 => next_numeric_value::<Single<crate::read::FieldId>, _>(&mut map)
                     .map(|Single(key)| FilterValue::LiteralKey { key }),
-                14 => next_numeric_value::<Single<Row10NavStepsOwned>>(&mut map)
+                14 => next_numeric_value::<Single<Row10NavStepsOwned>, _>(&mut map)
                     .map(|Single(Row10NavStepsOwned(steps))| FilterValue::Navigation { steps }),
-                15 => next_numeric_value::<Single<DVal>>(&mut map).and_then(|Single(value)| {
+                15 => next_numeric_value::<Single<DVal>, _>(&mut map).and_then(|Single(value)| {
                     super::super::validate_literal_document(&value)
                         .map(|()| FilterValue::LiteralDocument {
                             value: Box::new(value),
                         })
                         .map_err(A::Error::custom)
                 }),
-                16 => next_numeric_value::<Single<ReactiveEventFieldWire>>(&mut map)
+                16 => next_numeric_value::<Single<ReactiveEventFieldWire>, _>(&mut map)
                     .map(|Single(ReactiveEventFieldWire(field))| FilterValue::Reactive { field }),
                 _ => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
             }?;

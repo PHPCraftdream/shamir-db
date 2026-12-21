@@ -662,7 +662,7 @@ impl<'de> Deserialize<'de> for Filter {
                     .0;
                 macro_rules! payload_arm {
                     ($payload:ident, $variant:ident, $index:literal, { $( $field:ident ),* }) => {
-                        next_numeric_value::<$payload>(&mut map)
+                        next_numeric_value::<$payload, _>(&mut map)
                             .map(|payload| Filter::$variant {
                                 $( $field: payload.$field, )*
                             })

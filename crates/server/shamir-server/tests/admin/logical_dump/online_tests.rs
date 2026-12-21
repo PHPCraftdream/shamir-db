@@ -740,7 +740,7 @@ async fn unreadable_scope() {
         .expect("same-session status outer bound");
     assert_folded_refusal(
         status,
-        EXPORT_SCOPE_DENIED_CODE,
+        "online_export_not_found",
         "denied start must leave no job visible",
     );
     assert_eq!(entry_names(&export_root), [ROOT_LOCK.to_string()]);

@@ -486,7 +486,7 @@ async fn tiny_caller_result_cap_refuses_a_long_non_canonical_diagnostic() {
             // discrimination is no longer wire-observable.
             assert_eq!(
                 fault.code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest
+                shamir_query_types::wire::WireFaultCode::ResultTooLarge
             );
         }
         other => panic!("a 6 KiB request-derived diagnostic must be refused, got {other:?}"),

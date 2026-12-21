@@ -5,7 +5,7 @@ use shamir_types::types::common::TMap;
 use shamir_types::types::value::QueryValue;
 
 use super::filter_enum::validate_row10_navigation_step;
-use super::{FilterExpr, FilterExprOp, FnCall};
+use super::{Cond, FilterExpr, FilterExprOp, FnCall};
 use crate::ops::write::operand::DVal;
 use crate::read::FieldId;
 use crate::read::{BindingSlot, FieldTarget, NavStep, OpSlot, RefStep};

@@ -362,7 +362,7 @@ fn resurrecting_a_tombstone_or_moving_a_new_slot_fails_the_manifest() {
         .lines()
         .map(|line| {
             if line.starts_with("DbRequest\t28\tListAuthKeys\t") {
-                "DbRequest\t32\tListAuthKeys\tlive"
+                "DbRequest\t27\tListAuthKeys\tlive"
             } else {
                 line
             }

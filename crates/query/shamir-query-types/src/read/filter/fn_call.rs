@@ -201,7 +201,7 @@ impl<'de> Deserialize<'de> for FnCall {
                         .next_value::<String>()
                         .map(FnCall::Simple)
                         .map_err(|error| context_member("FnCall", 0, Some("Simple"), error)),
-                    1 => next_numeric_value::<__WireCodecFnCallComplexPayload>(&mut map)
+                    1 => next_numeric_value::<__WireCodecFnCallComplexPayload, _>(&mut map)
                         .map(|payload| FnCall::Complex {
                             name: payload.name,
                             args: payload.args,

@@ -411,7 +411,9 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for NumericStructVisitor<V> {
         self.inner.visit_map(NumericMapAccess::new(a))
     }
     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> Result<V::Value, A::Error> {
-        Err(A::Error::custom("numeric wire structs must use maps"))
+        Err(<A::Error as de::Error>::custom(
+            "numeric wire structs must use maps",
+        ))
     }
 }
 

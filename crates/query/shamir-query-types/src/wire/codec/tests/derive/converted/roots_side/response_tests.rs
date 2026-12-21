@@ -14,7 +14,7 @@ use crate::batch::EdgeKind;
 use crate::batch::{BatchResponse, TransactionInfo, VisibilityState};
 use crate::read::{DdlOpKind, DdlOpState, DdlOpStatus, FieldId, QueryRecord, QueryResult};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{wire_decode, wire_encode};
+use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::wire::{
     CursorId, DbResponse, OperatorStatus, ReplResponse, StatusReplication, StatusRepository,
     StatusRole, StatusStampOutcome, StatusWal,

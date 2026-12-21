@@ -856,8 +856,6 @@ fn sync_restore_directory(_dir: &Path) -> std::io::Result<()> {
 fn open_and_invalidate_users(temp_dir: &Path, now_ns: u64) -> Result<usize, RestoreError> {
     let users = FjallUserDirectory::open(temp_dir.join("users"))?;
     let n = users.invalidate_all_tickets(now_ns)?;
-    // Restored key credentials stay quarantined until an audited release.
-    users.quarantine_all_credentials("restore", now_ns)?;
     drop(users); // release fjall's lock before the swap renames this tree
     Ok(n)
 }

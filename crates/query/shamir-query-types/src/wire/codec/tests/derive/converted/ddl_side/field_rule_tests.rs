@@ -26,6 +26,7 @@ use crate::filter::FilterValue;
 use crate::ops::write::DVal;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use shamir_types::mpack;
 
 fn id_path(value: u64) -> crate::read::IdPath {
     crate::read::IdPath::new(vec![field_id(value)]).unwrap()
@@ -201,7 +202,7 @@ const FULL_NUMERIC: &[u8] = &[
 /// Named field names are refused by the numeric wire decoder.
 #[test]
 fn field_rule_named_fixture_is_refused() {
-    let named = rmp_serde::to_vec_named(&shamir_types::mpack!({
+    let named = rmp_serde::to_vec_named(&mpack!({
         "path": [1],
         "type": "string",
         "required": true,

@@ -11,7 +11,7 @@ use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 
 use crate::auth_keys::AuthCredentialMetadata;
 use crate::auth_keys::AuthKeyAuditAction;
-use crate::user_directory::record::{PersistedKdfParams, PersistedUser, USERS_KEYSPACE};
+use crate::user_directory::record::{PersistedKdfParams, PersistedUser};
 use crate::user_directory::FjallUserDirectory;
 
 use super::support::{audit_len, enroll, keypair, new_directory, seed_user, user_record};
@@ -46,7 +46,6 @@ fn legacy_metadata() -> AuthCredentialMetadata {
 fn old_record_without_metadata_fields_reads_old_behavior() {
     let (tmp, directory) = new_directory();
     let user_id = seed_user(&directory, "legacy");
-    drop(directory);
 
     // Overwrite the blob with an OLD-SHAPED record (no new fields).
     let reference = PersistedUser::from_record(user_id, &user_record(), Vec::new(), false, None);
@@ -59,19 +58,17 @@ fn old_record_without_metadata_fields_reads_old_behavior() {
         roles: reference.roles.clone(),
         tickets_invalid_before_ns: reference.tickets_invalid_before_ns,
     };
-    let db = fjall::Database::builder(tmp.path())
-        .open()
-        .expect("raw open");
-    let users = db
-        .keyspace(USERS_KEYSPACE, fjall::KeyspaceCreateOptions::default)
-        .expect("users keyspace");
     let bytes = rmp_serde::to_vec_named(&legacy).expect("encode legacy record");
-    users
+    // Through the OPEN directory's own keyspace: no second fjall handle.
+    directory
+        .users
         .insert("legacy".as_bytes(), bytes.as_slice())
         .expect("insert legacy blob");
-    db.persist(fjall::PersistMode::SyncAll)
+    directory
+        .db
+        .persist(fjall::PersistMode::SyncAll)
         .expect("persist legacy blob");
-    drop(db);
+    drop(directory);
 
     let directory = FjallUserDirectory::open(tmp.path()).expect("reopen");
     assert_eq!(
