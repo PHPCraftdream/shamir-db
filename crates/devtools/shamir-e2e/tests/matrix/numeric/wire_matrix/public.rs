@@ -358,9 +358,7 @@ fn cursor_field_str<'a>(
     field: &str,
 ) -> Option<&'a str> {
     match record {
-        QueryRecord::Direct(value) => {
-            value.get(field).and_then(|v| v.as_str())
-        }
+        QueryRecord::Direct(value) => value.get(field).and_then(|v| v.as_str()),
         QueryRecord::Full(DVal::Map(fields), _) => {
             let id = shamir_client::builder::dict::FieldResolver::field(dict, field).ok()?;
             match fields.get(&id)? {

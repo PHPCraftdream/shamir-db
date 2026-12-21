@@ -270,13 +270,11 @@ async fn repo_dict(
 }
 
 async fn execute(client: &Client, db: &str, batch: Batch, aliases: &[&str]) -> BatchResponse {
-    let response = tokio::time::timeout(
-        REQUEST_BUDGET,
-        client.execute_with_touch(db, batch.build()),
-    )
-    .await
-    .expect("fixture batch outer bound")
-    .unwrap_or_else(|e| panic!("fixture batch failed: {aliases:?}: {e}"));
+    let response =
+        tokio::time::timeout(REQUEST_BUDGET, client.execute_with_touch(db, batch.build()))
+            .await
+            .expect("fixture batch outer bound")
+            .unwrap_or_else(|e| panic!("fixture batch failed: {aliases:?}: {e}"));
     assert_eq!(
         response.results.len(),
         aliases.len(),
@@ -695,9 +693,7 @@ async fn unreadable_scope() {
     chmod.chmod("chmod", signed);
     let response = execute(&client, APP_DB, chmod, &["chmod"]).await;
     assert_eq!(
-        response.results[&OpSlot(0)]
-            .records
-            .len(),
+        response.results[&OpSlot(0)].records.len(),
         1,
         "chmod returns one typed reply record"
     );

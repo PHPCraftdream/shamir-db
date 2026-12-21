@@ -31,8 +31,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use shamir_query_types::admin::DictionaryReceipt;
-use shamir_query_types::read::query_result::QueryResultValueKind;
 use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::query_result::QueryResultValueKind;
 use shamir_query_types::read::receipts::{
     DescribeFunctionReceipt, DescribeFunctionState, DescribeTableReceipt,
     FunctionValidatorReceiptDto, TypedReplyDto,

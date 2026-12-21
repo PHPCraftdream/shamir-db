@@ -17,8 +17,8 @@ use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind}
 use shamir_connect::common::username::NormalizedUsername;
 use shamir_connect::common::wire::RepoDictionarySnapshot;
 
-use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::ddl;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::write::Insert;
 use shamir_query_types::admin::{DictionaryReceipt, DictionaryTouchReceipt};
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable, TypedReplyDto};
