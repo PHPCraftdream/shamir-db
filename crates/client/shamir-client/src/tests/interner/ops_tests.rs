@@ -1,10 +1,15 @@
 use shamir_types::mpack;
-use shamir_types::types::value::Value;
+use shamir_types::types::value::{QueryValue, Value};
 
 use shamir_connect::common::wire::RepoDictionarySnapshot;
 use shamir_query_types::admin::DictionaryDumpReceipt;
+use shamir_query_types::read::FieldId;
+use shamir_query_types::write::DVal;
 
-use super::{apply_dump_to_field_map, apply_touched_pairs, try_deintern_map, validate_bijection};
+use super::{
+    apply_dump_to_field_map, apply_touched_pairs, dval_row_map, try_deintern_map,
+    validate_bijection,
+};
 use crate::error::ClientError;
 use crate::interner_cache::{DictionaryCache, FieldMap};
 
@@ -393,4 +398,18 @@ fn touch_apply_after_new_incarnation_dump_leaves_cleared_legacy_map_alone() {
         mirror.entries(),
         vec![(1, "fresh".to_owned()), (2, "second".to_owned())]
     );
+}
+
+#[test]
+fn dval_uint_deinterns_to_unsigned_big_value() {
+    let fields = FieldMap::new();
+    fields.insert_entry("big", 1);
+    let mut row = shamir_collections::new_map();
+    row.insert(
+        FieldId::new(1).expect("nonzero field id"),
+        DVal::Uint(u64::MAX),
+    );
+    let value = dval_row_map(&row, &fields).expect("known field id resolves");
+    assert_eq!(value.get("big"), Some(&QueryValue::from(u64::MAX)));
+    assert!(matches!(value.get("big"), Some(Value::Big(_))));
 }

@@ -81,7 +81,7 @@ pub(crate) fn validate_records_for_ops(
         else {
             continue;
         };
-        for element in raw_array_elements(records) {
+        for element in raw_array_elements(records).map_err(records_refusal)? {
             let mut decoded = Err(String::from("no declared producer role matched"));
             for role in &roles {
                 if let Ok(record) = QueryRecord::decode_for_producer(element, *role) {
@@ -108,9 +108,11 @@ const QUERY_RECORDS_ID: u64 = 1;
 /// items list or ANY `All` item, mirroring the engine's `is_select_all` —
 /// returns tag-22 rows; a pure field projection returns tag-23 rows;
 /// aggregates/computed/function/expression items may fall back to a tag-24
-/// scalar; every DML write may answer with its tag-22 map row (with the
-/// original record id) or a tag-24 scalar output. A reply matching ANY of
-/// the op's declared roles is accepted; ops whose roles are not derivable
+/// scalar, and any read may answer with a tag-24 scalar/non-map row (the
+/// engine emits them for `SELECT *` and plain projections too); every DML
+/// write may answer with its tag-22 map row (with the original record id)
+/// or a tag-24 scalar output. A reply matching ANY of the op's declared
+/// roles is accepted; ops whose roles are not derivable
 /// (admin/DDL/subscription/…) are skipped by the caller.
 fn producer_roles(op: &BatchOp) -> Vec<ProducerRole> {
     match op {
@@ -148,6 +150,10 @@ fn producer_roles(op: &BatchOp) -> Vec<ProducerRole> {
                 // engine's empty-items rule total.
                 roles.push(ProducerRole::Full);
             }
+            if !roles.contains(&ProducerRole::Scalar) {
+                // Reads emit tag-24 non-map rows (scalar/array) too.
+                roles.push(ProducerRole::Scalar);
+            }
             roles
         }
         BatchOp::Insert(_) | BatchOp::Update(_) | BatchOp::Set(_) | BatchOp::Delete(_) => {
@@ -164,40 +170,44 @@ fn records_refusal(_: SlotScanError) -> ClientError {
 }
 
 /// Iterate the elements of a raw MessagePack array span, returning each
-/// element's borrowed bytes. Truncated or non-array spans yield nothing
-/// (the subsequent typed decode owns the refusal for those shapes).
-fn raw_array_elements(span: &[u8]) -> Vec<&[u8]> {
-    let count: usize = match span.first() {
-        Some(&marker @ 0x90..=0x9f) => usize::from(marker & 0x0f),
-        Some(0xdc) if span.len() >= 3 => usize::from(span[1]) << 8 | usize::from(span[2]),
-        Some(0xdd) if span.len() >= 5 => {
-            (usize::from(span[1]) << 24)
-                | (usize::from(span[2]) << 16)
-                | (usize::from(span[3]) << 8)
-                | usize::from(span[4])
+/// element's borrowed bytes. Truncated, non-array, or over-counted spans
+/// are malformed.
+fn raw_array_elements(span: &[u8]) -> Result<Vec<&[u8]>, SlotScanError> {
+    let (count, header) = match span.first() {
+        Some(&marker @ 0x90..=0x9f) => (usize::from(marker & 0x0f), 1usize),
+        Some(0xdc) => {
+            let bytes = span.get(1..3).ok_or(SlotScanError::Malformed)?;
+            (
+                (usize::from(bytes[0]) << 8) | usize::from(bytes[1]),
+                3usize,
+            )
         }
-        _ => return Vec::new(),
+        Some(0xdd) => {
+            let bytes = span.get(1..5).ok_or(SlotScanError::Malformed)?;
+            (
+                (usize::from(bytes[0]) << 24)
+                    | (usize::from(bytes[1]) << 16)
+                    | (usize::from(bytes[2]) << 8)
+                    | usize::from(bytes[3]),
+                5usize,
+            )
+        }
+        _ => return Err(SlotScanError::Malformed),
     };
-    let mut rest = &span[1 + header_extra(span.first().unwrap())..];
+    let mut rest = span.get(header..).ok_or(SlotScanError::Malformed)?;
+    if count > rest.len() {
+        return Err(SlotScanError::Malformed);
+    }
     let mut elements = Vec::with_capacity(count);
     for _ in 0..count {
-        let Ok(consumed) = skip_value(rest, 1) else {
-            return Vec::new();
-        };
+        let consumed = skip_value(rest, 1)?;
+        if consumed == 0 || consumed > rest.len() {
+            return Err(SlotScanError::Malformed);
+        }
         elements.push(&rest[..consumed]);
         rest = &rest[consumed..];
     }
-    elements
-}
-
-/// Number of length bytes between the array marker and its elements (0 for
-/// fixarray, 2 for array16, 4 for array32).
-fn header_extra(marker: &u8) -> usize {
-    match *marker {
-        0xdc => 2,
-        0xdd => 4,
-        _ => 0,
-    }
+    Ok(elements)
 }
 
 /// Encode one `DbRequest` body into the caller's buffer under the
