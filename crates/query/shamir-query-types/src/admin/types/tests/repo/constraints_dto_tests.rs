@@ -50,11 +50,11 @@ fn field_rule_requires_numeric_serialization() {
         },
         keyset_safe: false,
     };
-    assert!(rmp_serde::to_vec_named(&rule).is_err());
-    assert!(rmp_serde::from_slice::<FieldRuleDto>(
-        b"\x84\xa4path\x91\x01\xa4type\xa6string\xa8required\xc3\xa7min_len\x02"
-    )
-    .is_err());
+    let named: &[u8] = b"\x84\xa4path\x91\x01\xa4type\xa6string\xa8required\xc3\xa7min_len\x02";
+    assert!(
+        crate::wire::codec::wire_decode::<FieldRuleDto>(named).is_err(),
+        "named form is refused by the numeric wire decoder"
+    );
     let expected: &[u8] = b"\x84\x00\x91\x01\x01\xa6string\x03\xc3\x0a\x02";
     let bytes = crate::wire::codec::wire_encode(&rule).unwrap();
     assert_eq!(bytes, expected);
@@ -94,7 +94,11 @@ fn constraints_one_of_uses_literal_dval_numeric_values() {
         crate::wire::codec::wire_decode::<ConstraintsDto>(&bytes).unwrap(),
         c
     );
-    assert!(rmp_serde::to_vec_named(&c).is_err());
+    let named = rmp_serde::to_vec_named(&mpack!({ "one_of": [1] })).unwrap();
+    assert!(
+        crate::wire::codec::wire_decode::<ConstraintsDto>(&named).is_err(),
+        "named form is refused by the numeric wire decoder"
+    );
 }
 
 // ── default round-trip + wire shape (literal defaults, ②.4b regression) ─────

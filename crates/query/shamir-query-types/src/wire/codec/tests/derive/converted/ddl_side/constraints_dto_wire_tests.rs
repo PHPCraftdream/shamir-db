@@ -327,26 +327,26 @@ fn constraints_dto_named_matches_twin_for_every_member_and_full() {
 
     for (value, _) in single_member_cases() {
         if value.compare.is_some() || value.foreign_key.is_some() || value.one_of.is_some() {
-            assert!(
-                rmp_serde::to_vec_named(&value).is_err(),
-                "numeric-only nested constraint fields must refuse named serialization: {value:?}"
-            );
             let legacy_named = if value.compare.is_some() {
                 &[
                     0x81, 0xa7, b'c', b'o', b'm', b'p', b'a', b'r', b'e', 0x82, 0xa5, b'o', b't',
                     b'h', b'e', b'r', 0x91, 0xa1, b'x', 0xa2, b'o', b'p', 0xa1, b'>',
                 ][..]
-            } else {
+            } else if value.foreign_key.is_some() {
                 &[
                     0x81, 0xaa, b'f', b'o', b'r', b'e', b'i', b'g', b'n', b'_', b'k', b'e', b'y',
                     0x83, 0xa9, b'r', b'e', b'f', b'_', b't', b'a', b'b', b'l', b'e', 0xa1, b't',
                     0xa9, b'r', b'e', b'f', b'_', b'f', b'i', b'e', b'l', b'd', 0xa1, b'c', 0xa9,
                     b'o', b'n', b'_', b'd', b'e', b'l', b'e', b't', b'e', 0x01,
                 ][..]
+            } else {
+                &[0x81, 0xa6, b'o', b'n', b'e', b'_', b'o', b'f', 0x91, 0x01][..]
             };
+            let error = wire_decode::<ConstraintsDto>(legacy_named)
+                .expect_err("named constraint frame must be refused by the numeric decoder");
             assert!(
-                rmp_serde::from_slice::<ConstraintsDto>(legacy_named).is_err(),
-                "named nested reference fields must refuse named deserialization: {value:?}"
+                matches!(error, StrictIdsError::InvalidIdentifier),
+                "named constraint frame must be refused as an invalid identifier: {error:?}"
             );
             continue;
         }
@@ -363,9 +363,11 @@ fn constraints_dto_named_matches_twin_for_every_member_and_full() {
 
     let full = full_constraints();
     assert_eq!(wire_encode(&full).unwrap(), FULL_NUMERIC);
+    let error = wire_decode::<ConstraintsDto>(REQUIRED_NAMED)
+        .expect_err("named constraint frame must be refused by the numeric decoder");
     assert!(
-        rmp_serde::to_vec_named(&full).is_err(),
-        "full constraints must refuse named serialization due to numeric-only nested fields"
+        matches!(error, StrictIdsError::InvalidIdentifier),
+        "named constraint frame must be refused as an invalid identifier: {error:?}"
     );
 }
 
@@ -381,10 +383,13 @@ fn one_of_numeric_dval_map_has_exact_bin_key_and_named_mode_refuses() {
     let golden = [0x81, 0x08, 0x92, 0x01, 0x81, 0xc4, 0x02, 0x2c, 0x01, 0x2a];
     assert_eq!(bytes, golden);
     assert_eq!(wire_decode::<ConstraintsDto>(&golden).unwrap(), value);
-    assert!(rmp_serde::to_vec_named(&value).is_err());
-    assert!(rmp_serde::to_vec_named(&ConstraintsDtoTwin::from(&value)).is_err());
     let named_values = rmp_serde::to_vec_named(&shamir_types::mpack!({"one_of": [1]})).unwrap();
-    assert!(rmp_serde::from_slice::<ConstraintsDto>(&named_values).is_err());
+    let error = wire_decode::<ConstraintsDto>(&named_values)
+        .expect_err("named one_of frame must be refused by the numeric decoder");
+    assert!(
+        matches!(error, StrictIdsError::InvalidIdentifier),
+        "named one_of frame must be refused as an invalid identifier: {error:?}"
+    );
 }
 
 #[test]

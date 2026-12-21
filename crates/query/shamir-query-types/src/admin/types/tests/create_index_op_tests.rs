@@ -56,8 +56,10 @@ fn create_index_op_include_round_trip() {
         "include": [[5], [3]]
     }))
     .unwrap();
-    assert!(rmp_serde::to_vec_named(&op).is_err());
-    assert!(rmp_serde::from_slice::<CreateIndexOp>(&named_payload).is_err());
+    assert!(
+        crate::wire::codec::wire_decode::<CreateIndexOp>(&named_payload).is_err(),
+        "named form is refused by the numeric wire decoder"
+    );
     let bytes = numeric_bytes(&op);
     let back: CreateIndexOp = crate::wire::codec::wire_decode(&bytes).expect("numeric decode");
     assert_eq!(back, op);
@@ -96,9 +98,17 @@ fn functional_args_msgpack_round_trip() {
         back, op_with_args,
         "functional_args round-trip mismatch (present)"
     );
+    let named = rmp_serde::to_vec_named(&mpack!({
+        "create_index": "mod_idx",
+        "table": "items",
+        "fields": [[2]],
+        "functional_args": [10, "base"],
+        "repo": "main"
+    }))
+    .unwrap();
     assert!(
-        rmp_serde::to_vec_named(&op_with_args).is_err(),
-        "functional_args use numeric-only DVal encoding"
+        crate::wire::codec::wire_decode::<CreateIndexOp>(&named).is_err(),
+        "named form is refused by the numeric wire decoder"
     );
 
     // --- absent: None must survive round-trip and be omitted from bytes ---

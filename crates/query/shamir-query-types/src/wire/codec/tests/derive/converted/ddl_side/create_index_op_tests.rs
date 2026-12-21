@@ -119,7 +119,11 @@ fn functional_args_numeric_dval_map_bytes_and_named_refusal() {
         "repo": "main"
     }))
     .unwrap();
-    assert!(rmp_serde::from_slice::<CreateIndexOp>(&named_values).is_err());
+    let error = wire_decode::<CreateIndexOp>(&named_values).expect_err("named form refused");
+    assert!(
+        typed_error_contract::matches(&error, Expected::InvalidIdentifier),
+        "unexpected error: {error:?}"
+    );
 }
 
 #[test]
@@ -152,8 +156,11 @@ fn create_index_op_has_exact_numeric_bytes_and_refuses_named_bytes() {
         "repo": "main"
     }))
     .unwrap();
-    assert!(rmp_serde::to_vec_named(&op).is_err());
-    assert!(wire_decode::<CreateIndexOp>(&named_payload).is_err());
+    let error = wire_decode::<CreateIndexOp>(&named_payload).expect_err("named form refused");
+    assert!(
+        typed_error_contract::matches(&error, Expected::InvalidIdentifier),
+        "unexpected error: {error:?}"
+    );
 
     let full = full_op();
     assert_eq!(wire_encode(&full).unwrap(), FULL_NUMERIC);
@@ -177,7 +184,11 @@ fn create_index_op_has_exact_numeric_bytes_and_refuses_named_bytes() {
         "if_not_exists": true
     }))
     .unwrap();
-    assert!(wire_decode::<CreateIndexOp>(&named_full).is_err());
+    let error = wire_decode::<CreateIndexOp>(&named_full).expect_err("named form refused");
+    assert!(
+        typed_error_contract::matches(&error, Expected::InvalidIdentifier),
+        "unexpected error: {error:?}"
+    );
 }
 
 #[test]
@@ -234,9 +245,20 @@ fn create_index_op_accepts_every_fts_tokenizer_form() {
         op.fts_tokenizer = Some(tokenizer.to_string());
         assert_eq!(wire_encode(&op).unwrap(), bytes, "tokenizer {tokenizer}");
         assert_eq!(wire_decode::<CreateIndexOp>(bytes).unwrap(), op);
+        let named = rmp_serde::to_vec_named(&serde_json::json!({
+            "create_index": "ix",
+            "table": "t",
+            "fields": [[1]],
+            "unique": false,
+            "sorted": false,
+            "repo": "main",
+            "fts_tokenizer": tokenizer
+        }))
+        .unwrap();
+        let error = wire_decode::<CreateIndexOp>(&named).expect_err("named form refused");
         assert!(
-            rmp_serde::to_vec_named(&op).is_err(),
-            "named serialization refused for tokenizer {tokenizer}"
+            typed_error_contract::matches(&error, Expected::InvalidIdentifier),
+            "tokenizer {tokenizer}: unexpected error: {error:?}"
         );
     }
 }

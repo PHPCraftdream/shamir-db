@@ -286,3 +286,47 @@ fn new_function_ops_classify_write_and_admin() {
     assert!(alter.is_admin());
     assert!(alter.is_write());
 }
+
+#[test]
+fn function_and_validator_ops_refuse_named_wire_bytes() {
+    let create_function = rmp_serde::to_vec_named(&json!({
+        "create_function": "my_fn",
+        "replace": false
+    }))
+    .unwrap();
+    assert!(
+        wire_decode::<CreateFunctionOp>(&create_function).is_err(),
+        "named CreateFunctionOp frame is refused by the numeric wire decoder"
+    );
+
+    let check_spec = rmp_serde::to_vec_named(&json!({
+        "lang": "rust",
+        "optimize": "now"
+    }))
+    .unwrap();
+    assert!(
+        wire_decode::<crate::admin::CheckFunctionSpec>(&check_spec).is_err(),
+        "named CheckFunctionSpec frame is refused by the numeric wire decoder"
+    );
+
+    let check_function = rmp_serde::to_vec_named(&json!({
+        "check_function": {
+            "lang": "rust"
+        }
+    }))
+    .unwrap();
+    assert!(
+        wire_decode::<CheckFunctionOp>(&check_function).is_err(),
+        "named CheckFunctionOp frame is refused by the numeric wire decoder"
+    );
+
+    let create_validator = rmp_serde::to_vec_named(&json!({
+        "create_validator": "v_age",
+        "replace": false
+    }))
+    .unwrap();
+    assert!(
+        wire_decode::<crate::admin::CreateValidatorOp>(&create_validator).is_err(),
+        "named CreateValidatorOp frame is refused by the numeric wire decoder"
+    );
+}

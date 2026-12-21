@@ -46,7 +46,10 @@ fn add_schema_rule_exact_numeric_bytes_and_named_refusal() {
     let value = value();
     // The retired named frame (field-bearing legacy form) is refused by the
     // numeric wire decoder; no generic local named-serializer assumption.
-    assert!(wire_decode::<AddSchemaRuleOp>(NAMED).is_err());
+    assert!(matches!(
+        wire_decode::<AddSchemaRuleOp>(NAMED),
+        Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
+    ));
     assert_eq!(wire_encode(&value).unwrap(), NUMERIC);
     assert_eq!(wire_decode::<AddSchemaRuleOp>(NUMERIC).unwrap(), value);
     assert!(!is_wire_mode());
