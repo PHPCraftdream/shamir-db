@@ -12,7 +12,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::read::receipts::base::numeric_wire::numeric_serde_fields;
 use crate::read::receipts::base::numeric_wire::numeric_u8_enum;
 use crate::read::receipts::base::numeric_wire::StrictU8;
-use crate::wire::codec::is_wire_mode;
 
 use super::list_directory::ListValidatorsReceipt;
 
@@ -95,11 +94,6 @@ pub enum DescribeFunctionState {
 
 impl Serialize for DescribeFunctionState {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "describe function state requires numeric wire encoding",
-            ));
-        }
         let mut map = serializer.serialize_map(Some(match self {
             Self::Loaded => 1,
             Self::Unloadable { .. } => 2,
@@ -123,11 +117,6 @@ impl Serialize for DescribeFunctionState {
 
 impl<'de> Deserialize<'de> for DescribeFunctionState {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(de::Error::custom(
-                "describe function state requires numeric wire decoding",
-            ));
-        }
         deserializer.deserialize_map(DescribeFunctionStateVisitor)
     }
 }
@@ -282,11 +271,6 @@ numeric_serde_fields!(
 
 impl Serialize for FunctionValidatorReceiptDto {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "function validator receipt requires numeric wire encoding",
-            ));
-        }
         let mut map = serializer.serialize_map(Some(2))?;
         match self {
             Self::DescribeFunction(payload) => {
@@ -304,11 +288,6 @@ impl Serialize for FunctionValidatorReceiptDto {
 
 impl<'de> Deserialize<'de> for FunctionValidatorReceiptDto {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(de::Error::custom(
-                "function validator receipt requires numeric wire decoding",
-            ));
-        }
         deserializer.deserialize_map(FunctionValidatorReceiptVisitor)
     }
 }

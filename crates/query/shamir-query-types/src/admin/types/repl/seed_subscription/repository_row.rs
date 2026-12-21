@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-/// Recorded or observed upstream identity: `{lineage_id: [u8;16],
-/// history_epoch: u64}` on the named path, declaration indexes 0/1 on the
-/// numeric path (wire contract: identity keys 0=lineage_id, 1=history_epoch).
+/// Recorded or observed upstream identity: declaration indexes 0/1 on the
+/// numeric wire (wire contract: identity keys 0=lineage_id, 1=history_epoch).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeedLineageIdentity {
@@ -11,8 +10,7 @@ pub struct SeedLineageIdentity {
 }
 
 /// Installation progress of a seeded repository (wire contract: numeric
-/// variant ids 0 ordinary, 1 installing, 2 complete; the named form stays
-/// the lane-C snake_case strings).
+/// variant ids 0 ordinary, 1 installing, 2 complete).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SeedInstallationState {
@@ -23,15 +21,13 @@ pub enum SeedInstallationState {
 
 /// Live repository status row: the enriched 23-field map the producer emits
 /// for every stream with a locally resolved repository (`DB/execute/
-/// replication_seed/status.rs`). All 23 named keys are always present;
-/// absent facts are PRESENT NIL (`Option::None` serializes as `c0`), and
-/// the declaration order below IS the named byte order of the lane-C
-/// capture. Positions and epochs are u64-EXACT in both modes: the typed
-/// named form writes an exact msgpack uint64 and the named decode replays
-/// through a u64-exact raw buffer (`RawRow`), never through `QueryValue`
-/// (whose `Big` leaf serializes as a decimal string). Only the legacy
-/// QueryValue producer record lowers such a leaf, and the strict typed
-/// decode refuses that shape.
+/// replication_seed/status.rs`). All 23 fields are always present on the
+/// wire; absent facts are PRESENT NIL (`Option::None` serializes as `c0`),
+/// and the declaration order below IS the numeric member order (0..22).
+/// Positions and epochs are u64-EXACT: the typed form writes an exact
+/// msgpack uint64, never through `QueryValue` (whose `Big` leaf serializes
+/// as a decimal string). Only the legacy QueryValue producer record lowers
+/// such a leaf, and the strict typed decode refuses that shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeedRepositoryLiveStatus {

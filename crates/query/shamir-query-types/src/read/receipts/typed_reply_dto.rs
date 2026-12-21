@@ -9,7 +9,6 @@ use crate::admin::types::repl_ops::SeedSubscriptionLiveStatus;
 use crate::admin::types::schema_migration::protocol::{
     SchemaMigrationApplyResult, SchemaMigrationPlanResult, SchemaMigrationStatusResult,
 };
-use crate::wire::codec::is_wire_mode;
 
 use super::typed_reply_id::ReplyTypeId;
 
@@ -41,13 +40,9 @@ pub enum TypedReplyDto {
 
 impl Serialize for TypedReplyDto {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if is_wire_mode() {
-            let mut map = serializer.serialize_map(Some(1))?;
-            map.serialize_entry(&self.reply_type_id().id(), &TypedReplyPayload(self))?;
-            map.end()
-        } else {
-            self.serialize_payload(serializer)
-        }
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry(&self.reply_type_id().id(), &TypedReplyPayload(self))?;
+        map.end()
     }
 }
 

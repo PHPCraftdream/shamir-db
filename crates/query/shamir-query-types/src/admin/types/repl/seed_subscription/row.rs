@@ -1,11 +1,8 @@
 //! The status row variant: repository row or catalogue fallback.
 //!
 //! Wire contract: rows are externally tagged AT THE POINT THAT GENERATED
-//! THEM — numeric mode `{0: repository fields}` / `{1: catalogue fields}`,
-//! never positional, never selected by looking for `repo` in a generic map.
-//! The NAMED projection is the lane-C record itself: there is no row-kind
-//! field on either named form, so the named payload is written without a
-//! tag and a named decode classifies strictly by modelled key sets.
+//! THEM — `{0: repository fields}` / `{1: catalogue fields}`, never
+//! positional, never selected by looking for `repo` in a generic map.
 
 use std::fmt;
 
@@ -14,13 +11,10 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::catalogue_row::SeedCatalogueLiveStatus;
-use super::raw_row::RawRow;
 use super::repository_row::SeedRepositoryLiveStatus;
 use crate::wire::codec::external_enum::{
     EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
 };
-use crate::wire::codec::is_wire_mode;
-use shamir_types::types::value::QueryValue;
 
 /// One row of the live replication-status envelope.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,101 +29,22 @@ pub enum SeedStatusRow {
 
 impl Serialize for SeedStatusRow {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if is_wire_mode() {
-            let mut map = serializer.serialize_map(Some(1))?;
-            match self {
-                SeedStatusRow::Repository(fields) => {
-                    map.serialize_entry(&0u64, fields)?;
-                }
-                SeedStatusRow::Catalogue(fields) => {
-                    map.serialize_entry(&1u64, fields)?;
-                }
+        let mut map = serializer.serialize_map(Some(1))?;
+        match self {
+            SeedStatusRow::Repository(fields) => {
+                map.serialize_entry(&0u64, fields)?;
             }
-            map.end()
-        } else {
-            match self {
-                SeedStatusRow::Repository(fields) => fields.serialize(serializer),
-                SeedStatusRow::Catalogue(fields) => fields.serialize(serializer),
+            SeedStatusRow::Catalogue(fields) => {
+                map.serialize_entry(&1u64, fields)?;
             }
         }
+        map.end()
     }
 }
-
-/// Only enriched repository rows carry `subscription_state`; catalogue
-/// records never do. This is the single deterministic named classifier.
-const NAMED_REPOSITORY_KEY: &str = "subscription_state";
 
 impl<'de> Deserialize<'de> for SeedStatusRow {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if is_wire_mode() {
-            return deserializer.deserialize_any(SeedStatusRowVisitor);
-        }
-        // The named replay MUST be u64-exact: a QueryValue buffer lowers an
-        // unsigned leaf above i64::MAX to Big, and Big re-serializes as a
-        // decimal STRING, so the typed u64 decode would see fixstr where it
-        // needs the exact uint64. RawRow preserves the exact integers.
-        let raw = RawRow::deserialize(deserializer)?;
-        let RawRow::Map(entries) = &raw else {
-            return Err(de::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE));
-        };
-        let is_repository = entries.iter().any(|(key, _)| key == NAMED_REPOSITORY_KEY);
-        if is_repository {
-            let bytes = rmp_serde::to_vec(&raw).map_err(de::Error::custom)?;
-            let row: SeedRepositoryLiveStatus =
-                rmp_serde::from_slice(&bytes).map_err(de::Error::custom)?;
-            return Ok(Self::Repository(Box::new(row)));
-        }
-        let record = raw_map_to_query_value(raw).map_err(de::Error::custom)?;
-        SeedCatalogueLiveStatus::from_record(record)
-            .map(Self::Catalogue)
-            .ok_or_else(|| {
-                de::Error::custom(
-                    "status row is neither a repository row nor a modelled catalogue record",
-                )
-            })
-    }
-}
-
-/// The legacy named catalogue record keeps the QueryValue semantics: an
-/// unsigned leaf above i64::MAX lands in `Big` (and re-serializes as the
-/// decimal string the legacy producer writes). Duplicate top-level record
-/// keys are refused; `Err` when `raw` is not a map.
-fn raw_map_to_query_value(raw: RawRow) -> Result<QueryValue, String> {
-    let RawRow::Map(entries) = raw else {
-        return Err("status row payload is not a record map".to_owned());
-    };
-    let mut fields = shamir_types::types::common::new_map_wc(entries.len());
-    for (key, value) in entries {
-        if fields.contains_key(&key) {
-            return Err(format!("duplicate catalogue key {key:?}"));
-        }
-        fields.insert(key, raw_to_query_value(value));
-    }
-    Ok(QueryValue::Map(fields))
-}
-
-fn raw_to_query_value(raw: RawRow) -> QueryValue {
-    match raw {
-        RawRow::Null => QueryValue::Null,
-        RawRow::Bool(value) => QueryValue::Bool(value),
-        RawRow::Int(value) => QueryValue::Int(value),
-        RawRow::Uint(value) if value > i64::MAX as u64 => {
-            QueryValue::Big(num_bigint::BigInt::from(value))
-        }
-        RawRow::Uint(value) => QueryValue::Int(value as i64),
-        RawRow::F64(value) => QueryValue::F64(value),
-        RawRow::Str(value) => QueryValue::Str(value),
-        RawRow::Bin(value) => QueryValue::Bin(value),
-        RawRow::List(items) => {
-            QueryValue::List(items.into_iter().map(raw_to_query_value).collect())
-        }
-        RawRow::Map(entries) => {
-            let mut fields = shamir_types::types::common::new_map_wc(entries.len());
-            for (key, value) in entries {
-                fields.insert(key, raw_to_query_value(value));
-            }
-            QueryValue::Map(fields)
-        }
+        deserializer.deserialize_any(SeedStatusRowVisitor)
     }
 }
 

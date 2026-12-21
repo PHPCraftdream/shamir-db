@@ -25,13 +25,10 @@ fn assert_error(bytes: &[u8], expected: typed_error_contract::Expected) {
 }
 
 #[test]
-fn reset_shape_stats_req_preserves_named_form_and_uses_numeric_payload() {
+fn reset_shape_stats_req_uses_numeric_payload_and_refuses_named_form() {
     let value = value();
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), NAMED);
-    assert_eq!(
-        rmp_serde::from_slice::<ResetShapeStatsReq>(NAMED).unwrap(),
-        value
-    );
+    // The legacy flat-tag named form is refused by the numeric payload decoder.
+    assert!(rmp_serde::from_slice::<ResetShapeStatsReq>(NAMED).is_err());
 
     // Payload only: `repo` is declaration-index field 0; BatchOp supplies routing separately.
     assert_eq!(wire_encode(&value).unwrap(), NUMERIC);

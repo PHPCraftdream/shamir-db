@@ -10,17 +10,12 @@ use crate::wire::codec::external_enum::{
 };
 
 /// Convert a public DTO to and from its private numeric mirror. Every member
-/// keeps the mirror's declaration order; named mode is refused outright, as
-/// [`super::schema_receipt`] does.
+/// keeps the mirror's declaration order and is serialized through the
+/// numeric field-index grammar.
 macro_rules! numeric_serde_fields {
     ($ty:ty, $module:ident, $mirror:ident, [$($field:ident),* $(,)?]) => {
         impl serde::Serialize for $ty {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                if !crate::wire::codec::is_wire_mode() {
-                    return Err(serde::ser::Error::custom(
-                        "typed service receipt requires numeric wire encoding",
-                    ));
-                }
                 let owned: $ty = std::clone::Clone::clone(self);
                 let mirror = $module::$mirror {
                     $( $field: owned.$field, )*
@@ -30,11 +25,6 @@ macro_rules! numeric_serde_fields {
         }
         impl<'de> serde::Deserialize<'de> for $ty {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                if !crate::wire::codec::is_wire_mode() {
-                    return Err(serde::de::Error::custom(
-                        "typed service receipt requires numeric wire decoding",
-                    ));
-                }
                 let mirror =
                     <$module::$mirror as serde::Deserialize<'de>>::deserialize(deserializer)?;
                 Ok(Self {
@@ -53,11 +43,6 @@ macro_rules! numeric_u8_enum {
     ($ty:ident, $($variant:ident => $tag:literal),+ $(,)?) => {
         impl serde::Serialize for $ty {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                if !crate::wire::codec::is_wire_mode() {
-                    return Err(serde::ser::Error::custom(
-                        "typed service receipt requires numeric wire encoding",
-                    ));
-                }
                 let tag: u8 = match self {
                     $( $ty::$variant => $tag, )+
                 };
@@ -66,11 +51,6 @@ macro_rules! numeric_u8_enum {
         }
         impl<'de> serde::Deserialize<'de> for $ty {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                if !crate::wire::codec::is_wire_mode() {
-                    return Err(serde::de::Error::custom(
-                        "typed service receipt requires numeric wire decoding",
-                    ));
-                }
                 let tag = <u8 as serde::Deserialize<'de>>::deserialize(deserializer)?;
                 match tag {
                     $( $tag => Ok($ty::$variant), )+

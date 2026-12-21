@@ -14,7 +14,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::read::receipts::base::numeric_wire::numeric_serde_fields;
 use crate::read::receipts::base::numeric_wire::StrictU8;
-use crate::wire::codec::is_wire_mode;
 
 /// Reply id 27 payload.
 #[derive(Debug, Clone, PartialEq)]
@@ -344,11 +343,6 @@ numeric_serde_fields!(
 
 impl Serialize for BackupReceiptDto {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Err(serde::ser::Error::custom(
-                "backup receipt requires numeric wire encoding",
-            ));
-        }
         let mut map = serializer.serialize_map(Some(2))?;
         match self {
             Self::Start(payload) => {
@@ -370,11 +364,6 @@ impl Serialize for BackupReceiptDto {
 
 impl<'de> Deserialize<'de> for BackupReceiptDto {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(de::Error::custom(
-                "backup receipt requires numeric wire decoding",
-            ));
-        }
         deserializer.deserialize_map(BackupReceiptVisitor)
     }
 }

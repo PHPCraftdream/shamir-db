@@ -7,15 +7,9 @@ use crate::read::receipts::{AccessAckReceipt, AccessReceiptDto, ReplyTypeId, Typ
 use crate::wire::codec::external_enum::{
     EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
 };
-use crate::wire::codec::is_wire_mode;
 
 impl<'de> Deserialize<'de> for TypedReplyDto {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(de::Error::custom(
-                crate::wire::codec::external_enum::EXTERNAL_ENUM_OUTSIDE_WIRE_MODE,
-            ));
-        }
         deserializer.deserialize_any(TypedReplyDtoVisitor)
     }
 }
