@@ -32,6 +32,7 @@ use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::upsert;
 use shamir_query_types::read::{FieldId, ScopeTable};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_server::db_handler::{DbRequest, ShamirDbHandler};
 
 fn fixture_session() -> Session {
@@ -104,7 +105,7 @@ async fn build_loaded_handler(
         db: "prod".into(),
         batch: seed_batch.build(),
     };
-    let bytes = rmp_serde::to_vec_named(&seed_req).unwrap();
+    let bytes = wire_encode(&seed_req).unwrap();
     handler
         .handle(&session, &bytes, &ConnectionServices::without_push(0))
         .await
@@ -122,7 +123,7 @@ fn encode_execute(batch: Batch) -> Vec<u8> {
         db: "prod".into(),
         batch: batch.build(),
     };
-    rmp_serde::to_vec_named(&req).unwrap()
+    wire_encode(&req).unwrap()
 }
 
 /// Block on an async setup future using a throwaway current-thread
@@ -141,7 +142,7 @@ fn main() {
     // -- ping: dispatch upper bound (decode + match + encode only).
     {
         let (handler, session) = setup_block_on(build_bare_handler());
-        let ping_bytes = rmp_serde::to_vec_named(&DbRequest::Ping).unwrap();
+        let ping_bytes = wire_encode(&DbRequest::Ping).unwrap();
         h.bench_async("db_handler/ping_inprocess", move || {
             let handler = handler.clone();
             let session = session.clone();
