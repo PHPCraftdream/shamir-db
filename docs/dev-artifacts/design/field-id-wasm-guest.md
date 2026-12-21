@@ -132,7 +132,7 @@ constants and import allowlist):
 | Import | Signature (memory ABI, same pattern as `db_execute`) | Semantics |
 |---|---|---|
 | `db_dictionary` | `(out_ptr, out_cap) -> len` | Snapshot of the function's repo dictionary: `DictionarySnapshot` bytes (§1). Backed server-side by the BatchOp-60 dump path (Read sufficient; §B.2). |
-| `db_touch_fields` | `(names_blob_ptr, len, out_ptr, out_cap) -> len` | §B.4 touch: names blob (length-prefixed UTF-8 list, deduplicated) → ids in request order. Server checks Write on the repo, quota, persistence-before-success; denial/second-miss fails closed. |
+| `db_touch_fields` | `(names_blob_ptr, len, out_ptr, out_cap) -> len` | §B.4 touch: `names_blob` is a MessagePack array of UTF-8 names (deduplicated); the reply is a `DictionarySnapshot` payload `{1: Inc, 2: W, 3: [[id, name], …]}` carrying the requested names' pairs in request order. Server checks Write on the repo, quota, persistence-before-success; denial/second-miss fails closed. |
 | `db_refresh` | `(since: u64, out_ptr, out_cap) -> len` | §B.3 refresh: entries with id > `since` in the live snapshot; Inc validated host-side against the live repo handle. |
 
 Notes:
@@ -156,6 +156,15 @@ Notes:
 - **Unknown incoming ids** (row body key not in the table): one
   `db_refresh` of the producing repo, retry the same buffered decode;
   still unknown → guest error. Never touch by id, never guess.
+- **Snapshot validation:** a refresh or touch snapshot with a different
+  incarnation, a regressed watermark or an id 0 is refused and never merged.
+- **`db_execute` request forms:** the import serves two request forms chosen
+  by disjoint key domains — the numeric `BatchRequest` (SDK guests: passed
+  to the gateway unchanged, and the reply is returned after strict
+  `BatchResponse` validation) and the strict named request (the in-process
+  `shamir` language guest, decoded strictly and lowered through the typed
+  builder and dictionary, the numeric reply raised back to the named guest
+  form).
 
 **Host plumbing:** the `DbGateway` trait gains three methods
 (`dictionary()`, `touch_fields()`, `refresh()`, async, same
@@ -196,10 +205,10 @@ Inside `shamir-lang`:
    (`FieldResolver`-based); nothing to change there beyond exposing the
    snapshot (§6).
 
-The host-side `db_execute` binding stays a byte passthrough
-(`bindings/db.rs:209-213`): the guest is now a numeric peer, so no
-translation, no sniffing, no fallback (§D acceptor rows go to zero for
-`db-body`/`native-db`).
+The host-side `db_execute` binding passes the numeric `BatchRequest`
+through unchanged (`bindings/db.rs:209-213`; the two request forms are in
+§2): a numeric guest is now a peer, so its request gets no translation
+and no fallback (§D acceptor rows go to zero for `db-body`/`native-db`).
 
 ## 4. Response path: numeric replies, WireFault, validators, stored calls
 
