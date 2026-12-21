@@ -73,9 +73,7 @@ async fn missing_row_and_missing_field_fail_closed_without_dependent_dispatch() 
     .unwrap();
     db.execute(
         super::support::DB_NAME,
-        &seed
-            .to_request_via_msgpack()
-            .expect("missing-field request"),
+        &seed.try_build().expect("missing-field request"),
     )
     .await
     .expect("seed row without referenced field");
@@ -153,9 +151,7 @@ async fn fresh_invocation_succeeds_after_a_reference_failure() {
     let response = db
         .execute(
             super::support::DB_NAME,
-            &check
-                .to_request_via_msgpack()
-                .expect("f64 verification request"),
+            &check.try_build().expect("f64 verification request"),
         )
         .await
         .expect("verify persisted float through native builder");

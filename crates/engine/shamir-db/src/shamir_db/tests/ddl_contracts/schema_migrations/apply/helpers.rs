@@ -179,7 +179,7 @@ pub(super) async fn run_apply_as(
         "apply",
         shamir_query_builder::apply_application_schema_migration(request),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute_as(actor, "testdb", &request).await?;
     Ok(super::super::helpers::reply_value(
         &response.results[&OpSlot(0)].records[0],

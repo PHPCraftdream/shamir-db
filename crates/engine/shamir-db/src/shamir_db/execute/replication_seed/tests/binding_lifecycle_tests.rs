@@ -62,7 +62,7 @@ pub(super) async fn seed_row(shamir: &ShamirDb, repo: &str) {
     )
     .expect("fixture insert build");
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 }
@@ -83,9 +83,7 @@ async fn read_users(shamir: &ShamirDb, db: &str, repo: &str) -> Result<QueryValu
         Query::with_repo(repo, "users").with_scope(std::rc::Rc::clone(&rs.resolver)),
     )
     .expect("fixture query build");
-    let resp = shamir
-        .execute(db, &b.to_request_via_msgpack().unwrap())
-        .await?;
+    let resp = shamir.execute(db, &b.try_build().unwrap()).await?;
     let Some(rec) = resp.results[&OpSlot(0)].records.first() else {
         // Zero rows: e.g. an unseeded repo's empty `users` table serves zero
         // rows and that is correct.
@@ -107,7 +105,7 @@ pub(super) async fn create_profile(shamir: &ShamirDb, profile: &str, repo: &str)
         ),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 }
@@ -120,7 +118,7 @@ async fn quarantine(shamir: &ShamirDb, sub: &str, profile: &str, repo: &str) {
     b.id(2);
     b.op("sub", subscription(sub, "tcp://peer:9000", "pub", profile));
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     shamir
@@ -165,10 +163,7 @@ async fn set_profile(
     b.try_op("alt", alter_subscription(sub).set_profile(profile))
         .expect("build op");
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
 }
 
@@ -187,7 +182,7 @@ async fn binding_profile_drop_keeps_bound_destination_blocked() {
     b.try_op("drp", drop_replication_profile("prof").hmac("x"))
         .unwrap();
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -208,7 +203,7 @@ async fn binding_set_profile_and_same_name_guards() {
     b.id(2);
     b.op("sub", subscription("sub", "tcp://peer:9000", "pub", "prof"));
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -255,7 +250,7 @@ async fn binding_set_profile_and_same_name_guards() {
         subscription("sub", "tcp://other:9000", "pub", "prof_equal"),
     );
     let err = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap_err();
     assert_eq!(err.code(), Some("already_exists"), "{err}");
@@ -283,7 +278,7 @@ async fn binding_profile_replacement_to_different_destinations_refused_while_ref
         ),
     );
     let err = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap_err();
     assert_eq!(err.code(), Some("binding_destination_mismatch"), "{err}");
@@ -312,7 +307,7 @@ async fn binding_profile_replacement_to_different_destinations_refused_while_ref
         ),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     assert!(read_users(&shamir, "testdb", "main").await.is_err());
@@ -340,7 +335,7 @@ async fn binding_terminal_flush_failure_keeps_prepublished_protection() {
         subscription("sub_side", "tcp://peer:9000", "pub", "prof_side"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -395,7 +390,7 @@ async fn binding_quarantined_destination_drop_rename_and_subscription_drop_refus
     b.try_op("drop", drop_subscription("sub").hmac("x"))
         .unwrap();
     let err = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap_err();
     // Round 6, traced: the DROP SUBSCRIPTION guard surfaces the DEDICATED
@@ -466,7 +461,7 @@ async fn binding_cascade_drop_repo_over_bound_destination_refused_and_intact() {
     b.id(2);
     b.op("sub", subscription("sub", "tcp://peer:9000", "pub", "prof"));
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -475,7 +470,7 @@ async fn binding_cascade_drop_repo_over_bound_destination_refused_and_intact() {
     b.try_op("drop", drop_repo("main").cascade().hmac("x"))
         .unwrap();
     let err = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap_err();
     // Round 6: the coded `replication_destination_bound` refusal names the
@@ -509,7 +504,7 @@ async fn binding_cascade_drop_db_over_bound_destination_refused_and_intact() {
     b.id(2);
     b.op("sub", subscription("sub", "tcp://peer:9000", "pub", "prof"));
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -518,7 +513,7 @@ async fn binding_cascade_drop_db_over_bound_destination_refused_and_intact() {
     b.try_op("drop", drop_db("testdb").cascade().hmac("x"))
         .unwrap();
     let err = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap_err();
     // Round 6: coded `replication_destination_bound`, blocker UNQUOTED.
@@ -576,7 +571,7 @@ async fn binding_pending_durable_barrier_survives_failed_flush_until_retry() {
     b.id(2);
     b.op("sub", subscription("sub", "tcp://peer:9000", "pub", "prof"));
     let err = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap_err();
     assert!(
@@ -624,7 +619,7 @@ async fn binding_pending_durable_barrier_survives_failed_flush_until_retry() {
     b.id(3);
     b.op("sub", subscription("sub", "tcp://peer:9000", "pub", "prof"));
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     let row = subscription_row(&shamir, "sub").await;
@@ -685,7 +680,7 @@ async fn binding_corrupted_profile_stream_refuses_creation_and_never_unblocks() 
         subscription("sub", "tcp://peer:9000", "pub", "corrupt"),
     );
     let err = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap_err();
     assert_eq!(err.code(), Some("seed_wrong_scope"), "{err}");
@@ -700,7 +695,7 @@ async fn binding_corrupted_profile_stream_refuses_creation_and_never_unblocks() 
         subscription("sub2", "tcp://peer:9000", "pub", "prof"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     shamir
@@ -805,7 +800,7 @@ async fn binding_cascade_interlock_serializes_create_and_never_partial_drops() {
     b.id(3);
     b.try_op("drop", drop_repo("main").cascade().hmac("x"))
         .unwrap();
-    let request = b.to_request_via_msgpack().expect("batch request encoding");
+    let request = b.try_build().expect("batch request encoding");
     let cascade_shamir = shamir.clone();
     let mut cascade = Box::pin(async move { cascade_shamir.execute("testdb", &request).await });
 
@@ -821,7 +816,7 @@ async fn binding_cascade_interlock_serializes_create_and_never_partial_drops() {
         ),
     );
     b.op("sub", subscription("sub", "tcp://peer:9000", "pub", "prof"));
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let create_shamir = shamir.clone();
     let mut create = Box::pin(async move { create_shamir.execute("testdb", &request).await });
 
@@ -899,7 +894,7 @@ async fn binding_pending_row_refuses_resume_with_typed_error() {
     b.op("sub", subscription("sub", "tcp://peer:9000", "pub", "prof"));
     assert!(
         shamir
-            .execute("testdb", &b.to_request_via_msgpack().unwrap())
+            .execute("testdb", &b.try_build().unwrap())
             .await
             .is_err(),
         "the injected flush fault must fail the creation at the pending barrier"
@@ -910,7 +905,7 @@ async fn binding_pending_row_refuses_resume_with_typed_error() {
     b.id(3);
     b.try_op("alt", alter_subscription("sub").resume()).unwrap();
     let err = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap_err();
     assert_eq!(err.code(), Some("pending_creation_barrier"), "{err}");
@@ -942,7 +937,7 @@ async fn binding_final_flip_flush_failure_never_makes_row_startable() {
     b.op("sub", subscription("sub", "tcp://peer:9000", "pub", "prof"));
     assert!(
         shamir
-            .execute("testdb", &b.to_request_via_msgpack().unwrap())
+            .execute("testdb", &b.try_build().unwrap())
             .await
             .is_err(),
         "the injected flip-flush fault must fail the creation batch"
@@ -972,7 +967,7 @@ async fn binding_final_flip_flush_failure_never_makes_row_startable() {
     b.id(3);
     b.op("sub", subscription("sub", "tcp://peer:9000", "pub", "prof"));
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     let row = subscription_row(&shamir, "sub").await;

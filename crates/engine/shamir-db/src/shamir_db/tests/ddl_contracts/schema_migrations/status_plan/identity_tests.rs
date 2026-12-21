@@ -67,7 +67,7 @@ async fn run_status_batch(
             },
         }),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = bounded(db.execute(database_name, &request)).await.unwrap();
     super::super::helpers::reply_value(&response.results[&OpSlot(0)].records[0])
 }

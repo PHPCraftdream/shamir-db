@@ -53,10 +53,7 @@ async fn insert_user(shamir: &ShamirDb, name: &str) {
     )
     .unwrap();
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 }
@@ -73,10 +70,7 @@ async fn run_changes_since(shamir: &ShamirDb, cursor: u64) -> QueryValue {
     b.id(2);
     b.changes_since("cs", ddl::changes_since(cursor));
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .expect("ChangesSince execute");
     let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {
@@ -248,10 +242,7 @@ async fn changes_since_denied_without_read() {
     );
     b.after(&chmod_h, &chown_h);
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -263,7 +254,7 @@ async fn changes_since_denied_without_read() {
         .execute_as(
             Actor::User(999),
             "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+            &b.try_build().expect("batch request encoding"),
         )
         .await
         .expect_err("User(999) must be denied ChangesSince");

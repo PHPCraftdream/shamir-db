@@ -49,10 +49,7 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
                 .tables(["items"]),
         );
         let resp = shamir
-            .execute(
-                "appdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("appdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
         // create_repo payload order: created_repo, created, existed
@@ -84,10 +81,7 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
         );
         b.scopes([scope.scope.clone()]);
         shamir
-            .execute(
-                "appdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("appdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
 
@@ -105,10 +99,7 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
                     .unwrap()]),
         );
         shamir
-            .execute(
-                "appdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("appdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
 
@@ -125,10 +116,7 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
         )
         .expect("insert build");
         let resp = shamir
-            .execute(
-                "appdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("appdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
         assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
@@ -154,10 +142,7 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
     b.id(5);
     b.describe_table("desc", ddl::describe_table("items").repo("hyrepo"));
     let resp = shamir
-        .execute(
-            "appdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("appdb", &b.try_build().expect("batch request encoding"))
         .await
         .expect("describe_table must succeed as a typed reply");
     let record = &resp.results[&OpSlot(0)].records[0];
@@ -213,10 +198,7 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
     )
     .expect("query build");
     let resp = shamir
-        .execute(
-            "appdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("appdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(
@@ -244,10 +226,7 @@ async fn hybrid_repo_persists_engine_and_path_in_system_store() {
     b.id(1);
     b.create_repo("cr", ddl::create_repo("hyrepo").engine("hybrid"));
     shamir
-        .execute(
-            "appdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("appdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 

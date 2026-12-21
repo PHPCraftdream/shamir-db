@@ -29,7 +29,7 @@ async fn create_publication_then_list_contains_it() {
         publication("pub_a").scope(repl_scope("app").repo("main").build()),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -40,7 +40,7 @@ async fn create_publication_then_list_contains_it() {
         publication("pub_a").scope(repl_scope("app").repo("main").build()),
     );
     let resp = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     // The creation reply echoes the name as its single scalar payload member.
@@ -95,7 +95,7 @@ async fn create_subscription_stores_fields_and_lists() {
         subscription("sub_a", "tcp://leader:9000", "pub_a", "profile_a"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -156,7 +156,7 @@ async fn alter_subscription_pause_resume_set_profile() {
         subscription("sub_a", "tcp://leader:9000", "pub_a", "profile_a"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -166,7 +166,7 @@ async fn alter_subscription_pause_resume_set_profile() {
     b.try_op("alt", alter_subscription("sub_a").pause())
         .unwrap();
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -180,7 +180,7 @@ async fn alter_subscription_pause_resume_set_profile() {
     b.try_op("alt", alter_subscription("sub_a").resume())
         .unwrap();
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -194,7 +194,7 @@ async fn alter_subscription_pause_resume_set_profile() {
     b.try_op("alt", alter_subscription("sub_a").set_profile("profile_b"))
         .unwrap();
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -223,7 +223,7 @@ async fn drop_publication_and_subscription_remove_from_list() {
         subscription("sub_a", "tcp://leader:9000", "pub_a", "profile_a"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -244,7 +244,7 @@ async fn drop_publication_and_subscription_remove_from_list() {
             .expect("drop subscription builder"),
     );
     let resp = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     // Scalar drop replies, declaration order: [name, existed].
@@ -290,7 +290,7 @@ async fn create_replication_profile_persists_streams() {
         ),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 

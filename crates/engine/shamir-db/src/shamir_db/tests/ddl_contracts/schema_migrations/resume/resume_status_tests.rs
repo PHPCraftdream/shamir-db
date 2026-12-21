@@ -23,7 +23,7 @@ use crate::shamir_db::system_store::JournalEventKind;
 async fn create_table(db: &crate::ShamirDb, name: &str) {
     let mut b = Batch::new();
     b.op("ct", ddl::create_table(name).build());
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     db.execute_as(super::helpers::OWNER, "testdb", &request)
         .await
         .unwrap();
@@ -60,7 +60,7 @@ async fn run_status_typed(
             },
         }),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db
         .execute_as(super::helpers::OWNER, "testdb", &request)
         .await
@@ -99,7 +99,7 @@ fn status_reports_in_doubt_reason_for_unresolved_migration() {
         db.execute_as(
             super::helpers::OWNER,
             "testdb",
-            &effect.to_request_via_msgpack().unwrap(),
+            &effect.try_build().unwrap(),
         )
         .await
         .unwrap();

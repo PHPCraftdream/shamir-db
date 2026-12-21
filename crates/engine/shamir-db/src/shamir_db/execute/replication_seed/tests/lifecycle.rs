@@ -57,14 +57,9 @@ pub(super) async fn home(complete: bool) -> ShamirDb {
             ReplMode::ReadOnly,
         ),
     );
-    home.execute(
-        "app",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    home.execute("app", &batch.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
     home
 }
 
@@ -72,14 +67,9 @@ async fn create(home: &ShamirDb) {
     let mut batch = Batch::new();
     batch.id(2);
     batch.op("sub", paused_subscription("sub", "peer", "pub", "prof"));
-    home.execute(
-        "app",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    home.execute("app", &batch.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 }
 
 /// Metadata refusals are observed through the real repository and catalogue;
@@ -335,12 +325,7 @@ async fn builder_result_record(home: &ShamirDb, alias: &str, op: BatchOp) -> Que
     let mut batch = Batch::new();
     batch.op(alias, op);
     let response = home
-        .execute(
-            "app",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
-        )
+        .execute("app", &batch.try_build().expect("batch request encoding"))
         .await
         .expect("builder batch executes");
     let result = response
@@ -466,12 +451,7 @@ async fn status_named_bytes_repository_row_side_by_side_with_list() {
     batch.id(7);
     batch.op("list", list_subscriptions());
     let list_response = home
-        .execute(
-            "app",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
-        )
+        .execute("app", &batch.try_build().expect("batch request encoding"))
         .await
         .expect("the named list arm carries its own typed id-11 receipt");
     let subscriptions =
@@ -576,12 +556,7 @@ async fn status_fallback_freezes_read_back_record_bytes() {
     batch.id(7);
     batch.op("list", list_subscriptions());
     let list_response = home
-        .execute(
-            "app",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
-        )
+        .execute("app", &batch.try_build().expect("batch request encoding"))
         .await
         .expect("the named list arm carries its own typed id-11 receipt");
     let subscriptions =
@@ -643,14 +618,9 @@ async fn status_multi_stream_emits_one_row_per_resolving_stream() {
     let mut batch = Batch::new();
     batch.id(2);
     batch.op("sub", paused_subscription("subm", "peer", "pub", "multi"));
-    home.execute(
-        "app",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    home.execute("app", &batch.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
     let envelope = numeric_status(&home).await;
     let [first, second] = envelope.subscriptions.as_slice() else {
         panic!(
@@ -752,9 +722,7 @@ async fn codec_record(
         .execute_with_admin_options(
             Actor::System,
             "app",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &batch.try_build().expect("batch request encoding"),
             AdminExecOptions {
                 policy: ExecPolicy::EMBEDDED,
                 repo_admin_observer: None,
@@ -976,9 +944,7 @@ async fn numeric_fallback_classifies_rows_and_refuses_unmodelled_records() {
             let mut batch = Batch::new();
             batch.id(9);
             batch.op("status", replication_status());
-            batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding")
+            batch.try_build().expect("batch request encoding")
         })
         .await
         .unwrap_err();

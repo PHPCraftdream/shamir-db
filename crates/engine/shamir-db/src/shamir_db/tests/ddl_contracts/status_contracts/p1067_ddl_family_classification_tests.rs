@@ -70,7 +70,7 @@ async fn setup_with_all_families() -> ShamirDb {
             .unwrap(),
     );
     b.scopes([scope.scope.clone()]);
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     shamir
         .execute("testdb", &req)
         .await
@@ -102,10 +102,7 @@ async fn p1067_drop_regular_classified_as_drop_hash_index() {
             .expect("build op"),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -143,10 +140,7 @@ async fn p1067_drop_unique_classified_as_drop_unique_hash_index() {
             .expect("build op"),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -186,10 +180,7 @@ async fn p1067_drop_sorted_classified_as_drop_sorted_index() {
             .expect("build op"),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -228,10 +219,7 @@ async fn p1067_drop_index2_classified_as_drop_index2() {
             .expect("build op"),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -271,10 +259,7 @@ async fn p1067_rename_regular_classified_as_rename_hash_index() {
             .request_id(op_id),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -310,10 +295,7 @@ async fn p1067_rename_unique_classified_as_rename_unique_hash_index() {
             .request_id(op_id),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -352,10 +334,7 @@ async fn p1067_rename_sorted_classified_as_rename_sorted_index() {
             .request_id(op_id),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -395,10 +374,7 @@ async fn p1067_rename_index2_classified_as_rename_index2() {
             .request_id(op_id),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -449,10 +425,7 @@ async fn p1067_sorted_drop_op_id_round_trips() {
             .expect("build op"),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     let result = &resp.results[&OpSlot(0)];
@@ -494,10 +467,7 @@ async fn p1067_sorted_rename_op_id_round_trips() {
             .request_id(client_supplied_id),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     let result = &resp.results[&OpSlot(0)];

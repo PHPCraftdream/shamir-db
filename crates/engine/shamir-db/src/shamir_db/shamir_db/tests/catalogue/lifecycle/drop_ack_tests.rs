@@ -56,9 +56,7 @@ async fn rv_db_55b0a5d9_admin_if_exists_second_drop_reports_false() {
     let resp = db
         .execute(
             "testdb",
-            &first
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &first.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -97,9 +95,7 @@ async fn rv_db_55b0a5d9_admin_if_exists_second_drop_reports_false() {
     let resp = db
         .execute(
             "testdb",
-            &second
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &second.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();

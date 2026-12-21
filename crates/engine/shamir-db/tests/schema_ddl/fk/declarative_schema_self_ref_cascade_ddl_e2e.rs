@@ -43,10 +43,7 @@ async fn exec_set_schema(
     b.scopes([scope.scope.clone()]);
     b.set_table_schema(alias, ddl::set_table_schema(table).rules(rules));
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .map_err(|e| e.to_string())?;
     Ok(crate::record_names::schema_mutation_receipt(
@@ -73,10 +70,7 @@ async fn exec_add_schema_rule(
     )
     .unwrap();
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .map_err(|e| e.to_string())?;
     Ok(crate::record_names::schema_mutation_receipt(
@@ -93,12 +87,9 @@ async fn setup() -> ShamirDb {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("main").tables(["employees"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Index on employees.id — the FK target field.
     let idx_scope = field_scope(&db, "testdb", "main", &["id"]).await;
@@ -112,12 +103,9 @@ async fn setup() -> ShamirDb {
             .build(idx_scope.resolver.as_ref())
             .expect("build create_index"),
     );
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     db
 }
@@ -229,12 +217,9 @@ async fn non_self_ref_cascade_still_accepted() {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("main").tables(["parent", "child"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Index on parent.id (FK target).
     let idx_scope = field_scope(&db, "testdb", "main", &["id"]).await;
@@ -248,12 +233,9 @@ async fn non_self_ref_cascade_still_accepted() {
             .build(idx_scope.resolver.as_ref())
             .expect("build create_index"),
     );
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     let result = exec_set_schema(
         &db,

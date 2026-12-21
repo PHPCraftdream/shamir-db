@@ -43,12 +43,9 @@ async fn setup() -> ShamirDb {
         "cr",
         ddl::create_repo("main").tables(["departments", "employees"]),
     );
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Index on departments.dept_id (FK target) + employees.dept_id (FK field).
     let idx_scope = field_scope(&db, "testdb", "main", &["dept_id"]).await;
@@ -69,12 +66,9 @@ async fn setup() -> ShamirDb {
             .build(idx_scope.resolver.as_ref())
             .expect("build create_index"),
     );
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Parent row.
     let mut b = Batch::new();
@@ -88,12 +82,9 @@ async fn setup() -> ShamirDb {
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     db
 }
@@ -118,10 +109,7 @@ async fn set_child_fk_schema(db: &ShamirDb, action: FkAction, nullable: bool) {
     b.scopes([scope.scope.clone()]);
     b.set_table_schema("ss", ddl::set_table_schema("employees").rules(rules));
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .expect("set_table_schema execute");
     // Surface a DDL-level rejection (e.g. fk_requires_index) loudly.
@@ -150,10 +138,7 @@ async fn insert_child_tx(db: &ShamirDb, dept_id: i64, name: &str) {
     )
     .unwrap();
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .expect("child insert execute");
     if let Some(ref tx) = resp.transaction {
@@ -179,10 +164,7 @@ async fn count_employees(db: &ShamirDb, dept_id: Option<i64>) -> usize {
     };
     b.try_query("q", q).unwrap();
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .expect("count query execute");
     resp.results[&OpSlot(0)].records.len()
@@ -208,12 +190,9 @@ async fn delete_parent(
         ),
     )
     .unwrap();
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .map_err(|e| e.to_string())
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -355,10 +334,7 @@ async fn drop_guard_refuses_referenced_parent() {
     // The drop must be refused with drop_refused_fk. The refusal surfaces as a
     // top-level Err from `execute` (a coded BatchError).
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .map_err(|e| e.to_string());
     let refused = format!("{resp:?}").contains("drop_refused_fk");

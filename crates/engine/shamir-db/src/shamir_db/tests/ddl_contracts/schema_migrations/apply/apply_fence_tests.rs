@@ -106,13 +106,9 @@ async fn a_held_fence_refuses_other_sessions_writes_ddl_and_calls_but_admits_rea
     // The target table exists before the fence, so the read probe succeeds.
     let mut setup = Batch::new();
     setup.op("ct", ddl::create_table("items_1").build());
-    db.execute_as(
-        super::helpers::OWNER,
-        "testdb",
-        &setup.to_request_via_msgpack().unwrap(),
-    )
-    .await
-    .unwrap();
+    db.execute_as(super::helpers::OWNER, "testdb", &setup.try_build().unwrap())
+        .await
+        .unwrap();
 
     // Hold the in-process maintenance fence exactly as a live apply does.
     db.hold_schema_migration_gate("testdb", 1);
@@ -155,11 +151,7 @@ async fn a_held_fence_refuses_other_sessions_writes_ddl_and_calls_but_admits_rea
         ("call", call_batch()),
     ] {
         let error = db
-            .execute_as(
-                super::helpers::OWNER,
-                "testdb",
-                &batch.to_request_via_msgpack().unwrap(),
-            )
+            .execute_as(super::helpers::OWNER, "testdb", &batch.try_build().unwrap())
             .await
             .expect_err(&format!("{alias} must be refused during the fence"));
         assert_code(error, "schema_migration_in_progress");
@@ -173,27 +165,23 @@ async fn a_held_fence_refuses_other_sessions_writes_ddl_and_calls_but_admits_rea
         Query::from("items_1").with_scope(std::rc::Rc::clone(&scope.resolver)),
     )
     .unwrap();
-    db.execute_as(
-        super::helpers::OWNER,
-        "testdb",
-        &read.to_request_via_msgpack().unwrap(),
-    )
-    .await
-    .expect("reads stay available during the fence");
+    db.execute_as(super::helpers::OWNER, "testdb", &read.try_build().unwrap())
+        .await
+        .expect("reads stay available during the fence");
 
     // Release: the same write is admitted, and so is the DDL.
     db.release_schema_migration_gate("testdb", 1);
     db.execute_as(
         super::helpers::OWNER,
         "testdb",
-        &write_batch().to_request_via_msgpack().unwrap(),
+        &write_batch().try_build().unwrap(),
     )
     .await
     .expect("the same write is admitted after the fence is released");
     db.execute_as(
         super::helpers::OWNER,
         "testdb",
-        &ddl_batch().to_request_via_msgpack().unwrap(),
+        &ddl_batch().try_build().unwrap(),
     )
     .await
     .expect("DDL is admitted after the fence is released");

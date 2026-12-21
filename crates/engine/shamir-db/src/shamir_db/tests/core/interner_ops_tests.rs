@@ -67,7 +67,7 @@ async fn run_one(
     let mut b = Batch::new();
     b.id(1);
     b.op("r", op);
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
     let QueryRecord::TypedReply(reply) = &resp.results[&OpSlot(0)].records[0] else {
         panic!("expected a typed reply record");
@@ -85,7 +85,7 @@ async fn registration_rejects_bad_names_and_limits_before_allocation() {
         let mut batch = Batch::new();
         batch.id(1);
         batch.op("touch", ddl::interner_touch(["prefix", rejected]));
-        let request = batch.to_request_via_msgpack().unwrap();
+        let request = batch.try_build().unwrap();
         let error = shamir.execute("testdb", &request).await.unwrap_err();
         assert!(error.to_string().contains("interner registration rejected"));
         let manager = shamir
@@ -105,7 +105,7 @@ async fn registration_rejects_bad_names_and_limits_before_allocation() {
     let mut batch = Batch::new();
     batch.id(1);
     batch.op("touch", ddl::interner_touch(["prefix", oversized.as_str()]));
-    let request = batch.to_request_via_msgpack().unwrap();
+    let request = batch.try_build().unwrap();
     let error = shamir.execute("testdb", &request).await.unwrap_err();
     assert!(error.to_string().contains("interner registration rejected"));
     let repo = shamir
@@ -125,7 +125,7 @@ async fn registration_rejects_bad_names_and_limits_before_allocation() {
         "touch",
         ddl::interner_touch(names.iter().map(String::as_str)),
     );
-    let request = batch.to_request_via_msgpack().unwrap();
+    let request = batch.try_build().unwrap();
     let error = shamir.execute("testdb", &request).await.unwrap_err();
     assert!(error.to_string().contains("interner registration rejected"));
     let repo = shamir
@@ -150,7 +150,7 @@ async fn registration_rejects_aggregate_bytes_before_allocation() {
         "touch",
         ddl::interner_touch(names.iter().map(String::as_str)),
     );
-    let request = batch.to_request_via_msgpack().unwrap();
+    let request = batch.try_build().unwrap();
     let error = shamir.execute("testdb", &request).await.unwrap_err();
     match error {
         crate::query::batch::BatchError::QueryError { message, .. } => {
@@ -188,7 +188,7 @@ async fn repo_registration_limits_are_load_bearing() {
         "touch",
         ddl::interner_touch(byte_names[..240].iter().map(String::as_str)),
     );
-    let request = batch.to_request_via_msgpack().unwrap();
+    let request = batch.try_build().unwrap();
     shamir.execute("testdb", &request).await.unwrap();
     let mut batch = Batch::new();
     batch.id(2);
@@ -196,7 +196,7 @@ async fn repo_registration_limits_are_load_bearing() {
         "touch",
         ddl::interner_touch(byte_names[240..].iter().map(String::as_str)),
     );
-    let request = batch.to_request_via_msgpack().unwrap();
+    let request = batch.try_build().unwrap();
     let error = shamir.execute("testdb", &request).await.unwrap_err();
     assert!(error.to_string().contains("interner_quota_exceeded"));
     let repo = shamir
@@ -252,9 +252,7 @@ async fn ordinary_response_never_contains_dictionary_entries() {
         .unwrap();
     let mut request = shamir_query_builder::batch::Batch::new();
     request.id(0);
-    let mut request = request
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let mut request = request.try_build().expect("batch request encoding");
     request.interner_epochs.insert("main".into(), 0);
 
     let response = shamir
@@ -283,9 +281,7 @@ async fn ordinary_response_stays_dictionary_free_with_store_read() {
         .unwrap();
     let mut batch = shamir_query_builder::batch::Batch::new();
     batch.id(0);
-    let mut request = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let mut request = batch.try_build().expect("batch request encoding");
     request.interner_epochs.insert("main".into(), 0);
     let response = shamir
         .execute_as(crate::access::Actor::User(99), "testdb", &request)
@@ -317,9 +313,7 @@ async fn rv_types_2eb39dfd_touch_quota_persists_prefix_without_rejected_id() {
         "touch",
         ddl::interner_touch(["accepted_prefix", "rejected_suffix"]),
     );
-    let request = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let request = batch.try_build().expect("batch request encoding");
     let error = shamir
         .execute("testdb", &request)
         .await

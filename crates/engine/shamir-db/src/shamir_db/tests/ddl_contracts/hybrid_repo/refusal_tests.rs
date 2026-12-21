@@ -32,10 +32,7 @@ async fn hybrid_repo_without_data_root_errors_clearly() {
     b.id(1);
     b.create_repo("cr", ddl::create_repo("hyrepo").engine("hybrid"));
     let result = shamir
-        .execute(
-            "appdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("appdb", &b.try_build().expect("batch request encoding"))
         .await;
 
     assert!(
@@ -69,10 +66,7 @@ async fn unsupported_engine_error_mentions_hybrid() {
     b.id(1);
     b.create_repo("cr", ddl::create_repo("badrepo").engine("bogus_engine"));
     let result = shamir
-        .execute(
-            "appdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("appdb", &b.try_build().expect("batch request encoding"))
         .await;
 
     assert!(result.is_err(), "unknown engine must be rejected");
@@ -114,10 +108,7 @@ async fn create_repo_with_explicit_path_is_rejected_not_silently_ignored() {
     });
     b.create_repo("cr", op);
     let result = shamir
-        .execute(
-            "appdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("appdb", &b.try_build().expect("batch request encoding"))
         .await;
 
     let err = result.expect_err(
@@ -155,10 +146,7 @@ async fn create_repo_without_path_still_succeeds() {
     b.id(1);
     b.create_repo("cr", ddl::create_repo("goodrepo").engine("in_memory"));
     let resp = shamir
-        .execute(
-            "appdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("appdb", &b.try_build().expect("batch request encoding"))
         .await
         .expect("CREATE REPO without .path(...) must still succeed");
 

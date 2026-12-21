@@ -62,7 +62,7 @@ async fn seed_record(shamir: &ShamirDb) {
         })
         .unwrap(),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     shamir.execute("testdb", &req).await.unwrap();
 }
 
@@ -82,7 +82,7 @@ async fn default_mode_allows_all_users() {
     let scope = items_scope(&shamir).await;
     b.scopes([scope.scope.clone()]);
     b.query("r", q!(scope.resolver.clone(); from items).unwrap());
-    let read_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let read_req = b.try_build().expect("batch request encoding");
 
     let denied = shamir
         .execute_as(Actor::User(99), "testdb", &read_req)
@@ -122,7 +122,7 @@ async fn default_mode_allows_all_users() {
         })
         .unwrap(),
     );
-    let ins_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let ins_req = b.try_build().expect("batch request encoding");
 
     let resp = shamir.execute_as(Actor::User(99), "testdb", &ins_req).await;
     assert!(
@@ -156,7 +156,7 @@ async fn restricted_table_owner_allowed_stranger_denied_read() {
     let scope = items_scope(&shamir).await;
     b.scopes([scope.scope.clone()]);
     b.query("r", q!(scope.resolver.clone(); from items).unwrap());
-    let read_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let read_req = b.try_build().expect("batch request encoding");
 
     // Owner User(1) reads successfully
     let resp = shamir.execute_as(Actor::User(1), "testdb", &read_req).await;
@@ -196,7 +196,7 @@ async fn restricted_table_stranger_denied_insert() {
         })
         .unwrap(),
     );
-    let ins_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let ins_req = b.try_build().expect("batch request encoding");
 
     // Owner can insert (0o750 → owner has rwx)
     let resp = shamir.execute_as(Actor::User(1), "testdb", &ins_req).await;
@@ -237,7 +237,7 @@ async fn restricted_table_stranger_denied_delete() {
         "d",
         q!(scope.resolver.clone(); delete from items where name == "widget").unwrap(),
     );
-    let del_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let del_req = b.try_build().expect("batch request encoding");
 
     // Stranger denied
     let err = shamir
@@ -276,7 +276,7 @@ async fn system_bypasses_restricted_table() {
     let scope = items_scope(&shamir).await;
     b.scopes([scope.scope.clone()]);
     b.query("r", q!(scope.resolver.clone(); from items).unwrap());
-    let read_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let read_req = b.try_build().expect("batch request encoding");
 
     // System always passes
     let resp = shamir.execute_as(Actor::System, "testdb", &read_req).await;
@@ -312,7 +312,7 @@ async fn tx_execute_as_enforces_table_acl() {
     let scope = items_scope(&shamir).await;
     b.scopes([scope.scope.clone()]);
     b.query("r", q!(scope.resolver.clone(); from items).unwrap());
-    let read_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let read_req = b.try_build().expect("batch request encoding");
 
     // Open an interactive tx as User(1) (owner) — should succeed
     let (mut tx_ok, _guard_ok, _) = shamir
@@ -446,9 +446,7 @@ async fn execute_as_denies_forbidden_table_inside_top_level_for_each() {
     let mut outer = Batch::new();
     outer.id(1);
     outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let result = shamir.execute_as(Actor::User(2), "testdb", &req).await;
     assert_unknown_table(
@@ -476,9 +474,7 @@ async fn execute_as_denies_forbidden_table_insert_inside_top_level_for_each() {
     let mut outer = Batch::new();
     outer.id(2);
     outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let result = shamir.execute_as(Actor::User(2), "testdb", &req).await;
     assert_access_denied(
@@ -504,9 +500,7 @@ async fn execute_as_denies_forbidden_table_inside_top_level_batch() {
     let mut outer = Batch::new();
     outer.id(3);
     outer.sub_batch_no_bind("sub", inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let result = shamir.execute_as(Actor::User(2), "testdb", &req).await;
     assert_unknown_table(
@@ -541,9 +535,7 @@ async fn execute_as_denies_forbidden_table_nested_batch_foreach_batch() {
     let mut outer = Batch::new();
     outer.id(4);
     outer.sub_batch_no_bind("outer_sub", outer_inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let result = shamir.execute_as(Actor::User(2), "testdb", &req).await;
     assert_unknown_table(
@@ -573,9 +565,7 @@ async fn execute_as_allows_permitted_table_inside_top_level_for_each() {
     let mut outer = Batch::new();
     outer.id(5);
     outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let result = shamir.execute_as(Actor::User(2), "testdb", &req).await;
     assert!(
@@ -598,9 +588,7 @@ async fn execute_as_allows_permitted_table_inside_top_level_batch() {
     let mut outer = Batch::new();
     outer.id(6);
     outer.sub_batch_no_bind("sub", inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let result = shamir.execute_as(Actor::User(2), "testdb", &req).await;
     assert!(
@@ -631,9 +619,7 @@ async fn execute_as_allows_permitted_table_nested_batch_foreach_batch() {
     let mut outer = Batch::new();
     outer.id(7);
     outer.sub_batch_no_bind("outer_sub", outer_inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let result = shamir.execute_as(Actor::User(2), "testdb", &req).await;
     assert!(
@@ -667,9 +653,7 @@ async fn tx_execute_as_denies_forbidden_table_inside_top_level_for_each() {
     let mut outer = Batch::new();
     outer.id(8);
     outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     // User(2) has no rights on `vault/secrets` (owner-only User(1)), but the
     // `vault` STORE itself is open (setup_with_secrets), so tx_begin_as
@@ -702,9 +686,7 @@ async fn tx_execute_as_denies_forbidden_table_inside_top_level_batch() {
     let mut outer = Batch::new();
     outer.id(9);
     outer.sub_batch_no_bind("sub", inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let (mut tx, _guard, _) = shamir
         .tx_begin_as(Actor::User(2), "testdb", "vault", "snapshot")
@@ -741,9 +723,7 @@ async fn tx_execute_as_denies_forbidden_table_nested_batch_foreach_batch() {
     let mut outer = Batch::new();
     outer.id(10);
     outer.sub_batch_no_bind("outer_sub", outer_inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let (mut tx, _guard, _) = shamir
         .tx_begin_as(Actor::User(2), "testdb", "vault", "snapshot")
@@ -773,9 +753,7 @@ async fn tx_execute_as_allows_permitted_table_inside_top_level_for_each() {
     let mut outer = Batch::new();
     outer.id(11);
     outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let (mut tx, _guard, _) = shamir
         .tx_begin_as(Actor::User(2), "testdb", "main", "snapshot")
@@ -805,9 +783,7 @@ async fn tx_execute_as_allows_permitted_table_inside_top_level_batch() {
     let mut outer = Batch::new();
     outer.id(12);
     outer.sub_batch_no_bind("sub", inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let (mut tx, _guard, _) = shamir
         .tx_begin_as(Actor::User(2), "testdb", "main", "snapshot")
@@ -845,9 +821,7 @@ async fn tx_execute_as_allows_permitted_table_nested_batch_foreach_batch() {
     let mut outer = Batch::new();
     outer.id(13);
     outer.sub_batch_no_bind("outer_sub", outer_inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let (mut tx, _guard, _) = shamir
         .tx_begin_as(Actor::User(2), "testdb", "main", "snapshot")
@@ -890,9 +864,7 @@ async fn execute_as_system_bypasses_nested_batch_foreach_on_forbidden_table() {
     let mut outer = Batch::new();
     outer.id(14);
     outer.sub_batch_no_bind("outer_sub", outer_inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let result = shamir.execute_as(Actor::System, "testdb", &req).await;
     assert!(
@@ -922,9 +894,7 @@ async fn tx_execute_as_system_bypasses_nested_batch_foreach_on_forbidden_table()
     let mut outer = Batch::new();
     outer.id(15);
     outer.sub_batch_no_bind("outer_sub", outer_inner_req);
-    let req = outer
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let req = outer.try_build().expect("batch request encoding");
 
     let (mut tx, _guard, _) = shamir
         .tx_begin_as(Actor::System, "testdb", "vault", "snapshot")

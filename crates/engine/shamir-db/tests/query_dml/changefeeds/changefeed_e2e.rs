@@ -46,10 +46,7 @@ async fn setup() -> ShamirDb {
             .tables(["users"]),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     shamir
@@ -74,9 +71,7 @@ async fn insert_alice(shamir: &ShamirDb) {
     shamir
         .execute(
             "testdb",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &batch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -103,9 +98,7 @@ async fn insert_user(shamir: &ShamirDb, name: &str) {
     shamir
         .execute(
             "testdb",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &batch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -164,9 +157,7 @@ async fn live_insert_update_delete_emit_expected_events() {
     shamir
         .execute(
             "testdb",
-            &ubatch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &ubatch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -199,9 +190,7 @@ async fn live_insert_update_delete_emit_expected_events() {
     shamir
         .execute(
             "testdb",
-            &dbatch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &dbatch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -390,9 +379,7 @@ async fn nontx_insert_user(shamir: &ShamirDb, name: &str, age: i64) {
     shamir
         .execute(
             "testdb",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &batch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -442,9 +429,7 @@ async fn nontx_insert_update_delete_emit_expected_events() {
     shamir
         .execute(
             "testdb",
-            &ubatch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &ubatch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -476,9 +461,7 @@ async fn nontx_insert_update_delete_emit_expected_events() {
     shamir
         .execute(
             "testdb",
-            &dbatch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &dbatch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -660,9 +643,7 @@ async fn nontx_update_batch_version_is_max_of_per_record_writes() {
     shamir
         .execute(
             "testdb",
-            &ubatch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &ubatch.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();

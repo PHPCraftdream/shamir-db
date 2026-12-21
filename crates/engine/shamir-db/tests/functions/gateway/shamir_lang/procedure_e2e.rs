@@ -32,10 +32,7 @@ async fn setup() -> ShamirDb {
             .tables(["people"]),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     shamir
@@ -136,10 +133,7 @@ async fn assert_people(db: &ShamirDb, expected: &[(i64, &str, &str)]) {
     )
     .unwrap();
     let response = db
-        .execute(
-            "testdb",
-            &read.to_request_via_msgpack().expect("people read request"),
-        )
+        .execute("testdb", &read.try_build().expect("people read request"))
         .await
         .expect("native builder read of persisted people");
     let rows = &response.results[&OpSlot(0)].records;
@@ -180,12 +174,9 @@ async fn seed_update_delete_rows(db: &ShamirDb) {
         scope.resolver.as_ref(),
     )
     .unwrap();
-    db.execute(
-        "testdb",
-        &seed.to_request_via_msgpack().expect("seed request"),
-    )
-    .await
-    .expect("seed update/delete rows");
+    db.execute("testdb", &seed.try_build().expect("seed request"))
+        .await
+        .expect("seed update/delete rows");
 }
 
 const UPDATE_SOURCE: &str = r#"@entry procedure p() -> i64 {
@@ -340,9 +331,7 @@ async fn update_delete_procedures_report_real_changed_and_removed_rows() {
     let native_update_response = shamir
         .execute(
             "testdb",
-            &native_update
-                .to_request_via_msgpack()
-                .expect("native update request"),
+            &native_update.try_build().expect("native update request"),
         )
         .await
         .expect("native update execution");
@@ -397,9 +386,7 @@ async fn update_delete_procedures_report_real_changed_and_removed_rows() {
     let native_delete_response = shamir
         .execute(
             "testdb",
-            &native_delete
-                .to_request_via_msgpack()
-                .expect("native delete request"),
+            &native_delete.try_build().expect("native delete request"),
         )
         .await
         .expect("native delete execution");

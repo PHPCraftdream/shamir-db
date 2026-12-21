@@ -41,12 +41,9 @@ async fn rv_db_b26124d9_rename_preserves_schema_catalogue_fields() {
             "ss",
             ddl::set_table_schema("items").repo("old").rules(rules),
         );
-        db.execute(
-            "before",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
+        db.execute("before", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap();
 
         let before = db
             .system_store()

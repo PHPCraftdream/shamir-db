@@ -90,10 +90,7 @@ async fn setup_with_secrets() -> ShamirDb {
             .tables(["secrets"]),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -125,12 +122,7 @@ async fn setup_with_secrets() -> ShamirDb {
     )
     .unwrap();
     shamir
-        .execute(
-            "testdb",
-            &seed
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
-        )
+        .execute("testdb", &seed.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 

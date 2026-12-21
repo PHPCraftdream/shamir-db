@@ -41,7 +41,7 @@ const RENAME_BOTH_PRESENT_EVIDENCE: &str = "operation 0 is unresolved after rest
 async fn create_table(db: &crate::ShamirDb, name: &str) {
     let mut b = Batch::new();
     b.op("ct", ddl::create_table(name).build());
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     db.execute_as(super::helpers::OWNER, "testdb", &request)
         .await
         .unwrap();
@@ -77,7 +77,7 @@ async fn run_status_typed(
             },
         }),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db
         .execute_as(super::helpers::OWNER, "testdb", &request)
         .await

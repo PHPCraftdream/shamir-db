@@ -23,22 +23,16 @@ async fn rename_function_folder_basic() {
     let mut b = Batch::new();
     b.id(1);
     b.create_function_folder("op", ddl::create_function_folder(["a", "b"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Rename ["a","b"] → ["a","c"].
     let mut b = Batch::new();
     b.id(2);
     b.rename_function_folder("op", ddl::rename_function_folder(["a", "b"], ["a", "c"]));
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     let rec = &resp.results[&OpSlot(0)].records[0];
@@ -82,23 +76,17 @@ async fn rename_function_folder_nested_rekeys_descendants() {
     let mut b = Batch::new();
     b.id(1);
     b.create_function_folder("op", ddl::create_function_folder(["a", "b", "c"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Rename ["a","b"] → ["a","x"].
     let mut b = Batch::new();
     b.id(2);
     b.rename_function_folder("op", ddl::rename_function_folder(["a", "b"], ["a", "x"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // a/x and a/x/c present, all a/b* gone, a remains.
     let folders = db.list_function_folders().await.unwrap();
@@ -150,7 +138,7 @@ async fn rename_function_folder_preserves_resource_meta() {
         .execute_as(
             user_actor.clone(),
             "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+            &b.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -166,7 +154,7 @@ async fn rename_function_folder_preserves_resource_meta() {
         .execute_as(
             user_actor.clone(),
             "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+            &b.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap();
@@ -198,10 +186,7 @@ async fn rename_function_folder_source_missing_errors() {
     b.id(2);
     b.rename_function_folder("op", ddl::rename_function_folder(["nope"], ["renamed"]));
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await;
     assert!(resp.is_err(), "renaming a non-existent folder must error");
     let err = resp.unwrap_err().to_string();
@@ -221,12 +206,9 @@ async fn rename_function_folder_destination_occupied_errors() {
         let mut b = Batch::new();
         b.id(1);
         b.create_function_folder("op", ddl::create_function_folder(path));
-        db.execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
+        db.execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap();
     }
 
     // Rename ["a","b"] → ["a","c"] — destination is taken.
@@ -234,10 +216,7 @@ async fn rename_function_folder_destination_occupied_errors() {
     b.id(2);
     b.rename_function_folder("op", ddl::rename_function_folder(["a", "b"], ["a", "c"]));
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await;
     assert!(
         resp.is_err(),
@@ -260,12 +239,9 @@ async fn rename_function_folder_destination_descendant_occupied_errors() {
         let mut b = Batch::new();
         b.id(1);
         b.create_function_folder("op", ddl::create_function_folder(path));
-        db.execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
+        db.execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap();
     }
 
     // Rename ["a","b"] → ["a","x"]: destination ["a","x"] already exists.
@@ -273,10 +249,7 @@ async fn rename_function_folder_destination_descendant_occupied_errors() {
     b.id(2);
     b.rename_function_folder("op", ddl::rename_function_folder(["a", "b"], ["a", "x"]));
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await;
     assert!(
         resp.is_err(),

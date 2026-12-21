@@ -183,7 +183,7 @@ fn insert_request(id: u64, record: QueryValue, scope: &RepoScope) -> BatchReques
     b.scopes([scope.scope.clone()]);
     b.try_insert("ins", insert("docs").row(d), scope.resolver.as_ref())
         .unwrap();
-    b.to_request_via_msgpack().expect("batch request encoding")
+    b.try_build().expect("batch request encoding")
 }
 
 /// Update the single `docs` row matched by `key`, applying `set`.
@@ -206,7 +206,7 @@ fn update_request(id: u64, key: &str, set: QueryValue, scope: &RepoScope) -> Bat
             .set(d),
     )
     .unwrap();
-    b.to_request_via_msgpack().expect("batch request encoding")
+    b.try_build().expect("batch request encoding")
 }
 
 /// Read all `docs` rows.
@@ -215,7 +215,7 @@ fn read_all_request(id: u64, scope: &RepoScope) -> BatchRequest {
     b.id(id);
     b.scopes([scope.scope.clone()]);
     b.query("all", Query::from("docs").unwrap_build());
-    b.to_request_via_msgpack().expect("batch request encoding")
+    b.try_build().expect("batch request encoding")
 }
 
 /// Read the single stored `docs` row back and compute its canonical content

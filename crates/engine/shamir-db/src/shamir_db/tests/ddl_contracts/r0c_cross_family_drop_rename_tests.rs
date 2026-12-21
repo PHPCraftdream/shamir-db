@@ -86,7 +86,7 @@ async fn drop_index_refuses_pre_existing_cross_family_collision() {
             .build()
             .expect("valid DROP INDEX operation"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
 
     let err = shamir
         .execute("testdb", &req)
@@ -216,7 +216,7 @@ async fn invalid_foreign_key_action_blocks_schema_rewrite_without_persisting() {
             .unwrap(),
     );
     assert!(db
-        .execute("testdb", &batch.to_request_via_msgpack().unwrap())
+        .execute("testdb", &batch.try_build().unwrap())
         .await
         .is_err());
     let after = db
@@ -290,9 +290,7 @@ async fn rv_db_9257b8e1_removing_missing_rule_keeps_schema_version() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let request = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let request = batch.try_build().expect("batch request encoding");
     let response = shamir.execute("testdb", &request).await.unwrap();
     let result = &response.results[&OpSlot(0)];
     let record = &result.records[0];

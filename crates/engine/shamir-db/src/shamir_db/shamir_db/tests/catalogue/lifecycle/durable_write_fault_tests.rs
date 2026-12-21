@@ -39,9 +39,7 @@ async fn rv_db_0486e3f9_database_chmod_sync_wal_fault_propagates() {
     let error = shamir
         .execute(
             "chmod_wal_fault",
-            &batch
-                .to_request_via_msgpack()
-                .expect("batch request encoding"),
+            &batch.try_build().expect("batch request encoding"),
         )
         .await
         .expect_err("database chmod must surface a failed durable catalogue write");
@@ -220,10 +218,7 @@ async fn rv_db_0486e3f9_replication_profile_create_flush_failure_propagates() {
         ),
     );
     let result = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await;
     assert!(
         result.is_err(),

@@ -72,10 +72,7 @@ async fn exec_set_schema(
     }
     b.set_table_schema(alias, builder);
     let resp = db
-        .execute(
-            db_name,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db_name, &b.try_build().expect("batch request encoding"))
         .await
         .map_err(|e| e.to_string())?;
     Ok(crate::record_names::schema_mutation_receipt(
@@ -107,10 +104,7 @@ async fn try_insert_tx(
     )
     .unwrap();
     let resp = db
-        .execute(
-            db_name,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db_name, &b.try_build().expect("batch request encoding"))
         .await
         .map_err(|e| e.to_string())?;
 
@@ -156,12 +150,9 @@ async fn seed_with_parent_index(db: &ShamirDb) {
         "cr",
         ddl::create_repo("main").tables(["departments", "employees"]),
     );
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Create an index on departments.dept_id.
     let idx_scope = field_scope(db, "testdb", "main", &["dept_id"]).await;
@@ -175,12 +166,9 @@ async fn seed_with_parent_index(db: &ShamirDb) {
             .build(idx_scope.resolver.as_ref())
             .expect("build create_index"),
     );
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Insert a parent row.
     let mut b = Batch::new();
@@ -197,12 +185,9 @@ async fn seed_with_parent_index(db: &ShamirDb) {
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -290,12 +275,9 @@ async fn fk_without_index_rejected_at_ddl() {
         "cr",
         ddl::create_repo("main").tables(["departments", "employees"]),
     );
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 
     // Try to set FK schema without an index on the parent field.
     let result = exec_set_schema(

@@ -54,7 +54,7 @@ async fn recreating_profile_with_different_scopes_keeps_original_binding() {
         subscription("sub_a", "tcp://leader:9000", "pub_a", "profile_a"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     shamir
@@ -75,7 +75,7 @@ async fn recreating_profile_with_different_scopes_keeps_original_binding() {
             .expect("drop replication profile builder"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -90,7 +90,7 @@ async fn recreating_profile_with_different_scopes_keeps_original_binding() {
         ),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .expect("recreating an UNREFERENCED profile with new scopes must succeed");
 
@@ -132,7 +132,7 @@ async fn recreating_profile_with_different_scopes_keeps_original_binding() {
     )
     .expect("fixture insert build");
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     let mut b = Batch::new();
@@ -144,7 +144,7 @@ async fn recreating_profile_with_different_scopes_keeps_original_binding() {
     )
     .expect("fixture query build");
     let resp = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     let served = crate::shamir_db::dict_scope::served_row(
@@ -166,7 +166,7 @@ async fn recreating_profile_with_different_scopes_keeps_original_binding() {
             .expect("drop replication profile builder"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     let mut b = Batch::new();
@@ -180,7 +180,7 @@ async fn recreating_profile_with_different_scopes_keeps_original_binding() {
         ),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     let outcome = shamir.read_changelog_bounded("testdb", "main", 0, 10).await;

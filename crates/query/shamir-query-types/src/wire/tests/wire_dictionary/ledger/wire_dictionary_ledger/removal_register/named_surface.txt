@@ -35,7 +35,7 @@
 acceptor	17
 emitter	18
 fixture	2
-selector	8
+selector	7
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
 [identities]
 acceptor	client-mux	SessionEnvelope	s2c	-	classify_frame	-	rust-mux	crates/client/shamir-client/src/client/session/mux/reader.rs	classify_frame	retired
@@ -119,7 +119,7 @@ fixture	ts-numeric-dial	DbResponse	s2c	-	-	default_named_request_bytes_unchanged
 selector	body-codec-enum	-	-	BodyCodec	-	-	every-dial	crates/query/shamir-query-types/src/wire/preflight/root_sniff.rs	pub enum BodyCodec	live
 selector	body-codec-header	-	-	parse_body_codec_header	-	-	http-rest	crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs	BodyCodecHeaderError	live
 selector	bridge-profile	-	-	BridgeProfile	-	-	subscription-bridge	crates/server/shamir-server/src/engine/subscriptions/core/bridge.rs	BridgeProfile	live
-selector	builder-msgpack-conversion	-	-	to_request_via_msgpack	-	-	builder-callers	crates/query/shamir-query-builder/src/batch/batch_refs.rs	to_request_via_msgpack	live
+selector	builder-msgpack-conversion	-	-	to_request_via_msgpack	-	-	builder-callers	crates/query/shamir-query-builder/src/batch/batch_refs.rs	to_request_via_msgpack	retired
 selector	client-dial-option	-	-	with_body_codec	-	-	rust-client	crates/client/shamir-client/src/client/session/options.rs	with_body_codec	live
 selector	cohort-selector	-	-	CohortSelector::DEFAULT	-	-	subscription-bridge	crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs	CohortSelector	live
 selector	http-header-knob	-	-	X-Shamir-Body-Codec	-	-	http-clients	crates/net/shamir-transport-http/src/gate.rs	X-Shamir-Body-Codec	retired

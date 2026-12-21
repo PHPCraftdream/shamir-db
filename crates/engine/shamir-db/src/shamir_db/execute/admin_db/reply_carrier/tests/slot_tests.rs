@@ -51,9 +51,7 @@ async fn home() -> ShamirDb {
 }
 
 fn request(batch: &Batch) -> crate::query::batch::BatchRequest {
-    batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding")
+    batch.try_build().expect("batch request encoding")
 }
 
 fn result_of(response: crate::query::batch::BatchResponse, slot: u64, alias: &str) -> QueryResult {
@@ -379,12 +377,7 @@ async fn nested_status_lowers_to_the_payload_map_not_the_outer_slot() {
     inner.op("status", ddl::replication_status());
     let mut outer = Batch::new();
     outer.id(6);
-    outer.sub_batch_no_bind(
-        "sub",
-        inner
-            .to_request_via_msgpack()
-            .expect("inner request encoding"),
-    );
+    outer.sub_batch_no_bind("sub", inner.try_build().expect("inner request encoding"));
 
     let result = execute_result(&home, &outer, 0, "sub", AdminReplyCodec::Numeric).await;
     assert!(

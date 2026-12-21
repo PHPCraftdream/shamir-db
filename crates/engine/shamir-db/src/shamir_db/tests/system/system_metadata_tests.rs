@@ -150,7 +150,7 @@ async fn read_count(shamir: &ShamirDb, db: &str, repo: &str, table: &str) -> usi
     b.id(1);
     b.try_query("q", Query::with_repo(repo, table))
         .expect("fixture query build");
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = shamir.execute(db, &req).await.unwrap();
     resp.results[&OpSlot(0)].records.len()
 }
@@ -221,7 +221,7 @@ async fn table_catalogue_survives_restart() {
             &*rs.resolver,
         )
         .expect("fixture insert build");
-        let ins = b.to_request_via_msgpack().expect("batch request encoding");
+        let ins = b.try_build().expect("batch request encoding");
         let resp = shamir.execute("production", &ins).await.unwrap();
         assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
@@ -289,7 +289,7 @@ async fn table_added_after_repo_survives_restart() {
             &*rs.resolver,
         )
         .expect("fixture insert build");
-        let ins = b.to_request_via_msgpack().expect("batch request encoding");
+        let ins = b.try_build().expect("batch request encoding");
         shamir.execute("production", &ins).await.unwrap();
     }
 

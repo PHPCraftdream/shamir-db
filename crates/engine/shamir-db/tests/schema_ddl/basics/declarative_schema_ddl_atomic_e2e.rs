@@ -92,10 +92,7 @@ async fn exec_set_schema(
     }
     b.set_table_schema(alias, builder);
     let resp = db
-        .execute(
-            db_name,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db_name, &b.try_build().expect("batch request encoding"))
         .await
         .expect("set_table_schema should succeed");
     crate::record_names::schema_mutation_receipt(&resp.results[&OpSlot(0)].records[0])
@@ -111,10 +108,7 @@ async fn read_schema(
     b.id(1);
     b.get_table_schema("gs", ddl::get_table_schema(table));
     let resp = db
-        .execute(
-            db_name,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute(db_name, &b.try_build().expect("batch request encoding"))
         .await
         .expect("get_table_schema should succeed");
     crate::record_names::schema_get_receipt(&resp.results[&OpSlot(0)].records[0])
@@ -125,12 +119,9 @@ async fn setup(db: &ShamirDb) {
     let mut b = Batch::new();
     b.id(1);
     b.create_repo("cr", ddl::create_repo("main").tables(["users"]));
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -171,10 +162,7 @@ async fn bad_type_tag_set_table_schema_leaves_catalogue_unchanged() {
             .expect("build field rule")]),
     );
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await;
     assert!(resp.is_err(), "bad type tag should error");
     let err = resp.unwrap_err().to_string();
@@ -235,10 +223,7 @@ async fn bad_type_tag_add_schema_rule_leaves_catalogue_unchanged() {
     )
     .unwrap();
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await;
     assert!(resp.is_err(), "bad type tag should error");
     let err = resp.unwrap_err().to_string();
@@ -307,10 +292,7 @@ async fn garbled_array_of_surfaces_as_ddl_error_and_leaves_catalogue_unchanged()
             .expect("build field rule")]),
     );
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await;
     assert!(resp.is_err(), "garbled array_of should error");
     let err = resp.unwrap_err().to_string();

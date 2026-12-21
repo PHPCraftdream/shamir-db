@@ -65,7 +65,7 @@ async fn seed_row(shamir: &ShamirDb) {
     b.scopes([rs.scope]);
     let ins = insert("users").row(doc! { "name" => "Alice", "age" => 30 });
     b.insert("ins", ins.build(&*rs.resolver).unwrap());
-    let req = b.to_request_via_msgpack().unwrap();
+    let req = b.try_build().unwrap();
     shamir.execute("testdb", &req).await.unwrap();
 }
 
@@ -79,9 +79,7 @@ async fn read_users(shamir: &ShamirDb, repo: &str) -> Result<BatchResponse, Batc
     b.scopes([rs.scope]);
     let q = Query::with_repo(repo, "users").with_scope(rs.resolver);
     b.query("r", q.unwrap_build());
-    shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
-        .await
+    shamir.execute("testdb", &b.try_build().unwrap()).await
 }
 
 /// Create a Pull profile + ACTIVE subscription covering the `testdb`
@@ -101,7 +99,7 @@ async fn quarantine_repos(shamir: &ShamirDb, sub: &str, profile: &str, repos: &[
     b.op("profile", builder);
     b.op("sub", subscription(sub, "tcp://peer:9000", "pub", profile));
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     shamir
@@ -124,9 +122,7 @@ async fn resume_subscription(
     let mut b = Batch::new();
     b.id(id);
     b.try_op("alt", alter_subscription(sub).resume()).unwrap();
-    shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
-        .await
+    shamir.execute("testdb", &b.try_build().unwrap()).await
 }
 
 /// Admin `ALTER SUBSCRIPTION ... PAUSE` through the batch path.
@@ -138,9 +134,7 @@ async fn pause_subscription(
     let mut b = Batch::new();
     b.id(id);
     b.try_op("alt", alter_subscription(sub).pause()).unwrap();
-    shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
-        .await
+    shamir.execute("testdb", &b.try_build().unwrap()).await
 }
 
 /// Reads succeed before quarantine; SELECT fails with "resync_required"
@@ -235,7 +229,7 @@ async fn t4_every_admin_action_including_drop_is_refused_while_quarantined() {
     b.try_op("drop", drop_subscription("sub").hmac("test-hmac"))
         .unwrap();
     let err = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap_err();
     assert_eq!(
@@ -272,7 +266,7 @@ async fn t5_healthy_and_non_replicated_repos_unaffected() {
         subscription("sub_side", "tcp://peer:9000", "pub", "prof_side"),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
     assert!(read_users(&shamir, "side").await.is_ok());
@@ -320,7 +314,7 @@ async fn t6_quarantine_survives_restart() {
         b.try_op("drop", drop_subscription("sub").hmac("test-hmac"))
             .unwrap();
         let err = shamir
-            .execute("testdb", &b.to_request_via_msgpack().unwrap())
+            .execute("testdb", &b.try_build().unwrap())
             .await
             .unwrap_err();
         assert_eq!(
@@ -375,7 +369,7 @@ async fn t8_temporal_as_of_read_refused_while_quarantined() {
     b.id(8);
     let q = Query::with_repo("main", "users").as_of_version(1);
     b.query("r", q.unwrap_build());
-    let req = b.to_request_via_msgpack().unwrap();
+    let req = b.try_build().unwrap();
     let Err(err) = shamir.execute("testdb", &req).await else {
         panic!("temporal AsOf read of a quarantined repo must be refused");
     };
@@ -452,7 +446,7 @@ async fn t10_tx_reads_refused_while_quarantined() {
     let mut b = Batch::new();
     b.id(10);
     b.query("r", Query::with_repo("main", "users").unwrap_build());
-    let pre_req = b.to_request_via_msgpack().unwrap();
+    let pre_req = b.try_build().unwrap();
     let Err(err) = shamir.tx_execute("testdb", &pre_req, &mut tx).await else {
         panic!("tx_execute on a quarantined repo must be refused");
     };
@@ -464,9 +458,7 @@ async fn t10_tx_reads_refused_while_quarantined() {
     let mut b_side = Batch::new();
     b_side.id(11);
     b_side.query("r", Query::with_repo("side", "users").unwrap_build());
-    let side_req = b_side
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let side_req = b_side.try_build().expect("batch request encoding");
     shamir
         .tx_execute("testdb", &side_req, &mut tx_side)
         .await
@@ -839,7 +831,7 @@ async fn t14_bound_destination_stays_refused_after_profile_drop_and_reopen() {
         b.try_op("drp", drop_replication_profile("prof").hmac("test-hmac"))
             .unwrap();
         shamir
-            .execute("testdb", &b.to_request_via_msgpack().unwrap())
+            .execute("testdb", &b.try_build().unwrap())
             .await
             .unwrap();
 

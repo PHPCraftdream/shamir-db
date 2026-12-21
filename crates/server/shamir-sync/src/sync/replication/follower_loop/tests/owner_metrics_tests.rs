@@ -550,7 +550,7 @@ async fn supervisor_source_recreation_counts_only_factory_restarts() {
         .execute(
             DB,
             &catalogue
-                .to_request_via_msgpack()
+                .try_build()
                 .expect("encode source recreation catalogue"),
         )
         .await

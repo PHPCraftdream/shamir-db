@@ -39,14 +39,9 @@ async fn quarantined_source() -> (ShamirDb, InProcessReplSource) {
             "prof_retry",
         ),
     );
-    db.execute(
-        "app",
-        &batch
-            .to_request_via_msgpack()
-            .expect("batch request encoding"),
-    )
-    .await
-    .unwrap();
+    db.execute("app", &batch.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
     (db, source)
 }
 

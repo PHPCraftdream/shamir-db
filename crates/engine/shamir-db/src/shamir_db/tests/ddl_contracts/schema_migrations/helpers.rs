@@ -576,7 +576,7 @@ pub(super) async fn run_status(
             target: target(identity),
         }),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute(database, &request).await?;
     Ok(reply_value(&response.results[&OpSlot(0)].records[0]))
 }
@@ -598,7 +598,7 @@ pub(super) async fn run_plan(
             migrations,
         }),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute(database, &request).await?;
     Ok(reply_value(&response.results[&OpSlot(0)].records[0]))
 }
@@ -622,7 +622,7 @@ pub(super) async fn run_apply(
             migration,
         }),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute_as(OWNER, database, &request).await?;
     Ok(reply_value(&response.results[&OpSlot(0)].records[0]))
 }
@@ -638,7 +638,7 @@ pub(super) async fn run_admin_op(
 ) -> Result<QueryValue, BatchError> {
     let mut b = Batch::new();
     b.op(alias, op);
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute(session, &request).await?;
     Ok(reply_value(&response.results[&OpSlot(0)].records[0]))
 }

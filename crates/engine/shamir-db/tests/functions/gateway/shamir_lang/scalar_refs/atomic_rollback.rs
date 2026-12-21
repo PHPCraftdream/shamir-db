@@ -76,9 +76,7 @@ async fn add_unique_code_index(db: &shamir_db::ShamirDb) {
     );
     db.execute(
         super::support::DB_NAME,
-        &batch
-            .to_request_via_msgpack()
-            .expect("unique index request"),
+        &batch.try_build().expect("unique index request"),
     )
     .await
     .expect("create unique index for rollback fixture");
@@ -96,9 +94,7 @@ async fn add_unique_code_index(db: &shamir_db::ShamirDb) {
     );
     db.execute(
         super::support::DB_NAME,
-        &schema
-            .to_request_via_msgpack()
-            .expect("unique code schema request"),
+        &schema.try_build().expect("unique code schema request"),
     )
     .await
     .expect("set unique schema rule for rollback fixture");
@@ -114,7 +110,7 @@ async fn add_unique_code_index(db: &shamir_db::ShamirDb) {
     .unwrap();
     db.execute(
         super::support::DB_NAME,
-        &seed.to_request_via_msgpack().expect("unique seed request"),
+        &seed.try_build().expect("unique seed request"),
     )
     .await
     .expect("seed existing unique value");
@@ -146,9 +142,7 @@ async fn unique_violation_rolls_back_prior_transactional_insert() {
     let response = db
         .execute(
             super::support::DB_NAME,
-            &verify
-                .to_request_via_msgpack()
-                .expect("verify unique rollback request"),
+            &verify.try_build().expect("verify unique rollback request"),
         )
         .await
         .expect("native builder verification after unique violation");
@@ -212,9 +206,7 @@ async fn successful_transactional_execute_commits_every_insert() {
     let response = db
         .execute(
             super::support::DB_NAME,
-            &verify
-                .to_request_via_msgpack()
-                .expect("verify committed rows request"),
+            &verify.try_build().expect("verify committed rows request"),
         )
         .await
         .expect("native builder verification of committed sink row");

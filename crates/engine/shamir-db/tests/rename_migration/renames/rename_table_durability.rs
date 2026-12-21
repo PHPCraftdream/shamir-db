@@ -73,10 +73,7 @@ async fn rename_populated_survives_cold_restart() {
         b.id(1);
         b.create_repo("cr", ddl::create_repo("main").tables(["users"]));
         shamir
-            .execute(
-                "appdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("appdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
         // The repo handle must exist before interning fields and stamping
@@ -96,10 +93,7 @@ async fn rename_populated_survives_cold_restart() {
                     .unwrap(),
             );
             shamir
-                .execute(
-                    "appdb",
-                    &b.to_request_via_msgpack().expect("batch request encoding"),
-                )
+                .execute("appdb", &b.try_build().expect("batch request encoding"))
                 .await
                 .unwrap();
         }
@@ -109,10 +103,7 @@ async fn rename_populated_survives_cold_restart() {
         b.id(3);
         b.rename_table("rn", ddl::rename_table("users", "people").repo("main"));
         let resp = shamir
-            .execute(
-                "appdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("appdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
         assert_eq!(
@@ -130,10 +121,7 @@ async fn rename_populated_survives_cold_restart() {
         )
         .unwrap();
         let resp = shamir
-            .execute(
-                "appdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("appdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
         assert_eq!(
@@ -157,10 +145,7 @@ async fn rename_populated_survives_cold_restart() {
     )
     .unwrap();
     let resp = shamir
-        .execute(
-            "appdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("appdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     let records = &resp.results[&OpSlot(0)].records;
@@ -191,10 +176,7 @@ async fn rename_populated_survives_cold_restart() {
     )
     .unwrap();
     let result = shamir
-        .execute(
-            "appdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("appdb", &b.try_build().expect("batch request encoding"))
         .await;
     assert!(
         result.is_err(),

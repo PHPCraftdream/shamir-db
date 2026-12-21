@@ -78,10 +78,7 @@ async fn get_buffer_config_returns_null_when_unset() {
     b.id(1);
     b.get_buffer_config("cfg", ddl::get_buffer_config("users").repo("main"));
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -114,10 +111,7 @@ async fn set_then_get_buffer_config_via_ddl() {
     // config; the persisted read below confirms the same state.
     let set_receipt = buffer_receipt(
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap_or_else(|e| panic!("the SET must succeed and echo its receipt: {e}")),
         0,
@@ -133,10 +127,7 @@ async fn set_then_get_buffer_config_via_ddl() {
     b.get_buffer_config("after", ddl::get_buffer_config("users").repo("main"));
     let get_receipt = buffer_receipt(
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap_or_else(|e| panic!("the GET must succeed and echo its receipt: {e}")),
         0,
@@ -159,10 +150,7 @@ async fn alter_buffer_config_partial_update_via_ddl() {
     // The seed answers with its typed receipt (post-mutation config).
     let seed_receipt = buffer_receipt(
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap_or_else(|e| panic!("the SET must succeed and echo its receipt: {e}")),
         0,
@@ -189,10 +177,7 @@ async fn alter_buffer_config_partial_update_via_ddl() {
     // ALTER echoes the post-mutation config in its typed receipt.
     let alter_receipt = buffer_receipt(
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap_or_else(|e| panic!("the ALTER must succeed and echo its receipt: {e}")),
         0,
@@ -204,10 +189,7 @@ async fn alter_buffer_config_partial_update_via_ddl() {
     b.get_buffer_config("after", ddl::get_buffer_config("users").repo("main"));
     let get_receipt = buffer_receipt(
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap_or_else(|e| panic!("the GET must succeed and echo its receipt: {e}")),
         0,
@@ -252,10 +234,7 @@ async fn alter_with_omitted_ttl_keeps_existing_ttl() {
     // The seed answers with its typed receipt (post-mutation config).
     let seed_receipt = buffer_receipt(
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap_or_else(|e| panic!("the SET must succeed and echo its receipt: {e}")),
         0,
@@ -277,10 +256,7 @@ async fn alter_with_omitted_ttl_keeps_existing_ttl() {
     );
     let alter_receipt = buffer_receipt(
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap_or_else(|e| panic!("the ALTER must succeed and echo its receipt: {e}")),
         0,
@@ -329,10 +305,7 @@ async fn alter_starts_from_default_when_no_prior_config() {
     );
     let alter_receipt = buffer_receipt(
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap_or_else(|e| panic!("the ALTER must succeed and echo its receipt: {e}")),
         0,
@@ -376,10 +349,7 @@ async fn set_buffer_config_persists_into_info_store() {
     // The seed answers with its typed receipt (post-mutation config).
     let seed_receipt = buffer_receipt(
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap_or_else(|e| panic!("the SET must succeed and echo its receipt: {e}")),
         0,
@@ -391,10 +361,7 @@ async fn set_buffer_config_persists_into_info_store() {
     b.get_buffer_config("get", ddl::get_buffer_config("users").repo("main"));
     let get_receipt = buffer_receipt(
         shamir
-            .execute(
-                "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap_or_else(|e| panic!("the GET must succeed and echo its receipt: {e}")),
         0,
@@ -412,10 +379,7 @@ async fn get_unknown_table_errors_cleanly() {
     b.id(1);
     b.get_buffer_config("get", ddl::get_buffer_config("nonexistent").repo("main"));
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await;
 
     // Resolver/executor error surfaces -- the batch as a whole

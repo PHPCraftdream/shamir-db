@@ -43,10 +43,7 @@ async fn hybrid_repo_validator_genuinely_enforces_post_restart() {
                 .tables(["items"]),
         );
         shamir
-            .execute(
-                "appdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("appdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
 
@@ -64,10 +61,7 @@ async fn hybrid_repo_validator_genuinely_enforces_post_restart() {
                     .unwrap()]),
         );
         shamir
-            .execute(
-                "appdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
-            )
+            .execute("appdb", &b.try_build().expect("batch request encoding"))
             .await
             .unwrap();
     }
@@ -105,10 +99,7 @@ async fn hybrid_repo_validator_genuinely_enforces_post_restart() {
     )
     .expect("insert build");
     let bad_result = shamir
-        .execute(
-            "appdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("appdb", &b.try_build().expect("batch request encoding"))
         .await;
     assert!(
         bad_result.is_err(),
@@ -139,10 +130,7 @@ async fn hybrid_repo_validator_genuinely_enforces_post_restart() {
     )
     .expect("insert build");
     let resp = shamir
-        .execute(
-            "appdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("appdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(

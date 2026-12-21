@@ -35,7 +35,7 @@ async fn drop_unique_index_via_catalog_resolution() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req)
             .await
             .expect("create unique index");
@@ -52,7 +52,7 @@ async fn drop_unique_index_via_catalog_resolution() {
                 .build()
                 .expect("build op"),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop");
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
@@ -90,7 +90,7 @@ async fn drop_regular_index_via_catalog_resolution() {
                 .build(scope.resolver.as_ref())
                 .unwrap(), // unique defaults to false
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req)
             .await
             .expect("create regular index");
@@ -107,7 +107,7 @@ async fn drop_regular_index_via_catalog_resolution() {
                 .build()
                 .expect("build op"),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop");
         crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 1)
     };
@@ -147,7 +147,7 @@ async fn drop_unique_index_via_catalog_resolution_if_exists() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req)
             .await
             .expect("create unique index");
@@ -166,7 +166,7 @@ async fn drop_unique_index_via_catalog_resolution_if_exists() {
                 .build()
                 .expect("build op"),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         let resp = db
             .execute("testdb", &req)
             .await
@@ -204,7 +204,7 @@ async fn drop_regular_index_via_catalog_resolution_if_exists() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req)
             .await
             .expect("create regular index");
@@ -223,7 +223,7 @@ async fn drop_regular_index_via_catalog_resolution_if_exists() {
                 .build()
                 .expect("build op"),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         let resp = db
             .execute("testdb", &req)
             .await
@@ -262,7 +262,7 @@ async fn ddl_op_kind_reflects_true_family_unique_index() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req)
             .await
             .expect("create unique index");
@@ -279,7 +279,7 @@ async fn ddl_op_kind_reflects_true_family_unique_index() {
                 .build()
                 .expect("build op"),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop");
         resp.results[&OpSlot(0)].op_id.expect("op_id must be set")
     };
@@ -330,7 +330,7 @@ async fn ddl_op_kind_reflects_true_family_regular_index() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req)
             .await
             .expect("create regular index");
@@ -347,7 +347,7 @@ async fn ddl_op_kind_reflects_true_family_regular_index() {
                 .build()
                 .expect("build op"),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop");
         resp.results[&OpSlot(0)].op_id.expect("op_id must be set")
     };
@@ -401,7 +401,7 @@ async fn ddl_op_kind_reflects_index2_family() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req)
             .await
             .expect("create functional index");
@@ -418,7 +418,7 @@ async fn ddl_op_kind_reflects_index2_family() {
                 .build()
                 .expect("build op"),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         let resp = db.execute("testdb", &req).await.expect("drop");
         resp.results[&OpSlot(0)].op_id.expect("op_id must be set")
     };
@@ -478,7 +478,7 @@ async fn drop_index_refuses_genuine_cross_family_collision() {
                 .build(scope.resolver.as_ref())
                 .unwrap(),
         );
-        let req = b.to_request_via_msgpack().expect("batch request encoding");
+        let req = b.try_build().expect("batch request encoding");
         db.execute("testdb", &req)
             .await
             .expect("create regular index");
@@ -520,7 +520,7 @@ async fn drop_index_refuses_genuine_cross_family_collision() {
             .build()
             .expect("build op"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &req).await.unwrap_err();
     assert_eq!(
         err.code(),
@@ -549,7 +549,7 @@ async fn drop_index_missing_without_if_exists_returns_error() {
             .build()
             .expect("build op"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = db.execute("testdb", &req).await.unwrap_err();
 
     assert_eq!(
@@ -579,7 +579,7 @@ async fn drop_index_missing_with_if_exists_returns_existed_false() {
             .build()
             .expect("build op"),
     );
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = db
         .execute("testdb", &req)
         .await

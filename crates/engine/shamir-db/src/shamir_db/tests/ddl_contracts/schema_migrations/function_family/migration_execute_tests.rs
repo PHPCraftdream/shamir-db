@@ -84,7 +84,7 @@ async fn concurrent_migration_start_rejects_duplicate_source() {
                     .hmac("x"),
             )
             .unwrap();
-        batch.to_request_via_msgpack().unwrap()
+        batch.try_build().unwrap()
     };
     let a = make_request("cold_a");
     let b = make_request("cold_b");
@@ -112,7 +112,7 @@ async fn migration_identity_is_database_scoped() {
             shamir_query_builder::ddl::start_migration("users", "cold", "in_memory").hmac("x"),
         )
         .unwrap();
-    let request = batch.to_request_via_msgpack().unwrap();
+    let request = batch.try_build().unwrap();
     shamir.execute("testdb", &request).await.unwrap();
     shamir.execute("otherdb", &request).await.unwrap();
     assert!(shamir.execute("testdb", &request).await.is_err());
@@ -144,7 +144,7 @@ async fn test_migration_lifecycle_in_memory() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let seed = b.to_request_via_msgpack().unwrap();
+    let seed = b.try_build().unwrap();
     shamir.execute("testdb", &seed).await.unwrap();
 
     // Start migration: users from main -> cold (in_memory)
@@ -156,7 +156,7 @@ async fn test_migration_lifecycle_in_memory() {
         ddl::start_migration("users", "cold", "in_memory").hmac("x"),
     )
     .unwrap();
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
     let mig_result = &resp.results[&OpSlot(0)].records[0];
     // Declaration order: [migration_id, phase, table, src_repo, dst_repo,
@@ -169,7 +169,7 @@ async fn test_migration_lifecycle_in_memory() {
     b.id(2);
     b.scopes([scope.scope.clone()]);
     b.migration_status("s", ddl::migration_status(&migration_id));
-    let status_req = b.to_request_via_msgpack().unwrap();
+    let status_req = b.try_build().unwrap();
     let status_resp = shamir.execute("testdb", &status_req).await.unwrap();
     let status = &status_resp.results[&OpSlot(0)].records[0];
     // Declaration order: [..., phase=1, ..., records_copied=8, shadow_lag=9].
@@ -182,7 +182,7 @@ async fn test_migration_lifecycle_in_memory() {
     b.scopes([scope.scope.clone()]);
     b.try_op("c", ddl::commit_migration(&migration_id).hmac("x"))
         .expect("build op");
-    let commit_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let commit_req = b.try_build().expect("batch request encoding");
     let commit_resp = shamir.execute("testdb", &commit_req).await.unwrap();
     let commit = &commit_resp.results[&OpSlot(0)].records[0];
     // Declaration order: [migration_id, phase, tail_drained, src_records,
@@ -200,7 +200,7 @@ async fn test_migration_lifecycle_in_memory() {
         Query::with_repo("cold", "users").with_scope(scope.resolver.clone()),
     )
     .expect("query build");
-    let read_req = b.to_request_via_msgpack().unwrap();
+    let read_req = b.try_build().unwrap();
     let read_resp = shamir.execute("testdb", &read_req).await.unwrap();
     assert_eq!(read_resp.results[&OpSlot(0)].records.len(), 3);
 }
@@ -225,7 +225,7 @@ async fn test_migration_rollback() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let seed = b.to_request_via_msgpack().unwrap();
+    let seed = b.try_build().unwrap();
     shamir.execute("testdb", &seed).await.unwrap();
 
     // Start migration
@@ -237,7 +237,7 @@ async fn test_migration_rollback() {
         ddl::start_migration("users", "rollback_dst", "in_memory").hmac("x"),
     )
     .unwrap();
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
     let migration_id = reply_str(&resp.results[&OpSlot(0)].records[0], 0).unwrap();
 
@@ -247,7 +247,7 @@ async fn test_migration_rollback() {
     b.scopes([scope.scope.clone()]);
     b.try_op("r", ddl::rollback_migration(&migration_id).hmac("x"))
         .expect("build op");
-    let rb_req = b.to_request_via_msgpack().expect("batch request encoding");
+    let rb_req = b.try_build().expect("batch request encoding");
     let rb_resp = shamir.execute("testdb", &rb_req).await.unwrap();
     assert_eq!(
         reply_str(&rb_resp.results[&OpSlot(0)].records[0], 1).as_deref(),
@@ -259,7 +259,7 @@ async fn test_migration_rollback() {
     b.id(3);
     b.scopes([scope.scope.clone()]);
     b.migration_status("s", ddl::migration_status(&migration_id));
-    let status_req = b.to_request_via_msgpack().unwrap();
+    let status_req = b.try_build().unwrap();
     let status_err = shamir.execute("testdb", &status_req).await.unwrap_err();
     assert!(matches!(
         status_err,
@@ -276,7 +276,7 @@ async fn test_migration_unknown_id() {
     b.id(1);
     b.try_op("c", ddl::commit_migration("nonexistent").hmac("x"))
         .expect("build op");
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = shamir.execute("testdb", &req).await.unwrap_err();
     assert!(matches!(
         err,
@@ -309,7 +309,7 @@ async fn test_start_migration_rejected_without_experimental_opt_in() {
         ddl::start_migration("users", "cold", "in_memory").hmac("x"),
     )
     .unwrap();
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     let err = shamir.execute("testdb", &req).await.unwrap_err();
 
     // Structured error with the specific code, NOT a generic QueryError.
@@ -365,7 +365,7 @@ async fn test_start_migration_succeeds_after_experimental_opt_in() {
             .unwrap(),
     );
     shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap();
 
@@ -378,7 +378,7 @@ async fn test_start_migration_succeeds_after_experimental_opt_in() {
     )
     .unwrap();
     let resp = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .expect("StartMigration must succeed after enable_experimental_migration_api()");
     let mig = &resp.results[&OpSlot(0)].records[0];

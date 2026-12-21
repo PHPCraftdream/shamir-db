@@ -35,10 +35,7 @@ pub(super) async fn setup() -> ShamirDb {
             .tables(["items"]),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     // G.4c: new objects default to enforced (0o700, System). Open the db +
@@ -76,10 +73,7 @@ pub(super) async fn restrict_table(shamir: &ShamirDb) {
             .expect("build Chmod"),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 }
@@ -103,10 +97,7 @@ pub(super) async fn restrict_repo(shamir: &ShamirDb) {
             .expect("build Chmod"),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 }
@@ -130,10 +121,7 @@ async fn restrict_db(shamir: &ShamirDb) {
             .expect("build Chmod"),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 }
@@ -149,7 +137,7 @@ macro_rules! assert_access_denied {
             .execute_as(
                 $actor,
                 "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
+                &b.try_build().expect("batch request encoding"),
             )
             .await
             .unwrap_err();
@@ -173,7 +161,7 @@ macro_rules! assert_permitted {
             .execute_as(
                 $actor,
                 "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
+                &b.try_build().expect("batch request encoding"),
             )
             .await;
         assert!(
@@ -245,7 +233,7 @@ async fn create_index_gated_by_table_write() {
             .execute_as(
                 Actor::User(OTHER),
                 "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
+                &b.try_build().expect("batch request encoding"),
             )
             .await
             .unwrap_err();
@@ -268,7 +256,7 @@ async fn create_index_gated_by_table_write() {
             .execute_as(
                 Actor::User(OWNER),
                 "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
+                &b.try_build().expect("batch request encoding"),
             )
             .await;
         assert!(
@@ -302,10 +290,7 @@ async fn drop_index_gated_by_table_write() {
     );
     b.scopes([scope_util_scope.scope.clone()]);
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -374,10 +359,7 @@ async fn drop_index_if_exists_denies_unauthorized_on_existing_index() {
     );
     b.scopes([scope_util_scope.scope.clone()]);
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -435,10 +417,7 @@ async fn rename_index_if_exists_denies_unauthorized_on_existing_index() {
     );
     b.scopes([scope_util_scope.scope.clone()]);
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -491,7 +470,7 @@ async fn drop_repo_gated_by_store_delete() {
             .execute_as(
                 Actor::User(OWNER),
                 "testdb",
-                &b.to_request_via_msgpack().expect("batch request encoding"),
+                &b.try_build().expect("batch request encoding"),
             )
             .await;
         assert!(
@@ -529,10 +508,7 @@ async fn drop_db_gated_by_database_delete() {
             .expect("build Chmod"),
     );
     shamir
-        .execute(
-            "dropme",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("dropme", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -551,7 +527,7 @@ async fn drop_db_gated_by_database_delete() {
             .execute_as(
                 Actor::User(OTHER),
                 "dropme",
-                &b2.to_request_via_msgpack().expect("batch request encoding"),
+                &b2.try_build().expect("batch request encoding"),
             )
             .await
             .unwrap_err();
@@ -579,7 +555,7 @@ async fn drop_db_gated_by_database_delete() {
             .execute_as(
                 Actor::User(OWNER),
                 "dropme",
-                &b3.to_request_via_msgpack().expect("batch request encoding"),
+                &b3.try_build().expect("batch request encoding"),
             )
             .await;
         assert!(result.is_ok(), "owner should succeed DropDb: {:?}", result);
@@ -602,7 +578,7 @@ async fn list_tables_gated_by_store_list() {
         .execute_as(
             Actor::User(OTHER),
             "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+            &b.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap_err();
@@ -631,7 +607,7 @@ async fn list_indexes_gated_by_table_list() {
         .execute_as(
             Actor::User(OTHER),
             "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+            &b.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap_err();
@@ -660,7 +636,7 @@ async fn list_repos_gated_by_database_list() {
         .execute_as(
             Actor::User(OTHER),
             "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+            &b.try_build().expect("batch request encoding"),
         )
         .await
         .unwrap_err();

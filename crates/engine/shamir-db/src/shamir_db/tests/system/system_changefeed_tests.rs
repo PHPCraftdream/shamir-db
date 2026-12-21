@@ -60,7 +60,7 @@ async fn user_db_write_does_not_pollute_system_journal() {
         &*rs.resolver,
     )
     .expect("fixture insert build");
-    let req = b.to_request_via_msgpack().expect("batch request encoding");
+    let req = b.try_build().expect("batch request encoding");
     shamir.execute("testdb", &req).await.unwrap();
 
     let repo = shamir

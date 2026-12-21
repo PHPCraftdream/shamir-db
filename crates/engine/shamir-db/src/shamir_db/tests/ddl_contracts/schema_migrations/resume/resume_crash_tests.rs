@@ -31,7 +31,7 @@ use crate::shamir_db::ShamirDb;
 async fn create_table(db: &ShamirDb, name: &str) {
     let mut b = Batch::new();
     b.op("ct", ddl::create_table(name).build());
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     db.execute_as(super::helpers::OWNER, "testdb", &request)
         .await
         .unwrap();
@@ -321,7 +321,7 @@ async fn crash_after_index_effect_before_completion_resumes_without_replaying() 
     db.execute_as(
         super::helpers::OWNER,
         "testdb",
-        &effect.to_request_via_msgpack().unwrap(),
+        &effect.try_build().unwrap(),
     )
     .await
     .unwrap();
@@ -391,7 +391,7 @@ async fn crash_after_rename_effect_resumes_and_appends_the_completion_without_re
     db.execute_as(
         super::helpers::OWNER,
         "testdb",
-        &effect.to_request_via_msgpack().unwrap(),
+        &effect.try_build().unwrap(),
     )
     .await
     .unwrap();
@@ -633,7 +633,7 @@ async fn unprovable_rename_stays_in_doubt_and_blocks_later_operations() {
     db.execute_as(
         super::helpers::OWNER,
         "testdb",
-        &effect.to_request_via_msgpack().unwrap(),
+        &effect.try_build().unwrap(),
     )
     .await
     .unwrap();

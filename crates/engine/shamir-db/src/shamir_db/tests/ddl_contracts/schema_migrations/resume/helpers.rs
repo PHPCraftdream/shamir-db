@@ -194,7 +194,7 @@ pub(super) async fn run_apply(
         "apply",
         shamir_query_builder::apply_application_schema_migration(request),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute_as(OWNER, "testdb", &request).await?;
     Ok(super::super::helpers::reply_value(
         &response.results[&OpSlot(0)].records[0],
@@ -303,7 +303,7 @@ pub(super) async fn run_status(
             },
         }),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute_as(OWNER, "testdb", &request).await.unwrap();
     super::super::helpers::reply_value(&response.results[&OpSlot(0)].records[0])
 }

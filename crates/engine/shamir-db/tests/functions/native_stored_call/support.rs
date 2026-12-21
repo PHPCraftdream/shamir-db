@@ -93,12 +93,9 @@ pub(crate) async fn setup_secrets_table(db: &ShamirDb, table_owner: Actor) {
         "repo",
         ddl::create_repo("main").engine("in_memory").tables([TABLE]),
     );
-    db.execute(
-        DB_NAME,
-        &create.to_request_via_msgpack().expect("create request"),
-    )
-    .await
-    .expect("create repository and table");
+    db.execute(DB_NAME, &create.try_build().expect("create request"))
+        .await
+        .expect("create repository and table");
 
     let open = ResourceMeta::open();
     db.set_resource_meta(
@@ -129,12 +126,9 @@ pub(crate) async fn setup_secrets_table(db: &ShamirDb, table_owner: Actor) {
         scope.resolver.as_ref(),
     )
     .unwrap();
-    db.execute(
-        DB_NAME,
-        &seed.to_request_via_msgpack().expect("seed request"),
-    )
-    .await
-    .expect("seed secret row");
+    db.execute(DB_NAME, &seed.try_build().expect("seed request"))
+        .await
+        .expect("seed secret row");
 
     db.set_resource_meta(
         &shamir_types::access::ResourcePath::table(DB_NAME, "main", TABLE),

@@ -59,7 +59,7 @@ pub async fn list_reply_typed(
     b.id(id);
     b.op("probe", op);
     let resp = shamir
-        .execute("testdb", &b.to_request_via_msgpack().unwrap())
+        .execute("testdb", &b.try_build().unwrap())
         .await
         .unwrap_or_else(|e| panic!("typed list reply must succeed: {e}"));
     match &resp.results[&OpSlot(0)].records[0] {

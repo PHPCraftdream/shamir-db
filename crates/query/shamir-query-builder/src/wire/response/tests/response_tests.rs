@@ -17,6 +17,7 @@ use crate::batch::Handle;
 use crate::dict::{DictError, FieldResolver};
 use crate::query::Query;
 use crate::response::{BatchResponseExt, ResponseError};
+use crate::wire::WireError;
 
 // ── dictionary scope ────────────────────────────────────────────────
 
@@ -182,6 +183,46 @@ fn rows_as_deserializes_all_records() {
             name: "Bob".into()
         }
     );
+}
+
+#[test]
+fn row_as_deserialize_failure_reports_decode_phase() {
+    let results = results_map([(0, vec![record(mpack!({"id": "not_a_number", "name": "X"}))])]);
+    let resp = batch_resp(results, vec![], None);
+
+    let err = resp
+        .row_as::<User>(&Handle::for_slot("bad", 0), 0)
+        .unwrap_err();
+    match err {
+        ResponseError::Deserialize {
+            ref alias,
+            ref source,
+        } => {
+            assert_eq!(alias, "op slot 0");
+            assert!(matches!(source, WireError::Decode(_)));
+        }
+        other => panic!("expected Deserialize, got: {other}"),
+    }
+}
+
+#[test]
+fn rows_as_non_map_record_reports_decode_failure() {
+    let results = results_map([(0, vec![record(QueryValue::Int(2))])]);
+    let resp = batch_resp(results, vec![], None);
+
+    let err = resp
+        .rows_as::<User>(&Handle::for_slot("users", 0))
+        .unwrap_err();
+    match err {
+        ResponseError::Deserialize {
+            ref alias,
+            ref source,
+        } => {
+            assert_eq!(alias, "op slot 0");
+            assert!(matches!(source, WireError::Decode(_)));
+        }
+        other => panic!("expected Deserialize, got: {other}"),
+    }
 }
 
 #[test]

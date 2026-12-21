@@ -46,9 +46,7 @@ fn function_request(name: &str, action: DdlAction, id: u64) -> BatchRequest {
             batch.rename_function("ddl", ddl::rename_function(name, format!("{name}_renamed")))
         }
     };
-    batch
-        .to_request_via_msgpack()
-        .expect("encode function DDL request")
+    batch.try_build().expect("encode function DDL request")
 }
 
 fn chown_request(name: &str) -> BatchRequest {
@@ -61,9 +59,7 @@ fn chown_request(name: &str) -> BatchRequest {
             .build()
             .expect("build chown"),
     );
-    batch
-        .to_request_via_msgpack()
-        .expect("encode chown request")
+    batch.try_build().expect("encode chown request")
 }
 
 async fn setup_user_owned_function(name: &str) -> ShamirDb {

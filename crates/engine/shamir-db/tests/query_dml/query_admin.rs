@@ -52,10 +52,7 @@ async fn test_list_databases() {
     b.id(1);
     b.list_databases("dbs", ddl::list_databases());
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -72,10 +69,7 @@ async fn test_list_repos() {
     b.id(1);
     b.list_repos("repos", ddl::list_repos());
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -92,10 +86,7 @@ async fn test_list_tables() {
     b.id(1);
     b.list_tables("tables", ddl::list_tables().repo("main"));
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -121,10 +112,7 @@ async fn test_create_repo() {
             .tables(["sessions", "tokens"]),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(
@@ -137,10 +125,7 @@ async fn test_create_repo() {
     b.id(2);
     b.list_repos("repos", ddl::list_repos());
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     let rec = &resp.results[&OpSlot(0)].records[0];
@@ -164,10 +149,7 @@ async fn test_drop_repo() {
             .expect("build DropRepo"),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(
@@ -199,11 +181,7 @@ async fn test_create_index_via_query() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
 
     // Create index
     let mut b = Batch::new();
@@ -218,10 +196,7 @@ async fn test_create_index_via_query() {
             .unwrap(),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(
@@ -244,11 +219,7 @@ async fn test_create_index_via_query() {
             .where_eq("email", "alice@test.com"),
     )
     .unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
         row_util::row_get_str(&resp.results[&OpSlot(0)].records[0], scope.field_id("name")),
@@ -280,10 +251,7 @@ async fn test_drop_index_via_query() {
             .expect("build DropIndex"),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(
@@ -311,10 +279,7 @@ async fn test_ddl_then_dml_pipeline() {
             .tables(["products", "orders"]),
     );
     shamir
-        .execute(
-            "app",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("app", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -342,10 +307,7 @@ async fn test_ddl_then_dml_pipeline() {
             .unwrap(),
     );
     let resp = shamir
-        .execute(
-            "app",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("app", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 3);
@@ -362,10 +324,7 @@ async fn test_ddl_then_dml_pipeline() {
     )
     .unwrap();
     let resp = shamir
-        .execute(
-            "app",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("app", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
@@ -411,10 +370,7 @@ async fn test_list_indexes() {
             .unwrap(),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -423,10 +379,7 @@ async fn test_list_indexes() {
     b.id(2);
     b.list_indexes("idxs", ddl::list_indexes("users"));
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -468,10 +421,7 @@ async fn test_create_table_then_use_it() {
     b.id(1);
     b.create_table("ct", ddl::create_table("products").repo("main"));
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(
@@ -484,10 +434,7 @@ async fn test_create_table_then_use_it() {
     b.id(2);
     b.list_tables("tables", ddl::list_tables().repo("main"));
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     let rec = &resp.results[&OpSlot(0)].records[0];
@@ -508,11 +455,7 @@ async fn test_create_table_then_use_it() {
             .build(scope.resolver.as_ref())
             .unwrap(),
     );
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 2);
 
     // Read back
@@ -520,11 +463,7 @@ async fn test_create_table_then_use_it() {
     b.id(4);
     b.scopes([scope.scope.clone()]);
     b.try_query("all", Query::from("products")).unwrap();
-    let resp = exec_built(
-        &shamir,
-        b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await;
+    let resp = exec_built(&shamir, b.try_build().expect("batch request encoding")).await;
     assert_eq!(resp.results[&OpSlot(0)].records.len(), 2);
 }
 
@@ -545,10 +484,7 @@ async fn test_drop_table() {
             .expect("build DropTable"),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(
@@ -568,10 +504,7 @@ async fn test_drop_table() {
             .unwrap(),
     );
     let err = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -595,10 +528,7 @@ async fn test_drop_nonexistent_table() {
             .expect("build DropTable"),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(
@@ -619,10 +549,7 @@ async fn test_admin_unknown_repo_error() {
     b.id(1);
     b.list_tables("tables", ddl::list_tables().repo("nonexistent"));
     let err = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap_err();
     assert!(matches!(

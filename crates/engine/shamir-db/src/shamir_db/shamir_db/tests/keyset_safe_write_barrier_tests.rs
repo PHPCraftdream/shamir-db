@@ -73,10 +73,7 @@ async fn exec_set_schema(db: &ShamirDb) -> SchemaMutationReceipt {
     b.scopes([scope.scope.clone()]);
     b.set_table_schema("ss", ddl::set_table_schema("users").rules(rules));
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .expect("set_table_schema should succeed");
     match &resp.results[&OpSlot(0)].records[0] {
@@ -97,10 +94,7 @@ async fn assert_get_table_schema_shows_keyset_safe(db: &ShamirDb) -> SchemaGetRe
     b.id(1);
     b.get_table_schema("gs", ddl::get_table_schema("users"));
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .expect("get_table_schema must succeed with a typed receipt");
     match &resp.results[&OpSlot(0)].records[0] {
@@ -150,7 +144,7 @@ async fn set_schema_request(db: &ShamirDb) -> BatchRequest {
     b.id(1);
     b.scopes([scope.scope.clone()]);
     b.set_table_schema("ss", ddl::set_table_schema("users").rules(rules));
-    b.to_request_via_msgpack().expect("batch request encoding")
+    b.try_build().expect("batch request encoding")
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -211,12 +205,9 @@ async fn keyset_safe_true_for_empty_table_after_add_schema_rule() {
         scope.resolver.as_ref(),
     )
     .unwrap();
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .expect("add_schema_rule should succeed");
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .expect("add_schema_rule should succeed");
 
     assert_get_table_schema_shows_keyset_safe(&db).await;
     assert_eq!(

@@ -81,7 +81,7 @@ async fn insert_request(db: &ShamirDb, id: u64, record: QueryValue) -> BatchRequ
         scope.resolver.as_ref(),
     )
     .unwrap();
-    b.to_request_via_msgpack().expect("batch request encoding")
+    b.try_build().expect("batch request encoding")
 }
 
 async fn read_all_request(db: &ShamirDb, id: u64) -> BatchRequest {
@@ -94,7 +94,7 @@ async fn read_all_request(db: &ShamirDb, id: u64) -> BatchRequest {
         Query::from("users").with_scope(scope.resolver.clone()),
     )
     .unwrap();
-    b.to_request_via_msgpack().expect("batch request encoding")
+    b.try_build().expect("batch request encoding")
 }
 
 // ========================================================================

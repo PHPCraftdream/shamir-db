@@ -84,7 +84,7 @@ async fn assert_alpha_intact(db: &ShamirDb, alpha: &DatabaseIdentity, context: &
         scope.resolver.as_ref(),
     )
     .unwrap();
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let error = db
         .execute_as(OWNER, "alpha", &request)
         .await
@@ -192,7 +192,7 @@ fn rename_and_drop_are_refused_under_a_live_gate_then_admitted_after_release() {
                 "ct",
                 ddl::create_table("sentinel_items").repo("main").build(),
             );
-            let request = sentinel_batch.to_request_via_msgpack().unwrap();
+            let request = sentinel_batch.try_build().unwrap();
             db.execute_as(OWNER, "alpha", &request)
                 .await
                 .expect("the sentinel create-table runs before the fence exists");
@@ -343,7 +343,7 @@ fn rename_and_drop_of_an_in_doubt_database_are_refused_and_identity_and_journal_
                 "ct",
                 ddl::create_table("sentinel_items").repo("main").build(),
             );
-            let request = sentinel_batch.to_request_via_msgpack().unwrap();
+            let request = sentinel_batch.try_build().unwrap();
             db.execute_as(OWNER, "alpha", &request)
                 .await
                 .expect("the sentinel create-table runs before the fence is held");

@@ -78,9 +78,7 @@ async fn schema_scope(db: &ShamirDb) -> crate::scope_util::RepoScope {
 }
 
 fn request(batch: &Batch) -> shamir_db::query::batch::BatchRequest {
-    batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding")
+    batch.try_build().expect("batch request encoding")
 }
 
 /// Build the shared fixture:

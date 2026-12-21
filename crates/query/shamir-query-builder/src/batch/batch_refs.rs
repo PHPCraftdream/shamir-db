@@ -37,11 +37,6 @@ impl Batch {
         })
     }
 
-    /// Round-trips the request through the typed builder path.
-    pub fn to_request_via_msgpack(&self) -> Result<BatchRequest, BuildError> {
-        self.try_build()
-    }
-
     // ── build ──────────────────────────────────────────────────────
 
     /// Build — clones accumulated state into a [`BatchRequest`].
