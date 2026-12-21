@@ -56,7 +56,7 @@ async fn fixture_db() -> Arc<ShamirDb> {
 async fn scope_and_dict(db: &ShamirDb, fields: &[&str]) -> (Rc<dyn FieldResolver>, ScopeTable) {
     let database = db.get_db("test_db").expect("db exists");
     let repo = database.get_repo("main").expect("repo exists");
-    let _permit = repo.write_domain().admit().await.expect("write admission");
+    let permit = repo.write_domain().admit().await.expect("write admission");
     let fence = repo
         .dictionary_incarnation_admitted(&permit)
         .await
