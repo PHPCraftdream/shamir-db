@@ -478,6 +478,14 @@ async fn crash_between_operations_resumes_completed_op_without_replay_and_runs_t
     create_table(&db, "items_1").await;
     drop(db);
     let db = reopen_owner_db(&dir).await;
+    // The resumed apply re-canonicalizes the submitted body against the LIVE
+    // repository dictionary of the REOPENED repo (§11 pinned dictionaries are
+    // built from the repo interner), so the migrated field must be registered
+    // there too: `field_scope` touches `name` in the reopened repo's interner
+    // the same way the pre-crash fixture did, and the identical submission is
+    // lowered through that resolver (a fresh interner assigns `name` the same
+    // id, so the checksum is unchanged).
+    let resumed_scope = field_scope(&db, "testdb", "main", &["name"]).await;
     let target = identity(&db).await;
     let value = run_apply(
         &db,
@@ -485,7 +493,12 @@ async fn crash_between_operations_resumes_completed_op_without_replay_and_runs_t
             &target,
             empty_predecessor(),
             0,
-            submission_with_fields(&migration, "main", scope.resolver.as_ref(), &["name"]),
+            submission_with_fields(
+                &migration,
+                "main",
+                resumed_scope.resolver.as_ref(),
+                &["name"],
+            ),
         ),
     )
     .await

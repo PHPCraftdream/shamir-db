@@ -567,8 +567,15 @@ fn recursive_enum_rejects_invalid_wire_shapes_and_ids() {
             0x81, 0x02, 0x84, 0x00, 0x81, 0x00, 0xc0, 0x01, 0x91, 0x81, 0x63, 0xc0, 0x02, 0x00,
             0x04, 0x00,
         ],
-        unknown_recursive,
-    ); // Unknown id nested in Pair.children.
+        |error| {
+            matches!(
+                error,
+                StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(ref message))
+                    if message.starts_with("PairPayload member 1 (children) at [")
+                        && message.ends_with("]: unknown Recursive variant")
+            )
+        },
+    ); // Unknown id nested in Pair.children, with the member/path context chain.
     assert_eq!(
         wire_decode::<Recursive>(&[0x81, 0x00, 0xc0]).unwrap(),
         Recursive::Stop

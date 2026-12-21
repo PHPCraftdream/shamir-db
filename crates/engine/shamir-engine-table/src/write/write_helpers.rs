@@ -573,6 +573,48 @@ pub(super) fn dval_has_executable(value: &DVal) -> bool {
     }
 }
 
+/// `true` when any executable (`EXT +1`) operand anywhere in `value`
+/// contains a `$ref` (`FilterValue::FieldRef`) — a same-row reference inside
+/// an INSERT template. A same-row `$fn($ref)` can never be resolved on the
+/// insert path (no per-row record exists before staging), so such a template
+/// is refused fail-closed by `execute_insert_tx` BEFORE the row is staged.
+fn executable_uses_field_ref(value: &DVal) -> bool {
+    fn fv_has_field_ref(fv: &FilterValue) -> bool {
+        match fv {
+            FilterValue::FieldRef { .. } => true,
+            FilterValue::FnCall { call } => call.args().iter().any(fv_has_field_ref),
+            FilterValue::Expr { expr } => expr.args.iter().any(fv_has_field_ref),
+            // A `$cond` condition is a `Filter` (not a `FilterValue`); its
+            // branches are scanned. Either way a `$ref` was never resolvable
+            // on the insert path, so treating any `$cond` as "may contain a
+            // `$ref`" only ever fails closed.
+            FilterValue::Cond { cond } => {
+                fv_has_field_ref(&cond.then) || fv_has_field_ref(&cond.or_else)
+            }
+            FilterValue::Array(items) => items.iter().any(fv_has_field_ref),
+            _ => false,
+        }
+    }
+    match value {
+        DVal::Executable(fv) => fv_has_field_ref(fv),
+        DVal::Map(map) => map.values().any(executable_uses_field_ref),
+        DVal::Array(values) => values.iter().any(executable_uses_field_ref),
+        _ => false,
+    }
+}
+
+/// Table-layer hard refusal for a same-row `$fn($ref)` INSERT template.
+/// Returns `Some(message)` when `value` carries an executable operand whose
+/// args reference a field of the SAME row — unresolvable before staging.
+pub(super) fn same_row_fn_ref_insert_refusal(value: &DVal) -> Option<String> {
+    executable_uses_field_ref(value)
+        .then(|| {
+            "same-row $fn($ref) insert template is refused before staging: no per-row record \
+             exists at insert resolution time"
+                .to_string()
+        })
+}
+
 fn field_spelling(
     id: shamir_query_types::read::FieldId,
     interner: &Interner,

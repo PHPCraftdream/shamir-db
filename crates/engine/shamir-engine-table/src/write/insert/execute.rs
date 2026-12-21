@@ -268,10 +268,11 @@ impl TableManager {
         let name_cache: RefCell<FxHashMap<u64, Option<std::sync::Arc<str>>>> =
             RefCell::new(FxHashMap::default());
         // Resolve the inline executable operands (FK1 §9 templates) this layer
-        // can evaluate against the row's literal sibling fields — the
-        // `$fn($ref)` templates the batch layer deliberately passes through. A
-        // row carrying an executable this layer does not evaluate (an unbound
-        // `$param`, `$expr`, a `$ref` miss, …) stays untouched, so the literal
+        // can evaluate against the row's literal sibling fields. A `$fn($ref)`
+        // template (same-row reference) is hard-refused above — no per-row
+        // record exists at insert resolution time. A row carrying an
+        // executable this layer does not evaluate (an unbound `$param`,
+        // `$expr`, a `$ref` miss, …) stays untouched, so the literal
         // guard below refuses the whole op with the typed error naming the
         // field id. Literal rows keep their original bytes verbatim.
         let mut resolved_rows: Vec<Option<Bytes>> = Vec::with_capacity(op.records_idmsgpack.len());
@@ -281,6 +282,16 @@ impl TableManager {
             >(buf.as_ref())
             {
                 Ok(dval) if crate::write::write_helpers::dval_has_executable(&dval) => {
+                    // Hard refusal: a `$fn` whose args reference a field of
+                    // the SAME row has no per-row record at insert resolution
+                    // time — it can never resolve here and must be refused
+                    // BEFORE the row is staged, even though other inline
+                    // executable operands stay best-effort below.
+                    if let Some(message) =
+                        crate::write::write_helpers::same_row_fn_ref_insert_refusal(&dval)
+                    {
+                        return Err(DbError::Validation(message));
+                    }
                     crate::write::write_helpers::resolve_computed_dval(&dval, interner)
                         .ok()
                         .and_then(|resolved| {

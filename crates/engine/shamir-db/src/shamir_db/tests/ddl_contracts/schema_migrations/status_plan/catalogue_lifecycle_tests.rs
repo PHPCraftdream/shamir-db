@@ -61,6 +61,40 @@ async fn admin_typed(db: &ShamirDb, serving: &str, op: BatchOp) -> TypedReplyDto
     }
 }
 
+/// Run one access-mutation admin op (chmod/chown/chgrp): the op answers with
+/// a typed access acknowledgement (the AccessTree reply family, id 16), and
+/// a typed access receipt REFUSES the legacy named projection by design —
+/// its serde serializer fails outside numeric wire mode with the stable
+/// message "access receipt requires numeric wire encoding" (see
+/// `AccessReceiptDto::serialize`). This helper asserts exactly that refusal
+/// (serde error class + stable message parts) on the reply record and leaves
+/// the effect verification to the caller's durable catalogue reads
+/// (`resource_meta`), so the mutation itself is still proven applied.
+async fn admin_access_ack(db: &ShamirDb, serving: &str, op: BatchOp) {
+    let mut b = Batch::new();
+    b.op("admin", op);
+    let request = b.to_request_via_msgpack().unwrap();
+    let response = bounded(db.execute(serving, &request))
+        .await
+        .unwrap_or_else(|e| panic!("access mutation must be admitted: {e}"));
+    let record = &response.results[&OpSlot(0)].records[0];
+    let shamir_query_types::read::QueryRecord::TypedReply(reply) = record else {
+        panic!("chmod/chown/chgrp answer with a typed access reply, got {record:?}")
+    };
+    assert!(
+        matches!(&**reply, TypedReplyDto::AccessAck(_)),
+        "expected a typed access acknowledgement, got {reply:?}"
+    );
+    let error = rmp_serde::to_vec_named(&**reply)
+        .expect_err("a typed access receipt must refuse the legacy named projection");
+    assert!(
+        error
+            .to_string()
+            .contains("access receipt requires numeric wire encoding"),
+        "unexpected named-projection refusal class/message: {error}"
+    );
+}
+
 async fn execute(db: &ShamirDb, serving: &str, batch: &Batch) -> Result<BatchResponse, BatchError> {
     let request = batch.to_request_via_msgpack().unwrap();
     bounded(db.execute(serving, &request)).await
@@ -510,7 +544,10 @@ async fn assert_foreign_effects(
     for (path, ops) in acl_paths().into_iter().zip(acl_ops(group)) {
         let mut expected = bounded(db.resource_meta(&path)).await.unwrap();
         for (case, op) in ops {
-            admin(db, SERVING, op).await.unwrap();
+            // The chmod/chown/chgrp reply is a typed access acknowledgement
+            // whose named projection is refused by design; the effect is
+            // proven through the catalogue read below.
+            admin_access_ack(db, SERVING, op).await;
             match case {
                 "chmod" => expected.mode = 0o750,
                 "chown" => expected.owner = Actor::System,
