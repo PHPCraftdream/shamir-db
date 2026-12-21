@@ -20,7 +20,7 @@ use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
-use shamir_query_types::batch::{BatchLimits, BatchResponse, TransactionInfo};
+use shamir_query_types::batch::{BatchLimits, BatchResponse, SubBatchOp, TransactionInfo};
 use shamir_query_types::call::CallOp;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::query_result::QueryResultValue;
@@ -56,7 +56,7 @@ async fn fixture_db() -> Arc<ShamirDb> {
 async fn scope_and_dict(db: &ShamirDb, fields: &[&str]) -> (Rc<dyn FieldResolver>, ScopeTable) {
     let database = db.get_db("test_db").expect("db exists");
     let repo = database.get_repo("main").expect("repo exists");
-    let permit = repo.write_domain().admit().await.expect("write admission");
+    let _permit = repo.write_domain().admit().await.expect("write admission");
     let fence = repo
         .dictionary_incarnation_admitted(&permit)
         .await
@@ -85,7 +85,7 @@ async fn scope_and_dict(db: &ShamirDb, fields: &[&str]) -> (Rc<dyn FieldResolver
 async fn id_field(db: &ShamirDb) -> FieldId {
     let database = db.get_db("test_db").expect("db exists");
     let repo = database.get_repo("main").expect("repo exists");
-    let permit = repo.write_domain().admit().await.expect("write admission");
+    let _permit = repo.write_domain().admit().await.expect("write admission");
     let mgr = repo.repo_interner().await.expect("repo interner");
     let interner = mgr.get().await.expect("interner");
     let key = interner.touch_ind("_id").expect("intern _id").into_key();

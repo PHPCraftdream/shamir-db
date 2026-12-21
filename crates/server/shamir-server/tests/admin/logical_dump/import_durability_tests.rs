@@ -739,7 +739,7 @@ fn import_load_splits_large_interner_delta() {
         .block_on(timeout(IMPORT_BUDGET, async { handle.await.unwrap() }))
         .unwrap()
         .unwrap();
-    assert_eq!(imported.tx_commits, simulation.positions.len());
+    assert_eq!(imported.tx_commits, simulation.positions.len() as u64);
     assert_eq!(*positions.lock().unwrap(), simulation.positions);
     assert!(imported.peak_staged_bytes <= RECORD_TX_MAX_BYTES);
     let published = read_published_records(&rt, &target, &[("bulk", "fields")]);
