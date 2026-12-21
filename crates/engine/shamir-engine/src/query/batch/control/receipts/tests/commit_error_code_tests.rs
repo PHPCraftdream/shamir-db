@@ -109,3 +109,17 @@ fn storage_disk_failure_maps_to_wal_durability_code() {
         Some("wal_requires_reopen"),
     );
 }
+
+#[test]
+fn storage_not_found_and_atomic_batch_unsupported_keep_m1_codes() {
+    assert_eq!(
+        receipt_error_code(&CommitError::Storage(DbError::NotFound("missing".into()))),
+        Some("not_found"),
+    );
+    assert_eq!(
+        receipt_error_code(&CommitError::Storage(DbError::AtomicBatchUnsupported(
+            "backend".into()
+        ))),
+        Some("atomic_batch_unsupported"),
+    );
+}

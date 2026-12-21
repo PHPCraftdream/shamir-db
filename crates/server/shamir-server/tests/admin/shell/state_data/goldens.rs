@@ -253,9 +253,9 @@ fn replication_subscriptions_empty_fixture() {
 /// rows, plus the typed refusals at their intended codes and §5 exits:
 /// `data get` with a malformed KEY is `invalid_record_id` (exit 1,
 /// PRE-NETWORK — the profile points at a dead endpoint, so a dial would
-/// surface `connection_failed` instead), and a missing table or a
-/// point-read miss folds onto the fixed `InvalidRequest` wire fault
-/// surfaced by the shell as `server_error` (exit 5).
+/// surface `connection_failed` instead), a missing table lands on the typed
+/// `unknown_table` code, and a point-read miss on the typed `not_found` —
+/// both surfaced by the shell with their stable code (exit 5).
 #[test]
 fn data_count_head_get_goldens_and_refusals() {
     let secure = boot_secure("data_count_head_get_goldens_and_refusals");
@@ -450,8 +450,7 @@ fn data_count_head_get_goldens_and_refusals() {
 
     // Point-read miss (exit 5): a REAL id addressed in ANOTHER table
     // (valid format, absent key — the schema table is empty here). The
-    // numeric namespace has no not-found code, so the miss folds onto
-    // InvalidRequest and surfaces as the fixed server refusal.
+    // typed `not_found` code (42) surfaces through the shell.
     let wrong_table_run = run_shell(
         fixture,
         &[
@@ -465,11 +464,11 @@ fn data_count_head_get_goldens_and_refusals() {
         ],
     );
     assert!(!wrong_table_run.contains_canary(fixture.canary.as_str()));
-    refusal(&wrong_table_run, "get", "server_error", 5);
+    refusal(&wrong_table_run, "get", "not_found", 5);
 
-    // A missing table folds onto the fixed InvalidRequest refusal with
+    // A missing table answers the typed `unknown_table` (40) refusal with
     // exit 5 on EVERY read path — the P2 point read and the batch `count`
-    // path both answer the same server refusal.
+    // path both answer the same typed refusal.
     let get_missing = run_shell(
         fixture,
         &[
@@ -483,13 +482,13 @@ fn data_count_head_get_goldens_and_refusals() {
         ],
     );
     assert!(!get_missing.contains_canary(fixture.canary.as_str()));
-    refusal(&get_missing, "data", "server_error", 5);
+    refusal(&get_missing, "data", "unknown_table", 5);
     let count_missing = run_shell(
         fixture,
         &["data", "count", DB_NAME, REPO_NAME, "no_such_table"],
     );
     assert!(!count_missing.contains_canary(fixture.canary.as_str()));
-    refusal(&count_missing, "data", "server_error", 5);
+    refusal(&count_missing, "data", "unknown_table", 5);
 
     // malformed KEY: typed `invalid_record_id` (exit 1), PRE-NETWORK. The
     // profile points at a bound-then-dropped port; a dial would fail with

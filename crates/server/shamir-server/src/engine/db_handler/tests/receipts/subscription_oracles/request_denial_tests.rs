@@ -98,7 +98,7 @@ async fn whole_request_denial(denied_first: bool) {
     assert!(
         matches!(
             &response,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownTable
         ),
         "the whole request is denied by the fixed refusal, in either alias order"
     );

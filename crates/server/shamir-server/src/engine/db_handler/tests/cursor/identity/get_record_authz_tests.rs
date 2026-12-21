@@ -258,12 +258,12 @@ async fn get_record_req(handler: &ShamirDbHandler, key: RecordId) -> DbRequest {
     get_record("app", "main", "items", key, main_inc(handler).await)
 }
 
-/// Assert the typed ABSENCE refusal: production's `unknown_table` arm folds
-/// onto the numeric `InvalidRequest` fault (FK1 §15: no message member).
+/// Assert the typed ABSENCE refusal: production's `unknown_table` arm maps
+/// onto the numeric `UnknownTable` fault (FK1 §15: no message member).
 fn expect_unknown_table(resp: DbResponse, context: &str) {
     match resp {
         DbResponse::Error { fault } => {
-            assert_eq!(fault.code, WireFaultCode::InvalidRequest, "{context}");
+            assert_eq!(fault.code, WireFaultCode::UnknownTable, "{context}");
         }
         other => panic!("{context}: expected the fixed unknown_table refusal, got {other:?}"),
     }

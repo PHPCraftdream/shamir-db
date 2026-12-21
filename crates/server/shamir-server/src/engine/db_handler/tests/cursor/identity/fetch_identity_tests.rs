@@ -220,7 +220,7 @@ async fn fetch_next_refuses_when_the_table_is_replaced_during_the_fetch() {
     );
     match send(&handler, &session, fetch_next(cursor_id, Some(1))).await {
         DbResponse::Error { fault } => {
-            assert_eq!(fault.code, WireFaultCode::InvalidRequest)
+            assert_eq!(fault.code, WireFaultCode::CursorNotFound)
         }
         other => panic!("removed cursor must not serve replacement rows: {other:?}"),
     }

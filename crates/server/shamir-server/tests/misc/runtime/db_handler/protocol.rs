@@ -93,13 +93,12 @@ async fn unknown_db_returns_typed_error() {
     );
     match res {
         DbResponse::Error { fault } => {
-            // Unknown database folds onto the fixed `InvalidRequest` refusal
-            // (wire_faults.rs has no not-found variant); the integration
-            // handler's unknown-db classification is `unknown_db`.
+            // The integration handler's unknown-db classification is
+            // `unknown_db`, which carries its own wire code (38).
             let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request");
+            assert_eq!(code, "unknown_db");
         }
-        other => panic!("expected invalid_request Error, got {:?}", other),
+        other => panic!("expected unknown_db Error, got {:?}", other),
     }
 }
 

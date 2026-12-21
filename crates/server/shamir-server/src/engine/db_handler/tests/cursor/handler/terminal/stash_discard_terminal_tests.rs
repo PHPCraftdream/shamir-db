@@ -133,7 +133,7 @@ async fn losing_terminal_fetch_discards_the_stashed_page_on_the_wire() {
         DbResponse::Error { fault } => {
             assert_eq!(
                 fault.code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest
+                shamir_query_types::wire::WireFaultCode::CursorNotFound
             )
         }
         other => panic!("lost terminal fetch must return cursor_not_found: {other:?}"),

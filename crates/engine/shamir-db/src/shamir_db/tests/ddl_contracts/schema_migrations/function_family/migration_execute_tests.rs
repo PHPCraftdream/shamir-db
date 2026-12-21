@@ -391,3 +391,55 @@ async fn test_start_migration_succeeds_after_experimental_opt_in() {
         "a MigrationCoordinator targeting main/users must be registered after a successful StartMigration"
     );
 }
+
+#[tokio::test]
+async fn start_migration_unknown_source_repo_is_typed_unknown_repo() {
+    let shamir = setup_shamir().await;
+    shamir.enable_experimental_migration_api();
+    let mut b = Batch::new();
+    b.id(1);
+    b.try_op(
+        "mig",
+        shamir_query_builder::ddl::start_migration("users", "cold", "in_memory")
+            .repo("missing_repo")
+            .hmac("x"),
+    )
+    .unwrap();
+    let request = b.try_build().expect("batch request encoding");
+    let err = shamir.execute("testdb", &request).await.unwrap_err();
+    match err {
+        crate::query::batch::BatchError::QueryError { code, message, .. } => {
+            assert_eq!(
+                code.as_deref(),
+                Some("unknown_repo"),
+                "missing migration source repo must be typed unknown_repo: {message}"
+            );
+        }
+        other => panic!("expected QueryError, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn start_migration_existing_destination_repo_is_typed_exists() {
+    let shamir = setup_shamir().await;
+    shamir.enable_experimental_migration_api();
+    let mut b = Batch::new();
+    b.id(1);
+    b.try_op(
+        "mig",
+        shamir_query_builder::ddl::start_migration("users", "main", "in_memory").hmac("x"),
+    )
+    .unwrap();
+    let request = b.try_build().expect("batch request encoding");
+    let err = shamir.execute("testdb", &request).await.unwrap_err();
+    match err {
+        crate::query::batch::BatchError::QueryError { code, message, .. } => {
+            assert_eq!(
+                code.as_deref(),
+                Some("exists"),
+                "existing migration destination repo must be typed exists: {message}"
+            );
+        }
+        other => panic!("expected QueryError, got {other:?}"),
+    }
+}

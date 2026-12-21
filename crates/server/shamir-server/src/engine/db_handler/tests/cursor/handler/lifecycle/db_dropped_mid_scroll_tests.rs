@@ -78,7 +78,7 @@ async fn fetch_next_after_db_dropped_mid_scroll_surfaces_unknown_table_not_unkno
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "invalid_request",
+                code, "unknown_table",
                 "a db dropped mid-scroll must surface through the surviving TABLE \
                  ACL as unknown_table (the NEW, accepted CR-D5/N-9 \
                  authorize-before-resolve order + read-refusal parity), not \

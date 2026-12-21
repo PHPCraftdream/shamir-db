@@ -361,7 +361,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     )
     .await;
     assert!(
-        matches!(&dead_cursor, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+        matches!(&dead_cursor, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::CursorNotFound),
         "the owner's next fetch on a cancelled cursor: {dead_cursor:?}"
     );
 
@@ -425,7 +425,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     )
     .await;
     assert!(
-        matches!(&dead_cursor, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+        matches!(&dead_cursor, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::CursorNotFound),
         "the owner's fetch on a grant-cancelled cursor: {dead_cursor:?}"
     );
 

@@ -248,11 +248,14 @@ async fn rename_repo_refuses_source_absent() {
     b.id(1);
     b.rename_repo("rn", ddl::rename_repo("ghost", "phantom"));
     let err = exec_err(&shamir, b.try_build().expect("batch request encoding")).await;
-    assert!(
-        matches!(err, BatchError::QueryError { .. }),
-        "expected QueryError for source-absent, got {:?}",
-        err
-    );
+    match err {
+        BatchError::QueryError { code, .. } => assert_eq!(
+            code.as_deref(),
+            Some("unknown_repo"),
+            "a missing source repository must carry the typed unknown_repo code"
+        ),
+        other => panic!("expected QueryError for source-absent, got {other:?}"),
+    }
 }
 
 // ─── Typed reply unwrapper (numeric wire) ───────────────────────────────

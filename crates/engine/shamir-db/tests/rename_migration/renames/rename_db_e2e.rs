@@ -514,11 +514,14 @@ async fn rename_db_refuses_source_absent() {
         &b.try_build().expect("batch request encoding"),
     )
     .await;
-    assert!(
-        matches!(err, BatchError::QueryError { .. }),
-        "expected QueryError for source-absent, got {:?}",
-        err
-    );
+    match err {
+        BatchError::QueryError { code, .. } => assert_eq!(
+            code.as_deref(),
+            Some("unknown_db"),
+            "a missing source database must carry the typed unknown_db code"
+        ),
+        other => panic!("expected QueryError for source-absent, got {other:?}"),
+    }
 }
 
 /// Renaming onto an existing db name is refused with a QueryError.

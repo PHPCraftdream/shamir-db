@@ -245,7 +245,7 @@ async fn status_refuses_when_the_result_cap_is_exceeded() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "result_too_large")
         }
         other => panic!("expected result_too_large, got {other:?}"),
     }

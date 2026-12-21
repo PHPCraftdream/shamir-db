@@ -1,7 +1,7 @@
 //! The `when`/`after` refusal of the online-export dispatch form, driven
 //! through the QUERY BUILDER (never raw JSON): a batch entry carrying a
 //! `when` guard or an `after` ordering edge must be refused atomically
-//! with the stable `online_export_invalid_form` code, because the direct
+//! with the Validation wire-fault classification, because the direct
 //! export dispatch bypasses the planner that would otherwise honour them.
 
 use shamir_connect::common::types::{BindingMode, TransportKind};
@@ -42,8 +42,8 @@ fn assert_form_refusal(refusal: Box<DbResponse>) {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "invalid_request",
-                "the fixed refusal code must not change: {message}"
+                code, "validation",
+                "the refusal must stay classified as the Validation wire fault: {message}"
             );
         }
         other => panic!("the form refusal must be a DbResponse::Error: {other:?}"),

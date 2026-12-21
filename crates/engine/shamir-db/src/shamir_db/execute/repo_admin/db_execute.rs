@@ -178,7 +178,7 @@ impl ShamirDb {
         let db = self.get_db(db_name).ok_or_else(|| BatchError::QueryError {
             alias: String::new(),
             message: format!("Database '{}' not found", db_name),
-            code: None,
+            code: Some("unknown_db".to_string()),
         })?;
 
         let resolver = DbTableResolver {

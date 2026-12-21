@@ -193,3 +193,20 @@ async fn online_backup_status_refuses_non_admin_before_port() {
 async fn online_backup_cancel_refuses_non_admin_before_port() {
     assert_online_backup_gate(ddl::cancel_backup(), 2).await;
 }
+
+#[tokio::test]
+async fn create_repo_on_missing_database_is_typed_unknown_db() {
+    let shamir = ShamirDb::init_memory().await.unwrap();
+    let executor = ShamirAdminExecutor {
+        shamir,
+        db_name: "missing_db".into(),
+        actor: Actor::System,
+        repo_admin_observer: None,
+    };
+    let op = ddl::create_repo("r1").build();
+    let error = executor
+        .execute_admin(&op)
+        .await
+        .expect_err("a missing parent database must refuse CREATE REPO");
+    assert_eq!(error.code(), Some("unknown_db"), "{error:?}");
+}

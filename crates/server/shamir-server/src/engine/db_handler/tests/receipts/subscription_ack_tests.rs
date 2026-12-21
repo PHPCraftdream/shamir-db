@@ -286,7 +286,7 @@ async fn oversize_ack_removes_all_reservations_and_emits_no_bytes() {
             )
             .await;
         assert!(
-            matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+            matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::ResultTooLarge),
             "the oversize ack is refused at the limit (+1 byte is over it)"
         );
         assert!(

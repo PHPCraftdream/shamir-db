@@ -167,7 +167,7 @@ async fn rv_db_48da8907_missing_table_status_uses_unknown_table_code() {
     )
     .await;
     assert!(
-        matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest)
+        matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownTable)
     );
 }
 
@@ -270,8 +270,7 @@ async fn close_items_table(handler: &ShamirDbHandler) {
 /// an ABSENT table must produce the SAME fixed refusal. Availability is
 /// decided BEFORE the id is parsed, so `validation` can never distinguish the
 /// two; the parent survives, so the refusal is the fixed `unknown_table`
-/// refusal, which the numeric fault namespace folds onto
-/// `WireFaultCode::InvalidRequest`.
+/// refusal, mapping onto `WireFaultCode::UnknownTable` (40).
 #[tokio::test]
 async fn invalid_op_id_refusal_is_identical_for_closed_and_absent_tables() {
     let (handler, _) = build_handler_with_dropped_index().await;
@@ -317,11 +316,11 @@ async fn invalid_op_id_refusal_is_identical_for_closed_and_absent_tables() {
     );
     assert_eq!(
         closed_fault.code,
-        shamir_query_types::wire::WireFaultCode::InvalidRequest
+        shamir_query_types::wire::WireFaultCode::UnknownTable
     );
     assert_eq!(
         crate::db_handler::db_fault_label(&closed_fault),
-        "invalid_request"
+        "unknown_table"
     );
 }
 

@@ -403,10 +403,16 @@ async fn test_execute_unknown_db() {
     let req = b.try_build().unwrap();
 
     let err = shamir.execute("nonexistent", &req).await.unwrap_err();
-    assert!(matches!(
-        err,
-        crate::query::batch::BatchError::QueryError { .. }
-    ));
+    match err {
+        crate::query::batch::BatchError::QueryError { code, message, .. } => {
+            assert_eq!(
+                code.as_deref(),
+                Some("unknown_db"),
+                "missing database must carry the typed unknown_db code: {message}"
+            );
+        }
+        other => panic!("expected QueryError, got {other:?}"),
+    }
 }
 // ============================================================================
 // CreateRepo via the wire/execute path persists the repo to the catalogue
@@ -571,10 +577,19 @@ async fn test_execute_unknown_repo() {
     let req = b.try_build().unwrap();
 
     let err = shamir.execute("testdb", &req).await.unwrap_err();
-    assert!(matches!(
-        err,
-        crate::query::batch::BatchError::QueryError { .. }
-    ));
+    match err {
+        crate::query::batch::BatchError::QueryError { code, message, .. } => {
+            assert!(
+                code.is_none(),
+                "a missing repository keeps the untagged parent shape, never unknown_db: {message}"
+            );
+            assert!(
+                message.contains("Repository 'nonexistent' not found"),
+                "missing repository diagnostic must name the repo: {message}"
+            );
+        }
+        other => panic!("expected QueryError, got {other:?}"),
+    }
 }
 // ============================================================================
 // Path-traversal rejection in CreateRepo / CreateDb (audit fix 1)

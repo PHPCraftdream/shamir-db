@@ -42,7 +42,7 @@ pub const fn guest_fault_kind(code: WireFaultCode) -> GuestFaultKind {
     GuestFaultKind::DbError(code)
 }
 
-const ALL_CODES: [WireFaultCode; 38] = [
+const ALL_CODES: [WireFaultCode; 60] = [
     WireFaultCode::InvalidRequest,
     WireFaultCode::UnknownFieldId,
     WireFaultCode::DictionaryMismatch,
@@ -81,6 +81,28 @@ const ALL_CODES: [WireFaultCode; 38] = [
     WireFaultCode::CursorLimitExceeded,
     WireFaultCode::CursorPageTooLarge,
     WireFaultCode::CursorTemporalNotSupported,
+    WireFaultCode::UnknownDb,
+    WireFaultCode::UnknownRepo,
+    WireFaultCode::UnknownTable,
+    WireFaultCode::CursorNotFound,
+    WireFaultCode::NotFound,
+    WireFaultCode::AlreadyExists,
+    WireFaultCode::StillReferenced,
+    WireFaultCode::OnlineExportNotFound,
+    WireFaultCode::OnlineExportUnavailable,
+    WireFaultCode::OnlineExportAlreadyRunning,
+    WireFaultCode::OnlineExportScopeUnavailable,
+    WireFaultCode::BackupAlreadyRunning,
+    WireFaultCode::BackupUnavailable,
+    WireFaultCode::MigrationRestartRequired,
+    WireFaultCode::MigrationStateChanged,
+    WireFaultCode::MigrationResidualLag,
+    WireFaultCode::ReplicationDestinationBound,
+    WireFaultCode::ReplicationDestinationQuarantined,
+    WireFaultCode::PendingCreationBarrier,
+    WireFaultCode::IndexDrainInProgress,
+    WireFaultCode::ServerShuttingDown,
+    WireFaultCode::ResultTooLarge,
 ];
 
 /// Map a raw numeric fault code; `None` for a code outside the closed set.

@@ -80,7 +80,7 @@ async fn create_fetch_cancel_happy_path_paginates_all_rows() {
         DbResponse::Error { fault } => {
             assert_eq!(
                 fault.code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest
+                shamir_query_types::wire::WireFaultCode::CursorNotFound
             );
         }
         other => panic!("expected a clean cursor-not-found error, got {other:?}"),
@@ -118,7 +118,7 @@ async fn cancel_cursor_mid_scroll_then_fetch_is_clean_error() {
         DbResponse::Error { fault } => {
             assert_eq!(
                 fault.code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest
+                shamir_query_types::wire::WireFaultCode::CursorNotFound
             )
         }
         other => panic!("expected cursor_not_found, got {other:?}"),
@@ -708,7 +708,7 @@ async fn create_cursor_denies_non_owner_without_grant() {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "invalid_request",
+                code, "unknown_table",
                 "enforced default (0o700) must deny bob"
             );
         }
@@ -833,7 +833,7 @@ async fn fetch_next_against_never_registered_exhausted_cursor_is_clean_not_found
     match resp {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "cursor_not_found")
         }
         other => panic!("expected cursor_not_found, got {other:?}"),
     }
@@ -941,7 +941,7 @@ async fn fetch_next_denies_after_permission_revoked_mid_scroll() {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "invalid_request",
+                code, "unknown_table",
                 "FetchNext must re-check authorization and deny after revocation \
                  (same code an absent table answers)"
             )

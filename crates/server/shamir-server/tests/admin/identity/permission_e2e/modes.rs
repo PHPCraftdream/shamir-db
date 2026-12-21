@@ -142,7 +142,7 @@ async fn permission_deny_allow_by_mode() {
         DbResponse::Error { fault } => {
             let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "invalid_request",
+                code, "unknown_table",
                 "alice should be denied, got code={}, msg={}",
                 code, message
             );
@@ -431,7 +431,7 @@ async fn permission_group_grant() {
         DbResponse::Error { fault } => {
             let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "invalid_request",
+                code, "unknown_table",
                 "carol's Table Read is denied; the refusal carries the SAME \
                  unknown_table code an absent table answers (no existence \
                  oracle), got code={}, msg={}",
@@ -575,7 +575,7 @@ async fn permission_open_default_allows_any_user() {
         DbResponse::Error { fault } => {
             let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "invalid_request",
+                code, "unknown_table",
                 "enforced default (0o700) should deny a non-owner stranger"
             );
         }

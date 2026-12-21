@@ -293,10 +293,10 @@ async fn concurrent_fixed_refusals_block_on_writer_reservations() {
                           wire: &[u8],
                           guard: &crate::byte_budget::ByteBudgetGuard| {
         assert!(
-            matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+            matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownTable),
         );
         assert!(
-            matches!(wire_decode::<DbResponse>(wire).unwrap(), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+            matches!(wire_decode::<DbResponse>(wire).unwrap(), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownTable),
         );
         assert!(wire.len() <= REFUSAL_ALLOWANCE);
         assert!(guard.bytes_reserved() >= wire.len());
@@ -407,7 +407,7 @@ async fn tiny_caller_result_cap_keeps_the_fixed_error_envelope_and_its_code() {
         DbResponse::Error { fault } => {
             assert_eq!(
                 fault.code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest
+                shamir_query_types::wire::WireFaultCode::UnknownTable
             );
             let wire = wire_encode(&DbResponse::Error { fault }).expect("encode bounded refusal");
             assert!(
@@ -439,7 +439,7 @@ async fn tiny_caller_result_cap_still_refuses_a_larger_data_reply() {
         DbResponse::Error { fault } => {
             assert_eq!(
                 fault.code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest
+                shamir_query_types::wire::WireFaultCode::ResultTooLarge
             );
         }
         other => panic!("expected the encoded DATA reply to be refused, got {other:?}"),
@@ -519,7 +519,7 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
         match &response {
             DbResponse::Error { fault } => {
         let _ = &fault;
-                assert_eq!(fault.code, shamir_query_types::wire::WireFaultCode::InvalidRequest);
+                assert_eq!(fault.code, shamir_query_types::wire::WireFaultCode::UnknownTable);
             },
             other => panic!("expected the canonical refusal, got {other:?}"),
         }
@@ -529,7 +529,7 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
         let decoded: DbResponse = shamir_query_types::wire::codec::wire_decode(&wire)
             .expect("decode the stashed reply");
         assert!(
-            matches!(&decoded, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+            matches!(&decoded, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownTable),
             "the bytes the writer will transmit must carry the canonical refusal: {decoded:?}",
         );
 

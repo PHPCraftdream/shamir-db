@@ -18556,6 +18556,162 @@
      "wire": "AsOfVisibilityTimeout",
      "shape": "unit",
      "serde": []
+    },
+    {
+     "name": "CursorExpired",
+     "wire": "CursorExpired",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CursorLimitExceeded",
+     "wire": "CursorLimitExceeded",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CursorPageTooLarge",
+     "wire": "CursorPageTooLarge",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CursorTemporalNotSupported",
+     "wire": "CursorTemporalNotSupported",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnknownDb",
+     "wire": "UnknownDb",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnknownRepo",
+     "wire": "UnknownRepo",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnknownTable",
+     "wire": "UnknownTable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CursorNotFound",
+     "wire": "CursorNotFound",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "NotFound",
+     "wire": "NotFound",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "AlreadyExists",
+     "wire": "AlreadyExists",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "StillReferenced",
+     "wire": "StillReferenced",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "OnlineExportNotFound",
+     "wire": "OnlineExportNotFound",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "OnlineExportUnavailable",
+     "wire": "OnlineExportUnavailable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "OnlineExportAlreadyRunning",
+     "wire": "OnlineExportAlreadyRunning",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "OnlineExportScopeUnavailable",
+     "wire": "OnlineExportScopeUnavailable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BackupAlreadyRunning",
+     "wire": "BackupAlreadyRunning",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BackupUnavailable",
+     "wire": "BackupUnavailable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "MigrationRestartRequired",
+     "wire": "MigrationRestartRequired",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "MigrationStateChanged",
+     "wire": "MigrationStateChanged",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "MigrationResidualLag",
+     "wire": "MigrationResidualLag",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ReplicationDestinationBound",
+     "wire": "ReplicationDestinationBound",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ReplicationDestinationQuarantined",
+     "wire": "ReplicationDestinationQuarantined",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "PendingCreationBarrier",
+     "wire": "PendingCreationBarrier",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "IndexDrainInProgress",
+     "wire": "IndexDrainInProgress",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ServerShuttingDown",
+     "wire": "ServerShuttingDown",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ResultTooLarge",
+     "wire": "ResultTooLarge",
+     "shape": "unit",
+     "serde": []
     }
    ]
   },

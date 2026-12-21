@@ -5,7 +5,9 @@ use std::rc::Rc;
 use futures::StreamExt;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
-use shamir_query_types::batch::{TransactionAbortReason, TransactionInfo, TransactionStatus};
+use shamir_query_types::batch::{
+    LimitKind, TransactionAbortReason, TransactionInfo, TransactionStatus,
+};
 use shamir_query_types::read::FieldId;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{WireFault, WireFaultCode};
@@ -363,7 +365,7 @@ fn plan_abort_reason_keeps_every_stable_classification() {
             "as_of_visibility_timeout",
             TransactionAbortReason::AsOfVisibilityTimeout,
         ),
-        ("unknown_table", TransactionAbortReason::Validation),
+        ("unknown_table", TransactionAbortReason::UnknownTable),
         ("malformed_marker", TransactionAbortReason::Validation),
         ("validation", TransactionAbortReason::Validation),
         ("fk_cascade_depth", TransactionAbortReason::FkViolation),
@@ -383,9 +385,9 @@ fn plan_abort_reason_keeps_every_stable_classification() {
             "cursor_with_version_not_supported",
             TransactionAbortReason::UnsupportedOperation,
         ),
+        ("table_not_found", TransactionAbortReason::UnknownTable),
         ("unknown_repo_scope", TransactionAbortReason::InvalidRequest),
         ("batch_table_ref", TransactionAbortReason::InvalidRequest),
-        ("table_not_found", TransactionAbortReason::InvalidRequest),
         (
             "multi_repo_subscriptions_not_supported",
             TransactionAbortReason::UnsupportedOperation,
@@ -410,6 +412,101 @@ fn plan_abort_reason_keeps_every_stable_classification() {
         (
             "cursor_temporal_not_supported",
             TransactionAbortReason::CursorTemporalNotSupported,
+        ),
+        ("unknown_db", TransactionAbortReason::UnknownDb),
+        ("unknown_repo", TransactionAbortReason::UnknownRepo),
+        ("cursor_not_found", TransactionAbortReason::CursorNotFound),
+        ("not_found", TransactionAbortReason::NotFound),
+        ("exists", TransactionAbortReason::AlreadyExists),
+        ("already_exists", TransactionAbortReason::AlreadyExists),
+        ("still_referenced", TransactionAbortReason::StillReferenced),
+        (
+            "online_export_not_found",
+            TransactionAbortReason::OnlineExportNotFound,
+        ),
+        (
+            "online_export_unavailable",
+            TransactionAbortReason::OnlineExportUnavailable,
+        ),
+        (
+            "online_export_already_running",
+            TransactionAbortReason::OnlineExportAlreadyRunning,
+        ),
+        (
+            "online_export_scope_unavailable",
+            TransactionAbortReason::OnlineExportScopeUnavailable,
+        ),
+        (
+            "backup_already_running",
+            TransactionAbortReason::BackupAlreadyRunning,
+        ),
+        (
+            "backup_unavailable",
+            TransactionAbortReason::BackupUnavailable,
+        ),
+        (
+            "migration_restart_required",
+            TransactionAbortReason::MigrationRestartRequired,
+        ),
+        (
+            "migration_state_changed",
+            TransactionAbortReason::MigrationStateChanged,
+        ),
+        (
+            "migration_residual_lag",
+            TransactionAbortReason::MigrationResidualLag,
+        ),
+        (
+            "replication_destination_bound",
+            TransactionAbortReason::ReplicationDestinationBound,
+        ),
+        (
+            "replication_destination_quarantined",
+            TransactionAbortReason::ReplicationDestinationQuarantined,
+        ),
+        (
+            "pending_creation_barrier",
+            TransactionAbortReason::PendingCreationBarrier,
+        ),
+        (
+            "index_drain_in_progress",
+            TransactionAbortReason::IndexDrainInProgress,
+        ),
+        (
+            "server_shutting_down",
+            TransactionAbortReason::ServerShuttingDown,
+        ),
+        ("result_too_large", TransactionAbortReason::ResultTooLarge),
+        (
+            "unsupported_field",
+            TransactionAbortReason::UnsupportedOperation,
+        ),
+        (
+            "atomic_batch_unsupported",
+            TransactionAbortReason::UnsupportedOperation,
+        ),
+        (
+            "online_export_invalid_form",
+            TransactionAbortReason::Validation,
+        ),
+        (
+            "backup_invalid_destination",
+            TransactionAbortReason::Validation,
+        ),
+        ("export_scope_denied", TransactionAbortReason::AccessDenied),
+        ("reopen_required", TransactionAbortReason::WalRequiresReopen),
+        (
+            "ephemeral_backend_requires_completed_reseed",
+            TransactionAbortReason::ResyncRequired,
+        ),
+        (
+            "seed_competing_owner",
+            TransactionAbortReason::ConflictingBinding,
+        ),
+        ("backup_io_error", TransactionAbortReason::Internal),
+        (
+            "schema_migration_in_progress",
+            TransactionAbortReason::MigrationFrozen,
         ),
     ];
     for (code, expected) in coded {
@@ -455,6 +552,28 @@ fn plan_abort_reason_keeps_every_stable_classification() {
     assert_eq!(
         plan_abort_reason(&BatchError::CursorWithVersionNotSupported),
         TransactionAbortReason::UnsupportedOperation
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::CursorNotFound {
+            cursor_id: shamir_query_types::wire::CursorId(3),
+        }),
+        TransactionAbortReason::CursorNotFound
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::LimitExceeded {
+            kind: LimitKind::ResultBytes,
+            actual: 1024,
+            max: 512,
+        }),
+        TransactionAbortReason::ResultTooLarge
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::LimitExceeded {
+            kind: LimitKind::Work,
+            actual: 1024,
+            max: 512,
+        }),
+        TransactionAbortReason::Validation
     );
     assert_eq!(
         plan_abort_reason(&BatchError::query_coded("0", "private_failure", "x")),
@@ -546,4 +665,50 @@ fn for_each_committed_prefix_abort_names_the_prefix_and_numeric_reason() {
     let unknown_prefix = transactional_body_outcome_error("loop", &info, None)
         .expect("aborted outcome must produce an error");
     assert_eq!(unknown_prefix.code(), Some("transaction_aborted"));
+}
+
+#[test]
+fn commit_storage_aborts_use_m1_dedicated_codes() {
+    let cases = [
+        (
+            shamir_storage::error::DbError::NotFound("missing".into()),
+            TransactionAbortReason::NotFound,
+            WireFaultCode::NotFound,
+        ),
+        (
+            shamir_storage::error::DbError::IndexDrainInProgress("idx".into()),
+            TransactionAbortReason::IndexDrainInProgress,
+            WireFaultCode::IndexDrainInProgress,
+        ),
+        (
+            shamir_storage::error::DbError::ReplicationDestinationBound {
+                detail: "bound".into(),
+            },
+            TransactionAbortReason::ReplicationDestinationBound,
+            WireFaultCode::ReplicationDestinationBound,
+        ),
+        (
+            shamir_storage::error::DbError::ReplicationDestinationQuarantined {
+                detail: "quarantined".into(),
+            },
+            TransactionAbortReason::ReplicationDestinationQuarantined,
+            WireFaultCode::ReplicationDestinationQuarantined,
+        ),
+        (
+            shamir_storage::error::DbError::subscription_catalogue("sub", "invalid row"),
+            TransactionAbortReason::Internal,
+            WireFaultCode::Internal,
+        ),
+        (
+            shamir_storage::error::DbError::AtomicBatchUnsupported("backend".into()),
+            TransactionAbortReason::UnsupportedOperation,
+            WireFaultCode::UnsupportedOperation,
+        ),
+    ];
+    for (error, reason, code) in cases {
+        let info = commit_error_transaction_info(crate::tx::CommitError::Storage(error), 21, 100);
+        assert_eq!(info.status, TransactionStatus::Aborted, "{code:?}");
+        assert_eq!(info.abort_reason(), Some(reason), "{code:?}");
+        assert_eq!(info.reason, Some(WireFault::code(code)), "{code:?}");
+    }
 }

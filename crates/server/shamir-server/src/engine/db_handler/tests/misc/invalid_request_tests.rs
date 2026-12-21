@@ -332,8 +332,8 @@ async fn control_unmutated_batch_decodes_and_reaches_db_layer() {
         .expect("valid envelope must decode");
     let res: DbResponse = wire_decode(&res).expect("decode response");
     assert!(
-        matches!(&res, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
-        "control batch must reach the DB layer (unknown_db), got {res:?}"
+        matches!(&res, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownDb),
+        "control batch must reach the DB layer (unknown_db, code 38), got {res:?}"
     );
     assert_eq!(handler.decoded_request_count(), 1);
 }
@@ -516,14 +516,10 @@ fn fault_code_maps_evidenced_labels_to_intended_codes() {
         WireFaultCode::UnsupportedOperation
     );
     // The namespace has no not-found, conflict or capacity variant: these
-    // keep the fixed safe-code fold.
-    let safe = [
-        "tx_not_found",
-        "server_busy",
-        "result_too_large",
-        "unknown_table",
-        "unsupported_query_version",
-    ];
+    // keep the fixed safe-code fold. (`result_too_large` and `unknown_table`
+    // have their own codes 59 / 40 since the M1.2 extension and are tested
+    // in the wire-fault code tests.)
+    let safe = ["tx_not_found", "server_busy", "unsupported_query_version"];
     for label in safe {
         assert_eq!(
             fault_code(label),

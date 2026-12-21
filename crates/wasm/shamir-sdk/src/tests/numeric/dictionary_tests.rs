@@ -535,3 +535,26 @@ fn scoped_builder_request_carries_the_numeric_scope_and_slots() {
     // The response decode helper walks `results` by slot, not by alias.
     assert_eq!(decoded.queries.len(), req.queries.len());
 }
+
+#[test]
+fn new_m1_fault_codes_map_to_host_db_faults_with_canonical_labels() {
+    for code in [
+        WireFaultCode::UnknownDb,
+        WireFaultCode::UnknownRepo,
+        WireFaultCode::UnknownTable,
+        WireFaultCode::CursorNotFound,
+        WireFaultCode::MigrationResidualLag,
+        WireFaultCode::ResultTooLarge,
+    ] {
+        let error = crate::dictionary::fault_error(&WireFault::code(code));
+        assert_eq!(error.kind(), ErrorKind::Host);
+        assert!(
+            error
+                .message()
+                .contains(&format!("db fault {} ({})", code as u64, code.label())),
+            "new code {} must keep its numeric code and canonical label: {}",
+            code as u64,
+            error.message()
+        );
+    }
+}

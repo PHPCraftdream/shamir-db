@@ -502,7 +502,7 @@ async fn get_record_payload_id_string_is_not_the_lookup_key() {
         .parse()
         .expect("base58 payload id string parses");
     let resp = send(&handler, &session, get_record_req(&handler, as_key).await).await;
-    expect_error(resp, "invalid_request", "payload id string as typed key");
+    expect_error(resp, "not_found", "payload id string as typed key");
 }
 
 /// A well-formed but unknown typed id is a clean typed `not_found`,
@@ -514,7 +514,7 @@ async fn get_record_wrong_typed_id_is_typed_not_found() {
 
     let missing = RecordId([7u8; 16]);
     let resp = send(&handler, &session, get_record_req(&handler, missing).await).await;
-    expect_error(resp, "invalid_request", "unknown well-formed id");
+    expect_error(resp, "not_found", "unknown well-formed id");
 }
 
 /// Superuser control for genuine resolution misses (the ACL test suite
@@ -534,7 +534,7 @@ async fn get_record_missing_parents_and_table_are_typed() {
         get_record("app", "main", "no_such_table", key, inc),
     )
     .await;
-    expect_error(resp, "invalid_request", "missing table, parents exist");
+    expect_error(resp, "unknown_table", "missing table, parents exist");
 
     let resp = send(
         &handler,
@@ -542,7 +542,7 @@ async fn get_record_missing_parents_and_table_are_typed() {
         get_record("app", "no_such_repo", "items", key, inc),
     )
     .await;
-    expect_error(resp, "invalid_request", "missing repo");
+    expect_error(resp, "unknown_repo", "missing repo");
 
     let resp = send(
         &handler,
@@ -550,7 +550,7 @@ async fn get_record_missing_parents_and_table_are_typed() {
         get_record("no_such_db", "main", "items", key, inc),
     )
     .await;
-    expect_error(resp, "invalid_request", "missing db");
+    expect_error(resp, "unknown_db", "missing db");
 }
 
 // ---------------------------------------------------------------------------
@@ -600,7 +600,7 @@ async fn get_record_denied_when_table_read_denied() {
 
     let key = RecordId([1u8; 16]);
     let resp = send(&handler, &bob, get_record_req(&handler, key).await).await;
-    expect_error(resp, "invalid_request", "db allowed, table Read denied");
+    expect_error(resp, "unknown_table", "db allowed, table Read denied");
 }
 
 /// PARITY (the invariant this rule establishes): with Database Read granted
@@ -624,7 +624,7 @@ async fn get_record_denied_present_table_and_absent_name_are_indistinguishable()
 
     // Present private table: Database+Store Read pass, Table Read denied.
     let resp = send(&handler, &bob, get_record_req(&handler, key).await).await;
-    expect_error(resp, "invalid_request", "db allowed, table Read denied");
+    expect_error(resp, "unknown_table", "db allowed, table Read denied");
 
     // Absent name: no catalogue record, so the Table ACL default is open
     // and name resolution is what refuses.
@@ -634,7 +634,7 @@ async fn get_record_denied_present_table_and_absent_name_are_indistinguishable()
         get_record("app", "main", "no_such_table", key, inc),
     )
     .await;
-    expect_error(resp, "invalid_request", "db allowed, absent table name");
+    expect_error(resp, "unknown_table", "db allowed, absent table name");
 }
 
 /// Same request as `get_record_denied_when_table_read_denied` with all
@@ -688,7 +688,7 @@ async fn get_record_quarantined_repo_is_resync_required() {
         get_record("app", "side", "items", RecordId([1u8; 16]), inc_side),
     )
     .await;
-    expect_error(resp, "invalid_request", "non-replicated repo unaffected");
+    expect_error(resp, "not_found", "non-replicated repo unaffected");
 }
 
 /// The point read's `resync_required` refusal must NOT carry the stored
@@ -842,7 +842,7 @@ async fn get_record_rejects_result_over_max_result_bytes() {
         get_record_req(&handler, storage_id).await,
     )
     .await;
-    expect_error(resp, "invalid_request", "response over the byte cap");
+    expect_error(resp, "result_too_large", "response over the byte cap");
 }
 
 /// Same cap, but a request that is DENIED earlier (ACL) still returns

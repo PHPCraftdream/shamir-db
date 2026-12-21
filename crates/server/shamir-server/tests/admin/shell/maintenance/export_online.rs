@@ -290,23 +290,22 @@ fn interactive_export_session_ownership_is_enforced() {
                 .command_until("export online status", "error", "message")
                 .await;
             // The outsider refusal's `online_export_not_found` classification
-            // has no dedicated `WireFaultCode`, so it folds onto the generic
-            // `InvalidRequest` wire fault and the shell answers with the
-            // fixed §5 `server_error` refusal (server text never travels).
-            assert_human_field(&outsider_status, "code", "server_error");
+            // now carries its own wire code (45), which the shell maps to its
+            // typed `online_export_not_found` refusal (fixed local message).
+            assert_human_field(&outsider_status, "code", "online_export_not_found");
             assert_human_field(
                 &outsider_status,
                 "message",
-                "the operation failed on the server",
+                "no online export job is visible to this session",
             );
             let outsider_cancel = outsider
                 .command_until("export online cancel --yes", "error", "message")
                 .await;
-            assert_human_field(&outsider_cancel, "code", "server_error");
+            assert_human_field(&outsider_cancel, "code", "online_export_not_found");
             assert_human_field(
                 &outsider_cancel,
                 "message",
-                "the operation failed on the server",
+                "no online export job is visible to this session",
             );
 
             // LIVE-OWNER SUCCESS CONTROL, second pass: the owner still sees

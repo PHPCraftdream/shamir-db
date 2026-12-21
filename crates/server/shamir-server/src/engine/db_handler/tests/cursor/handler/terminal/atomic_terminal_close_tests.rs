@@ -17,7 +17,7 @@ use crate::db_handler::config::CursorLimitsCap;
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn result_is_not_page(response: DbResponse) -> bool {
-    matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest)
+    matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::CursorNotFound)
 }
 
 async fn open_cursor() -> (
@@ -147,7 +147,7 @@ async fn close_waits_for_page_state_lock_and_removes_once() {
     assert!(matches!(
         tokio::time::timeout(CALL_TIMEOUT, send(&handler, &session, fetch_next(cursor_id, Some(1))))
             .await.expect("follow-up fetch completes"),
-        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::CursorNotFound
     ));
     assert_eq!(
         cursor.terminal_cleanup_count(),
@@ -296,7 +296,7 @@ async fn owner_close_claimed_after_nonfinal_page_build_prevents_publication() {
     );
     assert!(matches!(
         fetch_response,
-        Some(DbResponse::Error { ref fault }) if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+        Some(DbResponse::Error { ref fault }) if fault.code == shamir_query_types::wire::WireFaultCode::CursorNotFound
     ));
     assert!(matches!(
         close_result.expect("close completes").expect("close task"),
@@ -401,7 +401,7 @@ async fn admin_close_claimed_after_nonfinal_page_build_prevents_publication() {
     );
     assert!(matches!(
         fetch_response,
-        Some(DbResponse::Error { ref fault }) if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+        Some(DbResponse::Error { ref fault }) if fault.code == shamir_query_types::wire::WireFaultCode::CursorNotFound
     ));
     assert!(matches!(
         admin_reply,

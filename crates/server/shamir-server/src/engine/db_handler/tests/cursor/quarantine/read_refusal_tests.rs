@@ -44,9 +44,8 @@ async fn quarantined_get_record_refusal_is_identical_for_closed_and_absent_table
         "quarantine must not change READ availability parity"
     );
     // The flat WireFault carries no prose; the label pins the class.
-    // Legacy labels fold onto WireFaultCode::InvalidRequest (0) on the
-    // flat numeric fault.
-    assert_eq!(closed.0, "invalid_request");
+    // A table miss lands on the dedicated `unknown_table` (40) code.
+    assert_eq!(closed.0, "unknown_table");
 
     // Positive control: the table exists and the repository quarantine is
     // active; a reader with Table Read reaches the quarantine refusal.
@@ -94,7 +93,7 @@ async fn get_record_refusal_is_identical_for_closed_and_absent_tables() {
         closed, absent,
         "GetRecord must not reveal whether the table exists"
     );
-    assert_eq!(closed.0, "invalid_request");
+    assert_eq!(closed.0, "unknown_table");
 }
 
 /// Batch read: a closed table and an absent name must answer the SAME code.
@@ -120,7 +119,7 @@ async fn batch_read_refusal_is_identical_for_closed_and_absent_tables() {
         closed, absent,
         "a batch read must not reveal whether the table exists"
     );
-    assert_eq!(closed.0, "invalid_request");
+    assert_eq!(closed.0, "unknown_table");
 }
 
 /// Cursor create with invalid pagination: a closed table and an absent name
@@ -155,7 +154,7 @@ async fn cursor_create_invalid_page_size_refusal_precedes_validation_for_closed_
         closed, absent,
         "cursor create must not reveal whether the table exists"
     );
-    assert_eq!(closed.0, "invalid_request");
+    assert_eq!(closed.0, "unknown_table");
     assert_eq!(
         handler.cursor_registry().len(),
         0,
@@ -236,7 +235,7 @@ async fn fetch_refusal_is_identical_for_revoked_and_dropped_tables_and_retires_c
         revoked, dropped,
         "a revoked Read and a table miss must be the same refusal"
     );
-    assert_eq!(revoked.0, "invalid_request");
+    assert_eq!(revoked.0, "unknown_table");
 }
 
 /// Control: the seed row actually EXISTS and the closed table really is the

@@ -511,8 +511,8 @@ async fn get_record_refusal_emits_one_security_audit_record() {
     assert_eq!(
         responses,
         vec![
-            ("invalid_request".to_owned(), "invalid_request".to_owned()),
-            ("invalid_request".to_owned(), "invalid_request".to_owned()),
+            ("unknown_table".to_owned(), "unknown_table".to_owned()),
+            ("unknown_table".to_owned(), "unknown_table".to_owned()),
         ],
         "both unavailable-table refusals must be indistinguishable"
     );
@@ -530,7 +530,7 @@ async fn get_record_refusal_emits_one_security_audit_record() {
     let mut table_names = Vec::new();
     for entry in &entries {
         assert_eq!(entry.event, "get_record");
-        assert_eq!(entry.result, "invalid_request");
+        assert_eq!(entry.result, "unknown_table");
         let details: serde_json::Value = rmp_serde::from_slice(&entry.details_canonical_msgpack)
             .expect("decode names-only refusal details");
         let object = details.as_object().expect("refusal details object");
@@ -540,7 +540,7 @@ async fn get_record_refusal_emits_one_security_audit_record() {
         assert_eq!(object["class"], "security");
         assert_eq!(object["db"], "app");
         assert_eq!(object["repo"], "main");
-        assert_eq!(object["outcome"], "invalid_request");
+        assert_eq!(object["outcome"], "unknown_table");
         let table = object["table"]
             .as_str()
             .expect("refusal table name must be a string");
@@ -620,7 +620,7 @@ async fn fetch_next_registry_refusal_emits_security_event() {
     let handler = handler.with_audit_writer(writer);
     let response = send(&handler, &alice_session(), fetch_next(0_u64, None)).await;
     assert!(
-        matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest)
+        matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::CursorNotFound)
     );
     assert!(
         handler.cancel_refusal_audit().drain().await,
@@ -630,7 +630,7 @@ async fn fetch_next_registry_refusal_emits_security_event() {
     assert_eq!(entries.len(), 1);
     let entry = &entries[0];
     assert_eq!(entry.event, "fetch_next");
-    assert_eq!(entry.result, "invalid_request");
+    assert_eq!(entry.result, "cursor_not_found");
     let details: serde_json::Value =
         rmp_serde::from_slice(&entry.details_canonical_msgpack).expect("details");
     let object = details.as_object().expect("details object");
@@ -638,7 +638,7 @@ async fn fetch_next_registry_refusal_emits_security_event() {
     assert_eq!(object["db"], "unknown");
     assert_eq!(object["repo"], "unknown");
     assert_eq!(object["table"], "unknown");
-    assert_eq!(object["outcome"], "invalid_request");
+    assert_eq!(object["outcome"], "cursor_not_found");
     assert!(object.get("repeated").is_none());
 }
 
@@ -710,7 +710,7 @@ async fn refused_fetch_after_table_acl_revocation_audits_original_scope() {
     .expect("revoke table Read");
     assert!(matches!(
         send(&handler, &session, fetch_next(cursor_id, None)).await,
-        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownTable
     ));
     assert_eq!(
         handler.cursor_registry().len(),
@@ -721,11 +721,7 @@ async fn refused_fetch_after_table_acl_revocation_audits_original_scope() {
         handler.cancel_refusal_audit().drain().await,
         "audit queue drains"
     );
-    assert_refused_event(
-        &captured_entries(&captured),
-        "fetch_next",
-        "invalid_request",
-    );
+    assert_refused_event(&captured_entries(&captured), "fetch_next", "unknown_table");
 }
 
 /// Discriminates refused-read audit from an ordinary refused DDL operation.

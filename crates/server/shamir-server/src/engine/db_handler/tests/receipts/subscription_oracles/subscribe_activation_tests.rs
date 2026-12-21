@@ -186,7 +186,7 @@ async fn subscribe_to_unknown_table_is_refused_through_handler() {
     assert!(
         matches!(
             &response,
-            DbResponse::Error { fault } if fault.code == WireFaultCode::InvalidRequest
+            DbResponse::Error { fault } if fault.code == WireFaultCode::UnknownTable
         ),
         "the unknown table refuses the whole request, got {response:?}"
     );

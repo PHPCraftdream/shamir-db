@@ -7,7 +7,7 @@ use shamir_query_types::read::ReadQuery;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::drop_table;
 use shamir_query_types::batch::BatchError;
-use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::{DbRequest, DbResponse, WireFaultCode};
 
 use crate::db_handler::config::CursorLimitsCap;
 use crate::version::CURRENT_QUERY_LANG_VERSION;
@@ -138,7 +138,7 @@ async fn fetch_next_offset_path_exact_multiple_result_no_spurious_empty_page() {
         DbResponse::Error { fault } => {
             assert_eq!(
                 fault.code,
-                shamir_query_types::wire::WireFaultCode::InvalidRequest
+                shamir_query_types::wire::WireFaultCode::CursorNotFound
             )
         }
         other => panic!("expected cursor_not_found after true exhaustion, got {other:?}"),
@@ -451,7 +451,7 @@ async fn mid_scroll_drop_table_produces_clean_error_not_stale_reads() {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "invalid_request",
+                code, "unknown_table",
                 "a concurrent drop_table mid-scroll must answer the fixed table refusal"
             );
         }
@@ -498,7 +498,8 @@ async fn create_cursor_against_unknown_db_reports_unknown_db() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request");
+            assert_eq!(code, "unknown_db");
+            assert_eq!(fault.code, WireFaultCode::UnknownDb);
         }
         other => panic!("expected unknown_db Error, got {other:?}"),
     }
@@ -527,9 +528,15 @@ async fn create_cursor_against_unknown_repo_reports_unknown_repo_not_unknown_db(
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "invalid_request",
+                code, "unknown_repo",
                 "a repo-not-found error (db exists, repo doesn't) must NOT be reported as \
                  unknown_db -- got message: {message:?}"
+            );
+            assert_eq!(fault.code, WireFaultCode::UnknownRepo);
+            assert_ne!(
+                fault.code,
+                WireFaultCode::UnknownDb,
+                "repo-not-found must stay distinct from db-not-found (39, not 38)"
             );
         }
         other => panic!("expected unknown_repo Error, got {other:?}"),
