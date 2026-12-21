@@ -32,6 +32,13 @@ fn table_unavailable_response() -> Box<DbResponse> {
     ))
 }
 
+fn nested_subscribe_refusal() -> Box<DbResponse> {
+    Box::new(crate::db_handler::db_error_response(
+        "unsupported_operation",
+        "nested subscriptions are not supported",
+    ))
+}
+
 fn subscribe_placeholder(sources_count: usize) -> QueryResultValue {
     QueryResultValue::Grant(SubscriptionResultValue::Subscribe(SubscribeGrant::refused(
         sources_count as u64,
@@ -81,6 +88,11 @@ async fn prevalidate_subscriptions(
             "access denied",
         )));
     }
+    if BatchTreeVisitor::new(&batch.queries)
+        .any(|visit| visit.depth > 0 && matches!(&visit.entry.op, BatchOp::Subscribe(_)))
+    {
+        return Some(nested_subscribe_refusal());
+    }
     for visit in BatchTreeVisitor::new(&batch.queries) {
         let BatchOp::Subscribe(op) = &visit.entry.op else {
             continue;
@@ -92,10 +104,11 @@ async fn prevalidate_subscriptions(
     None
 }
 
-/// Rewrite every `Subscribe` op in the batch tree into an executable
+/// Rewrite every top-level `Subscribe` op into an executable
 /// placeholder (`Unsubscribe(0)`), preserving op slots, `when`, `after`,
 /// bindings and the rest of the batch unchanged. `None` when there is
-/// nothing to rewrite (the caller keeps the original batch).
+/// nothing to rewrite (the caller keeps the original batch). Nested
+/// subscribes are refused by pre-validation and are not rewritten.
 fn rewrite_subscribe_batch(batch: &BatchRequest) -> Option<BatchRequest> {
     if !has_subscribe_ops(&batch.queries) {
         return None;
@@ -137,12 +150,6 @@ fn rewrite_queries(queries: &mut TMap<OpSlot, QueryEntry>) {
     for entry in queries.values_mut() {
         if matches!(&entry.op, BatchOp::Subscribe(_)) {
             entry.op = BatchOp::Unsubscribe(UnsubscribeOp { unsubscribe: 0 });
-            continue;
-        }
-        match &mut entry.op {
-            BatchOp::Batch(sub) => rewrite_queries(&mut sub.batch.queries),
-            BatchOp::ForEach(fe) => rewrite_queries(&mut fe.batch.queries),
-            _ => {}
         }
     }
 }
