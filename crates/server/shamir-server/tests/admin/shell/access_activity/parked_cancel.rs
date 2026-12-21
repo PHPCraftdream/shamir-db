@@ -24,6 +24,7 @@ use shamir_query_types::hmac as canon;
 use shamir_query_types::write::UpdateOp;
 use shamir_server::db_handler::{DbRequest, DbResponse};
 use shamir_server::version::CURRENT_QUERY_LANG_VERSION;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use zeroize::Zeroizing;
@@ -125,6 +126,7 @@ fn update_n(from: i64, to: i64, scope: &super::seed_wasm::SeedScope) -> UpdateOp
     write::Update::with_repo(REPO_NAME, PLAIN_TABLE)
         .where_(filter::eq(&scope.dict, "n", from).expect("fixture update filter"))
         .set(doc! { "n" => to })
+        .scoped(Rc::new(scope.dict.clone()))
         .build()
         .expect("fixture update")
 }

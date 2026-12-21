@@ -236,12 +236,16 @@ fn export_online_unconfigured_is_typed_without_path_or_secret() {
         &fixture,
         &["--", "export", "online", "start", DB_NAME, "--yes"],
     );
+    // The unconfigured-export refusal (`online_export_not_configured`) folds
+    // onto `WireFaultCode::UnsupportedOperation` (FK1 §15), which the shell
+    // surfaces as its own typed `unsupported` refusal (exit 6, no path or
+    // secret detail).
     refused_run(
         &run,
         "export online start",
         Some("StartExport"),
-        "online_export_unavailable",
-        5,
+        "unsupported",
+        6,
     );
     let output = String::from_utf8_lossy(&run.stdout);
     assert!(!output.contains('/'));
@@ -530,8 +534,10 @@ fn backup_cancel_with_yes_answers_the_current_run() {
 }
 
 /// A RELATIVE destination is passed UNMODIFIED and refused by the server's
-/// own policy: exit 5 with `backup_invalid_destination`, and the shell never
-/// created or resolved the path.
+/// own policy: exit 5, and the shell never created or resolved the path.
+/// The `backup_invalid_destination` classification has no dedicated
+/// `WireFaultCode`, so it folds onto the generic `InvalidRequest` wire
+/// fault (FK1 §15); the shell surfaces the fixed §5 `server_error` refusal.
 #[test]
 fn relative_destination_is_refused_by_the_server_unmodified() {
     let fixture = boot("relative_destination_is_refused_by_the_server_unmodified");
@@ -543,7 +549,7 @@ fn relative_destination_is_refused_by_the_server_unmodified() {
         &["--", "backup", "start", "--to", "relative-dest", "--yes"],
         "backup start",
         Some("StartBackup"),
-        "backup_invalid_destination",
+        "server_error",
         5,
     );
     assert!(

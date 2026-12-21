@@ -289,20 +289,24 @@ fn interactive_export_session_ownership_is_enforced() {
             let outsider_status = outsider
                 .command_until("export online status", "error", "message")
                 .await;
-            assert_human_field(&outsider_status, "code", "online_export_not_found");
+            // The outsider refusal's `online_export_not_found` classification
+            // has no dedicated `WireFaultCode`, so it folds onto the generic
+            // `InvalidRequest` wire fault and the shell answers with the
+            // fixed §5 `server_error` refusal (server text never travels).
+            assert_human_field(&outsider_status, "code", "server_error");
             assert_human_field(
                 &outsider_status,
                 "message",
-                "no online export job is visible to this session",
+                "the operation failed on the server",
             );
             let outsider_cancel = outsider
                 .command_until("export online cancel --yes", "error", "message")
                 .await;
-            assert_human_field(&outsider_cancel, "code", "online_export_not_found");
+            assert_human_field(&outsider_cancel, "code", "server_error");
             assert_human_field(
                 &outsider_cancel,
                 "message",
-                "no online export job is visible to this session",
+                "the operation failed on the server",
             );
 
             // LIVE-OWNER SUCCESS CONTROL, second pass: the owner still sees
@@ -616,8 +620,13 @@ fn export_online_local_gates_and_unavailable_are_typed() {
         &["--", "export", "online", "start", DB_NAME, "--yes"],
     );
     assert_safe_output(&fixture, &run);
-    let record = refusal(&run, "export online start", "online_export_unavailable", 5);
+    // The runtime `online_export_unavailable` refusal has no dedicated
+    // `WireFaultCode`, so it folds onto the generic `InvalidRequest` wire
+    // fault (FK1 §15); the shell surfaces it as the fixed §5 `server_error`
+    // refusal with its own local message (server text never travels).
+    let record = refusal(&run, "export online start", "server_error", 5);
     assert_eq!(record["op"], "StartExport");
+    assert_eq!(record["message"], "the operation failed on the server");
 }
 
 #[test]

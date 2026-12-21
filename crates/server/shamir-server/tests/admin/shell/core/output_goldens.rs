@@ -277,7 +277,7 @@ fn assert_export_guide_examples(fixture: &harness::ShellFixture) {
         .split_once("### 11. Онлайн-экспорт")
         .expect("export guide section")
         .1
-        .split_once("### 12. Токен-сессии")
+        .split_once("### 12. Коды завершения")
         .expect("end export guide section")
         .0;
     let mut fences = section.split("```");
