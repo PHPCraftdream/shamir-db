@@ -135,7 +135,7 @@ async fn overlong_name_refused_on_gateway_registration_paths() {
     let long = "a".repeat(MAX_REGISTRATION_NAME_BYTES + 1);
 
     let error = gateway
-        .insert("main", "items", doc_with(&[long.clone()]))
+        .insert("main", "items", doc_with(std::slice::from_ref(&long)))
         .await
         .expect_err("overlong insert key must be refused");
     assert!(error.to_string().contains("field registration rejected"));
