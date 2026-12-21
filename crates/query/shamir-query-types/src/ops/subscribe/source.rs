@@ -1,5 +1,5 @@
 use serde::de::{self, MapAccess, Visitor};
-use serde::ser::{SerializeMap, Serializer};
+use serde::ser::{SerializeMap, SerializeSeq, Serializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -131,5 +131,46 @@ impl<'de> Deserialize<'de> for SubscriptionSource {
         }
 
         deserializer.deserialize_map(SourceVisitor)
+    }
+}
+
+/// Numeric wire adapter for `SubscribeOp::subscribe` (no `NumericValue`
+/// wrapper, breaking monomorphization recursion on the batch cycle).
+pub(crate) struct SubscriptionSourcesWire<'a>(pub(crate) &'a [SubscriptionSource]);
+
+impl Serialize for SubscriptionSourcesWire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for source in self.0 {
+            seq.serialize_element(&SubscriptionSourceWire(source))?;
+        }
+        seq.end()
+    }
+}
+
+struct SubscriptionSourceWire<'a>(&'a SubscriptionSource);
+
+struct EventsWire<'a>(&'a EventMask);
+
+impl Serialize for EventsWire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(match self.0 {
+            EventMask::All => 0,
+            EventMask::Put => 1,
+            EventMask::Delete => 2,
+        })
+    }
+}
+
+impl Serialize for SubscriptionSourceWire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let len = 2 + usize::from(self.0.filter.is_some());
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry(&0u64, &self.0.table)?;
+        map.serialize_entry(&2u64, &EventsWire(&self.0.events))?;
+        if let Some(filter) = &self.0.filter {
+            map.serialize_entry(&4u64, filter)?;
+        }
+        map.end()
     }
 }

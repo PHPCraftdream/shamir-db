@@ -2,7 +2,7 @@
 //! once per element of `over`, binding the current element to `bind_row`.
 
 use serde::de::Deserializer;
-use serde::ser::{Error as SerError, Serializer};
+use serde::ser::{Error as SerError, SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::filter::FilterValue;
@@ -65,3 +65,21 @@ fn reject_nested_scopes_ser<S: Serializer>(
 /// Nested `scopes` refusal (§B.6: a nested batch inherits the outer scope
 /// table and must not re-declare member 13). Static: no untrusted bytes.
 const NESTED_SCOPES: &str = "nested for_each batch must not re-declare scopes (§B.6: nested batches inherit the outer scope table)";
+
+/// Numeric wire adapter for `BatchOp::ForEach`: delegates to each field's own
+/// numeric serializer without a `NumericValue` wrapper, breaking monomorphization
+/// recursion on the batch cycle.
+pub(crate) struct ForEachOpWire<'a>(pub(crate) &'a ForEachOp);
+
+impl Serialize for ForEachOpWire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !self.0.batch.scopes.is_empty() {
+            return Err(SerError::custom(NESTED_SCOPES));
+        }
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry(&0u64, &self.0.over)?;
+        map.serialize_entry(&1u64, &self.0.bind_row)?;
+        map.serialize_entry(&2u64, &self.0.batch)?;
+        map.end()
+    }
+}
