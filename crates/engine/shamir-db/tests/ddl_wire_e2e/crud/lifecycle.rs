@@ -402,6 +402,10 @@ async fn list_validators_over_wire() {
     let table = &receipt.table;
     assert_eq!(table, "users");
     assert_eq!(validators.len(), 1, "exactly one binding");
-    assert_eq!(validators[0].validator_id, "v_list_test");
+    let expected_id = db
+        .validator_id("v_list_test")
+        .expect("the created validator is registered")
+        .to_string();
+    assert_eq!(validators[0].validator_id, expected_id);
     assert_eq!(validators[0].priority, 2000);
 }
