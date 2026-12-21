@@ -126,30 +126,33 @@ fn tag16_nested_filter_value_rejects_event_selector_out_of_range() {
 
 #[test]
 fn nested_filter_value_rejects_nesting_past_max_raw_wire_depth() {
-    // Physical depth ledger at the raw `FilterValue` root: a value built as
-    // N nested {6: [...]} element-wise FilterValues ending in the reactive
-    // leaf {16: {0: 0}} occupies 2N container levels for the tag-6
-    // envelopes/arrays plus 2 for the tag-16 envelope and its payload map.
-    // At N = 127 that is exactly MAX_RAW_WIRE_DEPTH (= 256): accepted with
-    // the whole body consumed; at N = 128 the walk must fail with
-    // DepthExceeded. No EXT envelope is involved.
-    let deep = |wrappers: usize| -> Vec<u8> {
-        let mut body = Vec::new();
-        for _ in 0..wrappers {
-            body.extend_from_slice(&[0x81, 0x06, 0x91]); // {6: [ ... ]}
-        }
-        // innermost leaf: the allowed nested reactive value {16: {0: 0}}
-        body.extend_from_slice(&[0x81, 0x10, 0x81, 0x00, 0x00]);
+    // Physical depth ledger at the raw `FilterValue` root: each complex
+    // FnCall layer adds five physical container levels (envelope map,
+    // `{0: ...}` wrapper, discriminant map, complex struct map, args array)
+    // while advancing the logical FilterValue depth by one. 51 layers place
+    // the next value's envelope at physical level 255, so a Bool scalar
+    // envelope ({1: true}) reaches exactly MAX_RAW_WIRE_DEPTH = 256 and is
+    // accepted; 52 layers push the next wrapper map to level 257.
+    let fn_call = |inner: &[u8]| -> Vec<u8> {
+        let mut body = vec![
+            0x81, 0x09, 0x81, 0x00, 0x81, 0x01, 0x82, 0x00, 0xa1, b'f', 0x01, 0x91,
+        ];
+        body.extend_from_slice(inner);
         body
     };
-    // 127 wrappers x 2 levels + tag-16 envelope + payload map = 256.
-    let deep127 = deep(127);
-    let mut cursor = RawCursor::new(&deep127);
+    let chain = |layers: usize| -> Vec<u8> {
+        let mut body = vec![0x81, 0x01, 0xc3]; // tag-1 Bool true envelope
+        for _ in 0..layers {
+            body = fn_call(&body);
+        }
+        body
+    };
+    let accepted = chain(51);
+    let mut cursor = RawCursor::new(&accepted);
     assert_eq!(walk_filter_value(&mut cursor, 0), Ok(()));
-    assert_eq!(cursor.position(), deep127.len());
-    // 128 wrappers push the leaf payload map past the bound: DepthExceeded.
-    let deep128 = deep(128);
-    let mut cursor = RawCursor::new(&deep128);
+    assert_eq!(cursor.position(), accepted.len());
+    let refused = chain(52);
+    let mut cursor = RawCursor::new(&refused);
     assert_eq!(
         walk_filter_value(&mut cursor, 0),
         Err(RawCursorError::DepthExceeded)

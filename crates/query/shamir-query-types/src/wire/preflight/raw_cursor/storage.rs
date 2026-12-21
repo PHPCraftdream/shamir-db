@@ -151,7 +151,7 @@ fn walk_ext_operand(cursor: &mut RawCursor<'_>, parent_depth: usize) -> Result<(
     }
     let payload = cursor.take(len)?;
     let mut sub = RawCursor::new(payload);
-    walk_executable_filter_value(&mut sub, parent_depth, 0)?;
+    walk_executable_filter_value(&mut sub, parent_depth, 1)?;
     if sub.pos != len {
         // Trailing bytes inside the declared operand payload.
         return Err(RawCursorError::Malformed);
@@ -163,7 +163,8 @@ fn walk_ext_operand(cursor: &mut RawCursor<'_>, parent_depth: usize) -> Result<(
 /// envelope whose tag is one of the executable operand tags 8..=12
 /// (`$query`/`$fn`/`$expr`/`$cond`/`$param`); the literal `$ref` tag 7 is
 /// NOT admitted at the top level of an EXT+1 operand. `parent_depth` is the
-/// owning parent level; the envelope map occupies `parent_depth + 1`.
+/// owning parent level; the envelope map occupies `parent_depth + 1`;
+/// `fdepth` is the logical depth of this operand value node (root 1).
 fn walk_executable_filter_value(
     cursor: &mut RawCursor<'_>,
     parent_depth: usize,

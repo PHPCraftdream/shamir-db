@@ -9,9 +9,10 @@
 //! Each test aggregates all sample failures into a single assertion message.
 
 use super::super::numeric_caps::{
-    alias_walk_with_cursor_position, validate_numeric_request_caps, AliasCollection,
-    NumericPreflightError, IDS,
+    alias_walk_with_cursor_position, count_return_only_at, validate_numeric_request_caps,
+    AliasCollection, AliasWalkError, NumericPreflightError, IDS,
 };
+use crate::wire::preflight::raw_cursor::RawCursor;
 
 /// Encode one protocol id from the [`IDS`] table as a positive-fixint byte.
 fn id(id: u64) -> u8 {
@@ -931,4 +932,32 @@ fn depth_before_cap_is_enforced_by_alias_walk() {
         "pre-cap depth failures:\n{}",
         failures.join("\n")
     );
+}
+
+#[test]
+fn return_only_nil_takes_no_depth_while_array_charges_one() {
+    // `return_only: nil` is a scalar, so at base depth 256 (the last legal
+    // container level) it must be accepted.
+    let mut nil_at_limit = RawCursor::new(&[0xc0]);
+    assert!(matches!(
+        count_return_only_at(&mut nil_at_limit, 256),
+        Ok(())
+    ));
+    assert_eq!(nil_at_limit.position(), 1);
+
+    // A `return_only` array occupies one container level: base depth 255
+    // places it at level 256 and is accepted; base depth 256 would place it
+    // at level 257 and is refused. Element 0 is unsigned operation slot 0.
+    let mut array_at_limit = RawCursor::new(&[0x91, 0x00]);
+    assert!(matches!(
+        count_return_only_at(&mut array_at_limit, 255),
+        Ok(())
+    ));
+    assert_eq!(array_at_limit.position(), 2);
+
+    let mut array_over_limit = RawCursor::new(&[0x91, 0x00]);
+    assert!(matches!(
+        count_return_only_at(&mut array_over_limit, 256),
+        Err(AliasWalkError::Raw(NumericPreflightError::DepthExceeded))
+    ));
 }
