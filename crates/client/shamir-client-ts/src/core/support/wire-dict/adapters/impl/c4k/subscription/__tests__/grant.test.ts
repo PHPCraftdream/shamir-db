@@ -146,9 +146,13 @@ describe('subscription grant union (tags 9/10)', () => {
     expect(encodeGrant(value)).toEqual(hex(GRANT_ACTIVE_HEX));
   });
 
-  it('accepts fault codes 34..=37 in a grant refusal and refuses 38', () => {
+  it('accepts fault codes 34..=59 in a grant refusal and refuses 60', () => {
     const cases: readonly (readonly [number, string])[] = [
-      [34, '22'], [35, '23'], [36, '24'], [37, '25'],
+      [34, '22'], [35, '23'], [36, '24'], [37, '25'], [38, '26'], [39, '27'],
+      [40, '28'], [41, '29'], [42, '2a'], [43, '2b'], [44, '2c'], [45, '2d'],
+      [46, '2e'], [47, '2f'], [48, '30'], [49, '31'], [50, '32'], [51, '33'],
+      [52, '34'], [53, '35'], [54, '36'], [55, '37'], [56, '38'], [57, '39'],
+      [58, '3a'], [59, '3b'],
     ];
     for (const [code, byte] of cases) {
       const frame = hex(`81098300c30101038100${byte}`);
@@ -157,17 +161,17 @@ describe('subscription grant union (tags 9/10)', () => {
       expect(value.grant.error).toEqual({ code });
       expect(encodeGrant(value)).toEqual(frame);
     }
-    expect(() => decodeGrant(hex('81098300c3010103810026'))).toThrow(); // code 38 out of range
+    expect(() => decodeGrant(hex('81098300c301010381003c'))).toThrow(); // code 60 out of range
   });
 
-  it('writeWireFault/readWireFault cover fault code 37 and refuse 38', () => {
+  it('writeWireFault/readWireFault cover fault code 59 and refuse 60', () => {
     const writer = new WireWriter();
-    writeWireFault(writer, { code: 37 }, 0);
+    writeWireFault(writer, { code: 59 }, 0);
     const bytes = writer.finish();
-    expect(Array.from(bytes).map((byte) => byte.toString(16).padStart(2, '0')).join('')).toBe('810025');
-    expect(() => writeWireFault(new WireWriter(), { code: 38 }, 0)).toThrow(TypeError);
+    expect(Array.from(bytes).map((byte) => byte.toString(16).padStart(2, '0')).join('')).toBe('81003b');
+    expect(() => writeWireFault(new WireWriter(), { code: 60 }, 0)).toThrow(TypeError);
     const reader = new StrictReader(bytes);
-    expect(readWireFault(reader, 0)).toEqual({ code: 37 });
+    expect(readWireFault(reader, 0)).toEqual({ code: 59 });
     reader.finish();
   });
 });

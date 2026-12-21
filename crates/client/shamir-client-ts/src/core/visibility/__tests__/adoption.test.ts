@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fixture } from './fixture.js';
-import { VisibilityError } from '../errors.js';
+import { VisibilityError, responseError } from '../errors.js';
+import { ShamirDbError } from '../../support/errors.js';
 
 // Oracle: protocol v3 receipts are committed independently of visibility/durability.
 describe('visibility wire adoption', () => {
@@ -75,7 +76,17 @@ describe('visibility wire adoption', () => {
     [30, 'visibility_wait_invalid'], [31, 'write_committed_visibility_pending'],
     [32, 'resync_required'], [33, 'as_of_visibility_timeout'],
     [34, 'cursor_expired'], [35, 'cursor_limit_exceeded'],
-    [36, 'cursor_page_too_large'], [37, 'cursor_temporal_not_supported']] as const)('preserves abort classification %s', async (faultCode, reason) => {
+    [36, 'cursor_page_too_large'], [37, 'cursor_temporal_not_supported'],
+    [38, 'unknown_db'], [39, 'unknown_repo'], [40, 'unknown_table'],
+    [41, 'cursor_not_found'], [42, 'not_found'], [43, 'exists'],
+    [44, 'still_referenced'], [45, 'online_export_not_found'],
+    [46, 'online_export_unavailable'], [47, 'online_export_already_running'],
+    [48, 'online_export_scope_unavailable'], [49, 'backup_already_running'],
+    [50, 'backup_unavailable'], [51, 'migration_restart_required'],
+    [52, 'migration_state_changed'], [53, 'migration_residual_lag'],
+    [54, 'replication_destination_bound'], [55, 'replication_destination_quarantined'],
+    [56, 'pending_creation_barrier'], [57, 'index_drain_in_progress'],
+    [58, 'server_shutting_down'], [59, 'result_too_large']] as const)('preserves abort classification %s', async (faultCode, reason) => {
     const f = await fixture();
     try {
       const result = f.client.db('db').tx(async () => 1);
@@ -179,6 +190,43 @@ describe('visibility wire adoption', () => {
       else f.respondNumeric({ kind: 'tx_committed', transaction: { tx_id: 7, status: 'committed', materialized: true, visibility } });
       await rejected;
       expect(f.requests).toHaveLength(1);
+    } finally { await f.client.close(); }
+  });
+
+  it('keeps cursor_not_found distinct from cursor_expired and exposes required client actions', () => {
+    const notFound = responseError({ kind: 'error', code: 'cursor_not_found' });
+    const expired = responseError({ kind: 'error', code: 'cursor_expired' });
+    expect(notFound).toMatchObject({ name: 'ShamirDbError', code: 'cursor_not_found', retryable: false, clientAction: 'discard_handle' });
+    expect(expired).toMatchObject({ name: 'ShamirDbError', code: 'cursor_expired', retryable: false, clientAction: undefined });
+    expect(notFound).toBeInstanceOf(ShamirDbError);
+    expect((notFound as ShamirDbError).code).not.toBe((expired as ShamirDbError).code);
+    expect(responseError({ kind: 'error', code: 'server_shutting_down' })).toMatchObject({
+      code: 'server_shutting_down', retryable: false, clientAction: 'reconnect_and_reconcile',
+    });
+    expect(responseError({ kind: 'error', code: 'result_too_large' })).toMatchObject({
+      code: 'result_too_large', retryable: false, clientAction: 'reduce_result_size',
+    });
+    expect(responseError({ kind: 'error', code: 'online_export_scope_unavailable' })).toMatchObject({
+      code: 'online_export_scope_unavailable', retryable: true, clientAction: 'refresh_or_backoff',
+    });
+  });
+
+  it.each([
+    [41, 'cursor_not_found', false],
+    [34, 'cursor_expired', false],
+    [48, 'online_export_scope_unavailable', true],
+    [53, 'migration_residual_lag', true],
+    [57, 'index_drain_in_progress', true],
+    [58, 'server_shutting_down', false],
+    [59, 'result_too_large', false],
+  ] as const)('maps error reply for code %i to ShamirDbError kind %s', async (_faultCode, code, retryable) => {
+    const f = await fixture();
+    try {
+      const result = f.client.waitForVisibility('db', 'main', 1n, { mode: 'bounded', timeout_ms: 0 });
+      const rejected = expect(result).rejects.toMatchObject({ name: 'ShamirDbError', code, retryable });
+      await f.nextRequest();
+      f.respondNumeric({ kind: 'error', code });
+      await rejected;
     } finally { await f.client.close(); }
   });
 });

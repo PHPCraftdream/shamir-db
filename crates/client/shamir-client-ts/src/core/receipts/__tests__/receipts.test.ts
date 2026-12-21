@@ -146,7 +146,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
     { status: 'committed', visibility: { variant: 'pending', visible_through: 3, blocking_version: 5, reason: 'timeout' } },
     { status: 'committed', visibility: undefined },
     // Numeric WireFault: a TransactionInfo reason is the flat numeric fault
-    // map (grant.ts GrantWireFault: numeric code, closed space 0..=37) —
+    // map (grant.ts GrantWireFault: numeric code, closed space 0..=59) —
     // 15 = tx_conflict. The reason's PRESENCE on a committed/aborted
     // receipt is still the malformed-metadata refusal.
     { status: 'aborted', reason: { code: 15 }, visibility: undefined },

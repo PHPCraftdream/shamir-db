@@ -58,7 +58,7 @@ function readU64Field(reader: StrictReader, what: string): bigint {
 }
 
 /** One flat numeric `WireFault` (`wire/scalars/wire_fault.rs`): the code
- * (0..=37) plus optional context members; ids 1 and nested member-10
+ * (0..=59) plus optional context members; ids 1 and nested member-10
  * faults inside `faults` are forbidden. */
 export interface GrantWireFault {
   readonly code: number;
