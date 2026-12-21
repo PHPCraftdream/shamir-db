@@ -5,6 +5,13 @@
 //! drives a live server through `shamir-client` + the typed
 //! `shamir-query-builder` surface (no raw JSON anywhere).
 //!
+//! The scenario contract's stored functions (`ref_wasm_fn`, `ref_lang_fn`)
+//! are installed out-of-band by the `reference_fixture_install` example,
+//! which the generator runs against the stopped data directory: function
+//! and module artifacts are refused on the network wire, so only the
+//! embedded executor can create them. This helper verifies both functions
+//! exist and behave (`ref_lang_fn(41) == 42`) through the live server.
+//!
 //! CLI contract:
 //!
 //! ```text
@@ -449,25 +456,15 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
     execute(client, batch, "index DDL").await?;
 
     // ── functions ────────────────────────────────────────────────
-    let mut batch = Batch::new();
-    batch.id(4);
-    batch.create_function(
-        "create-lang-fn",
-        ddl::create_function(LANG_FN)
-            .lang("shamir")
-            .source("@entry scalar ref_lang_fn(x: i64) -> i64 { return x + 1; }")
-            .build()
-            .map_err(|e| format!("lang function spec invalid: {e}"))?,
-    );
-    batch.create_function(
-        "create-wasm-fn",
-        ddl::create_function(WASM_FN)
-            .lang("wasm")
-            .wasm(base64_encode(&ref_wasm_fn_bytes()))
-            .build()
-            .map_err(|e| format!("wasm function spec invalid: {e}"))?,
-    );
-    execute(client, batch, "function DDL").await
+    // `ref_wasm_fn` and `ref_lang_fn` are NOT created here: function and
+    // module artifacts are refused on the network wire (both the client
+    // encoder and the server decoder enforce the artifact refusal), so the
+    // scenario contract's functions are installed in-process by the
+    // `reference_fixture_install` example, which the generator runs against
+    // the stopped data directory before this helper's server boot. `verify`
+    // below still proves both functions exist and `ref_lang_fn(41) == 42`
+    // through the live server.
+    Ok(())
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -805,126 +802,4 @@ async fn verify(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), Str
     }
 
     Ok(())
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// Echo WASM module — Rust port of make_reference_datadir.ref_wasm_fn_bytes
-// ═══════════════════════════════════════════════════════════════════════
-
-/// LEB128-encode an unsigned value.
-fn leb_u(mut value: u64, out: &mut Vec<u8>) {
-    loop {
-        let mut byte = (value & 0x7f) as u8;
-        value >>= 7;
-        if value != 0 {
-            byte |= 0x80;
-        }
-        out.push(byte);
-        if value == 0 {
-            return;
-        }
-    }
-}
-
-/// LEB128-encode a signed value.
-fn leb_s(mut value: i64, out: &mut Vec<u8>) {
-    loop {
-        let byte = (value & 0x7f) as u8;
-        value >>= 7;
-        let done = (value == 0 && byte & 0x40 == 0) || (value == -1 && byte & 0x40 != 0);
-        if done {
-            out.push(byte);
-            return;
-        }
-        out.push(byte | 0x80);
-    }
-}
-
-fn section(id: u8, payload: &[u8], out: &mut Vec<u8>) {
-    out.push(id);
-    leb_u(payload.len() as u64, out);
-    out.extend_from_slice(payload);
-}
-
-fn wasm_name(name: &str, out: &mut Vec<u8>) {
-    let raw = name.as_bytes();
-    leb_u(raw.len() as u64, out);
-    out.extend_from_slice(raw);
-}
-
-/// The echo module: exports `memory`, `shamir_alloc` and `shamir_call`;
-/// `shamir_call` decodes the guest i64 payload and echoes it back.
-fn ref_wasm_fn_bytes() -> Vec<u8> {
-    // types: 0 = (i32) -> i32, 1 = (i32, i32) -> i64
-    let types: Vec<u8> = [
-        vec![0x02, 0x60, 0x01, 0x7f, 0x01, 0x7f],
-        vec![0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7e],
-    ]
-    .concat();
-    let funcs: Vec<u8> = vec![0x02, 0x00, 0x01];
-    let memories: Vec<u8> = vec![0x01, 0x00, 0x02];
-    let mut globals: Vec<u8> = vec![0x01, 0x7f, 0x01, 0x41];
-    leb_s(1024, &mut globals);
-    globals.push(0x0b);
-    let mut exports: Vec<u8> = vec![0x03];
-    wasm_name("memory", &mut exports);
-    exports.extend_from_slice(&[0x02, 0x00]);
-    wasm_name("shamir_alloc", &mut exports);
-    exports.extend_from_slice(&[0x00, 0x00]);
-    wasm_name("shamir_call", &mut exports);
-    exports.extend_from_slice(&[0x00, 0x01]);
-    // shamir_alloc body: ptr = global.get $bump; bump += len; return ptr.
-    let body0: Vec<u8> = [
-        vec![0x23, 0x00, 0x21, 0x01],
-        vec![0x23, 0x00, 0x20, 0x00, 0x6a, 0x24, 0x00],
-        vec![0x20, 0x01, 0x0b],
-    ]
-    .concat();
-    // shamir_call body: (i64(ptr) << 32) | i64(len), echoing the input buffer.
-    let mut body1: Vec<u8> = vec![0x20, 0x00, 0xad, 0x42];
-    leb_s(32, &mut body1);
-    body1.extend_from_slice(&[0x86, 0x20, 0x01, 0xad, 0x84, 0x0b]);
-    let code0: Vec<u8> = [vec![0x01, 0x01, 0x7f], body0].concat(); // 1 local group: 1 x i32
-    let mut code1: Vec<u8> = vec![0x00];
-    code1.extend_from_slice(&body1);
-    let mut codes: Vec<u8> = Vec::new();
-    leb_u(2, &mut codes);
-    leb_u(code0.len() as u64, &mut codes);
-    codes.extend_from_slice(&code0);
-    leb_u(code1.len() as u64, &mut codes);
-    codes.extend_from_slice(&code1);
-
-    let mut module: Vec<u8> = b"\x00asm\x01\x00\x00\x00".to_vec();
-    section(1, &types, &mut module);
-    section(3, &funcs, &mut module);
-    section(5, &memories, &mut module);
-    section(6, &globals, &mut module);
-    section(7, &exports, &mut module);
-    section(10, &codes, &mut module);
-    module
-}
-
-/// Minimal RFC 4648 standard base64 encoder (no external deps allowed here).
-fn base64_encode(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(triple >> 18) as usize & 0x3f] as char);
-        out.push(ALPHABET[(triple >> 12) as usize & 0x3f] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(triple >> 6) as usize & 0x3f] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[triple as usize & 0x3f] as char
-        } else {
-            '='
-        });
-    }
-    out
 }

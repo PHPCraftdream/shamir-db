@@ -174,7 +174,7 @@ flags = ["ts"]
 reason = "subscription grant/data/push bytes are read by the TypeScript grant and push readers, which live in a different language and never appear in the Cargo closure of the producing server crate"
 
 [[edge]]
-paths = ["crates/devtools/shamir-e2e/examples/reference_fixture.rs", "scripts/runners/make_reference_datadir.py", "crates/server/shamir-server/tests/misc/fixtures/reference_epoch_1/**"]
+paths = ["crates/devtools/shamir-e2e/examples/reference_fixture.rs", "crates/devtools/shamir-e2e/examples/reference_fixture_install.rs", "scripts/runners/make_reference_datadir.py", "crates/server/shamir-server/tests/misc/fixtures/reference_epoch_1/**"]
 crates = ["shamir-server"]
 propagate = "tests"
 reason = "the reference data-directory fixture helper and its Python generator produce and re-read the committed fixture that shamir-server's fresh-vs-committed integration test compares; the generator sits under scripts/, which the selector otherwise classifies as no-test, and examples/ only selects a check"
