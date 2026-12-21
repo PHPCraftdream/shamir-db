@@ -55,7 +55,7 @@ async fn respond_named_direct<W: tokio::io::AsyncWriteExt + Unpin>(
                 (
                     rmpv::Value::String("results".into()),
                     rmpv::Value::Map(vec![(
-                        rmpv::Value::Integer(rmpv::Integer::from(u64::from(slot.0))),
+                        rmpv::Value::Integer(rmpv::Integer::from(slot.0)),
                         rmpv::Value::Map(vec![(
                             rmpv::Value::String("records".into()),
                             rmpv::Value::Array(vec![payload_value]),

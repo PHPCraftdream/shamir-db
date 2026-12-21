@@ -71,7 +71,7 @@ fn parse_one_rule_default(qv: &QueryValue, item: &QueryValue) -> Option<FilterVa
         return Some(fv);
     }
     // Tier 2: typed lowering for marker maps and exotic types (Dec/Big/Set).
-    if let Some(fv) = FilterValue::try_from_query_value_ref(qv).ok() {
+    if let Ok(fv) = FilterValue::try_from_query_value_ref(qv) {
         return Some(fv);
     }
     // Tier 3: genuine decode failure — log visibly, drop gracefully.

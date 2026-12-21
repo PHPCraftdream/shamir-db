@@ -555,7 +555,7 @@ fn catalogue_qv_to_filter_value(qv: &QueryValue, caller: &str, field: &str) -> O
         return Some(fv);
     }
     // Tier 2: typed lowering for Map (expression defaults) and exotic types.
-    if let Some(fv) = FilterValue::try_from_query_value_ref(qv).ok() {
+    if let Ok(fv) = FilterValue::try_from_query_value_ref(qv) {
         return Some(fv);
     }
     // Tier 3: genuine decode failure — log visibly, drop gracefully.
