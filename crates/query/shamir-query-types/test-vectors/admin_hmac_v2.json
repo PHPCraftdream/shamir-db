@@ -248,7 +248,9 @@
       "fields_hex": "0000000e737562736372697074696f6e2d61",
       "canonical_hex": "7368616d69722d646220686d61632063616e6f6e6963616c20763200001f0000000e737562736372697074696f6e2d61",
       "tag_hex": "4bf3a50a084cb7e8efaf8d35bf5fda1f5c91ce10e1d7d55ce826829bdabf6ada"
-    },
+    }
+  ],
+  "retired_vectors": [
     {
       "op_tag": "0020",
       "op": "create_api_token",

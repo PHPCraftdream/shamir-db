@@ -25,6 +25,8 @@ use crate::wire::DbRequest;
 struct VectorFixture {
     session_id_hex: String,
     vectors: Vec<Vector>,
+    #[serde(default)]
+    retired_vectors: Vec<Vector>,
 }
 
 #[derive(Deserialize)]
@@ -309,56 +311,14 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
         .try_into()
         .expect("32-byte session id");
     let key = derive_session_hmac_key(&session);
-    assert_eq!(fixture.vectors.len(), 35);
+    assert_eq!(fixture.vectors.len(), 31);
     let mut seen = BTreeSet::new();
     for v in &fixture.vectors {
         let tag: u16 = u16::from_str_radix(&v.op_tag, 16).expect("op tag hex");
-        assert!((1..=35).contains(&tag), "unexpected tag {}", v.op_tag);
+        assert!((1..=31).contains(&tag), "unexpected tag {}", v.op_tag);
         assert!(seen.insert(tag), "duplicate op tag {}", v.op_tag);
         let db = opt_string(&v.fields, "db").unwrap_or_default();
         let canonical = match v.op.as_str() {
-            "create_api_token" => canonical_db_request(&DbRequest::CreateApiToken {
-                label: string(&v.fields, "label"),
-                ttl_secs: opt_u64(&v.fields, "ttl_secs"),
-                mode: opt_string(&v.fields, "mode").map(|value| match value.as_str() {
-                    "read_only" => crate::wire::ApiTokenMode::ReadOnly,
-                    "read_write" => crate::wire::ApiTokenMode::ReadWrite,
-                    other => panic!("unknown token mode {other}"),
-                }),
-                channels: opt_string(&v.fields, "channels").map(|value| match value.as_str() {
-                    "rest" => crate::wire::ApiTokenChannels::Rest,
-                    "ws" => crate::wire::ApiTokenChannels::Ws,
-                    "both" => crate::wire::ApiTokenChannels::Both,
-                    other => panic!("unknown token channels {other}"),
-                }),
-                databases: v
-                    .fields
-                    .get("databases")
-                    .filter(|value| !value.is_null())
-                    .map(|_| strings(&v.fields, "databases")),
-                for_user: opt_string(&v.fields, "for_user"),
-                hmac: None,
-            })
-            .map_err(|error| format!("canonical encoding failed: {error:?}"))
-            .expect("create_api_token canonical encoding"),
-            "list_api_tokens" => canonical_db_request(&DbRequest::ListApiTokens {
-                for_user: opt_string(&v.fields, "for_user"),
-                hmac: None,
-            })
-            .map_err(|error| format!("canonical encoding failed: {error:?}"))
-            .expect("list_api_tokens canonical encoding"),
-            "revoke_api_token" => canonical_db_request(&DbRequest::RevokeApiToken {
-                id: string(&v.fields, "id"),
-                hmac: None,
-            })
-            .map_err(|error| format!("canonical encoding failed: {error:?}"))
-            .expect("revoke_api_token canonical encoding"),
-            "revoke_user_tokens" => canonical_db_request(&DbRequest::RevokeUserTokens {
-                user: opt_string(&v.fields, "user"),
-                hmac: None,
-            })
-            .map_err(|error| format!("canonical encoding failed: {error:?}"))
-            .expect("revoke_user_tokens canonical encoding"),
             "set_superuser" => canonical_db_request(&DbRequest::SetSuperuser {
                 user: string(&v.fields, "user"),
                 on: boolean(&v.fields, "on"),
@@ -415,7 +375,59 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
             v.op_tag
         );
     }
-    assert_eq!(seen, (1u16..=35).collect());
+    assert_eq!(seen, (1u16..=31).collect());
+}
+
+/// The fixture's `retired_vectors` array holds exactly the four retired token
+/// vectors, whose op tags are exactly the permanently reserved 0x0020-0x0023;
+/// none of those tags appears in the live `vectors`. Each retired vector's
+/// canonical bytes still carry its reserved tag prefix and its recorded HMAC
+/// still verifies — the fixture is a rejection fixture, not discarded bytes.
+#[test]
+fn retired_token_vectors_hold_exactly_the_reserved_tags_and_still_verify() {
+    let fixture = vector_fixture();
+    let session: [u8; 32] = hex_bytes(&fixture.session_id_hex)
+        .try_into()
+        .expect("32-byte session id");
+    let key = derive_session_hmac_key(&session);
+    let retired = &fixture.retired_vectors;
+    assert_eq!(retired.len(), 4, "exactly four retired token vectors");
+    assert_eq!(
+        retired.iter().map(|v| v.op.as_str()).collect::<Vec<_>>(),
+        [
+            "create_api_token",
+            "list_api_tokens",
+            "revoke_api_token",
+            "revoke_user_tokens"
+        ]
+    );
+    let mut tags = BTreeSet::new();
+    for v in retired {
+        let tag: u16 = u16::from_str_radix(&v.op_tag, 16).expect("op tag hex");
+        assert!((0x0020..=0x0023).contains(&tag), "retired tag {}", v.op_tag);
+        assert!(tags.insert(tag), "duplicate retired tag {}", v.op_tag);
+        assert!(
+            !fixture.vectors.iter().any(|live| live.op_tag == v.op_tag),
+            "reserved tag {} must not appear in the live vectors",
+            v.op_tag
+        );
+        let canonical = hex_bytes(&v.canonical_hex);
+        let prefix_and_tag = format!(
+            "7368616d69722d646220686d61632063616e6f6e6963616c20763200{:04x}",
+            tag
+        );
+        assert!(
+            canonical.starts_with(&hex_bytes(&prefix_and_tag)),
+            "{} canonical bytes must carry the reserved tag prefix",
+            v.op_tag
+        );
+        assert!(
+            verify_tag_hex(&key, &canonical, &v.tag_hex),
+            "{} retired vector HMAC must still verify",
+            v.op_tag
+        );
+    }
+    assert_eq!(tags, (0x0020u16..=0x0023).collect());
 }
 
 // ---------------------------------------------------------------------------

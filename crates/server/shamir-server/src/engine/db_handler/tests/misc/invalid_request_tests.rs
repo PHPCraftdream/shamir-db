@@ -265,38 +265,16 @@ async fn handler_rejects_unknown_batch_key_as_invalid_request() {
     assert_eq!(handler.decoded_request_count(), 0);
 }
 
-/// API tokens were removed (session-only auth). The token-admin wire
-/// variants stay until the generated tables go; every dispatch arm must
-/// refuse them with the typed `not_supported` fault.
+/// API tokens were removed (session-only auth) and their numeric wire ids
+/// 13-16 are now decode tombstones: raw frames with those root ids are
+/// refused at decode with the `invalid_request` fault and never reach
+/// dispatch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn token_admin_wire_ops_refused_as_not_supported() {
-    let requests = [
-        DbRequest::CreateApiToken {
-            label: "l".into(),
-            ttl_secs: Some(3600),
-            mode: None,
-            channels: None,
-            databases: None,
-            for_user: None,
-            hmac: None,
-        },
-        DbRequest::ListApiTokens {
-            for_user: None,
-            hmac: None,
-        },
-        DbRequest::RevokeApiToken {
-            id: "t".into(),
-            hmac: None,
-        },
-        DbRequest::RevokeUserTokens {
-            user: None,
-            hmac: None,
-        },
-    ];
-    for request in requests {
+async fn tombstoned_token_wire_ops_refused_at_decode() {
+    for id in 13u8..=16 {
         let db = ShamirDb::init_memory().await.expect("init shamir");
         let handler = ShamirDbHandler::new(Arc::new(db));
-        let bytes = wire_encode(&request).expect("encode token-admin request");
+        let bytes = [0x81, id, 0xc0];
         let response = handler
             .handle(&session(), &bytes, &ConnectionServices::without_push(0))
             .await
@@ -306,12 +284,11 @@ async fn token_admin_wire_ops_refused_as_not_supported() {
             matches!(
                 &decoded,
                 DbResponse::Error { ref fault }
-                    if fault.code == WireFaultCode::UnsupportedOperation
-                        && db_fault_label(fault) == "not_supported"
+                    if db_fault_label(fault) == "invalid_request"
             ),
-            "token-admin op must refuse as not_supported, got {decoded:?}"
+            "tombstoned token op id {id} must refuse as invalid_request, got {decoded:?}"
         );
-        assert_eq!(handler.decoded_request_count(), 1);
+        assert_eq!(handler.decoded_request_count(), 0);
     }
 }
 

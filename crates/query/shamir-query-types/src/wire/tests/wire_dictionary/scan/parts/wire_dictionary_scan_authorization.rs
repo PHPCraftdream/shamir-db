@@ -35,6 +35,11 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "QueryEntry",
     ),
     ("wire::db_message", "serde_bytes", "DbRequest"),
+    (
+        "security::auth::auth_key::view",
+        "serde_bytes",
+        "AuthKeyView",
+    ),
     ("wire::db_message", "record_id_wire", "DbRequest"),
     ("wire::db_message", "deserialize_tx_isolation", "DbRequest"),
     ("wire::db_message", "scope_table_wire", "DbRequest"),

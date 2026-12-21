@@ -8,6 +8,7 @@ use crate::batch::options::deserialize_optional_field;
 use crate::wire::codec::WireCodec;
 
 use crate::admin::{ActivityPage, CancelOutcome, ShapeStatsPage};
+use crate::auth::auth_key::{AuthKeyAlgorithm, AuthKeyView};
 
 use crate::batch::{
     BatchRequest, BatchResponse, IsolationLevel, TransactionInfo, VisibilityState, VisibilityWait,
@@ -17,7 +18,6 @@ use crate::read::{QueryRecord, QueryResult, ReadQuery, ScopeTable};
 use crate::wire::repl::{ReplRequest, ReplResponse};
 use crate::wire::scalars::change_password_secrets::ChangePasswordSecrets;
 use crate::wire::scalars::cursor_id::CursorId;
-use crate::wire::token_admin::{ApiTokenChannels, ApiTokenMode, ApiTokenView};
 use shamir_types::types::record_id::RecordId;
 
 /// Current query-language version. Bumped when the on-the-wire
@@ -40,8 +40,8 @@ use shamir_types::types::record_id::RecordId;
 /// `DbResponse` numeric encoding is now hand-written (FW-3, FK1 §A.15) with
 /// fixed external-enum field IDs per variant: `0` Pong, `1` VisibilityObserved,
 /// `2` AsOfVisibilityTimeout, `3` Batch, `4` UserCreated, `5` SuperuserSet, `6`
-/// ReplicatorSet, `7` ApiTokenCreated, `8` ApiTokensListed, `9` ApiTokenRevoked,
-/// `10` ApiUserTokensRevoked, `11` ActivityPage, `12` ShapeStatsPage, `13`
+/// ReplicatorSet, `7`–`10` reserved tombstones (retired token responses —
+/// must never be reused), `11` ActivityPage, `12` ShapeStatsPage, `13`
 /// ShapeStatsReset, `14` Error, `15` TxOpened, `16` TxBatch, `17` TxCommitted,
 /// `18` TxRolledBack, `19` Repl, `20` ChangePasswordChallenge, `21`
 /// ChangePasswordOk, `22` CursorPage, `23` CursorClosed, `24` DdlOpStatus, `25`
@@ -69,13 +69,13 @@ fn default_query_version() -> u32 {
 #[derive(Debug, Clone, WireCodec)]
 #[rustfmt::skip]
 #[serde(remote = "Self", tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-#[wire_codec(crate = "crate")]
+#[wire_codec(crate = "crate", explicit_ids, reserved(13, 14, 15, 16))]
 #[allow(clippy::large_enum_variant)] // dispatch enum: rarely on the stack; mirrors BatchOp::Read(ReadQuery)
 pub enum DbRequest {
     /// Health check — no DB lookup, no version negotiation.
-    Ping,
+    #[wire_codec(id = 0)] Ping,
     /// Read-only settlement observation; positions belong to this repository.
-    WaitForVisibility {
+    #[wire_codec(id = 1)] WaitForVisibility {
         #[serde(default = "default_query_version")]
         query_version: u32,
         db: String,
@@ -87,7 +87,7 @@ pub enum DbRequest {
     /// payload is forwarded verbatim to `ShamirDb::execute`; the full
     /// [`BatchResponse`] (records, stats, pagination, plan, transaction
     /// info) is returned to the client.
-    Execute {
+    #[wire_codec(id = 2)] Execute {
         /// Query-language version. Omission is legacy version 0.
         #[serde(default = "default_query_version")]
         query_version: u32,
@@ -105,7 +105,7 @@ pub enum DbRequest {
     /// `SetSuperuser` and destructive `BatchOp`s, task #604 — gated
     /// inline in `create_scram_user`'s handler since this is a
     /// top-level `DbRequest`, not a `BatchOp`).
-    CreateScramUser {
+    #[wire_codec(id = 3)] CreateScramUser {
         /// Username (will be NFC + UsernameCaseMapped normalised on
         /// the server write path).
         name: String,
@@ -137,7 +137,7 @@ pub enum DbRequest {
     /// live transaction bound to this session. Subsequent `TxExecute`s run
     /// against it until `TxCommit`/`TxRollback`. Cross-repo transactions stay
     /// out of scope (one repo per handle).
-    TxBegin {
+    #[wire_codec(id = 4)] TxBegin {
         /// Query-language version. Omission is legacy version 0.
         #[serde(default = "default_query_version")]
         query_version: u32,
@@ -158,7 +158,7 @@ pub enum DbRequest {
     /// NOT committed — state accumulates in the parked transaction. The
     /// batch's `transactional` flag is ignored here (the handle already
     /// establishes tx mode).
-    TxExecute {
+    #[wire_codec(id = 5)] TxExecute {
         /// Query-language version. Omission is legacy version 0.
         #[serde(default = "default_query_version")]
         query_version: u32,
@@ -171,7 +171,7 @@ pub enum DbRequest {
     },
     /// Commit an open interactive transaction (runs the full commit
     /// pipeline). The reply carries the [`TransactionInfo`].
-    TxCommit {
+    #[wire_codec(id = 6)] TxCommit {
         /// Explicit v3 opt-in; omission is rejected as a legacy request.
         #[serde(default = "default_query_version")]
         query_version: u32,
@@ -185,7 +185,7 @@ pub enum DbRequest {
     },
     /// Roll back (abort) an open interactive transaction. Drops the parked
     /// transaction — RAII rollback, no storage side effects.
-    TxRollback {
+    #[wire_codec(id = 7)] TxRollback {
         /// Target database name.
         db: String,
         /// The handle to roll back.
@@ -196,7 +196,7 @@ pub enum DbRequest {
     /// PR5) — keeps the client `DbRequest` surface flat while letting
     /// replication evolve without bumping the query-language version.
     /// R0: only `Hello` + `Pull` (§5.3).
-    Repl(ReplRequest),
+    #[wire_codec(id = 8)] Repl(ReplRequest),
 
     /// Step 1 of `changePassword` (spec §12.5): the caller's own session
     /// requests a fresh server-side challenge (`server_nonce_cp`) bound to
@@ -205,7 +205,7 @@ pub enum DbRequest {
     /// (proven by the SCRAM proof-of-old-password in
     /// [`DbRequest::ChangePasswordVerify`]), so there is nothing extra to
     /// authorize here.
-    ChangePasswordChallenge {
+    #[wire_codec(id = 9)] ChangePasswordChallenge {
         /// Client-supplied per-request CSPRNG nonce (anti-replay).
         #[serde(with = "serde_bytes")]
         client_nonce_cp: Vec<u8>,
@@ -217,7 +217,7 @@ pub enum DbRequest {
     /// server persists the new credentials, bumps
     /// `tickets_invalid_before_ns`, and kills every other live session for
     /// this user (spec §12.5.3).
-    ChangePasswordVerify(ChangePasswordSecrets),
+    #[wire_codec(id = 10)] ChangePasswordVerify(ChangePasswordSecrets),
 
     /// Grant or revoke superuser status on an existing SCRAM-directory
     /// account. Requires an already-superuser session AND an HMAC
@@ -232,7 +232,7 @@ pub enum DbRequest {
     /// engine, which has no handle to `shamir-server`'s real
     /// `FjallUserDirectory` (that bridge is task #559's `UserAdminPort`,
     /// not yet built). Mirrors `CreateScramUser`'s top-level shape.
-    SetSuperuser {
+    #[wire_codec(id = 11)] SetSuperuser {
         /// Target username.
         user: String,
         /// `true` to grant, `false` to revoke.
@@ -247,53 +247,13 @@ pub enum DbRequest {
     /// account (task #621 — mirrors SetSuperuser's shape/gate exactly, no
     /// last-remaining guard). Requires an already-superuser session AND an
     /// HMAC confirmation tag.
-    SetReplicator {
+    #[wire_codec(id = 12)] SetReplicator {
         /// Target username.
         user: String,
         /// `true` to grant, `false` to revoke.
         on: bool,
         /// Hex-encoded HMAC-SHA256 tag over the canonical form — always
         /// required (unconditional, mirrors `SetSuperuser`'s gate).
-        hmac: Option<String>,
-    },
-
-    /// Create a scoped API token for the caller or an authorized user.
-    CreateApiToken {
-        /// Human-readable label for the token.
-        label: String,
-        /// Optional lifetime in seconds; absence selects the configured default.
-        #[serde(default)]
-        ttl_secs: Option<u64>,
-        /// Scope mode (`read_only` or `read_write`).
-        mode: Option<ApiTokenMode>,
-        /// Allowed channels (`rest`, `ws`, or `both`).
-        channels: Option<ApiTokenChannels>,
-        /// Optional database allowlist; `None` permits all accessible databases.
-        databases: Option<Vec<String>>,
-        /// Optional target username, as resolved by the server directory.
-        for_user: Option<String>,
-        /// Optional confirmation HMAC.
-        hmac: Option<String>,
-    },
-    /// List API tokens for the caller or an authorized user.
-    ListApiTokens {
-        /// Optional target username, as resolved by the server directory.
-        for_user: Option<String>,
-        /// Optional confirmation HMAC.
-        hmac: Option<String>,
-    },
-    /// Revoke an API token identified by base64url-encoded 16-byte ID.
-    RevokeApiToken {
-        /// Token ID encoded as base64url.
-        id: String,
-        /// Optional confirmation HMAC.
-        hmac: Option<String>,
-    },
-    /// Revoke all API tokens for the caller or a specified user.
-    RevokeUserTokens {
-        /// Optional target username, resolved by the directory.
-        user: Option<String>,
-        /// Optional confirmation HMAC.
         hmac: Option<String>,
     },
 
@@ -306,7 +266,7 @@ pub enum DbRequest {
     /// FG-5b. `page_size` bounds how many records come back per page
     /// (this call's page AND every subsequent `FetchNext`'s default,
     /// though `FetchNext` may request a different size per call).
-    CreateCursor {
+    #[wire_codec(id = 17)] CreateCursor {
         /// Query-language version. Omission is legacy version 0.
         #[serde(default = "default_query_version")]
         query_version: u32,
@@ -328,7 +288,7 @@ pub enum DbRequest {
     ///
     /// `page_size` may differ from the value used at `CreateCursor` time or
     /// any prior `FetchNext` — client-controlled per-call backpressure.
-    FetchNext {
+    #[wire_codec(id = 18)] FetchNext {
         /// The cursor minted by [`DbRequest::CreateCursor`].
         cursor_id: CursorId,
         /// `Some(n)` requests `n` records for THIS page (client-controlled
@@ -346,7 +306,7 @@ pub enum DbRequest {
     /// Idempotent: canceling an already-closed or unknown cursor id is NOT
     /// an error — the server replies with
     /// [`DbResponse::CursorClosed`] either way.
-    CancelCursor {
+    #[wire_codec(id = 19)] CancelCursor {
         /// The cursor to close.
         cursor_id: CursorId,
     },
@@ -356,7 +316,7 @@ pub enum DbRequest {
     /// if the operation is unknown (GC'd, never existed, or a pre-RFC op).
     /// This is the mechanism that allows a client to learn whether a
     /// crashed-and-recovered DDL op actually completed.
-    GetDdlOpStatus {
+    #[wire_codec(id = 20)] GetDdlOpStatus {
         /// Target database name.
         db: String,
         /// Target repository name.
@@ -376,7 +336,7 @@ pub enum DbRequest {
     /// from disk at request time. Requires a superuser-class session;
     /// a token session never reaches it (the token perimeter denies
     /// it with `token_request_denied`).
-    Status,
+    #[wire_codec(id = 21)] Status,
 
     /// Typed exact-key point read (admin-shell PR3, P2). NOT a
     /// `BatchOp`: no cursor is created and no cursor path is engaged.
@@ -387,7 +347,7 @@ pub enum DbRequest {
     /// `RecordId` (fixed 16-byte msgpack `bin` on the wire); a
     /// malformed key or a missing record is a typed refusal, not a
     /// panic and not a scan. Replies [`DbResponse::Record`].
-    GetRecord {
+    #[wire_codec(id = 22)] GetRecord {
         /// Target database name.
         db: String,
         /// Target repository name.
@@ -406,6 +366,37 @@ pub enum DbRequest {
         #[serde(with = "scope_table_wire")]
         scopes: Vec<ScopeTable>,
     },
+    /// List administerable auth keys; replies [`DbResponse::AuthKeysListed`].
+    #[wire_codec(id = 28)] ListAuthKeys {
+        /// Optional target username resolved by the server directory.
+        for_user: Option<String>,
+    },
+    /// Begin key enrollment; replies [`DbResponse::AuthKeyEnrollmentChallenge`].
+    #[wire_codec(id = 29)] BeginAuthKeyEnrollment {
+        /// Optional target username resolved by the server directory.
+        for_user: Option<String>,
+        /// The key's signature algorithm.
+        algorithm: AuthKeyAlgorithm,
+        /// The raw public-key bytes (msgpack `bin` on the wire).
+        #[serde(with = "serde_bytes")] public_key: Vec<u8>,
+        /// Caller-supplied display label.
+        label: String },
+    /// Complete an enrollment; replies [`DbResponse::AuthKeyAdded`].
+    #[wire_codec(id = 30)] AddAuthKey {
+        /// Optional target username resolved by the server directory.
+        for_user: Option<String>,
+        /// The challenge id issued by the enrollment begin step.
+        challenge_id: String,
+        /// The raw public-key bytes (msgpack `bin` on the wire).
+        #[serde(with = "serde_bytes")] public_key: Vec<u8>,
+        /// The signature over the enrollment challenge (msgpack `bin`).
+        #[serde(with = "serde_bytes")] signature: Vec<u8> },
+    /// Revoke an auth key; replies [`DbResponse::AuthKeyRevoked`].
+    #[wire_codec(id = 31)] RevokeAuthKey {
+        /// Optional target username resolved by the server directory.
+        for_user: Option<String>,
+        /// The key identifier to revoke.
+        kid: String },
 }
 
 /// Fixed 16-byte msgpack `bin` codec for [`RecordId`] on the wire.
@@ -684,20 +675,6 @@ pub enum DbResponse {
         /// Echoed requested state (`true` = granted, `false` = revoked).
         on: bool,
     },
-    /// Successful API-token creation; secret appears only in this response.
-    ApiTokenCreated(crate::auth::token_admin::CreatedApiToken),
-    /// API-token listing response, containing public metadata rows only.
-    ApiTokensListed {
-        /// Public API-token metadata rows.
-        tokens: Vec<ApiTokenView>,
-    },
-    /// Confirmation that one token was revoked.
-    ApiTokenRevoked,
-    /// Number of tokens revoked for the selected user.
-    ApiUserTokensRevoked {
-        /// Number of tokens revoked.
-        count: u64,
-    },
     /// Successful [`crate::batch::BatchOp::ListActivity`] — one bounded page
     /// of the operator activity view (R4b step 1). Rows carry ids, actor,
     /// db, op-kind names, timing and state only; never credentials or
@@ -830,6 +807,30 @@ pub enum DbResponse {
     Record {
         /// The record at the requested key.
         record: QueryRecord,
+    },
+    /// Reply to [`DbRequest::ListAuthKeys`] — the administerable keys.
+    AuthKeysListed {
+        /// The authentication keys (public material only).
+        keys: Vec<AuthKeyView>,
+    },
+    /// Reply to [`DbRequest::BeginAuthKeyEnrollment`] — the challenge.
+    AuthKeyEnrollmentChallenge {
+        /// Identifier of the pending enrollment challenge.
+        challenge_id: String,
+        /// The challenge bytes to sign.
+        nonce: Vec<u8>,
+        /// When the challenge expires, ns since the Unix epoch.
+        expires_at_ns: u64,
+    },
+    /// Reply to [`DbRequest::AddAuthKey`] — the enrolled key view.
+    AuthKeyAdded {
+        /// The newly enrolled key.
+        key: AuthKeyView,
+    },
+    /// Reply to [`DbRequest::RevokeAuthKey`] — the revoked key id.
+    AuthKeyRevoked {
+        /// The revoked key identifier.
+        kid: String,
     },
 }
 

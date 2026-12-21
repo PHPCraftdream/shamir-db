@@ -5,11 +5,10 @@ use crate::batch::{
     IsolationLevel, TransactionInfo, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
 use crate::read::{ReadQuery, ScopeTable};
-use crate::wire::codec::{wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::wire::cursor_id::CursorId;
 use crate::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use crate::wire::preflight::decode_db_request;
-use crate::wire::token_admin::{ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken};
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -41,32 +40,32 @@ fn error_response_wire_bytes_are_unchanged_when_fault_is_boxed() {
     );
 }
 
+/// Historical numeric request frames for the permanently tombstoned token
+/// ids 13-16: both the bare `[id]` unit form and the `{id: nil}` map form are
+/// refused at DECODE with the typed `StrictIdsError::InvalidIdentifier`.
 #[test]
-fn api_token_request_wire_roundtrips_and_missing_options_are_none() {
-    let req = DbRequest::CreateApiToken {
-        label: "automation".into(),
-        ttl_secs: Some(3600),
-        mode: Some(ApiTokenMode::ReadWrite),
-        channels: Some(ApiTokenChannels::Rest),
-        databases: Some(vec!["app".into()]),
-        for_user: Some("svc-account".into()),
-        hmac: Some("abcd".into()),
-    };
-    let bytes = rmp_serde::to_vec_named(&req).unwrap();
-    let back: DbRequest = rmp_serde::from_slice(&bytes).unwrap();
-    assert!(
-        matches!(back, DbRequest::CreateApiToken { label, mode: Some(ApiTokenMode::ReadWrite), channels: Some(ApiTokenChannels::Rest), for_user: Some(for_user), .. } if label == "automation" && for_user == "svc-account")
-    );
-    let golden_req = DbRequest::CreateApiToken {
-        label: "abc".into(),
-        ttl_secs: None,
-        mode: None,
-        channels: None,
-        databases: None,
-        for_user: None,
-        hmac: None,
-    };
-    let golden = vec![
+fn historical_token_request_ids_are_decode_rejected() {
+    for id in 13u8..=16 {
+        let frames: [Vec<u8>; 2] = [vec![id], vec![0x81, id, 0xc0]];
+        for bytes in &frames {
+            assert!(
+                matches!(
+                    wire_decode::<DbRequest>(bytes),
+                    Err(StrictIdsError::InvalidIdentifier)
+                ),
+                "historical request id {id} frame {bytes:02x?} must be an invalid identifier"
+            );
+        }
+    }
+}
+
+/// The old full named `create_api_token` golden frame (88 a2 6f 70 b0 ...
+/// with every member present and the optional members nil) and the minimal
+/// `list_api_tokens` named map are refused by BOTH the retired named serde
+/// surface and the numeric wire decoder.
+#[test]
+fn historical_named_token_requests_are_decode_rejected() {
+    let create_api_token = vec![
         0x88, 0xa2, b'o', b'p', 0xb0, b'c', b'r', b'e', b'a', b't', b'e', b'_', b'a', b'p', b'i',
         b'_', b't', b'o', b'k', b'e', b'n', 0xa5, b'l', b'a', b'b', b'e', b'l', 0xa3, b'a', b'b',
         b'c', 0xa8, b't', b't', b'l', b'_', b's', b'e', b'c', b's', 0xc0, 0xa4, b'm', b'o', b'd',
@@ -74,180 +73,83 @@ fn api_token_request_wire_roundtrips_and_missing_options_are_none() {
         b't', b'a', b'b', b'a', b's', b'e', b's', 0xc0, 0xa8, b'f', b'o', b'r', b'_', b'u', b's',
         b'e', b'r', 0xc0, 0xa4, b'h', b'm', b'a', b'c', 0xc0,
     ];
-    assert_eq!(rmp_serde::to_vec_named(&golden_req).unwrap(), golden);
-    let golden_decoded: DbRequest = rmp_serde::from_slice(&golden).unwrap();
-    assert!(
-        matches!(golden_decoded, DbRequest::CreateApiToken { label, ttl_secs: None, .. } if label == "abc")
-    );
-    let minimal =
-        rmp_serde::to_vec_named(&shamir_types::mpack!({ "op": "list_api_tokens" })).unwrap();
-    let decoded: DbRequest = rmp_serde::from_slice(&minimal).unwrap();
-    assert!(matches!(
-        decoded,
-        DbRequest::ListApiTokens {
-            for_user: None,
-            hmac: None
-        }
-    ));
+    let list_api_tokens = rmp_serde::to_vec_named(&mpack!({ "op": "list_api_tokens" })).unwrap();
+    for bytes in [create_api_token, list_api_tokens] {
+        assert!(
+            rmp_serde::from_slice::<DbRequest>(&bytes).is_err(),
+            "named decode must refuse the historical token request {bytes:02x?}"
+        );
+        assert!(
+            wire_decode::<DbRequest>(&bytes).is_err(),
+            "wire decode must refuse the historical token request {bytes:02x?}"
+        );
+    }
 }
 
+/// Historical numeric response frames for the permanently tombstoned token
+/// ids 7-10: bare `[7]`-`[10]` and the payload maps `{7: ..}`, `{8: ..}` and
+/// `{10: ..}` are refused at DECODE with the typed invalid-identifier error.
 #[test]
-fn api_token_response_secret_is_once_and_list_is_secret_free() {
-    #[derive(serde::Serialize, serde::Deserialize)]
-    #[serde(tag = "kind", rename_all = "snake_case")]
-    enum Legacy {
-        ApiTokenCreated {
-            id: String,
-            token: crate::auth::SecretString,
-            label: String,
-            owner: String,
-            mode: ApiTokenMode,
-            channels: ApiTokenChannels,
-            databases: Option<Vec<String>>,
-            created_at_ns: u64,
-            expires_at_ns: u64,
-        },
-    }
-    let created = DbResponse::ApiTokenCreated(CreatedApiToken {
-        id: "AAAAAAAAAAAAAAAAAAAAAA".into(),
-        token: crate::auth::SecretString::from("shk1.secret".to_owned()),
-        label: "automation".into(),
-        owner: "svc-account".into(),
-        mode: ApiTokenMode::ReadOnly,
-        channels: ApiTokenChannels::Both,
-        databases: Some(vec!["db".into()]),
-        created_at_ns: 1,
-        expires_at_ns: 2,
-    });
-    let bytes = rmp_serde::to_vec_named(&created).unwrap();
-    assert_eq!(
+fn historical_token_response_ids_are_decode_rejected() {
+    let payload_map = |id: u8, payload: &[u8]| {
+        let mut bytes = vec![0x81, id];
+        bytes.extend_from_slice(payload);
         bytes
-            .windows(b"shk1.secret".len())
-            .filter(|part| *part == b"shk1.secret")
-            .count(),
-        1
-    );
-    assert!(!format!("{created:?}").contains("shk1.secret"));
-    let legacy = Legacy::ApiTokenCreated {
-        id: "AAAAAAAAAAAAAAAAAAAAAA".into(),
-        token: crate::auth::SecretString::from("shk1.secret".to_owned()),
-        label: "automation".into(),
-        owner: "svc-account".into(),
-        mode: ApiTokenMode::ReadOnly,
-        channels: ApiTokenChannels::Both,
-        databases: Some(vec!["db".into()]),
-        created_at_ns: 1,
-        expires_at_ns: 2,
     };
-    let legacy_bytes = rmp_serde::to_vec_named(&legacy).unwrap();
-    assert_eq!(bytes, legacy_bytes);
-    let decoded: DbResponse = rmp_serde::from_slice(&legacy_bytes).unwrap();
-    let DbResponse::ApiTokenCreated(decoded) = decoded else {
-        panic!("created response roundtrip")
-    };
-    assert_eq!(decoded.id, "AAAAAAAAAAAAAAAAAAAAAA");
-    assert_eq!(decoded.token.reveal(), "shk1.secret");
-    assert_eq!(decoded.label, "automation");
-    assert_eq!(decoded.owner, "svc-account");
-    assert_eq!(decoded.mode, ApiTokenMode::ReadOnly);
-    assert_eq!(decoded.channels, ApiTokenChannels::Both);
-    assert_eq!(decoded.databases, Some(vec!["db".into()]));
-    assert_eq!(decoded.created_at_ns, 1);
-    assert_eq!(decoded.expires_at_ns, 2);
-    let row = ApiTokenView {
-        id: "AAAAAAAAAAAAAAAAAAAAAA".into(),
-        label: "automation".into(),
-        owner: "svc-account".into(),
-        mode: ApiTokenMode::ReadOnly,
-        channels: ApiTokenChannels::Both,
-        databases: None,
-        created_at_ns: 1,
-        expires_at_ns: 2,
-        revoked_at_ns: None,
-    };
-    let listed = DbResponse::ApiTokensListed { tokens: vec![row] };
-    let bytes = rmp_serde::to_vec_named(&listed).unwrap();
-    assert!(!bytes.windows(6).any(|part| part == b"secret"));
-    assert!(!bytes.windows(3).any(|part| part == b"mac"));
-    assert!(!bytes.windows(4).any(|part| part == b"hash"));
-    let decoded: DbResponse = rmp_serde::from_slice(&bytes).unwrap();
-    assert!(matches!(decoded, DbResponse::ApiTokensListed { tokens } if tokens.len() == 1));
+    let frames = [
+        vec![7u8],
+        vec![8],
+        vec![9],
+        vec![10],
+        payload_map(7, &rmp_serde::to_vec_named(&mpack!({ "id": "t" })).unwrap()),
+        payload_map(
+            8,
+            &rmp_serde::to_vec_named(&mpack!({ "tokens": [] })).unwrap(),
+        ),
+        payload_map(10, &[0x81, 0x00, 0x03]), // {0: 3} = {count: 3}
+    ];
+    for bytes in &frames {
+        assert!(
+            matches!(
+                wire_decode::<DbResponse>(bytes),
+                Err(StrictIdsError::InvalidIdentifier)
+            ),
+            "historical response frame {bytes:02x?} must be an invalid identifier"
+        );
+    }
 }
+
+/// Historical named response fixtures: the unit `api_token_revoked` map and
+/// the payload-bearing `api_tokens_listed` / `api_token_created` maps are
+/// refused by BOTH the named serde surface and the numeric wire decoder.
 #[test]
-fn api_token_admin_wire_requests_and_responses_roundtrip() {
-    let requests = [
-        DbRequest::ListApiTokens {
-            for_user: Some("svc".into()),
-            hmac: None,
-        },
-        DbRequest::RevokeApiToken {
-            id: "AAAAAAAAAAAAAAAAAAAAAA".into(),
-            hmac: None,
-        },
-        DbRequest::RevokeUserTokens {
-            user: Some("svc".into()),
-            hmac: None,
-        },
-    ];
-    for request in requests {
-        let bytes = rmp_serde::to_vec_named(&request).unwrap();
-        let decoded: DbRequest = rmp_serde::from_slice(&bytes).unwrap();
-        assert_eq!(rmp_serde::to_vec_named(&decoded).unwrap(), bytes);
-    }
-    let omitted: DbRequest = rmp_serde::from_slice(
-        &rmp_serde::to_vec_named(&mpack!({"op":"create_api_token", "label":"x"})).unwrap(),
-    )
-    .unwrap();
-    assert!(matches!(
-        omitted,
-        DbRequest::CreateApiToken {
-            ttl_secs: None,
-            mode: None,
-            channels: None,
-            databases: None,
-            for_user: None,
-            ..
-        }
-    ));
-    for invalid in [
-        mpack!({"op":"create_api_token", "label":"x", "mode":"invalid"}),
-        mpack!({"op":"create_api_token", "label":"x", "channels":"invalid"}),
-    ] {
-        let bytes = rmp_serde::to_vec_named(&invalid).unwrap();
-        assert!(rmp_serde::from_slice::<DbRequest>(&bytes).is_err());
-    }
-    let responses = [
-        DbResponse::ApiTokenCreated(CreatedApiToken {
-            id: "AAAAAAAAAAAAAAAAAAAAAA".into(),
-            token: crate::auth::SecretString::from("secret".to_owned()),
-            label: "x".into(),
-            owner: "u".into(),
-            mode: ApiTokenMode::ReadOnly,
-            channels: ApiTokenChannels::Both,
-            databases: None,
-            created_at_ns: 1,
-            expires_at_ns: 2,
+fn historical_named_token_responses_are_decode_rejected() {
+    let fixtures = [
+        mpack!({ "kind": "api_token_revoked" }),
+        mpack!({ "kind": "api_tokens_listed", "tokens": [] }),
+        mpack!({
+            "kind": "api_token_created",
+            "id": "AAAAAAAAAAAAAAAAAAAAAA",
+            "token": "shk1.secret",
+            "label": "automation",
+            "owner": "svc-account",
+            "mode": "read_only",
+            "channels": "both",
+            "databases": null,
+            "created_at_ns": 1_i64,
+            "expires_at_ns": 2_i64
         }),
-        DbResponse::ApiTokensListed {
-            tokens: vec![ApiTokenView {
-                id: "AAAAAAAAAAAAAAAAAAAAAA".into(),
-                label: "x".into(),
-                owner: "u".into(),
-                mode: ApiTokenMode::ReadOnly,
-                channels: ApiTokenChannels::Both,
-                databases: None,
-                created_at_ns: 1,
-                expires_at_ns: 2,
-                revoked_at_ns: None,
-            }],
-        },
-        DbResponse::ApiTokenRevoked,
-        DbResponse::ApiUserTokensRevoked { count: 1 },
     ];
-    for response in responses {
-        let bytes = rmp_serde::to_vec_named(&response).unwrap();
-        let decoded: DbResponse = rmp_serde::from_slice(&bytes).unwrap();
-        assert_eq!(rmp_serde::to_vec_named(&decoded).unwrap(), bytes);
+    for fixture in fixtures {
+        let bytes = rmp_serde::to_vec_named(&fixture).unwrap();
+        assert!(
+            rmp_serde::from_slice::<DbResponse>(&bytes).is_err(),
+            "named decode must refuse the historical token response {bytes:02x?}"
+        );
+        assert!(
+            wire_decode::<DbResponse>(&bytes).is_err(),
+            "wire decode must refuse the historical token response {bytes:02x?}"
+        );
     }
 }
 
@@ -914,4 +816,127 @@ fn visibility_request_response_roundtrip_and_tags() {
             ..
         },
     ));
+}
+
+// --- AUTH-KEY-IMPL lane 1 step 6: key-admin request/response round trips. ---
+
+fn auth_key_view(revoked_at_ns: Option<u64>) -> crate::auth::auth_key::AuthKeyView {
+    crate::auth::auth_key::AuthKeyView {
+        kid: "k-1".into(),
+        algorithm: crate::auth::auth_key::AuthKeyAlgorithm::Ed25519,
+        public_key: vec![1, 2, 3],
+        fingerprint: "fp".into(),
+        label: "lab".into(),
+        created_at_ns: 1000,
+        revoked_at_ns,
+        credential_version: 4,
+    }
+}
+
+#[test]
+fn auth_key_request_variants_numeric_roundtrip() {
+    let cases: [(u8, DbRequest); 4] = [
+        (
+            28,
+            DbRequest::ListAuthKeys {
+                for_user: Some("alice".into()),
+            },
+        ),
+        (
+            29,
+            DbRequest::BeginAuthKeyEnrollment {
+                for_user: None,
+                algorithm: crate::auth::auth_key::AuthKeyAlgorithm::Ed25519,
+                public_key: vec![1, 2, 3],
+                label: "lab".into(),
+            },
+        ),
+        (
+            30,
+            DbRequest::AddAuthKey {
+                for_user: Some("bob".into()),
+                challenge_id: "ch-1".into(),
+                public_key: vec![4, 5],
+                signature: vec![6, 7, 8],
+            },
+        ),
+        (
+            31,
+            DbRequest::RevokeAuthKey {
+                for_user: None,
+                kid: "k-1".into(),
+            },
+        ),
+    ];
+    for (id, request) in cases {
+        let bytes = wire_encode(&request).expect("numeric encode");
+        assert_eq!(&bytes[..2], &[0x81, id], "prefix for id {id}");
+        let decoded = wire_decode::<DbRequest>(&bytes).expect("numeric decode");
+        assert_eq!(format!("{decoded:?}"), format!("{request:?}"));
+    }
+}
+
+#[test]
+fn auth_key_response_variants_numeric_roundtrip() {
+    let cases: [(u8, DbResponse); 4] = [
+        (
+            28,
+            DbResponse::AuthKeysListed {
+                keys: vec![auth_key_view(Some(9999)), auth_key_view(None)],
+            },
+        ),
+        (
+            29,
+            DbResponse::AuthKeyEnrollmentChallenge {
+                challenge_id: "ch-1".into(),
+                nonce: vec![7, 8, 9],
+                expires_at_ns: 5000,
+            },
+        ),
+        (
+            30,
+            DbResponse::AuthKeyAdded {
+                key: auth_key_view(None),
+            },
+        ),
+        (31, DbResponse::AuthKeyRevoked { kid: "k-1".into() }),
+    ];
+    for (id, response) in cases {
+        let bytes = wire_encode(&response).expect("numeric encode");
+        assert_eq!(&bytes[..2], &[0x81, id], "prefix for id {id}");
+        let decoded = wire_decode::<DbResponse>(&bytes).expect("numeric decode");
+        assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
+    }
+}
+
+#[test]
+fn auth_key_response_variants_named_roundtrip() {
+    let cases: [DbResponse; 4] = [
+        DbResponse::AuthKeysListed {
+            keys: vec![auth_key_view(None)],
+        },
+        DbResponse::AuthKeyEnrollmentChallenge {
+            challenge_id: "ch-1".into(),
+            nonce: vec![7, 8, 9],
+            expires_at_ns: 5000,
+        },
+        DbResponse::AuthKeyAdded {
+            key: auth_key_view(Some(42)),
+        },
+        DbResponse::AuthKeyRevoked { kid: "k-1".into() },
+    ];
+    for response in cases {
+        let bytes = rmp_serde::to_vec_named(&response).expect("named encode");
+        let decoded: DbResponse = rmp_serde::from_slice(&bytes).expect("named decode");
+        assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
+    }
+}
+
+#[test]
+fn auth_key_view_public_key_is_msgpack_bin_on_the_wire() {
+    let bytes = wire_encode(&auth_key_view(None)).expect("numeric encode");
+    assert!(
+        bytes.windows(5).any(|w| w == [0xc4, 0x03, 1, 2, 3]),
+        "public_key must be msgpack bin: {bytes:02x?}"
+    );
 }

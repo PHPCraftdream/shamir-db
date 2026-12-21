@@ -6,6 +6,8 @@
 //!
 //! Enums with `#[wire_codec(named_with = "module_path")]` use that module's handwritten
 //! Serde functions when wire mode is off; their numeric path remains derived by `WireCodec`.
+//! `#[wire_codec(explicit_ids)]` opts into `#[wire_codec(id = N)]` variant ids, with
+//! `#[wire_codec(reserved(...))]` ids refused by decode.
 
 use proc_macro::TokenStream;
 use syn::{parse_macro_input, DeriveInput};
@@ -29,6 +31,8 @@ fn expand(model: analyze::Model) -> proc_macro2::TokenStream {
 
     let name = &model.name;
     let crate_path = &model.crate_path;
+    // Reserved ids have no arms and fall through to the `_` invalid-identifier error.
+    let _ = &model.reserved_ids;
     let remote = format_ident!("__WireCodecRemote{}", name);
     let remote_name = syn::LitStr::new(&name.to_string(), name.span());
     let name_lit = syn::LitStr::new(&name.to_string(), name.span());
@@ -115,71 +119,79 @@ fn expand(model: analyze::Model) -> proc_macro2::TokenStream {
             struct #owned { #(#owned_fields,)* }
         })
     });
-    let encode_arms = model.variants.iter().enumerate().map(|(id, variant)| {
-        let variant_name = &variant.ident;
-        let id = id as u64;
-        match &variant.fields {
-            Fields::Unit => quote!(Self::#variant_name => serializer.serialize_u64(#id),),
-            Fields::Unnamed(fields) if fields.unnamed.len() == 1 => quote! {
-                Self::#variant_name(value) => {
-                    let mut map = serializer.serialize_map(Some(1))?;
-                    map.serialize_entry(&#id, value)?;
-                    map.end()
-                }
-            },
-            Fields::Named(fields) => {
-                let payload = format_ident!("__WireCodec{}{}Ref", name, variant_name);
-                let names: Vec<_> = fields
-                    .named
-                    .iter()
-                    .map(|field| field.ident.as_ref().expect("named field"))
-                    .collect();
-                quote! {
-                    Self::#variant_name { #(#names),* } => {
-                        let payload = #payload { #(#names),* };
+    let encode_arms = model
+        .variants
+        .iter()
+        .zip(&model.variant_ids)
+        .map(|(variant, id)| {
+            let variant_name = &variant.ident;
+            let id = *id;
+            match &variant.fields {
+                Fields::Unit => quote!(Self::#variant_name => serializer.serialize_u64(#id),),
+                Fields::Unnamed(fields) if fields.unnamed.len() == 1 => quote! {
+                    Self::#variant_name(value) => {
                         let mut map = serializer.serialize_map(Some(1))?;
-                        map.serialize_entry(&#id, &payload)?;
+                        map.serialize_entry(&#id, value)?;
                         map.end()
                     }
+                },
+                Fields::Named(fields) => {
+                    let payload = format_ident!("__WireCodec{}{}Ref", name, variant_name);
+                    let names: Vec<_> = fields
+                        .named
+                        .iter()
+                        .map(|field| field.ident.as_ref().expect("named field"))
+                        .collect();
+                    quote! {
+                        Self::#variant_name { #(#names),* } => {
+                            let payload = #payload { #(#names),* };
+                            let mut map = serializer.serialize_map(Some(1))?;
+                            map.serialize_entry(&#id, &payload)?;
+                            map.end()
+                        }
+                    }
                 }
+                Fields::Unnamed(_) => unreachable!("tuple variants rejected by analysis"),
             }
-            Fields::Unnamed(_) => unreachable!("tuple variants rejected by analysis"),
-        }
-    });
-    let decode_arms = model.variants.iter().enumerate().map(|(id, variant)| {
-        let variant_name = &variant.ident;
-        let variant_lit = syn::LitStr::new(&variant_name.to_string(), variant_name.span());
-        let id = id as u64;
-        let wrap = quote! {
-            .map_err(|error| #crate_path::wire::codec::entry::context_member(
-                #name_lit,
-                #id,
-                ::core::option::Option::Some(#variant_lit),
-                error,
-            ))
-        };
-        match &variant.fields {
-            Fields::Unit => quote!(#id => map.next_value::<()>().map(|()| #name::#variant_name)#wrap),
-            Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
-                let payload_type = &fields.unnamed[0].ty;
-                quote!(#id => map.next_value::<#payload_type>().map(#name::#variant_name)#wrap)
+        });
+    let decode_arms = model
+        .variants
+        .iter()
+        .zip(&model.variant_ids)
+        .map(|(variant, id)| {
+            let variant_name = &variant.ident;
+            let variant_lit = syn::LitStr::new(&variant_name.to_string(), variant_name.span());
+            let id = *id;
+            let wrap = quote! {
+                .map_err(|error| #crate_path::wire::codec::entry::context_member(
+                    #name_lit,
+                    #id,
+                    ::core::option::Option::Some(#variant_lit),
+                    error,
+                ))
+            };
+            match &variant.fields {
+                Fields::Unit => quote!(#id => map.next_value::<()>().map(|()| #name::#variant_name)#wrap),
+                Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
+                    let payload_type = &fields.unnamed[0].ty;
+                    quote!(#id => map.next_value::<#payload_type>().map(#name::#variant_name)#wrap)
+                }
+                Fields::Named(fields) => {
+                    let payload = format_ident!("__WireCodec{}{}Payload", name, variant_name);
+                    let names: Vec<_> = fields.named.iter().map(|field| field.ident.as_ref().expect("named field")).collect();
+                    quote!(#id => map.next_value::<#payload>().map(|payload| #name::#variant_name { #(#names: payload.#names),* })#wrap)
+                }
+                Fields::Unnamed(_) => unreachable!("tuple variants rejected by analysis"),
             }
-            Fields::Named(fields) => {
-                let payload = format_ident!("__WireCodec{}{}Payload", name, variant_name);
-                let names: Vec<_> = fields.named.iter().map(|field| field.ident.as_ref().expect("named field")).collect();
-                quote!(#id => map.next_value::<#payload>().map(|payload| #name::#variant_name { #(#names: payload.#names),* })#wrap)
-            }
-            Fields::Unnamed(_) => unreachable!("tuple variants rejected by analysis"),
-        }
-    });
+        });
     let unit_arms = model
         .variants
         .iter()
-        .enumerate()
-        .filter_map(|(id, variant)| {
+        .zip(&model.variant_ids)
+        .filter_map(|(variant, id)| {
             if matches!(variant.fields, Fields::Unit) {
                 let variant_name = &variant.ident;
-                let id = id as u64;
+                let id = *id;
                 Some(quote!(#id => Ok(#name::#variant_name),))
             } else {
                 None
@@ -188,14 +200,14 @@ fn expand(model: analyze::Model) -> proc_macro2::TokenStream {
     let payload_id_arms: Vec<_> = model
         .variants
         .iter()
-        .enumerate()
-        .filter_map(|(id, variant)| {
+        .zip(&model.variant_ids)
+        .filter_map(|(variant, id)| {
             if matches!(variant.fields, Fields::Unit) {
                 None
             } else {
                 let variant_name = &variant.ident;
                 let variant_lit = syn::LitStr::new(&variant_name.to_string(), variant_name.span());
-                let id = id as u64;
+                let id = *id;
                 Some(quote! {
                     #id => Err(#crate_path::wire::codec::entry::context_member_error(
                         #name_lit,

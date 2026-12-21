@@ -29,7 +29,6 @@ use crate::ops::subscribe::DeliverMode;
 use crate::validator::WriteOp;
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::db_message::DbRequest;
-use crate::wire::token_admin::ApiTokenMode;
 use crate::write::{InsertOp, UpdateOp};
 use crate::TableRef;
 
@@ -628,15 +627,6 @@ fn db_request_string_tag_ping_decodes() {
 /// key is the index and whose value is the payload (nil for unit variants).
 #[test]
 fn externally_tagged_enums_decode_integer_variant_indices() {
-    // ApiTokenMode: 0 = ReadOnly, 1 = ReadWrite (plain unit enum, bare int).
-    let mut buf = Vec::new();
-    write_uint(&mut buf, 1).unwrap();
-    let decoded: ApiTokenMode = rmp_serde::from_slice(&buf).expect("variant index decodes");
-    assert_eq!(decoded, ApiTokenMode::ReadWrite);
-    let named: ApiTokenMode =
-        rmp_serde::from_slice(&named_bytes(&ApiTokenMode::ReadWrite)).unwrap();
-    assert_eq!(decoded, named, "equality oracle: named vs indexed");
-
     // WriteOp: 0 = Insert, 3 = Delete (plain unit enum, bare int).
     let mut buf = Vec::new();
     write_uint(&mut buf, 3).unwrap();
