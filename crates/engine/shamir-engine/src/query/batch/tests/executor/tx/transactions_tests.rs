@@ -366,6 +366,51 @@ fn plan_abort_reason_keeps_every_stable_classification() {
         ("unknown_table", TransactionAbortReason::Validation),
         ("malformed_marker", TransactionAbortReason::Validation),
         ("validation", TransactionAbortReason::Validation),
+        ("fk_cascade_depth", TransactionAbortReason::FkViolation),
+        (
+            "set_null_requires_nullable",
+            TransactionAbortReason::FkViolation,
+        ),
+        (
+            "fk_nested_path_write_unsupported",
+            TransactionAbortReason::UnsupportedOperation,
+        ),
+        (
+            "fk_update_unsupported_new_value",
+            TransactionAbortReason::UnsupportedOperation,
+        ),
+        (
+            "cursor_with_version_not_supported",
+            TransactionAbortReason::UnsupportedOperation,
+        ),
+        ("unknown_repo_scope", TransactionAbortReason::InvalidRequest),
+        ("batch_table_ref", TransactionAbortReason::InvalidRequest),
+        ("table_not_found", TransactionAbortReason::InvalidRequest),
+        (
+            "multi_repo_subscriptions_not_supported",
+            TransactionAbortReason::UnsupportedOperation,
+        ),
+        (
+            "subscription_filter_unsupported_operator",
+            TransactionAbortReason::UnsupportedOperation,
+        ),
+        (
+            "unique_retry_visibility_wait_timeout",
+            TransactionAbortReason::AsOfVisibilityTimeout,
+        ),
+        ("cursor_expired", TransactionAbortReason::CursorExpired),
+        (
+            "cursor_limit_exceeded",
+            TransactionAbortReason::CursorLimitExceeded,
+        ),
+        (
+            "cursor_page_too_large",
+            TransactionAbortReason::CursorPageTooLarge,
+        ),
+        (
+            "cursor_temporal_not_supported",
+            TransactionAbortReason::CursorTemporalNotSupported,
+        ),
     ];
     for (code, expected) in coded {
         let error = BatchError::query_coded("0", code, "stage refusal");
@@ -387,6 +432,28 @@ fn plan_abort_reason_keeps_every_stable_classification() {
         plan_abort_reason(&BatchError::CrossRepoNotSupported {
             repos: vec!["a".into(), "b".into()],
         }),
+        TransactionAbortReason::UnsupportedOperation
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::CursorExpired {
+            cursor_id: shamir_query_types::wire::CursorId(1),
+        }),
+        TransactionAbortReason::CursorExpired
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::CursorLimitExceeded { limit: 8 }),
+        TransactionAbortReason::CursorLimitExceeded
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::CursorPageTooLarge { size: 64, max: 32 }),
+        TransactionAbortReason::CursorPageTooLarge
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::CursorTemporalNotSupported),
+        TransactionAbortReason::CursorTemporalNotSupported
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::CursorWithVersionNotSupported),
         TransactionAbortReason::UnsupportedOperation
     );
     assert_eq!(
