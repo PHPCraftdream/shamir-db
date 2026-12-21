@@ -21,12 +21,18 @@ use super::record::{
     project_user_ids_to_principal64, strict_decode_user, PersistedUser, UserDirectoryState,
     PRINCIPAL64_INDEX_KEYSPACE, USERS_KEYSPACE, USER_ID_INDEX_KEYSPACE,
 };
+use crate::auth_keys::record::{AUTH_KEYS_KEYSPACE, AUTH_KEY_AUDIT_KEYSPACE};
 
 // Admin-mutation methods (`remove`, `set_superuser`, `set_replicator`,
 // `insert_with_scope`, `insert_disabled_import`) live in this child module
 // — a descendant of `directory`, so it sees the type's private fields
 // (same pattern as `table_manager/operations`).
 mod directory_admin;
+
+// Key-administration methods (enroll/revoke/list, credential flags) live
+// in this child module — another descendant of `directory`, so it sees the
+// type's private fields (same pattern as `directory_admin`).
+mod key_admin;
 
 // ----------------------------------------------------------------------------
 // FjallUserDirectory
@@ -72,6 +78,13 @@ pub struct FjallUserDirectory {
     /// the only mutators are `remove()` (under `write_lock`) and the
     /// single-threaded `open()` warm.
     superuser_count: AtomicU64,
+    /// Keyspace for per-user authentication-key records (`auth_keys_v1`).
+    auth_keys: Keyspace,
+    /// Keyspace for key-administration audit records (`auth_key_audit_v1`).
+    auth_audit: Keyspace,
+    /// Monotonic audit sequence counter, warmed once at `open()` from the
+    /// maximum sequence number durably stored in `auth_audit`.
+    audit_seq: AtomicU64,
 }
 
 impl core::fmt::Debug for FjallUserDirectory {
@@ -95,6 +108,8 @@ impl FjallUserDirectory {
         let user_id_index = db.keyspace(USER_ID_INDEX_KEYSPACE, KeyspaceCreateOptions::default)?;
         let principal64_index =
             db.keyspace(PRINCIPAL64_INDEX_KEYSPACE, KeyspaceCreateOptions::default)?;
+        let auth_keys = db.keyspace(AUTH_KEYS_KEYSPACE, KeyspaceCreateOptions::default)?;
+        let auth_audit = db.keyspace(AUTH_KEY_AUDIT_KEYSPACE, KeyspaceCreateOptions::default)?;
 
         // ---- Boot-time normalization (design §6 item 2) ----
         // Step 1: build the principal64 index from the (immutable) user_id
@@ -116,6 +131,7 @@ impl FjallUserDirectory {
         let tickets_cache: SccHashMap<[u8; 16], AtomicU64, THasher> =
             SccHashMap::with_hasher(THasher::default());
         let superuser_count = Self::migrate_roles_and_warm(&db, &users, &tickets_cache)?;
+        let audit_seq = Self::load_last_audit_seq(&auth_audit);
 
         Ok(Self {
             db: Arc::new(db),
@@ -125,7 +141,30 @@ impl FjallUserDirectory {
             write_lock: Mutex::new(()),
             tickets_cache,
             superuser_count: AtomicU64::new(superuser_count),
+            auth_keys,
+            auth_audit,
+            audit_seq: AtomicU64::new(audit_seq),
         })
+    }
+
+    /// Warm the audit sequence counter: scan `auth_audit` for the maximum
+    /// big-endian `u64` key so newly allocated audit records never collide
+    /// with (or rewind past) a durable record.
+    fn load_last_audit_seq(auth_audit: &Keyspace) -> u64 {
+        let mut max_seq = 0u64;
+        for guard in auth_audit.iter() {
+            let (key, _) = match guard.into_inner() {
+                Ok(pair) => pair,
+                Err(_) => continue,
+            };
+            if key.len() != 8 {
+                continue;
+            }
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(&key);
+            max_seq = max_seq.max(u64::from_be_bytes(bytes));
+        }
+        max_seq
     }
 
     /// Collect `(user_id → username)` pairs from the reverse index and
@@ -308,6 +347,10 @@ impl FjallUserDirectory {
             database: user.database,
             tickets_invalid_before_ns: user.tickets_invalid_before_ns,
             user_id: *user_id,
+            credential_epoch: user.credential_epoch,
+            password_login_disabled: user.password_login_disabled,
+            credentials_quarantined: user.credentials_quarantined,
+            disabled: user.disabled,
         })
     }
 
@@ -443,6 +486,10 @@ impl FjallUserDirectory {
             database: user.database,
             tickets_invalid_before_ns: user.tickets_invalid_before_ns,
             user_id,
+            credential_epoch: user.credential_epoch,
+            password_login_disabled: user.password_login_disabled,
+            credentials_quarantined: user.credentials_quarantined,
+            disabled: user.disabled,
         })
     }
 
@@ -476,6 +523,10 @@ impl FjallUserDirectory {
                     database: user.database,
                     tickets_invalid_before_ns: user.tickets_invalid_before_ns,
                     user_id: uid,
+                    credential_epoch: user.credential_epoch,
+                    password_login_disabled: user.password_login_disabled,
+                    credentials_quarantined: user.credentials_quarantined,
+                    disabled: user.disabled,
                 },
             ));
         }
@@ -500,6 +551,7 @@ impl FjallUserDirectory {
                 return false;
             }
             user.roles.push(role.to_string());
+            user.credential_epoch = user.credential_epoch.saturating_add(1);
             if now_ns > user.tickets_invalid_before_ns {
                 user.tickets_invalid_before_ns = now_ns;
             }
@@ -514,6 +566,9 @@ impl FjallUserDirectory {
             let before = user.roles.len();
             user.roles.retain(|r| r != role);
             let changed = user.roles.len() != before;
+            if changed {
+                user.credential_epoch = user.credential_epoch.saturating_add(1);
+            }
             if changed && now_ns > user.tickets_invalid_before_ns {
                 user.tickets_invalid_before_ns = now_ns;
             }
@@ -591,7 +646,9 @@ impl UserDirectory for FjallUserDirectory {
     fn lookup_by_name(&self, username: &str) -> Option<UserRecord> {
         let blob = self.read_blob(username).ok().flatten()?;
         let user: PersistedUser = strict_decode_user(&blob).ok()?;
-        // Disabled imported identities refuse authentication with EXACTLY
+        // Disabled imported identities, accounts with password login
+        // explicitly disabled, and accounts whose credentials are
+        // quarantined after a restore refuse authentication with EXACTLY
         // the unknown-user surface: `None` here collapses the login BEGIN
         // snapshot into the fake-verifier path and makes login-finish (and
         // replication-handshake) proof verification fail the same way an
@@ -599,7 +656,7 @@ impl UserDirectory for FjallUserDirectory {
         // do NOT go through this method (they use `user_id`,
         // `state_by_user_id`, `resolve_by_principal64`, `list_all`), so an
         // imported identity stays resolvable for ownership mapping.
-        if user.disabled {
+        if user.disabled || user.password_login_disabled || user.credentials_quarantined {
             return None;
         }
         user.to_record()
@@ -690,6 +747,7 @@ impl UserDirectory for FjallUserDirectory {
             }
             if roles_changed {
                 user.roles = roles;
+                user.credential_epoch = user.credential_epoch.saturating_add(1);
             }
             if ts_changed {
                 user.tickets_invalid_before_ns = now_ns;
@@ -742,6 +800,7 @@ impl UserDirectory for FjallUserDirectory {
             user.stored_key = new_stored_key.0.to_vec();
             user.server_key = new_server_key.to_vec();
             user.kdf_params = (&new_kdf_params).into();
+            user.credential_epoch = user.credential_epoch.saturating_add(1);
             if now_ns > user.tickets_invalid_before_ns {
                 user.tickets_invalid_before_ns = now_ns;
             }
