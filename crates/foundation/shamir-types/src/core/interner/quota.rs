@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const MAX_REGISTRATION_NAMES_PER_REQUEST: usize = 256;
 pub const MAX_REGISTRATION_NAME_BYTES: usize = 256;
 pub const MAX_REPO_REGISTRATION_NAMES: u64 = 1_000_000;
-pub const MAX_REPO_REGISTRATION_BYTES: u64 = 60 * 1024;
+pub const MAX_REPO_REGISTRATION_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InternerQuotaKind {

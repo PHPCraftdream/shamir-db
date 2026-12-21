@@ -47,7 +47,8 @@ use shamir_query_types::admin::ExportPhase;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::hmac::{canonical_batch_op, compute_tag_hex, derive_session_hmac_key};
 use shamir_query_types::read::receipts::{AccessAckReceipt, TypedReplyDto};
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
+use shamir_query_types::write::DVal;
 use shamir_server::config::{
     Config, LoggingConfig, ObservabilityConfig, ProfileKind, SecurityConfig, TlsConfig,
 };
@@ -114,12 +115,6 @@ const LAUNCH_BUDGET: Duration = Duration::from_secs(120);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(120);
 
 /// Spec-floor Argon2id parameters — same shape as `tests/common`.
-/// FK1 stub: empty dictionary scope (compile-time shape only; the real
-/// per-repo resolver must come from the server dictionary dump).
-fn fk_stub_dict() -> shamir_query_builder::dict::LocalFieldDictionary {
-    shamir_query_builder::dict::LocalFieldDictionary::new()
-}
-
 fn fast_kdf() -> shamir_server::config::KdfConfig {
     shamir_server::config::KdfConfig {
         memory_kb: 19_456,
@@ -240,11 +235,48 @@ async fn close_client(client: Client) {
         .expect("typed client close outer bound");
 }
 
-async fn execute(client: &Client, db: &str, batch: Batch, aliases: &[&str]) -> BatchResponse {
-    let response = tokio::time::timeout(REQUEST_BUDGET, client.execute(db, batch.build()))
+async fn repo_dict(
+    client: &Client,
+    db: &str,
+    repo: &str,
+    names: &[&str],
+) -> std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver> {
+    client
+        .dump_repo(db, repo)
         .await
-        .expect("fixture batch outer bound")
-        .unwrap_or_else(|_| panic!("fixture batch failed: {aliases:?}"));
+        .expect("interner dump must succeed");
+    let missing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| client.resolve_field(db, repo, n).is_none())
+        .collect();
+    if !missing.is_empty() {
+        client
+            .touch_fields(db, repo, &missing)
+            .await
+            .expect("interner touch must register the novel names");
+    }
+    for name in names {
+        assert!(
+            client.resolve_field(db, repo, name).is_some(),
+            "field {name:?} missing from the {db}.{repo} dictionary"
+        );
+    }
+    std::rc::Rc::new(
+        client
+            .repo_scope(db, repo)
+            .expect("dump must deliver the dictionary scope and incarnation"),
+    )
+}
+
+async fn execute(client: &Client, db: &str, batch: Batch, aliases: &[&str]) -> BatchResponse {
+    let response = tokio::time::timeout(
+        REQUEST_BUDGET,
+        client.execute_with_touch(db, batch.build()),
+    )
+    .await
+    .expect("fixture batch outer bound")
+    .unwrap_or_else(|e| panic!("fixture batch failed: {aliases:?}: {e}"));
     assert_eq!(
         response.results.len(),
         aliases.len(),
@@ -253,7 +285,7 @@ async fn execute(client: &Client, db: &str, batch: Batch, aliases: &[&str]) -> B
     for &alias in aliases {
         let result = response
             .results
-            .get(&shamir_query_types::read::OpSlot(0))
+            .get(&OpSlot(0))
             .expect("expected result alias");
         assert!(!result.skipped, "{alias} must execute");
     }
@@ -263,34 +295,6 @@ async fn execute(client: &Client, db: &str, batch: Batch, aliases: &[&str]) -> B
 /// Create `app`/`main`/`rows` AS the connected SCRAM superuser (never a
 /// default System-owned database: the superuser issues the DDL itself over
 /// the wire) and insert the marker rows of [`ROW_MARKERS`].
-///
-/// OWNER NEED (FK field-id wire follow-up): this test drives a REAL server
-/// over the typed client and no public wire API exposes the repo dictionary
-/// or its dictionary incarnation to a client (the BatchOp-61 touch reply
-/// carries no incarnation token). Textual keys therefore lower through this
-/// deterministic stub and the batch carries an empty incarnation; the seed
-/// steps must be revisited with the wire-side dictionary exposure.
-fn stub_dict(fields: &[&str]) -> shamir_query_builder::dict::LocalFieldDictionary {
-    let mut dict = shamir_query_builder::dict::LocalFieldDictionary::new();
-    for field in fields {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for byte in field.bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        let id = shamir_query_types::read::FieldId::new(hash).expect("nonzero stub field id");
-        dict.touch(field, id).expect("stub field touch");
-    }
-    dict
-}
-
-fn stub_scope() -> shamir_query_types::read::ScopeTable {
-    shamir_query_types::read::ScopeTable {
-        repo: APP_REPO.to_string(),
-        incarnation: Vec::new(),
-    }
-}
-
 async fn create_app_schema(client: &Client) {
     let mut mk_db = Batch::new();
     // CreateDb is not HMAC-gated. The existing `default` is only the envelope.
@@ -306,7 +310,7 @@ async fn create_app_schema(client: &Client) {
     mk_table.create_table("tb", ddl::create_table(APP_TABLE).repo(APP_REPO));
     execute(client, APP_DB, mk_table, &["tb"]).await;
 
-    let dict = stub_dict(&["id", "marker"]);
+    let dict = repo_dict(client, APP_DB, APP_REPO, &["id", "marker"]).await;
     let mut row = Batch::new();
     for (i, marker) in ROW_MARKERS.iter().enumerate() {
         let id = format!("live-{i}");
@@ -318,11 +322,10 @@ async fn create_app_schema(client: &Client) {
                 "id" => id,
                 "marker" => *marker,
             }),
-            &dict,
+            dict.as_ref(),
         )
         .expect("marker insert registers");
     }
-    row.scopes([stub_scope()]);
     let aliases: Vec<_> = (0..ROW_MARKERS.len()).map(|i| format!("ins-{i}")).collect();
     let aliases: Vec<_> = aliases.iter().map(String::as_str).collect();
     execute(client, APP_DB, row, &aliases).await;
@@ -331,7 +334,29 @@ async fn create_app_schema(client: &Client) {
 /// Full-scan the fixture table and return the sorted `marker` string values
 /// of all records.
 async fn read_markers_sorted(home: &ShamirDb) -> Vec<String> {
+    let db_handle = home.get_db(APP_DB).expect("db exists");
+    let repo_handle = db_handle.get_repo(APP_REPO).expect("repo exists");
+    let permit = repo_handle
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = repo_handle
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = repo_handle.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let key = interner
+        .touch_ind("marker")
+        .unwrap_or_else(|e| panic!("interner touch marker: {e}"))
+        .into_key();
+    let marker_id = FieldId::new(key.id()).expect("interner issued a zero id");
     let mut batch = Batch::new();
+    batch.scopes([ScopeTable {
+        repo: APP_REPO.to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    }]);
     batch
         .try_query("rd", shamir_query_builder::Query::from(APP_TABLE))
         .expect("query registers");
@@ -339,10 +364,16 @@ async fn read_markers_sorted(home: &ShamirDb) -> Vec<String> {
         .await
         .expect("read rows outer bound")
         .expect("read rows");
-    let mut markers: Vec<String> = response.results[&shamir_query_types::read::OpSlot(0)]
+    let mut markers: Vec<String> = response.results[&OpSlot(0)]
         .records
         .iter()
-        .filter_map(|record| record.get_value_str("marker").map(str::to_string))
+        .filter_map(|record| match record {
+            QueryRecord::Full(DVal::Map(fields), _) => match fields.get(&marker_id) {
+                Some(DVal::String(marker)) => Some(marker.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
         .collect();
     markers.sort();
     markers
@@ -664,13 +695,13 @@ async fn unreadable_scope() {
     chmod.chmod("chmod", signed);
     let response = execute(&client, APP_DB, chmod, &["chmod"]).await;
     assert_eq!(
-        response.results[&shamir_query_types::read::OpSlot(0)]
+        response.results[&OpSlot(0)]
             .records
             .len(),
         1,
         "chmod returns one typed reply record"
     );
-    let result = &response.results[&shamir_query_types::read::OpSlot(0)];
+    let result = &response.results[&OpSlot(0)];
     let QueryRecord::TypedReply(reply) = &result.records[0] else {
         panic!("chmod must return a typed reply record");
     };
@@ -704,21 +735,25 @@ async fn unreadable_scope() {
     // This fixture has no acquisition observer. A committed follow-up proves
     // writes are admitted after denial, not that there was no transient freeze.
     const FOLLOW_UP: &str = "after-denied-export";
+    let dict = repo_dict(&client, APP_DB, APP_REPO, &["id", "marker"]).await;
     let mut write = Batch::new();
     write
         .try_insert(
             "write",
             shamir_query_builder::write::insert(APP_TABLE)
                 .row(shamir_query_builder::doc! { "id" => FOLLOW_UP, "marker" => FOLLOW_UP }),
-            &fk_stub_dict(),
+            dict.as_ref(),
         )
         .expect("insert registers");
     execute(&client, APP_DB, write, &["write"]).await;
     let mut read = Batch::new();
-    read.try_query("read", shamir_query_builder::Query::from(APP_TABLE))
-        .expect("query registers");
+    read.try_query(
+        "read",
+        shamir_query_builder::Query::from(APP_TABLE).with_scope(dict.clone()),
+    )
+    .expect("query registers");
     let response = execute(&client, APP_DB, read, &["read"]).await;
-    let mut markers: Vec<_> = response.results[&shamir_query_types::read::OpSlot(0)]
+    let mut markers: Vec<_> = response.results[&OpSlot(0)]
         .records
         .iter()
         .map(|record| record.get_value_str("marker").expect("stored marker"))
@@ -785,14 +820,21 @@ async fn restart() {
 
     // Same data: the pre-restart marker rows still read back exactly.
     let client = connect_admin(handle.first_tls_exporter_addr().unwrap()).await;
+    let dict = repo_dict(&client, APP_DB, APP_REPO, &["id", "marker"]).await;
     let mut read = Batch::new();
-    read.try_query("rd", shamir_query_builder::Query::from(APP_TABLE))
-        .expect("query registers");
-    let response = tokio::time::timeout(REQUEST_BUDGET, client.execute(APP_DB, read.build()))
-        .await
-        .expect("read after restart outer bound")
-        .expect("read after restart");
-    let mut markers: Vec<String> = response.results[&shamir_query_types::read::OpSlot(0)]
+    read.try_query(
+        "rd",
+        shamir_query_builder::Query::from(APP_TABLE).with_scope(dict.clone()),
+    )
+    .expect("query registers");
+    let response = tokio::time::timeout(
+        REQUEST_BUDGET,
+        client.execute_with_touch(APP_DB, read.build()),
+    )
+    .await
+    .expect("read after restart outer bound")
+    .expect("read after restart");
+    let mut markers: Vec<String> = response.results[&OpSlot(0)]
         .records
         .iter()
         .filter_map(|record| record.get_value_str("marker").map(str::to_string))

@@ -27,8 +27,8 @@ use shamir_server::db_handler::DbResponse;
 use shamir_server::restore;
 
 use super::common::{
-    create_table_req, launch, login, read_req, roundtrip, write_row, WireAuthInit, WireAuthOk,
-    WireClientProof,
+    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row,
+    WireAuthInit, WireAuthOk, WireClientProof,
 };
 
 /// Client → server first frame for session resume (mirrors
@@ -300,7 +300,7 @@ async fn restore_cli_rolls_back_data_and_invalidates_tickets() {
     let addr = handle.first_tls_exporter_addr().unwrap();
     assert_eq!(addr.port(), port, "third boot reuses same port");
 
-    let (mut r, mut w, sid, _dicts) = login(addr, password).await;
+    let (mut r, mut w, sid, dicts) = login(addr, password).await;
     let res = roundtrip(&read_req("ri11_items"), sid, 1, &mut w, &mut r).await;
     match res {
         DbResponse::Batch { response } => {
@@ -314,8 +314,8 @@ async fn restore_cli_rolls_back_data_and_invalidates_tickets() {
                 "only the PRE-backup row must survive restore — the POST-backup \
                  write must be rolled back"
             );
-            assert_eq!(rd.records[0].get_value_str("sku"), Some("PRE"));
-            assert_eq!(rd.records[0].get_value_i64("qty"), Some(1));
+            assert_eq!(row_str(&rd.records[0], &dicts, "sku"), Some("PRE"));
+            assert_eq!(row_i64(&rd.records[0], &dicts, "qty"), Some(1));
         }
         DbResponse::Error { fault } => {
             let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
