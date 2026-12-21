@@ -236,5 +236,9 @@ pub(crate) fn guest_code_spelling(code: WireFaultCode) -> &'static str {
         WireFaultCode::WriteCommittedVisibilityPending => "write_committed_visibility_pending",
         WireFaultCode::ResyncRequired => "resync_required",
         WireFaultCode::AsOfVisibilityTimeout => "as_of_visibility_timeout",
+        WireFaultCode::CursorExpired => "cursor_expired",
+        WireFaultCode::CursorLimitExceeded => "cursor_limit_exceeded",
+        WireFaultCode::CursorPageTooLarge => "cursor_page_too_large",
+        WireFaultCode::CursorTemporalNotSupported => "cursor_temporal_not_supported",
     }
 }

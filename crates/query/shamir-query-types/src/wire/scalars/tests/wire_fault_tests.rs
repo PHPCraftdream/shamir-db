@@ -39,8 +39,8 @@ fn member_ten_and_fault_maps_refuse_invalid_forms() {
         &[0x82, 0x00, 0x0a, 0x00, 0x0e, 0xc0][..],
         &[0x82, 0x00, 0x0a, 0x00, 0x00, 0x06][..],
         &[0x81, 0x00, 0x0a, 0x00][..],
-        // unknown fault code 34 (FK1 §15 pins 0..=33)
-        &[0x81, 0x00, 0x22][..],
+        // unknown fault code 38 (FK1 §15 pins the closed namespace)
+        &[0x81, 0x00, 0x26][..],
         &[0x82, 0x00, 0x0a, 0x0a, 0x90][..],
     ] {
         assert!(wire_decode::<WireFault>(bytes).is_err(), "{bytes:02x?}");
@@ -142,6 +142,14 @@ fn every_code_round_trips_number_label_and_serde() {
             "as_of_visibility_timeout",
             WireFaultCode::AsOfVisibilityTimeout,
         ),
+        (34, "cursor_expired", WireFaultCode::CursorExpired),
+        (35, "cursor_limit_exceeded", WireFaultCode::CursorLimitExceeded),
+        (36, "cursor_page_too_large", WireFaultCode::CursorPageTooLarge),
+        (
+            37,
+            "cursor_temporal_not_supported",
+            WireFaultCode::CursorTemporalNotSupported,
+        ),
     ];
     for &(n, label, code) in TABLE {
         assert_eq!(code as u64, n, "code {label}");
@@ -162,6 +170,6 @@ fn every_code_round_trips_number_label_and_serde() {
         assert_eq!(bytes, expected, "encoding {label}");
         assert_eq!(wire_decode::<WireFault>(&bytes).unwrap(), fault);
     }
-    assert_eq!(WireFaultCode::from_number(34), None);
-    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 34]).is_err());
+    assert_eq!(WireFaultCode::from_number(38), None);
+    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 38]).is_err());
 }

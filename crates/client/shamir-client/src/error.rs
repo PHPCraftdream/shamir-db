@@ -162,6 +162,12 @@ fn code_words(code: WireFaultCode) -> &'static str {
         }
         WireFaultCode::ResyncRequired => "the repository is quarantined and requires a resync",
         WireFaultCode::AsOfVisibilityTimeout => "the bounded as-of visibility wait timed out",
+        WireFaultCode::CursorExpired => "the pagination cursor expired",
+        WireFaultCode::CursorLimitExceeded => "the cursor limit was exceeded",
+        WireFaultCode::CursorPageTooLarge => "the requested page exceeds the cursor page limit",
+        WireFaultCode::CursorTemporalNotSupported => {
+            "temporal (as-of) cursors are not supported here"
+        }
     }
 }
 

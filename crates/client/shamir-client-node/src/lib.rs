@@ -235,6 +235,10 @@ fn fault_code(code: &str) -> Option<WireFaultCode> {
         "write_committed_visibility_pending" => WireFaultCode::WriteCommittedVisibilityPending,
         "resync_required" => WireFaultCode::ResyncRequired,
         "as_of_visibility_timeout" => WireFaultCode::AsOfVisibilityTimeout,
+        "cursor_expired" => WireFaultCode::CursorExpired,
+        "cursor_limit_exceeded" => WireFaultCode::CursorLimitExceeded,
+        "cursor_page_too_large" => WireFaultCode::CursorPageTooLarge,
+        "cursor_temporal_not_supported" => WireFaultCode::CursorTemporalNotSupported,
         _ => return None,
     })
 }

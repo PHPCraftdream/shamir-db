@@ -11,7 +11,7 @@ use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
 
 /// Map a stable error classification onto the numeric fault-code namespace.
 ///
-/// The closed set is [`WireFaultCode`] 0..=33: every canonical label (and
+/// The closed set is [`WireFaultCode`] 0..=37: every canonical label (and
 /// every documented legacy alias of it) maps one-to-one onto its own code.
 /// A label the namespace has no code for maps to the fixed safe generic
 /// fallback `InvalidRequest` (0) — a client-visible refusal without detail.
@@ -24,8 +24,9 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "hmac_mismatch" | "tx_forbidden" | "read_only_replica" => WireFaultCode::AccessDenied,
         "interner_quota_exceeded" => WireFaultCode::InternerQuotaExceeded,
         "bad_slot" => WireFaultCode::BadSlot,
-        // Caller-shape / limit / pagination / timeout refusals share
-        // `Validation` (the namespace has no per-limit codes).
+        // Caller-shape / limit refusals share `Validation` (the namespace
+        // has no per-limit codes). Cursor expiry / pagination refusals have
+        // dedicated codes 34-36 so the mapping stays one-to-one for tests.
         "validation"
         | "bad_schema"
         | "fk_requires_index"
@@ -37,10 +38,10 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "limits"
         | "timeout"
         | "lock_timeout"
-        | "cursor_expired"
-        | "cursor_limit_exceeded"
-        | "cursor_page_too_large"
         | "invalid_page_size" => WireFaultCode::Validation,
+        "cursor_expired" => WireFaultCode::CursorExpired,
+        "cursor_limit_exceeded" => WireFaultCode::CursorLimitExceeded,
+        "cursor_page_too_large" => WireFaultCode::CursorPageTooLarge,
         "unique_violation" => WireFaultCode::UniqueViolation,
         "fk_violation"
         | "fk_restrict"
@@ -57,8 +58,8 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "fk_nested_path_write_unsupported"
         | "fk_update_unsupported_new_value"
         | "tx_cross_repo_not_supported"
-        | "cursor_temporal_not_supported"
         | "cursor_with_version_not_supported" => WireFaultCode::UnsupportedOperation,
+        "cursor_temporal_not_supported" => WireFaultCode::CursorTemporalNotSupported,
         "internal" | "internal_error" | "encode_error" => WireFaultCode::Internal,
         "conflicting_binding" => WireFaultCode::ConflictingBinding,
         "missing_binding" => WireFaultCode::MissingBinding,
@@ -147,6 +148,10 @@ pub fn db_fault_label(fault: &WireFault) -> String {
         }
         WireFaultCode::ResyncRequired => "resync_required".to_string(),
         WireFaultCode::AsOfVisibilityTimeout => "as_of_visibility_timeout".to_string(),
+        WireFaultCode::CursorExpired => "cursor_expired".to_string(),
+        WireFaultCode::CursorLimitExceeded => "cursor_limit_exceeded".to_string(),
+        WireFaultCode::CursorPageTooLarge => "cursor_page_too_large".to_string(),
+        WireFaultCode::CursorTemporalNotSupported => "cursor_temporal_not_supported".to_string(),
     }
 }
 

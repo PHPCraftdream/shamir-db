@@ -85,6 +85,10 @@ pub enum TransactionAbortReason {
     WriteCommittedVisibilityPending = 31,
     ResyncRequired = 32,
     AsOfVisibilityTimeout = 33,
+    CursorExpired = 34,
+    CursorLimitExceeded = 35,
+    CursorPageTooLarge = 36,
+    CursorTemporalNotSupported = 37,
 }
 
 impl TransactionAbortReason {
@@ -135,6 +139,10 @@ impl TransactionAbortReason {
             Self::WriteCommittedVisibilityPending => WireFaultCode::WriteCommittedVisibilityPending,
             Self::ResyncRequired => WireFaultCode::ResyncRequired,
             Self::AsOfVisibilityTimeout => WireFaultCode::AsOfVisibilityTimeout,
+            Self::CursorExpired => WireFaultCode::CursorExpired,
+            Self::CursorLimitExceeded => WireFaultCode::CursorLimitExceeded,
+            Self::CursorPageTooLarge => WireFaultCode::CursorPageTooLarge,
+            Self::CursorTemporalNotSupported => WireFaultCode::CursorTemporalNotSupported,
         }
     }
 
@@ -175,6 +183,10 @@ impl TransactionAbortReason {
             WireFaultCode::WriteCommittedVisibilityPending => Self::WriteCommittedVisibilityPending,
             WireFaultCode::ResyncRequired => Self::ResyncRequired,
             WireFaultCode::AsOfVisibilityTimeout => Self::AsOfVisibilityTimeout,
+            WireFaultCode::CursorExpired => Self::CursorExpired,
+            WireFaultCode::CursorLimitExceeded => Self::CursorLimitExceeded,
+            WireFaultCode::CursorPageTooLarge => Self::CursorPageTooLarge,
+            WireFaultCode::CursorTemporalNotSupported => Self::CursorTemporalNotSupported,
         }
     }
 
