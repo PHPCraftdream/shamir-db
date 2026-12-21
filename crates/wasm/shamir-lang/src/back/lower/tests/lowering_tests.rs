@@ -420,8 +420,10 @@ fn recursive_frame_limit_accounts_for_emitted_temporaries() {
                 return 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + f(n - 1);\n\
                 }\n\
                 @entry scalar probe(n: i64) -> i64 { return f(n); }\n";
-    let mut tight = CompileLimits::default();
-    tight.max_recursive_frame_bytes = 512;
+    let tight = CompileLimits {
+        max_recursive_frame_bytes: 512,
+        ..CompileLimits::default()
+    };
     match lower_recursive_with(wide, &tight) {
         Err(IrError::LimitExceeded { code: "B001", .. }) => {}
         other => panic!("expected B001 limit rejection, got {:?}", other.map(|_| ())),

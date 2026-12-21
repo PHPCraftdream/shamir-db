@@ -551,15 +551,13 @@ fn recursive_calls_of_entries_remain_rejected_with_t004() {
         "@entry scalar probe() -> i64 { return probe(); }",
         Stage::Mvp
     )
-    .iter()
-    .any(|code| *code == "T004"));
+    .contains(&"T004"));
     let helper_calls_entry = "fn h() -> i64 { return probe(); }\n";
     assert!(recursive_codes(
         &format!("{helper_calls_entry}@entry scalar probe() -> i64 {{ return 0; }}"),
         Stage::Mvp
     )
-    .iter()
-    .any(|code| *code == "T004"));
+    .contains(&"T004"));
 }
 
 #[test]
