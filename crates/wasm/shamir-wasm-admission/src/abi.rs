@@ -26,14 +26,15 @@ pub const IMPORT_DB_DICTIONARY: &str = "db_dictionary";
 /// Dictionary touch import: `(names_ptr: i32, names_len: i32,
 /// out_ptr: i32, out_cap: i32) -> i64`.
 ///
-/// `names_blob` is a MessagePack array of UTF-8 names (deduplicated);
-/// the reply is a `DictionarySnapshot` payload `{1: Inc, 2: W,
-/// 3: [[id, name], ..]}` carrying the requested names' pairs in
-/// request order. Semantics of §B.4: the
-/// server checks Write on the repo and quota, persists before success;
-/// a denial or a second miss fails closed — zero data frames. Only the
-/// server may mint ids; a read-only principal's touch always fails
-/// closed.
+/// Request is a MessagePack array of UTF-8 field names; duplicate spellings
+/// are deduplicated with first occurrence winning and first-seen order
+/// preserved. The sole successful reply is a `DictionarySnapshot` payload
+/// `{1: Inc(BIN16), 2: W, 3: [[id, name], ...]}` holding exactly the
+/// distinct requested spellings in request order, including already
+/// registered names; a legacy bare IDs array is not accepted. Write
+/// permission is mandatory and quota is enforced; persistence happens
+/// before success, and a denial or a second miss fails closed with a flat
+/// numeric `WireFault` (zero data frames). Only the server mints ids.
 pub const IMPORT_DB_TOUCH_FIELDS: &str = "db_touch_fields";
 
 /// Dictionary refresh import: `(since: i64, out_ptr: i32, out_cap: i32)
