@@ -1,3 +1,4 @@
+mod auth_key_tests;
 mod hostile_input;
 mod infra_tests;
 mod security;
