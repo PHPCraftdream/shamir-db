@@ -34,7 +34,7 @@
 [counters]
 acceptor	17
 emitter	18
-fixture	3
+fixture	2
 selector	8
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
 [identities]
@@ -113,7 +113,7 @@ emitter	token-ws	SessionEnvelope	s2c	token_loop_write_numeric	-	-	token-ws-clien
 fixture	builder-wire-ops-matrix	BatchRequest	c2s	builder-fixture-writer	-	wire_ops_matrix	query-builder-tests	crates/query/shamir-query-builder/tests/wire_ops_matrix.rs	to_vec_named	live
 fixture	e2e-legacy-capture	DbRequest.Ping	c2s	old-named-client	-	captured_named_ping_body	e2e-matrix	crates/devtools/shamir-e2e/tests/matrix/legacy/fixture.rs	captured_named_ping_body	live
 fixture	python-reference-datadir	DbResponse.Pong	s2c	reference-datadir-verifier	-	-	ci-reference-datadir	scripts/runners/make_reference_datadir.py	pong	retired
-fixture	server-benches	BatchRequest	c2s	bench-senders	-	db_handler_rps	server-benches	crates/server/shamir-server/benches/db_handler_rps.rs	to_vec_named	live
+fixture	server-benches	BatchRequest	c2s	bench-senders	-	db_handler_rps	server-benches	crates/server/shamir-server/benches/db_handler_rps.rs	to_vec_named	retired
 fixture	shell-raw-scram	DbRequest	c2s	raw-named-client	-	-	shell-admin-tests	crates/server/shamir-server/tests/admin/shell/access_activity/raw_scram.rs	to_vec_named	retired
 fixture	ts-numeric-dial	DbResponse	s2c	-	-	default_named_request_bytes_unchanged	ts-suite	crates/client/shamir-client-ts/src/__tests__/connection/numeric-dial.test.ts	bodyCodec	retired
 selector	body-codec-enum	-	-	BodyCodec	-	-	every-dial	crates/query/shamir-query-types/src/wire/preflight/root_sniff.rs	pub enum BodyCodec	live
