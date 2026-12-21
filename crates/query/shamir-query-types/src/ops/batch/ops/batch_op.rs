@@ -37,6 +37,7 @@ use crate::wire::codec::external_enum::{
 use crate::wire::CursorId;
 use crate::write::{DeleteOp, InsertOp, SetOp, UpdateOp};
 
+use crate::batch::depth_guard::BatchOpDepthGuard;
 use crate::batch::for_each_op::ForEachOp;
 use crate::batch::sub_batch_op::SubBatchOp;
 
@@ -443,6 +444,7 @@ macro_rules! batch_op_table {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let _depth = BatchOpDepthGuard::enter::<A::Error>()?;
                 let id = match map.next_key::<BatchOpId>()? {
                     Some(BatchOpId(id)) => id,
                     None => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE)),

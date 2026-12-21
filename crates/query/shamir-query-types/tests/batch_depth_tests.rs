@@ -1,11 +1,13 @@
 //! Stack budget of the request decoder on nested batches.
 //!
 //! The raw walk admits `MAX_RAW_WIRE_DEPTH` containers and the planner checks
-//! `max_nesting_depth` only after decoding, so the typed decoder must survive
-//! the deepest admitted body on a 2 MiB stack (tokio's default worker stack).
+//! `max_nesting_depth` only after decoding, so the typed decoder bounds batch
+//! nesting itself: every body the walk admits must decode or be refused on a
+//! 2 MiB stack (tokio's default worker stack).
 //! An overflow aborts the process, which nextest reports for that test alone.
 
 use rmpv::Value;
+use shamir_query_types::batch::MAX_BATCH_OP_DEPTH;
 use shamir_query_types::wire::db_message::CURRENT_QUERY_LANG_VERSION;
 use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
 use shamir_query_types::wire::preflight::{decode_db_request, RequestDecodeError};
@@ -56,31 +58,45 @@ fn nested_execute(levels: usize) -> Vec<u8> {
     bytes
 }
 
-fn decodes_on_worker_stack(levels: usize) {
+/// Decode on a worker-sized stack; `Err` carries the refusal text.
+fn decode_on_worker_stack(levels: usize) -> Result<(), String> {
     let bytes = nested_execute(levels);
     std::thread::Builder::new()
         .stack_size(WORKER_STACK)
         .spawn(move || {
-            decode_db_request(&bytes).unwrap_or_else(|error| panic!("{levels} levels: {error}"));
+            decode_db_request(&bytes)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
         })
         .expect("spawn decoder thread")
         .join()
-        .expect("decoder thread");
+        .expect("decoder thread")
 }
 
 #[test]
-fn ten_nested_batches_fit_a_worker_stack() {
-    decodes_on_worker_stack(10);
+fn deepest_accepted_batch_nesting_fits_a_worker_stack() {
+    assert_eq!(decode_on_worker_stack(MAX_BATCH_OP_DEPTH), Ok(()));
 }
 
 #[test]
-fn twenty_five_nested_batches_fit_a_worker_stack() {
-    decodes_on_worker_stack(25);
+fn nesting_past_the_bound_is_refused_without_exhausting_the_stack() {
+    for levels in [MAX_BATCH_OP_DEPTH + 1, 25, DEEPEST] {
+        let refusal = decode_on_worker_stack(levels).expect_err("too deep");
+        assert!(
+            refusal.contains("batch nesting exceeds the decode bound"),
+            "{levels} levels: {refusal}"
+        );
+    }
 }
 
+/// The bound counts nesting, not operations: siblings and later requests on
+/// the same thread start from zero again.
 #[test]
-fn deepest_admitted_nested_batch_fits_a_worker_stack() {
-    decodes_on_worker_stack(DEEPEST);
+fn refused_nesting_does_not_leak_into_the_next_decode() {
+    for _ in 0..3 {
+        assert!(decode_db_request(&nested_execute(MAX_BATCH_OP_DEPTH + 1)).is_err());
+        assert!(decode_db_request(&nested_execute(1)).is_ok());
+    }
 }
 
 #[test]
