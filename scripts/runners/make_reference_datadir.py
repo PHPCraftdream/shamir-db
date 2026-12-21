@@ -8,13 +8,18 @@ entries) to keep every folder at or below the 7-entry layout limit.
 Runs the release server binary against an empty data directory and lets the
 Rust helper `crates/devtools/shamir-e2e/examples/reference_fixture.rs` apply
 the FIXED DDL + data scenario over the native plain-TCP loopback listener
-(built with `cargo build -p shamir-e2e --example reference_fixture`). This
-script drives the phases: first boot creates the admin superuser and
-stops cleanly; second boot runs the helper over the native plain-TCP
-loopback listener using the admin's SCRAM session (the helper verifies
-the applied scenario over its own SCRAM session); then it prunes `cache/`
-and generated secrets, enforces the ~1 MiB size cap and records the
-generating binary version. Stdlib only; run with `python -I`.
+(built with `cargo build -p shamir-e2e --example reference_fixture`). The
+stored functions of the scenario contract are installed in-process by
+`crates/devtools/shamir-e2e/examples/reference_fixture_install.rs` (built
+with `cargo build -p shamir-e2e --example reference_fixture_install`) while
+the server is stopped, because function and module artifacts are refused on
+the network wire. This script drives the phases: first boot creates the
+admin superuser and stops cleanly; then the installer opens the unlocked
+data directory and installs the functions; second boot runs the helper over
+the native plain-TCP loopback listener using the admin's SCRAM session (the
+helper verifies the applied scenario over its own SCRAM session); then it
+prunes `cache/` and generated secrets, enforces the ~1 MiB size cap and
+records the generating binary version. Stdlib only; run with `python -I`.
 
 Scenario contract (crates/server/shamir-server/tests/misc/reference_compat.rs
 and fixtures/reference_epoch_1/README.md): db `default`, repo `main`; tables
@@ -176,6 +181,24 @@ def wait_tcp_acceptable(port):
 # Fixture helper invocation
 # ---------------------------------------------------------------------------
 
+def run_install_helper(install_helper, out_dir):
+    # Function and module artifacts are refused on the network wire, so the
+    # scenario contract's stored functions are installed in-process through
+    # the embedded executor while the server is STOPPED and the data
+    # directory is unlocked (between the first boot's clean stop and the
+    # second boot).
+    proc = subprocess.run(
+        [install_helper, "--data-dir", out_dir],
+        capture_output=True, text=True, check=False,
+    )
+    if proc.returncode != 0 or "REFERENCE_INSTALL_OK" not in proc.stdout:
+        tail = "\n".join((proc.stdout + proc.stderr).splitlines()[-20:])
+        raise FixtureError(
+            f"reference_fixture_install helper failed (exit {proc.returncode}, "
+            f"no REFERENCE_INSTALL_OK):\n{tail}"
+        )
+
+
 def run_fixture_helper(helper, tcp_port, credentials_file, server):
     proc = subprocess.run(
         [helper, "--addr", f"127.0.0.1:{tcp_port}",
@@ -239,6 +262,10 @@ def main(argv=None):
                         help="path to the reference_fixture example binary "
                              "(cargo build -p shamir-e2e "
                              "--example reference_fixture)")
+    parser.add_argument("--install-helper", required=True,
+                        help="path to the reference_fixture_install example "
+                             "binary (cargo build -p shamir-e2e "
+                             "--example reference_fixture_install)")
     parser.add_argument("--out", required=True,
                         help="output data directory (must not exist or be empty)")
     parser.add_argument("--tcp-port", type=int, default=DEFAULT_TCP_PORT,
@@ -250,6 +277,9 @@ def main(argv=None):
     require(os.path.isfile(binary), f"server binary not found: {binary}")
     helper = os.path.abspath(args.fixture_helper)
     require(os.path.isfile(helper), f"fixture helper not found: {helper}")
+    install_helper = os.path.abspath(args.install_helper)
+    require(os.path.isfile(install_helper),
+            f"install helper not found: {install_helper}")
     out_dir = os.path.abspath(args.out)
     if os.path.isdir(out_dir):
         require(not os.listdir(out_dir), f"output dir not empty: {out_dir}")
@@ -266,6 +296,11 @@ def main(argv=None):
         wait_tcp_acceptable(args.tcp_port)
     finally:
         server.stop_cleanly()
+
+    # The data directory is unlocked after the clean stop: install the
+    # scenario contract's stored functions in-process (network artifact
+    # refusal keeps them off the wire) before the second boot.
+    run_install_helper(install_helper, out_dir)
 
     # Second boot: runs the Rust helper over the plain-TCP loopback listener
     # using the admin's SCRAM session. The credentials file lives in a
