@@ -1,0 +1,37 @@
+/**
+ * Shared numeric `WireFaultCode` label table (0..=37) — TS mirror of
+ * `crates/query/shamir-query-types/src/wire/scalars/wire_fault.rs`
+ * `WireFaultCode::label`, indexed by wire code.
+ */
+
+/** Stable snake-case labels of `WireFaultCode`, indexed by wire code. */
+export const WIRE_FAULT_CODE_LABELS: readonly string[] = Object.freeze([
+  'invalid_request', 'unknown_field_id', 'dictionary_mismatch', 'access_denied',
+  'interner_quota_exceeded', 'bad_slot', 'validation', 'unique_violation',
+  'fk_violation', 'unsupported_operation', 'internal', 'conflicting_binding',
+  'missing_binding', 'ambiguous_output', 'wal_durability', 'tx_conflict',
+  'version_conflict', 'wal_requires_reopen', 'wal_outcome_unknown',
+  'wal_retention_exceeded', 'commit_admission_refused', 'cancelled',
+  'table_migrating', 'call_in_tx_not_supported', 'unbound_param', 'tx_expired',
+  'skip_aborted', 'as_of_future_version', 'as_of_reopen_required',
+  'visibility_future_version', 'visibility_wait_invalid',
+  'write_committed_visibility_pending', 'resync_required',
+  'as_of_visibility_timeout', 'cursor_expired', 'cursor_limit_exceeded',
+  'cursor_page_too_large', 'cursor_temporal_not_supported',
+]);
+
+/** Highest registered fault code (0..=37). */
+export const MAX_WIRE_FAULT_CODE = WIRE_FAULT_CODE_LABELS.length - 1;
+
+/** Label for a numeric fault code; undefined outside 0..=37 or non-integer. */
+export function wireFaultLabelFromCode(code: number): string | undefined {
+  if (!Number.isInteger(code) || code < 0 || code > MAX_WIRE_FAULT_CODE) return undefined;
+  return WIRE_FAULT_CODE_LABELS[code];
+}
+
+/** Fold a decoded numeric `WireFault` (`{ code }`) to its stable label. */
+export function wireFaultLabel(fault: unknown): string | undefined {
+  if (typeof fault !== 'object' || fault === null) return undefined;
+  const code = (fault as { code?: unknown }).code;
+  return typeof code === 'number' ? wireFaultLabelFromCode(code) : undefined;
+}

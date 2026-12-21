@@ -701,7 +701,7 @@ function idRow(id: bigint): Uint8Array {
   const width = id <= 0xffn ? 1 : 2;
   const key = new Uint8Array(width);
   let value = id;
-  for (let i = width - 1; i >= 0; i--) {
+  for (let i = 0; i < width; i++) {
     key[i] = Number(value & 0xffn);
     value >>= 8n;
   }

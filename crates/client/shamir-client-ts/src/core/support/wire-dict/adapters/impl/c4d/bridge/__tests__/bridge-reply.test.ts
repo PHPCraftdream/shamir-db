@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import type { WireValue } from '../../../../../primitives/reader.js';
 import { WireWriter } from '../../../../../primitives/writer.js';
 import { decodeDbReply, deriveGrantExpectations, takeCheckedGrants } from '../db-bridge.js';
-import { projectExternalEnum } from '../project-result.js';
+import { projectDbReply, projectExternalEnum, projectTransactionInfo } from '../project-result.js';
 
 function bytesOf(value: WireValue): Uint8Array {
   const writer = new WireWriter();
@@ -362,5 +362,73 @@ describe('numeric dial bridge: reply projection', () => {
     const results = (decoded['response'] as { results: Record<string, unknown> }).results;
     expect(Object.keys(results).sort()).toEqual(['a']);
     expect(results['a']).toBeDefined();
+  });
+
+  it('a_transaction_info_folds_numeric_wire_fault_reason_and_error', () => {
+    expect(projectTransactionInfo({
+      tx_id: 7,
+      status: 'aborted',
+      reason: { code: 34 },
+      materialized: false,
+    })).toEqual({
+      tx_id: 7,
+      status: 'aborted',
+      reason: 'cursor_expired',
+      materialized: false,
+    });
+    expect(projectTransactionInfo({
+      tx_id: 7,
+      status: 'committed',
+      error: { code: 14 },
+      materialized: true,
+      visibility: {
+        variant: 'pending',
+        visible_through: 3,
+        blocking_version: 4,
+        reason: 'timeout',
+      },
+    })).toEqual({
+      tx_id: 7,
+      status: 'committed',
+      error: 'wal_durability',
+      materialized: true,
+      visibility: {
+        state: 'pending',
+        visible_through: 3,
+        blocking_version: 4,
+        reason: 'timeout',
+      },
+    });
+  });
+
+  it('a_batch_reply_projects_the_implicit_commit_receipt_fault', () => {
+    const projected = projectDbReply({
+      kind: 'batch',
+      response: {
+        id: 1,
+        results: {
+          r: {
+            receipt: {
+              tx_id: 7,
+              status: 'committed',
+              materialized: true,
+              error: { code: 14 },
+              visibility: {
+                variant: 'pending',
+                visible_through: 3,
+                blocking_version: 4,
+                reason: 'timeout',
+              },
+            },
+          },
+        },
+        execution_plan: [],
+        execution_time_us: 0,
+      },
+    });
+    const response = projected['response'] as {
+      results: { r: { receipt: { error: string } } };
+    };
+    expect(response.results.r.receipt.error).toBe('wal_durability');
   });
 });

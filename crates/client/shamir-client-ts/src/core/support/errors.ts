@@ -15,7 +15,7 @@
 
 /**
  * Numeric WireFault contract (FK1 §15): the server error reply carries ONLY
- * the numeric fault code (0..=26) — the design forbids free text on the wire
+ * the numeric fault code (0..=37) — the design forbids free text on the wire
  * (`wire/scalars/wire_fault.rs` has no `message` member). The SDK renders
  * readable prose LOCALLY from this single code -> text table; no consumer
  * may rely on server-provided error text.
@@ -48,6 +48,17 @@ export const FAULT_CODE_TEXT: Readonly<Record<string, string>> = Object.freeze({
   unbound_param: 'Unbound parameter',
   tx_expired: 'Transaction expired',
   skip_aborted: 'Skipped op aborted',
+  as_of_future_version: 'As-of version is in the future',
+  as_of_reopen_required: 'As-of read requires reopen',
+  visibility_future_version: 'Visibility version is in the future',
+  visibility_wait_invalid: 'Invalid visibility wait',
+  write_committed_visibility_pending: 'Write committed but visibility is pending',
+  resync_required: 'Resynchronization required',
+  as_of_visibility_timeout: 'As-of visibility wait timed out',
+  cursor_expired: 'Cursor expired',
+  cursor_limit_exceeded: 'Cursor limit exceeded',
+  cursor_page_too_large: 'Cursor page too large',
+  cursor_temporal_not_supported: 'Cursor temporal navigation not supported',
 });
 
 /** Local prose for a wire fault code; unknown labels render verbatim. */

@@ -34,6 +34,7 @@ export type WireValue =
   | null
   | boolean
   | number
+  | bigint
   | string
   | WireValue[]
   | { [key: string]: WireValue };
@@ -83,6 +84,7 @@ export type WriteValue =
   | null
   | boolean
   | number
+  | bigint
   | string
   | WriteValue[]
   | ComputedExpr
