@@ -9,7 +9,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use shamir_server::backup;
 use shamir_server::db_handler::DbResponse;
 
-use super::common::{create_table_req, launch, login, read_req, roundtrip, write_row};
+use super::common::{
+    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row,
+};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn backup_then_restore_recovers_data() {
@@ -111,7 +113,7 @@ async fn backup_then_restore_recovers_data() {
     let addr = handle.first_tls_exporter_addr().unwrap();
     assert_eq!(addr.port(), port, "second boot reuses same port");
 
-    let (mut r, mut w, sid, _dicts) = login(addr, password).await;
+    let (mut r, mut w, sid, dicts) = login(addr, password).await;
     let res = roundtrip(&read_req("backup_items"), sid, 1, &mut w, &mut r).await;
     match res {
         DbResponse::Batch { response } => {
@@ -124,8 +126,8 @@ async fn backup_then_restore_recovers_data() {
                 1,
                 "exactly one record must survive backup → wipe → restore"
             );
-            assert_eq!(rd.records[0].get_value_str("sku"), Some("X1"));
-            assert_eq!(rd.records[0].get_value_i64("qty"), Some(42));
+            assert_eq!(row_str(&rd.records[0], &dicts, "sku"), Some("X1"));
+            assert_eq!(row_i64(&rd.records[0], &dicts, "qty"), Some(42));
         }
         DbResponse::Error { fault } => {
             let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);

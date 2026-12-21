@@ -14,7 +14,7 @@ use shamir_server::restore;
 
 use shamir_test_diag::FlakeGuard;
 
-use super::common::{create_table_req, launch, login, read_req, roundtrip, write_row};
+use super::common::{create_table_req, launch, login, read_req, roundtrip, row_str, write_row};
 
 /// Snapshot every file's relative path + contents under `dir`, so a later
 /// call can assert nothing changed at all (not just "same file count").
@@ -271,7 +271,7 @@ async fn restore_failure_at_pre_swap_invalidation_leaves_data_dir_untouched() {
     let handle = launch(data_dir.clone(), 0, password).await;
     guard.mark("boot #2 against the untouched data_dir launched");
     let addr = handle.first_tls_exporter_addr().unwrap();
-    let (mut r, mut w, sid, _dicts) = login(addr, password).await;
+    let (mut r, mut w, sid, dicts) = login(addr, password).await;
     let res = roundtrip(&read_req("crb7_items"), sid, 1, &mut w, &mut r).await;
     match res {
         DbResponse::Batch { response } => {
@@ -280,7 +280,7 @@ async fn restore_failure_at_pre_swap_invalidation_leaves_data_dir_untouched() {
                 .get(&shamir_query_types::read::OpSlot(0))
                 .expect("rd alias must exist");
             assert_eq!(rd.records.len(), 1, "original data must still be intact");
-            assert_eq!(rd.records[0].get_value_str("sku"), Some("ORIG"));
+            assert_eq!(row_str(&rd.records[0], &dicts, "sku"), Some("ORIG"));
         }
         other => panic!(
             "expected Batch after untouched data_dir reboot, got {:?}",

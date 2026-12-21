@@ -15,6 +15,14 @@ use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk};
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
+use shamir_connect::common::wire::RepoDictionarySnapshot;
+
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
+use shamir_query_builder::ddl;
+use shamir_query_builder::write::Insert;
+use shamir_query_types::admin::{DictionaryReceipt, DictionaryTouchReceipt};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable, TypedReplyDto};
+use shamir_query_types::write::DVal;
 
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 use shamir_transport_tcp::tls::{
@@ -63,7 +71,7 @@ pub(crate) struct WireAuthOk {
     #[serde(default)]
     pub(crate) _kdf_upgrade_required: Option<bool>,
     #[serde(default)]
-    pub(crate) dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
+    pub(crate) dictionaries: Vec<RepoDictionarySnapshot>,
 }
 
 pub(crate) fn fast_kdf() -> KdfConfig {
@@ -132,7 +140,7 @@ pub(crate) async fn login(
     tokio::io::ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     tokio::io::WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     [u8; 32],
-    Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
+    Vec<RepoDictionarySnapshot>,
 ) {
     let username = NormalizedUsername::from_raw("admin").unwrap();
     let connector = TlsConnector::from(
@@ -257,11 +265,8 @@ pub(crate) const FIXTURE_REPO: &str = "main";
 /// is complete (the fixture never bootstraps via op 60: small dictionary,
 /// no frame-budget overflow).
 pub(crate) fn fixture_dictionary(
-    dicts: &[shamir_connect::common::wire::RepoDictionarySnapshot],
-) -> (shamir_query_builder::dict::LocalFieldDictionary, [u8; 16]) {
-    use shamir_query_builder::dict::LocalFieldDictionary;
-    use shamir_query_types::read::FieldId;
-
+    dicts: &[RepoDictionarySnapshot],
+) -> (LocalFieldDictionary, [u8; 16]) {
     let snapshot = dicts
         .iter()
         .find(|s| s.database == FIXTURE_DB && s.repo == FIXTURE_REPO)
@@ -282,12 +287,68 @@ pub(crate) fn fixture_dictionary(
     (dict, snapshot.incarnation)
 }
 
+/// The numeric field id of `name` in the delivered snapshot for the fixture
+/// repo.
+fn snapshot_field_id(dicts: &[RepoDictionarySnapshot], name: &str) -> FieldId {
+    let snapshot = dicts
+        .iter()
+        .find(|s| s.database == FIXTURE_DB && s.repo == FIXTURE_REPO)
+        .unwrap_or_else(|| {
+            panic!(
+                "no authorization dictionary snapshot delivered for ({FIXTURE_DB}, {FIXTURE_REPO})"
+            )
+        });
+    let id = snapshot
+        .entries
+        .iter()
+        .find(|(_, spelling)| spelling == name)
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| panic!("field {name:?} is not in the delivered dictionary"));
+    FieldId::new(id).expect("snapshot field id")
+}
+
+/// A string field of a numeric-wire reply row (`QueryRecord::Full` carries
+/// id-keyed `DVal` maps), read through the delivered dictionary snapshot.
+pub(crate) fn row_str<'a>(
+    record: &'a QueryRecord,
+    dicts: &[RepoDictionarySnapshot],
+    name: &str,
+) -> Option<&'a str> {
+    match record {
+        QueryRecord::Full(DVal::Map(fields), _) => {
+            match fields.get(&snapshot_field_id(dicts, name)) {
+                Some(DVal::String(value)) => Some(value.as_str()),
+                _ => None,
+            }
+        }
+        other => other.get_value_str(name),
+    }
+}
+
+/// An integer field of a numeric-wire reply row, read through the delivered
+/// dictionary snapshot.
+pub(crate) fn row_i64(
+    record: &QueryRecord,
+    dicts: &[RepoDictionarySnapshot],
+    name: &str,
+) -> Option<i64> {
+    match record {
+        QueryRecord::Full(DVal::Map(fields), _) => {
+            match fields.get(&snapshot_field_id(dicts, name)) {
+                Some(DVal::Int(value)) => Some(*value),
+                _ => None,
+            }
+        }
+        other => other.get_value_i64(name),
+    }
+}
+
 /// Register `missing` field names against the server interner (control op
 /// 61) and merge the minted ids into `dict`, fenced on the delivered
 /// dictionary `incarnation`. Validates the reply is typed record 21 kind 61
 /// carrying the exact fence and one id per requested name.
 pub(crate) async fn touch_fields<R, W>(
-    dict: &mut shamir_query_builder::dict::LocalFieldDictionary,
+    dict: &mut LocalFieldDictionary,
     incarnation: [u8; 16],
     missing: &[&str],
     sid: [u8; 32],
@@ -298,10 +359,6 @@ pub(crate) async fn touch_fields<R, W>(
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    use shamir_query_builder::ddl;
-    use shamir_query_types::admin::{DictionaryReceipt, DictionaryTouchReceipt};
-    use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
-
     assert!(!missing.is_empty(), "touch called with no missing fields");
     let mut b = shamir_query_builder::batch::Batch::new();
     let handle = b.op(
@@ -347,7 +404,7 @@ pub(crate) async fn touch_fields<R, W>(
         "interner touch reply id count mismatch"
     );
     for (name, id) in missing.iter().zip(&touch.ids) {
-        let id = shamir_query_types::read::FieldId::new(*id).expect("touch minted id");
+        let id = FieldId::new(*id).expect("touch minted id");
         dict.touch(name, id).expect("touch dictionary insert");
     }
 }
@@ -358,7 +415,7 @@ pub(crate) async fn touch_fields<R, W>(
 /// dictionary incarnation, and round-trips the batch. Returns the write
 /// response.
 pub(crate) async fn write_row<R, W>(
-    dicts: &[shamir_connect::common::wire::RepoDictionarySnapshot],
+    dicts: &[RepoDictionarySnapshot],
     table: &str,
     sku: &str,
     qty: i64,
@@ -371,9 +428,6 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    use shamir_query_builder::write::Insert;
-    use shamir_query_types::read::ScopeTable;
-
     let (mut dict, incarnation) = fixture_dictionary(dicts);
     let missing: Vec<&str> = ROW_FIELDS
         .iter()

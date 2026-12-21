@@ -11,7 +11,9 @@ use shamir_server::db_handler::{DbRequest, DbResponse};
 use shamir_server::restore;
 use shamir_tx::ChangeOp;
 
-use super::common::{create_table_req, launch, login, read_req, roundtrip, write_row};
+use super::common::{
+    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row,
+};
 
 #[test]
 fn backup_unclean_server_restore_certifies_before_serving_pull() {
@@ -91,7 +93,7 @@ fn backup_unclean_server_restore_certifies_before_serving_pull() {
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
         let handle = launch(data.path().to_path_buf(), 0, PASSWORD).await;
-        let (mut r, mut w, sid, _dicts) =
+        let (mut r, mut w, sid, dicts) =
             login(handle.first_tls_exporter_addr().unwrap(), PASSWORD).await;
         let response = roundtrip(&read_req("unclean_backup_items"), sid, 1, &mut w, &mut r).await;
         let DbResponse::Batch { response } = response else {
@@ -99,8 +101,8 @@ fn backup_unclean_server_restore_certifies_before_serving_pull() {
         };
         let rows = &response.results[&shamir_query_types::read::OpSlot(0)].records;
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].get_value_str("sku"), Some("CRASH"));
-        assert_eq!(rows[0].get_value_i64("qty"), Some(71));
+        assert_eq!(row_str(&rows[0], &dicts, "sku"), Some("CRASH"));
+        assert_eq!(row_i64(&rows[0], &dicts, "qty"), Some(71));
 
         let response = roundtrip(
             &DbRequest::Repl(ReplRequest::Pull {

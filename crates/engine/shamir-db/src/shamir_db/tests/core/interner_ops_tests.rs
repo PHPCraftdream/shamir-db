@@ -173,15 +173,15 @@ async fn registration_rejects_aggregate_bytes_before_allocation() {
 async fn repo_registration_limits_are_load_bearing() {
     let shamir = setup_shamir_with_quota(InternerQuota {
         max_names: u64::MAX,
-        max_bytes: u64::MAX,
+        max_bytes: 60 * 1024,
     })
     .await;
     let byte_names: Vec<String> = (0..256)
         .map(|n| format!("{n:03}{}", "x".repeat(253)))
         .collect();
     // The per-request byte cap admits 240 names × 256 bytes = 61440
-    // exactly (the cap is 61440); the repo clamp then refuses the
-    // remaining 16 names through the repo-quota branch.
+    // exactly (the cap is 61440); the explicit 60 KiB repo quota then
+    // refuses the remaining 16 names through the repo-quota branch.
     let mut batch = Batch::new();
     batch.id(1);
     batch.op(
