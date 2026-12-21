@@ -114,10 +114,10 @@ function batchReply(members: { key: number; value: WireValue }[]): Uint8Array {
 
 describe('numeric dial bridge: reply projection', () => {
   it('a_bare_unsigned_unit_reply_decodes', () => {
-    // `pong` = root id 0, `api_token_revoked` = 9, `change_password_ok` = 21,
+    // `pong` = root id 0, `shape_stats_reset` = 13, `change_password_ok` = 21,
     // all BARE unsigned (the canonical DB root grammar for a unit variant).
     expect(decodeDbReply(bytesOf(0), undefined)).toEqual({ kind: 'pong' });
-    expect(decodeDbReply(bytesOf(9), undefined)).toEqual({ kind: 'api_token_revoked' });
+    expect(decodeDbReply(bytesOf(13), undefined)).toEqual({ kind: 'shape_stats_reset' });
     expect(decodeDbReply(bytesOf(21), undefined)).toEqual({ kind: 'change_password_ok' });
   });
 
