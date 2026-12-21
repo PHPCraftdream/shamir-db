@@ -1,3 +1,5 @@
+use std::collections::btree_map::Entry;
+
 use crate::api::Span;
 use crate::front::{EntryKind, ExprId, ExprKind, TypeId as AstTypeId, TypeKind};
 use crate::sem::types::TypeId;
@@ -17,15 +19,16 @@ pub(in crate::sem::check) fn resolve_declarations(c: &mut Checker) {
             TypeKind::Struct { name, .. } | TypeKind::Alias { name, .. } => name.clone(),
             _ => continue,
         };
-        if c.type_decls.contains_key(&name) {
-            report(
+        match c.type_decls.entry(name.clone()) {
+            Entry::Vacant(slot) => {
+                slot.insert(ast);
+            }
+            Entry::Occupied(_) => report(
                 c,
                 "N002",
                 format!("duplicate type declaration {name}"),
                 node_span,
-            );
-        } else {
-            c.type_decls.insert(name, ast);
+            ),
         }
     }
     let entries: Vec<(String, AstTypeId)> = c
@@ -43,16 +46,13 @@ pub(in crate::sem::check) fn resolve_declarations(c: &mut Checker) {
                 resolve_struct(c, &name, ast, 0, node_span);
             }
             TypeKind::Alias { .. } => {
-                resolve_alias(
-                    c,
-                    &name,
-                    ast,
-                    TopPosition::Nested,
-                    false,
-                    None,
-                    0,
-                    node_span,
-                );
+                let position = AliasUse {
+                    top: TopPosition::Nested,
+                    in_entry: false,
+                    kind: None,
+                    depth: 0,
+                };
+                resolve_alias(c, &name, ast, position, node_span);
             }
             _ => {}
         }
@@ -82,7 +82,15 @@ pub(in crate::sem::check) fn resolve_named_type(
     };
     match node_kind {
         TypeKind::Struct { .. } => resolve_struct(c, name, ast, depth, span),
-        TypeKind::Alias { .. } => resolve_alias(c, name, ast, top, in_entry, kind, depth, span),
+        TypeKind::Alias { .. } => {
+            let position = AliasUse {
+                top,
+                in_entry,
+                kind,
+                depth,
+            };
+            resolve_alias(c, name, ast, position, span)
+        }
         _ => error_type(c),
     }
 }
@@ -165,17 +173,28 @@ fn resolve_struct(c: &mut Checker, name: &str, ast: AstTypeId, depth: u32, span:
     ty
 }
 
+/// Where an alias is used: the position data `convert_type` needs.
+struct AliasUse {
+    top: TopPosition,
+    in_entry: bool,
+    kind: Option<EntryKind>,
+    depth: u32,
+}
+
 /// Expands one transparent type alias at its use position.
 fn resolve_alias(
     c: &mut Checker,
     name: &str,
     ast: AstTypeId,
-    top: TopPosition,
-    in_entry: bool,
-    kind: Option<EntryKind>,
-    depth: u32,
+    position: AliasUse,
     span: Span,
 ) -> TypeId {
+    let AliasUse {
+        top,
+        in_entry,
+        kind,
+        depth,
+    } = position;
     if c.resolving_types.iter().any(|n| n.as_str() == name) {
         report(c, "T009", format!("recursive type alias {name}"), span);
         return error_type(c);
