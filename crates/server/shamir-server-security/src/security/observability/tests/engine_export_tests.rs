@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use metrics_exporter_prometheus::PrometheusBuilder;
 use shamir_db::engine::repo::durability_policy::HistogramSnapshot;
@@ -14,10 +15,15 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{batch::Batch, ddl, write};
 use shamir_query_types::read::{FieldId, ScopeTable};
+use shamir_types::core::interner::{
+    process_interner_budget, process_resident_bytes, Interner, ProcessInternerBudget,
+    ProcessInternerQuota,
+};
 
 use super::super::export::engine::{record_engine_metrics, register_engine_metrics};
 use super::super::export::index_interner::{
-    record_index_interner_metrics, register_index_interner_metrics,
+    record_index_interner_metrics, record_process_budget_metrics, record_process_budget_usage,
+    register_index_interner_metrics,
 };
 
 fn sample<'a>(rendered: &'a str, name: &str, labels: &[&str]) -> &'a str {
@@ -30,6 +36,13 @@ fn sample<'a>(rendered: &'a str, name: &str, labels: &[&str]) -> &'a str {
             metric == name && labels.iter().all(|label| rest.contains(label))
         })
         .unwrap_or_else(|| panic!("missing {name} with labels {labels:?}:\n{rendered}"))
+}
+
+fn unlabelled_sample<'a>(rendered: &'a str, name: &str) -> &'a str {
+    rendered
+        .lines()
+        .find(|line| !line.starts_with('#') && line.split_whitespace().next() == Some(name))
+        .unwrap_or_else(|| panic!("missing unlabelled {name}:\n{rendered}"))
 }
 
 fn assert_label_keys(line: &str, expected: &[&str]) {
@@ -329,12 +342,13 @@ fn index_interner_export_renders_every_series_with_other_and_truncation() {
     let rendered = handle.render();
     // build: 3 kinds x (3 buckets + count + sum); rebuild: the torn regular
     // histogram is skipped, so 2 kinds x (3 buckets + count + sum); plus
-    // 1 named row + 1 (other) row + 2 interner gauges + 2 cardinality gauges.
+    // 1 named row + 1 (other) row + 2 interner gauges + 2 cardinality gauges
+    // + the 6 zero-touch process budget series.
     let samples: Vec<_> = rendered
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty())
         .collect();
-    assert_eq!(samples.len(), 31, "{rendered}");
+    assert_eq!(samples.len(), 37, "{rendered}");
 
     let entries = sample(
         &rendered,
@@ -818,4 +832,111 @@ async fn interner_gauges_match_repo_interner_state() {
         high_water.ends_with(&format!(" {expected_high_water}")),
         "high water matches persisted mark: {high_water}"
     );
+}
+
+#[test]
+fn process_budget_export_renders_unlabelled_series_values() {
+    let budget = Arc::new(ProcessInternerBudget::new(ProcessInternerQuota::new(3, 5)));
+    let interner = Interner::with_process_budget(Arc::clone(&budget));
+    interner.touch_ind("aa").expect("touch aa");
+    interner.touch_ind("bb").expect("touch bb");
+    assert!(
+        interner.touch_ind("ccc").is_err(),
+        "bytes limit trips after names rollback"
+    );
+    let recorder = PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    metrics::with_local_recorder(&recorder, || {
+        register_index_interner_metrics();
+        record_process_budget_usage(&budget.usage());
+        record_process_budget_usage(&budget.usage());
+    });
+    let rendered = handle.render();
+    let resident = process_resident_bytes(2, 4).to_string();
+    let expected = [
+        ("shamir_interner_process_names", "2"),
+        ("shamir_interner_process_logical_bytes", "4"),
+        ("shamir_interner_process_resident_bytes", resident.as_str()),
+        ("shamir_interner_process_max_names", "3"),
+        ("shamir_interner_process_max_bytes", "5"),
+        ("shamir_interner_process_rejected_total", "1"),
+    ];
+    for (name, value) in expected {
+        let line = unlabelled_sample(&rendered, name);
+        assert_eq!(
+            line,
+            format!("{name} {value}").as_str(),
+            "unlabelled sample: {rendered}"
+        );
+    }
+    for name in [
+        "shamir_interner_process_names",
+        "shamir_interner_process_logical_bytes",
+        "shamir_interner_process_resident_bytes",
+        "shamir_interner_process_max_names",
+        "shamir_interner_process_max_bytes",
+    ] {
+        assert!(
+            rendered.contains(&format!("# TYPE {name} gauge")),
+            "gauge type line for {name}: {rendered}"
+        );
+    }
+    assert!(
+        rendered.contains("# TYPE shamir_interner_process_rejected_total counter"),
+        "counter type line: {rendered}"
+    );
+    assert!(
+        interner.touch_ind("ddd").is_err(),
+        "second rejection keeps the counter monotonic"
+    );
+    metrics::with_local_recorder(&recorder, || {
+        record_process_budget_usage(&budget.usage());
+    });
+    let rendered = handle.render();
+    assert_eq!(
+        unlabelled_sample(&rendered, "shamir_interner_process_rejected_total"),
+        "shamir_interner_process_rejected_total 2",
+        "monotonic counter: {rendered}"
+    );
+    assert_eq!(
+        unlabelled_sample(&rendered, "shamir_interner_process_names"),
+        "shamir_interner_process_names 2",
+        "names stay absolute: {rendered}"
+    );
+    assert_eq!(
+        unlabelled_sample(&rendered, "shamir_interner_process_logical_bytes"),
+        "shamir_interner_process_logical_bytes 4",
+        "bytes stay absolute: {rendered}"
+    );
+}
+
+#[test]
+fn process_budget_export_reads_process_global_usage() {
+    let usage = process_interner_budget().usage();
+    let recorder = PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    metrics::with_local_recorder(&recorder, || {
+        register_index_interner_metrics();
+        record_process_budget_metrics();
+    });
+    let rendered = handle.render();
+    let expected = [
+        ("shamir_interner_process_names", usage.names),
+        ("shamir_interner_process_logical_bytes", usage.logical_bytes),
+        (
+            "shamir_interner_process_resident_bytes",
+            usage.resident_bytes,
+        ),
+        ("shamir_interner_process_max_names", usage.max_names),
+        ("shamir_interner_process_max_bytes", usage.max_bytes),
+        ("shamir_interner_process_rejected_total", usage.rejections),
+    ];
+    for (name, value) in expected {
+        let line = unlabelled_sample(&rendered, name);
+        assert_eq!(
+            line,
+            format!("{name} {value}").as_str(),
+            "process-global sample for {name}: {rendered}"
+        );
+    }
 }
