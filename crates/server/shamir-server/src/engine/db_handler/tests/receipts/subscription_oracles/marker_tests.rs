@@ -229,8 +229,9 @@ async fn tx_batch_subscribe_body() {
     };
     assert_eq!(
         fault.code,
-        shamir_query_types::wire::WireFaultCode::InvalidRequest,
-        "the engine refuses the un-activatable subscribe instead of synthesizing a grant"
+        shamir_query_types::wire::WireFaultCode::UnsupportedOperation,
+        "the engine refuses the un-activatable subscribe (unsupported_operation) instead of \
+         synthesizing a grant"
     );
     assert_eq!(
         registry.count(),

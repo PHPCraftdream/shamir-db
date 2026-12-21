@@ -36,9 +36,12 @@ use crate::user_directory::{FjallUserDirectory, ScramDerivationGate};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 use tokio_util::task::AbortOnDropHandle;
 
-// Red before W10: bounded mode grows and stashes this oversized error;
-// unbounded mode never checks its encoded size at all. An uncoded INSERT miss
-// keeps the engine's table-derived diagnostic (READ misses are canonicalized).
+// FK1 §15: the wire fault carries NO message member, so an uncoded INSERT
+// miss's engine diagnostic (READ misses are canonicalized; writes keep the
+// table-derived text internally) never reaches the wire. The Error envelope
+// is therefore a small ACCEPTED reply: bounded mode charges its actual bytes
+// through a writer guard and releases them at writer completion; unbounded
+// mode charges nothing.
 #[tokio::test]
 async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
     for cap in [Some(1024), None] {
@@ -94,21 +97,40 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
             match &response {
                 DbResponse::Error { fault } => {
                     // FK1 §15: the fault carries no message member, so the
-                    // encoded-length diagnostic is no longer wire-observable;
-                    // the folded code is the only classification.
+                    // folded code is the only classification — and the
+                    // engine's INSERT-miss diagnostic is no longer
+                    // wire-observable at all. The Error envelope is therefore
+                    // a small ACCEPTED reply, not an oversize refusal.
                     assert_eq!(
                         fault.code,
                         shamir_query_types::wire::WireFaultCode::InvalidRequest
                     );
                 }
-                other => panic!("expected the per-response operator-cap refusal, got {other:?}"),
+                other => panic!("expected the coded INSERT-miss reply, got {other:?}"),
+            }
+            let wire = take_stashed_serialized_response(
+                shamir_query_types::wire::preflight::BodyCodec::Named,
+            )
+            .expect("the accepted envelope is stashed for the writer");
+            assert!(
+                wire.len() <= 1024,
+                "the folded envelope fits the cap without the message member: {}",
+                wire.len()
+            );
+            match cap {
+                Some(_) => {
+                    let guard = take_stashed_guard().expect("bounded mode keeps a writer guard");
+                    assert_eq!(budget.used(), guard.bytes_reserved());
+                    assert_eq!(
+                        guard.bytes_reserved(),
+                        wire.len(),
+                        "the guard is shrunk to the actual (small) envelope"
+                    );
+                    drop(guard);
+                }
+                None => assert!(take_stashed_guard().is_none()),
             }
             assert_eq!(budget.used(), 0);
-            assert!(take_stashed_guard().is_none());
-            assert!(take_stashed_serialized_response(
-                shamir_query_types::wire::preflight::BodyCodec::Named
-            )
-            .is_none());
         })
         .await;
     }

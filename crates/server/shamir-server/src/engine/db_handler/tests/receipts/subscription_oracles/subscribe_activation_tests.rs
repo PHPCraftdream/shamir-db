@@ -158,7 +158,7 @@ async fn subscribe_with_unsupported_filter_operator_is_refused_through_handler()
     assert!(
         matches!(
             &response,
-            DbResponse::Error { fault } if fault.code == WireFaultCode::InvalidRequest
+            DbResponse::Error { fault } if fault.code == WireFaultCode::UnsupportedOperation
         ),
         "the unsupported filter operator refuses the whole request, got {response:?}"
     );

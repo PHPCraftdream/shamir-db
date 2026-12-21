@@ -519,7 +519,6 @@ fn fault_code_maps_evidenced_labels_to_intended_codes() {
     // keep the fixed safe-code fold.
     let safe = [
         "tx_not_found",
-        "tx_expired",
         "server_busy",
         "result_too_large",
         "unknown_table",
@@ -532,6 +531,9 @@ fn fault_code_maps_evidenced_labels_to_intended_codes() {
             "safe fold {label:?} drifted"
         );
     }
+    // `tx_expired` has its own code in the closed namespace (25), so it no
+    // longer folds to the generic refusal.
+    assert_eq!(fault_code("tx_expired"), WireFaultCode::TxExpired);
     assert_eq!(fault_code("validation"), WireFaultCode::Validation);
     assert_eq!(
         fault_code("unique_violation"),

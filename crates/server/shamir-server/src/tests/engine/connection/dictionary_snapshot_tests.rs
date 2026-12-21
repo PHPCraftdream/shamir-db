@@ -205,10 +205,26 @@ async fn mid_session_grant_is_not_pushed_until_next_snapshot_call() {
         "default store mode 0o751 denies Read to bob"
     );
 
-    // Grant bob (mode other) the Read bit on the app.main STORE, executed
-    // as System — same batch-chmod mechanism as the p1064 fixture, but on
-    // a two-segment Store resource instead of a Table.
+    // POSIX traversal: reading `app.main` requires Execute on every
+    // ancestor (`authorize_access`'s traversal check), and `create_db_as`
+    // creates the database with Strategy-A private meta (0o700, no
+    // Other-Execute). Open the traverse bit for Other on the database first
+    // (no read bit: bob still cannot list `app`), then grant bob (mode
+    // other) the Read bit on the app.main STORE, both executed as System —
+    // the same batch-chmod mechanism as the p1064 fixture.
     let mut batch = Batch::new();
+    batch.chmod(
+        "database",
+        ddl::chmod(
+            ResourceRef::Database {
+                database: "app".into(),
+            },
+            0o701,
+        )
+        .hmac("dict-snapshot-grant-traverse")
+        .build()
+        .expect("build chmod database"),
+    );
     batch.chmod(
         "store",
         ddl::chmod(

@@ -454,11 +454,15 @@ async fn replace_items_table(
     };
     // `handle_create_table` renders success as
     // `{"created_table": <name>, "repo": <repo>, "created": true,
-    // "existed": false}`, so the real leaf is `created`.
-    assert_eq!(
-        create_response.results[&OpSlot(0)].records[0].get_value_bool("created"),
-        Some(true),
-        "the recreate alias must report that the table was created"
+    // "existed": false}`; `admin_result` converts that payload into a
+    // nameless numeric row preserving insertion order, so the `created`
+    // leaf is at index 2 (name-keyed `get_value_*` accessors only see
+    // Direct/Inserted rows — hence the index-based drop assertion above).
+    let record = &create_response.results[&OpSlot(0)].records[0];
+    assert!(
+        matches!(record, QueryRecord::Result(DVal::Array(values), _)
+            if values.get(2) == Some(&DVal::Bool(true))),
+        "the recreate alias must report that the table was created: {record:?}"
     );
 
     let (post_create_store_id, has_table) = items_registration(handler);

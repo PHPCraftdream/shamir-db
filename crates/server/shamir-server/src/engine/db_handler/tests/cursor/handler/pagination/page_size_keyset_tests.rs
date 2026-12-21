@@ -32,8 +32,11 @@ async fn create_cursor_rejects_page_size_zero() {
 
     match resp {
         DbResponse::Error { fault } => {
+            // CR-A3 folds both page_size refusals onto the typed
+            // `invalid_page_size` classification (`Validation`), which is
+            // MORE specific than the generic `InvalidRequest` fallback.
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request");
+            assert_eq!(code, "validation");
         }
         other => panic!(
             "page_size = 0 must be rejected with a clean error, not a CursorPage \
@@ -170,8 +173,10 @@ async fn fetch_next_rejects_page_size_above_configured_max() {
     let resp = send(&handler, &session, fetch_next_req(cursor_id, 11)).await;
     match resp {
         DbResponse::Error { fault } => {
+            // Typed `invalid_page_size` folds onto `Validation` — MORE
+            // specific than the generic `InvalidRequest` fallback.
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "validation")
         }
         other => panic!("expected invalid_page_size, got {other:?}"),
     }
