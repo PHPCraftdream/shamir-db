@@ -525,6 +525,9 @@ impl TableManager {
         {
             return None;
         }
+        if query.pagination.keyset().is_some() {
+            return None;
+        }
         let order_by = query.order_by.as_ref()?;
         if order_by.items.len() != 1 {
             return None;
@@ -670,7 +673,9 @@ pub(crate) fn encode_dval_for_sort(value: &DVal) -> Option<Vec<u8>> {
 
 /// Encode a scalar `QueryValue` with `sort_codec` — the keyset-seek
 /// analogue of `encode_filter_value_for_sort`. Returns `None` for
-/// values that can't be indexed (NaN floats, Dec/Big/List/Set/Map).
+/// values that can't be indexed (NaN floats, Dec/List/Set/Map).
+/// `Big` encodes as i64 when it fits, else as u64 when it fits, otherwise
+/// returns `None`.
 pub(crate) fn encode_query_value_for_sort(value: &QueryValue) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     match value {
@@ -680,6 +685,15 @@ pub(crate) fn encode_query_value_for_sort(value: &QueryValue) -> Option<Vec<u8>>
         QueryValue::Bool(b) => sort_codec::encode_bool(&mut buf, *b),
         QueryValue::Null => sort_codec::encode_null(&mut buf),
         QueryValue::Bin(b) => sort_codec::encode_bytes(&mut buf, b),
+        QueryValue::Big(v) => {
+            if let Ok(int) = i64::try_from(v.clone()) {
+                sort_codec::encode_i64(&mut buf, int);
+            } else if let Ok(uint) = u64::try_from(v.clone()) {
+                sort_codec::encode_u64(&mut buf, uint);
+            } else {
+                return None;
+            }
+        }
         _ => return None,
     }
     Some(buf)

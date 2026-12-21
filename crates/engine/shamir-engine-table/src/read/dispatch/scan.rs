@@ -260,6 +260,7 @@ impl TableManager {
                         InnerValue::Bool(value) => QueryValue::Bool(value),
                         InnerValue::Int(value) => QueryValue::Int(value),
                         InnerValue::F64(value) => QueryValue::F64(value),
+                        InnerValue::Big(value) => QueryValue::Big(value.clone()),
                         InnerValue::Str(value) => QueryValue::Str(value),
                         InnerValue::Bin(value) => QueryValue::Bin(value),
                         _ => continue 'rows,

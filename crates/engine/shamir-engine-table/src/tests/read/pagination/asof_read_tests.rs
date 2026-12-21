@@ -10,9 +10,13 @@
 use crate::support::test_seams::test_support::filter_field_target::field_target;
 use crate::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
+use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::select::Select;
-use shamir_query_types::read::{At, ReadQuery, Temporal};
+use shamir_query_types::read::{
+    At, OrderBy, OutputSlot, Pagination, QueryRecord, ReadQuery, Temporal,
+};
+use shamir_query_types::write::DVal;
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::RecordKey;
@@ -22,6 +26,7 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -517,4 +522,177 @@ async fn latest_and_history_unchanged() {
         "History must report temporal_history; got {:?}",
         hist_tag
     );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Numeric AsOf record-id alignment
+// ─────────────────────────────────────────────────────────────────────────────
+
+async fn seed_alice_asof_rows(
+    tbl: &TableManager,
+    mvcc: &MvccStore,
+) -> (u64, HashMap<i64, RecordId>) {
+    intern_fields(tbl).await;
+    let interner = tbl.interner().get().await.unwrap();
+    let name_key = interner.touch_ind("name").unwrap().into_key();
+    let n_key = interner.touch_ind("n").unwrap().into_key();
+    tbl.interner().persist().await.unwrap();
+    drop(interner);
+
+    let mut ids = Vec::new();
+    let mut n_to_id = HashMap::new();
+    for n in [1_i64, 2, 3] {
+        let id = insert_first(tbl, &build_record(&name_key, &n_key, "alice", n)).await;
+        ids.push(id);
+        n_to_id.insert(n, id);
+    }
+    let pinned = ids
+        .iter()
+        .map(|id| mvcc.version_of(&id.to_bytes()))
+        .max()
+        .unwrap();
+    (pinned, n_to_id)
+}
+
+fn asof_projection_pair(row: &QueryRecord) -> (i64, Option<RecordId>) {
+    match row {
+        QueryRecord::Projection(slots, id) => {
+            let n = match slots.get(&OutputSlot(0)) {
+                Some(DVal::Int(value)) => *value,
+                other => panic!("expected slot 0 Int, got {other:?}"),
+            };
+            (n, *id)
+        }
+        other => panic!("expected numeric Projection row, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn numeric_asof_topk_rows_carry_aligned_ids() {
+    let (tbl, mvcc) = make_mvcc_table().await;
+    let (pinned, n_to_id) = seed_alice_asof_rows(&tbl, &mvcc).await;
+
+    let interner = tbl.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+
+    let mut q = ReadQuery::new("t")
+        .select(Select::fields([field_target(interner, "n")]))
+        .filter(eq_name(interner, "alice"))
+        .order_by(OrderBy::asc(field_target(interner, "n")))
+        .limit(2);
+    q.temporal = Temporal::AsOf {
+        at: At::Version(pinned),
+    };
+    let result = tbl
+        .read_with_encoding(&q, &ctx, ResultEncoding::Id)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        result.records.len(),
+        2,
+        "AsOf top-K limit 2 returns two rows"
+    );
+    let got: Vec<(i64, Option<RecordId>)> =
+        result.records.iter().map(asof_projection_pair).collect();
+    assert_eq!(
+        got,
+        vec![(1, Some(n_to_id[&1])), (2, Some(n_to_id[&2]))],
+        "AsOf top-K rows must carry aligned record ids"
+    );
+}
+
+#[tokio::test]
+async fn numeric_asof_full_scan_rows_carry_aligned_ids() {
+    let (tbl, mvcc) = make_mvcc_table().await;
+    let (pinned, n_to_id) = seed_alice_asof_rows(&tbl, &mvcc).await;
+
+    let interner = tbl.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+
+    // Sanity: the filter matches all three records at the pinned snapshot.
+    let mut baseline = ReadQuery::new("t")
+        .select(Select::fields([field_target(interner, "n")]))
+        .filter(eq_name(interner, "alice"));
+    baseline.temporal = Temporal::AsOf {
+        at: At::Version(pinned),
+    };
+    let baseline_result = tbl
+        .read_with_encoding(&baseline, &ctx, ResultEncoding::Id)
+        .await
+        .unwrap();
+    assert_eq!(
+        baseline_result.records.len(),
+        3,
+        "filter must match all three AsOf records"
+    );
+
+    // DESC + OFFSET with no finite limit takes the full-scan tail.
+    let mut q = ReadQuery::new("t")
+        .select(Select::fields([field_target(interner, "n")]))
+        .filter(eq_name(interner, "alice"))
+        .order_by(OrderBy::desc(field_target(interner, "n")))
+        .pagination(Pagination::LimitOffset {
+            limit: None,
+            offset: 1,
+        });
+    q.temporal = Temporal::AsOf {
+        at: At::Version(pinned),
+    };
+    let result = tbl
+        .read_with_encoding(&q, &ctx, ResultEncoding::Id)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        result.records.len(),
+        2,
+        "OFFSET 1 with no limit keeps the two rows after n=3"
+    );
+    let got: Vec<(i64, Option<RecordId>)> =
+        result.records.iter().map(asof_projection_pair).collect();
+    assert_eq!(
+        got,
+        vec![(2, Some(n_to_id[&2])), (1, Some(n_to_id[&1]))],
+        "AsOf full-scan rows must carry aligned record ids"
+    );
+}
+
+#[tokio::test]
+async fn asof_keyset_after_with_where_is_refused() {
+    let (tbl, mvcc) = make_mvcc_table().await;
+    intern_fields(&tbl).await;
+
+    let interner = tbl.interner().get().await.unwrap();
+    let name_key = interner.touch_ind("name").unwrap().into_key();
+    let n_key = interner.touch_ind("n").unwrap().into_key();
+    tbl.interner().persist().await.unwrap();
+    drop(interner);
+
+    let id = insert_first(&tbl, &build_record(&name_key, &n_key, "alice", 1)).await;
+    let version = mvcc.version_of(&id.to_bytes());
+
+    let interner = tbl.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+
+    let mut q = ReadQuery::new("t")
+        .select(Select::fields([field_target(interner, "n")]))
+        .filter(eq_name(interner, "alice"))
+        .order_by(OrderBy::asc(field_target(interner, "n")))
+        .pagination(Pagination::after(vec![DVal::Int(0)], Some(2)));
+    q.temporal = Temporal::AsOf {
+        at: At::Version(version),
+    };
+
+    let err = tbl.read(&q, &ctx).await.unwrap_err();
+    match err {
+        DbError::Validation(msg) => assert!(
+            msg.contains("Pagination::After"),
+            "expected refusal naming Pagination::After, got {msg:?}"
+        ),
+        other => panic!("expected DbError::Validation, got {other:?}"),
+    }
 }

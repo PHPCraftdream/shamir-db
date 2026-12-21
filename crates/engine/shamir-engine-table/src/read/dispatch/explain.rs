@@ -221,6 +221,12 @@ pub(in crate::read) fn try_project_page_only(
     {
         return Ok(None);
     }
+    if query.pagination.keyset().is_some() {
+        return Err(DbError::Validation(
+            "Pagination::After (keyset pagination) is not supported on the limit-pushdown read path"
+                .to_string(),
+        ));
+    }
 
     // Need pagination or count_total — otherwise the original path is
     // already O(matches) and there's nothing to push down.
@@ -325,6 +331,12 @@ pub(in crate::read) fn try_project_page_only_bytes(
         || exec::has_aggregates(&query.select)
     {
         return Ok(None);
+    }
+    if query.pagination.keyset().is_some() {
+        return Err(DbError::Validation(
+            "Pagination::After (keyset pagination) is not supported on the limit-pushdown read path"
+                .to_string(),
+        ));
     }
     if query.pagination.is_none() && !query.count_total {
         return Ok(None);
@@ -568,4 +580,63 @@ pub(crate) fn select_slot_keys(
         }
     }
     Ok(keys)
+}
+
+/// Paginate projected QueryValues, optionally slicing row ids in lockstep.
+pub(in crate::read) fn paginate_ids(
+    result_qv: Vec<QueryValue>,
+    ids: impl IntoIterator<Item = RecordId>,
+    keep_ids: bool,
+    query: &ReadQuery,
+) -> (Vec<QueryValue>, Vec<RecordId>, Option<PaginationInfo>) {
+    if keep_ids {
+        let paired: Vec<(QueryValue, RecordId)> = result_qv.into_iter().zip(ids).collect();
+        let (sliced, pagination) =
+            exec::apply_pagination(paired, &query.pagination, query.count_total);
+        let (qvs, ids) = sliced.into_iter().unzip();
+        (qvs, ids, pagination)
+    } else {
+        let (qvs, pagination) =
+            exec::apply_pagination(result_qv, &query.pagination, query.count_total);
+        (qvs, Vec::new(), pagination)
+    }
+}
+
+/// Apply optional ORDER BY then pagination, keeping row ids aligned when `keep_ids`.
+pub(in crate::read) fn finalize_qvs(
+    mut result_qv: Vec<QueryValue>,
+    ids: impl IntoIterator<Item = RecordId>,
+    keep_ids: bool,
+    query: &ReadQuery,
+    interner: &Interner,
+    ctx: &FilterContext<'_>,
+) -> DbResult<(Vec<QueryValue>, Vec<RecordId>, Option<PaginationInfo>)> {
+    let mut row_ids: Vec<RecordId> = if keep_ids {
+        ids.into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    if let Some(ref order_by) = query.order_by {
+        let overlay = ctx.interner_overlay_reverse();
+        let slot_keys = select_slot_keys(&query.select, interner, overlay)?;
+        if keep_ids {
+            shamir_engine_query::query::read::order::apply_order_by_qv_with_ids_with_overlay(
+                &mut result_qv,
+                &mut row_ids,
+                order_by,
+                interner,
+                overlay,
+                &slot_keys,
+            );
+        } else {
+            shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
+                &mut result_qv,
+                order_by,
+                interner,
+                overlay,
+                &slot_keys,
+            );
+        }
+    }
+    Ok(paginate_ids(result_qv, row_ids, keep_ids, query))
 }

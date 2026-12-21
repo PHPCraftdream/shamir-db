@@ -77,6 +77,12 @@ impl TableManager {
         start: Instant,
         contract: RowContract,
     ) -> DbResult<QueryResult> {
+        if query.pagination.keyset().is_some() {
+            return Err(shamir_storage::error::DbError::Validation(
+                "Pagination::After (keyset pagination) is not supported on the collecting read path"
+                    .to_string(),
+            ));
+        }
         let has_group_by = query.group_by.is_some();
         let has_agg = exec::has_aggregates(&query.select);
         let needs_raw = has_group_by || has_agg;
@@ -133,7 +139,11 @@ impl TableManager {
         // client asked for versions AND this table is MVCC-backed (mirrors the
         // tracking_versions pattern in read_counting and the index2 path).
         let tracking_versions = query.with_version && self.mvcc_store_ref().is_some();
-        let mut id_acc: Vec<RecordId> = if tracking_versions {
+        let keep_ids = (contract.is_numeric() || tracking_versions)
+            && !has_group_by
+            && !has_agg
+            && !query.select.distinct;
+        let mut id_acc: Vec<RecordId> = if keep_ids {
             Vec::with_capacity(16)
         } else {
             Vec::new()
@@ -184,7 +194,7 @@ impl TableManager {
                 })?,
                 skip_resolved as usize,
                 take,
-                tracking_versions,
+                keep_ids,
             ))
         } else {
             None
@@ -244,7 +254,7 @@ impl TableManager {
                                 {
                                     meter.charge(ValueBytes::row_bytes(&qv))?;
                                 }
-                                heap.push(qv, tracking_versions.then_some(id));
+                                heap.push(qv, keep_ids.then_some(id));
                             } else if needs_raw {
                                 // S4: push raw bytes; the aggregate pipeline
                                 // builds a RecordView per row. No InnerValue
@@ -274,7 +284,7 @@ impl TableManager {
                                     meter.charge_record(&row)?;
                                 }
                                 rec_acc.push(row);
-                                if tracking_versions {
+                                if keep_ids {
                                     id_acc.push(id);
                                 }
                             }
@@ -302,7 +312,7 @@ impl TableManager {
                                 {
                                     meter.charge(ValueBytes::row_bytes(&qv))?;
                                 }
-                                heap.push(qv, tracking_versions.then_some(id));
+                                heap.push(qv, keep_ids.then_some(id));
                             } else if needs_raw {
                                 // S4: the Owned arm carries an already-decoded
                                 // InnerValue (e.g. from MVCC). Re-encode to
@@ -344,7 +354,7 @@ impl TableManager {
                                     meter.charge_record(&row)?;
                                 }
                                 rec_acc.push(row);
-                                if tracking_versions {
+                                if keep_ids {
                                     id_acc.push(id);
                                 }
                             }
@@ -369,7 +379,7 @@ impl TableManager {
             // `paged_ids` so the existing `collect_versions` call below
             // rebuilds the per-record versions array unchanged.
             let (qvs, ids) = heap.into_sorted();
-            if tracking_versions {
+            if keep_ids {
                 paged_ids = ids;
             }
             (
@@ -413,7 +423,12 @@ impl TableManager {
                 qv_result = exec::apply_distinct_qv(qv_result);
             }
             if let Some(ref order_by) = query.order_by {
-                if tracking_versions {
+                let slot_keys = crate::read::dispatch::explain::select_slot_keys(
+                    &query.select,
+                    interner,
+                    ctx.interner_overlay_reverse(),
+                )?;
+                if keep_ids {
                     // F-7 (#797): plain ORDER BY + with_version — sort the
                     // records AND the companion id_acc with the SAME
                     // permutation so the per-record versions array stays
@@ -424,11 +439,7 @@ impl TableManager {
                         order_by,
                         interner,
                         ctx.interner_overlay_reverse(),
-                        &crate::read::dispatch::explain::select_slot_keys(
-                            &query.select,
-                            interner,
-                            ctx.interner_overlay_reverse(),
-                        )?,
+                        &slot_keys,
                     );
                 } else {
                     shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
@@ -436,15 +447,11 @@ impl TableManager {
                         order_by,
                         interner,
                         ctx.interner_overlay_reverse(),
-                        &crate::read::dispatch::explain::select_slot_keys(
-                            &query.select,
-                            interner,
-                            ctx.interner_overlay_reverse(),
-                        )?,
+                        &slot_keys,
                     );
                 }
             }
-            if tracking_versions {
+            if keep_ids {
                 // Zip records+ids so a single `apply_pagination` slices BOTH
                 // in lockstep (skip/take), keeping versions[i] aligned with
                 // records[i] after pagination. Unzip into the page and the

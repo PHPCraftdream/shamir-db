@@ -24,7 +24,9 @@ use shamir_types::types::record_id::RecordId;
 use crate::read::numeric_row::RowContract;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
-use crate::read::dispatch::explain::{apply_select_value_bytes, try_project_page_only_bytes};
+use crate::read::dispatch::explain::{
+    apply_select_value_bytes, finalize_qvs, try_project_page_only_bytes,
+};
 use crate::support::storage::record_cow::RecordCow;
 use crate::table_manager::TableManager;
 
@@ -203,6 +205,13 @@ impl TableManager {
             }
         }
 
+        if query.pagination.keyset().is_some() && query.r#where.is_some() {
+            return Err(DbError::Validation(
+                "Pagination::After (keyset pagination) with WHERE is not supported on the AsOf full-scan read path"
+                    .to_string(),
+            ));
+        }
+
         // ── 2. Compile the WHERE filter (will be applied to AS-OF values). ──
         let filter_cb: Option<FilterNode> = query
             .r#where
@@ -267,6 +276,7 @@ impl TableManager {
         } else {
             None
         };
+        let keep_ids = contract.is_numeric() && !query.select.distinct && !has_group_by && !has_agg;
         let mut topk_heap: Option<exec::TopKHeap<'_>> = if use_topk {
             #[expect(
                 clippy::unwrap_used,
@@ -289,7 +299,7 @@ impl TableManager {
                 })?,
                 skip_resolved as usize,
                 take,
-                false,
+                keep_ids,
             ))
         } else {
             None
@@ -387,7 +397,7 @@ impl TableManager {
                                 }
                             },
                         };
-                        heap.push(qv, None);
+                        heap.push(qv, keep_ids.then_some(id));
                     } else {
                         matched.push((id, bytes));
                     }
@@ -403,16 +413,17 @@ impl TableManager {
         // `apply_order_by_qv` / `apply_pagination` tail below is skipped
         // entirely.
         if let Some(heap) = topk_heap {
-            let (qvs, _ids) = heap.into_sorted();
+            let (qvs, ids) = heap.into_sorted();
             let pagination =
                 exec::topk_pagination(&query.pagination, query.count_total, topk_total);
             let records_returned = qvs.len() as u64;
+            let ids: &[RecordId] = if keep_ids { &ids } else { &[] };
             let records: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
                 qvs,
                 contract,
                 &query.select,
                 query.group_by.as_ref(),
-                &[],
+                ids,
                 interner,
                 ctx,
             )?;
@@ -482,22 +493,14 @@ impl TableManager {
         if query.select.distinct {
             result_qv = exec::apply_distinct_qv(result_qv);
         }
-        if let Some(ref order_by) = query.order_by {
-            shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
-                &mut result_qv,
-                order_by,
-                interner,
-                ctx.interner_overlay_reverse(),
-                &crate::read::dispatch::explain::select_slot_keys(
-                    &query.select,
-                    interner,
-                    ctx.interner_overlay_reverse(),
-                )?,
-            );
-        }
-
-        let (records_qv, pagination) =
-            exec::apply_pagination(result_qv, &query.pagination, query.count_total);
+        let (records_qv, row_ids, pagination) = finalize_qvs(
+            result_qv,
+            matched.iter().map(|(id, _)| *id),
+            keep_ids,
+            query,
+            interner,
+            ctx,
+        )?;
 
         let records_returned = records_qv.len() as u64;
         let records: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
@@ -505,7 +508,7 @@ impl TableManager {
             contract,
             &query.select,
             query.group_by.as_ref(),
-            &[],
+            &row_ids,
             interner,
             ctx,
         )?;
@@ -667,6 +670,7 @@ impl TableManager {
         let mut out_records: Vec<QueryRecord> = Vec::with_capacity(rows.len());
         let mut out_versions: Vec<u64> = Vec::with_capacity(rows.len());
         let mut corrupt: Vec<shamir_engine_query::query::read::CorruptRecordRef> = Vec::new();
+        let attach_timeline = !contract.is_numeric();
         for (id, version, ts, value_bytes) in rows {
             // Project directly from the version's storage bytes via the
             // RecordView lens (no full InnerValue decode for the common
@@ -692,28 +696,34 @@ impl TableManager {
             // a home.
             let final_qv = match row_qv {
                 QueryValue::Map(mut map) => {
-                    map.insert("_version".to_string(), QueryValue::Int(version as i64));
-                    map.insert(
-                        "_ts".to_string(),
-                        match ts {
-                            Some(t) => QueryValue::Int(t as i64),
-                            None => QueryValue::Null,
-                        },
-                    );
+                    if attach_timeline {
+                        map.insert("_version".to_string(), QueryValue::Int(version as i64));
+                        map.insert(
+                            "_ts".to_string(),
+                            match ts {
+                                Some(t) => QueryValue::Int(t as i64),
+                                None => QueryValue::Null,
+                            },
+                        );
+                    }
                     QueryValue::Map(map)
                 }
                 other => {
-                    let mut map = shamir_types::types::common::new_map_wc(3);
-                    map.insert("value".to_string(), other);
-                    map.insert("_version".to_string(), QueryValue::Int(version as i64));
-                    map.insert(
-                        "_ts".to_string(),
-                        match ts {
-                            Some(t) => QueryValue::Int(t as i64),
-                            None => QueryValue::Null,
-                        },
-                    );
-                    QueryValue::Map(map)
+                    if attach_timeline {
+                        let mut map = shamir_types::types::common::new_map_wc(3);
+                        map.insert("value".to_string(), other);
+                        map.insert("_version".to_string(), QueryValue::Int(version as i64));
+                        map.insert(
+                            "_ts".to_string(),
+                            match ts {
+                                Some(t) => QueryValue::Int(t as i64),
+                                None => QueryValue::Null,
+                            },
+                        );
+                        QueryValue::Map(map)
+                    } else {
+                        other
+                    }
                 }
             };
             out_records.push(crate::read::numeric_row::numeric_history_row(

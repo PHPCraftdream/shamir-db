@@ -16,7 +16,6 @@ use shamir_index::backend::{IndexQuery, IndexResult};
 use shamir_index::vector::vector_backend::VectorBackend;
 use shamir_index::vector::{SearchOpts, VectorAdapter as _};
 
-use shamir_query_types::batch::ResultEncoding;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::record_id::RecordId;
@@ -575,7 +574,7 @@ impl TableManager {
                 batch_size,
                 start,
                 tx,
-                RowContract::LocalDirect,
+                contract,
             )
             .await
         } else {
@@ -588,7 +587,7 @@ impl TableManager {
                 batch_size,
                 start,
                 tx,
-                RowContract::Numeric(ResultEncoding::Id),
+                contract,
             )
             .await
         }
