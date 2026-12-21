@@ -6,42 +6,38 @@ use shamir_query_types::read::query_record::{ProducerRole, QueryRecord};
 use shamir_query_types::read::select::SelectItem;
 use shamir_query_types::read::{OpSlot, TypedReplyDto};
 use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
-use crate::client::api::request::encode_named_into;
 use crate::client::api::request::grant_projection::project_checked_grants;
 use crate::client::subscription::{
-    batch_results_span, check_reply_slots, classify_root, map_member, skip_value,
-    splice_named_grant_values, CheckedSlot, ExpectedSlot, MemberKey, RootClass, SlotScanError,
+    batch_results_span, check_reply_slots, classify_root, map_member, skip_value, CheckedSlot,
+    ExpectedSlot, MemberKey, RootClass, SlotScanError,
 };
 use crate::error::{reply_decode_refusal, ClientError};
 
-/// Decode a reply body into a typed `DbResponse` and the codec it was
-/// written in. Classification, full-body depth validation and decoding all
-/// happen at the shared peer-byte boundary.
-pub(crate) fn decode_db_response(body: &[u8]) -> Result<(DbResponse, BodyCodec), ClientError> {
-    shamir_query_types::wire::preflight::decode_db_response(body).map_err(reply_decode_refusal)
+/// Decode a reply body into a typed `DbResponse`. Classification, full-body
+/// depth validation and decoding all happen at the shared peer-byte boundary.
+pub(crate) fn decode_db_response(body: &[u8]) -> Result<DbResponse, ClientError> {
+    shamir_query_types::wire::preflight::decode_db_response(body)
+        .map(|(response, _)| response)
+        .map_err(reply_decode_refusal)
 }
 
 /// The expected-slot reader, installed BEFORE general DB projection: the
 /// request-derived subscription slots are enforced against the raw reply
 /// body first (refusals surface as typed protocol errors and never retry
-/// the write), then every CHECKED grant's value slot is spliced to its
-/// named projection bytes (the generic numeric decode accepts only
-/// string-keyed `Value` maps there), the ordinary decode path runs, and
-/// the typed values are set at their designated aliases only. The exact
-/// ids come back in the `CheckedSlot` list — never through the lossy
-/// named integer. Whole-request DB errors fall through unchanged.
+/// the write), then the ordinary numeric decode runs, and the typed values
+/// are set at their designated aliases only. The exact ids come back in the
+/// `CheckedSlot` list — never through the lossy named integer. Whole-request
+/// DB errors fall through unchanged.
 pub(crate) fn decode_db_response_checked(
     body: &[u8],
     expected: &[ExpectedSlot],
-) -> Result<(DbResponse, BodyCodec, Vec<CheckedSlot>), ClientError> {
+) -> Result<(DbResponse, Vec<CheckedSlot>), ClientError> {
     let slots = check_reply_slots(body, expected)?;
-    let body = splice_named_grant_values(body, &slots)?;
-    let (mut response, codec) = decode_db_response(&body)?;
+    let mut response = decode_db_response(body)?;
     project_checked_grants(&mut response, &slots);
-    Ok((response, codec, slots))
+    Ok((response, slots))
 }
 
 /// Producer-directed row validation (numeric replies): re-decode every
@@ -207,25 +203,16 @@ fn raw_array_elements(span: &[u8]) -> Result<Vec<&[u8]>, SlotScanError> {
     Ok(elements)
 }
 
-/// Encode one `DbRequest` body into the caller's buffer under the
-/// explicitly requested codec. [`BodyCodec::Named`] is the present
-/// [`encode_named_into`] path byte for byte (scratch-buffer reuse and
-/// allocation oracles unchanged); [`BodyCodec::Numeric`] is the shared
-/// numeric [`wire_encode`] of the same typed value. No fallback between
-/// codecs.
-pub(crate) fn encode_request_into(
+/// Encode one `DbRequest` body into the caller's buffer with the shared
+/// numeric [`wire_encode`]; scratch-buffer reuse and allocation oracles
+/// unchanged. No fallback between codecs.
+pub(crate) fn encode_request_into<T: serde::Serialize>(
     buf: &mut Vec<u8>,
-    request: &DbRequest,
-    codec: BodyCodec,
+    request: &T,
 ) -> Result<(), ClientError> {
-    match codec {
-        BodyCodec::Named => encode_named_into(buf, request),
-        BodyCodec::Numeric => {
-            let encoded = wire_encode(request).map_err(ClientError::Encode)?;
-            buf.extend_from_slice(&encoded);
-            Ok(())
-        }
-    }
+    let encoded = wire_encode(request).map_err(ClientError::Encode)?;
+    buf.extend_from_slice(&encoded);
+    Ok(())
 }
 
 /// Extract the single typed reply record at the exact builder-assigned op

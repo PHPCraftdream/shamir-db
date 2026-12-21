@@ -93,11 +93,9 @@ async fn wire_matrix_public_client_post_auth_requests_are_numeric() {
         let _ = s2c.join();
     });
 
-    let client = shamir_client::Client::connect_plain_with_body_codec(
-        options(tap_addr).with_body_codec(shamir_client::BodyCodec::Numeric),
-    )
-    .await
-    .expect("public client connects through byte tap");
+    let client = shamir_client::Client::connect_plain(options(tap_addr))
+        .await
+        .expect("public client connects through byte tap");
     client.ping().await.expect("numeric ping succeeds");
     create_db_and_items(&client, "a5_byte_tap").await;
 

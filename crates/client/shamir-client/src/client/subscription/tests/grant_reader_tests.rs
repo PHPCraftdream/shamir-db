@@ -256,19 +256,6 @@ fn legacy_named_map_in_numeric_grant_slot_is_refused() {
     );
 }
 
-/// A named reply keeps the legacy path byte-identical: no strict slot
-/// enforcement, no grants.
-#[test]
-fn named_reply_is_untouched() {
-    // {"kind":"batch","response":{id,results:{s:{records:[],value:<named
-    // grant map>}},execution_plan,execution_time_us}}.
-    let body = hex_bytes(
-        "82a46b696e64a56261746368a8726573706f6e736584a2696407a7726573756c7473810082a77265636f72647390a576616c756583b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401a373756207ae657865637574696f6e5f706c616e90b1657865637574696f6e5f74696d655f757305",
-    );
-    let grants = check(&body, &subscribe_request("s", 1)).expect("named legacy");
-    assert!(grants.is_empty());
-}
-
 /// A whole-request DB error (no batch root) falls through untouched so
 /// the ordinary decode path surfaces the DB error.
 #[test]

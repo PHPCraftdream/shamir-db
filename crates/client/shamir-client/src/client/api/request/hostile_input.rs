@@ -33,7 +33,7 @@ use crate::tests::schema_migration::harness::{bound, client_on, read_request};
 
 /// The production reply decode, reduced to the response value.
 fn decode_db_response_strict(bytes: &[u8]) -> Result<DbResponse, ClientError> {
-    codec::decode_db_response(bytes).map(|(response, _)| response)
+    codec::decode_db_response(bytes)
 }
 
 /// Peer half of a fresh `Client::for_test` duplex pair. Destructured into
@@ -444,17 +444,16 @@ fn pong_aliases_from_byte_replacements_are_narrowly_refused() {
         "the producer seed must yield changed replacements"
     );
 
-    // Named-kind alias: producer-serialized `{kind: "Pong"}` map (the
-    // mirror struct is a serde Serialize mirror of the out-of-contract
-    // frame, so the wire bytes come from a real serializer, never
-    // hand-assembled). §14 removed the named surface: the strict reader
-    // must refuse the retired string discriminator.
-    #[derive(serde::Serialize)]
-    struct NamedKindPong {
-        kind: &'static str,
-    }
-    let alias = rmp_serde::to_vec_named(&NamedKindPong { kind: "Pong" })
-        .expect("serialize named-kind mirror");
+    // Named-kind alias: producer-serialized `{kind: "Pong"}` map (the map
+    // value is the serde Serialize mirror of the out-of-contract frame, so
+    // the wire bytes come from a real serializer, never hand-assembled).
+    // §14 removed the named surface: the strict reader must refuse the
+    // retired string discriminator.
+    let alias = rmp_serde::to_vec(&rmpv::Value::Map(vec![(
+        rmpv::Value::String("kind".into()),
+        rmpv::Value::String("Pong".into()),
+    )]))
+    .expect("serialize named-kind mirror");
     match decode_db_response_strict(&alias) {
         Err(ClientError::Decode(_)) => {}
         other => panic!(

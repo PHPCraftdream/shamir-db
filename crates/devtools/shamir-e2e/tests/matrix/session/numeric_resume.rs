@@ -34,8 +34,7 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 use shamir_client::{
-    BodyCodec, BrowserResumeOptions, Client, ConnectLocalOptions, ResumeLocalOptions,
-    SecureResumeOptions,
+    BrowserResumeOptions, Client, ConnectLocalOptions, ResumeLocalOptions, SecureResumeOptions,
 };
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_query_types::wire::codec::wire_decode;
@@ -130,15 +129,10 @@ async fn numeric_local_ipc_ping_and_batch_equality_with_named_control() {
     let matrix = boot().await;
     guard.mark("boot done");
 
-    let numeric = tokio::time::timeout(
-        AWAIT,
-        Client::connect_local_with_body_codec(
-            local_options(&matrix).with_body_codec(BodyCodec::Numeric),
-        ),
-    )
-    .await
-    .expect("numeric ipc connect timeout")
-    .expect("numeric ipc connect");
+    let numeric = tokio::time::timeout(AWAIT, Client::connect_local(local_options(&matrix)))
+        .await
+        .expect("numeric ipc connect timeout")
+        .expect("numeric ipc connect");
     let named = tokio::time::timeout(AWAIT, Client::connect_local(local_options(&matrix)))
         .await
         .expect("named ipc connect timeout")
@@ -178,11 +172,7 @@ async fn numeric_connect_host_ping_and_batch_equality_with_named_control() {
 
     let numeric = tokio::time::timeout(
         AWAIT,
-        Client::connect_host_with_body_codec(
-            "127.0.0.1",
-            matrix.tcp.port(),
-            options(matrix.tcp).with_body_codec(BodyCodec::Numeric),
-        ),
+        Client::connect_host("127.0.0.1", matrix.tcp.port(), options(matrix.tcp)),
     )
     .await
     .expect("numeric host connect timeout")
@@ -288,36 +278,26 @@ async fn numeric_resumed_paths_ping_with_named_resumed_control() {
         .expect("browser session");
     guard.mark("first sessions done");
 
-    let resumed_tcp = Client::resume_secure_with_body_codec(
-        SecureResumeOptions {
-            addr: matrix.tcp,
-            server_name: "localhost".into(),
-            ticket: Zeroizing::new(ticket_of(&first_tcp)),
-            pinned_hash: first_tcp.server_pub_key_pin(),
-        }
-        .with_body_codec(BodyCodec::Numeric),
-    )
+    let resumed_tcp = Client::resume_secure(SecureResumeOptions {
+        addr: matrix.tcp,
+        server_name: "localhost".into(),
+        ticket: Zeroizing::new(ticket_of(&first_tcp)),
+        pinned_hash: first_tcp.server_pub_key_pin(),
+    })
     .await
     .expect("numeric resume tcp");
-    let resumed_ws = Client::resume_ws_with_body_codec(
-        crate::common::resume_options(matrix.ws, &first_ws).with_body_codec(BodyCodec::Numeric),
-    )
-    .await
-    .expect("numeric resume ws");
-    let resumed_plain = Client::resume_plain_with_body_codec(
-        crate::common::resume_options(matrix.plain, &first_plain)
-            .with_body_codec(BodyCodec::Numeric),
-    )
-    .await
-    .expect("numeric resume plain");
-    let resumed_ipc = Client::resume_local_with_body_codec(
-        local_resume_options(&matrix, &first_ipc).with_body_codec(BodyCodec::Numeric),
-    )
-    .await
-    .expect("numeric resume ipc");
+    let resumed_ws = Client::resume_ws(crate::common::resume_options(matrix.ws, &first_ws))
+        .await
+        .expect("numeric resume ws");
+    let resumed_plain =
+        Client::resume_plain(crate::common::resume_options(matrix.plain, &first_plain))
+            .await
+            .expect("numeric resume plain");
+    let resumed_ipc = Client::resume_local(local_resume_options(&matrix, &first_ipc))
+        .await
+        .expect("numeric resume ipc");
     let resumed_browser: Client = {
-        let opts: BrowserResumeOptions =
-            browser_resume_options(&matrix, &first_browser).with_body_codec(BodyCodec::Numeric);
+        let opts: BrowserResumeOptions = browser_resume_options(&matrix, &first_browser);
         Client::resume_ws_browser(opts)
             .await
             .expect("numeric resume browser")

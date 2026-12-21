@@ -106,24 +106,11 @@ fn db_response_bytes(response: &DbResponse) -> Vec<u8> {
 fn logging_send(
     log: Arc<Mutex<Vec<Vec<u8>>>>,
     response: DbResponse,
-) -> impl FnOnce(
-    DbRequest,
-) -> std::future::Ready<
-    Result<(DbResponse, shamir_query_types::wire::preflight::BodyCodec), ClientError>,
-> {
+) -> impl FnOnce(DbRequest) -> std::future::Ready<Result<DbResponse, ClientError>> {
     move |req: DbRequest| {
         log.lock().unwrap().push(wire_encode(&req).unwrap());
         let bytes = db_response_bytes(&response);
-        std::future::ready(
-            wire_decode(&bytes)
-                .map(|decoded| {
-                    (
-                        decoded,
-                        shamir_query_types::wire::preflight::BodyCodec::Named,
-                    )
-                })
-                .map_err(|e| ClientError::Protocol(e.to_string())),
-        )
+        std::future::ready(wire_decode(&bytes).map_err(|e| ClientError::Protocol(e.to_string())))
     }
 }
 

@@ -24,7 +24,7 @@ use shamir_query_types::admin::types::schema_migration::{
 use shamir_query_types::batch::{BatchOp, BatchResponse, QueryEntry};
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::wire::preflight::{decode_db_request, BodyCodec};
+use shamir_query_types::wire::preflight::decode_db_request;
 use shamir_query_types::wire::{DbRequest, DbResponse, WireFault, WireFaultCode};
 use shamir_transport_tcp::framing::write_frame;
 use shamir_types::types::record_id::RecordId;
@@ -469,10 +469,5 @@ pub(crate) fn client_on(
     reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
     writer: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
 ) -> Client {
-    Client::for_test_with_codec(
-        reader,
-        writer,
-        LifecycleHooks::default(),
-        BodyCodec::Numeric,
-    )
+    Client::for_test(reader, writer, LifecycleHooks::default())
 }

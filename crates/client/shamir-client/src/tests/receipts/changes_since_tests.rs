@@ -6,7 +6,6 @@ use shamir_query_types::admin::{ChangesSinceOp, ChangesSinceResponse};
 use shamir_query_types::batch::{BatchOp, BatchRequest, ResultEncoding};
 use shamir_query_types::read::{OpSlot, TypedReplyDto};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_types::types::common::TMap;
 use shamir_types::types::value::QueryValue;
 
@@ -129,8 +128,7 @@ fn decode_reads_visible_through_when_present() {
         gap_at: None,
         visible_through: Some(BIG),
     };
-    let decoded =
-        decode_changes_since(&typed_batch_response(&typed), OpSlot(0), BodyCodec::Numeric).unwrap();
+    let decoded = decode_changes_since(&typed_batch_response(&typed), OpSlot(0)).unwrap();
     assert_eq!(decoded, typed);
 }
 
@@ -145,11 +143,7 @@ fn decode_refuses_a_wrong_slot_response() {
         visible_through: Some(BIG),
     };
     let wrong_slot = OpSlot(7);
-    let result = decode_changes_since(
-        &typed_batch_response(&typed),
-        wrong_slot,
-        BodyCodec::Numeric,
-    );
+    let result = decode_changes_since(&typed_batch_response(&typed), wrong_slot);
     assert!(matches!(
         result,
         Err(ClientError::Protocol(message))
@@ -167,39 +161,11 @@ fn numeric_changes_since_refuses_direct_payload() {
         gap_at: None,
         visible_through: None,
     };
-    let result = decode_changes_since(
-        &batch_response(payload(&typed)),
-        OpSlot(0),
-        BodyCodec::Numeric,
-    );
+    let result = decode_changes_since(&batch_response(payload(&typed)), OpSlot(0));
     assert!(matches!(
         result,
         Err(ClientError::Protocol(message)) if message.contains("expected typed reply")
     ));
-}
-
-#[test]
-fn decode_defaults_visible_through_when_absent() {
-    // Pre-VIS-4c server: the field is simply missing from the payload.
-    let bytes = rmp_serde::to_vec_named(&PreVis4c {
-        changes_since: 41,
-        events: Vec::new(),
-        gap_at: Some(38),
-    })
-    .unwrap();
-    let payload: QueryValue = rmp_serde::from_slice(&bytes).unwrap();
-    let decoded =
-        decode_changes_since(&batch_response(payload), OpSlot(0), BodyCodec::Named).unwrap();
-    assert_eq!(decoded.visible_through, None);
-    assert_eq!(decoded.gap_at, Some(38));
-    assert_eq!(decoded.changes_since, 41);
-}
-
-#[derive(serde::Serialize)]
-struct PreVis4c {
-    changes_since: u64,
-    events: Vec<u8>,
-    gap_at: Option<u64>,
 }
 
 #[test]

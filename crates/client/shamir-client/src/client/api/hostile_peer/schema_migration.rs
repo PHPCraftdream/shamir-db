@@ -16,10 +16,8 @@ use shamir_query_types::admin::types::schema_migration::{
 };
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::DbResponse;
 
-use crate::client::LifecycleHooks;
 use crate::error::ClientError;
 use crate::schema_migration::ApplicationMigrationSet;
 use crate::tests::schema_migration::harness::{
@@ -234,34 +232,6 @@ async fn non_direct_record_is_typed_refusal() {
         }
         other => panic!("expected MigrationError::Client(Protocol), got {other}"),
     }
-}
-
-#[tokio::test]
-async fn non_map_direct_record_is_typed_refusal() {
-    // The legacy NAMED direct-record surface is removed (FK1 flag day):
-    // a status batch under BodyCodec::Named is refused at encode BEFORE
-    // any frame is written, and the peer observes clean EOF.
-    let set = single_migration_set();
-    let (client_to_server, mut server_reader) = tokio::io::duplex(64 * 1024);
-    let (_server_writer, client_reader) = tokio::io::duplex(64 * 1024);
-    let client = crate::Client::for_test_with_codec(
-        client_reader,
-        client_to_server,
-        LifecycleHooks::default(),
-        BodyCodec::Named,
-    );
-    let err = bound(client.status(DB, target(), &set))
-        .await
-        .expect_err("the named wire surface must refuse before send");
-    drop(client);
-    assert_eq!(
-        err.to_string(),
-        "encode: BatchOp requires the numeric wire codec; the named surface is removed"
-    );
-    assert!(
-        bound(read_request(&mut server_reader)).await.is_none(),
-        "no request frame may be written on the removed named surface"
-    );
 }
 
 #[tokio::test]

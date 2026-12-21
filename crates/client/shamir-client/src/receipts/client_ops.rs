@@ -8,7 +8,6 @@ use std::future::Future;
 use shamir_query_types::admin::ChangesSinceResponse;
 use shamir_query_types::batch::{BatchRequest, BatchResponse, VisibilityState, VisibilityWait};
 use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 
 use super::alias_receipt::AliasReceipt;
@@ -54,7 +53,7 @@ impl Client {
         limit: Option<u64>,
     ) -> Result<ChangesSinceResponse, ClientError> {
         changes_since_via(
-            |req| async move { self.roundtrip_with_codec(&req).await },
+            |req| async move { self.roundtrip(&req).await },
             db,
             repo,
             cursor,
@@ -116,7 +115,7 @@ pub(crate) async fn changes_since_via<F, Fut>(
 ) -> Result<ChangesSinceResponse, ClientError>
 where
     F: FnOnce(DbRequest) -> Fut,
-    Fut: Future<Output = Result<(DbResponse, BodyCodec), ClientError>>,
+    Fut: Future<Output = Result<DbResponse, ClientError>>,
 {
     let op = crate::builder::ddl::changes_since(cursor).repo(repo);
     let op = match limit {
@@ -128,14 +127,14 @@ where
     // FK1 row 7: aliases never travel; results are keyed by the builder's
     // numeric slot, so carry the exact slot through send and decode.
     let slot = OpSlot(handle.slot());
-    let (response, codec) = send(DbRequest::Execute {
+    let response = send(DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: db.to_string(),
         batch: batch.try_build().map_err(client_batch_error)?,
     })
     .await?;
     match response {
-        DbResponse::Batch { response } => decode_changes_since(&response, slot, codec),
+        DbResponse::Batch { response } => decode_changes_since(&response, slot),
         other => Err(ClientError::Protocol(format!(
             "expected Batch, got {other:?}"
         ))),
@@ -171,7 +170,6 @@ where
 pub(crate) fn decode_changes_since(
     response: &BatchResponse,
     slot: OpSlot,
-    codec: BodyCodec,
 ) -> Result<ChangesSinceResponse, ClientError> {
     let result = response.results.get(&slot).ok_or_else(|| {
         ClientError::Protocol(format!(
@@ -188,16 +186,7 @@ pub(crate) fn decode_changes_since(
             return Ok(value.clone());
         }
     }
-    if codec == BodyCodec::Numeric {
-        return Err(ClientError::Protocol(
-            "changes_since numeric payload is not the expected typed reply record".into(),
-        ));
-    }
-    let QueryRecord::Direct(payload) = record else {
-        return Err(ClientError::Protocol(
-            "changes_since payload is not a direct record".into(),
-        ));
-    };
-    ChangesSinceResponse::from_query_value(payload)
-        .map_err(|e| ClientError::Protocol(format!("changes_since payload: {e}")))
+    Err(ClientError::Protocol(
+        "changes_since numeric payload is not the expected typed reply record".into(),
+    ))
 }

@@ -64,14 +64,14 @@ fn deep_loop_reply(levels: usize, leaf_arrays: usize) -> DbResponse {
     }
 }
 
-fn expect_decode_refusal(result: Result<(DbResponse, BodyCodec), ClientError>) {
+fn expect_decode_refusal(result: Result<DbResponse, ClientError>) {
     match result {
         Err(ClientError::Decode(_)) => {}
         other => panic!("expected typed ClientError::Decode refusal, got {other:?}"),
     }
 }
 
-fn expect_depth_refusal(result: Result<(DbResponse, BodyCodec), ClientError>) {
+fn expect_depth_refusal(result: Result<DbResponse, ClientError>) {
     let expected = format!(
         "strict decode refused: messagepack nesting exceeds the depth bound ({MAX_RAW_WIRE_DEPTH})"
     );
@@ -249,9 +249,8 @@ fn reply_consumption_depth_and_kind_refusals_are_typed() {
         limit,
         "fixture must encode exactly at the depth bound"
     );
-    let (numeric, codec) = decode_db_response(&numeric_ok).expect("numeric depth limit passes");
+    let numeric = decode_db_response(&numeric_ok).expect("numeric depth limit passes");
     assert!(matches!(numeric, DbResponse::Batch { .. }));
-    assert_eq!(codec, BodyCodec::Numeric);
     let numeric_over =
         wire_encode(&deep_loop_reply(levels, ok_leaf_arrays + 1)).expect("numeric depth 257");
     assert_eq!(

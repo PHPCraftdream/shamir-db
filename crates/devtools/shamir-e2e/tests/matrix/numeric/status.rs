@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use shamir_client::{BodyCodec, Client};
+use shamir_client::Client;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{paused_subscription, repl_scope, replication_profile};
 use shamir_query_types::admin::{ReplDirection, ReplMode, SeedStatusRow};
@@ -92,15 +92,10 @@ async fn replication_status_slot_decodes_numeric_and_named_producer_output() {
     let matrix = boot().await;
     guard.mark("boot done");
 
-    let numeric = tokio::time::timeout(
-        AWAIT,
-        Client::connect_plain_with_body_codec(
-            options(matrix.plain).with_body_codec(BodyCodec::Numeric),
-        ),
-    )
-    .await
-    .expect("step connect numeric: timeout")
-    .expect("step connect numeric: connect");
+    let numeric = tokio::time::timeout(AWAIT, Client::connect_plain(options(matrix.plain)))
+        .await
+        .expect("step connect numeric: timeout")
+        .expect("step connect numeric: connect");
     let named = tokio::time::timeout(AWAIT, Client::connect_plain(options(matrix.plain)))
         .await
         .expect("step connect named: timeout")

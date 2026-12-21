@@ -51,9 +51,8 @@ pub use client::subscription;
 pub use client::subscription::SubscriptionHandle;
 pub use client::WssTrust;
 pub use client::{
-    bound_until, resolve_host, BodyCodec, BodyCodecLocalOptions, BodyCodecLocalResumeOptions,
-    BodyCodecOptions, BodyCodecResumeOptions, BrowserResumeOptions, BrowserWsOptions, Client,
-    ConnectLocalOptions, ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
+    bound_until, resolve_host, BrowserResumeOptions, BrowserWsOptions, Client, ConnectLocalOptions,
+    ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
 };
 pub mod visibility;
 pub use error::{ClientError, CloseCause};

@@ -748,9 +748,9 @@ fn rv_client_e16a04e5_roundtrip_serialize_uses_borrowed_request_bytes() {
     // Cards RV-CLIENT-E16A04E5 / RV-CLIENT-35A189A9 / RV-TRANSPORT-TCP-79910BA5:
     // the roundtrip serializes the borrowed envelope against the OWNED
     // thread-local scratch slots (`mem`-take style `take()` out of the
-    // `RefCell`, borrow released before any `.await`), via the codec-aware
-    // `encode_request_into` helper (Named uses `encode_named_into`; Numeric
-    // uses `wire_encode`), with no clone of the request bytes.
+    // `RefCell`, borrow released before any `.await`), via the single
+    // numeric `encode_request_into` helper (`wire_encode` only), with no
+    // clone of the request bytes.
     assert!(serializer.contains("REQ_BUF.with(|cell| std::mem::take(&mut *cell.borrow_mut()))"));
     assert!(
         serializer.contains("REQ_BODY_BUF.with(|cell| std::mem::take(&mut *cell.borrow_mut()))")

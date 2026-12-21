@@ -9,7 +9,7 @@ use shamir_client::builder::dict::FieldResolver;
 use shamir_client::builder::doc;
 use shamir_client::builder::write::insert;
 use shamir_client::builder::Query;
-use shamir_client::{BatchRequest, BodyCodec, Client};
+use shamir_client::{BatchRequest, Client};
 use shamir_connect::common::push_envelope::PushKind as ConnectPushKind;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
@@ -17,7 +17,7 @@ use shamir_query_types::read::OpSlot;
 use shamir_query_types::subscription_wire::{check_grant, ExpectedGrant, SubscriptionResultValue};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
-use shamir_query_types::wire::preflight::sniff_root;
+use shamir_query_types::wire::preflight::{sniff_root, BodyCodec};
 use shamir_query_types::wire::WireFaultCode;
 use shamir_query_types::TableRef;
 use shamir_test_diag::FlakeGuard;
@@ -254,13 +254,10 @@ async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
     guard.mark("boot done");
     let plain = matrix.plain;
 
-    let client = tokio::time::timeout(
-        AWAIT,
-        Client::connect_plain_with_body_codec(options(plain).with_body_codec(BodyCodec::Numeric)),
-    )
-    .await
-    .expect("connect timeout")
-    .expect("numeric client");
+    let client = tokio::time::timeout(AWAIT, Client::connect_plain(options(plain)))
+        .await
+        .expect("connect timeout")
+        .expect("numeric client");
     tokio::time::timeout(AWAIT, create_db_and_items(&client, "sub_public"))
         .await
         .expect("ddl timeout");
@@ -506,11 +503,9 @@ async fn raw_numeric_subscribe_receives_typed_grant() {
 async fn numeric_public_client_accepts_typed_grant_and_projects_it() {
     let _guard = FlakeGuard::new("numeric typed grant projection");
     let matrix = boot().await;
-    let client = Client::connect_plain_with_body_codec(
-        options(matrix.plain).with_body_codec(BodyCodec::Numeric),
-    )
-    .await
-    .expect("numeric client");
+    let client = Client::connect_plain(options(matrix.plain))
+        .await
+        .expect("numeric client");
     create_db_and_items(&client, "typed_grant").await;
     let response = client
         .execute("typed_grant", subscribe_batch("sub", false))

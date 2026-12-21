@@ -1,8 +1,7 @@
-//! The two grant projections as separate oracles: the typed numeric u64
-//! access (exact, routing-width safe) and the legacy named local bytes at
-//! the addon boundary, including the historical high-id cast as a
-//! compatibility fixture. Plus the additive typed inner decoder over the
-//! raw push `data` bin.
+//! The typed numeric grant projection oracle: the numeric u64 access
+//! (exact, routing-width safe, including the routing-width 2^53+1 and
+//! u64::MAX ids). Plus the additive typed inner decoder over the raw push
+//! `data` bin.
 
 use shamir_query_types::subscription_wire::{
     decode_grant, decode_subscription_data, SubscriptionData, SubscriptionDataOp,

@@ -57,7 +57,7 @@ fn register_sub(state: &Lifecycle, sub: u64) -> SubRoute {
     (tx, rx, term_rx)
 }
 
-async fn write_named_response(writer: &mut (impl AsyncWriteExt + Unpin), rid: u32, payload: &[u8]) {
+async fn write_reply_response(writer: &mut (impl AsyncWriteExt + Unpin), rid: u32, payload: &[u8]) {
     assert!(rid < 128 && payload.len() < 256, "fixture uses fixint/bin8");
     let mut bytes = vec![0x93, 0x01, rid as u8, 0xc4, payload.len() as u8];
     bytes.extend_from_slice(payload);
@@ -105,7 +105,7 @@ async fn two_subs_pending_rid_and_pre_ack_pushes() {
     write_raw(&mut writer, frames::EVENT_SUB1_SEQ2).await;
     write_raw(&mut writer, frames::READY_SUB2).await;
     // The ordinary reply rides the same multiplexed connection.
-    write_named_response(&mut writer, 41, b"db-body").await;
+    write_reply_response(&mut writer, 41, b"db-body").await;
 
     // Register BEFORE the writer closes: the early buffers flush FIFO into
     // the fresh channels on registration.
@@ -205,7 +205,7 @@ async fn invalid_push_closes_connection_without_residue() {
 
     write_raw(&mut writer, frames::UNKNOWN_KIND).await;
     write_raw(&mut writer, frames::EVENT_SUB1_SEQ2).await;
-    write_named_response(&mut writer, 9, b"late-body").await;
+    write_reply_response(&mut writer, 9, b"late-body").await;
 
     tokio::time::timeout(WAIT, async {
         let outcome = reply.await.expect("waiter drained");
@@ -256,7 +256,7 @@ async fn early_cap_drop_new_preserves_fifo_prefix() {
     // was buffered early or dropped (without it the single-threaded test
     // registers the sub before the reader ran at all and sees 257 live pushes).
     let barrier = register_pending(&state, 99);
-    write_named_response(&mut writer, 99, b"barrier").await;
+    write_reply_response(&mut writer, 99, b"barrier").await;
     tokio::time::timeout(WAIT, barrier)
         .await
         .expect("barrier reply timeout")
