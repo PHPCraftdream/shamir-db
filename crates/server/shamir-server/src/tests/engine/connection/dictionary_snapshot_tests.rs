@@ -321,7 +321,6 @@ async fn max_length_names_at_repo_limits_snapshot_decodes_and_fits_frame_cap() {
         "one more name must be refused at the repo quota"
     );
     assert_eq!(interner.quota_usage(), expected_usage);
-    drop(interner);
     drop(mgr);
 
     let out = snapshots(&shamir, &alice(), LARGE_BUDGET).await;

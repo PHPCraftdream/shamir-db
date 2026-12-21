@@ -88,7 +88,7 @@ fn fast_kdf() -> KdfConfig {
 /// so we can reuse the same address even though the first boot used 0
 /// (OS-picked).
 fn make_config(data_dir: PathBuf, port: u16) -> Config {
-    Config {
+    let mut config = Config {
         durability: Default::default(),
         transactions: Default::default(),
         data_dir: data_dir.clone(),
@@ -120,7 +120,14 @@ fn make_config(data_dir: PathBuf, port: u16) -> Config {
         },
         replication: None,
         backup: None,
-    }
+    };
+    // The auth_init token buckets are rehydrated across a restart on the same
+    // data dir (secure direction: no free refill) and the restart warmup window
+    // divides the rate by 4, so the first login after boot #2 is dropped as
+    // `rate_limit` once boot #1 spent its burst. This test is about data
+    // persistence, not the limiter: lift the per-subnet rate.
+    config.security.auth_init_rate_per_second = 100_000;
+    config
 }
 
 // --------------------------------------------------------------------------
