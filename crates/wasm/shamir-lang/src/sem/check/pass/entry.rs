@@ -9,7 +9,7 @@ use crate::sem::effects::{builtin_by_name, Capability, EffectSet};
 use crate::sem::tables::{CheckedCall, ReferenceMarker, TypedModule};
 use crate::sem::types::{TypeData, TypeId, TypeInterner};
 
-use super::{calls, resolve, statement};
+use super::{calls, declarations, resolve, statement};
 
 /// Maximum number of retained diagnostics.
 pub(in crate::sem::check) const MAX_DIAGNOSTICS: usize = 64;
@@ -70,6 +70,12 @@ pub(in crate::sem::check) struct Checker<'a> {
     pub(in crate::sem::check) primitives: BTreeMap<&'static str, TypeId>,
     /// Canonical ids for optional/list constructors, keyed structurally.
     pub(in crate::sem::check) structural: BTreeMap<String, TypeId>,
+    /// Named type declarations, keyed by source name.
+    pub(in crate::sem::check) type_decls: BTreeMap<String, AstTypeId>,
+    /// Memoized struct resolutions, keyed by source name.
+    pub(in crate::sem::check) named_types: BTreeMap<String, TypeId>,
+    /// Expansion stack for struct and alias cycles.
+    pub(in crate::sem::check) resolving_types: Vec<String>,
 }
 
 /// One user-function call edge recorded during resolution.
@@ -183,6 +189,9 @@ pub(crate) fn check_scoped_with_catalog(
         budget,
         primitives: BTreeMap::new(),
         structural: BTreeMap::new(),
+        type_decls: BTreeMap::new(),
+        named_types: BTreeMap::new(),
+        resolving_types: Vec::new(),
     };
     if module.functions.len() > normalized.max_functions {
         report(
@@ -192,6 +201,7 @@ pub(crate) fn check_scoped_with_catalog(
             module.span,
         );
     }
+    declarations::resolve_declarations(&mut checker);
     register_functions(&mut checker);
     resolve::resolve_module(&mut checker);
     let call_order = calls::build_call_order(&mut checker);
@@ -659,6 +669,18 @@ pub(in crate::sem::check) fn convert_type(
             intern_list(c, inner)
         }
         TypeKind::Record(field_ids) => convert_record(c, &field_ids, in_entry, kind, depth, span),
+        TypeKind::Named(name) => {
+            declarations::resolve_named_type(c, &name, top, in_entry, kind, depth, span)
+        }
+        TypeKind::Struct { .. } | TypeKind::Alias { .. } => {
+            report(
+                c,
+                "T009",
+                "type declaration is not a type expression".to_string(),
+                span,
+            );
+            error_type(c)
+        }
     };
     if let Some(slot) = c.type_map.get_mut(ast.0 as usize) {
         *slot = Some(result);

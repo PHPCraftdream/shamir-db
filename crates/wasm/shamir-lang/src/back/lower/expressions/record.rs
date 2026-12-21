@@ -54,6 +54,7 @@ pub(in crate::back::lower) fn lower_record(
                         None
                     }
                 })
+                .or_else(|| shape.field_default(name))
                 .ok_or(IrError::Internal("lower: record literal misses a field"))
         })
         .collect::<Result<Vec<ExprId>, IrError>>()?;
