@@ -203,7 +203,8 @@ fn tx_begin_isolation_optional_and_query_version_defaults() {
 
 #[test]
 fn tx_execute_request_roundtrip() {
-    // Numeric wire only: the named BatchRequest DTO is refused on decode.
+    // BatchRequest is numeric-only (manual numeric fields), so the round
+    // trip uses the numeric wire.
     let req = DbRequest::TxExecute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".into(),

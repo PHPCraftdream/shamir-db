@@ -218,11 +218,11 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     // golden (`roots_side/execute_oracle_tests.rs` `frame_c_numeric`);
     // `DeliverMode::Call` is deliberately unpinned (no existing exact CallOp
     // golden supplies that payload).
-    // `InsertedRecord` is a named-mode data terminal: in wire (numeric)
-    // mode both its Serialize and Deserialize refuse ("InsertedRecord
-    // requires numeric wire encoding") because numeric records travel
-    // through `QueryRecord::Inserted`; its vectors assert that refusal in
-    // the reject table instead of a standalone accept round trip.
+    // `InsertedRecord` has no numeric wire representation; its hand-written
+    // Serialize and Deserialize unconditionally refuse with the fixed
+    // "requires numeric wire encoding" error because numeric rows travel
+    // through `QueryRecord`; its vectors assert that refusal in the reject
+    // table instead of a standalone accept round trip.
     ("DeliverMode", roundtrip::<DeliverMode>),
     ("ForEachOp", roundtrip::<ForEachOp>),
     ("SubscribeOp", roundtrip::<SubscribeOp>),
@@ -363,7 +363,7 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     // pinned byte for byte by its converted oracle.
     // - `Pagination` (all four variants; `pagination_tests.rs` lines 65-380:
     //   numeric and named twin bytes, rejects; the `After` members are the
-    //   `Vec<QueryValue>` key and the base58 `after_id`).
+    //   `Vec<DVal>` key and the base58 `after_id`).
     ("Pagination", roundtrip::<Pagination>),
     // - `SelectItem` (`select_item_tests.rs` lines 109-617: exact bytes per
     //   variant, rejects; the numeric null of an `input` FilterValue is the
@@ -395,7 +395,7 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("CreateIndexOp", roundtrip::<CreateIndexOp>),
     ("RemoveSchemaRuleOp", roundtrip::<RemoveSchemaRuleOp>),
     // Round C4k (task #2030, prompt 277): the flat 21-field `FieldRuleDto`
-    // mode-aware serde pair (`converted/ddl_side/field_rule_tests.rs`
+    // numeric-only serde pair (`converted/ddl_side/field_rule_tests.rs`
     // `MINIMAL_NUMERIC` lines 117-121, `SIMPLE_NUMERIC` lines 94-100,
     // `KEYSET_MIN_NUMERIC` lines 106-112 and `FULL_NUMERIC` lines 175-199:
     // `SIMPLE`/`KEYSET_MIN`/`FULL` are exact encoder-asserted goldens

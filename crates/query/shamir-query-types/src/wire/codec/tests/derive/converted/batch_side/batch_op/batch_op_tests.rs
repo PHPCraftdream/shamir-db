@@ -246,7 +246,7 @@ const SAMPLE_JSON: &[(&str, &str)] = &[
     ("CancelBackup", r#"{"cancel_backup":true}"#),
     (
         "ListActivity",
-        r#"{"list_activity":true,"scope":"all","kind":"sessions","limit":1,"continuation":"x"}"#,
+        r#"{"scope":"all","kind":"sessions","limit":1,"continuation":"x"}"#,
     ),
     (
         "StartExport",
@@ -257,14 +257,8 @@ const SAMPLE_JSON: &[(&str, &str)] = &[
     ("CancelRequest", r#"{"cancel_request":7}"#),
     ("CancelTx", r#"{"cancel_tx":7}"#),
     ("CancelCursorAdmin", r#"{"cancel_cursor_admin":7}"#),
-    (
-        "ListShapeStats",
-        r#"{"list_shape_stats":true,"repo":"x","limit":1}"#,
-    ),
-    (
-        "ResetShapeStats",
-        r#"{"reset_shape_stats":true,"repo":"x"}"#,
-    ),
+    ("ListShapeStats", r#"{"repo":"x","limit":1}"#),
+    ("ResetShapeStats", r#"{"repo":"x"}"#),
 ];
 
 /// Variants whose payload reaches a type this branch has not converted.
@@ -289,13 +283,10 @@ const BLOCKED: &[(&str, &str)] = &[
     ("ForEach", "FilterValue"),
     ("Subscribe", "Filter"),
     ("ApplicationSchema", "SchemaMigrationAdminOp"),
-    ("ListActivity", "ListActivityReq"),
-    ("ListShapeStats", "ListShapeStatsReq"),
-    ("ResetShapeStats", "ResetShapeStatsReq"),
 ];
 
 /// Ratchet: a converted payload type must shrink this list.
-const BLOCKED_COUNT: usize = 20;
+const BLOCKED_COUNT: usize = 17;
 
 fn blocked_type(variant: &str) -> Option<&'static str> {
     BLOCKED

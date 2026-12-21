@@ -221,6 +221,48 @@ fn conversion_proofs_are_scoped_to_the_selected_non_test_definition_file() {
 }
 
 #[test]
+fn numeric_only_manual_pairs_are_detected_and_named_pairs_are_not() {
+    let indexed = "impl Serialize for Synthetic { fn serialize(&self) { serialize_indexed(self); } } \
+         impl Deserialize for Synthetic { fn deserialize(&self) { NumericKeys::new(self).deserialize_any(); } }";
+    assert!(converted_types_from_source(indexed, "Synthetic").expect("indexed numeric pair"));
+
+    let numeric_record =
+        "impl Serialize for Synthetic { fn serialize(&self) { serialize_numeric_record(self); } } \
+         impl Deserialize for Synthetic { fn deserialize(&self) { NumericKeys::new(self).deserialize_any(); } }";
+    assert!(converted_types_from_source(numeric_record, "Synthetic").expect("numeric record pair"));
+
+    let mirror = "impl Serialize for Synthetic { fn serialize(&self) { let r = __WireCodecRef::of(self); r; } } \
+         impl Deserialize for Synthetic { fn deserialize(&self) { self.deserialize_any(); } }";
+    assert!(converted_types_from_source(mirror, "Synthetic").expect("mirror ref pair"));
+
+    let serialize_u64 =
+        "impl Serialize for Synthetic { fn serialize(&self, s: u8) { s.serialize_u64(1); } } \
+         impl Deserialize for Synthetic { fn deserialize(&self) { self.deserialize_any(); } }";
+    assert!(converted_types_from_source(serialize_u64, "Synthetic").expect("serialize_u64 pair"));
+
+    let shape = "impl Serialize for Synthetic { fn serialize(&self, serializer: u8) { self.serialize(serializer); } } \
+         impl Deserialize for Synthetic { fn deserialize(&self) { self.deserialize_any(); } }";
+    assert!(converted_types_from_source(shape, "Synthetic").expect("shape-preserving pair"));
+
+    let refusal = "impl Serialize for Synthetic { fn serialize(&self) { \
+         let _ = Err(serde::ser::Error::custom(\"X requires numeric wire encoding\")); } } \
+         impl Deserialize for Synthetic { fn deserialize(&self) { \
+         let _ = Err(serde::de::Error::custom(\"X requires numeric wire encoding\")); } }";
+    assert!(converted_types_from_source(refusal, "Synthetic").expect("numeric refusal pair"));
+
+    let macro_table = "macro_rules! table { (Synthetic) => { \
+         impl Serialize for Synthetic { fn serialize(&self) { NumericValue::of(self); } } \
+         impl<'de> Deserialize<'de> for Synthetic { fn deserialize(&self) { NumericKeys::new(self).deserialize_any(); } } } } \
+         table!(Synthetic);";
+    assert!(converted_types_from_source(macro_table, "Synthetic").expect("macro_rules pair"));
+
+    let named = "impl Serialize for Synthetic { fn serialize(&self, s: u8) { \
+         s.serialize(\"key\", &self.value); } } \
+         impl Deserialize for Synthetic { fn deserialize(&self) { self.deserialize_map(); } }";
+    assert!(!converted_types_from_source(named, "Synthetic").expect("named pair stays unconverted"));
+}
+
+#[test]
 fn adapter_lint_uses_ast_path_filter_and_detects_constructor_forms() {
     for (path, source) in [
         ("ops/example.rs", "fn f(){ IndexedKeys (x); }"),

@@ -52,8 +52,6 @@ DbResponse.variant.UserCreated.field.user_id	with
 DdlOpStatus.field.op_id	with
 DropIndexOp.field.request_id	with
 DurabilityOverride.field.wal_retention_max_bytes	with
-FieldRuleDto	from
-FieldRuleDto.field.constraints	flatten
 Filter	manual_deserialize
 Filter	manual_serialize
 Filter.variant.Between.field.field	deserialize_with
@@ -88,10 +86,6 @@ InsertConflict.field.target	deserialize_with
 InsertConflict.field.target	serialize_with
 InsertedRecord	manual_deserialize
 InsertedRecord	manual_serialize
-ListActivityReq	manual_deserialize
-ListActivityReq	manual_serialize
-ListShapeStatsReq	manual_deserialize
-ListShapeStatsReq	manual_serialize
 Pagination.variant.After.field.after_id	with
 QueryEntry.field.op	flatten
 QueryRecord	manual_deserialize
@@ -102,8 +96,6 @@ RenameIndexOp.field.request_id	with
 ReplResponse.variant.Pull.field.events	with
 ReplicatedRecordChange.field.key	with
 ReplicatedRecordChange.field.value	with
-ResetShapeStatsReq	manual_deserialize
-ResetShapeStatsReq	manual_serialize
 SchemaMigrationAppliedEntry.field.checksum	with
 SchemaMigrationApplyResult.field.checksum	with
 SchemaMigrationOperationKind	into

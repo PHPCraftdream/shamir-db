@@ -122,6 +122,11 @@ impl<'ast> Visit<'ast> for Detector {
                 Err(error) => self.errors.push(error.to_string()),
             }
         }
+        if self.allow_proofs && mac.path.is_ident("macro_rules") {
+            let (ser, de) = macro_numeric_pair(mac, &self.type_name);
+            self.manual_serialize |= ser;
+            self.manual_deserialize |= de;
+        }
         syn::visit::visit_macro(self, mac);
     }
 }
@@ -359,15 +364,25 @@ impl<'ast> Visit<'ast> for WireModeCall {
     }
 
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
-        if let syn::Expr::Path(path) = node.func.as_ref() {
-            if path
-                .path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "is_wire_mode")
-            {
-                self.0 = true;
-            }
+        let wire_mode = match node.func.as_ref() {
+            syn::Expr::Path(path) => path.path.segments.iter().any(|segment| {
+                let ident = segment.ident.to_string();
+                ident == "is_wire_mode"
+                    || matches!(
+                        ident.as_str(),
+                        "serialize_indexed"
+                            | "deserialize_any"
+                            | "deserialize_wire"
+                            | "NumericKeys"
+                            | "NumericValue"
+                            | "next_numeric_value"
+                    )
+                    || ident.starts_with("serialize_numeric")
+            }),
+            _ => false,
+        };
+        if wire_mode {
+            self.0 = true;
         }
         syn::visit::visit_expr_call(self, node);
     }
@@ -375,10 +390,211 @@ impl<'ast> Visit<'ast> for WireModeCall {
     fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
         // A manual Deserialize half that dispatches through `deserialize_any`
         // is a numeric visitor decoder even when it has no wire-mode guard.
-        if node.method == "deserialize_any" {
+        let method = node.method.to_string();
+        let serializer_arg = matches!(node.args.iter().next(),
+            Some(syn::Expr::Path(arg)) if arg.path.is_ident("serializer"));
+        if method == "deserialize_any"
+            || matches!(
+                method.as_str(),
+                "serialize_u8" | "serialize_u16" | "serialize_u32" | "serialize_u64"
+            )
+            || (method == "serialize" && node.args.len() == 1 && serializer_arg)
+        {
             self.0 = true;
         }
         syn::visit::visit_expr_method_call(self, node);
+    }
+
+    fn visit_path(&mut self, node: &'ast syn::Path) {
+        if node
+            .segments
+            .iter()
+            .any(|segment| segment.ident.to_string().starts_with("__WireCodec"))
+        {
+            self.0 = true;
+        }
+        syn::visit::visit_path(self, node);
+    }
+
+    fn visit_lit_str(&mut self, node: &'ast syn::LitStr) {
+        if node.value().contains("requires numeric wire") {
+            self.0 = true;
+        }
+        syn::visit::visit_lit_str(self, node);
+    }
+}
+
+/// Numeric evidence collected from one macro-generated `impl` body.
+#[derive(Default)]
+struct MacroEvidence {
+    numeric_keys: bool,
+    numeric_value: bool,
+    serialize_indexed: bool,
+    serialize_u64: bool,
+    serialize_numeric: bool,
+    wire_codec_mirror: bool,
+    deserialize_any: bool,
+    deserialize_wire: bool,
+    numeric_refusal: bool,
+}
+
+impl MacroEvidence {
+    fn serialize_side(&self) -> bool {
+        self.numeric_value
+            || self.numeric_keys
+            || self.serialize_indexed
+            || self.serialize_u64
+            || self.serialize_numeric
+            || self.wire_codec_mirror
+            || self.numeric_refusal
+    }
+
+    fn deserialize_side(&self) -> bool {
+        self.numeric_keys
+            || self.deserialize_any
+            || self.deserialize_wire
+            || self.wire_codec_mirror
+            || self.numeric_refusal
+    }
+}
+
+/// Token-level scan of a `macro_rules!` body for `impl ... for <type_name>`
+/// headers with numeric-only manual serde evidence on each half.
+fn macro_numeric_pair(mac: &syn::Macro, type_name: &str) -> (bool, bool) {
+    let mut ser = false;
+    let mut de = false;
+    scan_macro_tokens(
+        syn::buffer::TokenBuffer::new2(mac.tokens.clone()).begin(),
+        type_name,
+        &mut ser,
+        &mut de,
+    );
+    (ser, de)
+}
+
+fn scan_macro_tokens(
+    cursor: syn::buffer::Cursor<'_>,
+    type_name: &str,
+    ser: &mut bool,
+    de: &mut bool,
+) {
+    let mut cursor = cursor;
+    while !cursor.eof() {
+        if let Some((ident, rest)) = cursor.ident() {
+            cursor = if ident == "impl" {
+                match impl_header(rest, type_name) {
+                    Some((trait_ser, trait_de, evidence, after)) => {
+                        *ser |= trait_ser && evidence.serialize_side();
+                        *de |= trait_de && evidence.deserialize_side();
+                        after
+                    }
+                    None => rest,
+                }
+            } else {
+                rest
+            };
+        } else if let Some((inside, _, _, rest)) = cursor.any_group() {
+            scan_macro_tokens(inside, type_name, ser, de);
+            cursor = rest;
+        } else if let Some((_, rest)) = cursor.punct() {
+            cursor = rest;
+        } else if let Some((_, rest)) = cursor.literal() {
+            cursor = rest;
+        } else if let Some((_, rest)) = cursor.lifetime() {
+            cursor = rest;
+        } else if let Some((_tree, rest)) = cursor.token_tree() {
+            cursor = rest;
+        } else {
+            break;
+        }
+    }
+}
+
+/// Parse `impl <...> Trait<...> for Type { body }` after the `impl` token:
+/// returns evidence from the brace body and the cursor past it, or `None`
+/// when the shape does not match (invalid impls are simply aborted).
+fn impl_header<'a>(
+    mut cursor: syn::buffer::Cursor<'a>,
+    type_name: &str,
+) -> Option<(bool, bool, MacroEvidence, syn::buffer::Cursor<'a>)> {
+    let mut serialize = false;
+    let mut deserialize = false;
+    loop {
+        if let Some((ident, rest)) = cursor.ident() {
+            match ident.to_string().as_str() {
+                "for" => {
+                    cursor = rest;
+                    break;
+                }
+                "Serialize" => serialize = true,
+                "Deserialize" => deserialize = true,
+                _ => {}
+            }
+            cursor = rest;
+        } else if let Some((_, _, _, rest)) = cursor.any_group() {
+            cursor = rest;
+        } else if let Some((_, rest)) = cursor.punct() {
+            cursor = rest;
+        } else if let Some((_, rest)) = cursor.literal() {
+            cursor = rest;
+        } else if let Some((_, rest)) = cursor.lifetime() {
+            cursor = rest;
+        } else if let Some((_tree, rest)) = cursor.token_tree() {
+            cursor = rest;
+        } else {
+            return None;
+        }
+    }
+    let (ident, rest) = cursor.ident()?;
+    if ident != type_name {
+        return None;
+    }
+    let (inside, delimiter, _span, after) = rest.any_group()?;
+    if format!("{delimiter:?}") != "Brace" {
+        return None;
+    }
+    let mut evidence = MacroEvidence::default();
+    scan_evidence(inside, &mut evidence);
+    Some((serialize, deserialize, evidence, after))
+}
+
+fn scan_evidence(mut cursor: syn::buffer::Cursor<'_>, evidence: &mut MacroEvidence) {
+    while !cursor.eof() {
+        if let Some((ident, rest)) = cursor.ident() {
+            let ident = ident.to_string();
+            match ident.as_str() {
+                "NumericKeys" => evidence.numeric_keys = true,
+                "NumericValue" => evidence.numeric_value = true,
+                "serialize_indexed" => evidence.serialize_indexed = true,
+                "serialize_u64" => evidence.serialize_u64 = true,
+                "deserialize_any" => evidence.deserialize_any = true,
+                "deserialize_wire" => evidence.deserialize_wire = true,
+                _ => {}
+            }
+            if ident.starts_with("serialize_numeric") {
+                evidence.serialize_numeric = true;
+            }
+            if ident.starts_with("__WireCodec") {
+                evidence.wire_codec_mirror = true;
+            }
+            cursor = rest;
+        } else if let Some((inside, _, _, rest)) = cursor.any_group() {
+            scan_evidence(inside, evidence);
+            cursor = rest;
+        } else if let Some((literal, rest)) = cursor.literal() {
+            if literal.to_string().contains("requires numeric wire") {
+                evidence.numeric_refusal = true;
+            }
+            cursor = rest;
+        } else if let Some((_, rest)) = cursor.punct() {
+            cursor = rest;
+        } else if let Some((_, rest)) = cursor.lifetime() {
+            cursor = rest;
+        } else if let Some((_tree, rest)) = cursor.token_tree() {
+            cursor = rest;
+        } else {
+            break;
+        }
     }
 }
 
