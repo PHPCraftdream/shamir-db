@@ -63,7 +63,7 @@ pub(crate) struct WireAuthOk {
     #[serde(default)]
     pub(crate) _kdf_upgrade_required: Option<bool>,
     #[serde(default)]
-    pub(crate) _dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
+    pub(crate) dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 }
 
 pub(crate) fn fast_kdf() -> KdfConfig {
@@ -132,6 +132,7 @@ pub(crate) async fn login(
     tokio::io::ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     tokio::io::WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     [u8; 32],
+    Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 ) {
     let username = NormalizedUsername::from_raw("admin").unwrap();
     let connector = TlsConnector::from(
@@ -204,7 +205,7 @@ pub(crate) async fn login(
         *pinned2.lock().unwrap() = Some(*p);
     })
     .unwrap();
-    (r, w, session_id)
+    (r, w, session_id, ok_wire.dictionaries)
 }
 
 pub(crate) async fn roundtrip<R, W>(
@@ -243,20 +244,163 @@ pub(crate) fn create_table_req(name: &str) -> DbRequest {
         batch: b.build(),
     }
 }
-pub(crate) fn write_req(table: &str, sku: &str, qty: i64) -> DbRequest {
-    let mut b = shamir_query_builder::batch::Batch::new();
-    b.try_upsert(
-        "ins",
-        shamir_query_builder::write::upsert(table)
-            .key(shamir_query_builder::doc! { "sku" => sku })
-            .value(shamir_query_builder::doc! { "sku" => sku, "qty" => qty }),
-    )
-    .unwrap();
-    DbRequest::Execute {
-        query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
-        db: "default".into(),
-        batch: b.build(),
+/// Field names the fixture rows carry.
+pub(crate) const ROW_FIELDS: [&str; 2] = ["sku", "qty"];
+
+/// Fixture database / repository the wire tests write into (`TableRef::new`
+/// defaults the repo to `"main"`).
+pub(crate) const FIXTURE_DB: &str = "default";
+pub(crate) const FIXTURE_REPO: &str = "main";
+
+/// The authorization-delivered dictionary snapshot for the fixture repo,
+/// lowered into a client-side [`LocalFieldDictionary`]. Asserts the snapshot
+/// is complete (the fixture never bootstraps via op 60: small dictionary,
+/// no frame-budget overflow).
+pub(crate) fn fixture_dictionary(
+    dicts: &[shamir_connect::common::wire::RepoDictionarySnapshot],
+) -> (shamir_query_builder::dict::LocalFieldDictionary, [u8; 16]) {
+    use shamir_query_builder::dict::LocalFieldDictionary;
+    use shamir_query_types::read::FieldId;
+
+    let snapshot = dicts
+        .iter()
+        .find(|s| s.database == FIXTURE_DB && s.repo == FIXTURE_REPO)
+        .unwrap_or_else(|| {
+            panic!(
+                "no authorization dictionary snapshot delivered for ({FIXTURE_DB}, {FIXTURE_REPO})"
+            )
+        });
+    assert!(
+        snapshot.complete,
+        "fixture dictionary snapshot for {FIXTURE_REPO} is incomplete (entries omitted)"
+    );
+    let mut dict = LocalFieldDictionary::new();
+    for (id, name) in &snapshot.entries {
+        let id = FieldId::new(*id).expect("snapshot field id");
+        dict.touch(name, id).expect("snapshot dictionary touch");
     }
+    (dict, snapshot.incarnation)
+}
+
+/// Register `missing` field names against the server interner (control op
+/// 61) and merge the minted ids into `dict`, fenced on the delivered
+/// dictionary `incarnation`. Validates the reply is typed record 21 kind 61
+/// carrying the exact fence and one id per requested name.
+pub(crate) async fn touch_fields<R, W>(
+    dict: &mut shamir_query_builder::dict::LocalFieldDictionary,
+    incarnation: [u8; 16],
+    missing: &[&str],
+    sid: [u8; 32],
+    rid: u32,
+    w: &mut W,
+    r: &mut R,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use shamir_query_builder::ddl;
+    use shamir_query_types::admin::{DictionaryReceipt, DictionaryTouchReceipt};
+    use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
+
+    assert!(!missing.is_empty(), "touch called with no missing fields");
+    let mut b = shamir_query_builder::batch::Batch::new();
+    let handle = b.op(
+        "_touch",
+        ddl::interner_touch(missing.iter().copied())
+            .repo(FIXTURE_REPO)
+            .incarnation(incarnation),
+    );
+    let slot = OpSlot(handle.slot());
+    let req = DbRequest::Execute {
+        query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
+        db: FIXTURE_DB.into(),
+        batch: b.build(),
+    };
+    let resp = roundtrip(&req, sid, rid, w, r).await;
+    let DbResponse::Batch { response } = resp else {
+        panic!("interner touch returned a non-batch response: {resp:?}");
+    };
+    let result = response
+        .results
+        .get(&slot)
+        .unwrap_or_else(|| panic!("interner touch: missing result for slot {:?}", slot));
+    let [record] = result.records.as_slice() else {
+        panic!(
+            "interner touch: expected exactly one reply record 21, got {}",
+            result.records.len()
+        );
+    };
+    let QueryRecord::TypedReply(reply) = record else {
+        panic!("interner touch: expected typed reply record 21, got {record:?}");
+    };
+    let TypedReplyDto::DictionaryReceipt(DictionaryReceipt::Touch(touch)) = reply.as_ref() else {
+        panic!("interner touch: expected DictionaryReceipt kind 61, got {reply:?}");
+    };
+    let touch: &DictionaryTouchReceipt = touch;
+    assert_eq!(
+        touch.incarnation, incarnation,
+        "interner touch reply incarnation moved off the delivered fence"
+    );
+    assert_eq!(
+        touch.ids.len(),
+        missing.len(),
+        "interner touch reply id count mismatch"
+    );
+    for (name, id) in missing.iter().zip(&touch.ids) {
+        let id = shamir_query_types::read::FieldId::new(*id).expect("touch minted id");
+        dict.touch(name, id).expect("touch dictionary insert");
+    }
+}
+
+/// Write one row (`sku`/`qty`) on the numeric wire: lowers the row keys
+/// through the authorization-delivered dictionary (op-61 touch for names
+/// not yet interned), attaches the repo scope with the REAL 16-byte
+/// dictionary incarnation, and round-trips the batch. Returns the write
+/// response.
+pub(crate) async fn write_row<R, W>(
+    dicts: &[shamir_connect::common::wire::RepoDictionarySnapshot],
+    table: &str,
+    sku: &str,
+    qty: i64,
+    sid: [u8; 32],
+    rid: u32,
+    w: &mut W,
+    r: &mut R,
+) -> DbResponse
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use shamir_query_builder::write::Insert;
+    use shamir_query_types::read::ScopeTable;
+
+    let (mut dict, incarnation) = fixture_dictionary(dicts);
+    let missing: Vec<&str> = ROW_FIELDS
+        .iter()
+        .copied()
+        .filter(|name| dict.field(name).is_err())
+        .collect();
+    if !missing.is_empty() {
+        touch_fields(&mut dict, incarnation, &missing, sid, rid, w, r).await;
+    }
+    let mut b = shamir_query_builder::batch::Batch::new();
+    b.scopes([ScopeTable {
+        repo: FIXTURE_REPO.into(),
+        incarnation: incarnation.to_vec(),
+    }]);
+    b.op(
+        "ins",
+        Insert::with_repo(FIXTURE_REPO, table)
+            .row(shamir_query_builder::doc! { "sku" => sku, "qty" => qty })
+            .build(&dict)
+            .expect("row lowers through the delivered dictionary"),
+    );
+    let req = DbRequest::Execute {
+        query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
+        db: FIXTURE_DB.into(),
+        batch: b.build(),
+    };
+    roundtrip(&req, sid, rid, w, r).await
 }
 pub(crate) fn read_req(table: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();

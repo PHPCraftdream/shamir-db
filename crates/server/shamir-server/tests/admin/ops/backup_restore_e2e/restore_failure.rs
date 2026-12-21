@@ -14,7 +14,7 @@ use shamir_server::restore;
 
 use shamir_test_diag::FlakeGuard;
 
-use super::common::{create_table_req, launch, login, read_req, roundtrip, write_req};
+use super::common::{create_table_req, launch, login, read_req, roundtrip, write_row};
 
 /// Snapshot every file's relative path + contents under `dir`, so a later
 /// call can assert nothing changed at all (not just "same file count").
@@ -92,11 +92,11 @@ async fn restore_failure_at_pre_swap_invalidation_leaves_data_dir_untouched() {
         let handle = launch(data_dir.clone(), 0, password).await;
         guard.mark("boot #1 launched");
         let addr = handle.first_tls_exporter_addr().unwrap();
-        let (mut r, mut w, sid) = login(addr, password).await;
+        let (mut r, mut w, sid, dicts) = login(addr, password).await;
 
         let res = roundtrip(&create_table_req("crb7_items"), sid, 1, &mut w, &mut r).await;
         assert!(matches!(res, DbResponse::Batch { .. }), "create_table");
-        let res = roundtrip(&write_req("crb7_items", "ORIG", 7), sid, 2, &mut w, &mut r).await;
+        let res = write_row(&dicts, "crb7_items", "ORIG", 7, sid, 2, &mut w, &mut r).await;
         assert!(matches!(res, DbResponse::Batch { .. }), "write");
         guard.mark("table created and row written (boot #1)");
 
@@ -271,7 +271,7 @@ async fn restore_failure_at_pre_swap_invalidation_leaves_data_dir_untouched() {
     let handle = launch(data_dir.clone(), 0, password).await;
     guard.mark("boot #2 against the untouched data_dir launched");
     let addr = handle.first_tls_exporter_addr().unwrap();
-    let (mut r, mut w, sid) = login(addr, password).await;
+    let (mut r, mut w, sid, _dicts) = login(addr, password).await;
     let res = roundtrip(&read_req("crb7_items"), sid, 1, &mut w, &mut r).await;
     match res {
         DbResponse::Batch { response } => {
