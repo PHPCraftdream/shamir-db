@@ -36,7 +36,7 @@ use zeroize::Zeroizing;
 
 use shamir_client::{
     Client, ClientError, CloseCause, ConnectLocalOptions, ConnectOptions, CredentialKey,
-    KeyConnectOptions, KeyLocalOptions,
+    KeyConnectOptions, KeyLocalOptions, LostOutcome,
 };
 use shamir_connect::common::key_login::canonical_authority;
 use shamir_connect::Error as ConnectError;
@@ -508,6 +508,13 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         // never fires for it — classify the variant directly (the typed
         // `resync_required` outcome, exit 5).
         ClientError::ResyncRequired { .. } => ShellError::ResyncRequired,
+        // A refusal behind which writes may have run: its code alone would
+        // invite a repeat. `cancelled` says so itself.
+        ClientError::Db {
+            ref code,
+            outcome: LostOutcome::Unknown,
+            ..
+        } if code != "cancelled" => ShellError::OutcomeUnknown,
         // Envelope or DB error: only the allowlisted stable codes are
         // classified; the code/message strings are never carried onward.
         ClientError::Server { code, .. } | ClientError::Db { code, .. } => server_code(&code),

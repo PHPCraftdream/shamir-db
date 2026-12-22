@@ -9,7 +9,7 @@
 
 import { abortable, type Call } from '../../../client/api/abort.js';
 import { getDdlOpStatus } from '../../../client/api/internals.js';
-import { isRepeatable } from '../../../client/api/repeatable.js';
+import { isRepeatable, refusedRequest } from '../../../client/api/repeatable.js';
 import type { TxOpened } from '../../../client/api/internals.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../../../protocol/scram.js';
 import { commitTransaction } from '../../../visibility/commit.js';
@@ -136,7 +136,7 @@ export function createNumericExecutor(
     dispatch(req, call);
     const sent = settled(req, transport.execute(db, bytes));
     const reply = decodeDbReply(await sent, deriveGrantExpectations(batch));
-    if (reply['kind'] !== 'batch') throw responseError(reply);
+    if (reply['kind'] !== 'batch') throw refusedRequest(responseError(reply), req, reply);
     return reply;
   };
   const whole = async (req: object, absent: AbsentNames, call: Call): Promise<Rec> => {
@@ -146,7 +146,9 @@ export function createNumericExecutor(
     dispatch(req, call);
     const sent = settled(req, transport.request(bytes));
     const reply = decodeDbReply(await sent, deriveGrantExpectations(batch));
-    if (reply['kind'] === 'error' || reply['kind'] === 'as_of_visibility_timeout') throw responseError(reply);
+    if (reply['kind'] === 'error' || reply['kind'] === 'as_of_visibility_timeout') {
+      throw refusedRequest(responseError(reply), req, reply);
+    }
     return reply;
   };
 

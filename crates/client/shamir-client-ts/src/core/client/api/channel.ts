@@ -31,7 +31,7 @@ import { deriveGrantExpectations, decodeDbReply } from '../../support/wire-dict/
 import type { GrantExpectation } from '../../support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
 import { toPushEnvelope, type SubscriptionRouter } from '../subscription-router.js';
 import { abortable, type Call } from './abort.js';
-import { isRepeatable } from './repeatable.js';
+import { isRepeatable, refusedRequest } from './repeatable.js';
 import { requestDeadline } from './deadline.js';
 
 /** Options of one call. */
@@ -63,6 +63,7 @@ interface PendingRequest {
   expectedResponse?: ExpectedResponse;
   expectedGrants?: ReadonlyMap<string, GrantExpectation>;
   timer?: ReturnType<typeof setTimeout>;
+  request: object;
   /** A repeat after a lost reply changes nothing. */
   repeatable: boolean;
   sent: boolean;
@@ -189,7 +190,9 @@ export class RequestChannel {
     return new Promise<Reply>((resolve, reject) => {
       // Register BEFORE sending to avoid missing a fast response.
       const expectedGrants = deriveGrantExpectations((req as { batch?: object }).batch ?? {});
-      const slot: PendingRequest = { resolve, reject, expectedResponse, expectedGrants, repeatable, sent: false };
+      const slot: PendingRequest = {
+        resolve, reject, expectedResponse, expectedGrants, request: req, repeatable, sent: false,
+      };
       this.pending.set(rid, slot);
       call.drop = (error) => {
         if (this.pending.get(rid) !== slot) return;
@@ -381,7 +384,7 @@ export class RequestChannel {
           waiter,
         ));
       } else {
-        waiter.reject(responseError(dbResponse));
+        waiter.reject(refusedRequest(responseError(dbResponse), waiter.request, dbResponse));
       }
       return;
     }

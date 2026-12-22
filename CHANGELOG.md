@@ -16,6 +16,19 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A partly applied batch is no longer reported as safe to repeat (breaking)
+- Fixed: a batch that is not transactional commits each operation on its own
+  but answers one error. Every client called that error by its code alone, so
+  `[insert, rename table]` refused with `tx_conflict` was retryable and the
+  insert ran twice. Such a refusal of a batch with a write is now unknown and
+  not retryable, unless the code is given only before anything ran.
+- `result_too_large`, `cancelled`, `wal_durability` and
+  `schema_migration_in_doubt` on a write are unknown outcomes.
+- REST: `408`, `429` and `503` leave a write unknown unless the pinned server
+  itself answered; a proxy can give them after it forwarded the request.
+- Rust (breaking): `ClientError::Db` and `AsOfVisibilityTimeout` have an
+  `outcome` member.
+
 ### Logical dump and writes during shutdown
 - A logical dump carries a table's buffer configuration whole. A table with a
   non-default `max_bytes`, `max_entries` or flush setting no longer makes the

@@ -16,12 +16,13 @@ import {
   RestHttpError,
   RestUnknownOutcomeError,
   ShamirDbError,
+  TRANSIENT_STATUSES,
 } from '../../support/errors.js';
 import { responseError } from '../../visibility/errors.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../scram.js';
 import { RestClient, type RestFetch } from './client.js';
 import { requestDeadline } from '../../client/api/deadline.js';
-import { isRepeatable } from '../../client/api/repeatable.js';
+import { isRepeatable, refusedRequest } from '../../client/api/repeatable.js';
 import { REST_NONCE_BYTES, restAudienceForAuthority } from './proof.js';
 
 type Reply = Record<string, unknown>;
@@ -90,6 +91,8 @@ export class RestSession {
   readonly #client: RestClient;
   /** The caller's deadline, if any. */
   readonly #requestTimeoutMs: number | undefined;
+  /** Whoever answers holds the certificate the connection names: not a proxy. */
+  readonly #pinned: boolean;
   /** The `host[:port]` requests are sent to. */
   readonly authority: string;
   /** Absolute session expiry (unix nanoseconds). */
@@ -101,7 +104,9 @@ export class RestSession {
     requestTimeoutMs: number | undefined,
     authority: string,
     expiresAtNs: bigint,
+    pinned: boolean,
   ) {
+    this.#pinned = pinned;
     this.#host = host;
     this.#client = client;
     this.#requestTimeoutMs = requestTimeoutMs;
@@ -121,7 +126,8 @@ export class RestSession {
       'rest_session_opened',
     );
     const certificate = bytes32(opened['certificate_sha256'], 'certificate hash');
-    const fetch = options.fetch ?? host.platform.restFetch?.(certificate);
+    const pinnedFetch = options.fetch === undefined ? host.platform.restFetch?.(certificate) : undefined;
+    const fetch = options.fetch ?? pinnedFetch;
     const requestTimeoutMs = options.requestTimeoutMs ?? host.requestTimeoutMs;
     const client = new RestClient({
       platform: host.platform,
@@ -137,7 +143,7 @@ export class RestSession {
       ...(requestTimeoutMs !== undefined ? { requestTimeoutMs } : {}),
     });
     const expiresAtNs = u64(opened['expires_at_ns'], 'expiry');
-    return new RestSession(host, client, requestTimeoutMs, authority, expiresAtNs);
+    return new RestSession(host, client, requestTimeoutMs, authority, expiresAtNs, pinnedFetch !== undefined);
   }
 
   /** `GET /shamir/v1/ping`. */
@@ -166,14 +172,15 @@ export class RestSession {
       });
     });
     const reply = await carried.catch((error: unknown) => {
+      const refused = this.#pinned && error instanceof RestHttpError && TRANSIENT_STATUSES.has(error.status);
       if ((error instanceof RestUnknownOutcomeError || error instanceof RestHttpError)
-        && isRepeatable(request as Reply)) {
+        && (refused || isRepeatable(request as Reply))) {
         error.unknownOutcome = false;
       }
       throw error;
     });
     if (reply['kind'] === 'error' || reply['kind'] === 'as_of_visibility_timeout') {
-      throw responseError(reply);
+      throw refusedRequest(responseError(reply), request, reply);
     }
     return reply;
   }

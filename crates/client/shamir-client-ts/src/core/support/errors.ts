@@ -391,6 +391,11 @@ export class ShamirDbError extends Error {
   readonly clientAction: FaultClientAction | undefined;
   /** Per-field refusals of a refused write; empty for any other error. */
   readonly faults: readonly FieldFault[];
+  /**
+   * `true` where the refused request is known to leave writes behind, such as
+   * a batch that applies operation by operation; then `retryable` is `false`.
+   */
+  declare readonly unknownOutcome?: boolean;
 
   constructor(code: string, detail: string, faults: readonly FieldFault[] = []) {
     super(`db error [${code}]: ${detail}`);
@@ -503,6 +508,8 @@ export class ShamirAbortError extends Error {
 /** Fault codes after which a write may or may not be applied (as in the Rust SDK). */
 const UNKNOWN_OUTCOME_CODES: ReadonlySet<string> = new Set([
   'wal_outcome_unknown',
+  'wal_durability',
+  'schema_migration_in_doubt',
   'internal',
   'timeout',
   'schema_migration_postcondition_failed',
@@ -709,22 +716,27 @@ export class RestNonceReuseError extends Error {
 
 /** The statuses the REST listener answers with before it dispatches anything. */
 const REFUSED_STATUSES: ReadonlySet<number> = new Set([
-  400, 401, 403, 404, 405, 408, 411, 413, 415, 429, 431, 503,
+  400, 401, 403, 404, 405, 411, 413, 415, 431,
 ]);
+
+/**
+ * Refusals that pass by themselves. A proxy can give them after it forwarded
+ * the request, so by the status alone a write is not known to be refused.
+ */
+export const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([408, 429, 503]);
 
 /**
  * The REST endpoint answered with a non-200 status (or a network failure on
  * `ping`, status `0` / code `network_error`). `retryable` is `true` only for
- * `408`/`429`/`503`; the client itself never retries.
+ * `408`/`429`/`503` with a known outcome; the client itself never retries.
  */
 export class RestHttpError extends Error {
   readonly status: number;
   readonly code: string;
-  readonly retryable: boolean;
   /**
-   * The request may have been applied: a `500` does not prove it was not.
-   * `false` for a refusal before dispatch and for a request that changes
-   * nothing.
+   * The request may have been applied: a `500` does not prove it was not, nor
+   * do `408`/`429`/`503` from anything but the pinned server. `false` for a
+   * refusal before dispatch and for a request that changes nothing.
    */
   unknownOutcome: boolean;
 
@@ -733,9 +745,12 @@ export class RestHttpError extends Error {
     this.name = 'RestHttpError';
     this.status = status;
     this.code = code;
-    this.retryable = status === 408 || status === 429 || status === 503;
     this.unknownOutcome = status !== 0 && !REFUSED_STATUSES.has(status);
     Object.setPrototypeOf(this, RestHttpError.prototype);
+  }
+
+  get retryable(): boolean {
+    return TRANSIENT_STATUSES.has(this.status) && !this.unknownOutcome;
   }
 }
 

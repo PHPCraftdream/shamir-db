@@ -9,6 +9,7 @@ mod extract;
 mod reconcile;
 
 pub use alias_receipt::AliasReceipt;
+pub(crate) use client_action::Refusal;
 pub use client_action::{ClientAction, LostOutcome};
 // Production caller: the VIS-5a `Client::wait_for_visibility` delegates here.
 pub(crate) use client_ops::wait_for_visibility_via;
