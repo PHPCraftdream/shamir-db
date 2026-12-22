@@ -31,6 +31,7 @@ mod bootstrap_stdin;
 #[path = "../shell/mod.rs"]
 mod shell;
 
+use shamir_types::core::own_frame::on_heap;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
@@ -190,7 +191,8 @@ fn run_main() -> anyhow::Result<u8> {
     // panicking owner never consumes it), so the OS keeps the lock until the
     // process exits.
     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        rt.block_on(run_async(cli))
+        // The Windows main thread has 1 MiB: build the server future apart.
+        rt.block_on(on_heap(|| run_async(cli)))
     })) {
         Ok(result) => result,
         Err(_panic) => {
@@ -373,9 +375,9 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
     match cli.command {
         Some(Subcmd::LogicalExport(args)) => {
             let cancel = tokio_util::sync::CancellationToken::new();
-            let operation =
-                shamir_server::logical_dump::export(&config.data_dir, &args, cancel.clone());
-            tokio::pin!(operation);
+            let mut operation = on_heap(|| {
+                shamir_server::logical_dump::export(&config.data_dir, &args, cancel.clone())
+            });
             let report = tokio::select! {
                 result = &mut operation => result?,
                 signal = tokio::signal::ctrl_c() => {
@@ -393,8 +395,8 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
         }
         Some(Subcmd::LogicalImport(args)) => {
             let cancel = tokio_util::sync::CancellationToken::new();
-            let operation = shamir_server::logical_import::import(args, cancel.clone());
-            tokio::pin!(operation);
+            let mut operation =
+                on_heap(|| shamir_server::logical_import::import(args, cancel.clone()));
             let report = tokio::select! {
                 result = &mut operation => result?,
                 signal = tokio::signal::ctrl_c() => {
@@ -419,8 +421,10 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             return Ok((0, false));
         }
         Some(Subcmd::ReplicationSeedExport { db, repo, out }) => {
-            let digest =
-                shamir_server::replication_seed::export(&config.data_dir, &db, &repo, &out).await?;
+            let digest = on_heap(|| {
+                shamir_server::replication_seed::export(&config.data_dir, &db, &repo, &out)
+            })
+            .await?;
             println!("manifest sha256: {digest}");
             return Ok((0, false));
         }
@@ -431,14 +435,16 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             manifest_digest,
             subscription,
         }) => {
-            let receipt = shamir_server::replication_seed::install_subscription(
-                &config.data_dir,
-                &db,
-                &repo,
-                &artifact,
-                &manifest_digest,
-                &subscription,
-            )
+            let receipt = on_heap(|| {
+                shamir_server::replication_seed::install_subscription(
+                    &config.data_dir,
+                    &db,
+                    &repo,
+                    &artifact,
+                    &manifest_digest,
+                    &subscription,
+                )
+            })
             .await?;
             println!("installed manifest sha256: {}", receipt.artifact_digest);
             return Ok((0, false));
@@ -550,7 +556,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
                 user,
                 password,
             };
-            shamir_server::access_tree::run(&config, &args).await?;
+            on_heap(|| shamir_server::access_tree::run(&config, &args)).await?;
             return Ok((0, false));
         }
         Some(Subcmd::Service { action }) => {
@@ -583,7 +589,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
                 pretty,
                 json,
             };
-            shamir_server::doctor::run(&config, &args).await?;
+            on_heap(|| shamir_server::doctor::run(&config, &args)).await?;
             return Ok((0, false));
         }
         Some(Subcmd::FormatMigrate(_)) => {
@@ -654,12 +660,14 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
     // exit. The runtime is dropped normally after `serve` returned — which is
     // why `serve` waits for the scheduled-backup worker and keeps the
     // single-instance data-directory lock until that worker finished.
-    shamir_server::runtime::serve(
-        config,
-        bootstrap,
-        shamir_server::runtime::foreground_shutdown(),
-        shamir_server::runtime::notify_ready,
-    )
+    on_heap(|| {
+        shamir_server::runtime::serve(
+            config,
+            bootstrap,
+            shamir_server::runtime::foreground_shutdown(),
+            shamir_server::runtime::notify_ready,
+        )
+    })
     .await
     // The bool is the report's abnormality, surfaced for the bounded runtime
     // shutdown decision in `main`.

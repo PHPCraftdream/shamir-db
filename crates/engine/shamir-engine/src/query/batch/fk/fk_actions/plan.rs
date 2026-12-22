@@ -4,6 +4,7 @@ use futures::StreamExt;
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::batch::BatchError;
 use shamir_query_types::filter::Filter;
+use shamir_types::core::own_frame::on_heap;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
@@ -169,19 +170,21 @@ pub(crate) async fn plan_cascade(
     let mut visited: shamir_collections::TFxSet<String> = shamir_collections::TFxSet::default();
     let mut dedup = MutationDedup::new();
 
-    plan_cascade_recursive(
-        resolver,
-        parent_table_ref,
-        parent_table,
-        delete_where,
-        ctx,
-        alias,
-        0,
-        &mut mutations,
-        &mut dedup,
-        &mut visited,
-        tx,
-    )
+    on_heap(|| {
+        plan_cascade_recursive(
+            resolver,
+            parent_table_ref,
+            parent_table,
+            delete_where,
+            ctx,
+            alias,
+            0,
+            &mut mutations,
+            &mut dedup,
+            &mut visited,
+            tx,
+        )
+    })
     .await?;
 
     Ok(CascadePlan { mutations })
@@ -500,18 +503,21 @@ async fn plan_cascade_recursive(
             // Build a filter that matches the cascaded rows by their IDs.
             // We use the table's primary key — but we don't know its name.
             // Instead, we pass the specific IDs via a dedicated path.
-            Box::pin(plan_cascade_for_ids(
-                resolver,
-                &TableRef::with_repo(&parent_table_ref.repo, &child_name),
-                &child_table,
-                &cascade_ids,
-                alias,
-                depth + 1,
-                mutations,
-                dedup,
-                path_guard.visited_mut(),
-                tx,
-            ))
+            let next = TableRef::with_repo(&parent_table_ref.repo, &child_name);
+            on_heap(|| {
+                plan_cascade_for_ids(
+                    resolver,
+                    &next,
+                    &child_table,
+                    &cascade_ids,
+                    alias,
+                    depth + 1,
+                    mutations,
+                    dedup,
+                    path_guard.visited_mut(),
+                    tx,
+                )
+            })
             .await?;
         }
     }
@@ -794,18 +800,21 @@ async fn plan_cascade_for_ids(
 
         // Recurse deeper if there are cascaded grandchildren.
         if !gc_cascade_ids.is_empty() {
-            Box::pin(plan_cascade_for_ids(
-                resolver,
-                &TableRef::with_repo(&parent_table_ref.repo, &child_name),
-                &child_table,
-                &gc_cascade_ids,
-                alias,
-                depth + 1,
-                mutations,
-                dedup,
-                path_guard.visited_mut(),
-                tx,
-            ))
+            let next = TableRef::with_repo(&parent_table_ref.repo, &child_name);
+            on_heap(|| {
+                plan_cascade_for_ids(
+                    resolver,
+                    &next,
+                    &child_table,
+                    &gc_cascade_ids,
+                    alias,
+                    depth + 1,
+                    mutations,
+                    dedup,
+                    path_guard.visited_mut(),
+                    tx,
+                )
+            })
             .await?;
         }
     }

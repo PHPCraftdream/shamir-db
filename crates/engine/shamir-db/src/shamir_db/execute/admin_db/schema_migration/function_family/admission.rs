@@ -4,6 +4,7 @@ use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationFunctionDependencies, SchemaMigrationOp,
 };
 use shamir_query_types::admin::{CheckFunctionOp, CheckFunctionSpec};
+use shamir_types::core::own_frame::on_heap;
 
 use crate::access::{Action, Actor, ResourcePath};
 use crate::query::batch::{BatchError, BatchOp};
@@ -84,7 +85,7 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn authorize_
             continue;
         }
         if let Some(op) = family_batch_op(operation) {
-            if Box::pin(executor.shamir.admitted_by_rights(&executor.actor, &op)).await {
+            if on_heap(|| executor.shamir.admitted_by_rights(&executor.actor, &op)).await {
                 continue;
             }
         }
@@ -182,7 +183,7 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn preflight_
             _ => continue,
         };
         let op = BatchOp::CheckFunction(CheckFunctionOp { check_function });
-        Box::pin(execution::execute(executor, &op)).await?;
+        on_heap(|| execution::execute(executor, &op)).await?;
     }
     Ok(())
 }
@@ -192,11 +193,11 @@ async fn authorize(
     path: &ResourcePath,
     action: Action,
 ) -> Result<(), BatchError> {
-    Box::pin(
+    on_heap(|| {
         executor
             .shamir
-            .authorize_access(&executor.actor, path, action),
-    )
+            .authorize_access(&executor.actor, path, action)
+    })
     .await
     .map_err(|_| {
         coded(
@@ -223,12 +224,8 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn authorize_
             (ResourcePath::function(&op.drop_function), Action::Delete)
         }
         SchemaMigrationOp::RenameFunction(op) => {
-            Box::pin(authorize(
-                executor,
-                &ResourcePath::FunctionNamespace,
-                Action::Create,
-            ))
-            .await?;
+            on_heap(|| authorize(executor, &ResourcePath::FunctionNamespace, Action::Create))
+                .await?;
             (ResourcePath::function(&op.rename_function), Action::Write)
         }
         SchemaMigrationOp::AlterFunction(op) => {
@@ -246,7 +243,7 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn authorize_
         ),
         _ => return Ok(()),
     };
-    Box::pin(authorize(executor, &path, action)).await
+    on_heap(|| authorize(executor, &path, action)).await
 }
 
 /// For recovered function renames only, after journal and registration
@@ -257,20 +254,11 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn authorize_
     operation: &SchemaMigrationOp,
 ) -> Result<(), BatchError> {
     if let SchemaMigrationOp::RenameFunction(op) = operation {
-        Box::pin(authorize(
-            executor,
-            &ResourcePath::FunctionNamespace,
-            Action::Create,
-        ))
-        .await?;
-        Box::pin(authorize(
-            executor,
-            &ResourcePath::function(&op.to),
-            Action::Write,
-        ))
-        .await
+        on_heap(|| authorize(executor, &ResourcePath::FunctionNamespace, Action::Create)).await?;
+        let destination = ResourcePath::function(&op.to);
+        on_heap(|| authorize(executor, &destination, Action::Write)).await
     } else {
-        Box::pin(authorize_family_operation(executor, operation)).await
+        on_heap(|| authorize_family_operation(executor, operation)).await
     }
 }
 
@@ -286,9 +274,9 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn preflight_
     for edge in dependencies {
         for name in std::iter::once(&edge.function).chain(&edge.depends_on) {
             let path = ResourcePath::function(name);
-            Box::pin(authorize(executor, &path, Action::Read)).await?;
+            on_heap(|| authorize(executor, &path, Action::Read)).await?;
             if !matches!(
-                Box::pin(registration::function(executor, name)).await,
+                on_heap(|| registration::function(executor, name)).await,
                 Ok(Some(_))
             ) {
                 all_resolved = false;

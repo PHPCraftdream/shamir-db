@@ -429,15 +429,19 @@ async fn single_validator_multi_error() {
     assert!(response.is_err(), "multi-error insert should be rejected");
 
     let err_msg = response.unwrap_err().to_string();
-    // FK1 numeric fault display: two per-field entries, both code 6.
+    // Two per-field entries: "too_young" names no server code (6), "too_short"
+    // names one and keeps it (91).
     assert!(
         err_msg.contains("Validator rejected"),
         "expected the numeric validator rejection, got: {err_msg}"
     );
     assert_eq!(
-        err_msg.matches(": 6").count(),
-        2,
-        "expected both field faults with code 6, got: {err_msg}"
+        (
+            err_msg.matches(": 6").count(),
+            err_msg.matches(": 91").count()
+        ),
+        (1, 1),
+        "expected one field fault of each code, got: {err_msg}"
     );
 }
 
@@ -706,14 +710,18 @@ async fn collect_all_two_validators_both_codes_present() {
     );
 
     let err_msg = response.unwrap_err().to_string();
-    // FK1 numeric fault display: two per-field entries, both code 6.
+    // Two per-field entries: "too_young" names no server code (6), "too_short"
+    // names one and keeps it (91).
     assert!(
         err_msg.contains("Validator rejected"),
         "expected the numeric validator rejection, got: {err_msg}"
     );
     assert_eq!(
-        err_msg.matches(": 6").count(),
-        2,
-        "expected both field faults with code 6, got: {err_msg}"
+        (
+            err_msg.matches(": 6").count(),
+            err_msg.matches(": 91").count()
+        ),
+        (1, 1),
+        "expected one field fault of each code, got: {err_msg}"
     );
 }

@@ -7,6 +7,7 @@ use super::super::session::{
 };
 use crate::shell::commands::{AccessCommand, KeyCommand, PasswordChange, SessionCommand};
 use crate::shell::output::ShellError;
+use shamir_types::core::own_frame::on_heap;
 
 /// Fixed interactive confirmation prompt of every state change (stderr only;
 /// never argv-derived).
@@ -48,7 +49,9 @@ pub(super) fn keys_outcome(
     }
     let outcome =
         with_session(shell, mode, session, runtime, false, ctx).and_then(|(_, client)| {
-            runtime.block_on(guarded(action.execute(client, credential.as_ref())))
+            runtime.block_on(guarded(on_heap(|| {
+                action.execute(client, credential.as_ref())
+            })))
         });
     (id, Some(action.op()), outcome)
 }
@@ -78,7 +81,9 @@ pub(super) fn password_outcome(
     let outcome =
         with_session(shell, mode, session, runtime, false, ctx).and_then(|(_, client)| {
             let (old_password, new_password) = read_password_change(input, ctx)?;
-            runtime.block_on(guarded(action.execute(client, old_password, new_password)))
+            runtime.block_on(guarded(on_heap(|| {
+                action.execute(client, old_password, new_password)
+            })))
         });
     (id, Some(PasswordChange::OP), outcome)
 }
@@ -110,7 +115,7 @@ pub(super) fn session_outcome(
         return (id, Some(action.op()), Err(ShellError::Connection));
     };
     let outcome = runtime.block_on(guarded(async {
-        let (client, outcome) = action.execute(client).await;
+        let (client, outcome) = on_heap(|| action.execute(client)).await;
         Ok((client, outcome))
     }));
     let outcome = outcome.and_then(|(client, outcome)| {
@@ -150,7 +155,9 @@ pub(super) fn access_outcome(
     let outcome = with_session(shell, mode, session, runtime, routing_db_required, ctx).and_then(
         |(profile, client)| {
             let routing_db = profile.database.as_deref().ok_or(ShellError::Usage)?;
-            runtime.block_on(guarded(action.execute(client, Some(routing_db))))
+            runtime.block_on(guarded(on_heap(|| {
+                action.execute(client, Some(routing_db))
+            })))
         },
     );
     (id, Some(action.op()), outcome)

@@ -503,9 +503,19 @@ impl Query {
     }
 
     /// Backward-compatible alias kept for the many existing infallible call
-    /// sites. Panics only on a dictionary refusal or validation failure —
-    /// new code should prefer [`Query::build`].
+    /// sites; new code should prefer [`Query::build`].
+    ///
+    /// # Panics
+    ///
+    /// On a dictionary refusal or validation failure, and when the bound scope
+    /// declares a repository: a bare [`ReadQuery`] would drop that
+    /// declaration and a server would refuse its field ids. Register such a
+    /// query with [`crate::batch::Batch::try_query`].
     pub fn unwrap_build(self) -> ReadQuery {
+        assert!(
+            self.conds.scope.scope_tables().is_empty(),
+            "unwrap_build drops the query's dictionary scope: use Batch::try_query"
+        );
         self.build().expect("query build")
     }
 

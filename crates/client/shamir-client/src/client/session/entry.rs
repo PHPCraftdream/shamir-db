@@ -28,6 +28,7 @@ use shamir_connect::server::family::reconnect::{
     verify_reconnect_challenge, ReconnectChallenge,
 };
 use shamir_transport_tcp::framing::{read_frame, write_frame, FrameError, MAX_FRAME_SIZE_DEFAULT};
+use shamir_types::core::own_frame::on_heap;
 
 use crate::client::handshake::{
     fresh_client_nonce, run_key_login, run_scram, CredentialKey, KeyLoginOutcome, KeyLoginRequest,
@@ -119,7 +120,7 @@ impl Client {
         let deadline = opts
             .handshake_timeout
             .map(|d| tokio::time::Instant::now() + d);
-        Self::connect_until(opts, budget, deadline).await
+        on_heap(|| Self::connect_until(opts, budget, deadline)).await
     }
 
     /// [`Self::connect`] against an ABSOLUTE deadline shared by the caller, so
@@ -144,7 +145,7 @@ impl Client {
         // Phase tracking: the timeout error reports the stage the handshake
         // was ACTUALLY in when the deadline elapsed (never a guessed phase).
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
-        let fut = Self::handshake(opts, username, phase.clone());
+        let fut = on_heap(|| Self::handshake(opts, username, phase.clone()));
         match hs_deadline {
             None => fut.await,
             Some(dl) => tokio::time::timeout_at(dl, fut).await.map_err(|_| {
@@ -177,7 +178,7 @@ impl Client {
         // IP literal: no resolver involved.
         if let Ok(ip) = host.parse::<IpAddr>() {
             opts.addr = SocketAddr::new(ip, port);
-            return Self::connect_until(opts, budget, deadline).await;
+            return on_heap(|| Self::connect_until(opts, budget, deadline)).await;
         }
 
         let candidate = format!("{host}:{port}");
@@ -202,7 +203,7 @@ impl Client {
         let mut last: Option<ClientError> = None;
         for addr in addrs {
             opts.addr = addr;
-            match Self::connect_until(opts.clone(), budget, deadline).await {
+            match on_heap(|| Self::connect_until(opts.clone(), budget, deadline)).await {
                 Ok(client) => return Ok(client),
                 // The server answered: show its pin instead of trying the next address.
                 Err(e @ ClientError::UnknownServer { .. }) => return Err(e),
@@ -220,29 +221,33 @@ impl Client {
         username: NormalizedUsername,
         phase: Arc<AtomicU8>,
     ) -> Result<Self, ClientError> {
-        let mut dialed = dial_tcp_tls(
-            opts.addr,
-            &opts.server_name,
-            opts.connect_timeout,
-            Some(phase.as_ref()),
-        )
+        let mut dialed = on_heap(|| {
+            dial_tcp_tls(
+                opts.addr,
+                &opts.server_name,
+                opts.connect_timeout,
+                Some(phase.as_ref()),
+            )
+        })
         .await?;
         let account = username.as_str().to_owned();
 
-        let outcome = run_scram(
-            &mut dialed.read,
-            &mut dialed.write,
-            ScramRequest {
-                username,
-                binding: dialed.binding,
-                trusted_pin: opts.trusted_pin,
-                protocol_version: ProtocolVersion(2),
-                accept_new_host: opts.accept_new_host,
-                password: &opts.password,
-                origin: None,
-                phase: Some(phase.as_ref()),
-            },
-        )
+        let outcome = on_heap(|| {
+            run_scram(
+                &mut dialed.read,
+                &mut dialed.write,
+                ScramRequest {
+                    username,
+                    binding: dialed.binding,
+                    trusted_pin: opts.trusted_pin,
+                    protocol_version: ProtocolVersion(2),
+                    accept_new_host: opts.accept_new_host,
+                    password: &opts.password,
+                    origin: None,
+                    phase: Some(phase.as_ref()),
+                },
+            )
+        })
         .await?;
 
         Ok(Self::assemble(
@@ -264,23 +269,25 @@ impl Client {
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
 
         // ---- IPC connect (no TLS) ----
-        let mut dialed = dial_ipc(&opts.addr, opts.connect_timeout).await?;
+        let mut dialed = on_heap(|| dial_ipc(&opts.addr, opts.connect_timeout)).await?;
         let account = username.as_str().to_owned();
 
-        let outcome = run_scram(
-            &mut dialed.read,
-            &mut dialed.write,
-            ScramRequest {
-                username,
-                binding: dialed.binding,
-                trusted_pin: opts.trusted_pin,
-                protocol_version: ProtocolVersion(2),
-                accept_new_host: opts.accept_new_host,
-                password: &opts.password,
-                origin: None,
-                phase: None,
-            },
-        )
+        let outcome = on_heap(|| {
+            run_scram(
+                &mut dialed.read,
+                &mut dialed.write,
+                ScramRequest {
+                    username,
+                    binding: dialed.binding,
+                    trusted_pin: opts.trusted_pin,
+                    protocol_version: ProtocolVersion(2),
+                    accept_new_host: opts.accept_new_host,
+                    password: &opts.password,
+                    origin: None,
+                    phase: None,
+                },
+            )
+        })
         .await?;
 
         Ok(Self::assemble(
@@ -316,20 +323,22 @@ impl Client {
             holder,
             pinned_hash,
             server_identity_version,
-        } = run_key_login(
-            &mut dialed.read,
-            &mut dialed.write,
-            KeyLoginRequest {
-                username: account.clone(),
-                kid,
-                credential: &credential,
-                binding: dialed.binding,
-                trusted_pin,
-                canonical_authority,
-                origin: origin.clone(),
-                phase,
-            },
-        )
+        } = on_heap(|| {
+            run_key_login(
+                &mut dialed.read,
+                &mut dialed.write,
+                KeyLoginRequest {
+                    username: account.clone(),
+                    kid,
+                    credential: &credential,
+                    binding: dialed.binding,
+                    trusted_pin,
+                    canonical_authority,
+                    origin: origin.clone(),
+                    phase,
+                },
+            )
+        })
         .await?;
         Ok(Self::assemble(
             dialed.read,
@@ -370,7 +379,7 @@ impl Client {
             .handshake_timeout
             .map(|d| tokio::time::Instant::now() + d);
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
-        let fut = Self::handshake_key(opts, username, phase.clone());
+        let fut = on_heap(|| Self::handshake_key(opts, username, phase.clone()));
         match deadline {
             None => fut.await,
             Some(dl) => tokio::time::timeout_at(dl, fut).await.map_err(|_| {
@@ -387,27 +396,31 @@ impl Client {
         username: NormalizedUsername,
         phase: Arc<AtomicU8>,
     ) -> Result<Self, ClientError> {
-        let dialed = dial_tcp_tls(
-            opts.addr,
-            &opts.server_name,
-            opts.connect_timeout,
-            Some(phase.as_ref()),
-        )
+        let dialed = on_heap(|| {
+            dial_tcp_tls(
+                opts.addr,
+                &opts.server_name,
+                opts.connect_timeout,
+                Some(phase.as_ref()),
+            )
+        })
         .await?;
         let canonical_authority = opts.authority_to_sign();
-        Self::key_and_assemble(
-            dialed,
-            KeyLoginInputs {
-                username,
-                kid: opts.kid,
-                credential: opts.credential,
-                trusted_pin: opts.trusted_pin,
-                canonical_authority,
-                origin: opts.origin,
-                request_timeout: opts.request_timeout,
-            },
-            Some(phase.as_ref()),
-        )
+        on_heap(|| {
+            Self::key_and_assemble(
+                dialed,
+                KeyLoginInputs {
+                    username,
+                    kid: opts.kid,
+                    credential: opts.credential,
+                    trusted_pin: opts.trusted_pin,
+                    canonical_authority,
+                    origin: opts.origin,
+                    request_timeout: opts.request_timeout,
+                },
+                Some(phase.as_ref()),
+            )
+        })
         .await
     }
 
@@ -425,7 +438,7 @@ impl Client {
             .handshake_timeout
             .map(|d| tokio::time::Instant::now() + d);
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
-        let fut = Self::handshake_key_plain(opts, username, phase.clone());
+        let fut = on_heap(|| Self::handshake_key_plain(opts, username, phase.clone()));
         match deadline {
             None => fut.await,
             Some(dl) => tokio::time::timeout_at(dl, fut).await.map_err(|_| {
@@ -442,21 +455,23 @@ impl Client {
         username: NormalizedUsername,
         phase: Arc<AtomicU8>,
     ) -> Result<Self, ClientError> {
-        let dialed = dial_tcp_plain(opts.addr, opts.connect_timeout).await?;
+        let dialed = on_heap(|| dial_tcp_plain(opts.addr, opts.connect_timeout)).await?;
         let canonical_authority = opts.authority_to_sign();
-        Self::key_and_assemble(
-            dialed,
-            KeyLoginInputs {
-                username,
-                kid: opts.kid,
-                credential: opts.credential,
-                trusted_pin: opts.trusted_pin,
-                canonical_authority,
-                origin: opts.origin,
-                request_timeout: opts.request_timeout,
-            },
-            Some(phase.as_ref()),
-        )
+        on_heap(|| {
+            Self::key_and_assemble(
+                dialed,
+                KeyLoginInputs {
+                    username,
+                    kid: opts.kid,
+                    credential: opts.credential,
+                    trusted_pin: opts.trusted_pin,
+                    canonical_authority,
+                    origin: opts.origin,
+                    request_timeout: opts.request_timeout,
+                },
+                Some(phase.as_ref()),
+            )
+        })
         .await
     }
 
@@ -465,26 +480,28 @@ impl Client {
     pub async fn connect_key_local(opts: KeyLocalOptions) -> Result<Self, ClientError> {
         let username = NormalizedUsername::from_raw(&opts.username)
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
-        let dialed = dial_ipc(&opts.addr, opts.connect_timeout).await?;
+        let dialed = on_heap(|| dial_ipc(&opts.addr, opts.connect_timeout)).await?;
         // The server's default authority of a local listener is its endpoint.
         let canonical_authority = if opts.canonical_authority.is_empty() {
             opts.addr.clone()
         } else {
             opts.canonical_authority
         };
-        Self::key_and_assemble(
-            dialed,
-            KeyLoginInputs {
-                username,
-                kid: opts.kid,
-                credential: opts.credential,
-                trusted_pin: opts.trusted_pin,
-                canonical_authority,
-                origin: opts.origin,
-                request_timeout: opts.request_timeout,
-            },
-            None,
-        )
+        on_heap(|| {
+            Self::key_and_assemble(
+                dialed,
+                KeyLoginInputs {
+                    username,
+                    kid: opts.kid,
+                    credential: opts.credential,
+                    trusted_pin: opts.trusted_pin,
+                    canonical_authority,
+                    origin: opts.origin,
+                    request_timeout: opts.request_timeout,
+                },
+                None,
+            )
+        })
         .await
     }
 
@@ -691,21 +708,24 @@ impl Client {
             .map(|d| tokio::time::Instant::now() + d);
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let fut = async {
-            let mut dialed = dial_tcp_tls(
-                opts.addr,
-                &opts.server_name,
-                opts.connect_timeout,
-                Some(phase.as_ref()),
-            )
+            let mut dialed = on_heap(|| {
+                dial_tcp_tls(
+                    opts.addr,
+                    &opts.server_name,
+                    opts.connect_timeout,
+                    Some(phase.as_ref()),
+                )
+            })
             .await?;
-            let mut meta = self
-                .reconnect_exchange(
+            let mut meta = on_heap(|| {
+                self.reconnect_exchange(
                     &mut dialed.read,
                     &mut dialed.write,
                     dialed.binding,
                     Some(phase.as_ref()),
                 )
-                .await?;
+            })
+            .await?;
             meta.request_timeout = opts.request_timeout.or(self.request_timeout);
             Ok::<Self, ClientError>(Self::assemble(
                 dialed.read,
@@ -738,15 +758,16 @@ impl Client {
             .map(|d| tokio::time::Instant::now() + d);
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let fut = async {
-            let mut dialed = dial_tcp_plain(opts.addr, opts.connect_timeout).await?;
-            let mut meta = self
-                .reconnect_exchange(
+            let mut dialed = on_heap(|| dial_tcp_plain(opts.addr, opts.connect_timeout)).await?;
+            let mut meta = on_heap(|| {
+                self.reconnect_exchange(
                     &mut dialed.read,
                     &mut dialed.write,
                     dialed.binding,
                     Some(phase.as_ref()),
                 )
-                .await?;
+            })
+            .await?;
             meta.request_timeout = opts.request_timeout.or(self.request_timeout);
             Ok::<Self, ClientError>(Self::assemble(
                 dialed.read,
@@ -769,10 +790,11 @@ impl Client {
     /// Reconnect over local IPC (Unix domain socket / Windows Named Pipe).
     /// No TLS and no phase tracking — matching [`Client::connect_local`].
     pub async fn reconnect_local(&self, opts: ReconnectLocalOptions) -> Result<Self, ClientError> {
-        let mut dialed = dial_ipc(&opts.addr, opts.connect_timeout).await?;
-        let mut meta = self
-            .reconnect_exchange(&mut dialed.read, &mut dialed.write, dialed.binding, None)
-            .await?;
+        let mut dialed = on_heap(|| dial_ipc(&opts.addr, opts.connect_timeout)).await?;
+        let mut meta = on_heap(|| {
+            self.reconnect_exchange(&mut dialed.read, &mut dialed.write, dialed.binding, None)
+        })
+        .await?;
         meta.request_timeout = opts.request_timeout.or(self.request_timeout);
         Ok(Self::assemble(
             dialed.read,

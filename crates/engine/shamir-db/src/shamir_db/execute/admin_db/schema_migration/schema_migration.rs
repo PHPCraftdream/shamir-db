@@ -18,6 +18,7 @@ use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationChecksumValidation, SchemaMigrationErrorCode, SchemaMigrationInFlight,
     SchemaMigrationStatusRequest, SchemaMigrationStatusResult, SchemaMigrationTarget,
 };
+use shamir_types::core::own_frame::on_heap;
 
 use crate::access::{Action, ResourcePath};
 use crate::query::batch::{BatchError, BatchOp};
@@ -38,25 +39,20 @@ impl ShamirAdminExecutor {
         };
         match op {
             SchemaMigrationAdminOp::ApplicationSchemaStatus(request) => {
-                self.authorize_database_read().await?;
-                self.status_result(request).await
+                on_heap(|| self.authorize_database_read()).await?;
+                on_heap(|| self.status_result(request)).await
             }
             SchemaMigrationAdminOp::ApplicationSchemaPlan(request) => {
-                super::plan::authorize_database_manage(self).await?;
-                // Box::pin keeps the plan future out of this dispatcher's
-                // own stack frame (Windows debug-build overflow, 2026-11-17).
-                Box::pin(super::plan::plan_application_schema(self, request)).await
+                on_heap(|| super::plan::authorize_database_manage(self)).await?;
+                on_heap(|| super::plan::plan_application_schema(self, request)).await
             }
             SchemaMigrationAdminOp::ApplyApplicationSchemaMigration(request) => {
                 // §5.2 admission order starts with `Manage` on the database
                 // through the normal access path; everything else (identity,
                 // checksum, predecessor, fence, preflights) holds inside the
-                // apply handler before any effect. Box::pin keeps the apply
-                // future — which awaits many DDL handlers — out of this
-                // dispatcher's own stack frame (same Windows debug-build
-                // overflow mechanism as the plan arm).
-                super::plan::authorize_database_manage(self).await?;
-                Box::pin(super::apply::apply_application_schema(self, request)).await
+                // apply handler before any effect.
+                on_heap(|| super::plan::authorize_database_manage(self)).await?;
+                on_heap(|| super::apply::apply_application_schema(self, request)).await
             }
         }
     }

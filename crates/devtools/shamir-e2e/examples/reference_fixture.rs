@@ -343,26 +343,29 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
     );
     // `create_table` stores the schema at version 0; each `set_table_schema`
     // bumps it by one. The compatibility test expects basic >= 1, versioned > 1.
-    batch.set_table_schema(
+    batch.set_table_schema_scoped(
         "bump-basic",
         ddl::set_table_schema(BASIC_TABLE)
             .repo(REPO)
             .rules(basic_rules.iter().cloned())
             .expected_version(0),
+        scope,
     );
-    batch.set_table_schema(
+    batch.set_table_schema_scoped(
         "bump-versioned-1",
         ddl::set_table_schema(VERSIONED_TABLE)
             .repo(REPO)
             .rules(versioned_rules[..2].iter().cloned())
             .expected_version(0),
+        scope,
     );
-    batch.set_table_schema(
+    batch.set_table_schema_scoped(
         "bump-versioned-2",
         ddl::set_table_schema(VERSIONED_TABLE)
             .repo(REPO)
             .rules(versioned_rules.iter().cloned())
             .expected_version(1),
+        scope,
     );
     execute(client, batch, "table DDL").await?;
 
@@ -417,6 +420,8 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
     use ddl::{Metric, Quantization, Tokenizer};
     let mut batch = Batch::new();
     batch.id(3);
+    // The typed index constructors lower here, so declare what they lower through.
+    batch.scope_auto(dict.as_ref());
     batch.create_index(
         "idx-hash",
         ddl::create_index("ref_hash_idx", BASIC_TABLE)

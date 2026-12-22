@@ -25,6 +25,7 @@ use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationPlannedOperation, SchemaMigrationPredecessor, SchemaMigrationRecoveryAdvice,
     SchemaMigrationSubmission, SchemaMigrationWarning,
 };
+use shamir_types::core::own_frame::on_heap;
 
 use crate::access::{Action, Actor, ResourcePath};
 use crate::query::admin::FieldRuleDto;
@@ -224,18 +225,14 @@ pub(in crate::shamir_db::execute) async fn plan_application_schema(
     let dictionaries = live_dictionaries(&executor.shamir, &executor.db_name, &repos).await;
     let next = validate_submissions(&history, request, predecessor.ordinal, &dictionaries)?;
     // Only the planned migration counts; the applied prefix is not re-run.
-    Box::pin(authorize_superuser_operations(executor, &next.operations)).await?;
+    on_heap(|| authorize_superuser_operations(executor, &next.operations)).await?;
     for operation in &next.operations {
         validate_binding_scope(&executor.db_name, operation)?;
     }
-    Box::pin(authorize_schema_rule_operations(executor, &next.operations)).await?;
-    Box::pin(preflight_checks(executor, &next.operations)).await?;
-    let dependencies_resolved = Box::pin(preflight_dependencies(
-        executor,
-        &next.function_dependencies,
-        false,
-    ))
-    .await?;
+    on_heap(|| authorize_schema_rule_operations(executor, &next.operations)).await?;
+    on_heap(|| preflight_checks(executor, &next.operations)).await?;
+    let dependencies_resolved =
+        on_heap(|| preflight_dependencies(executor, &next.function_dependencies, false)).await?;
     let result = plan_result(
         request.protocol_version,
         &predecessor,

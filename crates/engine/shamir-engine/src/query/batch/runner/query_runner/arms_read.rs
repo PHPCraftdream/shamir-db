@@ -4,6 +4,7 @@ use shamir_query_types::batch::{ResultEncoding, TransactionStatus};
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{OpSlot, RefStep};
 use shamir_types::access::{trace_access, Action};
+use shamir_types::core::own_frame::on_heap;
 
 use super::runner::{DataArm, QueryRunner};
 
@@ -132,9 +133,10 @@ impl<'a> QueryRunner<'a> {
         };
         let inner_results = match self.tx.as_deref_mut() {
             Some(tx) => {
-                let mut plan = plan_and_validate_batch(&sub.batch, self.resolver, self.scope)
-                    .await
-                    .map_err(wrap_sub_batch_err)?;
+                let mut plan =
+                    on_heap(|| plan_and_validate_batch(&sub.batch, self.resolver, self.scope))
+                        .await
+                        .map_err(wrap_sub_batch_err)?;
                 run_nested_body_in_outer_tx(
                     &sub.batch,
                     &mut plan,
@@ -388,9 +390,10 @@ impl<'a> QueryRunner<'a> {
                     code: e.code().map(str::to_owned),
                 },
             };
-            let mut plan = plan_and_validate_batch(&fe.batch, self.resolver, self.scope)
-                .await
-                .map_err(wrap_for_each_body_err)?;
+            let mut plan =
+                on_heap(|| plan_and_validate_batch(&fe.batch, self.resolver, self.scope))
+                    .await
+                    .map_err(wrap_for_each_body_err)?;
 
             // KNOWN LIMIT (task #2007 5g): with the engine result meter ON, a cap
             // below the ForEach container shell (`ResultSize::SHELL` + empty result)
@@ -619,15 +622,10 @@ impl<'a> QueryRunner<'a> {
             .with_read_visibility_scope(self.scope);
         let result = match self.tx.as_deref() {
             Some(tx) => {
-                table
-                    .read_tx_with_encoding(query, &ctx, Some(tx), ResultEncoding::Id)
+                on_heap(|| table.read_tx_with_encoding(query, &ctx, Some(tx), ResultEncoding::Id))
                     .await
             }
-            None => {
-                table
-                    .read_with_encoding(query, &ctx, ResultEncoding::Id)
-                    .await
-            }
+            None => on_heap(|| table.read_with_encoding(query, &ctx, ResultEncoding::Id)).await,
         }
         .map_err(|e| {
             if crate::query::batch::exec_scope::is_request_cancelled(&e) {

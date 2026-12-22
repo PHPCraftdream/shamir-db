@@ -13,6 +13,7 @@
 //! HMAC refusal; these fingerprints are not authorization proofs.
 
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationOp;
+use shamir_types::core::own_frame::on_heap;
 
 #[cfg(test)]
 use crate::access::Actor;
@@ -35,32 +36,33 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn capture_in
     executor: &ShamirAdminExecutor,
     operation: &SchemaMigrationOp,
 ) -> Result<String, BatchError> {
-    Box::pin(admission::authorize_family_operation(executor, operation)).await?;
+    on_heap(|| admission::authorize_family_operation(executor, operation)).await?;
     match operation {
         SchemaMigrationOp::CreateFunction(op) => {
-            absent_intent(Box::pin(registration::function(executor, &op.create_function)).await?)
+            absent_intent(on_heap(|| registration::function(executor, &op.create_function)).await?)
         }
-        SchemaMigrationOp::CreateValidator(op) => {
-            absent_intent(Box::pin(registration::validator(executor, &op.create_validator)).await?)
-        }
+        SchemaMigrationOp::CreateValidator(op) => absent_intent(
+            on_heap(|| registration::validator(executor, &op.create_validator)).await?,
+        ),
         SchemaMigrationOp::DropFunction(op) => {
-            source_intent(Box::pin(registration::function(executor, &op.drop_function)).await?)
+            source_intent(on_heap(|| registration::function(executor, &op.drop_function)).await?)
         }
         SchemaMigrationOp::DropValidator(op) => {
-            source_intent(Box::pin(registration::validator(executor, &op.drop_validator)).await?)
+            source_intent(on_heap(|| registration::validator(executor, &op.drop_validator)).await?)
         }
         SchemaMigrationOp::RenameFunction(op) => {
-            let source = Box::pin(registration::function(executor, &op.rename_function)).await?;
-            let destination = Box::pin(registration::function(executor, &op.to)).await?;
+            let source = on_heap(|| registration::function(executor, &op.rename_function)).await?;
+            let destination = on_heap(|| registration::function(executor, &op.to)).await?;
             rename_intent(source, destination)
         }
         SchemaMigrationOp::RenameValidator(op) => {
-            let source = Box::pin(registration::validator(executor, &op.rename_validator)).await?;
-            let destination = Box::pin(registration::validator(executor, &op.to)).await?;
+            let source =
+                on_heap(|| registration::validator(executor, &op.rename_validator)).await?;
+            let destination = on_heap(|| registration::validator(executor, &op.to)).await?;
             rename_intent(source, destination)
         }
         SchemaMigrationOp::AlterFunction(op) => {
-            let prior = Box::pin(registration::function(executor, &op.alter_function))
+            let prior = on_heap(|| registration::function(executor, &op.alter_function))
                 .await?
                 .ok_or_else(|| failed("alter source registration is absent"))?;
             let previous = prior
@@ -71,7 +73,7 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn capture_in
         }
         SchemaMigrationOp::CheckFunction(_) => Ok(NO_EFFECT.into()),
         SchemaMigrationOp::BindValidator(_) | SchemaMigrationOp::UnbindValidator(_) => {
-            Box::pin(binding::capture_intent(executor, operation)).await
+            on_heap(|| binding::capture_intent(executor, operation)).await
         }
         _ => Err(failed("not a function-family operation")),
     }
@@ -84,15 +86,15 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn verify(
 ) -> Result<String, BatchError> {
     match operation {
         SchemaMigrationOp::BindValidator(_) | SchemaMigrationOp::UnbindValidator(_) => {
-            Box::pin(admission::authorize_family_operation(executor, operation)).await?;
-            Box::pin(binding::verify(executor, operation, intent)).await
+            on_heap(|| admission::authorize_family_operation(executor, operation)).await?;
+            on_heap(|| binding::verify(executor, operation, intent)).await
         }
         SchemaMigrationOp::CheckFunction(_) => {
-            Box::pin(admission::authorize_family_operation(executor, operation)).await?;
+            on_heap(|| admission::authorize_family_operation(executor, operation)).await?;
             require_intent(intent, NO_EFFECT)?;
             Ok(NO_EFFECT.into())
         }
-        _ => Box::pin(reconcile(executor, operation, intent))
+        _ => on_heap(|| reconcile(executor, operation, intent))
             .await?
             .ok_or_else(|| failed("registration still has the intent pre-state")),
     }
@@ -103,44 +105,45 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn reconcile(
     operation: &SchemaMigrationOp,
     intent: Option<&str>,
 ) -> Result<Option<String>, BatchError> {
-    Box::pin(admission::authorize_family_operation(executor, operation)).await?;
+    on_heap(|| admission::authorize_family_operation(executor, operation)).await?;
     match operation {
         SchemaMigrationOp::CreateFunction(op) => {
             require_intent(intent, ABSENT)?;
             classify_create(
-                Box::pin(registration::function(executor, &op.create_function)).await?,
+                on_heap(|| registration::function(executor, &op.create_function)).await?,
                 |current| current.matches_function(op),
             )
         }
         SchemaMigrationOp::CreateValidator(op) => {
             require_intent(intent, ABSENT)?;
             classify_create(
-                Box::pin(registration::validator(executor, &op.create_validator)).await?,
+                on_heap(|| registration::validator(executor, &op.create_validator)).await?,
                 |current| current.matches_validator(op),
             )
         }
         SchemaMigrationOp::DropFunction(op) => classify_drop(
             fingerprint_intent(intent, "")?,
-            Box::pin(registration::function(executor, &op.drop_function)).await?,
+            on_heap(|| registration::function(executor, &op.drop_function)).await?,
         ),
         SchemaMigrationOp::DropValidator(op) => classify_drop(
             fingerprint_intent(intent, "")?,
-            Box::pin(registration::validator(executor, &op.drop_validator)).await?,
+            on_heap(|| registration::validator(executor, &op.drop_validator)).await?,
         ),
         SchemaMigrationOp::RenameFunction(op) => {
             // Gate diagnostics on both endpoints. An absent endpoint has open
             // default metadata, not proof of authority: completion requires the
             // exact destination, and replay rechecks the actual source ACL.
-            Box::pin(admission::authorize_proven_rename(executor, operation)).await?;
+            on_heap(|| admission::authorize_proven_rename(executor, operation)).await?;
             let expected = fingerprint_intent(intent, DESTINATION_ABSENT)?;
-            let source = Box::pin(registration::function(executor, &op.rename_function)).await?;
-            let destination = Box::pin(registration::function(executor, &op.to)).await?;
+            let source = on_heap(|| registration::function(executor, &op.rename_function)).await?;
+            let destination = on_heap(|| registration::function(executor, &op.to)).await?;
             classify_rename(expected, source, destination)
         }
         SchemaMigrationOp::RenameValidator(op) => {
             let expected = fingerprint_intent(intent, DESTINATION_ABSENT)?;
-            let source = Box::pin(registration::validator(executor, &op.rename_validator)).await?;
-            let destination = Box::pin(registration::validator(executor, &op.to)).await?;
+            let source =
+                on_heap(|| registration::validator(executor, &op.rename_validator)).await?;
+            let destination = on_heap(|| registration::validator(executor, &op.to)).await?;
             classify_rename(expected, source, destination)
         }
         SchemaMigrationOp::AlterFunction(op) => {
@@ -149,7 +152,7 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn reconcile(
                 .filter(|(_, mode)| matches!(*mode, "auto" | "now" | "never"))
                 .ok_or_else(|| failed("alter intent lacks a valid previous optimize mode"))?;
             let expected = fingerprint_intent(Some(invariant), "")?;
-            let current = Box::pin(registration::function(executor, &op.alter_function))
+            let current = on_heap(|| registration::function(executor, &op.alter_function))
                 .await?
                 .ok_or_else(|| failed("alter registration is absent"))?;
             if current.fingerprint_without_optimize()? != expected {
@@ -169,7 +172,7 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn reconcile(
             Ok(None)
         }
         SchemaMigrationOp::BindValidator(_) | SchemaMigrationOp::UnbindValidator(_) => {
-            Box::pin(binding::reconcile(executor, operation, intent)).await
+            on_heap(|| binding::reconcile(executor, operation, intent)).await
         }
         _ => Err(failed("not a function-family operation")),
     }
@@ -272,7 +275,7 @@ pub(in crate::shamir_db) async fn test_capture_intent(
         repo_admin_observer: None,
         pinned: Default::default(),
     };
-    Box::pin(capture_intent(&executor, operation)).await
+    on_heap(|| capture_intent(&executor, operation)).await
 }
 
 #[cfg(test)]
@@ -290,5 +293,5 @@ pub(in crate::shamir_db) async fn test_verify(
         repo_admin_observer: None,
         pinned: Default::default(),
     };
-    Box::pin(verify(&executor, operation, intent)).await
+    on_heap(|| verify(&executor, operation, intent)).await
 }

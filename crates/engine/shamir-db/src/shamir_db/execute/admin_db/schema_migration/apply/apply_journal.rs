@@ -8,6 +8,7 @@
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationApplyResult, SchemaMigrationMetadata,
 };
+use shamir_types::core::own_frame::on_heap;
 
 use crate::query::batch::BatchError;
 use crate::query::read::{QueryRecord, QueryResult};
@@ -48,10 +49,9 @@ pub(super) async fn append_step(
         context,
         ..
     } = journal;
-    executor
-        .shamir
-        .system_store()
-        .append_schema_migration_event(
+    let store = executor.shamir.system_store();
+    on_heap(|| {
+        store.append_schema_migration_event(
             *serving,
             *generation,
             (*metadata).clone(),
@@ -59,7 +59,8 @@ pub(super) async fn append_step(
             step,
             context,
         )
-        .await
+    })
+    .await
 }
 
 /// Best-effort durable `in_doubt` marker after an uncertain window, then the
@@ -71,16 +72,12 @@ pub(super) async fn record_in_doubt(
     index: u32,
     evidence: String,
 ) -> BatchError {
-    let _ = append_step(
-        executor,
-        journal,
-        SchemaMigrationStep {
-            kind: JournalEventKind::InDoubt,
-            operation_index: Some(index),
-            evidence: Some(evidence.clone()),
-        },
-    )
-    .await;
+    let step = SchemaMigrationStep {
+        kind: JournalEventKind::InDoubt,
+        operation_index: Some(index),
+        evidence: Some(evidence.clone()),
+    };
+    let _ = on_heap(|| append_step(executor, journal, step)).await;
     coded(
         "schema_migration_in_doubt",
         format!(
@@ -102,16 +99,12 @@ pub(super) async fn record_postcondition_failure(
     index: u32,
     evidence: String,
 ) -> BatchError {
-    let _ = append_step(
-        executor,
-        journal,
-        SchemaMigrationStep {
-            kind: JournalEventKind::InDoubt,
-            operation_index: Some(index),
-            evidence: Some(evidence.clone()),
-        },
-    )
-    .await;
+    let step = SchemaMigrationStep {
+        kind: JournalEventKind::InDoubt,
+        operation_index: Some(index),
+        evidence: Some(evidence.clone()),
+    };
+    let _ = on_heap(|| append_step(executor, journal, step)).await;
     coded(
         "schema_migration_postcondition_failed",
         format!(

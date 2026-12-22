@@ -1,6 +1,7 @@
 //! Exact table/index/schema-rule postconditions shared by apply and reconcile.
 
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationOp;
+use shamir_types::core::own_frame::on_heap;
 
 use crate::query::admin::FieldRuleDto;
 use crate::query::batch::BatchError;
@@ -138,14 +139,7 @@ pub(super) async fn verify_postcondition(
                     op.create_index, op.repo, op.table
                 )));
             }
-            if !Box::pin(index_exists(
-                executor,
-                &op.repo,
-                &op.table,
-                &op.create_index,
-            ))
-            .await
-            {
+            if !on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await {
                 return Err(failed(format!(
                     "create index '{}' on '{}/{}': index is absent after execution",
                     op.create_index, op.repo, op.table
@@ -157,7 +151,7 @@ pub(super) async fn verify_postcondition(
             ))
         }
         SchemaMigrationOp::DropIndex(op) => {
-            if Box::pin(index_exists(executor, &op.repo, &op.table, &op.drop_index)).await {
+            if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.drop_index)).await {
                 return Err(failed(format!(
                     "drop index '{}' on '{}/{}': index is still present after execution",
                     op.drop_index, op.repo, op.table
@@ -169,14 +163,8 @@ pub(super) async fn verify_postcondition(
             ))
         }
         SchemaMigrationOp::RenameIndex(op) => {
-            if Box::pin(index_exists(
-                executor,
-                &op.repo,
-                &op.table,
-                &op.rename_index,
-            ))
-            .await
-                || !Box::pin(index_exists(executor, &op.repo, &op.table, &op.to)).await
+            if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.rename_index)).await
+                || !on_heap(|| index_exists(executor, &op.repo, &op.table, &op.to)).await
             {
                 return Err(failed(format!(
                     "rename index '{}' → '{}' on '{}/{}': source present or destination absent",

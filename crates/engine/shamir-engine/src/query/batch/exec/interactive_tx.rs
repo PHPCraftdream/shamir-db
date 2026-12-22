@@ -1,5 +1,7 @@
 use std::time::Instant;
 
+use shamir_types::core::own_frame::on_heap;
+
 use crate::query::batch::authorized::Authorized;
 use crate::query::batch::batch_execute::{execute_plan_tx, filter_results};
 use crate::query::batch::batch_validate::{
@@ -82,7 +84,7 @@ pub async fn execute_in_open_tx(
     tx: &mut shamir_tx::TxContext,
 ) -> Result<BatchResponse, BatchError> {
     let scope = auth.root_scope();
-    execute_in_open_tx_with_scope(auth, resolver, admin, invoker, tx, &scope).await
+    on_heap(|| execute_in_open_tx_with_scope(auth, resolver, admin, invoker, tx, &scope)).await
 }
 
 // Share the entire entry implementation so tests can inject an already-expired
@@ -117,17 +119,19 @@ pub(in crate::query::batch) async fn execute_in_open_tx_with_scope(
     // interactive-tx client submit arbitrarily deeply nested filters.
     validate_executable_guards(&request.queries)?;
 
-    let all_results = execute_plan_tx(
-        &mut plan,
-        &request.queries,
-        resolver,
-        admin,
-        invoker,
-        actor,
-        db_name,
-        tx,
-        scope,
-    )
+    let all_results = on_heap(|| {
+        execute_plan_tx(
+            &mut plan,
+            &request.queries,
+            resolver,
+            admin,
+            invoker,
+            actor,
+            db_name,
+            tx,
+            scope,
+        )
+    })
     .await?;
 
     let results = filter_results(all_results, request);

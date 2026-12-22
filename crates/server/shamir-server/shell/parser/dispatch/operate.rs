@@ -7,6 +7,7 @@ use crate::shell::commands::{
     ActivityCommand, JobsCommand, MaintenanceCommand, RestCommand, StateCommand,
 };
 use crate::shell::output::ShellError;
+use shamir_types::core::own_frame::on_heap;
 
 /// State and narrow-data commands (design §§4.2, §4.4), delegated to the
 /// state worker (`shell/commands/state.rs`). The auth-kind gate has already
@@ -30,7 +31,7 @@ pub(super) fn state_outcome(
     let outcome = with_session(shell, mode, session, runtime, routing_db_required, ctx).and_then(
         |(profile, client)| {
             let routing_db = profile.database.as_deref();
-            runtime.block_on(guarded(action.execute(client, routing_db)))
+            runtime.block_on(guarded(on_heap(|| action.execute(client, routing_db))))
         },
     );
     (id, Some(action.op()), outcome)
@@ -51,7 +52,7 @@ pub(super) fn rest_outcome(
         return (id, None, Err(err));
     }
     let outcome = with_session(shell, mode, session, runtime, false, ctx)
-        .and_then(|(_, client)| runtime.block_on(guarded(action.execute(client))));
+        .and_then(|(_, client)| runtime.block_on(guarded(on_heap(|| action.execute(client)))));
     (id, Some(action.op()), outcome)
 }
 
@@ -83,7 +84,7 @@ pub(super) fn activity_outcome(
     let outcome = with_session(shell, mode, session, runtime, routing_db_required, ctx).and_then(
         |(profile, client)| {
             let routing_db = profile.database.as_deref().ok_or(ShellError::Usage)?;
-            runtime.block_on(guarded(action.execute(client, routing_db)))
+            runtime.block_on(guarded(on_heap(|| action.execute(client, routing_db))))
         },
     );
     (id, Some(action.op()), outcome)
@@ -118,7 +119,7 @@ pub(super) fn maintenance_outcome(
             if routing_db_required && routing_db.is_none() {
                 return Err(ShellError::Usage);
             }
-            runtime.block_on(guarded(action.execute(client, routing_db)))
+            runtime.block_on(guarded(on_heap(|| action.execute(client, routing_db))))
         },
     );
     (id, action.op(), outcome)
@@ -153,12 +154,14 @@ pub(super) fn jobs_outcome(
     let routing_db_required = action.requires_routing_db();
     let outcome = with_session(shell, mode, session, runtime, routing_db_required, ctx).and_then(
         |(profile, client)| {
-            runtime.block_on(guarded(action.execute(
-                client,
-                job_database.as_deref(),
-                profile.database.as_deref(),
-                mode == Mode::Batch,
-            )))
+            runtime.block_on(guarded(on_heap(|| {
+                action.execute(
+                    client,
+                    job_database.as_deref(),
+                    profile.database.as_deref(),
+                    mode == Mode::Batch,
+                )
+            })))
         },
     );
     // An interactive start RECORDS the database of the job this session

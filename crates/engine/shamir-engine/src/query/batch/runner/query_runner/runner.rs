@@ -13,6 +13,7 @@ use shamir_storage::error::DbError;
 use shamir_tx::CancelState;
 use shamir_types::access::{Actor, ResourcePath};
 use shamir_types::core::interner::Interner;
+use shamir_types::core::own_frame::on_heap;
 use shamir_types::types::common::TMap;
 use shamir_types::types::value::QueryValue;
 
@@ -197,7 +198,7 @@ impl<'a> QueryRunner<'a> {
         // Sub-batch — recurse rather than delegating to AdminExecutor.
         if let BatchOp::Batch(_) = &entry.op {
             // Heap-pinned: debug-build future size (nested-batch recursion).
-            return Box::pin(self.run_sub_batch_arm(alias, entry, resolved_refs, wait)).await;
+            return on_heap(|| self.run_sub_batch_arm(alias, entry, resolved_refs, wait)).await;
         }
 
         // ForEach loop (Epic04/B, #653) — recursive K-times execution,
@@ -206,7 +207,7 @@ impl<'a> QueryRunner<'a> {
         // `docs/dev-artifacts/design/oql-04-loops-foreach-adr.md`.
         if let BatchOp::ForEach(_) = &entry.op {
             // Heap-pinned: debug-build future size (ForEach re-executes sub-batches).
-            return Box::pin(self.run_for_each_arm(alias, entry, resolved_refs, wait)).await;
+            return on_heap(|| self.run_for_each_arm(alias, entry, resolved_refs, wait)).await;
         }
 
         // Admin ops — delegate to AdminExecutor (no tx).
@@ -216,7 +217,7 @@ impl<'a> QueryRunner<'a> {
                     if entry.op.is_write() {
                         self.protect_independent_effects()?;
                     }
-                    Box::pin(executor.execute_admin(&entry.op)).await
+                    executor.execute_admin(&entry.op).await
                 }
                 None => Err(BatchError::QueryError {
                     alias: alias.to_string(),
@@ -248,7 +249,7 @@ impl<'a> QueryRunner<'a> {
             return match self.invoker {
                 Some(inv) => {
                     self.protect_independent_effects()?;
-                    Box::pin(inv.invoke_call(call_op, &self.actor, resolved_refs)).await
+                    inv.invoke_call(call_op, &self.actor, resolved_refs).await
                 }
                 None => Err(BatchError::QueryError {
                     alias: alias.to_string(),
@@ -358,15 +359,14 @@ impl<'a> QueryRunner<'a> {
             }
         };
 
-        let interner = table
-            .interner()
-            .get()
-            .await
-            .map_err(|e| BatchError::QueryError {
-                alias: alias.to_string(),
-                message: e.to_string(),
-                code: None,
-            })?;
+        let interner =
+            on_heap(|| table.interner().get())
+                .await
+                .map_err(|e| BatchError::QueryError {
+                    alias: alias.to_string(),
+                    message: e.to_string(),
+                    code: None,
+                })?;
 
         let mut ctx = FilterContext::new(interner, resolved_refs)
             .with_max_accumulator_bytes(self.scope.limits().max_result_size)
@@ -405,11 +405,11 @@ impl<'a> QueryRunner<'a> {
             wait,
         };
         match &entry.op {
-            BatchOp::Read(_) => self.run_read_arm(arm).await,
-            BatchOp::Insert(_) => self.run_insert_arm(arm).await,
-            BatchOp::Update(_) => self.run_update_arm(arm).await,
-            BatchOp::Delete(_) => self.run_delete_arm(arm).await,
-            BatchOp::Set(_) => self.run_set_arm(arm).await,
+            BatchOp::Read(_) => on_heap(|| self.run_read_arm(arm)).await,
+            BatchOp::Insert(_) => on_heap(|| self.run_insert_arm(arm)).await,
+            BatchOp::Update(_) => on_heap(|| self.run_update_arm(arm)).await,
+            BatchOp::Delete(_) => on_heap(|| self.run_delete_arm(arm)).await,
+            BatchOp::Set(_) => on_heap(|| self.run_set_arm(arm)).await,
 
             // Admin ops are handled before this match via is_admin() check
             _ => unreachable!("Admin ops should have been handled earlier"),
