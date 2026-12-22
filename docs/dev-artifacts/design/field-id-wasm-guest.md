@@ -13,6 +13,8 @@ All `file:line` references were inspected in this worktree
 
 ## 0. The blocker, restated (evidence)
 
+**Status:** closed in lane L-W — the guest is numeric-only and the named fallback was removed from guest and host; §2 and §5 describe the shipped form. The bullets below record the pre-cutover evidence.
+
 The shamir-lang guest is the only remaining named-exchange producer on the
 DB path:
 
@@ -158,13 +160,13 @@ Notes:
   still unknown → guest error. Never touch by id, never guess.
 - **Snapshot validation:** a refresh or touch snapshot with a different
   incarnation, a regressed watermark or an id 0 is refused and never merged.
-- **`db_execute` request forms:** the import serves two request forms chosen
-  by disjoint key domains — the numeric `BatchRequest` (SDK guests: passed
-  to the gateway unchanged, and the reply is returned after strict
-  `BatchResponse` validation) and the strict named request (the in-process
-  `shamir` language guest, decoded strictly and lowered through the typed
-  builder and dictionary, the numeric reply raised back to the named guest
-  form).
+- **`db_execute` request form:** the import serves only the numeric
+  `BatchRequest`: the request is strictly decoded as numeric (named
+  request bodies are refused by absence), passed to the gateway
+  unchanged, and the reply is returned after strict `BatchResponse`
+  validation. The in-process `shamir` language guest builds the same
+  numeric wire through its guest dictionary imports; there is no named
+  fallback in host or guest.
 
 **Host plumbing:** the `DbGateway` trait gains three methods
 (`dictionary()`, `touch_fields()`, `refresh()`, async, same
@@ -205,10 +207,11 @@ Inside `shamir-lang`:
    (`FieldResolver`-based); nothing to change there beyond exposing the
    snapshot (§6).
 
-The host-side `db_execute` binding passes the numeric `BatchRequest`
-through unchanged (`bindings/db.rs:209-213`; the two request forms are in
-§2): a numeric guest is now a peer, so its request gets no translation
-and no fallback (§D acceptor rows go to zero for `db-body`/`native-db`).
+The host-side `db_execute` binding serves only the numeric
+`BatchRequest` and passes it through unchanged
+(`bindings/db.rs:209-213`; §2 describes that single numeric form): the
+guest is a peer, so its request gets no translation and no fallback
+(§D acceptor rows go to zero for `db-body`/`native-db`).
 
 ## 4. Response path: numeric replies, WireFault, validators, stored calls
 
@@ -263,8 +266,10 @@ producer. Deletions, all inside this lane plan:
   ordinal slots.
 - `shamir-lang/back/lower.rs` / `back/batch/lower.rs`: named
   record/filter emission; every field operand goes through the table.
-- `shamir-lang/back/emit/support/db/core.rs`: name-keyed
-  `records_scanned` walk (:268-303) → slot-keyed.
+- `shamir-lang/back/emit/support/db/core.rs`: the name-keyed
+  `records_scanned` walk (:268-303) was replaced: response helpers walk
+  the numeric `results` map by OpSlot and project `records`/`stats` by
+  numeric member keys.
 - Docs: `shamir-lang-design.md` and
   `shamir-lang-call-refs-addendum.md` mark the named-envelope sections
   tombstoned (FKD1 pointer here).

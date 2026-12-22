@@ -8,10 +8,11 @@ use crate::back::runtime::mem::cell::CellTag;
 use crate::back::runtime::mem::layout::RuntimeCaps;
 
 use super::container::container;
+use super::keys::{reject_signed_protocol_key, validate_map_key};
 use super::payload::{be_len, be_read_const, be_read_len, bin_payload, need_bytes, str_payload};
 use super::reject::{
-    leaf_bool, reject_sequence, FAIL_DUP, FAIL_EXT, FAIL_INPUT, FAIL_KEY, FAIL_RESERVED,
-    FAIL_TRAIL, FAIL_TRUNC, FAIL_U64,
+    leaf_bool, reject_sequence, FAIL_DUP, FAIL_EXT, FAIL_INPUT, FAIL_RESERVED, FAIL_TRAIL,
+    FAIL_TRUNC, FAIL_U64,
 };
 
 /// Function indices and caps the decoder emitters need at emission time. All
@@ -520,7 +521,8 @@ fn dispatch(function: &mut Function, params: &DecodeEmit) {
     i!(LocalSet, L_AUX);
     i!(Br, 1); // exit $disp: leaf store + propagation
     i!(End);
-    // int8/16/32/64 with sign extension
+    // int8/16/32/64 with sign extension; signed markers reject as protocol
+    // keys even when the decoded value is positive
     i!(LocalGet, L_OP);
     i!(I32Const, 0xd0);
     i!(I32GeU);
@@ -529,6 +531,7 @@ fn dispatch(function: &mut Function, params: &DecodeEmit) {
     i!(I32LeU);
     i!(I32And);
     i!(If, BlockType::Empty);
+    reject_signed_protocol_key(function, params);
     i!(I32Const, 1);
     i!(LocalGet, L_OP);
     i!(I32Const, 0xd0);
@@ -570,11 +573,12 @@ fn dispatch(function: &mut Function, params: &DecodeEmit) {
     i!(LocalSet, L_AUX);
     i!(Br, 1); // exit $disp: leaf store + propagation
     i!(End);
-    // negative fixint
+    // negative fixint; a signed marker rejects as a protocol key
     i!(LocalGet, L_OP);
     i!(I32Const, 0xe0);
     i!(I32GeU);
     i!(If, BlockType::Empty);
+    reject_signed_protocol_key(function, params);
     i!(LocalGet, L_OP);
     i!(I32Const, 24);
     i!(I32Shl);
@@ -864,22 +868,9 @@ fn propagate(function: &mut Function, params: &DecodeEmit) {
     i!(LocalGet, L_FRAME);
     i!(LocalGet, L_REMAINING);
     i!(I32Store, mem32(F_COUNT));
-    // key cell must be a string cell (guest record maps) or an integer
-    // cell (numeric wire maps: op slots, BatchResponse members)
-    i!(LocalGet, L_DEST);
-    i!(I32Load, mem32(0));
-    i!(LocalSet, L_TMP);
-    i!(LocalGet, L_TMP);
-    i!(I32Const, TAG_STRING);
-    i!(I32Eq);
-    i!(LocalGet, L_TMP);
-    i!(I32Const, TAG_I64);
-    i!(I32Eq);
-    i!(I32Or);
-    i!(If, BlockType::Empty);
-    i!(Else);
-    fail!(FAIL_KEY);
-    i!(End);
+    // key cell validated per the context key mode stored at
+    // CONTEXT_KEY_MODE_OFFSET (key tag already in L_TMP)
+    validate_map_key(function, params);
     // completed prior pairs = (2 * AUX - COUNT) >> 1 (COUNT is odd here)
     i!(LocalGet, L_FRAME);
     i!(I32Load, mem32(F_AUX));
@@ -930,6 +921,34 @@ fn propagate(function: &mut Function, params: &DecodeEmit) {
     fail!(FAIL_DUP);
     i!(End);
     i!(Else);
+    i!(LocalGet, L_TMP);
+    i!(I32Const, TAG_BYTES);
+    i!(I32Eq);
+    i!(If, BlockType::Empty);
+    // document BIN keys: equal widths, then a byte compare through
+    // compare_index (covers the zero-length case directly)
+    i!(LocalGet, L_KEYCELL);
+    i!(I32Load, mem32(4));
+    i!(LocalSet, L_TMP);
+    i!(LocalGet, L_TMP);
+    i!(LocalGet, L_DEST);
+    i!(I32Load, mem32(4));
+    i!(I32Eq);
+    i!(If, BlockType::Empty);
+    i!(LocalGet, L_KEYCELL);
+    i!(I32Load, mem32(8));
+    i!(LocalGet, L_TMP);
+    i!(LocalGet, L_DEST);
+    i!(I32Load, mem32(8));
+    i!(LocalGet, L_DEST);
+    i!(I32Load, mem32(4));
+    i!(Call, params.compare_index);
+    i!(I32Eqz);
+    i!(If, BlockType::Empty);
+    fail!(FAIL_DUP);
+    i!(End);
+    i!(End);
+    i!(Else);
     // string keys: equal lengths, then byte compare
     i!(LocalGet, L_KEYCELL);
     i!(I32Load, mem32(4));
@@ -952,6 +971,7 @@ fn propagate(function: &mut Function, params: &DecodeEmit) {
     i!(I32Eqz);
     i!(If, BlockType::Empty);
     fail!(FAIL_DUP);
+    i!(End);
     i!(End);
     i!(End);
     i!(End);

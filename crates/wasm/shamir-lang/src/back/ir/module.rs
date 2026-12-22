@@ -178,6 +178,19 @@ pub(crate) struct BatchUses {
     pub response_affected: bool,
     pub guarded: bool,
     pub transactional: bool,
+    pub field_id: bool,
+    pub query_slot: bool,
+    pub batch_id: bool,
+    pub normalize_doc: bool,
+    pub encode_doc: bool,
+    pub filter_value: bool,
+}
+
+impl BatchUses {
+    /// True when any instruction reads or publishes the guest dictionary.
+    pub(crate) fn needs_dictionary(&self) -> bool {
+        self.field_id || self.normalize_doc || self.encode_doc || self.response_rows
+    }
 }
 
 impl IrModule {
@@ -192,6 +205,12 @@ impl IrModule {
                     InstKind::ResponseGet { .. } => uses.response_rows = true,
                     InstKind::ResponseAffected { .. } => uses.response_affected = true,
                     InstKind::CallChecked { .. } => uses.checked_call = true,
+                    InstKind::FieldIdOf { .. } => uses.field_id = true,
+                    InstKind::QuerySlot { .. } => uses.query_slot = true,
+                    InstKind::BatchId { .. } => uses.batch_id = true,
+                    InstKind::NormalizeDocument { .. } => uses.normalize_doc = true,
+                    InstKind::EncodeDocument { .. } => uses.encode_doc = true,
+                    InstKind::ToFilterValue { .. } => uses.filter_value = true,
                     _ => {}
                 }
             }

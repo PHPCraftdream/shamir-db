@@ -349,6 +349,15 @@ fn assert_invalid_argument(error: &FunctionError, marker: &str) {
     );
 }
 
+/// kind 3 guest codec marker helper
+/// (`FunctionError::Compute("guest codec: u64")`).
+fn assert_guest_codec_u64(error: &FunctionError, field: &str) {
+    assert!(
+        matches!(error, FunctionError::Compute(message) if message.contains("guest codec: u64")),
+        "expected guest codec u64 failure for {field}, got {error}"
+    );
+}
+
 /// Typed gateway refusal helper (`FunctionError::DbRefused`).
 fn assert_gateway_refusal(error: &FunctionError, marker: &str) {
     match error {
@@ -680,7 +689,11 @@ async fn batch_update_delete_match_native_builder_bytes_and_keep_order() {
 }
 
 /// The mutation intrinsics reuse the existing single `db_execute` import;
-/// `response_affected` is guest-side projection, not a new host import.
+/// `response_affected` is guest-side projection, not a new host operation.
+/// Derivation: `raise_error` + `db_execute` + the three dictionary imports
+/// (`db_dictionary`, `db_touch_fields`, `db_refresh`) that the FieldId-based
+/// record filters and the document normalization of `batch_update`/
+/// `batch_delete` require.
 #[test]
 fn batch_mutations_do_not_add_a_host_import() {
     let options = CompileOptions {
@@ -688,8 +701,7 @@ fn batch_mutations_do_not_add_a_host_import() {
         ..CompileOptions::default()
     };
     let module = compile(MUTATION_PLAN, &options).expect("mutation source compiles");
-    // Derivation: `raise_error` plus the pre-existing `db_execute` import.
-    assert_eq!(module.report.import_count, 2);
+    assert_eq!(module.report.import_count, 5);
 }
 
 const AFFECTED_ONE: &str = r#"@entry procedure affected() -> i64 {
@@ -816,7 +828,8 @@ async fn response_affected_refuses_malformed_replies_and_over_range_stats() {
         let error = call_with(&function, gateway(numeric_stats_response(0, stats)))
             .await
             .expect_err("over-range stat must fail");
-        assert_gateway_refusal(&error, &format!("{field} overflows i64"));
+        // the host accepts u64::MAX; the guest decoder rejects the wire value
+        assert_guest_codec_u64(&error, field);
     }
 
     let mut results = new_map();
@@ -835,5 +848,5 @@ async fn response_affected_refuses_malformed_replies_and_over_range_stats() {
     let error = call_with(&function, gateway(over_range_time))
         .await
         .expect_err("over-range execution_time_us must fail");
-    assert_gateway_refusal(&error, "execution_time_us overflows i64");
+    assert_guest_codec_u64(&error, "execution_time_us");
 }
