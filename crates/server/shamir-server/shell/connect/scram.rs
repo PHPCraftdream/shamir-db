@@ -38,6 +38,7 @@ use shamir_client::{
 };
 use shamir_connect::common::key_login::canonical_authority;
 use shamir_connect::Error as ConnectError;
+use shamir_query_types::batch::TransactionStatus;
 use shamir_transport_ipc::validate_endpoint;
 use shamir_transport_tcp::framing::FrameError;
 use tokio_tungstenite::tungstenite::Error as WsError;
@@ -489,13 +490,19 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         ClientError::Server { code } | ClientError::Db { code, .. } => server_code(&code),
         // Profile-shaped input problem (username normalisation).
         ClientError::InvalidUsername(_) => ShellError::InvalidProfile,
+        // A commit whose outcome is known to be unknown, or an abort.
+        ClientError::TransactionOutcome(info)
+            if info.status == TransactionStatus::Indeterminate =>
+        {
+            ShellError::Timeout
+        }
+        ClientError::TransactionOutcome(_) => ShellError::TransactionAborted,
         // Local request-construction failures: server-side classification
         // (exit 5), no detail forwarded.
         ClientError::Protocol(_)
         | ClientError::Encode(_)
         | ClientError::Decode(_)
         | ClientError::RequestIdMismatch { .. }
-        | ClientError::TransactionOutcome(_)
         | ClientError::AsOfVisibilityTimeout { .. }
         | ClientError::AsOfFutureVersion { .. }
         | ClientError::AsOfReopenRequired { .. }

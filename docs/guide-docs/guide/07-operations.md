@@ -3690,7 +3690,7 @@ shamir-server shell --profile prod --secret-prompt -- replication subscriptions
 
 ### 5. Просмотр данных
 
-`data head DB REPO TABLE N` возвращает ограниченный первый набор в порядке серверного сканирования — порядок не гарантирован. `data count DB REPO TABLE` возвращает число и доступный признак пути подсчёта. `data get DB REPO TABLE KEY` делает точное чтение по Base58 RecordId. Для всех трёх сервер применяет ACL; незнакомые/закрытые таблицы не раскрывают существование.
+`data head DB REPO TABLE N` возвращает ограниченный первый набор в порядке серверного сканирования — порядок не гарантирован. `data count DB REPO TABLE` возвращает число и доступный признак пути подсчёта. `data get DB REPO TABLE KEY [SCOPE]` делает точное чтение по Base58 RecordId; `SCOPE` (32 шестнадцатеричные цифры, инкарнация словаря хранилища) можно не указывать — клиент узнаёт его сам. Для всех трёх сервер применяет ACL; незнакомые/закрытые таблицы не раскрывают существование.
 
 ```sh
 shamir-server shell --profile prod --secret-prompt -- data head billing main invoices 10
@@ -3797,6 +3797,97 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 * **Копия отклонена на follower:** запускайте `backup start`/`backup cancel` на лидере, не повторяйте их на follower; `backup status` остаётся чтением локального узла.
 * **Export busy:** в интерактивной работе проверьте `export online status` в той же сессии. Повторный `start` в batch всё равно ждёт завершения вызова; второй конкурентный запуск получает `online_export_already_running`.
 
+### 14. Изменения, подтверждения и документы
+
+Всякая команда, меняющая состояние, требует подтверждения: интерактивно `yes`, в пакетном режиме `--yes`; без него запрос не отправляется (`confirmation_required`, 6). Команда, уничтожающая данные, до вопроса пишет в stderr, что именно будет потеряно (`this destroys …`); с `--yes` вопроса нет. Подпись HMAC, которую сервер требует у разрушительных операций, оболочка ставит сама. Сервер остаётся единственным источником решения о правах.
+
+Запрос, запись, пакет и миграция читаются как один JSON-документ из `--file PATH` или, в пакетном режиме, из stdin (после строки пароля при `--secret-stdin`); интерактивно — только из `--file` (`document_required`). Предел документа — 16 МиБ. Неизвестный ключ или неверная форма — `invalid_document` с причиной в stderr, до подключения. Имена полей и таблиц пишутся как есть: клиент сам переводит их в идентификаторы сервера. `repo` в документе по умолчанию `main`.
+
+Путь к полю — строка `"a.b"` или список `["a", "b"]`. Значения — JSON-скаляры и списки; двоичное значение — `{"$hex": "0a1b"}`; в записи допустимы и вложенные объекты.
+
+Фильтр — объект с одним оператором: `eq`, `ne`, `gt`, `gte`, `lt`, `lte` (`[поле, значение]`); `in`, `not_in`, `contains_any`, `contains_all` (`[поле, [значения]]`); `contains` (`[поле, значение]`); `like`, `ilike`, `regex` (`[поле, шаблон]`); `is_null`, `is_not_null`, `exists`, `not_exists` (`поле`); `between` (`[поле, от, до]`); `fts` (`[поле, запрос, режим]`); `vector` (`[поле, [числа], k]`); `and`, `or` (`[фильтры]`); `not` (`фильтр`).
+
+| Команда | Ключи документа |
+|---|---|
+| `data query` | `table`, `repo`, `where`, `select` (поля или агрегаты `{"count": "*"}`, `{"sum": "price", "as": "total"}`, также `avg`, `min`, `max`), `distinct`, `group_by`, `having`, `order` (поле или `{"field": …, "desc": true}`), `limit`, `offset`, `count_total`, `with_version`, `explain`, `as_of_version`, `as_of_timestamp`, `history` |
+| `data insert` | `table`, `repo`, `rows` (список объектов) |
+| `data update` | `table`, `repo`, `set`, `where` (без него — все записи), `returning` (`all`/`changed`/`unchanged`), `expected_version` |
+| `data delete` | `table`, `repo`, `where` (обязателен), `returning`, `expected_version` |
+| `data upsert` | `table`, `repo`, `key` (поля, по которым ищется запись), `value` |
+| `data apply` | `ops` — список `{"query": …}`, `{"insert": …}`, `{"update": …}`, `{"delete": …}`, `{"upsert": …}`, `{"call": {"function", "repo", "args"}}`; `transaction`, `isolation` (`snapshot`/`serializable`/`pessimistic`), `durability` (`buffered`/`synced`), `index_visibility` (`sync`/`async`), `limits` |
+
+```json
+{
+  "table": "invoices",
+  "where": {"and": [{"gt": ["total", 100]}, {"eq": ["state", "open"]}]},
+  "order": [{"field": "total", "desc": true}],
+  "limit": 20
+}
+```
+
+### 15. Данные, транзакции и изменения
+
+```sh
+shamir-server shell --profile prod --secret-prompt -- data query billing --file query.json
+shamir-server shell --profile prod --secret-prompt -- data query billing --file query.json --page-size 500
+shamir-server shell --profile prod --secret-prompt -- data delete billing --file delete.json --yes
+shamir-server shell --profile prod --secret-prompt -- data watch billing main invoices --events 5 --seconds 30
+shamir-server shell --profile prod --secret-prompt -- changes main 0 --limit 100
+shamir-server shell --profile prod --secret-prompt -- wait main 42 --timeout-ms 5000
+```
+
+`--page-size` читает один запрос через серверный курсор, не более 10 000 строк (`rows_truncated`). `data watch` подписывается на одну таблицу, собирает до `--events` изменений (не более 1000) за `--seconds` (не более 50) и отписывается; `--initial` сначала отдаёт имеющиеся записи. `changes` и `wait` работают с хранилищем базы профиля.
+
+Интерактивная транзакция: `tx begin DB REPO [--isolation LEVEL]`, затем команды `data` той же базы идут внутри неё (`in_transaction: true`), затем `tx commit --yes` или `tx rollback --yes`. В пакетном режиме сессии нет, поэтому `tx` отвечает `interactive_only`; атомарный пакет там — `data apply` с `"transaction": true`. Неизвестный исход фиксации — код 7, отказ фиксации — `transaction_aborted` (5).
+
+### 16. Каталог, схемы, функции и валидаторы
+
+```sh
+shamir-server shell --profile prod --secret-prompt -- db create billing --yes
+shamir-server shell --profile prod --secret-prompt -- repo create main --engine fjall --yes
+shamir-server shell --profile prod --secret-prompt -- table create main invoices --file table.json --yes
+shamir-server shell --profile prod --secret-prompt -- index create main invoices by_total --field total --sorted --yes
+shamir-server shell --profile prod --secret-prompt -- schema set main invoices --file rules.json --yes
+shamir-server shell --profile prod --secret-prompt -- table retention main invoices --max-count 10 --yes
+shamir-server shell --profile prod --secret-prompt -- function create price --file price.wasm --yes
+shamir-server shell --profile prod --secret-prompt -- validator bind guard main invoices --on insert,update --yes
+```
+
+Кроме `db`, все команды действуют в базе профиля. `db drop` и `repo drop` без `--cascade` сервер отклоняет, пока внутри есть хранилища или таблицы; у `table drop` `--cascade` вместе с таблицей убирает привязки валидаторов, схему и индексы, а внешний ключ другой таблицы блокирует удаление в любом случае. Документ схемы — `{"rules": [{"path": "email", "type": "string", "required": true}], "expected_version": 1}`; `schema add` читает одно правило; `table create --file` — `{"schema": [правила], "retention": {"max_count": 10}}`. Ключи правила: `path`, `type`, `required`, `nullable`, `unsigned`, `unique`, `auto_now`, `auto_now_add`, `min`, `max`, `len`, `min_len`, `max_len`, `array_of`, `format`, `scalar`, `one_of`, `default`, `foreign_key` (`table`, `field`, `on_delete`, `on_update`), `compare` (`other`, `op`). `table buffer-set` читает `max_bytes`, `max_entries`, `ttl_ms`, `flush_interval_ms`, `flush_batch_size`, `buffer-alter` — любое их подмножество; `repo alter --file` и `repo create --durability-file` — переопределение долговечности.
+
+Модуль функции или валидатора берётся из `--file`; `function check` и `validator check` проверяют его без сохранения; `--replace` заменяет существующий. `function export` пишет модуль в `--out` и исходник в `--source-out` только в новые файлы (`output_file_refused`). Экспорта валидатора сервер не предлагает.
+
+### 17. Учётные записи, роли и группы
+
+`user create NAME [--role ROLE] [--database DB]` читает новый пароль скрытым prompt (дважды) или, при `--secret-stdin`, отдельной строкой после пароля входа; в argv паролей нет. `user drop`, `user superuser NAME on|off`, `user replicator NAME on|off`, `role grant`/`revoke ROLE USER`, `group create`/`drop`/`rename`/`add`/`remove` — по тому же правилу подтверждения.
+
+### 18. Эксплуатация и репликация
+
+`activity transactions` и `activity cursors` показывают открытые транзакции и курсоры, `activity cancel-tx HANDLE` и `activity cancel-cursor ID` их отменяют. `shapes list REPO` и `shapes reset REPO` — статистика форм запросов. `ddl status REPO TABLE OP_ID` — состояние DDL-операции по `op_id` из ответа. `engine-migration start REPO TABLE --to-repo REPO --to-engine ENGINE`, затем `status`, `commit` или `rollback` по идентификатору; сервер отвечает отказом, пока миграция движка не включена в его конфигурации (`security.enable_experimental_migration_api`).
+
+Репликация: `replication publications`, `status`, `hello --node-id ID`, `pull DB REPO FROM`; `profile-create NAME --file profile.json` (`{"streams": [{"db": "billing", "repo": "main", "direction": …, "mode": …}]}`), `publication-create NAME --scope DB[/REPO[/TABLE]]`, `subscription-create NAME UPSTREAM PUBLICATION PROFILE [--paused]`, `subscription-pause`/`resume`/`set-profile`, и соответствующие `drop`.
+
+### 19. Миграции схемы приложения из файла
+
+`schema-migration plan --database-id ID --file migrations.json` показывает, что будет применено, `apply … --yes` применяет следующую миграцию, `status … --file` сверяет применённое с файлом (`coverage`).
+
+```json
+{
+  "migrations": [
+    {
+      "id": "0001-notes",
+      "ordinal": 1,
+      "name": "notes",
+      "operations": [
+        {"create_table": {"table": "notes", "schema": [{"path": "title", "type": "string"}]}}
+      ]
+    }
+  ]
+}
+```
+
+Операции: `create_table`, `drop_table`, `rename_table`, `create_index`, `drop_index`, `rename_index`, `set_schema`, `add_rule`, `remove_rule`, `create_function`, `drop_function`, `rename_function`, `check_function`, `alter_function`, `create_validator`, `drop_validator`, `rename_validator`, `bind_validator`, `unbind_validator`. Операции, которые сервер подтверждает подписью (удаления и замены), он внутри миграции отклоняет (`hmac_required`) — выполняйте их отдельными командами.
+
 ## Справочник команд оболочки
 
 Краткий маршрут выше — операторский walkthrough; ниже собраны точные поля и ограничения. Пакетный вызов выполняет одну типизированную команду после `--`. Для разобранной команды, дошедшей до вывода, печатается одна LF-завершённая запись JSON Lines v1 — **если запись на stdout удалась**: неудачная запись оставляет без полной записи и даёт код выхода 1; `data` есть в каждой записи (`null` при ошибке). `op` — метка команды, не индикатор отправки: локальный отказ с профилем может нести непустой `op` (например, `op: "Status"` у `status`, отказавшего до подключения). `node` (наблюдённые роль и id) заполняется только в **успешной** записи (`kind: result`) трёх команд с op `Status` — `status`, `version show` и `version stamp`; во всех остальных случаях `node: null`. Внутри `node` поле `node_id` может быть `null` (узел без присвоенного id). Команда и `op` — стабильные идентификаторы; код и фиксированное сообщение включаются только в запись ошибки. Серверные свободные тексты ошибок не воспроизводятся. `-- help` и `--help` печатают справку только в stderr и завершаются с кодом 0 без записи на stdout; команда, не разобранная как таковая, записи на stdout не даёт вовсе. См. [маршрут оператора](#административный-шелл-рабочий-маршрут-оператора).
@@ -3810,7 +3901,7 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 | `replication subscriptions` | `subscriptions[]`, только поля allowlist: `db`, `repo`, `name`, `state`, `installation_state` — строки; `recorded_identity`/`observed_identity` — `null` либо `{lineage_id, history_epoch}`, где lineage — ровно 16 байтов (в выводе массив из 16 десятичных строк), а `history_epoch` обязан присутствовать и не быть `null`; версии `upstream_bookmark`, `next_pull_version`, `local_consistent_version`, `certified_gap_first`, `certified_gap_through`, `seed_source_version`, `local_baseline_version`, `source_history_epoch` — `null` или версия (десятичная строка); `source_lineage_id` — `null` или 16 байтов (десятичные строки); `artifact_digest` — `null` или строка. Правила по уровням: поле, **отсутствующее** в серверной карте, опускается целиком (ключа нет — это не `null`); **присутствующий `null`** версии печатается как `null` (на обычной связанной репо сервер явно возвращает null для seed/version листьев); неизвестные поля **записи** отбрасываются; лишнее поле **верхнего уровня** или вложенное поле идентичности — `server_error` (5), не данные. | SCRAM; сервер требует суперпользователя; у суперпользователя проверка права `List` на корне и ACL базы маршрутизации проходит через admin-обход; база маршрутизации профиля обязательна (batch-путь). Показывает записи, не живой лаг. |
 | `data count DB REPO TABLE` | `count` — десятичная строка; `count_path` — `counter` (метка `__record_counter__` в статистике ответа, O(1)-счётчик), `scan` (статистика показала просканированные записи) или `unknown`; фиксированный `caveat` — только при `unknown`. | Серверный Read на базе и таблице; база профиля не нужна, потому что DB задана командой. |
 | `data head DB REPO TABLE N` | `rows` — массив спроецированных записей; `rows_requested`, `rows_returned` — десятичные строки; `rows_truncated` — `true`, только когда сервер сообщил, что записи продолжаются (`has_next`), И запрос превысил жёсткий предел 100; `bytes_truncated` — проекцию остановил байтовый бюджет массива записей (бюджет выдачи, не ответа сервера); `rows_capped` — присутствует только при N > 100, фиксирует сам факт усечения запроса (N=150 даёт `rows_capped: true` при `rows_truncated: false` на последней странице); `caveat` — фиксированная оговорка о порядке. | Серверный Read. Порядок строк не гарантирован. Лимиты оболочки: не более 100 записей, 256 КиБ сериализованного массива спроецированных строк, дедлайн 5 секунд по монотонным часам на ожидание ответа и локальную проекцию. Дедлайн не вытесняет синхронную работу: одна запись проецируется целиком (стоимость одной записи ограничена только серверным лимитом результата), финальная проверка вывода доводится до конца, после чего дедлайн перепроверяется. N=0 — локальная ошибка использования. Исход при истечении — `head_wall_time` (код 7), неизвестен; повтор автоматически небезопасен. |
-| `data get DB REPO TABLE KEY` | Тело одной записи в схеме v1 (целые и Big/Dec — десятичные строки, байты — hex, строки санитизированы) либо `not_found` (5); не обёртка `record`. | Точный Base58 RecordId проверяется до соединения, 16–22 символа. Лимит имён `db`/`repo`/`table` — **физический** предел имени ключевого пространства хранилища (1..=255 UTF-8 байт, серверный), не логический предел DDL: имя длиннее существует, но не адресуется (проводной `invalid_request` → печатается как `server_error`, 5). Ответ ограничен **полным закодированным MessagePack-ответом** (`max_result_size_bytes` → `result_too_large`, 5), не только телом записи; **упреждающее** резервирование байтового бюджета ответа (до чтения, с ожиданием, которое может припарковать запрос) происходит только когда **включены и общий бюджет, и конечный лимит результата**; если включён лишь общий бюджет, записи резервируются после чтения по размеру закодированного ответа и ожидание бюджета возможно перед возвратом, а проверка полного MessagePack-размера против лимита результата выполняется только при конечном лимите и успешном измерении (это ожидание бюджета, не видимости). Карантин проверяется повторно и при получении handle таблицы, закрывая гонку probe→lookup. Два этапа Database Read → Table Read выполняются повторно после ожидания бюджета ответа; отказ Database Read — `permission_denied` (4), отказ Table Read — `unknown_table` (5), закрытая и отсутствующая таблица неразличимы. Порядок шлюзов: absent/closed таблица получает фиксированный отказ **до** шлюза слота; таблица в карантинной repo может получить `server_busy` шлюза слота раньше, карантин (`resync_required`, 5, фиксированный текст без идентичностей) проверяется после шлюза слота. После второй проверки сервер заново разрешает родителей и сравнивает регистрацию **только если таблица ещё доступна**: обнаруженная замена — проводной `access_denied` → `permission_denied` (4); если таблица к этому моменту уже закрыта или отсутствует, вернётся `unknown_table` (5), а не отказ замены; отсутствующий родитель (после прохождения авторизации) — `unknown_db`/`unknown_repo`; переполненный шлюз слота даёт проводной `server_busy` → `server_error` (5). DDL-окно между последней проверкой и получением handle не закрыто. Курсор не создаётся; припаркованный запрос не виден в activity requests и не отменяем оттуда. |
+| `data get DB REPO TABLE KEY [SCOPE]` | Тело одной записи в схеме v1 (целые и Big/Dec — десятичные строки, байты — hex, строки санитизированы) либо `not_found` (5); не обёртка `record`. | Точный Base58 RecordId проверяется до соединения, 16–22 символа. Лимит имён `db`/`repo`/`table` — **физический** предел имени ключевого пространства хранилища (1..=255 UTF-8 байт, серверный), не логический предел DDL: имя длиннее существует, но не адресуется (проводной `invalid_request` → печатается как `server_error`, 5). Ответ ограничен **полным закодированным MessagePack-ответом** (`max_result_size_bytes` → `result_too_large`, 5), не только телом записи; **упреждающее** резервирование байтового бюджета ответа (до чтения, с ожиданием, которое может припарковать запрос) происходит только когда **включены и общий бюджет, и конечный лимит результата**; если включён лишь общий бюджет, записи резервируются после чтения по размеру закодированного ответа и ожидание бюджета возможно перед возвратом, а проверка полного MessagePack-размера против лимита результата выполняется только при конечном лимите и успешном измерении (это ожидание бюджета, не видимости). Карантин проверяется повторно и при получении handle таблицы, закрывая гонку probe→lookup. Два этапа Database Read → Table Read выполняются повторно после ожидания бюджета ответа; отказ Database Read — `permission_denied` (4), отказ Table Read — `unknown_table` (5), закрытая и отсутствующая таблица неразличимы. Порядок шлюзов: absent/closed таблица получает фиксированный отказ **до** шлюза слота; таблица в карантинной repo может получить `server_busy` шлюза слота раньше, карантин (`resync_required`, 5, фиксированный текст без идентичностей) проверяется после шлюза слота. После второй проверки сервер заново разрешает родителей и сравнивает регистрацию **только если таблица ещё доступна**: обнаруженная замена — проводной `access_denied` → `permission_denied` (4); если таблица к этому моменту уже закрыта или отсутствует, вернётся `unknown_table` (5), а не отказ замены; отсутствующий родитель (после прохождения авторизации) — `unknown_db`/`unknown_repo`; переполненный шлюз слота даёт проводной `server_busy` → `server_error` (5). DDL-окно между последней проверкой и получением handle не закрыто. Курсор не создаётся; припаркованный запрос не виден в activity requests и не отменяем оттуда. |
 
 Порядок проверок и лимиты `data get` — в таблице выше; эти гарантии относятся к чтению данных, не ко всем операциям чтения: например, batch-admission может вернуть `server_busy` раньше проверки доступности.
 
@@ -3845,7 +3936,7 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 | Код | Значение |
 |---:|---|
 | 0 | Команда выполнена, либо выведена справка, либо REPL завершён обычным `exit`/`quit`/EOF. Сам по себе код 0 не доказывает, что результат записан: справка игнорирует ошибки записи в stderr, а REPL может завершиться без результата. |
-| 1 | Локальная ошибка использования, включая `invalid_record_id`, `export_session_only`. |
+| 1 | Локальная ошибка использования, включая `invalid_record_id`, `export_session_only`, `invalid_document`, `document_required`, `interactive_only`, `transaction_state`. |
 | 2 | Ошибка соединения/транспорта. |
 | 3 | Ошибка аутентификации. |
 | 4 | Отказ прав. Оболочка печатает `permission_denied` (в него сворачиваются проводные `access_denied` — в том числе отказ смены регистрации `data get`, — и `export_scope_denied`). |
@@ -3862,6 +3953,11 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 |---|---|---:|
 | Некорректный KEY у `data get` | `invalid_record_id` | 1 |
 | Неверный MODE у `chmod` | `invalid_mode` | **1** |
+| Документ не читается или не той формы | `invalid_document` | 1 |
+| Команде нужен `--file` (интерактивный режим) | `document_required` | 1 |
+| `tx` в пакетном режиме | `interactive_only` | 1 |
+| `tx commit`/`rollback` без открытой транзакции, повторный `begin`, команда другой базы внутри транзакции | `transaction_state` | 1 |
+| Файл вывода `function export` уже есть или не пишется | `output_file_refused` | 6 |
 | Неизвестное имя владельца/группы при мутации | `unknown_principal` | 5 |
 | Селектор `rights`/мутации не разбирается; `--limit 0`; мутация прав или команда активности при профиле без базы маршрутизации | `usage` | 1 |
 | Узел, выбранный `rights show`, отсутствует в полученном дереве | `not_found` | 5 |

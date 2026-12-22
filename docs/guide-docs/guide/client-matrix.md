@@ -71,6 +71,40 @@
 
 Использование из Node: [`node-client.md`](./node-client.md), из Rust: [`rust-client.md`](./rust-client.md).
 
+## Возможности сервера в оболочке
+
+Оболочка `shamir-server shell` — клиент оператора на Rust SDK. Порядок работы, формы документов и подтверждения — в [руководстве по эксплуатации](./07-operations.md#административный-шелл-рабочий-маршрут-оператора).
+
+| Возможность сервера | Команды оболочки | Статус |
+|---|---|---|
+| Проверка связи, состояние, версия | `ping`, `status`, `version show`/`stamp` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/goldens.rs) |
+| Точечное чтение, подсчёт, первые строки | `data get`/`count`/`head` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/goldens.rs) |
+| Запросы: фильтр, порядок, лимит, агрегаты; чтение курсором | `data query [--page-size N]` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/data_ops.rs) |
+| Запись: вставка, изменение, удаление, upsert, пакет и транзакция пакетом | `data insert`/`update`/`delete`/`upsert`/`apply` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/data_ops.rs) |
+| Интерактивные транзакции | `tx begin`/`commit`/`rollback` (только интерактивный режим) | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/data_ops.rs) |
+| Подписка на изменения таблицы, журнал изменений, ожидание видимости | `data watch`, `changes`, `wait` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/data_ops.rs) |
+| Базы, хранилища, таблицы, индексы: создание, переименование, удаление | `db`, `repo`, `table`, `index` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/catalogue_ops.rs) |
+| Схема таблицы, буфер, хранение истории и её очистка | `schema set`, `table buffer`/`buffer-set`/`buffer-alter`/`retention`/`purge` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/catalogue_ops.rs); `schema add`/`remove`, `repo alter` — без e2e |
+| Функции, папки функций, валидаторы: из файла, проверка, замена, экспорт функции, удаление | `function`, `validator` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/catalogue_ops.rs) |
+| Учётные записи, роли, группы, superuser и replicator | `user`, `role`, `group` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/accounts.rs) |
+| Права на ресурсы | `rights show`, `chmod`, `chown`, `chgrp`, `user list`, `group tree`/`members` | да (тест: crates/server/shamir-server/tests/admin/shell/access_activity/mutations.rs) |
+| Ключи входа, смена пароля, завершение сессий | `key`, `password change`, `logout`, `kick` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
+| Активность и отмена запроса | `activity sessions`/`requests`/`cancel` | да (тест: crates/server/shamir-server/tests/admin/shell/access_activity/activity.rs) |
+| Транзакции и курсоры узла, их отмена | `activity transactions`/`cursors`/`cancel-tx`/`cancel-cursor` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/operate.rs); отмена — без e2e |
+| Статистика форм запросов, статус DDL-операции | `shapes list`/`reset`, `ddl status` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/operate.rs) |
+| Миграции схемы приложения из файла | `schema-migration status`/`plan`/`apply --file` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/operate.rs) |
+| Миграция таблицы на другой движок | `engine-migration start`/`status`/`commit`/`rollback` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/operate.rs): только отказ сервера, у которого она выключена (по умолчанию) |
+| Репликация: профили, публикации, статус | `replication publications`/`status`/`publication-*`/`profile-*` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/operate.rs) |
+| Репликация: подписки, hello, pull | `replication subscription-*`/`hello`/`pull` | да (без e2e); список подписок — тест: crates/server/shamir-server/tests/admin/shell/state_data/subscriptions.rs |
+| Копии и онлайн-экспорт | `backup`, `export online` | да (тест: crates/server/shamir-server/tests/admin/shell/maintenance/backup.rs); экспорт — тест: crates/server/shamir-server/tests/admin/shell/maintenance/export_online.rs |
+
+Чего оболочка не предлагает:
+
+- под-пакеты, `for_each`, условия `when`/`after` и ссылки `$query` между операциями одного пакета;
+- `on_conflict` и `returning_fields` у записи; keyset-пагинацию `after`; вычисляемые фильтры и параметры векторного поиска;
+- у подписки — фильтры, маски событий, несколько источников, реактивный пакет или вызов, `from_version`;
+- экспорт валидатора: такой операции нет в протоколе сервера (`ExportFunction` есть только у функций).
+
 ## REST
 
 Database REST data routes удалены. Интерактивные транзакции, курсоры и подписки идут только через сессионный WebSocket/TCP/IPC.

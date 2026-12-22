@@ -213,7 +213,19 @@ pub(in crate::shell) fn deadline_error(
 /// command's non-empty array of objects renders one row per LINE; every
 /// other command keeps the single-cell rendering.
 fn write_human_result(stderr: &mut dyn Write, command: &str, data: &Json) {
-    let expand_lists = matches!(command, "activity sessions" | "activity requests");
+    let expand_lists = matches!(
+        command,
+        "activity sessions"
+            | "activity requests"
+            | "activity transactions"
+            | "activity cursors"
+            | "data query"
+            | "data apply"
+            | "data watch"
+            | "shapes list"
+            | "validator list"
+            | "replication publications"
+    );
     let mut rows: Vec<(String, String)> = Vec::new();
     match data {
         Json::Object(fields) => {

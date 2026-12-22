@@ -47,6 +47,19 @@ mod state_data_common;
 mod state_data_goldens;
 #[path = "state_data/subscriptions.rs"]
 mod state_data_subscriptions;
+// Every capability of the server through the shell: data, catalogue and
+// stored code beside the state views, accounts and operator tools beside the
+// secure fixtures. `parity` holds their shared helpers.
+#[path = "secure/accounts.rs"]
+mod accounts;
+#[path = "state_data/catalogue_ops.rs"]
+mod catalogue_ops;
+#[path = "state_data/data_ops.rs"]
+mod data_ops;
+#[path = "secure/operate.rs"]
+mod operate;
+#[path = "state_data/parity.rs"]
+mod parity;
 // R5 PR4: the rights views and the rights mutations (`user list`,
 // `group tree`, `group members`, `rights show`, `chmod`, `chown`,
 // `chgrp`) plus the activity views and cancellation. The topic folder is
