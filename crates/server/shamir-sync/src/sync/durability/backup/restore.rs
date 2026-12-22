@@ -27,10 +27,10 @@
 //!    copy and leaves `data_dir` untouched.
 //! 4. **Invalidate sessions IN THE STAGED COPY, before anything touches the
 //!    live `data_dir`**: open the `users` store INSIDE the temp dir (NOT
-//!    `data_dir`'s) and call `invalidate_all_tickets(now_ns)` there, then
-//!    release it. This validates that the staged snapshot's user store is
-//!    structurally loadable AND invalidates pre-restore resumption tickets
-//!    in the copy that is about to become live — a failure here (e.g. a
+//!    `data_dir`'s) and call `invalidate_all_tickets(now_ns)` and
+//!    `quarantine_all_credentials` there, then release it. This validates
+//!    that the staged snapshot's user store is structurally loadable AND
+//!    invalidates pre-restore sessions and credentials in the copy that is about to become live — a failure here (e.g. a
 //!    corrupt/unopenable `users` store in the snapshot) aborts the restore
 //!    with the CURRENT `data_dir` completely untouched, since the swap
 //!    (step 5) has not run yet. Same best-effort temp-dir cleanup as step 3.
@@ -845,8 +845,10 @@ fn sync_restore_directory(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Step 4 body: open the staged copy's `users` store and invalidate every
-/// ticket. Split out of [`restore`] so both callers (the real step and the
+/// Step 4 body: open the staged copy's `users` store, invalidate every
+/// session issued before the restore and quarantine every credential, so a key
+/// or password revoked after the snapshot cannot come back with it. The
+/// operator releases accounts one by one (`release-quarantine`). Split out of [`restore`] so both callers (the real step and the
 /// N-6 cleanup-on-failure path around it) share one `?`-propagating body.
 ///
 /// N-9/N-6 note: `FjallUserDirectory::open` materializes an empty `users`
@@ -856,6 +858,7 @@ fn sync_restore_directory(_dir: &Path) -> std::io::Result<()> {
 fn open_and_invalidate_users(temp_dir: &Path, now_ns: u64) -> Result<usize, RestoreError> {
     let users = FjallUserDirectory::open(temp_dir.join("users"))?;
     let n = users.invalidate_all_tickets(now_ns)?;
+    users.quarantine_all_credentials("restore", now_ns)?;
     drop(users); // release fjall's lock before the swap renames this tree
     Ok(n)
 }

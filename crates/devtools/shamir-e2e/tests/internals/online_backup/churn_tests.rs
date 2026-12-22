@@ -498,6 +498,7 @@ async fn churn_scenario(guard: FlakeGuard) {
     // value (the captured repo is consistent), the boot itself is clean —
     // and the mid-copy churn repo/table are INACCESSIBLE: a typed query
     // against them must fail with the server's not-found error.
+    fixture::release_admin(&restored_data_dir);
     let restored_boot = fixture::boot(&restored_data_dir, false).await;
     let restored_client =
         fixture::connect(restored_boot.addr(), &restored_boot.password, "restored").await;

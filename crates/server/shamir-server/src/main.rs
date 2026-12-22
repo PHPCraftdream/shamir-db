@@ -446,11 +446,15 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
         Some(Subcmd::Restore { from, force }) => {
             let report = shamir_server::restore::restore(&from, &config.data_dir, force)?;
             println!(
-                "restore ok: {} files, {} bytes restored → {}, {} user(s) had tickets invalidated",
+                "restore ok: {} files, {} bytes restored → {}, {} user(s) had sessions invalidated",
                 report.files_restored,
                 report.bytes_restored,
                 config.data_dir.display(),
                 report.users_invalidated
+            );
+            println!(
+                "restored credentials are quarantined — release each account with \
+                 `release-quarantine` before it can log in"
             );
             if let Some(pre) = &report.pre_restore_backup {
                 println!(

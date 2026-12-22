@@ -852,6 +852,7 @@ async fn gate_scenario(guard: FlakeGuard) {
         format!("{} / {}", report.files_restored, report.bytes_restored),
     );
 
+    fixture::release_admin(&restored_data_dir);
     let restored_boot = fixture::boot(&restored_data_dir, false).await;
     let restored_client =
         fixture::connect(restored_boot.addr(), &restored_boot.password, "restored").await;

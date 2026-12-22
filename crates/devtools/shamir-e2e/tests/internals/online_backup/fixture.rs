@@ -137,6 +137,20 @@ pub async fn boot(data_dir: &Path, fresh: bool) -> Booted {
     Booted { handle, password }
 }
 
+/// Release the restored `admin` account: a restore quarantines every
+/// credential until the operator does this offline.
+pub fn release_admin(data_dir: &Path) {
+    let release = shamir_server::quarantine_release::run(
+        data_dir,
+        &shamir_server::quarantine_release::QuarantineReleaseArgs {
+            user: ADMIN_USER.to_string(),
+            actor: "test-operator".to_string(),
+        },
+    )
+    .expect("release the restored admin");
+    assert!(release.released, "the restore must have quarantined admin");
+}
+
 /// Connect a typed client as the bootstrap admin. Every await inside is
 /// bounded by [`REQUEST_TIMEOUT`], which is also installed as the client's
 /// per-request deadline (along with explicit connect/handshake timeouts —
