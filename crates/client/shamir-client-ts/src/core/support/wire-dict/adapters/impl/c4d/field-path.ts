@@ -299,6 +299,25 @@ const FIELD_RULE_KEYS: ReadonlySet<string> = new Set([
   'compare', 'foreign_key', 'unique', 'auto_now', 'auto_now_add',
 ]);
 
+/** A literal `DVal` (`one_of`): a map in it is keyed by field ids at every depth. */
+function lowerLiteral(value: unknown, ctx: BridgeContext, lower: LowerFn): unknown {
+  if (Array.isArray(value)) return value.map((item) => lowerLiteral(item, ctx, lower));
+  if (!isPlainRecord(value)) return lower('DVal', value, ctx);
+  const names = Object.keys(value);
+  const dictionary = activeDictionary(ctx);
+  if (dictionary === undefined) {
+    if (ctx.dictionary !== undefined || (ctx.dictionaries !== undefined && ctx.dictionaries.size > 0)) {
+      throw new DictionaryFieldError(names[0] ?? '');
+    }
+    // The harness lowering has no dictionary: the encoder refuses the names.
+    return lower('DVal', value, ctx);
+  }
+  const ids = resolveFieldNames(dictionary, names);
+  return {
+    entries: names.map((name, index) => ({ key: ids[index]!, value: lowerLiteral(value[name], ctx, lower) })),
+  };
+}
+
 function lowerFieldRuleDto(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
   if (!isPlainRecord(value)) shapeError('FieldRuleDto: named-form value must be an object');
   const out: Record<string, unknown> = {};
@@ -325,7 +344,7 @@ function lowerFieldRuleDto(value: unknown, ctx: BridgeContext, lower: LowerFn): 
       case 'one_of':
         if (raw === null) out[key] = null;
         else if (!Array.isArray(raw)) shapeError('FieldRuleDto.one_of requires an array of DVal literals');
-        else out[key] = raw.map((item) => lower('DVal', item, ctx));
+        else out[key] = raw.map((item) => lowerLiteral(item, ctx, lower));
         break;
       default:
         out[key] = raw;

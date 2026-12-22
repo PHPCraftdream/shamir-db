@@ -755,14 +755,13 @@ impl RunJob {
                 }
             }
         }
-        let snapshot_count = run_state.snapshot_count();
         // Skip the post-run live catalogue read after a preflight failure or
         // cancellation. There is nothing to attribute, and `block_on` a
         // straggler store load only extends teardown.
         let repos_created_during = if cancel.is_cancelled() || preflight_failed {
             0
         } else {
-            live_repo_count(&db, &runtime).saturating_sub(snapshot_count)
+            run_state.created_since_snapshot(|| live_repo_count(&db, &runtime))
         };
         // Release the mutation admission and runner-owned handles before
         // taking the record lock to publish idle.

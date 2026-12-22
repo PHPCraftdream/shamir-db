@@ -5,16 +5,22 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
+use shamir_db::engine::table::index2_backfill_hook::BackfillPauseHook;
+use shamir_db::engine::table::TableManager;
 use shamir_db::engine::validator::WriteOp;
 use shamir_db::{DbError, ShamirDb};
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::write::{self, doc};
-use shamir_query_builder::{apply_application_schema_migration, ddl, SchemaMigration};
+use shamir_query_builder::{
+    apply_application_schema_migration, ddl, BatchRequest, SchemaMigration,
+};
 use shamir_query_types::admin::types::schema_migration::{
     canonical_body_checksum_with, MigrationDictionaries, PinnedFieldDictionary,
     SchemaMigrationApplyRequest, SchemaMigrationPredecessor, SchemaMigrationSubmission,
     SchemaMigrationTarget,
 };
+use shamir_query_types::batch::BatchOp;
 use shamir_types::access::Actor;
 
 use super::dropped_during_backup_tests::{back_up, restore_and_boot, rows};
@@ -73,9 +79,57 @@ fn assert_refused(fixture: &Fixture) {
     assert_eq!(refusal(fixture, &set).as_deref(), Some("tx_conflict"));
     let mut create = Batch::new();
     create.id(2);
-    create.scopes([scope]);
+    create.scopes([scope.clone()]);
     create.create_table("typed", ddl::create_table("typed").schema(vec![rule()]));
     assert_eq!(refusal(fixture, &create).as_deref(), Some("tx_conflict"));
+    let drop_index = ddl::drop_index("ix_name", "extra")
+        .hmac("test")
+        .build()
+        .expect("drop index");
+    let rename_index = ddl::rename_index("extra", "ix_name", "ix_other").build();
+    for (id, operation) in [
+        (3, sorted_index("sx", resolver.as_ref())),
+        (4, drop_index),
+        (5, rename_index),
+    ] {
+        let mut batch = Batch::new();
+        batch.id(id);
+        batch.scopes([scope.clone()]);
+        batch.op("index", operation);
+        assert_eq!(refusal(fixture, &batch).as_deref(), Some("tx_conflict"));
+    }
+}
+
+fn sorted_index(name: &str, resolver: &dyn FieldResolver) -> BatchOp {
+    ddl::create_index(name, "extra")
+        .field("name")
+        .sorted()
+        .build(resolver)
+        .expect("index")
+}
+
+/// Create the sorted index `name` on `app/main.extra`.
+fn create_sorted_index(fixture: &Fixture, name: &str) -> BatchRequest {
+    let (resolver, scope) = fixture
+        .runtime
+        .block_on(name_scope(&fixture.db, "app", "main"))
+        .expect("field scope");
+    let mut batch = Batch::new();
+    batch.scopes([scope]);
+    batch.op("index", sorted_index(name, resolver.as_ref()));
+    batch.try_build().expect("batch")
+}
+
+fn extra_table(fixture: &Fixture, db: &ShamirDb) -> TableManager {
+    fixture
+        .runtime
+        .block_on(bounded("table", async {
+            db.get_db("app")
+                .expect("app")
+                .get_table("main", "extra")
+                .await
+        }))
+        .expect("table")
 }
 
 #[test]
@@ -89,6 +143,11 @@ fn a_backup_refuses_what_it_would_copy_in_part_and_restores_the_rest() {
                 insert_row_in(&fixture.db, "app", "main", "extra", "kept"),
             ))
             .expect("row");
+        let request = create_sorted_index(&fixture, "ix_name");
+        fixture
+            .runtime
+            .block_on(bounded("index", fixture.db.execute("app", &request)))
+            .expect("index");
         let ran = Cell::new(false);
         let snapshot = back_up(&fixture, || {
             assert_refused(&fixture);
@@ -111,6 +170,12 @@ fn a_backup_refuses_what_it_would_copy_in_part_and_restores_the_rest() {
         // The new table is there and empty; the new repository is left out.
         assert_eq!(rows(&fixture, &db, "app", "main", "extra"), ["kept"]);
         assert!(rows(&fixture, &db, "app", "main", "plain").is_empty());
+        let extra = extra_table(&fixture, &db);
+        fixture.runtime.block_on(async {
+            assert!(extra.any_index_exists("ix_name").await);
+            assert!(!extra.any_index_exists("sx").await);
+        });
+        drop(extra);
         let app = db.get_db("app").expect("app");
         assert!(!app.has_table("main", "typed"));
         assert!(!app.has_repo("late"));
@@ -228,8 +293,72 @@ fn a_migration_index_is_refused_during_a_backup_and_whole_on_the_copy() {
 fn a_cancelled_backup_stops_waiting_for_the_data() {
     on_big_stack(|| {
         let fixture = Fixture::new();
-        // Another holder keeps the data, as a running migration would.
-        let held = fixture.runtime.block_on(fixture.db.hold_dropped_data());
+        // A migration run keeps step A waiting. (Another backup's hold would
+        // not: backups share the data.)
+        let run = fixture
+            .db
+            .hold_off_backup_as_migration_for_test()
+            .expect("no backup runs");
+        let cancel = CancelFlag::default();
+        cancel.cancel();
+        let state = Arc::new(PortRunState::new());
+        let port = EngineBackupPort::new(
+            Arc::clone(&fixture.db),
+            fixture.workspace.clone(),
+            fixture.runtime.handle().clone(),
+            Arc::clone(&state),
+        )
+        .with_cancel(cancel);
+        assert!(matches!(
+            port.catalogue(),
+            Err(PortError::ChangesRunning { .. })
+        ));
+        // No snapshot was taken, so nothing counts as created since it.
+        assert_eq!(state.created_since_snapshot(|| 3), 0);
+        drop(port);
+        drop(run);
+
+        // With the run over, step A takes its snapshot of the one repository.
+        let state = Arc::new(PortRunState::new());
+        let port = EngineBackupPort::new(
+            Arc::clone(&fixture.db),
+            fixture.workspace.clone(),
+            fixture.runtime.handle().clone(),
+            Arc::clone(&state),
+        );
+        port.catalogue().expect("nothing left to wait for");
+        assert_eq!(state.created_since_snapshot(|| 3), 2);
+        drop(port);
+        drop(fixture);
+    })
+    .expect("test thread");
+}
+
+/// An index being built is registered before its entries are written, outside
+/// the barrier that seals the repository: the backup waits for the build.
+#[test]
+fn a_backup_waits_for_an_index_build_under_way() {
+    on_big_stack(|| {
+        let fixture = Fixture::new();
+        fixture
+            .runtime
+            .block_on(bounded(
+                "row",
+                insert_row_in(&fixture.db, "app", "main", "extra", "kept"),
+            ))
+            .expect("row");
+        let table = extra_table(&fixture, &fixture.db);
+        let hook = Arc::new(BackfillPauseHook::new());
+        table.set_create_sorted_index_backfill_hook(Some(Arc::clone(&hook)));
+        let request = create_sorted_index(&fixture, "sx");
+        let db = Arc::clone(&fixture.db);
+        let build = fixture
+            .runtime
+            .spawn(async move { db.execute("app", &request).await });
+        fixture
+            .runtime
+            .block_on(bounded("build parked", hook.wait_until_parked()));
+
         let cancel = CancelFlag::default();
         cancel.cancel();
         let port = EngineBackupPort::new(
@@ -243,8 +372,15 @@ fn a_cancelled_backup_stops_waiting_for_the_data() {
             port.catalogue(),
             Err(PortError::ChangesRunning { .. })
         ));
-        drop(held);
+
+        hook.release();
+        fixture
+            .runtime
+            .block_on(bounded("build", build))
+            .expect("build task")
+            .expect("index built");
         drop(port);
+        drop(table);
         drop(fixture);
     })
     .expect("test thread");

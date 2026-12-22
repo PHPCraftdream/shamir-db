@@ -106,6 +106,27 @@ impl Registration {
         self.optimize
     }
 
+    /// Gives back the optimize mode the registration had before a later
+    /// `alter_function` set `altered_to`, the only field it changes. `held`
+    /// recognises the earlier registration.
+    pub(super) fn before_alter(
+        &mut self,
+        altered_to: &str,
+        held: impl Fn(&Self) -> Result<bool, BatchError>,
+    ) -> Result<(), BatchError> {
+        if self.optimize == Some(altered_to) {
+            for mode in ["auto", "now", "never"] {
+                self.optimize = Some(mode);
+                if held(self)? {
+                    return Ok(());
+                }
+            }
+        }
+        Err(postcondition(
+            "registration is not the one a later alter_function changed",
+        ))
+    }
+
     fn matches_payload(
         &self,
         source: Option<&str>,

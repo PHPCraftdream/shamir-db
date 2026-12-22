@@ -151,13 +151,9 @@ function writeIdPath(writer: WireWriter, value: unknown, what: string): void {
   }
 }
 
-/** Whether a literal holds a map whose keys are field ids rather than names. */
-function hasFieldIdMap(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(hasFieldIdMap);
-  if (!isQueryValueMap(value)) return false;
-  return value.entries.some(
-    (entry) => typeof entry.key !== 'string' || hasFieldIdMap(entry.value),
-  );
+/** Whether a literal holds a map at any depth. */
+function hasMap(value: unknown): boolean {
+  return Array.isArray(value) ? value.some(hasMap) : isQueryValueMap(value);
 }
 
 /** Read one option-slot value, or `null` at the numeric nil. */
@@ -207,8 +203,8 @@ function writeMember(writer: WireWriter, id: number, value: unknown, budget: num
       if (!Array.isArray(value)) throw new TypeError('FieldRuleDto: member "one_of" requires an array of QueryValue values');
       writer.writeArrayHeader(value.length);
       for (const item of value) {
-        // A map already keyed by field ids is a `DVal` map: BIN keys.
-        if (hasFieldIdMap(item)) writeGeneralDVal(writer, item, 'FieldRuleDto.one_of');
+        // A map is a `DVal` map: BIN field-id keys, names are refused.
+        if (hasMap(item)) writeGeneralDVal(writer, item, 'FieldRuleDto.one_of');
         else QUERY_VALUE_ADAPTER.write(writer, item, budget);
       }
       return;

@@ -171,6 +171,12 @@ impl ShamirAdminExecutor {
             ));
         };
 
+        // As CREATE INDEX: a backup must not copy the index half removed.
+        let _change = self
+            .shamir
+            .hold_off_backup("drop index")
+            .map_err(|e| err_code("tx_conflict", e.to_string()))?;
+
         // Defect 1 (#1069): Write InProgress status BEFORE the first mutating step.
         // This is the crash-safe contract: if the process crashes after this write
         // and before the mutation completes, recovery will finish the op.
@@ -416,6 +422,12 @@ impl ShamirAdminExecutor {
                 new_name: op.to.clone(),
             }
         };
+
+        // A rename rewrites the index: refused while a backup runs, as CREATE.
+        let _change = self
+            .shamir
+            .hold_off_backup("rename index")
+            .map_err(|e| err_code("tx_conflict", e.to_string()))?;
 
         // Defect 1 (#1069): Write InProgress status BEFORE the first mutating step.
         // This is the crash-safe contract: if the process crashes after this write

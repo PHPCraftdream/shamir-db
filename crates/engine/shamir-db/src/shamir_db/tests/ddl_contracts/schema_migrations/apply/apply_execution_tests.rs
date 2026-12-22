@@ -17,7 +17,7 @@ use super::helpers::{
 };
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
-use crate::shamir_db::system_store::JournalEventKind;
+use crate::shamir_db::system_store::{JournalEventKind, SchemaMigrationStep};
 use crate::ShamirDb;
 use shamir_query_builder::write::{doc, insert};
 use shamir_types::access::{ResourceMeta, ResourcePath};
@@ -556,6 +556,13 @@ async fn refusals_of_a_run_are_known_before_anything_is_journaled() {
             Some("rename_index_failed"),
             "not found",
         ),
+        (
+            one(ddl::rename_index("plain", "missing", "other")
+                .if_exists()
+                .build()),
+            Some("rename_index_failed"),
+            "not found",
+        ),
         (one(index), None, "both sorted and unique"),
         (rename_twice, Some("validation"), "already exists"),
     ];
@@ -665,5 +672,133 @@ async fn a_migration_is_refused_whole_while_a_backup_runs() {
     let applied = run_apply(&db, resume())
         .await
         .expect("resumes once the backup ends");
+    assert_eq!(str_field(&applied, "status"), "applied");
+}
+
+/// The end check looks for every effect where the later operations left it.
+#[tokio::test]
+async fn the_final_check_follows_later_renames_and_rewrites() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    let scope = field_scope(&db, "testdb", "main", &["name", "age"]).await;
+    let resolver = scope.resolver.as_ref();
+    let name = || ddl::field(["name"]).string().build(resolver).expect("rule");
+    let operations = [
+        ddl::create_table("a").build(),
+        ddl::create_index("ix", "a")
+            .field("name")
+            .build(resolver)
+            .expect("build index"),
+        ddl::rename_index("a", "ix", "ix2").build(),
+        ddl::rename_table("a", "b").build(),
+        ddl::rename_table("b", "c").build(),
+        ddl::create_table("a").build(),
+        ddl::create_table("d").build(),
+        ddl::set_table_schema("d").rules(vec![name()]).build(),
+        ddl::add_schema_rule("d")
+            .rule(ddl::field(["age"]).int())
+            .build(resolver)
+            .expect("build add rule"),
+        ddl::remove_schema_rule("d", ["name"])
+            .build(resolver)
+            .expect("build remove rule"),
+        ddl::create_table("e").build(),
+        ddl::remove_schema_rule("e", ["name"])
+            .build(resolver)
+            .expect("build remove rule"),
+        ddl::rename_table("e", "f").build(),
+    ];
+    let mut migration = SchemaMigration::new("alpha-001", 1, "later operations");
+    for operation in operations {
+        migration = migration.op(operation).expect("admitted operation");
+    }
+    let migration = migration.build().expect("test migration body is valid");
+    let submitted = submission_with_fields(&migration, "main", resolver, &["name", "age"]);
+
+    let applied = run_apply(
+        &db,
+        apply_request(&target, empty_predecessor(), 0, submitted),
+    )
+    .await
+    .expect("every effect is where the body left it");
+    assert_eq!(str_field(&applied, "status"), "applied");
+    let instance = db.get_db("testdb").expect("database");
+    for table in ["a", "c", "d", "f"] {
+        assert!(instance.has_table("main", table), "{table}");
+    }
+    for table in ["b", "e"] {
+        assert!(!instance.has_table("main", table), "{table}");
+    }
+    let renamed = instance.get_table("main", "c").await.expect("table");
+    assert!(renamed.any_index_exists("ix2").await);
+}
+
+/// A resumed run follows them too: a completed create whose table the
+/// interrupted rename had already moved.
+#[tokio::test]
+async fn a_resumed_run_follows_the_rename_it_was_interrupted_in() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    let migration = SchemaMigration::new("alpha-001", 1, "create and rename")
+        .op(ddl::create_table("a").build())
+        .expect("admitted operation")
+        .op(ddl::rename_table("a", "b").build())
+        .expect("admitted operation")
+        .build()
+        .expect("test migration body is valid");
+    let store = db.system_store();
+    let generation = store
+        .acquire_schema_migration_fence(
+            target,
+            0,
+            migration.metadata.clone(),
+            migration.clone(),
+            checksum(&migration),
+            false,
+            &context(),
+        )
+        .await
+        .unwrap();
+    // The journal and the effects of a run that stopped after the rename.
+    let steps = [
+        (
+            JournalEventKind::OperationIntent,
+            0,
+            Some("pre_state=absent"),
+        ),
+        (JournalEventKind::OperationComplete, 0, Some("created")),
+        (JournalEventKind::OperationIntent, 1, None),
+    ];
+    for (kind, index, evidence) in steps {
+        let step = SchemaMigrationStep {
+            kind,
+            operation_index: Some(index),
+            evidence: evidence.map(str::to_string),
+        };
+        store
+            .append_schema_migration_event(
+                target,
+                generation,
+                migration.metadata.clone(),
+                checksum(&migration),
+                step,
+                &context(),
+            )
+            .await
+            .unwrap();
+    }
+    create_table(&db, "a").await;
+    let mut rename = Batch::new();
+    rename.op("rn", ddl::rename_table("a", "b").build());
+    db.execute("testdb", &rename.try_build().unwrap())
+        .await
+        .expect("rename");
+
+    let applied = run_apply(
+        &db,
+        apply_request(&target, empty_predecessor(), 1, submission(&migration)),
+    )
+    .await
+    .expect("resumes");
     assert_eq!(str_field(&applied, "status"), "applied");
 }

@@ -469,6 +469,13 @@ impl ShamirAdminExecutor {
 
         check_create_index_shape(op)?;
 
+        // An index is built outside the barrier a backup seals the repository
+        // with: a copy taken meanwhile would hold it half built.
+        let _change = self
+            .shamir
+            .hold_off_backup("create index")
+            .map_err(|e| err_code("tx_conflict", e.to_string()))?;
+
         if op.index_type.as_deref().is_some_and(|t| t != "btree") {
             table
                 .create_index_v2(op)

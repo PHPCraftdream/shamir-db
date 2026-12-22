@@ -117,6 +117,15 @@ async fn run_operations_fenced(run: FencedRun<'_>) -> Result<QueryResult, BatchE
     } else {
         vec![OperationProgress::default(); body.operations.len()]
     };
+    // Where the operations a resumed run had finished end; the one after them
+    // may have taken effect too.
+    let finished = states
+        .iter()
+        .take_while(|state| matches!(state.state, JournalOpState::Completed))
+        .count();
+    let interrupted = states
+        .get(finished)
+        .is_some_and(|state| matches!(state.state, JournalOpState::IntentPending));
 
     for (position, (operation, progress)) in body.operations.iter().zip(&mut states).enumerate() {
         let index = u32::try_from(position).map_err(|_| {
@@ -129,7 +138,13 @@ async fn run_operations_fenced(run: FencedRun<'_>) -> Result<QueryResult, BatchE
         // Check/reconcile existing journal work before executing a new effect.
         if !matches!(progress.state, JournalOpState::NotStarted) {
             intents_durable = true;
-            let later = body.operations.get(position + 1..).unwrap_or_default();
+            let after = position + 1;
+            let ran = body.operations.get(after..finished).unwrap_or_default();
+            let with_interrupted = body
+                .operations
+                .get(after..=finished)
+                .filter(|_| interrupted);
+            let later = (ran, with_interrupted);
             progress.completion = Some(
                 on_heap(|| {
                     resume_operation(executor, db, &journal, operation, index, progress, later)
@@ -153,8 +168,7 @@ async fn run_operations_fenced(run: FencedRun<'_>) -> Result<QueryResult, BatchE
         }
     }
 
-    // Predicates are independent: a later drop, rename, or alter that
-    // supersedes an earlier predicate can make this conservative check fail.
+    // Each effect is looked for where the operations after it left it.
     for (position, (operation, progress)) in body.operations.iter().zip(&states).enumerate() {
         let later = body.operations.get(position + 1..).unwrap_or_default();
         on_heap(|| verify_completed(executor, db, operation, progress, later)).await?;
@@ -233,6 +247,8 @@ async fn verify_completed(
 }
 
 /// Resume reconcile of ONE operation index (design 4.2 restart cases).
+/// `later` are the operations that ran after it, without and with the one the
+/// run was interrupted in.
 async fn resume_operation(
     executor: &ShamirAdminExecutor,
     db: &str,
@@ -240,25 +256,30 @@ async fn resume_operation(
     operation: &SchemaMigrationOp,
     index: u32,
     progress: &OperationProgress,
-    later: &[SchemaMigrationOp],
+    later: (&[SchemaMigrationOp], Option<&[SchemaMigrationOp]>),
 ) -> Result<String, BatchError> {
     let intent_evidence = progress.intent.as_deref();
     match progress.state {
         JournalOpState::Completed => {
-            on_heap(|| verify_completed(executor, db, operation, progress, later))
-                .await
-                .map_err(|error| {
-                    if admission::is_function_family(operation) && access_denied(&error) {
-                        return error;
-                    }
-                    coded(
-                        "schema_migration_postcondition_failed",
-                        format!(
-                            "operation {index} is durably completed but its postcondition \
+            let (ran, with_interrupted) = later;
+            let mut verified =
+                on_heap(|| verify_completed(executor, db, operation, progress, ran)).await;
+            if let (true, Some(later)) = (verified.is_err(), with_interrupted) {
+                verified =
+                    on_heap(|| verify_completed(executor, db, operation, progress, later)).await;
+            }
+            verified.map_err(|error| {
+                if admission::is_function_family(operation) && access_denied(&error) {
+                    return error;
+                }
+                coded(
+                    "schema_migration_postcondition_failed",
+                    format!(
+                        "operation {index} is durably completed but its postcondition \
                              no longer holds: {error}"
-                        ),
-                    )
-                })
+                    ),
+                )
+            })
         }
         JournalOpState::IntentPending => {
             let outcome = on_heap(|| {
@@ -781,8 +802,8 @@ async fn reconcile_pending(
             }
         }
         SchemaMigrationOp::RenameIndex(op) => {
-            let source =
-                on_heap(|| index_exists(executor, &op.repo, &op.table, &op.rename_index)).await;
+            let source = op.rename_index != op.to
+                && on_heap(|| index_exists(executor, &op.repo, &op.table, &op.rename_index)).await;
             let destination = on_heap(|| index_exists(executor, &op.repo, &op.table, &op.to)).await;
             match (source, destination) {
                 (false, true) => Ok(ReconcileOutcome::AlreadyApplied(format!(
@@ -835,18 +856,21 @@ async fn reconcile_pending(
                 Ok(ReconcileOutcome::ExecuteOnce(false))
             }
         }
-        _ => match on_heap(|| reconcile::reconcile(executor, operation, intent_evidence)).await {
-            Ok(Some(evidence)) => Ok(ReconcileOutcome::AlreadyApplied(evidence)),
-            Ok(None) => Ok(ReconcileOutcome::ExecuteOnce(true)),
-            Err(error) => {
-                let in_doubt = doubt(error.to_string()).await;
-                Err(if access_denied(&error) {
-                    error
-                } else {
-                    in_doubt
-                })
+        _ => {
+            match on_heap(|| reconcile::reconcile(executor, operation, intent_evidence, &[])).await
+            {
+                Ok(Some(evidence)) => Ok(ReconcileOutcome::AlreadyApplied(evidence)),
+                Ok(None) => Ok(ReconcileOutcome::ExecuteOnce(true)),
+                Err(error) => {
+                    let in_doubt = doubt(error.to_string()).await;
+                    Err(if access_denied(&error) {
+                        error
+                    } else {
+                        in_doubt
+                    })
+                }
             }
-        },
+        }
     }
 }
 
@@ -861,7 +885,7 @@ async fn verify_postcondition(
     later: &[SchemaMigrationOp],
 ) -> Result<String, BatchError> {
     if admission::is_function_family(operation) {
-        on_heap(|| reconcile::verify(executor, operation, intent)).await
+        on_heap(|| reconcile::verify(executor, operation, intent, later)).await
     } else {
         on_heap(|| {
             ddl_postconditions::verify_postcondition(

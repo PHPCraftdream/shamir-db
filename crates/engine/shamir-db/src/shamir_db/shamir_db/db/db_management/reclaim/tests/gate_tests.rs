@@ -95,4 +95,12 @@ async fn the_dropped_tables_are_compacted_again_only_once_doubled() {
     assert!(!reclaimer.compaction_due(route, 32, 32));
     assert!(!reclaimer.compaction_due(route, 61, 32));
     assert!(reclaimer.compaction_due(route, 62, 32));
+
+    // Another repository under the same name has a list of its own.
+    assert!(!reclaimer.compaction_due(route, 1, 32));
+    assert!(reclaimer.compaction_due(route, 32, 32));
+    reclaimer.note_compacted(route, 31);
+    let gone = [("app".to_string(), "main".to_string())];
+    reclaimer.forget_dropped_rows(&gone).await;
+    assert!(reclaimer.compaction_due(route, 32, 32));
 }

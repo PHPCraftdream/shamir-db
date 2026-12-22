@@ -12,6 +12,9 @@ use super::super::super::super::admin_dispatch::ShamirAdminExecutor;
 use super::super::super::super::schema_codec::checked_catalogue_rules;
 use super::super::super::plan::{coded, map_store_error};
 use super::super::apply_journal::plain;
+use super::super::later::{
+    index_after, index_taken_again, rules_rewritten, table_after, table_taken_again,
+};
 
 pub(super) fn table_exists(shamir: &ShamirDb, db: &str, repo: &str, table: &str) -> bool {
     shamir
@@ -80,24 +83,11 @@ pub(super) fn same_rules(stored: &[FieldRuleDto], intended: &[FieldRuleDto]) -> 
     stored.len() == intended.len() && stored.iter().zip(intended).all(|(s, i)| same_rule(s, i))
 }
 
-/// Whether an operation in `later` rewrites the rules of `repo/table`.
-pub(super) fn rules_rewritten_by(later: &[SchemaMigrationOp], repo: &str, table: &str) -> bool {
-    later.iter().any(|operation| {
-        let target = match operation {
-            SchemaMigrationOp::SetTableSchema(op) => (&op.repo, &op.set_table_schema),
-            SchemaMigrationOp::AddSchemaRule(op) => (&op.repo, &op.add_schema_rule),
-            SchemaMigrationOp::RemoveSchemaRule(op) => (&op.repo, &op.remove_schema_rule),
-            _ => return false,
-        };
-        target.0 == repo && target.1 == table
-    })
-}
-
 /// Exact §4.2 postcondition of one operation. `created_from_absent` carries
 /// the create-time pre-image (a create whose object already existed is a
 /// conflict, never `if_not_exists` success). `later` are the body's
-/// operations already allowed to have run after it. Returns the completion
-/// evidence string on success.
+/// operations that ran after it: the effect is looked for where they left it.
+/// Returns the completion evidence string on success.
 pub(super) async fn verify_postcondition(
     executor: &ShamirAdminExecutor,
     db: &str,
@@ -115,15 +105,16 @@ pub(super) async fn verify_postcondition(
                     op.repo, op.create_table
                 )));
             }
-            if !table_exists(&executor.shamir, db, &op.repo, &op.create_table) {
+            let table = table_after(later, &op.repo, &op.create_table);
+            if !table_exists(&executor.shamir, db, &op.repo, table) {
                 return Err(failed(format!(
                     "create table '{}/{}': object is absent after execution",
                     op.repo, op.create_table
                 )));
             }
             let rules = op.schema.as_deref().unwrap_or_default();
-            if !rules.is_empty() && !rules_rewritten_by(later, &op.repo, &op.create_table) {
-                let stored = stored_rules(executor, &op.repo, &op.create_table).await?;
+            if !rules.is_empty() && !rules_rewritten(later, &op.repo, &op.create_table, None) {
+                let stored = stored_rules(executor, &op.repo, table).await?;
                 if !same_rules(&stored, rules) {
                     return Err(failed(format!(
                         "create table '{}/{}': stored rule set differs from the intended one",
@@ -143,9 +134,10 @@ pub(super) async fn verify_postcondition(
             Ok(format!("dropped table '{}/{}'", op.repo, op.drop_table))
         }
         SchemaMigrationOp::RenameTable(op) => {
-            if table_exists(&executor.shamir, db, &op.repo, &op.rename_table)
-                || !table_exists(&executor.shamir, db, &op.repo, &op.to)
-            {
+            let source = !table_taken_again(later, &op.repo, &op.rename_table)
+                && table_exists(&executor.shamir, db, &op.repo, &op.rename_table);
+            let to = table_after(later, &op.repo, &op.to);
+            if source || !table_exists(&executor.shamir, db, &op.repo, to) {
                 return Err(failed(format!(
                     "rename table '{}/{}' → '{}': source present or destination absent",
                     op.repo, op.rename_table, op.to
@@ -164,7 +156,8 @@ pub(super) async fn verify_postcondition(
                     op.create_index, op.repo, op.table
                 )));
             }
-            if !on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await {
+            let (table, index) = index_after(later, &op.repo, &op.table, &op.create_index);
+            if !on_heap(|| index_exists(executor, &op.repo, table, index)).await {
                 return Err(failed(format!(
                     "create index '{}' on '{}/{}': index is absent after execution",
                     op.create_index, op.repo, op.table
@@ -188,9 +181,13 @@ pub(super) async fn verify_postcondition(
             ))
         }
         SchemaMigrationOp::RenameIndex(op) => {
-            if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.rename_index)).await
-                || !on_heap(|| index_exists(executor, &op.repo, &op.table, &op.to)).await
-            {
+            // A rename onto the same name is a no-op.
+            let parent = table_after(later, &op.repo, &op.table);
+            let source = op.rename_index != op.to
+                && !index_taken_again(later, &op.repo, &op.table, &op.rename_index)
+                && on_heap(|| index_exists(executor, &op.repo, parent, &op.rename_index)).await;
+            let (table, to) = index_after(later, &op.repo, &op.table, &op.to);
+            if source || !on_heap(|| index_exists(executor, &op.repo, table, to)).await {
                 return Err(failed(format!(
                     "rename index '{}' → '{}' on '{}/{}': source present or destination absent",
                     op.rename_index, op.to, op.repo, op.table
@@ -202,8 +199,11 @@ pub(super) async fn verify_postcondition(
             ))
         }
         SchemaMigrationOp::SetTableSchema(op) => {
-            let rules = stored_rules(executor, &op.repo, &op.set_table_schema).await?;
-            if !same_rules(&rules, &op.schema) {
+            let table = table_after(later, &op.repo, &op.set_table_schema);
+            let rules = stored_rules(executor, &op.repo, table).await?;
+            if !rules_rewritten(later, &op.repo, &op.set_table_schema, None)
+                && !same_rules(&rules, &op.schema)
+            {
                 return Err(failed(format!(
                     "set table schema '{}/{}': stored rule set differs from the intended one",
                     op.repo, op.set_table_schema
@@ -213,12 +213,16 @@ pub(super) async fn verify_postcondition(
                 "set schema of table '{}/{}' ({} rules)",
                 op.repo,
                 op.set_table_schema,
-                rules.len()
+                op.schema.len()
             ))
         }
         SchemaMigrationOp::AddSchemaRule(op) => {
-            let rules = stored_rules(executor, &op.repo, &op.add_schema_rule).await?;
-            if !rules.iter().any(|rule| same_rule(rule, &op.rule)) {
+            let table = table_after(later, &op.repo, &op.add_schema_rule);
+            let rules = stored_rules(executor, &op.repo, table).await?;
+            let path = Some(&op.rule.path);
+            if !rules_rewritten(later, &op.repo, &op.add_schema_rule, path)
+                && !rules.iter().any(|rule| same_rule(rule, &op.rule))
+            {
                 return Err(failed(format!(
                     "add schema rule '{}/{}': intended rule is not stored verbatim",
                     op.repo, op.add_schema_rule
@@ -230,8 +234,12 @@ pub(super) async fn verify_postcondition(
             ))
         }
         SchemaMigrationOp::RemoveSchemaRule(op) => {
-            let rules = stored_rules(executor, &op.repo, &op.remove_schema_rule).await?;
-            if rules.iter().any(|rule| rule.path == op.path) {
+            let table = table_after(later, &op.repo, &op.remove_schema_rule);
+            let rules = stored_rules(executor, &op.repo, table).await?;
+            let path = Some(&op.path);
+            if !rules_rewritten(later, &op.repo, &op.remove_schema_rule, path)
+                && rules.iter().any(|rule| rule.path == op.path)
+            {
                 return Err(failed(format!(
                     "remove schema rule '{}/{}': a rule with the removed path is still stored",
                     op.repo, op.remove_schema_rule

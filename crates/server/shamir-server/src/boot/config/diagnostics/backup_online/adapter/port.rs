@@ -66,8 +66,9 @@ pub struct PortRunState {
     stage: AtomicU8,
     /// Repos excluded from the captured set, with the reason (Q8/Q9).
     excluded: Mutex<Vec<String>>,
-    /// Number of file-backed repos in the step-A catalogue snapshot.
-    snapshot_count: Mutex<usize>,
+    /// Number of file-backed repos in the step-A catalogue snapshot; `None`
+    /// until it is taken.
+    snapshot_count: Mutex<Option<usize>>,
 }
 
 impl PortRunState {
@@ -83,7 +84,14 @@ impl PortRunState {
 
     /// Repos in the step-A catalogue snapshot.
     pub fn snapshot_count(&self) -> usize {
-        *self.snapshot_count.lock()
+        self.snapshot_count.lock().unwrap_or(0)
+    }
+
+    /// How many of the `live` repos the snapshot does not have; none without
+    /// a snapshot, which leaves nothing to compare with.
+    pub fn created_since_snapshot(&self, live: impl FnOnce() -> usize) -> usize {
+        let count = *self.snapshot_count.lock();
+        count.map_or(0, |count| live().saturating_sub(count))
     }
 
     /// Stage hint mapped to a protocol stage.
@@ -101,8 +109,8 @@ impl PortRunState {
     }
 }
 
-/// Longest a starting backup waits for a running schema migration or
-/// catalogue change before it fails.
+/// Longest a starting backup waits for a running schema migration, catalogue
+/// change or removal of dropped data before it fails.
 const CHANGE_WAIT: Duration = Duration::from_secs(600);
 
 /// The wait after which the log says why the run is still `Preparing`.
@@ -160,9 +168,9 @@ impl EngineBackupPort {
         self
     }
 
-    /// Step A keeps the data still. Schema migrations and catalogue changes
-    /// under way are waited for, no longer than [`CHANGE_WAIT`] and not past a
-    /// cancel.
+    /// Step A keeps the data still. Schema migrations, catalogue changes and
+    /// removals under way are waited for, no longer than [`CHANGE_WAIT`] and
+    /// not past a cancel.
     fn hold_data(&self) -> Result<(OwnedRwLockReadGuard<()>, Arc<()>), PortError> {
         let hold = self.bridge(async {
             let waiting = self.db.hold_dropped_data_within(CHANGE_WAIT);
@@ -172,7 +180,8 @@ impl EngineBackupPort {
                 held = &mut waiting => return held,
                 () = self.cancel.cancelled() => return None,
                 () = tokio::time::sleep(WAIT_NOTICE) => tracing::warn!(
-                    "online backup waits for a running schema migration or catalogue change"
+                    "online backup waits for a running schema migration, catalogue change \
+                     or removal of dropped data"
                 ),
             }
             tokio::select! {
@@ -637,7 +646,7 @@ impl OnlineBackupPort for EngineBackupPort {
                 wal_dir,
             });
         }
-        *self.run.snapshot_count.lock() = sources.len();
+        *self.run.snapshot_count.lock() = Some(sources.len());
         Ok(sources)
     }
 

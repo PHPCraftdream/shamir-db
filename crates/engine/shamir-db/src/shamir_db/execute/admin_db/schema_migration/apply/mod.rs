@@ -3,6 +3,7 @@ mod admission;
 pub(in crate::shamir_db) mod apply_journal;
 mod apply_operations;
 mod catalogue_preflight;
+pub(super) mod later;
 
 pub(super) use admission::apply_application_schema;
 #[cfg(test)]

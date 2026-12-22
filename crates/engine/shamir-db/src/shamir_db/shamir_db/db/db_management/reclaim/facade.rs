@@ -250,6 +250,13 @@ impl ShamirDb {
         })
     }
 
+    /// [`Self::hold_off_backup_for_migration`] for the tests of other crates.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn hold_off_backup_as_migration_for_test(&self) -> DbResult<OwnedRwLockReadGuard<()>> {
+        self.hold_off_backup_for_migration()
+    }
+
     /// The dropped-table records of repositories that are gone. A record left
     /// behind matches no repository, so a failure is only logged.
     pub(in crate::shamir_db) async fn forget_repo_records(
@@ -279,7 +286,11 @@ impl ShamirDb {
         };
         let listed = self.reclaimer.note_dropped_table(route, &table).await?;
         // Once the list has doubled: the journal is read rarely, the list stays flat.
-        if listed.is_some_and(|len| self.reclaimer.compaction_due(route, len, COMPACT_FROM)) {
+        let due = |len: &usize| self.reclaimer.compaction_due(route, *len, COMPACT_FROM);
+        if let Some(len) = listed.filter(due) {
+            // Noted before the journal is read: one that cannot be read is not
+            // read again at every drop.
+            self.reclaimer.note_compacted(route, len);
             let compacted = self
                 .reclaimer
                 .compact_dropped_tables(route, repo, &table)
