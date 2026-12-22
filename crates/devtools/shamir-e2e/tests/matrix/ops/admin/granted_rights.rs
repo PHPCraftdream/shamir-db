@@ -13,9 +13,7 @@ use shamir_client::schema_migration::{
     ApplicationMigrationSet, MigrationError, SchemaMigrationTarget,
 };
 use shamir_client::{Client, ClientError, ConnectOptions, QueryValue};
-use shamir_query_types::admin::types::schema_migration::{
-    MigrationDictionaries, PinnedFieldDictionary, SchemaMigrationBody,
-};
+use shamir_query_types::admin::types::schema_migration::SchemaMigrationBody;
 use shamir_query_types::batch::BatchOp;
 use shamir_types::access::{principal64, OWNER_SYSTEM};
 use shamir_types::types::record_id::RecordId;
@@ -261,6 +259,11 @@ async fn compiling_source_follows_the_rights_on_the_compiler() {
     let (grantee, principal) = user(&admin, &matrix, "grantee").await;
     let (bystander, _) = user(&admin, &matrix, "bystander").await;
     make_manager(&admin, principal).await;
+    // Every request needs `Read` on the database; only the compiler decides here.
+    admin
+        .chmod(DB, res::database(DB), 0o755)
+        .await
+        .expect("open the database");
 
     let check = || {
         ddl::check_function()
@@ -413,21 +416,8 @@ async fn a_foreign_key_needs_ownership_of_the_referenced_table() {
             .rules([reference(parent)])
             .build()
     };
-    // The client checksums field paths against the ids it built them from.
-    let mut names = PinnedFieldDictionary::new();
-    let name_id = dict.field("name").expect("registered field");
-    names.insert(name_id, "name").expect("pin name");
-    let id_id = dict.field("id").expect("registered field");
-    names.insert(id_id, "id").expect("pin id");
-    let mut dictionaries = MigrationDictionaries::new();
-    dictionaries.pin("main", names);
-    let keyed = |parent: &str| {
-        let bodies = migration_bodies(vec![("key", vec![set_rules(parent)])]);
-        ApplicationMigrationSet::with_dictionaries(bodies, &dictionaries).expect("migration set")
-    };
-    let target = serving_target(&manager, &keyed("victim")).await;
-
-    // Indexed, unindexed and absent tables are refused alike.
+    // Indexed, unindexed and absent tables are refused alike. A migration body
+    // cannot carry a foreign key: its canonical encoding admits none.
     for parent in ["victim", "bare", "ghost"] {
         for op in [add(parent), set_rules(parent)] {
             assert_refused(
@@ -435,7 +425,6 @@ async fn a_foreign_key_needs_ownership_of_the_referenced_table() {
                 "access_denied",
             );
         }
-        refused_at_plan_and_apply(&manager, target, &keyed(parent), "access_denied").await;
     }
 
     admin
@@ -445,12 +434,6 @@ async fn a_foreign_key_needs_ownership_of_the_referenced_table() {
     run_lowered(&manager, dict.as_ref(), add("victim"))
         .await
         .expect("the owner of both tables adds the key");
-    // Nothing was journaled: the same ordinal applies.
-    let applied = manager
-        .apply_next(DB, target, &keyed("victim"))
-        .await
-        .expect("the owner of both tables migrates the key");
-    assert_eq!(applied.status, "applied");
 
     manager.close().await;
     admin.close().await;

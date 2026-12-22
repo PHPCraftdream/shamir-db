@@ -8,6 +8,6 @@ mod v2;
 
 pub use index_scope::is_supported_posting_key;
 pub use v2::recover_inflight_v2_strict;
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(all(debug_assertions, any(test, feature = "test-util")))]
 pub use v2::FAIL_HISTORY_SEED_TX_ID;
 pub use v2::{recover_inflight_v2, replay_v2_entry, replay_v2_op};
