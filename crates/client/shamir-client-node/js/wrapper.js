@@ -177,7 +177,6 @@ function renderFault(fault) {
  * `read_only_replica`). Legacy string codes plus the retryable wire-fault labels; mirrors the TS SDK classification.
  */
 const RETRYABLE_ERROR_CODES = new Set([
-  'timeout',
   'lock_timeout',
   'tx_conflict',
   'read_only_replica',

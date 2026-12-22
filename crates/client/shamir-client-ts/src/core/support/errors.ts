@@ -179,7 +179,7 @@ export const FAULT_CODE_CLIENT_ACTION: Readonly<Record<string, FaultClientAction
   tx_not_found: 'discard_handle',
   tx_too_large: 'discard_handle',
   tx_handle_conflict: 'retry_with_backoff',
-  timeout: 'retry_with_backoff',
+  timeout: 'inspect_or_idempotent',
   lock_timeout: 'retry_with_backoff',
   read_only_replica: 'connect_to_primary',
   online_backup_follower_read_only: 'connect_to_primary',
@@ -226,11 +226,11 @@ export function faultCodeClientAction(code: string): FaultClientAction | undefin
  *   `read_only_replica`.
  * - `tx_handle_conflict` — the new handle collided; begin again.
  *
- * `timeout` can follow partial effects of a non-transactional batch. The Node
+ * NOT here: `timeout`. A batch without a transaction can hit its deadline after
+ * some writes were applied, so a blind repeat could apply them twice. The Node
  * binding carries the same set.
  */
 export const RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
-  'timeout',
   'lock_timeout',
   'tx_conflict',
   'read_only_replica',
