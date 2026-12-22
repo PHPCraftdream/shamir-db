@@ -6,6 +6,7 @@ use shamir_connect::common::credential::{
     build_auth_key_enrollment_transcript, HolderSigner, UserPublicKey,
 };
 use shamir_connect::common::crypto::{sha256, Ed25519Keypair};
+use shamir_connect::common::handle::SessionIdentity;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::scram::DerivedKeys;
 use shamir_connect::common::time::{ns, UnixNanos};
@@ -30,6 +31,9 @@ use super::super::auth_key_challenges::AuthKeyEnrollmentChallenges;
 use super::super::auth_keys::{
     add_auth_key, begin_enrollment, list_auth_keys, revoke_auth_key, KeyAdminContext,
 };
+use super::super::identity_admin::SessionCut;
+use crate::cursor_registry::CursorRegistry;
+use crate::tx_registry::TxRegistry;
 use crate::user_directory::FjallUserDirectory;
 
 fn test_kdf() -> KdfParams {
@@ -129,9 +133,93 @@ fn ctx<'a>(env: &'a Env, session: &'a Session) -> KeyAdminContext<'a> {
         admin: Some(&env.admin),
         session,
         challenges: &env.challenges,
-        family_store: None,
-        session_store: None,
     }
+}
+
+/// Stores fenced to the env's directory, as the server boot path wires them.
+fn watched_cut(env: &Env) -> SessionCut {
+    let cut = SessionCut {
+        session_store: Some(Arc::new(SessionStore::new())),
+        family_store: Some(Arc::new(SessionFamilyStore::new())),
+        tx_registry: Arc::new(TxRegistry::new()),
+        cursor_registry: Arc::new(CursorRegistry::new()),
+    };
+    cut.watch(&env.user_dir);
+    cut
+}
+
+/// A family of `user_id` for the credential `credential_id` (empty: password)
+/// with its session row, as a login leaves them.
+fn live_session(env: &Env, cut: &SessionCut, user_id: [u8; 16], credential_id: &str) -> [u8; 32] {
+    let epoch = env
+        .user_dir
+        .state_by_user_id(&user_id)
+        .expect("state")
+        .credential_epoch;
+    let opened = cut
+        .family_store
+        .as_ref()
+        .expect("families")
+        .open_family(
+            NewFamily {
+                user_id,
+                credential_id: credential_id.to_string(),
+                credential_epoch: epoch,
+                audience: "shamir-db".to_string(),
+                origin: None,
+                binding: SessionBindingProfile::new(
+                    "tcp".to_string(),
+                    TransportKind::Tcp,
+                    BindingMode::TlsExporter,
+                    [0; 32],
+                ),
+                holder: HolderSigner::Mac(Zeroizing::new([0x5c; 32])).verifying(),
+            },
+            env.now,
+        )
+        .expect("open family");
+    let sid = *opened.internal_identity.as_bytes();
+    cut.session_store
+        .as_ref()
+        .expect("sessions")
+        .insert(sid, fresh_session(env, user_id, "alice", false));
+    sid
+}
+
+/// Whether both the row and the family of `sid` are still there.
+fn is_live(cut: &SessionCut, sid: &[u8; 32]) -> bool {
+    let row = cut.session_store.as_ref().expect("sessions").peek(sid);
+    let family = cut
+        .family_store
+        .as_ref()
+        .expect("families")
+        .snapshot_of(&SessionIdentity::from_bytes(*sid));
+    assert_eq!(
+        row.is_some(),
+        family.is_some(),
+        "row and family go together"
+    );
+    row.is_some()
+}
+
+/// Enroll the key of `seed` for alice over the wire operations.
+async fn enroll(env: &Env, session: &Session, seed: u8) -> String {
+    let keypair = Ed25519Keypair::from_seed(&[seed; 32]);
+    let (challenge_id, message) = begin_for(env, session, &keypair);
+    let signature = keypair.sign(&message).to_vec();
+    let DbResponse::AuthKeyAdded { key } = add_auth_key(
+        ctx(env, session),
+        None,
+        None,
+        challenge_id,
+        keypair.public_bytes().to_vec(),
+        signature,
+    )
+    .await
+    else {
+        panic!("expected AuthKeyAdded");
+    };
+    key.kid
 }
 
 fn fault_code_of(response: DbResponse) -> WireFaultCode {
@@ -469,8 +557,6 @@ async fn challenge_from_another_store_instance_is_refused() {
         admin: Some(&env.admin),
         session: &session,
         challenges: &other_store,
-        family_store: None,
-        session_store: None,
     };
     let response = add_auth_key(
         foreign,
@@ -585,72 +671,70 @@ async fn last_recovery_credential_revocation_is_refused() {
 }
 
 #[tokio::test]
-async fn revoke_ends_live_sessions_and_families() {
+async fn revoke_ends_only_the_sessions_of_that_key() {
     let env = open_env();
     let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
+    let bob_id = insert_bob(&env);
     let session = fresh_session(&env, alice_id, "alice", false);
-    let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
-    let public_key = keypair.public_bytes().to_vec();
-    let (challenge_id, message) = begin_for(&env, &session, &keypair);
-    let signature = keypair.sign(&message).to_vec();
-    let DbResponse::AuthKeyAdded { key } = add_auth_key(
-        ctx(&env, &session),
-        None,
-        None,
-        challenge_id,
-        public_key,
-        signature,
-    )
-    .await
-    else {
-        panic!("expected AuthKeyAdded");
-    };
+    let lost = enroll(&env, &session, 0x77).await;
+    let kept = enroll(&env, &session, 0x78).await;
 
-    let session_store = Arc::new(SessionStore::new());
-    let sid = [0x5A; 32];
-    session_store.insert(sid, fresh_session(&env, alice_id, "alice", false));
-    assert!(session_store.lookup(&sid).is_some());
+    let cut = watched_cut(&env);
+    let by_lost = live_session(&env, &cut, alice_id, &lost);
+    let by_kept = live_session(&env, &cut, alice_id, &kept);
+    let by_password = live_session(&env, &cut, alice_id, "");
+    let bob = live_session(&env, &cut, bob_id, "");
 
-    let family_store = Arc::new(SessionFamilyStore::new());
-    let epoch = env
-        .user_dir
-        .state_by_user_id(&alice_id)
-        .expect("alice state")
-        .credential_epoch;
-    let opened = family_store
-        .open_family(
-            NewFamily {
-                user_id: alice_id,
-                credential_id: String::new(),
-                credential_epoch: epoch,
-                audience: "shamir-db".to_string(),
-                origin: None,
-                binding: SessionBindingProfile::new(
-                    "tcp".to_string(),
-                    TransportKind::Tcp,
-                    BindingMode::TlsExporter,
-                    [0; 32],
-                ),
-                holder: HolderSigner::Mac(Zeroizing::new([0x5c; 32])).verifying(),
-            },
-            env.now,
-        )
-        .expect("open family");
-    assert!(family_store.snapshot_for_handle(&opened.handle).is_some());
-
-    let kill_ctx = KeyAdminContext {
-        admin: Some(&env.admin),
-        session: &session,
-        challenges: &env.challenges,
-        family_store: Some(&family_store),
-        session_store: Some(&session_store),
-    };
-    let DbResponse::AuthKeyRevoked { .. } = revoke_auth_key(kill_ctx, None, None, key.kid).await
+    let DbResponse::AuthKeyRevoked { .. } =
+        revoke_auth_key(ctx(&env, &session), None, None, lost).await
     else {
         panic!("expected AuthKeyRevoked");
     };
-    assert!(session_store.lookup(&sid).is_none());
-    assert!(family_store.snapshot_for_handle(&opened.handle).is_none());
+
+    assert!(!is_live(&cut, &by_lost));
+    assert!(is_live(&cut, &by_kept), "another key keeps working");
+    assert!(is_live(&cut, &by_password), "the password keeps working");
+    assert!(is_live(&cut, &bob), "another user is unaffected");
+}
+
+#[tokio::test]
+async fn an_account_change_ends_every_session_of_that_user() {
+    let env = open_env();
+    let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
+    let bob_id = insert_bob(&env);
+    let cut = watched_cut(&env);
+    let first = live_session(&env, &cut, alice_id, "");
+    let second = live_session(&env, &cut, alice_id, "");
+    let bob = live_session(&env, &cut, bob_id, "");
+
+    env.user_dir
+        .set_superuser("alice", false, env.now + 1)
+        .expect("no-op");
+    assert!(is_live(&cut, &first), "nothing changed, nothing ends");
+
+    env.user_dir
+        .set_replicator("alice", true, env.now + 1)
+        .expect("grant");
+    assert!(!is_live(&cut, &first));
+    assert!(!is_live(&cut, &second));
+    assert!(is_live(&cut, &bob), "another user is unaffected");
+
+    env.user_dir.remove("bob").expect("drop bob");
+    assert!(!is_live(&cut, &bob));
+}
+
+#[tokio::test]
+async fn a_quarantine_ends_every_session() {
+    let env = open_env();
+    let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
+    let cut = watched_cut(&env);
+    let alice = live_session(&env, &cut, alice_id, "");
+
+    env.user_dir
+        .quarantine_all_credentials("test", env.now + 1)
+        .expect("quarantine");
+
+    assert!(!is_live(&cut, &alice));
 }
 
 #[tokio::test]
@@ -745,37 +829,15 @@ async fn revoke_that_may_be_committed_still_ends_sessions() {
     let env = open_env();
     let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
     let session = fresh_session(&env, alice_id, "alice", false);
-    let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
-    let (challenge_id, message) = begin_for(&env, &session, &keypair);
-    let signature = keypair.sign(&message).to_vec();
-    let DbResponse::AuthKeyAdded { key } = add_auth_key(
-        ctx(&env, &session),
-        None,
-        None,
-        challenge_id,
-        keypair.public_bytes().to_vec(),
-        signature,
-    )
-    .await
-    else {
-        panic!("expected AuthKeyAdded");
-    };
-    let session_store = Arc::new(SessionStore::new());
-    let sid = [0x5A; 32];
-    session_store.insert(sid, fresh_session(&env, alice_id, "alice", false));
-    let kill_ctx = KeyAdminContext {
-        admin: Some(&env.admin),
-        session: &session,
-        challenges: &env.challenges,
-        family_store: None,
-        session_store: Some(&session_store),
-    };
+    let kid = enroll(&env, &session, 0x77).await;
+    let cut = watched_cut(&env);
+    let by_key = live_session(&env, &cut, alice_id, &kid);
 
     env.user_dir.inject_persist_fault(true);
-    let response = revoke_auth_key(kill_ctx, None, None, key.kid).await;
+    let response = revoke_auth_key(ctx(&env, &session), None, None, kid).await;
 
     assert_eq!(fault_code_of(response), WireFaultCode::Internal);
-    assert!(session_store.lookup(&sid).is_none());
+    assert!(!is_live(&cut, &by_key));
 }
 
 /// With the only blocking thread parked, both writers must stay pending: a

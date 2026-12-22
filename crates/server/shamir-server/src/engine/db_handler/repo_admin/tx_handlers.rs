@@ -186,7 +186,7 @@ impl ShamirDbHandler {
             Err(_) => {
                 crate::db_handler::db_error_response("tx_error", "could not register transaction")
             }
-            // A logout or kick ran while the transaction was opening.
+            // The session ended while the transaction was opening.
             Ok(_) if session.is_ended() => {
                 drop(self.tx_registry.remove_for_session(&session.session_id));
                 crate::db_handler::db_error_response("access_denied", "the session ended")

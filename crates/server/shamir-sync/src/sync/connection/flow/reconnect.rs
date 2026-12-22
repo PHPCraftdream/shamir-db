@@ -32,7 +32,7 @@ use crate::connection::handshake::{checked_query_version, HandshakeError};
 use crate::connection::ConnectionContext;
 use crate::framer::Framer;
 
-use super::request::{audit_login, check_family_admission, row_has_live_family, ConnectionSession};
+use super::request::{audit_login, drop_session, row_is_still_admitted, ConnectionSession};
 
 /// Absolute wall-clock budget for the challenge → proof → grant exchange
 /// (the reconnect challenge TTL is 15 s, so the whole flow fits inside one
@@ -161,15 +161,13 @@ async fn exchange<F: Framer>(
             .snapshot_for_handle(&outcome.handle)
             .ok_or(HandshakeError::BadProof { backoff_ms: 0 })?;
 
-        // Recheck the directory against the live snapshot; revoke on any
-        // admission failure (disabled, quarantined, epoch bumped, key
+        // Recheck the directory against the live snapshot; end the session on
+        // any admission failure (disabled, quarantined, epoch bumped, key
         // revoked).
-        let state = match check_family_admission(ctx, &family_snapshot) {
+        let state = match ctx.user_dir.session_admission(&family_snapshot) {
             Some(state) => state,
             None => {
-                ctx.session
-                    .family_store
-                    .revoke_family(&outcome.internal_identity);
+                drop_session(ctx, &outcome.internal_identity);
                 return Err(HandshakeError::BadProof { backoff_ms: 0 });
             }
         };
@@ -197,13 +195,11 @@ async fn exchange<F: Framer>(
         ) {
             Admission::Admitted { .. } => {}
             Admission::Rejected(_) => {
-                ctx.session
-                    .family_store
-                    .revoke_family(&outcome.internal_identity);
+                drop_session(ctx, &outcome.internal_identity);
                 return Err(HandshakeError::Admission);
             }
         }
-        if !row_has_live_family(ctx, &outcome.handle, &outcome.internal_identity) {
+        if !row_is_still_admitted(ctx, &outcome.handle, &outcome.internal_identity) {
             return Err(HandshakeError::BadProof { backoff_ms: 0 });
         }
 

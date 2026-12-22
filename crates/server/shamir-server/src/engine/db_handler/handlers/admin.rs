@@ -7,10 +7,10 @@ use shamir_connect::common::types::TransportKind;
 use shamir_connect::server::admin::{ActiveKeys, UserDirectory};
 use shamir_connect::server::audit_chain::AuditChainWriter;
 use shamir_connect::server::changepw::{
-    finalize_change_password, start_change_password_challenge,
-    verify_change_password_request_with_sid, ChangePwRequest,
+    start_change_password_challenge, verify_change_password_request_with_sid, ChangePwRequest,
 };
-use shamir_connect::server::session::{Session, SessionStore};
+use shamir_connect::server::session::Session;
+use shamir_db::engine::table::writer_drain_barrier::WriterDrainGuard;
 use shamir_db::query::batch::{BatchOp, BatchRequest};
 use shamir_query_types::auth::SecretString;
 use shamir_query_types::batch::BatchTreeVisitor;
@@ -240,6 +240,7 @@ pub(crate) async fn create_scram_user(
 pub(crate) async fn set_superuser(
     admin: Option<&AdminGlue>,
     session: &Session,
+    maintenance: Option<WriterDrainGuard>,
     user: String,
     on: bool,
     hmac: Option<String>,
@@ -293,7 +294,18 @@ pub(crate) async fn set_superuser(
             return crate::db_handler::db_error_response("auth_failed", "authentication failed")
         }
     };
-    match admin.user_dir.set_superuser(&user, on, now_ns) {
+    // The write fsyncs and ends the sessions it revokes: off the async worker.
+    let user_dir = Arc::clone(&admin.user_dir);
+    let target = user.clone();
+    let written = tokio::task::spawn_blocking(move || {
+        let _maintenance = maintenance;
+        user_dir.set_superuser(&target, on, now_ns)
+    })
+    .await;
+    let Ok(written) = written else {
+        return crate::db_handler::db_error_response("internal_error", "set_superuser failed");
+    };
+    match written {
         Ok(_) => DbResponse::SuperuserSet { user, on },
         Err(e) => {
             let msg = e.to_string();
@@ -330,6 +342,7 @@ pub(crate) async fn set_superuser(
 pub(crate) async fn set_replicator(
     admin: Option<&AdminGlue>,
     session: &Session,
+    maintenance: Option<WriterDrainGuard>,
     user: String,
     on: bool,
     hmac: Option<String>,
@@ -381,7 +394,17 @@ pub(crate) async fn set_replicator(
             return crate::db_handler::db_error_response("auth_failed", "authentication failed")
         }
     };
-    match admin.user_dir.set_replicator(&user, on, now_ns) {
+    let user_dir = Arc::clone(&admin.user_dir);
+    let target = user.clone();
+    let written = tokio::task::spawn_blocking(move || {
+        let _maintenance = maintenance;
+        user_dir.set_replicator(&target, on, now_ns)
+    })
+    .await;
+    let Ok(written) = written else {
+        return crate::db_handler::db_error_response("internal_error", "set_replicator failed");
+    };
+    match written {
         Ok(_) => DbResponse::ReplicatorSet { user, on },
         Err(e) => {
             let msg = e.to_string();
@@ -464,19 +487,16 @@ pub(crate) async fn change_password_challenge(
 
 /// `ChangePasswordVerify` (spec §12.5 step 2) — verify the old-password
 /// SCRAM proof, and on success persist the new credentials together with the
-/// caller's choice about the login keys, bump `tickets_invalid_before_ns`,
-/// and kill every live session of this user (spec §12.5.3).
+/// caller's choice about the login keys and bump `tickets_invalid_before_ns`.
+/// The directory's session fence then ends every live session of this user,
+/// this one included (spec §12.5.3).
 ///
 /// In a session the bootstrap token opened, the old password is that token and
 /// the change is allowed only while the account has no password of its own.
-///
-/// `session_store` is threaded in from `super::handler::ShamirDbHandler`'s
-/// own `Arc<SessionStore>` field (see `ShamirDbHandler::with_session_store`)
-/// — it is only needed here, for the session-kill half of this flow.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn change_password_verify(
     admin: Option<&AdminGlue>,
-    session_store: Option<&Arc<SessionStore>>,
+    maintenance: Option<WriterDrainGuard>,
     audit: Option<&Arc<AuditChainWriter>>,
     session: &Session,
     client_proof_old: Vec<u8>,
@@ -560,17 +580,34 @@ pub(crate) async fn change_password_verify(
         ActiveKeysChoice::RevokeAll => ActiveKeys::Revoke,
     };
     // One atomic write: the new credentials, the key choice, its audit record
-    // and the `tickets_invalid_before_ns` bump.
+    // and the `tickets_invalid_before_ns` bump. It runs on a blocking thread
+    // together with the server audit entry, so a dropped request splits
+    // neither from it.
     let initial = session.bootstrap_verifier().is_some();
-    let written = if initial {
-        admin
-            .user_dir
-            .set_initial_password(&session.username, apply, active_keys, now_ns)
-    } else {
-        admin
-            .user_dir
-            .update_credentials(&session.username, apply, active_keys, now_ns)
-            .map(drop)
+    let user_dir = Arc::clone(&admin.user_dir);
+    let username = session.username.clone();
+    let audit = audit.filter(|_| initial).cloned();
+    let origin = audit_origin(session);
+    let written = tokio::task::spawn_blocking(move || {
+        let _maintenance = maintenance;
+        let written = if initial {
+            user_dir.set_initial_password(&username, apply, active_keys, now_ns)
+        } else {
+            user_dir
+                .update_credentials(&username, apply, active_keys, now_ns)
+                .map(drop)
+        };
+        if let (Ok(()), Some(audit)) = (&written, audit) {
+            audit_initial_password(&audit, origin, username, now_ns);
+        }
+        written
+    })
+    .await;
+    let Ok(written) = written else {
+        return crate::db_handler::db_error_response(
+            "internal_error",
+            "changePasswordVerify: persist failed",
+        );
     };
     if let Err(e) = written {
         // The only refusal of a well-formed initial set: it was already used.
@@ -583,25 +620,12 @@ pub(crate) async fn change_password_verify(
             format!("changePasswordVerify: persist failed: {e}"),
         );
     }
-    if let (true, Some(audit)) = (initial, audit) {
-        audit_initial_password(audit, session, now_ns);
-    }
-
-    // Kill every other live session for this user (spec §12.5.3: "Все
-    // сессии юзера убиваются (включая текущую)"). Only reachable when the
-    // handler was constructed with a `SessionStore` (see Gap 2 in the task
-    // brief); if absent, the credential update above still lands — the
-    // ticket-revocation half is a documented partial-fix fallback.
-    if let Some(store) = session_store {
-        let _ = finalize_change_password(store, &session.user_id, now_ns);
-    }
 
     DbResponse::ChangePasswordOk
 }
 
-/// Server audit-log entry for the first password of a bootstrap account; the
-/// directory's own audit record was already written with the password.
-fn audit_initial_password(audit: &AuditChainWriter, session: &Session, now_ns: u64) {
+/// Transport label and session-id prefix of a server audit entry.
+fn audit_origin(session: &Session) -> (&'static str, [u8; 8]) {
     let transport = match session.transport_kind {
         TransportKind::Tcp => "tcp",
         TransportKind::WebSocket => "ws",
@@ -609,10 +633,21 @@ fn audit_initial_password(audit: &AuditChainWriter, session: &Session, now_ns: u
     };
     let mut sid_prefix = [0u8; 8];
     sid_prefix.copy_from_slice(&session.session_id[..8]);
+    (transport, sid_prefix)
+}
+
+/// Server audit-log entry for the first password of a bootstrap account; the
+/// directory's own audit record was already written with the password.
+fn audit_initial_password(
+    audit: &AuditChainWriter,
+    (transport, sid_prefix): (&'static str, [u8; 8]),
+    username: String,
+    now_ns: u64,
+) {
     if let Err(error) = audit.append(
         "bootstrap_password_set",
         transport,
-        session.username.clone(),
+        username,
         "",
         sid_prefix,
         "ok",

@@ -31,6 +31,7 @@ use crate::common::envelope::{
 use crate::common::error::Result;
 use crate::server::conn_services::ConnectionServices;
 use crate::server::session::{Session, SessionStore};
+use crate::server::state::admission::Sid;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -68,6 +69,10 @@ pub trait RequestHandler: Send + Sync {
     ) -> HandlerFuture<'a> {
         self.handle(session, req, conn)
     }
+
+    /// The session may no longer be served: drop what is held for it outside
+    /// the session store. Default: nothing is held.
+    fn release_session(&self, _session_id: &Sid) {}
 }
 
 /// RV-CONNECT-2A423D73: handler `Err(String)` diagnostics (e.g. response
@@ -128,7 +133,9 @@ pub async fn dispatch_request<H: RequestHandler + ?Sized, F: Fn(&[u8; 16]) -> u6
     // Per-spec §7.5 [NORMATIVE]: kill stale sessions on next request.
     let user_invalid_before = lookup_tickets_invalid_before_ns(&session.user_id);
     if !session.is_valid_for_user(user_invalid_before) {
-        // Remove from store immediately so concurrent requests can't reuse.
+        // Remove from store immediately so concurrent requests can't reuse;
+        // marked first, so a running one leaves nothing behind.
+        session.mark_ended();
         store.remove(&sid);
         return Ok(DispatchOutcome::Error(ErrorEnvelope::new(
             envelope.request_id,
@@ -184,6 +191,7 @@ pub async fn dispatch_request_view<H: RequestHandler + ?Sized, F: Fn(&[u8; 16]) 
 
     let user_invalid_before = lookup_tickets_invalid_before_ns(&session.user_id);
     if !session.is_valid_for_user(user_invalid_before) {
+        session.mark_ended();
         store.remove(&sid);
         return Ok(DispatchOutcome::Error(ErrorEnvelope::new(
             view.request_id,

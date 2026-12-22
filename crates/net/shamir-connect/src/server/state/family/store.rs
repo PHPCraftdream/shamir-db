@@ -269,8 +269,8 @@ impl SessionFamilyStore {
     }
 
     /// Register the connection serving `handle`. `on_detach` runs once a
-    /// reconnect has moved the family to another connection, or a logout or
-    /// kick has ended it. `false` when `handle` is no longer live.
+    /// reconnect has moved the family to another connection, or the family has
+    /// been ended. `false` when `handle` is no longer live.
     pub fn bind_connection(
         &self,
         handle: &SessionHandle,
@@ -288,7 +288,7 @@ impl SessionFamilyStore {
         if live.connection_nonce != bound.connection_nonce {
             cell.supersede_owners_before(live.generation.as_u64());
         }
-        // So may a logout or a kick.
+        // So may the end of the family.
         if cell.is_ended() {
             cell.detach_ended();
         }
@@ -392,7 +392,8 @@ impl SessionFamilyStore {
         removed
     }
 
-    /// Revoke the family on logout or kick and tell its connection to stop.
+    /// Revoke the family on logout, kick or revocation and tell its connection
+    /// to stop.
     /// The connection is told first, so a request that finds the family
     /// revoked also finds that signal.
     pub fn end_family(&self, identity: &SessionIdentity) -> bool {
@@ -410,6 +411,12 @@ impl SessionFamilyStore {
         self.by_user
             .read_sync(user_id, |_, slot| slot.ids.iter().copied().collect())
             .unwrap_or_default()
+    }
+
+    /// The live generation of the family `identity`; `None` once it is gone.
+    pub fn snapshot_of(&self, identity: &SessionIdentity) -> Option<Arc<FamilyGenerationSnapshot>> {
+        self.families
+            .read_sync(identity, |_, cell| cell.load_snapshot())
     }
 
     /// Revoke the family behind `handle`; returns `true` when removed.

@@ -902,6 +902,13 @@ describe.skipIf(!SERVER_AVAILABLE)(
         },
       }));
 
+      // Losing the membership ends the user's sessions.
+      await expect(
+        Batch.create('g-cut').add('r', Query.from('vault')).execute(gClient, gdb),
+      ).rejects.toThrow();
+      try { await gClient.close(); } catch { /* ended by the server */ }
+      gClient = await connectAs(HOST, server!.port, USER_G, USER_G_PW);
+
       try {
         await Batch.create('g-denied-post')
           .add('r', Query.from('vault'))

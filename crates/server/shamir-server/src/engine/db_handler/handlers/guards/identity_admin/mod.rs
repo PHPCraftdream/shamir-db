@@ -9,5 +9,5 @@ mod session_end;
 
 pub(crate) use key_dispatch::dispatch_key_admin;
 pub(crate) use session_dispatch::dispatch_session_end;
-pub(in crate::engine::db_handler) use session_end::end_sessions_if_epoch_changed;
-pub(in crate::engine::db_handler::handlers::guards) use session_end::end_sessions_of;
+#[cfg(test)]
+pub(in crate::engine::db_handler) use session_end::SessionCut;

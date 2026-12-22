@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use shamir_connect::common::error::EnvironmentError;
+use shamir_connect::common::error::{EnvironmentError, Error};
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::admin::UserDirectory as _;
@@ -62,6 +62,25 @@ impl DirectoryPorts {
             arc.clone() as Arc<dyn UserAdminPort>,
             arc as Arc<dyn PrincipalResolver>,
         )
+    }
+}
+
+impl DirectoryPorts {
+    /// Run a directory write on a blocking thread: it fsyncs, and it ends the
+    /// sessions it revokes before returning, so a dropped request cannot split
+    /// the two.
+    async fn write<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&FjallUserDirectory) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, PortError> {
+        let dir = Arc::clone(&self.dir);
+        tokio::task::spawn_blocking(move || op(&dir))
+            .await
+            .map_err(|error| PortError::other(error.to_string()))?
+            .map_err(|error| match error {
+                Error::UserNotFound => PortError::user_not_found(error.to_string()),
+                other => PortError::other(other.to_string()),
+            })
     }
 }
 
@@ -142,42 +161,49 @@ impl UserAdminPort for DirectoryPorts {
     }
 
     async fn drop_user(&self, name: &str) -> Result<bool, PortError> {
-        self.dir
-            .remove(name)
-            .map_err(|error| PortError::other(error.to_string()))
+        let name = name.to_owned();
+        self.write(move |dir| dir.remove(&name)).await
     }
 
     async fn grant_role(&self, user: &str, role: &str) -> Result<(), PortError> {
         let now_ns = now_ns_for_port()?;
-        self.dir
-            .grant_role(user, role, now_ns)
-            .map(|_| ())
-            .map_err(|error| match error {
-                shamir_connect::common::error::Error::UserNotFound => {
-                    PortError::user_not_found(error.to_string())
-                }
-                other => PortError::other(other.to_string()),
-            })
+        let (user, role) = (user.to_owned(), role.to_owned());
+        self.write(move |dir| dir.grant_role(&user, &role, now_ns).map(drop))
+            .await
     }
 
     async fn revoke_role(&self, user: &str, role: &str) -> Result<(), PortError> {
         let now_ns = now_ns_for_port()?;
-        self.dir
-            .revoke_role(user, role, now_ns)
-            .map(|_| ())
-            .map_err(|error| match error {
-                shamir_connect::common::error::Error::UserNotFound => {
-                    PortError::user_not_found(error.to_string())
-                }
-                other => PortError::other(other.to_string()),
-            })
+        let (user, role) = (user.to_owned(), role.to_owned());
+        self.write(move |dir| dir.revoke_role(&user, &role, now_ns).map(drop))
+            .await
     }
 
     async fn set_superuser(&self, user: &str, on: bool) -> Result<(), PortError> {
         let now_ns = now_ns_for_port()?;
-        self.dir
-            .set_superuser(user, on, now_ns)
-            .map(|_| ())
-            .map_err(|error| PortError::other(error.to_string()))
+        let user = user.to_owned();
+        self.write(move |dir| dir.set_superuser(&user, on, now_ns).map(drop))
+            .await
+    }
+
+    async fn rights_removed(&self, principals: &[u64]) {
+        let principals = principals.to_vec();
+        // A large group ends many sessions: off the async worker.
+        let ended = self
+            .write(move |dir| {
+                for principal in principals {
+                    // A superuser's rights do not come from groups.
+                    if let Some(state) = dir.resolve_by_principal64(principal) {
+                        if !state.superuser {
+                            dir.rights_removed(&state.user_id);
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(error) = ended {
+            tracing::error!(%error, "ending the sessions of removed group members failed");
+        }
     }
 }

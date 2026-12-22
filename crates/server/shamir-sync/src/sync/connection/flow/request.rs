@@ -1,4 +1,4 @@
-//! Connection session state, directory rechecks and strict sequence gate.
+//! Connection session state, session teardown and strict sequence gate.
 
 use shamir_connect::common::handle::{SessionHandle, SessionIdentity};
 use shamir_connect::common::proof_envelope::ProofRequestView;
@@ -6,11 +6,9 @@ use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::server::family::snapshot::FamilyGenerationSnapshot;
 use shamir_connect::server::lockout::Subnet;
 use shamir_connect::server::Sid;
-use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 
 use crate::connection::handshake::{audit_emit, prefix_8, HandshakeError};
 use crate::connection::ConnectionContext;
-use crate::user_directory::UserDirectoryState;
 
 /// Per-connection authenticated session established by a handshake flow.
 ///
@@ -48,8 +46,16 @@ pub(crate) fn binding_profile(
     )
 }
 
+/// End a session that may no longer be served: what the handler holds for it
+/// first, while its row is still there to mark, then the family and the row.
+pub(crate) fn drop_session(ctx: &ConnectionContext, identity: &SessionIdentity) {
+    ctx.handler.release_session(identity.as_bytes());
+    ctx.session.family_store.revoke_family(identity);
+    ctx.session_store.remove(identity.as_bytes());
+}
+
 /// Keep the family store and the session store in step after a capped
-/// admission: a session evicted by one of them is dropped from the other.
+/// admission: a session evicted by one of them is ended everywhere.
 /// Returns every evicted session id.
 pub(crate) fn drop_evicted(
     ctx: &ConnectionContext,
@@ -58,22 +64,22 @@ pub(crate) fn drop_evicted(
 ) -> Vec<Sid> {
     let mut all: Vec<Sid> = sessions.to_vec();
     for sid in sessions {
-        ctx.session
-            .family_store
-            .revoke_family(&SessionIdentity::from_bytes(*sid));
+        drop_session(ctx, &SessionIdentity::from_bytes(*sid));
     }
     for identity in families {
-        if ctx.session_store.remove(identity.as_bytes()).is_some() {
+        if ctx.session_store.peek(identity.as_bytes()).is_some() {
             all.push(*identity.as_bytes());
         }
+        drop_session(ctx, identity);
     }
     all
 }
 
-/// A logout or kick may end a family while its login or reconnect is still
-/// storing the session row. Call right after the row is stored: `false` means
-/// the family is gone and the row has been removed again.
-pub(crate) fn row_has_live_family(
+/// A logout, kick or revocation may land while a login or reconnect is still
+/// storing the session row. Call right after the row is stored: a revocation
+/// commits before it looks for sessions, so either it finds this one or this
+/// check sees the commit. `false` means the session has been ended again.
+pub(crate) fn row_is_still_admitted(
     ctx: &ConnectionContext,
     handle: &SessionHandle,
     identity: &SessionIdentity,
@@ -82,11 +88,11 @@ pub(crate) fn row_has_live_family(
         .session
         .family_store
         .snapshot_for_handle(handle)
-        .is_some()
+        .is_some_and(|family| ctx.user_dir.session_admission(&family).is_some())
     {
         return true;
     }
-    ctx.session_store.remove(identity.as_bytes());
+    drop_session(ctx, identity);
     false
 }
 
@@ -140,45 +146,6 @@ pub(crate) fn audit_evicted(ctx: &ConnectionContext, subnet: Subnet, user: &str,
             "max_sessions_lru",
         );
     }
-}
-
-/// Recheck a family snapshot against the live user directory.
-///
-/// Returns the authoritative directory state when the user exists, is
-/// enabled, is unquarantined, carries a matching credential epoch and —
-/// for key-family snapshots — holds an active Ed25519 key credential.
-/// `None` means the session must be revoked.
-pub(crate) fn check_family_admission(
-    ctx: &ConnectionContext,
-    snapshot: &FamilyGenerationSnapshot,
-) -> Option<UserDirectoryState> {
-    let state = ctx.user_dir.state_by_user_id(&snapshot.user_id)?;
-    if state.disabled || state.credentials_quarantined {
-        return None;
-    }
-    if state.credential_epoch != snapshot.credential_epoch {
-        return None;
-    }
-    if snapshot.credential_id.is_empty() {
-        // Password (SCRAM) family: password login must not be disabled.
-        if state.password_login_disabled {
-            return None;
-        }
-        return Some(state);
-    }
-    // Key family: the named key credential must be active, on the current
-    // epoch, and Ed25519.
-    let record = ctx
-        .user_dir
-        .lookup_auth_key(&snapshot.user_id, &snapshot.credential_id)
-        .ok()??;
-    if !(record.is_active()
-        && record.credential_version == state.credential_epoch
-        && record.algorithm == AuthKeyAlgorithm::Ed25519)
-    {
-        return None;
-    }
-    Some(state)
 }
 
 /// Strict per-connection request sequence gate.

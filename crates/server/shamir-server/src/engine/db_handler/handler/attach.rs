@@ -55,6 +55,7 @@ impl ShamirDbHandler {
         store: Arc<shamir_connect::server::family::store::SessionFamilyStore>,
     ) -> Self {
         self.family_store = Some(store);
+        self.watch_revocations();
         self
     }
 

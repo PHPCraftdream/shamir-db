@@ -93,7 +93,7 @@ impl RestSessionVerifierImpl {
                 _ => RestVerifyError::Unauthorized,
             })?;
         // 5. Directory recheck on the live snapshot (mirrors the sync
-        //    connection flow's `check_family_admission`).
+        //    connection flow's `FjallUserDirectory::session_admission`).
         let snap = permit.snapshot();
         let Some(state) = self.user_dir.state_by_user_id(&snap.user_id) else {
             return Err(RestVerifyError::Unauthorized);

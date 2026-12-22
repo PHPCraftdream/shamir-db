@@ -2,6 +2,7 @@
 //! [`UserDirectory`](shamir_connect::server::admin::UserDirectory)
 //! implementation, its inherent helpers, and its trait impl.
 
+use arc_swap::ArcSwapOption;
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode};
 use parking_lot::Mutex;
 use scc::HashMap as SccHashMap;
@@ -37,6 +38,10 @@ mod key_admin;
 
 // Commit of a changed account together with its key records.
 mod epoch_change;
+
+// What a write means for the account's live sessions.
+mod session_fence;
+pub use session_fence::SessionFence;
 
 // ----------------------------------------------------------------------------
 // FjallUserDirectory
@@ -89,6 +94,8 @@ pub struct FjallUserDirectory {
     /// Monotonic audit sequence counter, warmed once at `open()` from the
     /// maximum sequence number durably stored in `auth_audit`.
     audit_seq: AtomicU64,
+    /// Ends the sessions a write revokes; installed by the server.
+    session_fence: ArcSwapOption<Box<dyn SessionFence>>,
     /// Fails the fsync that follows a committed batch.
     #[cfg(any(test, feature = "test-hooks"))]
     persist_fault: AtomicBool,
@@ -154,6 +161,7 @@ impl FjallUserDirectory {
             auth_keys,
             auth_audit,
             audit_seq: AtomicU64::new(audit_seq),
+            session_fence: ArcSwapOption::const_empty(),
             #[cfg(any(test, feature = "test-hooks"))]
             persist_fault: AtomicBool::new(false),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -437,6 +445,7 @@ impl FjallUserDirectory {
     where
         F: FnOnce(&mut PersistedUser) -> bool,
     {
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
 
         let prior = self
@@ -454,6 +463,9 @@ impl FjallUserDirectory {
         let changed = mutate(&mut user);
         if !changed {
             return Ok(false);
+        }
+        if let Some(id) = user.user_id_array() {
+            fence.account(id);
         }
 
         let mut batch = self.db.batch();
@@ -603,6 +615,7 @@ impl FjallUserDirectory {
     /// directory or every user was already past `now_ns` — both fine, not
     /// an error).
     pub fn invalidate_all_tickets(&self, now_ns: u64) -> Result<usize> {
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
 
         let all = self.list_all()?;
@@ -626,6 +639,7 @@ impl FjallUserDirectory {
                 .map_err(|e| Error::Encoding(format!("rmp encode: {e}")))?;
             batch.insert(&self.users, state.username.as_bytes(), new_bytes.as_slice());
             cache_updates.push((state.user_id, now_ns));
+            fence.account(state.user_id);
             bumped += 1;
         }
 

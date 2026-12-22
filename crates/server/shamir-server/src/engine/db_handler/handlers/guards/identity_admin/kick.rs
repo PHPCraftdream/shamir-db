@@ -7,7 +7,6 @@ use shamir_connect::server::session::Session;
 use shamir_query_types::hmac as canon;
 use shamir_query_types::wire::{DbResponse, SessionsEnded};
 
-use super::session_end::{end_session, sessions_of};
 use crate::db_handler::db_error_response;
 use crate::engine::db_handler::handler::ShamirDbHandler;
 use crate::engine::db_handler::repo_audit::enqueue_session_end_audit;
@@ -70,8 +69,9 @@ pub(super) fn kick_sessions(
     let Some(user_id) = admin.user_dir.user_id(name.as_str()) else {
         return db_error_response("not_found", "unknown user");
     };
+    let cut = handler.session_cut();
     let targets = match target {
-        None => sessions_of(handler, &user_id),
+        None => cut.sessions_of(&user_id),
         Some(handle) => match session_by_activity_handle(handler, &user_id, handle) {
             Some(identity) => vec![identity],
             None => return db_error_response("not_found", "unknown session of this user"),
@@ -79,7 +79,7 @@ pub(super) fn kick_sessions(
     };
     let mut count = 0;
     for identity in targets {
-        if end_session(handler, &identity) {
+        if cut.end(&identity) {
             count += 1;
         }
     }
