@@ -11,11 +11,11 @@
 'use strict';
 
 const { ShamirClient } = require('shamir-client');
-const { encode, decode } = require('@msgpack/msgpack');
+const { encodeReplRequest, decodeReplResponse } = require('@shamir/client/numeric');
 const { createControlledProxy } = require('../helpers/controlled-proxy');
 
-const HELLO = { repl_op: 'hello', proto_ver: 1, node_id: 'client-node-regression' };
-const HELLO_BYTES = Buffer.from(encode(HELLO));
+const HELLO = { variant: 'hello', proto_ver: 1, node_id: 'client-node-regression' };
+const HELLO_BYTES = Buffer.from(encodeReplRequest(HELLO));
 const TIMEOUT_MS = 5000;
 
 function bounded(promise, message) {
@@ -57,8 +57,8 @@ module.exports = async function ({ client, server, test, assert, assertEq }) {
         request.fill(0);
         await proxy.waitForClientData('replication request reaching server');
         proxy.releaseResponses();
-        const response = decode(new Uint8Array(await bounded(pending, 'replication response')));
-        assertEq(response.repl_kind, 'hello', `iteration ${iteration}: mutated Buffer must not change request`);
+        const response = decodeReplResponse(await bounded(pending, 'replication response'));
+        assertEq(response.variant, 'hello', `iteration ${iteration}: mutated Buffer must not change request`);
         // ReplHello contract: no server echo of the raw request bytes
         // exists, so byte-level equality is not assertable — leader_epoch
         // binds the ORIGINAL payload semantics (a zeroed buffer would not

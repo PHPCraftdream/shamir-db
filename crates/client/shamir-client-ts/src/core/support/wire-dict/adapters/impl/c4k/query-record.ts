@@ -627,7 +627,7 @@ function writeRowDVal(writer: WireWriter, value: unknown, depth: number): void {
 /** Canonical base58 RecordId string (the numeric row `id` member). */
 function readRowRecordId(reader: StrictReader): string {
   const raw = reader.readStr();
-  if (!/^[1-9a-hj-np-zA-HJ-NP-Z]+$/.test(raw)) {
+  if (!/^[1-9A-HJ-NP-Za-km-z]+$/.test(raw)) {
     throw decodeError('numeric row member 1 (id) is not a canonical base58 RecordId');
   }
   return raw;

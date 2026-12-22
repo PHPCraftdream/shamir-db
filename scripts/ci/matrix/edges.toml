@@ -195,3 +195,19 @@ crates = []
 propagate = "tests"
 flags = ["node"]
 reason = "the Node binding's builder example, wrapper test and tests/e2e drive the addon with the TypeScript builders through @shamir/client; a builder change must run the binding checks"
+
+[[edge]]
+paths = [
+  "crates/client/shamir-client-ts/src/numeric.ts",
+  "crates/client/shamir-client-ts/src/core/support/dictionary/**",
+  "crates/client/shamir-client-ts/src/core/support/wire-dict/adapters/**",
+  "crates/client/shamir-client-ts/src/core/support/wire-dict/primitives/**",
+  "crates/client/shamir-client-ts/src/core/support/wire-dict/root/**",
+  "crates/client/shamir-client-ts/src/core/support/errors.ts",
+  "crates/client/shamir-client-ts/src/core/visibility/**",
+  "crates/client/shamir-client-ts/package.json",
+]
+crates = []
+propagate = "tests"
+flags = ["node"]
+reason = "the Node wrapper's execute is the lowering of the TypeScript package (@shamir/client/numeric), pinned by the binding's golden requests"

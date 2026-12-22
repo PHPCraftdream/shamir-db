@@ -1493,9 +1493,9 @@ jobs:
         if: needs.affected.outputs.run_node == 'true'
         shell: bash
         run: git hash-object Cargo.lock > "$RUNNER_TEMP/cargo-lock-before"
-      # The binding's `prebuild:debug` typechecks sources of the TypeScript
-      # client (`--rootDir ..`), whose protocol code imports `@noble/*`:
-      # they resolve only from that package's own node_modules.
+      # The binding's `prebuild:debug` builds the TypeScript client, its `file:`
+      # dev dependency and optional peer (`@shamir/client`): that package's
+      # dependencies resolve only from its own node_modules.
       - name: npm ci (typescript client sources)
         if: needs.affected.outputs.run_node == 'true'
         working-directory: crates/client/shamir-client-ts
@@ -1503,12 +1503,6 @@ jobs:
       - name: napi build (debug)
         if: needs.affected.outputs.run_node == 'true'
         working-directory: crates/client/shamir-client-node
-        # `prebuild:debug` runs the wrapper test on the compiled TypeScript
-        # client sources: their `@noble/*` imports resolve at run time from the
-        # client package's node_modules (test-only; the shipped package files
-        # are the wrapper and the native module).
-        env:
-          NODE_PATH: ${{ github.workspace }}/crates/client/shamir-client-ts/node_modules
         run: npm run build:debug
       - name: require Cargo lock unchanged
         if: needs.affected.outputs.run_node == 'true'
@@ -1559,6 +1553,19 @@ jobs:
           cd "$RUNNER_TEMP/consumer"
           npm install "$RUNNER_TEMP/shamir-client-0.1.0.tgz" typescript@7.0.2 @types/node@22.20.4
           node -e "const m = require('shamir-client'); if (typeof m.ShamirClient !== 'function') { throw new Error('ShamirClient is not a function'); } if (typeof m.ShamirDbError !== 'function') { throw new Error('ShamirDbError is not a function'); } console.log('consumer smoke OK');"
+          cp "$GITHUB_WORKSPACE/tests/e2e/packaging/execute-smoke.js" .
+          node execute-smoke.js without-peer
+      # `execute` needs the optional peer: add its tarball to the same consumer.
+      - name: add the TypeScript tarball + execute smoke
+        if: needs.affected.outputs.run_node == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/client-ts"
+          (cd crates/client/shamir-client-ts && npm pack --pack-destination "$RUNNER_TEMP/client-ts")
+          cd "$RUNNER_TEMP/consumer"
+          npm install "$RUNNER_TEMP/client-ts/shamir-client-0.1.0-alpha.1.tgz"
+          node execute-smoke.js with-peer
       # Copy the consumer source + tsconfig next to the consumer's
       # node_modules so Node16 module resolution finds the installed
       # 'shamir-client' — then typecheck with `tsc --noEmit`.
