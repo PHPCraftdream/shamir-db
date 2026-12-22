@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::scram::DerivedKeys;
 use shamir_connect::server::admin::UserDirectory;
@@ -19,7 +19,7 @@ use crate::server_meta::ServerMetaStore;
 use crate::superuser_recovery::{run, RecoveryError, SuperuserRecoveryArgs};
 use crate::user_directory::FjallUserDirectory;
 
-fn kdf_config() -> KdfConfig {
+pub(super) fn kdf_config() -> KdfConfig {
     KdfConfig {
         memory_kb: 19_456,
         time: 2,
@@ -38,7 +38,7 @@ fn kdf_params() -> KdfParams {
     }
 }
 
-fn args(user: &str) -> SuperuserRecoveryArgs {
+pub(super) fn args(user: &str) -> SuperuserRecoveryArgs {
     SuperuserRecoveryArgs {
         user: user.to_string(),
         actor: "test-operator".to_string(),
@@ -58,7 +58,7 @@ fn record(data_dir: &Path, name: &str) -> UserRecord {
 }
 
 /// Superusers `root` and `second`, plain user `reader`; `root` has a key.
-fn data_dir() -> TempDir {
+pub(super) fn data_dir() -> TempDir {
     let temp = TempDir::new().expect("tempdir");
     {
         let directory = users(temp.path());
@@ -80,7 +80,7 @@ fn data_dir() -> TempDir {
 }
 
 /// Every entry below `dir`; files with their bytes.
-fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+pub(super) fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     let mut out = BTreeMap::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(next) = pending.pop() {
@@ -255,4 +255,19 @@ fn the_command_line_names_one_user() {
         }
         other => panic!("unexpected command: {other:?}"),
     }
+}
+
+/// No hidden switch: the command takes these two and nothing else, so only the
+/// privilege check leads to the work.
+#[test]
+fn the_command_takes_no_hidden_argument() {
+    let cli = Cli::command();
+    let command = cli
+        .find_subcommand("recover-superuser")
+        .expect("subcommand");
+    let names: Vec<&str> = command
+        .get_arguments()
+        .map(|argument| argument.get_id().as_str())
+        .collect();
+    assert_eq!(names, ["user", "actor"]);
 }

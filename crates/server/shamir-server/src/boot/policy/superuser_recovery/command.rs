@@ -1,9 +1,10 @@
 //! A new way into one superuser account, for the administrator of the host.
 //!
-//! Runs with the server stopped, under the data-dir maintenance lock. The
-//! named superuser gets a new one-time bootstrap token as its password; its
-//! keys and sessions end and it may set its own password once again. The
-//! change is audited in the user directory (`RecoverSuperuser`).
+//! Runs with the server stopped, under the data-dir maintenance lock; on Unix
+//! with the rights of the data's owner, not root's. The named superuser gets a
+//! new one-time bootstrap token as its password; its keys and sessions end and
+//! it may set its own password once again. The change is audited in the user
+//! directory (`RecoverSuperuser`).
 
 use std::fmt;
 use std::io::ErrorKind;
@@ -19,7 +20,10 @@ use shamir_connect::server::admin::UserDirectory;
 use shamir_sync::format_stamp::{inspect_gate, EpochPolicy, StampError};
 use zeroize::Zeroizing;
 
-use super::ownership::keeping_owners;
+#[cfg(unix)]
+use super::data_owner::enter;
+#[cfg(windows)]
+use super::reparse::enter;
 use crate::bootstrap::{password_verifier, BOOTSTRAP_TOKEN_FILE, BOOTSTRAP_TOKEN_TTL_NS};
 use crate::config::KdfConfig;
 use crate::server_meta::{open_existing, MetaError, ServerMetaStore};
@@ -78,6 +82,18 @@ pub enum RecoveryError {
     /// The directory holds no user directory and server metadata.
     #[error("no server data in {0}")]
     NoServerData(PathBuf),
+    /// A symlink or reparse point where the command would write through it.
+    #[error("{0} is a link; recover-superuser does not work through links")]
+    Link(PathBuf),
+    /// An entry of the data directory could not be inspected.
+    #[error("cannot open {0}: {1}")]
+    Access(PathBuf, #[source] std::io::Error),
+    /// Unix: no account can safely be chosen to work as.
+    #[error("unsafe data ownership: {0}; fix owner and mode, then run again")]
+    Ownership(&'static str),
+    /// Unix: the identity of the data's owner could not be taken.
+    #[error("could not take the identity of the data owner: {0}")]
+    Identity(#[source] std::io::Error),
     /// This binary must not write the data directory's format.
     #[error("data directory format: {0}")]
     Format(#[from] StampError),
@@ -110,6 +126,9 @@ pub enum RecoveryError {
 /// Give the superuser `args.user` of the stopped server's data directory a new
 /// one-time token. `is_privileged` is asked before anything is touched; the
 /// command line passes [`super::process_is_privileged`].
+///
+/// On Unix a root caller is left running as the data's owner, all threads and
+/// for good.
 pub fn run(
     data_dir: &Path,
     args: &SuperuserRecoveryArgs,
@@ -122,10 +141,9 @@ pub fn run(
     if args.user.is_empty() || args.actor.is_empty() {
         return Err(RecoveryError::EmptyArgument);
     }
-    // Before the lock: opening an absent store would create one.
-    if !data_dir.join("users").is_dir() || !data_dir.join("server_meta").is_dir() {
-        return Err(RecoveryError::NoServerData(data_dir.to_path_buf()));
-    }
+    // Before the lock: nothing is opened or created until this passes.
+    let (data_dir, _held) = enter(data_dir)?;
+    let data_dir = data_dir.as_path();
     let _lock = shamir_sync::durability::maintenance_lock::acquire_with(data_dir, |_| {
         RecoveryError::Locked(data_dir.to_path_buf())
     })?;
@@ -136,10 +154,10 @@ pub fn run(
         parallelism: kdf.parallelism,
         argon2_version: kdf.argon2_version,
     };
-    keeping_owners(data_dir, || reset_access(data_dir, args, &kdf))
+    reset_access(data_dir, args, &kdf)
 }
 
-/// The writes of [`run`]; both stores are closed again when it returns.
+/// The writes of [`run`].
 fn reset_access(
     data_dir: &Path,
     args: &SuperuserRecoveryArgs,
