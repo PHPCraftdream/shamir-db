@@ -63,7 +63,7 @@ pub(crate) async fn apply_batch_receipt(
 /// Scope-owned paused-reservation guard: a reservation taken from the lease
 /// must survive the WHOLE resume. Dropping it early clears the write-domain
 /// slot and lets ordinary writes/DDL interleave before the receipt retires.
-/// Restored on every durable-pause exit (Drop); disarmed by [`Self::release`]
+/// Restored on every durable-pause exit (Drop); disarmed by `Self::release`
 /// once the receipt has retired and published.
 struct PausedReservation<'a> {
     lease: &'a ReceiptLease,

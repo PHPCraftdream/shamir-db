@@ -21,6 +21,8 @@ async function main() {
     acceptNewHost: true,
   });
   await runTests(file, { client, server, fixtures }, (result) => process.send(result));
+  // A session left behind counts against the user's cap of 16 for a minute.
+  await client.logout().catch(() => {});
   await client.close().catch(() => {});
   process.send({ done: true }, () => process.exit(0));
 }

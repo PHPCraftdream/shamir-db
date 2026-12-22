@@ -39,7 +39,7 @@ runs:
         test -x "$bin"
         {
           echo "SHAMIR_SERVER_BIN=$bin"
-          echo "SHAMIR_SERVER_SHA256=$(sha256sum "$bin" | cut -d' ' -f1)"
+          echo "SHAMIR_SERVER_SHA256=$(sha256sum < "$bin" | cut -d' ' -f1)"
         } >> "$GITHUB_ENV"
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
       with:

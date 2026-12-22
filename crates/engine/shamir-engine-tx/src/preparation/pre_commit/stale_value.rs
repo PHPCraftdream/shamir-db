@@ -450,7 +450,7 @@ pub(in crate::tx) async fn rederive_stale_value_ops_post_stage(
 }
 
 /// P1 perf fix: incrementally maintains the O(1) staged-op lookup caches used
-/// by [`rederive_stale_value_ops_post_stage`]'s DELETE/UPDATE dedup checks —
+/// by `rederive_stale_value_ops_post_stage`'s DELETE/UPDATE dedup checks —
 /// see that function's precompute block. Called once per PRE-EXISTING entry
 /// in `tx.index_write_set` (build pass, once per table) and once per NEWLY
 /// appended op (as `appended` grows during the per-record loop), so a later

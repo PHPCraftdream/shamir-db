@@ -28,7 +28,7 @@ pub static TEST_REDERIVE_PRE_TX_READ_FAILURE: std::sync::OnceLock<
     std::sync::Arc<RederivePreTxReadFailHook>,
 > = std::sync::OnceLock::new();
 
-/// Test-only one-shot failure injector for [`read_pre_tx_bytes`]. See
+/// Test-only one-shot failure injector for `read_pre_tx_bytes`. See
 /// [`TEST_REDERIVE_PRE_TX_READ_FAILURE`]'s doc for the rationale.
 #[cfg(any(test, feature = "test-util"))]
 #[derive(Debug, Default)]
@@ -59,7 +59,7 @@ impl RederivePreTxReadFailHook {
 }
 
 /// Read the pre-tx value of a staged record's key from `data_store`, used by
-/// [`rederive_index2_ops_post_stage`] to distinguish insert vs. update/delete.
+/// `rederive_index2_ops_post_stage` to distinguish insert vs. update/delete.
 /// Returns `Ok(None)` for `DbError::NotFound` (the proven "no pre-tx row"
 /// semantics — see that function's doc), `Ok(Some(bytes))` on a hit, and
 /// propagates every other error (F-73: a transient storage error here must
@@ -561,7 +561,7 @@ pub(super) async fn rederive_index2_ops_post_stage(
 }
 
 /// F-50 Step 2 (#870): true when `backend`'s descriptor kind is Vector. Used
-/// to gate the vector-staging branches in [`rederive_index2_ops_post_stage`]
+/// to gate the vector-staging branches in `rederive_index2_ops_post_stage`
 /// (VectorBackend::plan_*_tx are no-ops for a tx; embeddings route through
 /// `tx.staged_vectors` / `tx.staged_vector_deletes` instead).
 fn is_vector_backend(backend: &Arc<dyn shamir_index::backend::IndexBackend>) -> bool {

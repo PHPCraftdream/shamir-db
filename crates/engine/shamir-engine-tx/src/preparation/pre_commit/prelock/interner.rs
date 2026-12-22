@@ -6,7 +6,7 @@
 //!   and the Phase 2.5 guards).
 //! - Phase 2.6b FULL merge (new names enter base only after the Phase 2.6
 //!   unique re-validation has passed).
-//! - [`apply_overlay_remap_to_staged_bytes`], shared by all three merges.
+//! - `apply_overlay_remap_to_staged_bytes`, shared by all three merges.
 //!
 //! Behavior, ordering, and error semantics are UNCHANGED; only the code moved.
 
