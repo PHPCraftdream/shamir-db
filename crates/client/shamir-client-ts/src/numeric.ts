@@ -8,6 +8,7 @@
  *   the dictionaries the host's authorization delivered.
  * - `decodeDbReply` — a numeric `DbResponse` that carries no names.
  * - `activityRequest` — the one request `@shamir/client` does not export.
+ * - `refusedRequest` — marks a refusal behind which writes may have run.
  * - `encodeReplRequest` / `decodeReplResponse` — the replication pull frames,
  *   which carry no names to resolve.
  */
@@ -20,6 +21,7 @@ export {
 export { DictionaryCache } from './core/support/dictionary/dictionary-cache.js';
 export { decodeDictionarySnapshots } from './core/support/dictionary/dictionary-snapshot.js';
 export { activityRequest } from './core/builders/admin/activity/wire.js';
+export { refusedRequest } from './core/client/api/repeatable.js';
 export { decodeDbReply } from './core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 export {
   decodeReplResponse,

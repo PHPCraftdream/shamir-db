@@ -307,10 +307,12 @@ fn hex(bytes: &[u8]) -> String {
 /// refusal travels as its numeric reply, anything else is thrown.
 fn error_reply(error: core::ClientError) -> Result<Buffer> {
     match error {
+        // JavaScript reads the outcome from the request it sent.
         core::ClientError::Db {
             code,
             message,
             fault,
+            ..
         } => encode_db_error(code, message, fault),
         core::ClientError::AsOfVisibilityTimeout {
             code,
@@ -318,6 +320,7 @@ fn error_reply(error: core::ClientError) -> Result<Buffer> {
             requested,
             visible_through,
             blocking_version,
+            ..
         } => {
             let Some(code) = fault_code(&code) else {
                 return Err(Error::from_reason(message));

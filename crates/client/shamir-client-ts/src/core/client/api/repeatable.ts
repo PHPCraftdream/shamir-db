@@ -1,10 +1,12 @@
 /**
  * Which requests may be repeated after a lost reply. Everything not listed is
- * a write: its outcome is unknown and it is never marked retryable.
+ * a write: its outcome is unknown and it is never marked retryable. A refused
+ * batch can leave writes behind as well.
  *
  * PLATFORM-AGNOSTIC.
  */
 
+import type { FaultClientAction } from '../../support/errors.js';
 import { BATCH_OP_VARIANTS } from '../../support/wire-dict/adapters/c4m/batch-op.js';
 
 type Rec = Record<string, unknown>;
@@ -41,6 +43,90 @@ function repeatableEntry(entry: Rec): boolean {
   if ('application_schema' in entry) return entry['operation'] !== 'apply_application_schema_migration';
   const ops = Object.keys(entry).filter((key) => OP_KEYS.has(key));
   return ops.length > 0 && ops.every((op) => OPS.has(op));
+}
+
+/** Ops on records; every other one is administrative and commits on its own. */
+const DATA_OPS: ReadonlySet<string> = new Set([
+  'from', 'insert_into', 'update', 'set', 'delete_from', 'call', 'batch', 'for_each', 'subscribe',
+  'unsubscribe',
+]);
+
+/** Refusal codes the server gives only before any operation of a batch runs. */
+const BEFORE_ANY_OP: ReadonlySet<string> = new Set([
+  'unsupported_query_version', 'dictionary_mismatch', 'read_only_replica',
+  'online_backup_follower_read_only', 'visibility_wait_invalid',
+]);
+
+/** The same, unless the batch holds a schema migration, which gives them itself. */
+const BEFORE_ANY_OP_WITHOUT_MIGRATION: ReadonlySet<string> = new Set([
+  'permission_denied', 'hmac_required', 'hmac_mismatch', 'schema_migration_in_progress',
+]);
+
+/** Refusal codes also given after the operations ran. */
+const AFTER_OPS: ReadonlySet<string> = new Set([
+  'result_too_large', 'cancelled', 'wal_durability', 'schema_migration_in_doubt',
+]);
+
+const REPEATING_ACTIONS: ReadonlySet<FaultClientAction> = new Set<FaultClientAction>([
+  'retry_with_backoff', 'retry_after_catch_up', 'refresh_or_backoff',
+]);
+
+function entriesOf(batch: unknown): Rec[] {
+  if (!isRec(batch) || !isRec(batch['queries'])) return [];
+  return Object.values(batch['queries']).filter(isRec);
+}
+
+/** Whether `test` holds for an entry of `batch` or of a body under it. */
+function someEntry(batch: unknown, test: (entry: Rec) => boolean): boolean {
+  return entriesOf(batch).some((entry) =>
+    'batch' in entry ? someEntry(entry['batch'], test)
+      : 'for_each' in entry ? someEntry(entry['for_each'], test)
+        : test(entry));
+}
+
+/** Administrative writes commit on their own, transaction or not. */
+function writesOutsideTransaction(entry: Rec): boolean {
+  return !repeatableEntry(entry) && Object.keys(entry).some((key) => OP_KEYS.has(key) && !DATA_OPS.has(key));
+}
+
+/** Whether a refused batch leaves nothing of itself behind. */
+function allOrNothing(batch: unknown): boolean {
+  if (!isRec(batch)) return false;
+  if (batch['transactional'] === true) return !someEntry(batch, writesOutsideTransaction);
+  const entries = entriesOf(batch);
+  const [only] = entries;
+  if (entries.length !== 1 || only === undefined) return false;
+  if ('batch' in only) return allOrNothing(only['batch']);
+  return !['for_each', 'call', 'application_schema'].some((key) => key in only);
+}
+
+/** Whether a write may be behind the refusal `code` of `request`. */
+function mayHaveWritten(request: Rec, code: string, reply: Rec): boolean {
+  // A transaction's batch only stages: its commit is a request of its own.
+  if (request['op'] !== 'execute' || isRepeatable(request)) return false;
+  if (AFTER_OPS.has(code)) return true;
+  const batch = request['batch'];
+  if (allOrNothing(batch) || BEFORE_ANY_OP.has(code)) return false;
+  // Only the static scope check names the operation it refused.
+  if (code === 'unknown_repo_scope' && Array.isArray(reply['op_trace'])) return false;
+  return !(BEFORE_ANY_OP_WITHOUT_MIGRATION.has(code)
+    && !someEntry(batch, (entry) => 'application_schema' in entry));
+}
+
+/**
+ * `error`, the server's refusal of `request` given by `reply`, marked unknown
+ * where writes may be behind it: a batch that is not transactional commits
+ * each operation on its own, yet one error answers it all. The Node package
+ * passes its own error class.
+ */
+export function refusedRequest(error: Error, request: object, reply: Rec): Error {
+  const { code, clientAction } = error as { code?: unknown; clientAction?: FaultClientAction };
+  if (typeof code !== 'string' || !mayHaveWritten(request as Rec, code, reply)) return error;
+  return Object.assign(error, {
+    unknownOutcome: true,
+    retryable: false,
+    ...(clientAction !== undefined && REPEATING_ACTIONS.has(clientAction) ? { clientAction: undefined } : {}),
+  });
 }
 
 export function isRepeatable(req: Rec): boolean {

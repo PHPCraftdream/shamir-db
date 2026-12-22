@@ -426,7 +426,7 @@ outcome**: it is never marked retryable; reconcile before repeating it.
 
 | Error | When | `retryable` |
 |---|---|---|
-| `ShamirDbError` (`VisibilityError`) | the server refused the request; `code`, `clientAction` | by code |
+| `ShamirDbError` (`VisibilityError`) | the server refused the request; `code`, `clientAction` | by code; never with `unknownOutcome` |
 | `ShamirServerError` | session envelope error: `session_expired`, `session_invalidated`, `rate_limited`, `application_error` | `rate_limited` only |
 | `ConnectionLostError` (`connection_closed`) | the connection ended before the reply | no |
 | `ShamirTimeoutError` (`client_timeout`) | no reply within `requestTimeoutMs`, or a `connect`/`handshake` deadline | reads only |
@@ -442,6 +442,21 @@ one has no deadline unless `requestTimeoutMs` is set, and a set one applies to
 it too: index create or rename, table rename, a schema change, migration start,
 apply and commit, history purge, function and validator compilation, also
 inside a nested batch or `for_each`.
+
+A batch that is not transactional commits each operation on its own but
+answers one error. A refusal of such a batch that has a write and is not one
+plain operation (a `for_each`, a sub-batch of several, a stored call and a
+schema migration are not) carries `unknownOutcome: true` and is not retryable:
+`[insert, rename table]` refused with `tx_conflict` has already inserted. The
+codes the server gives only before the first operation keep their meaning:
+`unsupported_query_version`, `dictionary_mismatch`, `read_only_replica`,
+`online_backup_follower_read_only`, `visibility_wait_invalid`,
+`unknown_repo_scope` that names its operation and, in a batch without a schema
+migration, `permission_denied`, `hmac_required`, `hmac_mismatch` and
+`schema_migration_in_progress`. A transactional batch is all or nothing unless
+it holds administrative writes, which commit outside the transaction.
+`result_too_large`, `cancelled`, `wal_durability` and
+`schema_migration_in_doubt` leave any write unknown.
 
 The last four carry `unknownOutcome`, `true` for a write that was already sent
 (for `ShamirServerError` only with `application_error`: the others are refused
@@ -468,8 +483,11 @@ controller.abort(); // `pending` rejects with ShamirAbortError
 - `RestNotSentError` — the request never left (for example, the listener's
   certificate is not the pinned one); nothing can have been applied.
 - `RestHttpError` — non-200 REST status; `.status`, `.code`, and `.retryable`
-  which is `true` **only for 408/429/503** (refused before dispatch).
-  `.unknownOutcome` is `true` for a write answered otherwise, such as `500`.
+  which is `true` **only for 408/429/503** with a known outcome.
+  `.unknownOutcome` is `true` for a write answered with `500`, and for one
+  answered with `408`/`429`/`503` unless the pinned server itself answered: a
+  proxy (your own `fetch`, a browser) can give these after it forwarded the
+  request.
 - `RestUnknownOutcomeError` — the request was sent but the outcome could not be
   observed; `.unknownOutcome` is `true` for a write and `false` for a read,
   `.retryable === false`.
@@ -498,7 +516,8 @@ audience.
   `RestUnknownOutcomeError` and is **never retried** — not under the same
   nonce (which would be rejected) and not under a fresh nonce (which could
   double-apply a write). The nonce is burned even when the reply is lost.
-- A non-200 status maps to `RestHttpError` (`.retryable` only for 408/429/503).
+- A non-200 status maps to `RestHttpError`. Here `fetch` is the caller's, so a
+  `408`/`429`/`503` to a write is `unknownOutcome: true` and not retryable.
 - `ping()` performs `GET /shamir/v1/ping` and resolves only on 200.
 - Configuration failures (non-canonical authority, audience not matching
   `rest:<authority>`, non-32-byte generation nonce, missing fetch) throw

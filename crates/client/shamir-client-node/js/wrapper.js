@@ -39,7 +39,9 @@
 const { decode } = require('@msgpack/msgpack');
 const native = require('../native/index.js');
 const { errorClasses, typed } = require('./errors.js');
-const { snapshot, publicNumbers, loadSdk, requireSdk, executorCache } = require('./numeric.js');
+const {
+  snapshot, publicNumbers, loadNumeric, loadSdk, requireSdk, executorCache,
+} = require('./numeric.js');
 const { operations } = require('./operations.js');
 const { abortable } = require('./facade/abort.js');
 const { faultCodeClientAction } = require('./facade/client-actions.js');
@@ -278,6 +280,8 @@ class ShamirDbError extends Error {
 /** Fault codes after which a write may or may not be applied (as in the TS SDK). */
 const UNKNOWN_OUTCOME_CODES = new Set([
   'wal_outcome_unknown',
+  'wal_durability',
+  'schema_migration_in_doubt',
   'internal',
   'timeout',
   'schema_migration_postcondition_failed',
@@ -364,12 +368,17 @@ function isDbErrorMarker(decoded) {
   );
 }
 
+/** The server's refusals, each with the operation it names. */
+const serverRefusals = new WeakMap();
+
 function decodeOrThrow(buf) {
   const decoded = publicNumbers(decode(buf, { useBigInt64: true }));
   if (isDbErrorMarker(decoded)) {
     const code = FAULT_CODE_NAMES[decoded[14][0]];
     if (code !== undefined) {
-      throw dbError(code, renderFault(decoded[14]), fieldFaults(decoded[14]));
+      const error = dbError(code, renderFault(decoded[14]), fieldFaults(decoded[14]));
+      serverRefusals.set(error, decoded[14][4]);
+      throw error;
     }
   }
   return decoded;
@@ -441,8 +450,18 @@ async function executeNamed(executorOf, owner, db, batchObj, visibilityWait, sig
   try {
     return publicNumbers(await executor.execute(db, batch));
   } catch (error) {
-    throw ownError(error);
+    throw await refused(ownError(error), { op: 'execute', db, batch });
   }
+}
+
+/**
+ * `error` of a refused `request`, marked unknown where writes may be behind it,
+ * by the rule of `@shamir/client`.
+ */
+async function refused(error, request) {
+  if (!serverRefusals.has(error)) return error;
+  const { refusedRequest } = await loadNumeric();
+  return refusedRequest(error, request, { op_trace: serverRefusals.get(error) });
 }
 
 /** Errors raised by the lowering itself become this package's classes. */
@@ -457,6 +476,10 @@ function ownError(error) {
     ? new VisibilityError(error.code, error.detail, error)
     : new ShamirDbError(error.code, error.detail, error.faults);
   own.cause = error;
+  if (error.unknownOutcome !== undefined) {
+    const { unknownOutcome, retryable, clientAction } = error;
+    Object.assign(own, { unknownOutcome, retryable, clientAction });
+  }
   if (error.transaction !== undefined) own.transaction = publicNumbers(error.transaction);
   return own;
 }
@@ -505,7 +528,7 @@ class RestSession {
     try {
       return publicNumbers(await executor.request(copy));
     } catch (error) {
-      throw ownError(error);
+      throw await refused(ownError(error), copy);
     }
   }
 

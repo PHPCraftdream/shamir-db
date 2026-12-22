@@ -165,6 +165,7 @@ fn assert_exact_refusal(case: &str, input: &[u8], err: ClientError, expected: Ex
                     requested: expected_requested,
                     visible_through: expected_visible_through,
                     blocking_version: expected_blocking_version,
+                    ..
                 },
                 ClientError::AsOfVisibilityTimeout {
                     code,
@@ -172,6 +173,7 @@ fn assert_exact_refusal(case: &str, input: &[u8], err: ClientError, expected: Ex
                     requested,
                     visible_through,
                     blocking_version,
+                    ..
                 },
             ) => {
                 assert_eq!(code, expected_code, "case={case} input={}", hex(input));

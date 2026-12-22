@@ -658,13 +658,13 @@ describe('non-200 responses map to RestHttpError', () => {
     [403, 'forbidden', false],
     [404, 'not_found', false],
     [405, 'method_not_allowed', false],
-    [408, 'timeout', true],
+    [408, 'timeout', false],
     [411, 'length_required', false],
     [413, 'payload_too_large', false],
     [415, 'unsupported_media_type', false],
     [431, 'headers_too_large', false],
     [500, 'internal_error', false],
-    [503, 'unavailable', true],
+    [503, 'unavailable', false],
     [418, 'http_error', false],
   ];
 

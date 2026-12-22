@@ -280,10 +280,12 @@ impl Client {
                 code,
                 message,
                 fault,
+                outcome,
             } if !paths.is_empty() => ClientError::Db {
                 code,
                 message: format!("{message} fields=[{}]", paths.join(",")),
                 fault,
+                outcome,
             },
             other => other,
         }

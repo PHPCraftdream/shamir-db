@@ -421,3 +421,9 @@ test('superuser calls check their arguments and throw the refusal', async () => 
   await assert.rejects(() => client.cancelTx('db', 4), error => error.code === 'permission_denied');
   assert.deepEqual(nativeCalls, [['setSuperuser', ['bob', true]], ['cancelTx', ['db', 4n]]]);
 });
+
+test('a transient REST status that may follow a forwarded write is not retryable', () => {
+  assert.ok(new wrapper.RestHttpError(503).retryable);
+  const proxied = new wrapper.RestHttpError(503, true);
+  assert.ok(!proxied.retryable && wrapper.isOutcomeUnknown(proxied));
+});

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::receipts::Refusal;
 use crate::LostOutcome;
 
 /// One signed `POST /shamir/v1/request`. Its nonce works once, for at most
@@ -22,6 +23,8 @@ pub struct RestPreparedRequest {
     pub(super) deadline: Option<Duration>,
     /// What a lost reply of the request can leave on the server.
     pub(super) outcome: LostOutcome,
+    /// The same for a database error of the reply.
+    pub(super) refusal: Refusal,
 }
 
 impl core::fmt::Debug for RestPreparedRequest {

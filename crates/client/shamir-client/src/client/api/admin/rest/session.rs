@@ -37,6 +37,7 @@ use crate::error::ClientError;
 use crate::interner_cache::ops::retired_by;
 use crate::interner_cache::ops::scoping::Declaration;
 use crate::interner_cache::{NameScopes, NamedBuildError, NamedReply};
+use crate::receipts::Refusal;
 use crate::LostOutcome;
 
 /// A REST session for one HTTPS authority.
@@ -54,6 +55,9 @@ pub struct RestSession {
     generation_nonce: Zeroizing<[u8; 32]>,
     holder: Arc<HolderSigner>,
     connector: TlsConnector,
+    /// Only the certificate the connection names is accepted: whoever answers
+    /// is the server, not a proxy.
+    pinned: bool,
     expires_at_ns: u64,
     next_request_id: AtomicU32,
     request_timeout: Option<Duration>,
@@ -74,12 +78,12 @@ fn exact32(bytes: &[u8], what: &str) -> Result<[u8; 32], ClientError> {
         .map_err(|_| ClientError::Protocol(format!("{what} must be 32 bytes")))
 }
 
-/// The statuses the listener answers with before it dispatches anything.
-fn status_outcome(status: u16, sent: LostOutcome) -> LostOutcome {
+/// The statuses the listener answers with before it dispatches anything. A
+/// proxy can give 408, 429 and 503 after it forwarded the request.
+fn status_outcome(status: u16, sent: LostOutcome, pinned: bool) -> LostOutcome {
     match status {
-        400 | 401 | 403 | 404 | 405 | 408 | 411 | 413 | 415 | 429 | 431 | 503 => {
-            LostOutcome::NothingApplied
-        }
+        400 | 401 | 403 | 404 | 405 | 411 | 413 | 415 | 431 => LostOutcome::NothingApplied,
+        408 | 429 | 503 if pinned => LostOutcome::NothingApplied,
         _ => sent,
     }
 }
@@ -137,6 +141,7 @@ impl Client {
             generation_nonce: Zeroizing::new(exact32(&generation_nonce, "generation nonce")?),
             holder: Arc::clone(&self.holder),
             connector: pinned_connector(exact32(&certificate_sha256, "certificate hash")?)?,
+            pinned: true,
             expires_at_ns,
             next_request_id: AtomicU32::new(1),
             request_timeout: self.request_timeout,
@@ -146,9 +151,11 @@ impl Client {
 
 impl RestSession {
     /// Trust `trust` for the REST listener instead of the pinned certificate,
-    /// for a TLS-terminating proxy in front of it.
+    /// for a TLS-terminating proxy in front of it. A `408`, `429` or `503` to a
+    /// write then leaves its outcome unknown: the proxy may have forwarded it.
     pub fn with_trust(mut self, trust: &WssTrust) -> Result<Self, ClientError> {
         self.connector = build_connector(trust)?;
+        self.pinned = false;
         Ok(self)
     }
 
@@ -256,6 +263,7 @@ impl RestSession {
             body,
             deadline: request_deadline(self.request_timeout, request),
             outcome: LostOutcome::of(request),
+            refusal: Refusal::of(request),
         })
     }
 
@@ -264,8 +272,9 @@ impl RestSession {
     /// Once bytes left, every failure to read a reply is
     /// [`ClientError::RestOutcomeUnknown`]: a write may have been applied.
     pub async fn send(&self, prepared: RestPreparedRequest) -> Result<DbResponse, ClientError> {
-        let outcome = prepared.outcome;
+        let (outcome, refusal) = (prepared.outcome, prepared.refusal);
         decode_reply(&self.exchange_body(prepared).await?, outcome)
+            .map_err(|error| refusal.apply(error))
     }
 
     /// The reply body of one prepared request.
@@ -289,7 +298,7 @@ impl RestSession {
         if status != 200 {
             return Err(ClientError::RestStatus {
                 status,
-                outcome: status_outcome(status, prepared.outcome),
+                outcome: status_outcome(status, prepared.outcome, self.pinned),
             });
         }
         Ok(body)
@@ -399,7 +408,7 @@ impl RestSession {
         request: &DbRequest,
     ) -> Result<DbResponse, ClientError> {
         let prepared = self.prepare(client, request).await?;
-        let outcome = prepared.outcome;
+        let (outcome, refusal) = (prepared.outcome, prepared.refusal);
         let body = self.exchange_body(prepared).await;
         // Whatever the outcome, names of a dropped repo must not be reused.
         client.forget_retired(&retired_by(request));
@@ -407,7 +416,7 @@ impl RestSession {
         if let DbRequest::Execute { batch, .. } = request {
             validate_records_for_ops(&body, batch)?;
         }
-        decode_reply(&body, outcome)
+        decode_reply(&body, outcome).map_err(|error| refusal.apply(error))
     }
 }
 
@@ -426,3 +435,7 @@ fn batch_of(reply: DbResponse, op_count: usize) -> Result<BatchResponse, ClientE
     check_batch_reply_slots(&response, op_count)?;
     Ok(response)
 }
+
+#[cfg(test)]
+#[path = "tests/session_status_tests.rs"]
+mod session_status_tests;
