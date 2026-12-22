@@ -198,6 +198,11 @@ Examples (the `deliver` member, id `1`, of `SubscribeOp`):
 
 Exactly **one** `DeliverMode` per `SubscribeOp` — it applies to every source.
 
+A `batch` delivery runs as the subscriber, outside the request. Admin ops in it
+require a superuser, and the audited operator actions `alter_repo` and
+`cancel_journal_hold` are refused for everyone (`unsupported_operation`), since
+a delivery writes no audit entry.
+
 For `batch` and `call`, the following bindings are injected into the bind map of the
 wrapper batch before execution, so the sub-batch / function can reference them:
 

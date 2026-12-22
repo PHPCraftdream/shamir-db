@@ -12,6 +12,8 @@ use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::access::Actor;
 use shamir_query_builder::batch::subscribe::Subscribe;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::ddl;
+use shamir_query_types::batch::SubBatchOp;
 use shamir_query_types::wire::{DbResponse, WireFaultCode, CURRENT_QUERY_LANG_VERSION};
 
 use crate::db_handler::handler::ShamirDbHandler;
@@ -58,6 +60,39 @@ async fn nested_sub_batch_subscribe_is_refused_at_prevalidation() {
         0,
         "a refused nested subscribe reserves no slot and spawns no bridge"
     );
+}
+
+#[tokio::test]
+async fn a_reactive_delivery_may_not_run_an_audited_operator_action() {
+    let (db, registry, _conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
+    for op in [
+        ddl::cancel_journal_hold("main", "id"),
+        ddl::alter_repo("main").build(),
+    ] {
+        let mut delivery = Batch::new();
+        delivery.op("act", op);
+        let delivery = SubBatchOp {
+            batch: delivery.build(),
+            bind: Default::default(),
+        };
+        let mut batch = Batch::new();
+        batch.subscribe(
+            "s",
+            Subscribe::table("users").deliver_batch(delivery).build(),
+        );
+        let result = prepare(&db, "test_db", &Actor::System, &batch.build()).await;
+        let Err(refusal) = result else {
+            panic!("an audited operator action must be refused in a delivery");
+        };
+        assert!(
+            matches!(
+                *refusal,
+                DbResponse::Error { ref fault } if fault.code == WireFaultCode::UnsupportedOperation
+            ),
+            "refused with unsupported_operation, got {refusal:?}"
+        );
+    }
+    assert_eq!(registry.count(), 0);
 }
 
 fn on_big_stack<F, Fut>(body: F)

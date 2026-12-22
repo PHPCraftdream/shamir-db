@@ -205,8 +205,9 @@ past `wal_retention_max_bytes`; the source then logs
 * A seeded follower that is still at the artifact's position takes one from the
   export's hold, with the export's lifetime.
 * A follower that starts from version 0 without a seed takes one with its first
-  pull, with a lifetime of 72 h. A pull that names no follower (the shell's
-  `replication pull`, an ad-hoc consumer) takes none.
+  pull, with a lifetime of 72 h.
+* A pull that names no follower (the shell's `replication pull`, an ad-hoc
+  consumer) takes no hold, seeded or not.
 * It belongs to the account that authenticated the pulling session, together
   with the follower id the replica names (the identity of the repository it
   replicates into). Another account can neither release nor extend it.
@@ -230,9 +231,14 @@ gap as usual and the follower gets the answer it gets for any gap
 (`resync_required`; `seed_horizon_above_bookmark` on Resume). Raise the limit
 by raising `wal_retention_max_bytes`.
 
-**Number of holds.** A repository keeps at most 64. At the bound an export
-fails and a new follower pulls without a hold (the source logs
-`journal hold <id> refused`); cancel one to make room.
+**Number of holds.** A repository keeps at most 64 export holds and, counted
+separately, 64 follower holds, at most 8 of them for one account. Follower
+holds never count against an export; an export fails only at its own bound. A
+follower past either of its bounds pulls without a hold (the source logs
+`journal hold <id> refused`); cancel one to make room. Replicas that load at
+the same time through one replicator account share its 8, and so does a
+replica that loses its identity on every restart (an in-memory one): give
+replicas their own accounts where that matters.
 
 Every expiry is logged. The export and install are offline, so nothing renews
 the export's hold before Resume: if it expires and retention certifies a gap
@@ -260,6 +266,8 @@ shamir-server --config <leader-config> replication-seed-holds --db app --repo ma
 ```
 
 Both ways of cancelling write `cancel_journal_hold` to the server's audit log.
+A subscription cannot cancel a hold: a reactive delivery batch carrying
+`cancel_journal_hold` is refused.
 Cancelling the export's hold does not cancel holds followers already have.
 
 A hold does not protect against a gap certified by crash recovery (history the
