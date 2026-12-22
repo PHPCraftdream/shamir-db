@@ -10,7 +10,12 @@ use super::store::{
 };
 use super::SystemStore;
 
-const PENDING_REMOVALS_KEY: &str = "pending_removals";
+/// Bookkeeping of drops, each a list under one settings key: data still to be
+/// removed from disk, dropped tables a journal may still carry, and
+/// repositories whose table rows are still to be removed.
+pub(in crate::shamir_db) const PENDING_REMOVALS: &str = "pending_removals";
+pub(in crate::shamir_db) const DROPPED_TABLES: &str = "dropped_tables";
+pub(in crate::shamir_db) const DROPPED_ROWS: &str = "dropped_rows";
 
 impl SystemStore {
     pub(crate) async fn load_invocation_settings(
@@ -104,18 +109,27 @@ impl SystemStore {
             .and_then(|r| r.get_value_owned("value")))
     }
 
-    /// The list of dropped data still to be removed from disk.
-    pub(in crate::shamir_db) async fn load_pending_removals(&self) -> DbResult<Option<QueryValue>> {
-        self.load_setting(PENDING_REMOVALS_KEY).await
+    pub(in crate::shamir_db) async fn load_drop_list(
+        &self,
+        key: &str,
+    ) -> DbResult<Vec<QueryValue>> {
+        Ok(self
+            .load_setting(key)
+            .await?
+            .as_ref()
+            .and_then(QueryValue::as_array)
+            .cloned()
+            .unwrap_or_default())
     }
 
     /// Durable before it returns. It bypasses the DDL fault seams: it is
     /// bookkeeping beside the catalogue write it protects.
-    pub(in crate::shamir_db) async fn save_pending_removals(
+    pub(in crate::shamir_db) async fn save_drop_list(
         &self,
-        value: &QueryValue,
+        key: &str,
+        items: Vec<QueryValue>,
     ) -> DbResult<()> {
-        self.save_setting(PENDING_REMOVALS_KEY, value).await?;
+        self.save_setting(key, &QueryValue::List(items)).await?;
         let table = self.table(TABLE_SETTINGS).await?;
         self.system_repo()?.sync_wal().await?;
         table.data_store_read_view().flush().await

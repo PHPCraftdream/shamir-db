@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use shamir_db::{ShutdownReport, ShutdownWaitStage};
+use shamir_db::{ShamirDb, ShutdownReport, ShutdownWaitStage};
 use shamir_server_security::background::BackgroundJobs;
 use shamir_sync::durability::tx::ReleaseTails;
 use tokio::task::JoinHandle;
@@ -378,6 +378,26 @@ pub(super) async fn settle_background_jobs(
             unsettled(ShutdownWaitStage::BackgroundJobsDrain, budget, report)
         }
     }
+}
+
+/// Stop removing dropped data and wait until `deadline` for a running removal;
+/// one left running is an unsettled job, and what is left finishes at the next
+/// start.
+///
+/// cancel-safe: yes, only the wait is abandoned.
+pub(in crate::engine::server) async fn settle_removals(
+    shamir: &ShamirDb,
+    deadline: tokio::time::Instant,
+    budget: Duration,
+    report: &mut ShutdownReport,
+) -> Settlement {
+    if shamir.stop_removals(deadline).await {
+        return Settlement::Settled;
+    }
+    report.add_error(format!(
+        "removal of dropped data still running after {budget:?}"
+    ));
+    unsettled(ShutdownWaitStage::BackgroundJobsDrain, budget, report)
 }
 
 /// The shutdown state that must OUTLIVE the bounded shutdown wait.

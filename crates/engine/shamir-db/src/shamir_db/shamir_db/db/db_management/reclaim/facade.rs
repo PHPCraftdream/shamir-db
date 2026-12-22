@@ -2,6 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+use shamir_types::types::record_id::RecordId;
+
+use crate::engine::repo::RepoInstance;
 use crate::shamir_db::shamir_db::ShamirDb;
 use crate::{DbError, DbResult};
 
@@ -214,6 +217,60 @@ impl ShamirDb {
             self.drop_schema_validator(db, repo, table);
             self.system_store.remove_table(db, repo, table).await?;
         }
+        Ok(())
+    }
+
+    /// The dropped-table records of repositories that are gone. A record left
+    /// behind matches no repository, so a failure is only logged.
+    pub(in crate::shamir_db) async fn forget_repo_records(
+        &self,
+        repos: &[(String, Option<PathBuf>)],
+    ) {
+        for dir in repos.iter().filter_map(|(_, dir)| dir.as_deref()) {
+            if let Err(error) = self.reclaimer.forget_dropped_tables(dir).await {
+                log::warn!("dropped data: clearing {}: {error}", dir.display());
+            }
+        }
+    }
+
+    /// Record a table about to be, or just, dropped or renamed away: the
+    /// journal may still carry it, and a restore skips its writes.
+    pub(in crate::shamir_db) async fn note_dropped_table(
+        &self,
+        route: (&str, &str),
+        repo: &RepoInstance,
+        table_name: &str,
+        store_id: Option<RecordId>,
+    ) -> DbResult<()> {
+        let upto = repo.tx_gate().await?.version_allocation_high_water_mark();
+        self.reclaimer
+            .note_dropped_table(route, table_name, store_id, upto)
+            .await
+    }
+
+    /// Finish what an earlier run left of its drops: the table rows of dropped
+    /// repositories, then the removal of their data.
+    pub(in crate::shamir_db) async fn finish_drops_at_boot(&self) {
+        if let Err(error) = self.finish_dropped_rows().await {
+            log::warn!("dropped data: finishing the table rows failed: {error}");
+        }
+        self.reclaimer.finish_at_boot().await;
+    }
+
+    // Only repositories a drop recorded: a rename cut short also leaves table
+    // rows without a repository row, and those are wanted.
+    async fn finish_dropped_rows(&self) -> DbResult<()> {
+        let recorded = self.reclaimer.dropped_rows().await?;
+        for (db_name, repo_name) in &recorded {
+            let row = self
+                .system_store
+                .load_repository_record(db_name, repo_name)
+                .await?;
+            if row.is_none() {
+                self.forget_tables(db_name, Some(repo_name)).await?;
+            }
+        }
+        self.reclaimer.forget_dropped_rows(&recorded).await;
         Ok(())
     }
 }

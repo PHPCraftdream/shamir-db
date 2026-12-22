@@ -156,6 +156,15 @@ impl ShamirDb {
             .ok_or_else(|| DbError::NotFound(format!("Repository '{}' not found", repo_name)))?;
         repo.check_table_rename_fence(table_name)?;
 
+        // The table is recorded for journal replay before the drop, and again
+        // after it: writes admitted meanwhile raise the bound.
+        let route = (db_name, repo_name);
+        let store_id = repo.table_config(table_name).map(|config| config.store_id);
+        if let Some(store_id) = store_id {
+            self.note_dropped_table(route, &repo, table_name, store_id)
+                .await?;
+        }
+
         // The stores are recorded before the drop and removed once nothing uses them.
         let stores = repo.table_stores(table_name);
         let mut release = self
@@ -174,6 +183,14 @@ impl ShamirDb {
             release.wait_for(&released.probes);
         }
         let removed = released.is_some();
+        if let (true, Some(store_id)) = (removed, store_id) {
+            if let Err(error) = self
+                .note_dropped_table(route, &repo, table_name, store_id)
+                .await
+            {
+                log::warn!("drop table '{db_name}/{repo_name}/{table_name}': {error}");
+            }
+        }
 
         // Always clear the catalogue entry (idempotent), even if the
         // in-memory table was already gone, so a stale record can't
@@ -232,10 +249,16 @@ impl ShamirDb {
             .await
     }
 
-    /// Keep dropped data on disk while the returned guard lives: a backup is
-    /// copying the data directory.
+    /// Keep dropped data on disk, and table renames out, while the returned
+    /// guard lives: a backup is copying the data directory.
     pub async fn hold_dropped_data(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
         self.reclaimer.hold().await
+    }
+
+    /// Start no new removal of dropped data and wait until `deadline` for the
+    /// running ones. `false`: one is still running; keep the data directory lock.
+    pub async fn stop_removals(&self, deadline: tokio::time::Instant) -> bool {
+        self.reclaimer.stop(deadline).await
     }
 
     /// `preferred`, or a numbered sibling while that one holds other data: a new
@@ -361,6 +384,11 @@ impl ShamirDb {
             return Err(crate::engine::table::TableManager::binding_in_doubt_error());
         }
         repo.check_rename_pair(from, to)?;
+        let Some(_no_backup) = self.reclaimer.exclude_backups().await else {
+            return Err(DbError::Conflict(format!(
+                "rename of '{from}': an online backup is running, retry when it ends"
+            )));
+        };
         let snapshot = self.table_catalogue_snapshot(db_name, repo_name).await?;
         let old = snapshot.get(from).cloned();
         let destination = snapshot.get(to).cloned();
@@ -487,6 +515,7 @@ impl ShamirDb {
             )));
         }
         Self::check_fk_snapshot(&snapshot, from)?;
+        let source_repo = &repo;
         let result = repo
             .rename_table_stores_with(from, to, |destination| async move {
                 let Some(destination_id) = destination.store_id.as_ref() else {
@@ -494,6 +523,13 @@ impl ShamirDb {
                         "rename destination has no store_id".into(),
                     ));
                 };
+                // The journal still carries `from`: recorded before the
+                // catalogue forgets it, with writes to it already frozen.
+                let note =
+                    self.note_dropped_table((db_name, repo_name), source_repo, from, source_id);
+                if let Err(error) = Box::pin(note).await {
+                    return RenamePersistOutcome::NotCommitted(error);
+                }
                 self.system_store
                     .rename_table_row_outcome(
                         TableRenameKey {

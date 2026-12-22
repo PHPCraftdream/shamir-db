@@ -667,7 +667,7 @@ impl ShamirDb {
         }
 
         // Removals a drop left unfinished, and data nothing owns.
-        Box::pin(shamir.reclaimer.finish_at_boot()).await;
+        Box::pin(shamir.finish_drops_at_boot()).await;
 
         // S5c-X PR8b: rebuild the read-quarantine cache from the persisted
         // subscription rows — a `resync_required` quarantine survives restart.

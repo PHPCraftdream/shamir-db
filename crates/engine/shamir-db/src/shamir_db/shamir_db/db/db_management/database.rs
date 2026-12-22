@@ -169,16 +169,23 @@ impl ShamirDb {
         let repos = self.catalogued_repos(name).await?;
         // Held to the end: removal is scheduled once the rows are gone.
         let _release = self.release_repo_dirs(name, &repos).await?;
+        let rows: Vec<_> = repos
+            .iter()
+            .map(|(repo_name, _)| (name.to_string(), repo_name.clone()))
+            .collect();
+        self.reclaimer.note_dropped_rows(&rows).await?;
         let removed = self.dbs.remove(name).map(|(_, db)| db.retired()).is_some();
         self.database_identities.remove(name);
 
         if removed {
             // RV-DB-6540DC7B: a failed catalogue removal must surface — returning
             // Ok(true) would claim a drop that did not complete.
-            self.forget_tables(name, None).await?;
             for (repo_name, _) in &repos {
                 self.system_store.remove_repository(name, repo_name).await?;
             }
+            self.forget_tables(name, None).await?;
+            self.forget_repo_records(&repos).await;
+            self.reclaimer.forget_dropped_rows(&rows).await;
             self.system_store.remove_database(name).await?;
         }
 

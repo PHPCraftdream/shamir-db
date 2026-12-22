@@ -1,6 +1,7 @@
 //! In-memory route validation for staged WAL, before any store is opened.
 
 use shamir_collections::{TFxMap, TFxSet};
+use shamir_types::types::record_id::RecordId;
 use shamir_wal::{WalEntryV2, WalOpV2};
 
 use crate::table::{table_store_names, table_token_for, TableConfig};
@@ -15,6 +16,17 @@ use crate::tx::recovery::is_supported_posting_key;
 #[derive(Debug)]
 pub struct ReplayScope {
     configs: Vec<TableConfig>,
+    dropped: Vec<DroppedTable>,
+}
+
+/// A table dropped, or renamed away, whose journal entries may remain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedTable {
+    pub name: String,
+    /// Its incarnation; `None` for a table without a store id.
+    pub store_id: Option<RecordId>,
+    /// Highest version it may have written under `name`.
+    pub upto: u64,
 }
 
 /// A replay route could not be established without opening a store.
@@ -48,7 +60,69 @@ pub enum ReplayScopeError {
 impl ReplayScope {
     /// Carry the caller's normal-boot catalogue configurations without changing them.
     pub fn new(configs: Vec<TableConfig>) -> Self {
-        Self { configs }
+        Self {
+            configs,
+            dropped: Vec::new(),
+        }
+    }
+
+    /// Tables the catalogue records as dropped: their operations are not replayed.
+    pub fn with_dropped(mut self, dropped: Vec<DroppedTable>) -> Self {
+        self.dropped = dropped;
+        self
+    }
+
+    /// Remove what dropped and renamed-away tables left in the journal: it has
+    /// no route, and a table created again under the name must not receive it.
+    ///
+    /// An entry that records the incarnation is judged by it, whatever its
+    /// version; one that records none, by the version bound. A record whose
+    /// table the catalogue still holds says nothing: that drop or rename did
+    /// not happen. Anything unrecorded stays, so any other loss still refuses.
+    pub(super) fn discard_dropped(&self, entries: &mut [WalEntryV2]) {
+        let mut bounds: TFxMap<u64, u64> = TFxMap::default();
+        let mut retired: TFxSet<(u64, RecordId)> = TFxSet::default();
+        for dropped in &self.dropped {
+            let held = self
+                .configs
+                .iter()
+                .any(|config| config.name == dropped.name && config.store_id == dropped.store_id);
+            if held {
+                continue;
+            }
+            let token = table_token_for(&dropped.name);
+            let bound = bounds.entry(token).or_default();
+            *bound = dropped.upto.max(*bound);
+            if let Some(id) = dropped.store_id {
+                retired.insert((token, id));
+            }
+        }
+        if bounds.is_empty() {
+            return;
+        }
+        for entry in entries {
+            let version = entry.commit_version;
+            let recorded: TFxMap<u64, RecordId> = entry
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    WalOpV2::TableIncarnation {
+                        table_id_interned,
+                        incarnation,
+                    } => Some((*table_id_interned, *incarnation)),
+                    _ => None,
+                })
+                .collect();
+            entry.ops.retain(|op| {
+                let Some(token) = op.table_token() else {
+                    return true;
+                };
+                match recorded.get(&token) {
+                    Some(id) => !retired.contains(&(token, *id)),
+                    None => bounds.get(&token).is_none_or(|&upto| version > upto),
+                }
+            });
+        }
     }
 
     /// Validate the catalogue routes and every staged operation without I/O.
