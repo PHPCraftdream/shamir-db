@@ -776,6 +776,8 @@ impl ShamirDb {
         // validator-rename migration is in progress (it would add a holder
         // the preflight never reserved); direct binds check it too — a
         // conservative conflict. Unbind deliberately does not.
+        // The binding is in the table, the `bound_in` record in the catalogue.
+        let _change = self.hold_off_backup("bind validator")?;
         self.refuse_concurrent_validator_namespace_mutation("bind")?;
         // 1. Resolve name → id.
         let validator_id = self.validators.id_for_name(validator_name).ok_or_else(|| {
@@ -865,6 +867,7 @@ impl ShamirDb {
         validator_name: &str,
         _control: &crate::shamir_db::shamir_db::ReplicationControlGuard<'_>,
     ) -> DbResult<bool> {
+        let _change = self.hold_off_backup("unbind validator")?;
         let validator_id = self.validators.id_for_name(validator_name).ok_or_else(|| {
             DbError::Validation(format!("validator '{}' not found", validator_name))
         })?;

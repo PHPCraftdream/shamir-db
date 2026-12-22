@@ -29,6 +29,25 @@ pub struct DroppedTable {
     pub upto: u64,
 }
 
+impl DroppedTable {
+    /// Whether `entry` holds an operation this record is about.
+    pub fn is_journaled_in(&self, entry: &WalEntryV2) -> bool {
+        let token = table_token_for(&self.name);
+        let recorded = entry.ops.iter().find_map(|op| match op {
+            WalOpV2::TableIncarnation {
+                table_id_interned,
+                incarnation,
+            } if *table_id_interned == token => Some(*incarnation),
+            _ => None,
+        });
+        entry.ops.iter().any(|op| op.table_token() == Some(token))
+            && match recorded {
+                Some(id) => Some(id) == self.store_id,
+                None => entry.commit_version <= self.upto,
+            }
+    }
+}
+
 /// A replay route could not be established without opening a store.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

@@ -246,6 +246,7 @@ impl ShamirDb {
         to: &str,
         control: &ReplicationControlGuard<'_>,
     ) -> Result<(), DatabaseLifecycleError> {
+        let _change = self.hold_off_backup(&format!("rename of database '{from}'"))?;
         let reservation = self.reserve_database_lifecycle(from, control)?;
         // S5c-X PR8b-2: refuse RENAME of a destination referenced by a
         // durable subscription binding BEFORE any live or durable mutation

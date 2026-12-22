@@ -7,13 +7,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dashmap::DashMap;
+use shamir_engine::db_instance::replay_to::DroppedTable;
 use shamir_types::types::common::THasher;
-use shamir_types::types::record_id::RecordId;
-use tokio::sync::{Mutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
+use tokio::sync::{Mutex, OwnedRwLockReadGuard, RwLock};
 use tokio::time::Instant;
 
 use crate::engine::db_instance::db_instance::DbInstance;
-use crate::engine::repo::ReleaseProbe;
+use crate::engine::repo::{ReleaseProbe, RepoInstance};
 use crate::engine::table::table_store_names;
 use crate::shamir_db::system_store::{
     table_config_from_catalogue_record, DROPPED_ROWS, PENDING_REMOVALS,
@@ -27,8 +27,6 @@ use super::repo_dirs;
 
 const FIRST_RETRY: Duration = Duration::from_millis(10);
 const MAX_RETRY: Duration = Duration::from_secs(5);
-// Long enough for a running removal, not for a backup.
-const BACKUP_WAIT: Duration = Duration::from_secs(5);
 
 /// A removal and the handles it waits for.
 pub(super) type Job = (PendingRemoval, Vec<ReleaseProbe>);
@@ -42,6 +40,10 @@ pub(in crate::shamir_db) struct Reclaimer {
     pending: Mutex<Vec<PendingRemoval>>,
     // Backups share it; a removal takes it only when it is free.
     backups: Arc<RwLock<()>>,
+    // Catalogue changes a backup must not copy in part share `changes`; a
+    // starting backup takes it exclusively, then counts itself in `copying`.
+    changes: Arc<RwLock<()>>,
+    copying: Arc<()>,
     // Held shared by a removal and by a creation that may leave data to remove;
     // shutdown takes it exclusively once `stopped` refuses new removals.
     working: Arc<RwLock<()>>,
@@ -98,6 +100,8 @@ impl Reclaimer {
             system_dir,
             pending: Mutex::new(Vec::new()),
             backups: Arc::new(RwLock::new(())),
+            changes: Arc::new(RwLock::new(())),
+            copying: Arc::new(()),
             working: Arc::new(RwLock::new(())),
             stopped: AtomicBool::new(false),
         })
@@ -163,17 +167,37 @@ impl Reclaimer {
     }
 
     /// Remember a dropped table for restores of its repository's journal.
+    /// `Some`: the list of that repository changed and now holds so many.
     pub(super) async fn note_dropped_table(
         &self,
         route: (&str, &str),
-        name: &str,
-        store_id: Option<RecordId>,
-        upto: u64,
-    ) -> DbResult<()> {
+        table: &DroppedTable,
+    ) -> DbResult<Option<usize>> {
         let _ordered = self.pending.lock().await;
-        self.system_store
-            .record_dropped_table(route, name, store_id, upto)
-            .await
+        self.system_store.record_dropped_table(route, table).await
+    }
+
+    /// Drop the records, `keep` aside, of tables the journal of `repo` holds
+    /// no operation of: it was truncated past them, or they never wrote.
+    pub(super) async fn compact_dropped_tables(
+        &self,
+        route: (&str, &str),
+        repo: &RepoInstance,
+        keep: &DroppedTable,
+    ) -> DbResult<()> {
+        // Listed before the journal is read: a later record is not judged.
+        let listed = self.system_store.dropped_tables_of(route).await?;
+        let journal = repo.repo_wal().await?.recover().await?;
+        let gone: Vec<_> = listed
+            .into_iter()
+            .filter(|table| table != keep)
+            .filter(|table| !journal.iter().any(|entry| table.is_journaled_in(entry)))
+            .collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let _ordered = self.pending.lock().await;
+        self.system_store.remove_dropped_tables(route, &gone).await
     }
 
     /// Repositories `(db, repo)` whose table rows are still to be removed.
@@ -255,16 +279,19 @@ impl Reclaimer {
         self.stopped.load(Ordering::SeqCst)
     }
 
-    /// Keep backups out while a table is renamed: the catalogue, copied last,
-    /// would name stores the copy lacks. `None`: a backup is running.
-    pub(in crate::shamir_db) async fn exclude_backups(&self) -> Option<OwnedRwLockWriteGuard<()>> {
-        let free = Arc::clone(&self.backups).write_owned();
-        tokio::time::timeout(BACKUP_WAIT, free).await.ok()
+    /// Held by a backup while it copies the data directory.
+    pub(in crate::shamir_db) async fn hold(&self) -> (OwnedRwLockReadGuard<()>, Arc<()>) {
+        // Waits for the changes under way; later ones see the count.
+        let _no_change = self.changes.write().await;
+        let copying = Arc::clone(&self.copying);
+        (Arc::clone(&self.backups).read_owned().await, copying)
     }
 
-    /// Held by a backup while it copies the data directory.
-    pub(in crate::shamir_db) async fn hold(&self) -> OwnedRwLockReadGuard<()> {
-        Arc::clone(&self.backups).read_owned().await
+    /// Held by a catalogue change a backup would copy only in part. Never
+    /// waits; `None` while a backup starts or runs.
+    pub(in crate::shamir_db) fn begin_change(&self) -> Option<OwnedRwLockReadGuard<()>> {
+        let change = Arc::clone(&self.changes).try_read_owned().ok()?;
+        (Arc::strong_count(&self.copying) == 1).then_some(change)
     }
 
     // The task holds a weak handle: it ends with the last `ShamirDb`. Without

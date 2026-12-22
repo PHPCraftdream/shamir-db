@@ -39,6 +39,8 @@ impl ShamirDb {
                 DbError::NotFound(format!("Repository '{db_name}.{repo_name}' not found"))
             })?;
         repo.check_table_rename_fence(table_name)?;
+        // The schema names interned paths and needs a binding in the table.
+        let _change = self.hold_off_backup(&format!("schema of table '{table_name}'"))?;
         let config = TableConfig::new(table_name).with_new_store_id();
         config.validate_store_name()?;
         // The stores are opened before the row is saved: a creation that fails

@@ -89,3 +89,17 @@ fn an_unrecorded_table_still_refuses() {
         Err(ReplayScopeError::MissingTableRoute { .. })
     ));
 }
+
+#[test]
+fn a_record_is_about_the_entries_of_its_table_only() {
+    let record = DroppedTable {
+        name: "a".to_string(),
+        store_id: Some(OLD),
+        upto: 5,
+    };
+    assert!(record.is_journaled_in(&put("a", 9, Some(OLD))));
+    assert!(record.is_journaled_in(&put("a", 5, None)));
+    assert!(!record.is_journaled_in(&put("a", 6, None)));
+    assert!(!record.is_journaled_in(&put("a", 3, Some(NEW))));
+    assert!(!record.is_journaled_in(&put("b", 1, Some(OLD))));
+}

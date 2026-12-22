@@ -40,6 +40,7 @@ use crate::shamir_db::shamir_db::schema_management::{
 use crate::shamir_db::ShamirDb;
 use crate::types::value::QueryValue;
 use shamir_types::types::record_id::RecordId;
+use tokio::sync::OwnedRwLockReadGuard;
 
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::helpers::admin_typed_result;
@@ -61,6 +62,14 @@ use keyset::stamp_keyset_safe;
 
 fn err_access(e: shamir_types::access::AccessError) -> BatchError {
     err_code("access_denied", e.to_string())
+}
+
+// The schema is in the catalogue; its interned paths and binding are in the
+// repository.
+fn hold_off_backup(shamir: &ShamirDb) -> Result<OwnedRwLockReadGuard<()>, BatchError> {
+    shamir
+        .hold_off_backup("schema change")
+        .map_err(|e| err_code("tx_conflict", e.to_string()))
 }
 
 // ── per-table RMW lock ─────────────────────────────────────────────────────
@@ -371,6 +380,7 @@ impl ShamirAdminExecutor {
         let repo = &op.repo;
         let db = &self.db_name;
         let _namespace_guard = self.shamir.lock_replication_control().await;
+        let _change = hold_off_backup(&self.shamir)?;
         self.pinned
             .require_live(self.shamir.get_db(db).as_ref(), repo)?;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;
@@ -594,6 +604,7 @@ impl ShamirAdminExecutor {
         let repo = &op.repo;
         let db = &self.db_name;
         let _namespace_guard = self.shamir.lock_replication_control().await;
+        let _change = hold_off_backup(&self.shamir)?;
         self.pinned
             .require_live(self.shamir.get_db(db).as_ref(), repo)?;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;
@@ -795,6 +806,7 @@ impl ShamirAdminExecutor {
         let repo = &op.repo;
         let db = &self.db_name;
         let _namespace_guard = self.shamir.lock_replication_control().await;
+        let _change = hold_off_backup(&self.shamir)?;
         self.pinned
             .require_live(self.shamir.get_db(db).as_ref(), repo)?;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;

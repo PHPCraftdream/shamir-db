@@ -11,8 +11,9 @@ use super::store::{
 use super::SystemStore;
 
 /// Bookkeeping of drops, each a list under one settings key: data still to be
-/// removed from disk, dropped tables a journal may still carry, and
-/// repositories whose table rows are still to be removed.
+/// removed from disk, dropped tables a journal may still carry (a key per
+/// repository under `dropped_tables`), and repositories whose table rows are
+/// still to be removed.
 pub(in crate::shamir_db) const PENDING_REMOVALS: &str = "pending_removals";
 pub(in crate::shamir_db) const DROPPED_TABLES: &str = "dropped_tables";
 pub(in crate::shamir_db) const DROPPED_ROWS: &str = "dropped_rows";
@@ -122,15 +123,29 @@ impl SystemStore {
             .unwrap_or_default())
     }
 
-    /// Durable before it returns. It bypasses the DDL fault seams: it is
-    /// bookkeeping beside the catalogue write it protects.
+    /// Durable before it returns; an empty list leaves no record. It bypasses
+    /// the DDL fault seams: it is bookkeeping beside the catalogue write it
+    /// protects.
     pub(in crate::shamir_db) async fn save_drop_list(
         &self,
         key: &str,
         items: Vec<QueryValue>,
     ) -> DbResult<()> {
-        self.save_setting(key, &QueryValue::List(items)).await?;
         let table = self.table(TABLE_SETTINGS).await?;
+        if items.is_empty() {
+            let op = crate::query::write::DeleteOp {
+                delete_from: crate::query::TableRef::new(TABLE_SETTINGS),
+                where_clause: crate::query::filter::Filter::Eq {
+                    field: SystemStore::field_target(&table, "key").await?,
+                    value: crate::query::filter::FilterValue::String(key.to_string()),
+                },
+                select: None,
+                expected_version: None,
+            };
+            self.delete_via_implicit_tx(&table, &op).await?;
+        } else {
+            self.save_setting(key, &QueryValue::List(items)).await?;
+        }
         self.system_repo()?.sync_wal().await?;
         table.data_store_read_view().flush().await
     }
