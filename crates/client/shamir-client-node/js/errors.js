@@ -134,7 +134,8 @@ class RestHttpError extends Error {
     this.name = 'RestHttpError';
     this.code = 'rest_status';
     this.status = status;
-    this.retryable = status === 408 || status === 429 || status === 503;
+    // Unknown where a proxy, not the pinned server, may have answered a write.
+    this.retryable = !unknownOutcome && (status === 408 || status === 429 || status === 503);
     this.unknownOutcome = unknownOutcome;
   }
 }

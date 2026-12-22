@@ -162,6 +162,7 @@ fn read_only_replica_is_its_own_refusal() {
             code: "read_only_replica".to_string(),
             message: "server text is dropped".to_string(),
             fault: None,
+            outcome: LostOutcome::NothingApplied,
         },
         ClientError::Server {
             code: "read_only_replica".to_string(),
@@ -185,6 +186,7 @@ fn cancelled_batch_is_its_own_refusal() {
         code: "cancelled".to_string(),
         message: "request cancelled".to_string(),
         fault: None,
+        outcome: LostOutcome::NothingApplied,
     });
     assert_eq!(mapped, ShellError::Cancelled);
     assert_eq!(mapped.code(), "cancelled");
@@ -200,6 +202,7 @@ fn not_found_text_names_a_resource() {
         code: "not_found".to_string(),
         message: "server text is dropped".to_string(),
         fault: None,
+        outcome: LostOutcome::NothingApplied,
     });
     assert_eq!(mapped, ShellError::NotFound);
     assert_eq!(mapped.exit(), 5);
@@ -216,6 +219,7 @@ fn backup_io_error_maps_to_the_typed_io_refusal() {
         code: "backup_io_error".to_string(),
         message: "hostile server text: /srv/secret path denied".to_string(),
         fault: None,
+        outcome: LostOutcome::NothingApplied,
     });
     assert_eq!(mapped, ShellError::BackupIo);
     assert_eq!(mapped.code(), "backup_io_error");
@@ -234,6 +238,7 @@ fn nesting_too_deep_maps_to_its_typed_refusal() {
         code: "nesting_too_deep".to_string(),
         message: "server text is dropped".to_string(),
         fault: None,
+        outcome: LostOutcome::NothingApplied,
     });
     assert_eq!(mapped, ShellError::NestingTooDeep);
     assert_eq!(mapped.code(), "nesting_too_deep");
@@ -380,6 +385,7 @@ fn schema_migration_refusals_are_typed() {
             code: code.to_string(),
             message: "server text is dropped".to_string(),
             fault: None,
+            outcome: LostOutcome::NothingApplied,
         });
         assert_eq!(mapped, expected, "wrong mapping for {code}");
         assert_eq!(mapped.code(), code);

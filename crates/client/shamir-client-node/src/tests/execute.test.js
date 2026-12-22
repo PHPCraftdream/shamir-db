@@ -319,10 +319,8 @@ test('without @shamir/client the package works and execute says what to install'
     fs.writeFileSync(path.join(root, file), text);
   };
   try {
-    const sources = fs.readdirSync(path.join(__dirname, '../../js')).map(file => `js/${file}`);
-    for (const file of [...sources, 'package.json']) {
-      write(file, fs.readFileSync(path.join(__dirname, '../..', file)));
-    }
+    fs.cpSync(path.join(__dirname, '../../js'), path.join(root, 'js'), { recursive: true });
+    write('package.json', fs.readFileSync(path.join(__dirname, '../../package.json')));
     write('native/index.js', 'exports.ShamirClient = class {\n  async ping() {}\n' +
       "  async execute() { throw new Error('nothing may be sent'); }\n};\n");
     write('node_modules/@msgpack/msgpack/index.js',
@@ -593,4 +591,14 @@ test('receipts are reachable from this package', async () => {
   };
   const observed = await wrapper.reconcileReceipts([receipt], async () => ({ state: 'visible' }));
   assert.deepStrictEqual(observed, [{ repo: 'main', version: 3n, visibility: { state: 'visible' } }]);
+});
+
+test('a refused batch that applies operation by operation is unknown, not retryable', async () => {
+  const { Batch, ddl } = await builders();
+  const one = () => Batch.create('w').add('a', ddl.createDb('a')).build();
+  const two = () => Batch.create('w').add('a', ddl.createDb('a')).add('b', ddl.createDb('b')).build();
+  await assert.rejects(() => start(faultReply(15)).execute('default', two()), error =>
+    error instanceof wrapper.ShamirDbError && wrapper.isOutcomeUnknown(error) && !error.retryable);
+  await assert.rejects(() => start(faultReply(15)).execute('default', one()), error =>
+    !wrapper.isOutcomeUnknown(error) && error.retryable);
 });

@@ -403,7 +403,7 @@ impl ShellError {
                 "the operation timed out after send; its outcome is unknown and it may still be running"
             }
             ShellError::OutcomeUnknown => {
-                "the request was sent and its reply was lost; its outcome is unknown and it is not resent"
+                "the outcome is unknown: the reply was lost, or the refused request may have been partly applied; it is not resent"
             }
             ShellError::Interrupted => "interrupted",
             ShellError::RootMutation => {

@@ -7,6 +7,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::query::Query;
 use shamir_query_types::batch::{TransactionInfo, TransactionStatus};
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::{DbRequest, WireFault, WireFaultCode};
 
 use crate::{ClientError, CloseCause, LostOutcome};
@@ -125,6 +126,7 @@ fn db(code: &str) -> ClientError {
         code: code.into(),
         message: String::new(),
         fault: None,
+        outcome: LostOutcome::NothingApplied,
     }
 }
 
@@ -160,6 +162,12 @@ fn a_write_with_an_unknown_outcome_is_not_retryable() {
             outcome: LostOutcome::Unknown,
         },
         db("wal_outcome_unknown"),
+        db("wal_durability"),
+        db("schema_migration_in_doubt"),
+        ClientError::RestStatus {
+            status: 503,
+            outcome: LostOutcome::Unknown,
+        },
         db("internal"),
         db("timeout"),
         ClientError::TransactionOutcome(Box::new(TransactionInfo::indeterminate(1, 2, 3))),
@@ -292,4 +300,120 @@ fn a_rest_status_answers_as_in_typescript() {
         outcome: LostOutcome::Unknown,
     }
     .is_retryable());
+}
+
+fn refused(request: &DbRequest, code: &str) -> ClientError {
+    db(code).of_request(request)
+}
+
+#[test]
+fn a_refused_batch_that_applies_op_by_op_may_be_partly_applied() {
+    let mut batch = Batch::new();
+    batch.create_db("d", ddl::create_db("shop"));
+    batch.rename_table("r", ddl::rename_table("a", "b").build());
+    let request = execute(&mut batch);
+
+    for code in [
+        "tx_conflict",
+        "lock_timeout",
+        "access_denied",
+        "unknown_table",
+    ] {
+        let error = refused(&request, code);
+        assert!(error.is_outcome_unknown(), "{code}");
+        assert!(!error.is_retryable(), "{code}");
+        assert_eq!(error.client_action(), None, "{code}");
+    }
+    // Given before any operation ran.
+    for code in [
+        "dictionary_mismatch",
+        "read_only_replica",
+        "permission_denied",
+        "hmac_mismatch",
+    ] {
+        assert!(!refused(&request, code).is_outcome_unknown(), "{code}");
+    }
+}
+
+#[test]
+fn one_operation_or_one_transaction_stays_all_or_nothing() {
+    let mut one = Batch::new();
+    one.rename_table("r", ddl::rename_table("a", "b").build());
+    let one = execute(&mut one);
+    let conflict = refused(&one, "tx_conflict");
+    assert!(!conflict.is_outcome_unknown());
+    assert!(conflict.is_retryable());
+    assert_eq!(
+        refused(&one, "lock_timeout")
+            .client_action()
+            .map(|a| a.as_str()),
+        Some("retry_with_backoff")
+    );
+    // Given after the operation ran.
+    for code in ["result_too_large", "cancelled"] {
+        assert!(refused(&one, code).is_outcome_unknown(), "{code}");
+    }
+
+    let mut staged = Batch::new();
+    staged.transactional();
+    staged.unsubscribe("a", 1);
+    staged.unsubscribe("b", 2);
+    assert!(!refused(&execute(&mut staged), "tx_conflict").is_outcome_unknown());
+    // Administrative operations commit outside the transaction.
+    let mut mixed = Batch::new();
+    mixed.transactional();
+    mixed.create_db("d", ddl::create_db("shop"));
+    mixed.unsubscribe("a", 1);
+    assert!(refused(&execute(&mut mixed), "tx_conflict").is_outcome_unknown());
+}
+
+#[test]
+fn loops_and_nested_bodies_are_read_through() {
+    let body = |ops: usize| {
+        let mut inner = Batch::new();
+        for slot in 0..ops {
+            inner.unsubscribe(format!("u{slot}"), slot as u64);
+        }
+        inner.try_build().expect("inner batch")
+    };
+    let mut nested = Batch::new();
+    nested.sub_batch_no_bind("n", body(1));
+    assert!(!refused(&execute(&mut nested), "tx_conflict").is_outcome_unknown());
+    let mut two = Batch::new();
+    two.sub_batch_no_bind("n", body(2));
+    assert!(refused(&execute(&mut two), "tx_conflict").is_outcome_unknown());
+    let mut looped = Batch::new();
+    looped.for_each("l", "x", 0, body(1));
+    assert!(refused(&execute(&mut looped), "tx_conflict").is_outcome_unknown());
+    let mut call = Batch::new();
+    call.call("c", "f", Vec::<i64>::new());
+    assert!(refused(&execute(&mut call), "tx_conflict").is_outcome_unknown());
+}
+
+#[test]
+fn a_refusal_that_names_its_operation_ran_nothing() {
+    let mut batch = Batch::new();
+    batch.unsubscribe("a", 1);
+    batch.unsubscribe("b", 2);
+    let request = execute(&mut batch);
+    assert!(refused(&request, "unknown_repo_scope").is_outcome_unknown());
+    let mut fault = WireFault::code(WireFaultCode::UnknownRepoScope);
+    fault.op_trace = Some(vec![OpSlot(0)]);
+    let named = ClientError::Db {
+        code: "unknown_repo_scope".into(),
+        message: String::new(),
+        fault: Some(Box::new(fault)),
+        outcome: LostOutcome::NothingApplied,
+    };
+    assert!(!named.of_request(&request).is_outcome_unknown());
+
+    let late = ClientError::AsOfVisibilityTimeout {
+        code: "as_of_visibility_timeout".into(),
+        message: String::new(),
+        requested: 2,
+        visible_through: 0,
+        blocking_version: 1,
+        outcome: LostOutcome::NothingApplied,
+    };
+    assert!(late.of_request(&request).is_outcome_unknown());
 }

@@ -146,7 +146,8 @@ describe('a REST reply that is lost', () => {
   });
 
   it('a status names a refusal before dispatch', () => {
-    expect(new RestHttpError(429, 'http_error')).toMatchObject({ retryable: true, unknownOutcome: false });
+    // A proxy can give these after it forwarded the request.
+    expect(new RestHttpError(429, 'http_error')).toMatchObject({ retryable: false, unknownOutcome: true });
     expect(new RestHttpError(401, 'unauthorized')).toMatchObject({ retryable: false, unknownOutcome: false });
     expect(new RestHttpError(500, 'internal_error')).toMatchObject({ retryable: false, unknownOutcome: true });
   });

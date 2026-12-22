@@ -79,6 +79,8 @@ export declare class ShamirDbError extends Error {
   readonly clientAction: FaultClientAction | undefined;
   /** Per-field refusals of a refused write; empty for any other error. */
   readonly faults: readonly FieldFault[];
+  /** `true` where the refused batch may have left writes behind; then not `retryable`. */
+  readonly unknownOutcome?: boolean;
   /** The outcome of a `txCommit` that was not committed. */
   readonly transaction?: TransactionInfo;
 }

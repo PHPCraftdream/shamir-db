@@ -12,7 +12,7 @@ use shamir_query_types::wire::{DbRequest, DbResponse, WireFaultCode};
 use super::retire::retired_dictionaries;
 use crate::client::subscription::CheckedSlot;
 use crate::error::ClientError;
-use crate::Client;
+use crate::{Client, LostOutcome};
 
 /// What the client declares for one batch beside the caller's own scopes.
 pub(crate) struct Declaration {
@@ -78,6 +78,7 @@ impl Client {
                  with a Batch::try_* entry or declare the dictionary with Batch::scope_auto"
             ),
             fault: None,
+            outcome: LostOutcome::NothingApplied,
         })
     }
 

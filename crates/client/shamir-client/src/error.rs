@@ -414,10 +414,10 @@ fn leaf_summary(fault: &shamir_query_types::wire::WireFault) -> String {
     summary
 }
 
-/// The fault of a reply when it says more than its code: a field path or
-/// nested faults.
+/// The fault of a reply when it says more than its code: a field path, nested
+/// faults or the refused operation.
 pub(crate) fn detailed_fault(fault: Box<WireFault>) -> Option<Box<WireFault>> {
-    (fault.path.is_some() || fault.faults.is_some()).then_some(fault)
+    (fault.path.is_some() || fault.faults.is_some() || fault.op_trace.is_some()).then_some(fault)
 }
 
 /// Typed `WireFault` rendering (FK1 §15): the SDK renders prose locally
@@ -635,11 +635,13 @@ pub enum ClientError {
 
     /// Server returned a typed `DbResponse::Error`. `fault` is kept when it
     /// says more than the code; [`ClientError::field_faults`] reads it.
+    /// `outcome` is what the refused request can have applied.
     #[error("db error [{code}]: {message}")]
     Db {
         code: String,
         message: String,
         fault: Option<Box<WireFault>>,
+        outcome: LostOutcome,
     },
 
     /// The server is not the pinned one: its key differs, or its proof of the
@@ -658,6 +660,7 @@ pub enum ClientError {
         requested: u64,
         visible_through: u64,
         blocking_version: u64,
+        outcome: LostOutcome,
     },
     // These wire errors carry only code/message, not structured positions.
     #[error("as_of_future_version: {message}")]
@@ -745,8 +748,8 @@ pub enum ClientError {
     #[error("handshake timed out after {0:?} (phase: {1})")]
     HandshakeTimeout(std::time::Duration, std::sync::Arc<str>),
 
-    /// The REST listener refused a request with this HTTP status. A `500`
-    /// does not prove that a write was not applied.
+    /// The REST listener refused a request with this HTTP status; `outcome`
+    /// says whether a write may still have been applied.
     #[error("rest request refused: HTTP {status}")]
     RestStatus { status: u16, outcome: LostOutcome },
 
