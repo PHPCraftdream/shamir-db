@@ -1,5 +1,8 @@
 use std::time::Duration;
 
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::ddl;
+use shamir_query_types::admin::Retention;
 use shamir_storage::types::Repo;
 use tokio::runtime::Builder;
 
@@ -208,4 +211,50 @@ async fn a_failed_rename_removes_the_copy_and_keeps_the_table() {
     }
     let kept = repo.get_table("items").await.unwrap();
     assert!(kept.get_many(&ids).await.unwrap()[0].is_some());
+}
+
+/// The retention is stored before the row that commits the table: a create cut
+/// off right after that row keeps it.
+#[tokio::test]
+async fn a_create_cut_off_after_the_table_row_keeps_its_retention() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = database_with_table(temp.path()).await;
+    let policy = Retention {
+        max_count: Some(3),
+        ..Retention::default()
+    };
+    let mut batch = Batch::new();
+    batch.op(
+        "create",
+        ddl::create_table("kept")
+            .repo("main")
+            .retention(policy)
+            .build(),
+    );
+    let request = batch.try_build().expect("batch");
+
+    // Park at each durable tail until the one that follows the table's row.
+    let mut tail = db.system_store().arm_durability_tail_rendezvous(1);
+    let server = db.clone();
+    let create = tokio::spawn(async move { server.execute("app", &request).await });
+    loop {
+        tokio::time::timeout(Duration::from_secs(60), tail.parked())
+            .await
+            .expect("the create reaches a durable tail");
+        let row = db.system_store().load_table_record("app", "main", "kept");
+        if row.await.unwrap().is_some() {
+            break;
+        }
+        let next = db.system_store().arm_durability_tail_rendezvous(1);
+        tail.release();
+        tail = next;
+    }
+    create.abort();
+    assert!(create.await.is_err(), "cut off before it answered");
+    drop(db);
+
+    let db = open(temp.path()).await;
+    let table = db.get_table("app", "main", "kept").await.unwrap();
+    let stored = table.retention_config().await.unwrap();
+    assert_eq!(stored.and_then(|policy| policy.max_count), Some(3));
 }

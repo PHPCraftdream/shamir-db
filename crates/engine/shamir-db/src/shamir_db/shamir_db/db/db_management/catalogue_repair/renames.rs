@@ -3,6 +3,8 @@
 //! next change of the namespace, finishes the move or forgets it. Names alone
 //! decide nothing: they may belong to something newer by then.
 
+use std::future::Future;
+
 use shamir_types::core::own_frame::on_heap;
 use shamir_types::types::record_id::RecordId;
 
@@ -188,6 +190,21 @@ impl ShamirDb {
     pub async fn finish_unfinished_renames(&self) -> DbResult<()> {
         let _control = self.lock_replication_control().await;
         self.finish_renames().await
+    }
+
+    /// [`Self::finish_unfinished_renames`] for a caller that gives up: `None`
+    /// when `give_up` ended while the control lock was still someone else's. A
+    /// rename being finished is never cut short.
+    pub async fn finish_unfinished_renames_unless(
+        &self,
+        give_up: impl Future<Output = ()>,
+    ) -> Option<DbResult<()>> {
+        let _control = tokio::select! {
+            biased;
+            control = self.lock_replication_control() => control,
+            () = give_up => return None,
+        };
+        Some(self.finish_renames().await)
     }
 
     /// After a rename that failed part way: `Ok` when it could be completed

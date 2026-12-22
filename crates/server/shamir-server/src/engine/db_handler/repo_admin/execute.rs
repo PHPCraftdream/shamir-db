@@ -25,6 +25,7 @@ use super::activity::server_busy_response;
 use super::admin::{check_destructive_hmacs, refused_admin_op};
 use super::config::NodeMode;
 use super::cursor_handlers::error_response;
+use super::handler::abandon_with_session;
 use super::handlers::backup_handlers;
 use super::operator_state::table_unavailable_response;
 use super::repo_audit;
@@ -479,22 +480,16 @@ impl ShamirDbHandler {
                 // A write runs on a task shutdown waits for: the connection's
                 // request task is aborted on shutdown and on disconnect.
                 let exec_result = if batch_needs_maintenance_admission(&batch) {
-                    // Acquire before spawning, then move the permits AND the
-                    // in-flight activity guard (with its per-session request
-                    // slot) into the detachable worker: on disconnect the
-                    // waiter's future drops, and the worker must keep the
-                    // request tracked and cancellable for its whole execution.
-                    // The server-wide slot bounds what queues behind an export
-                    // freeze; without a gate the session slot bounds it.
-                    let slot = if self.maintenance.is_some() {
-                        let Ok(slot) = self.try_owned_mutation_slot() else {
-                            return server_busy_response();
-                        };
-                        Some(slot)
-                    } else {
-                        None
+                    // Acquire before spawning, then move the admission, the
+                    // byte-budget guard and the in-flight activity guard (with
+                    // its per-session request slot) into the detachable worker:
+                    // on disconnect the waiter's future drops, and the worker
+                    // must keep the request tracked, cancellable and charged
+                    // for its whole execution.
+                    let Ok(admission) = on_heap(|| self.admit_write()).await else {
+                        return server_busy_response();
                     };
-                    let maintenance = on_heap(|| self.maintenance_admission()).await;
+                    abandon_with_session(&cancel, self.session_store.as_ref(), session);
                     let db = self.db.clone();
                     let worker_db_name = db_name.to_owned();
                     let worker_batch = Arc::clone(&engine_batch);
@@ -507,6 +502,7 @@ impl ShamirDbHandler {
                         cancel: Some(worker_cancel),
                     };
                     let worker_in_flight = in_flight;
+                    let worker_budget = budget_guard.take();
                     // Boot-replay registry (item 5): the lifecycle record
                     // must happen INSIDE the owned operation — the reply
                     // side can be dropped by a
@@ -519,8 +515,8 @@ impl ShamirDbHandler {
                         .and_then(|admin| admin.tables_registry.clone());
                     let worker = self.owned_mutation_tasks().spawn(
                         async move {
-                            let (_slot, _maintenance, _in_flight) =
-                                (slot, maintenance, worker_in_flight);
+                            let (_admission, _in_flight, budget) =
+                                (admission, worker_in_flight, worker_budget);
                             let result = on_heap(|| {
                                 db.execute_with_admin_options(
                                     worker_actor,
@@ -537,7 +533,7 @@ impl ShamirDbHandler {
                                     &worker_batch,
                                 );
                             }
-                            (result, _in_flight)
+                            (result, _in_flight, budget)
                         }
                         .in_current_span(),
                     );
@@ -555,8 +551,9 @@ impl ShamirDbHandler {
                         crate::db_handler::DisconnectCancel::new(std::sync::Arc::clone(&cancel));
                     let exec_result = match worker {
                         Some(worker) => match worker.await {
-                            Ok((result, returned)) => {
+                            Ok((result, returned, budget)) => {
                                 in_flight = returned;
+                                budget_guard = budget;
                                 disconnect_cancel.disarm();
                                 result
                             }

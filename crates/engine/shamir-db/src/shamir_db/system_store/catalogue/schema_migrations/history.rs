@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum_before_field_ids, canonical_body_checksum_with, SchemaMigrationMetadata,
+    canonical_body_checksum_before_field_ids, canonical_body_checksum_with, SchemaMigrationBody,
+    SchemaMigrationMetadata,
 };
 
 use super::event::{JournalEvent, JournalEventKind};
@@ -16,17 +17,43 @@ pub struct MigrationHistory {
     pub last_sequence: u64,
     pub current_status: Option<JournalEventKind>,
     pub in_doubt: bool,
+    /// The last refused run, until a later run of its ordinal is applied.
+    pub refused: Option<RefusedRun>,
+}
+
+impl MigrationHistory {
+    /// The events of the latest run, from its `Started` on.
+    pub fn current_run(&self) -> &[JournalEvent] {
+        let started = self
+            .events
+            .iter()
+            .rposition(|event| event.kind == JournalEventKind::Started);
+        &self.events[started.unwrap_or(0)..]
+    }
+}
+
+/// A run that ended at a refused operation: what it had done is in place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefusedRun {
+    pub ordinal: u64,
+    pub body: SchemaMigrationBody,
+    /// The body's ids are stand-ins: it came from a named row.
+    pub named: bool,
+    /// The pre-state each completed operation recorded, in order.
+    pub completed: Vec<Option<String>>,
 }
 
 struct ActiveMigration {
     metadata: SchemaMigrationMetadata,
     checksum: [u8; 32],
-    body: shamir_query_types::admin::types::schema_migration::SchemaMigrationBody,
+    body: SchemaMigrationBody,
     /// `body` came from a named row: its ids are stand-ins.
     named: bool,
     generation: u64,
     completed: usize,
     pending: Option<u32>,
+    /// The intent evidence of each operation so far.
+    intents: Vec<Option<String>>,
     status: JournalEventKind,
     status_event: JournalEvent,
 }
@@ -42,6 +69,7 @@ pub(super) fn validate_history(
     let mut ordinals = BTreeMap::<u64, String>::new();
     let mut applied = Vec::new();
     let mut active: Option<ActiveMigration> = None;
+    let mut refused: Option<RefusedRun> = None;
     let mut last_sequence = 0_u64;
     let mut last_generation = 0_u64;
 
@@ -122,6 +150,7 @@ pub(super) fn validate_history(
                     generation: event.fence_generation,
                     completed: 0,
                     pending: None,
+                    intents: Vec::new(),
                     status: event.kind,
                     status_event: event.clone(),
                 });
@@ -184,6 +213,7 @@ pub(super) fn validate_history(
                     ));
                 }
                 state.pending = Some(expected_index);
+                state.intents.push(event.evidence.clone());
                 state.status = event.kind;
                 state.status_event = event.clone();
             }
@@ -236,6 +266,7 @@ pub(super) fn validate_history(
                     ));
                 }
                 applied.push(event.clone());
+                refused = None;
                 state.status = event.kind;
                 state.status_event = event.clone();
             }
@@ -261,6 +292,41 @@ pub(super) fn validate_history(
                 }
                 state.status = event.kind;
                 state.status_event = event.clone();
+            }
+            JournalEventKind::Refused => {
+                let mut state = active
+                    .take()
+                    .ok_or_else(|| corrupt(row_id, "refusal has no active migration"))?;
+                let next = u32::try_from(state.completed)
+                    .map_err(|_| corrupt(row_id, "operation index overflow"))?;
+                if !matches!(
+                    state.status,
+                    JournalEventKind::Started
+                        | JournalEventKind::RecoveryAcquired
+                        | JournalEventKind::OperationIntent
+                        | JournalEventKind::OperationComplete
+                ) || state.metadata != event.migration
+                    || state.checksum != event.checksum
+                    || state.completed >= state.body.operations.len()
+                    || event.operation_index != Some(next)
+                    || event.fence_generation <= state.generation
+                {
+                    return Err(corrupt(
+                        row_id,
+                        "refusal does not name the next operation under a newer generation",
+                    ));
+                }
+                // Nothing was applied: its id and ordinal are free again.
+                migrations.remove(event.migration.id.as_str());
+                ordinals.remove(&event.migration.ordinal);
+                state.intents.truncate(state.completed);
+                refused = Some(RefusedRun {
+                    ordinal: state.metadata.ordinal,
+                    body: state.body,
+                    named: state.named,
+                    completed: state.intents,
+                });
+                last_generation = event.fence_generation;
             }
             JournalEventKind::FenceReleased => {
                 let state = active
@@ -312,6 +378,7 @@ pub(super) fn validate_history(
         last_sequence,
         current_status,
         in_doubt,
+        refused,
     })
 }
 

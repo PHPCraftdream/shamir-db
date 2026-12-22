@@ -323,5 +323,6 @@ fn event_kind_str(kind: JournalEventKind) -> &'static str {
         JournalEventKind::Failed => "failed",
         JournalEventKind::RecoveryAcquired => "recovery_acquired",
         JournalEventKind::FenceReleased => "fence_released",
+        JournalEventKind::Refused => "refused",
     }
 }

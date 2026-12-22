@@ -92,6 +92,7 @@ use super::super::plan::{
 use super::apply_journal::{applied_value, map_fence_error, plain};
 use super::apply_operations::{run_operations, FencedRun};
 use super::catalogue_preflight::preflight_catalogue;
+use super::effects::carried::carried_operations;
 
 /// Test-only finding-1 rendezvous: a test scopes this task-local around the
 /// retry task; apply parks the task after its identity read and before the
@@ -420,9 +421,16 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
     // durable `started` event would strand the journal in doubt. §5.2:
     // authorization of every underlying DDL target through the normal access
     // path — the migration-level `Manage` never replaces the DDL checks.
+    // What a refused run of this ordinal already applied is not run again; a
+    // resume reads that from its own journal.
+    let carried: &[Option<String>] = if resume {
+        &[]
+    } else {
+        on_heap(|| carried_operations(executor, &history, expected_ordinal, &body.operations)).await
+    };
     let last_intent = if resume {
         history
-            .events
+            .current_run()
             .iter()
             .rev()
             .find(|event| {
@@ -448,7 +456,9 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                 _ => None,
             };
             let defer_source = source.is_some_and(|name| {
-                last_intent.is_some_and(|last| index <= last) || introduced.contains(name)
+                index < carried.len()
+                    || last_intent.is_some_and(|last| index <= last)
+                    || introduced.contains(name)
             });
             if !defer_source {
                 on_heap(|| authorize_family_operation(executor, operation)).await?;
@@ -480,7 +490,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
     }
     // Completed operations are not run again and their renames are in place.
     let completed = history
-        .events
+        .current_run()
         .iter()
         .filter(|event| {
             resume
@@ -490,7 +500,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         .filter_map(|event| event.operation_index)
         .map(|index| index as usize + 1)
         .max()
-        .unwrap_or(0);
+        .unwrap_or(carried.len());
     let pending = body.operations.get(completed..).unwrap_or_default();
     on_heap(|| authorize_schema_rule_operations(executor, pending)).await?;
     with_journaled_rules(
@@ -553,13 +563,11 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         // foreign binding holder of its distinct rename sources under this
         // replication-control scope, before the fence's first journal write;
         // the guard is released with the run (`FencedRun::rename`).
-        let rename_migration = if body
-            .operations
+        let rename_migration = if body.operations[carried.len()..]
             .iter()
             .any(|operation| matches!(operation, SchemaMigrationOp::RenameValidator(_)))
         {
-            let sources: Vec<String> = body
-                .operations
+            let sources: Vec<String> = body.operations[carried.len()..]
                 .iter()
                 .filter_map(|operation| match operation {
                     SchemaMigrationOp::RenameValidator(op) => Some(op.rename_validator.clone()),
@@ -592,7 +600,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
             .await
             .map_err(map_store_error)?;
         if current.last_sequence == history.last_sequence {
-            on_heap(|| preflight_catalogue(executor, &body.operations)).await?;
+            on_heap(|| preflight_catalogue(executor, &body.operations[carried.len()..])).await?;
         }
     }
     // Every run, fresh or resumed, from before its first journal write to its
@@ -632,6 +640,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                 resume,
                 context: &context,
                 rename: rename_migration,
+                carried,
             },
             gate,
         )

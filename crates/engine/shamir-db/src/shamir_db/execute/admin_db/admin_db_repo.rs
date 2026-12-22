@@ -89,15 +89,6 @@ impl ShamirAdminExecutor {
         &self,
         op: &crate::query::admin::DropDbOp,
     ) -> Result<QueryResult, BatchError> {
-        let op = op.clone();
-        self.run_to_end(move |executor| async move { executor.drop_db_request(&op).await })
-            .await
-    }
-
-    async fn drop_db_request(
-        &self,
-        op: &crate::query::admin::DropDbOp,
-    ) -> Result<QueryResult, BatchError> {
         let err_code = |code: &str, msg: String| BatchError::QueryError {
             alias: String::new(),
             message: msg,
@@ -105,6 +96,16 @@ impl ShamirAdminExecutor {
         };
         let err_access =
             |e: shamir_types::access::AccessError| err_code("access_denied", e.to_string());
+
+        // Refused before queueing for the locks; asked again under them.
+        self.shamir
+            .authorize_access(
+                &self.actor,
+                &ResourcePath::database(op.drop_db.clone()),
+                Action::Delete,
+            )
+            .await
+            .map_err(err_access)?;
 
         // Lock order: namespace -> replication control -> migration slot.
         // Keep the authorized name stable through child enumeration and DROP.
@@ -125,6 +126,7 @@ impl ShamirAdminExecutor {
             )
             .await
             .map_err(err_access)?;
+        self.claim.claim()?;
 
         // if_exists early-exit: missing db → no-op (a missing database cannot
         // carry a marker, so no in-doubt check is skipped here).
@@ -312,12 +314,7 @@ impl ShamirAdminExecutor {
         // create. Keyed by `db_name` (not globally) so repo creation in
         // unrelated databases doesn't serialise against each other — mirrors
         // `admin_user_locks`'s per-key get-or-insert-then-lock pattern.
-        let repo_lock = self
-            .shamir
-            .repo_create_locks()
-            .entry(self.db_name.clone())
-            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
-            .clone();
+        let repo_lock = self.shamir.repo_create_lock(&self.db_name);
         let _create_guard = repo_lock.lock().await;
 
         let _control = self.shamir.lock_replication_control().await;
@@ -470,15 +467,6 @@ impl ShamirAdminExecutor {
         &self,
         op: &crate::query::admin::DropRepoOp,
     ) -> Result<QueryResult, BatchError> {
-        let op = op.clone();
-        self.run_to_end(move |executor| async move { executor.drop_repo_request(&op).await })
-            .await
-    }
-
-    async fn drop_repo_request(
-        &self,
-        op: &crate::query::admin::DropRepoOp,
-    ) -> Result<QueryResult, BatchError> {
         let err_code = |code: &str, msg: String| BatchError::QueryError {
             alias: String::new(),
             message: msg,
@@ -521,6 +509,7 @@ impl ShamirAdminExecutor {
         // concurrent CREATE SUBSCRIPTION can never bind the destination
         // mid-cascade.
         let _control = self.shamir.lock_replication_control().await;
+        self.claim.claim()?;
 
         // Round 2 (A6): hoist the binding guard BEFORE the child-table
         // cascade loop — a `DROP REPO … CASCADE` over a bound destination is
@@ -615,15 +604,6 @@ impl ShamirAdminExecutor {
         &self,
         op: &crate::query::admin::RenameRepoOp,
     ) -> Result<QueryResult, BatchError> {
-        let op = op.clone();
-        self.run_to_end(move |executor| async move { executor.rename_repo_request(&op).await })
-            .await
-    }
-
-    async fn rename_repo_request(
-        &self,
-        op: &crate::query::admin::RenameRepoOp,
-    ) -> Result<QueryResult, BatchError> {
         let err_code = |code: &str, msg: String| BatchError::QueryError {
             alias: String::new(),
             message: msg,
@@ -669,8 +649,12 @@ impl ShamirAdminExecutor {
             ));
         }
 
+        let repo_lock = self.shamir.repo_create_lock(&self.db_name);
+        let _create_guard = repo_lock.lock().await;
+        let control = self.shamir.lock_replication_control().await;
+        self.claim.claim()?;
         self.shamir
-            .rename_repo_as(&self.db_name, &op.rename_repo, &op.to, self.actor.clone())
+            .rename_repo_locked(&self.db_name, &op.rename_repo, &op.to, &control)
             .await
             .map_err(self.holder_error_mapper().await)?;
 
@@ -684,15 +668,6 @@ impl ShamirAdminExecutor {
         &self,
         op: &crate::query::admin::RenameDbOp,
     ) -> Result<QueryResult, BatchError> {
-        let op = op.clone();
-        self.run_to_end(move |executor| async move { executor.rename_db_request(&op).await })
-            .await
-    }
-
-    async fn rename_db_request(
-        &self,
-        op: &crate::query::admin::RenameDbOp,
-    ) -> Result<QueryResult, BatchError> {
         let err_code = |code: &str, msg: String| BatchError::QueryError {
             alias: String::new(),
             message: msg,
@@ -703,6 +678,15 @@ impl ShamirAdminExecutor {
 
         validate_name_component(&op.rename_db, "db_name")?;
         validate_name_component(&op.to, "db_name")?;
+        // Refused before queueing for the locks; asked again under them.
+        self.shamir
+            .authorize_access(
+                &self.actor,
+                &ResourcePath::database(op.rename_db.clone()),
+                Action::Write,
+            )
+            .await
+            .map_err(err_access)?;
         // Match direct RENAME's lock order and authorize the name that will
         // actually be re-keyed, not a previous registration of that name.
         let _create_guard = self.shamir.db_create_lock().lock().await;
@@ -729,6 +713,7 @@ impl ShamirAdminExecutor {
             ));
         }
 
+        self.claim.claim()?;
         let holder_error = self.holder_error_mapper().await;
         self.shamir
             .rename_db_locked(&op.rename_db, &op.to, &control)

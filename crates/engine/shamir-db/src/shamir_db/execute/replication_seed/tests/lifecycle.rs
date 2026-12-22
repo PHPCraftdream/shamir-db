@@ -165,6 +165,7 @@ async fn resume_refusal_does_not_mutate_and_recreate_still_checks_repository_rec
         actor: crate::access::Actor::System,
         repo_admin_observer: None,
         pinned: Default::default(),
+        claim: Default::default(),
     };
     executor
         .handle_drop_subscription(&shamir_query_types::admin::DropSubscriptionOp {

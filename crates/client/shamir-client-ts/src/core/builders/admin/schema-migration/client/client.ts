@@ -188,7 +188,9 @@ export type UnknownApplyResolution =
   /** Verified absence: proven coverage, no unresolved event, the head
    * being exactly the attempt's predecessor and the attempt being the
    * next local ordinal — safe to call `applyNext` again on the SAME set
-   * (the identical-body server resume re-checks the persisted checksum). */
+   * (the identical-body server resume re-checks the persisted checksum).
+   * A run the server ended at a refused step resolves so too: applying the
+   * unchanged body is refused again. */
   | { kind: 'ready_to_apply' }
   /** The journal moved past (or cannot prove) the attempt without
    * proving it applied: reconcile out of band. */

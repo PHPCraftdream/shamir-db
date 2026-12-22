@@ -1,8 +1,9 @@
-//! Creation of a table together with its declarative schema.
+//! Creation of a table together with what must not be lost after it: its
+//! declarative schema, its history retention.
 
 use std::sync::Arc;
 
-use shamir_engine::repo::RepoWritePermit;
+use shamir_engine::repo::{MvccRetention, RepoWritePermit};
 use shamir_engine::validator::schema::{FieldRule, SchemaValidator};
 use shamir_engine::validator::RecordValidator;
 use shamir_types::types::record_id::RecordId;
@@ -17,18 +18,22 @@ use crate::engine::table::{table_store_names, TableConfig};
 use crate::shamir_db::shamir_db::ShamirDb;
 use crate::{DbError, DbResult};
 
+/// The stored and compiled forms of a new table's rules.
+pub(in crate::shamir_db) type NewTableSchema = (QueryValue, Vec<FieldRule>);
+
 impl ShamirDb {
-    /// Create a table whose catalogue row carries `schema` (the stored form of
-    /// `rules`). That one row is the commit point, and the table is reachable
-    /// only once the rules are bound and the row is durable.
+    /// Create a table whose catalogue row carries `schema`, keeping the history
+    /// `retention` says. That one row is the commit point: the policy is stored
+    /// before it, and the table is reachable only once the rules are bound and
+    /// the row is durable.
     ///
     /// The caller holds replication control and `permit`, has found no table
-    /// under the name and has persisted the repo interner.
+    /// under the name and, with a schema, has persisted the repo interner.
     pub(in crate::shamir_db) async fn add_table_with_schema_admitted(
         &self,
         (db_name, repo_name, table_name): (&str, &str, &str),
-        schema: QueryValue,
-        rules: Vec<FieldRule>,
+        schema: Option<NewTableSchema>,
+        retention: Option<MvccRetention>,
         actor: Actor,
         permit: &RepoWritePermit,
     ) -> DbResult<()> {
@@ -40,7 +45,10 @@ impl ShamirDb {
             })?;
         repo.check_table_rename_fence(table_name)?;
         // The schema names interned paths and needs a binding in the table.
-        let _change = self.hold_off_backup(&format!("schema of table '{table_name}'"))?;
+        let _change = schema
+            .is_some()
+            .then(|| self.hold_off_backup(&format!("schema of table '{table_name}'")))
+            .transpose()?;
         let config = TableConfig::new(table_name).with_new_store_id();
         config.validate_store_name()?;
         // The stores are opened before the row is saved: a creation that fails
@@ -62,40 +70,52 @@ impl ShamirDb {
             config.store_id.as_ref(),
             &ResourceMeta::owned_enforced(actor),
         );
-        let validator_id = RecordId::new();
-        if let QueryValue::Map(map) = &mut record {
-            map.insert(SCHEMA_FIELD.to_string(), schema);
-            map.insert(
-                SCHEMA_VALIDATOR_ID_FIELD.to_string(),
-                QueryValue::Str(validator_id.to_string()),
-            );
-            map.insert(SCHEMA_VERSION_FIELD.to_string(), QueryValue::Int(1));
-        }
-
-        // No table bears the name, so a validator under it is a leftover.
-        let name = schema_validator_name(db_name, repo_name, table_name);
-        if let Some(leftover) = self.validators.id_for_name(&name) {
-            self.validators.remove(&leftover);
-        }
-        let validator: Arc<dyn RecordValidator> = Arc::new(SchemaValidator::new(rules));
-        self.validators
-            .register(validator_id, &name, validator)
-            .map_err(|e| DbError::Validation(e.to_string()))?;
+        let bound = match schema {
+            Some((stored, rules)) => {
+                let validator_id = RecordId::new();
+                if let QueryValue::Map(map) = &mut record {
+                    map.insert(SCHEMA_FIELD.to_string(), stored);
+                    map.insert(
+                        SCHEMA_VALIDATOR_ID_FIELD.to_string(),
+                        QueryValue::Str(validator_id.to_string()),
+                    );
+                    map.insert(SCHEMA_VERSION_FIELD.to_string(), QueryValue::Int(1));
+                }
+                // No table bears the name, so a validator under it is a leftover.
+                let name = schema_validator_name(db_name, repo_name, table_name);
+                if let Some(leftover) = self.validators.id_for_name(&name) {
+                    self.validators.remove(&leftover);
+                }
+                let validator: Arc<dyn RecordValidator> = Arc::new(SchemaValidator::new(rules));
+                self.validators
+                    .register(validator_id, &name, validator)
+                    .map_err(|e| DbError::Validation(e.to_string()))?;
+                Some(validator_id)
+            }
+            None => None,
+        };
 
         let mut row_attempted = false;
         let attempted = &mut row_attempted;
         let row = &record;
         let created = repo
             .add_table_prepared_admitted(config, permit, move |table| async move {
-                table
-                    .add_validator_binding_admitted(schema_binding(validator_id), permit)
-                    .await?;
+                if let Some(validator_id) = bound {
+                    table
+                        .add_validator_binding_admitted(schema_binding(validator_id), permit)
+                        .await?;
+                }
+                if let Some(policy) = retention {
+                    table.set_retention_admitted(policy, permit).await?;
+                }
                 *attempted = true;
                 self.system_store.save_table_meta(row).await
             })
             .await;
         if let Err(error) = created {
-            self.validators.remove(&validator_id);
+            if let Some(validator_id) = bound {
+                self.validators.remove(&validator_id);
+            }
             // A write that failed after its commit must not bring the table back.
             if row_attempted {
                 if let Err(cleanup) = self
@@ -112,10 +132,17 @@ impl ShamirDb {
             return Err(error);
         }
         claim.keep().await;
-        self.validators.add_binding(
-            &validator_id,
-            Self::table_ref_str(db_name, repo_name, table_name),
-        );
+        if let Some(validator_id) = bound {
+            self.validators.add_binding(
+                &validator_id,
+                Self::table_ref_str(db_name, repo_name, table_name),
+            );
+        }
+        // The live version store opened before the policy was stored.
+        if let Some(policy) = retention {
+            let table = repo.get_table_admitted(table_name, permit).await?;
+            table.set_retention_admitted(policy, permit).await?;
+        }
         Ok(())
     }
 }

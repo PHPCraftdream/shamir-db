@@ -491,6 +491,22 @@ MessagePack, allocator capacity или live RSS. `ResultSize` детермини
 `crates/engine/shamir-engine/src/query/batch/exec_scope.rs::charge_bytes`,
 `result_size.rs`, `batch_execute.rs`, `query_runner.rs`.
 
+### Пишущие батчи: обрыв соединения, отзыв сессии, пределы
+
+Пишущий батч выполняется на задаче сервера, а не на соединении. Обрыв
+соединения, отменённое ожидание ответа, `logout`, `kick` и отзыв сессии не
+прерывают начатую операцию: она доходит до конца, а следующие операции батча не
+начинаются. То же в интерактивной транзакции. Применённое остаётся и попадает в
+аудит как есть; остановка сервера дожидается этих задач.
+
+Построение индекса, начатое таким батчем, отменить нечем: `cancel_request`
+действует только до первой записи. `DROP TABLE` с `cascade` во время онлайн-копии
+получает `tx_conflict` и не удаляет ничего.
+
+Одновременно сервер выполняет не более 1024 пишущих батчей. Пока онлайн-экспорт
+замораживает записи, в очереди за заморозкой ждут не более 32. Сверх любого из
+пределов — `server_busy` до любых изменений.
+
 ### Время TxExecute и string_agg
 
 Абсолютный срок interactive handle — 300 s. Budget одного `TxExecute` —
@@ -3318,9 +3334,9 @@ behalf).
 
 ### Refused before anything is journaled
 
-A migration that fails while it runs leaves the journal unresolved and the
-database fenced, so `plan` and a fresh `apply` refuse what the catalogue
-already decides, with the code the same DDL returns outside a migration.
+A migration that fails while it runs stops half way, and may leave the database
+fenced (see "A step refused half way"), so `plan` and a fresh `apply` refuse what
+the catalogue already decides, with the code the same DDL returns outside a migration.
 Operations are judged in order, so a table or index the body creates or renames
 is followed:
 
@@ -3332,8 +3348,12 @@ is followed:
 | `rename_table`, `create_index` | the table does not exist | none (message `not found`) |
 | `create_table`, `create_index` | the object exists, with `if_not_exists` too | `exists` |
 | `create_function`, `create_validator`, `rename_function`, `rename_validator` | the name is taken | `exists` |
+| `create_table`, `rename_table` | the store name is too long | `validation` |
 | `create_index` | the options contradict each other | none |
+| `alter_function`, `rename_function`, `rename_validator`, `unbind_validator` | the function or validator does not exist | none (message `not found`) |
 | `rename_index` | the index is missing, or the new name is taken | `rename_index_failed` |
+| `rename_index` | two index kinds share the old name (made by an early release) | `cross_family_collision` |
+| schema rules | the rules cannot be parsed or enforced | `bad_schema` |
 | schema rules | the table does not exist | `not_found` |
 | `set_table_schema` | `expected_version` is not the stored one | `version_conflict` |
 | schema rules | a nested path carries a default | `nested_path_transform_not_supported` |
@@ -3346,6 +3366,40 @@ A later step may rename, alter or rewrite what an earlier step of the body made:
 the check at the end of a run (and of a resumed run) looks for each effect where
 the later steps left it, so `create_table` followed by `rename_table`, or
 `set_table_schema` followed by `add_schema_rule`, applies.
+
+### A step refused half way
+
+Some refusals only the step itself can give: a unique index over duplicate
+values, `expected_version` that an earlier step of the body moved. When the
+refused step is proven to have changed nothing, the run ends:
+
+* The journal records the refusal and the fence is released in the same write.
+  The database accepts writes, and `status` reports no error and nothing in
+  flight.
+* The operations before it are applied and stay.
+* `apply` answers with the code the step was refused with (`validation` when it
+  has none). The wire carries the code only; which step failed and why is in the
+  server log and in the journal.
+* A corrected body for the same ordinal continues the run. It must start with
+  the applied operations unchanged; they are checked, not run again. `plan` and
+  `apply` judge only the operations after them. A body that changes an applied
+  operation is judged from its start, so a create of what exists is refused.
+  `apply_next` sends the corrected set as usual. A response lost after a refusal
+  resolves as `ReadyToApply`, and applying the unchanged body is refused again.
+
+"Changed nothing" means that what the step may write reads the same before and
+after it: for a table, index or schema-rule step, the tables and indexes it names
+and the table's catalogue record; for a function or validator step, its
+registration. A step that may have written something, an unknown write outcome,
+a journal that cannot be written and a server stopped in the middle leave the
+run unresolved: `status` and `plan` report `schema_migration_in_doubt`, writes
+stay refused, and applying the same body resumes it.
+
+A journal holding such a refusal cannot be read by an earlier server.
+
+While a migration holds a database, creating a publication or a replication
+profile that names a table of that database is refused with
+`schema_migration_in_progress`; repeat it when the run ends.
 
 ### A migration and an online backup
 

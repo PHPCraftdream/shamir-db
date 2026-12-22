@@ -104,3 +104,40 @@ async fn the_dropped_tables_are_compacted_again_only_once_doubled() {
     reclaimer.forget_dropped_rows(&gone).await;
     assert!(reclaimer.compaction_due(route, 32, 32));
 }
+
+/// A cascade removes indexes before the table: a backup copying meanwhile
+/// would restore the table with half of them, so the drop is refused whole.
+#[tokio::test]
+async fn a_cascading_drop_is_refused_whole_while_a_backup_copies() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = open(temp.path()).await;
+    db.create_db("app").await.unwrap();
+    let config =
+        RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("items"));
+    db.add_repo("app", config).await.unwrap();
+    let table = db.get_table("app", "main", "items").await.unwrap();
+    table.create_index("by_name", &["name"]).await.unwrap();
+    let backup = db.hold_dropped_data().await;
+
+    let mut batch = Batch::new();
+    batch.op(
+        "drop",
+        ddl::drop_table("items")
+            .repo("main")
+            .cascade()
+            .hmac("x")
+            .build()
+            .expect("op"),
+    );
+    let request = batch.try_build().expect("batch");
+    let error = db
+        .execute("app", &request)
+        .await
+        .expect_err("the copy holds the data still");
+
+    assert_eq!(error.code(), Some("tx_conflict"), "{error:?}");
+    let table = db.get_table("app", "main", "items").await.unwrap();
+    assert!(table.any_index_exists("by_name").await);
+    drop(backup);
+    db.execute("app", &request).await.expect("after the backup");
+}

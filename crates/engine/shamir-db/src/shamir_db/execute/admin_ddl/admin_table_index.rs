@@ -7,7 +7,7 @@ use crate::types::value::QueryValue;
 use shamir_types::mpack;
 
 use super::admin_dispatch::ShamirAdminExecutor;
-use super::helpers::{admin_result, apply_table_retention, db_error_to_batch};
+use super::helpers::{admin_result, db_error_to_batch};
 use super::scope_pin::NameHeld;
 
 impl ShamirAdminExecutor {
@@ -88,13 +88,15 @@ impl ShamirAdminExecutor {
         }
         // Route through ShamirDb so the table is persisted to the
         // catalogue and survives a restart (I.2).
-        match op.schema.as_deref().filter(|rules| !rules.is_empty()) {
-            Some(rules) => {
-                self.create_table_with_schema(&op.repo, &op.create_table, rules)
-                    .await?
-            }
-            None => self
-                .shamir
+        // With rules or retention, the row that commits the table comes with
+        // both: a crash cannot leave the table without them.
+        let rules = op.schema.as_deref().unwrap_or_default();
+        let retention = op
+            .retention
+            .as_ref()
+            .map(crate::engine::repo::to_mvcc_retention);
+        if rules.is_empty() && retention.is_none() {
+            self.shamir
                 .add_table_as_locked(
                     &self.db_name,
                     &op.repo,
@@ -104,21 +106,10 @@ impl ShamirAdminExecutor {
                     &_control,
                 )
                 .await
-                .map_err(|e| err(e.to_string()))?,
-        }
-
-        // T3: apply per-table history retention at creation time.
-        if let Some(ref dto) = op.retention {
-            let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.create_table);
-            apply_table_retention(
-                &self.shamir,
-                &self.db_name,
-                &op.repo,
-                &op.create_table,
-                crate::engine::repo::to_mvcc_retention(dto),
-                &held,
-            )
-            .await?;
+                .map_err(|e| err(e.to_string()))?;
+        } else {
+            self.create_table_with_schema(&op.repo, &op.create_table, rules, retention)
+                .await?;
         }
 
         Ok(admin_result(mpack!({
@@ -130,15 +121,6 @@ impl ShamirAdminExecutor {
     }
 
     pub(super) async fn handle_drop_table(
-        &self,
-        op: &crate::query::admin::DropTableOp,
-    ) -> Result<QueryResult, BatchError> {
-        let op = op.clone();
-        self.run_to_end(move |executor| async move { executor.drop_table_request(&op).await })
-            .await
-    }
-
-    async fn drop_table_request(
         &self,
         op: &crate::query::admin::DropTableOp,
     ) -> Result<QueryResult, BatchError> {
@@ -173,6 +155,7 @@ impl ShamirAdminExecutor {
 
         let _control = self.shamir.lock_replication_control().await;
         held.require(self.live_repo(&op.repo), &op.drop_table)?;
+        self.claim.claim()?;
         // The guards below read the catalogue under the live names.
         self.shamir
             .finish_renames()
@@ -233,6 +216,13 @@ impl ShamirAdminExecutor {
             .ensure_table_unnamed(&self.db_name, &op.repo, &op.drop_table, "DROP TABLE")
             .await
             .map_err(self.holder_error_mapper().await)?;
+        // A cascade removes the indexes, then the table: one step for a backup,
+        // which would otherwise restore the table with half of them.
+        let _change = op
+            .cascade
+            .then(|| self.shamir.hold_off_backup("drop table"))
+            .transpose()
+            .map_err(|e| err_code("tx_conflict", e.to_string()))?;
         if op.cascade {
             if let Ok(table) = db.get_table(&op.repo, &op.drop_table).await {
                 // F-3 (#1030): hold `ddl_admission` (via `begin_write_barrier`)
@@ -309,14 +299,6 @@ impl ShamirAdminExecutor {
         &self,
         batch_op: &BatchOp,
     ) -> Result<QueryResult, BatchError> {
-        let batch_op = batch_op.clone();
-        self.run_to_end(
-            move |executor| async move { executor.rename_table_request(&batch_op).await },
-        )
-        .await
-    }
-
-    async fn rename_table_request(&self, batch_op: &BatchOp) -> Result<QueryResult, BatchError> {
         let BatchOp::RenameTable(op) = batch_op else {
             unreachable!("handle_rename_table called with non-RenameTable op");
         };
@@ -347,6 +329,7 @@ impl ShamirAdminExecutor {
 
         let _control = self.shamir.lock_replication_control().await;
         held.require(self.live_repo(&op.repo), &op.rename_table)?;
+        self.claim.claim()?;
         self.shamir
             .rename_table_as_locked(
                 &self.db_name,

@@ -16,6 +16,29 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+
+### What a closed connection or a refused migration step leaves behind
+- A kick, a logout or a closed connection stops a writing batch between its
+  operations, interactive transactions included. The operation under way
+  completes; what was applied stays.
+- Writes of one server are bounded at 1024 at once; the queue of 32 behind an
+  online-export freeze applies only while a freeze holds writes back. The byte
+  budget stays charged until a write ends.
+- A schema migration step refused with nothing changed ends the run: the fence
+  is released and a corrected body for the same ordinal continues. Such a
+  journal cannot be read by an earlier server.
+- More refusals of a migration are answered before anything is journaled: a
+  missing function or validator, a too long store name, rules that cannot be
+  parsed, an index name two kinds share.
+- A publication or replication profile naming a table of a database under a
+  migration is refused with `schema_migration_in_progress`.
+- Fixed: a crash in the middle of `CREATE TABLE` with `retention` could lose
+  the policy.
+- Fixed: a `DROP TABLE` with cascade during an online backup could leave the
+  copy with half of the indexes; it is refused with `tx_conflict`.
+- Fixed: after a later change of one rule, the end of a migration run no longer
+  checked the rules an earlier step set.
+
 ### Exact counts, one bound for the read caches
 - Fixed: `count(*)` without a filter answered an old number, often 0, after a
   restart: the record counter was never saved. A schema rule bound then took an
@@ -39,6 +62,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   an insert stored a number. A `one_of` member of that size came back as text
   after a later rule change. Rows already stored as text are not converted.
 - The function `to_json` writes such a value as a number, not as a string.
+
 
 ### A partly applied batch is no longer reported as safe to repeat (breaking)
 - Fixed: a batch that is not transactional commits each operation on its own
@@ -72,6 +96,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: after a restart or a restore, rows written to a table without a
   store id (one made by an early version) could appear in a new table created
   under its old name after it was dropped or renamed away.
+
 
 ### Logical dump and writes during shutdown
 - A logical dump carries a table's buffer configuration whole. A table with a
@@ -170,7 +195,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   backup fails with `rename-unfinished`.
 - A rename that completes after a failed catalogue write reports success.
 - A rename or drop the server accepted runs to its end when the request's
-  connection closes.
+  connection closes. One given up while it still waits for its locks changes
+  nothing.
 - Validator bindings and schema validators follow a renamed table, repository
   or database.
 - Fixed: after `RENAME TABLE`, dropping the new name could remove its data from

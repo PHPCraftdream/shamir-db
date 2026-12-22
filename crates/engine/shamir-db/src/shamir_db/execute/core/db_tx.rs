@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use shamir_query_types::batch::{ExecPolicy, ResyncRequiredDetail, VisibilityWait};
+use shamir_tx::CancelHandle;
 use shamir_types::core::own_frame::on_heap;
 
 use crate::access::{Action, Actor, ResourcePath};
@@ -112,6 +113,8 @@ pub struct TxExecOptions {
     pub deadline_cap: Option<Duration>,
     /// Per-execution admin observer (audit).
     pub repo_admin_observer: Option<Arc<dyn crate::RepoAdminObserver>>,
+    /// Disconnect/cancellation handle.
+    pub cancel: Option<Arc<CancelHandle>>,
 }
 
 impl ShamirDb {
@@ -301,6 +304,7 @@ impl ShamirDb {
                     policy,
                     deadline_cap,
                     repo_admin_observer,
+                    cancel: None,
                 },
             )
         })
@@ -324,7 +328,8 @@ impl ShamirDb {
         let observe = |path: &ResourcePath, action: Action| names.capture(path, action);
         let mut auth = on_heap(|| self.authorize_batch_observed(request, actor, db_name, &observe))
             .await?
-            .with_policy(options.policy);
+            .with_policy(options.policy)
+            .with_cancel_handle(options.cancel);
         if let Some(cap) = options.deadline_cap {
             auth = auth.with_deadline_cap(cap.saturating_sub(started.elapsed()));
         }
@@ -367,6 +372,7 @@ impl ShamirDb {
             actor: auth.actor().clone(),
             repo_admin_observer: options.repo_admin_observer,
             pinned: pinned.clone(),
+            claim: Default::default(),
         };
         let invoker = ShamirFunctionInvoker {
             shamir: self.clone(),

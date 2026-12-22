@@ -25,6 +25,9 @@ use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::write::DVal;
 
 pub const JOURNAL_EVENT_VERSION: u16 = 1;
+/// Version of a [`JournalEventKind::Refused`] event, which readers of version 1
+/// alone cannot read. Every other event keeps version 1.
+pub const REFUSED_EVENT_VERSION: u16 = 2;
 pub const JOURNAL_RECORD_VERSION: u16 = 1;
 
 #[derive(Clone, Debug)]
@@ -58,6 +61,9 @@ pub enum JournalEventKind {
     Failed,
     RecoveryAcquired,
     FenceReleased,
+    /// An operation was refused and changed nothing: the run ends here and
+    /// the event releases its fence. Stored by index, so it stays last.
+    Refused,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -578,6 +584,13 @@ impl Default for SchemaMigrationContext {
     }
 }
 
+fn event_version(kind: JournalEventKind) -> u16 {
+    match kind {
+        JournalEventKind::Refused => REFUSED_EVENT_VERSION,
+        _ => JOURNAL_EVENT_VERSION,
+    }
+}
+
 impl JournalEvent {
     pub(super) fn new(input: JournalEventInput, context: &SchemaMigrationContext) -> Self {
         let operation_identity = input
@@ -590,7 +603,7 @@ impl JournalEvent {
             .try_into()
             .unwrap_or(u64::MAX);
         Self {
-            version: JOURNAL_EVENT_VERSION,
+            version: event_version(input.kind),
             event_id: RecordId::new().to_string(),
             database_identity: input.identity,
             sequence: input.sequence,
@@ -611,7 +624,7 @@ impl JournalEvent {
     }
 
     pub(super) fn validate_envelope(&self, row_id: &str) -> DbResult<()> {
-        if self.version != JOURNAL_EVENT_VERSION {
+        if self.version != event_version(self.kind) {
             return Err(DbError::Internal(format!(
                 "schema migration journal row {row_id}: unknown mandatory event version {}",
                 self.version
@@ -638,7 +651,9 @@ impl JournalEvent {
         );
         let operation_required = matches!(
             self.kind,
-            JournalEventKind::OperationIntent | JournalEventKind::OperationComplete
+            JournalEventKind::OperationIntent
+                | JournalEventKind::OperationComplete
+                | JournalEventKind::Refused
         );
         let evidence_required = matches!(
             self.kind,
@@ -646,6 +661,7 @@ impl JournalEvent {
                 | JournalEventKind::Applied
                 | JournalEventKind::InDoubt
                 | JournalEventKind::Failed
+                | JournalEventKind::Refused
         );
         let evidence_present = self
             .evidence

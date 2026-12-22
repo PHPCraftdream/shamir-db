@@ -15,8 +15,10 @@ use shamir_engine_query::query::filter::read_budget::QueryMetrics;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::CallOp;
 use shamir_storage::error::DbResult;
+use shamir_tx::{CancelHandle, CancelState};
 use shamir_types::access::Actor;
 use shamir_types::types::common::TMap;
+use std::sync::Arc;
 
 pub use crate::table::TableResolver;
 
@@ -70,10 +72,42 @@ pub trait BatchResolver: TableResolver {
     }
 }
 
+/// A request's claim that it is about to write. Once taken, a cancellation no
+/// longer stops the batch: its effects cannot be rolled back.
+#[derive(Clone, Default)]
+pub struct CommitClaim(Option<Arc<CancelHandle>>);
+
+impl CommitClaim {
+    pub fn new(handle: Option<Arc<CancelHandle>>) -> Self {
+        Self(handle)
+    }
+
+    /// `Cancelled` when the request was given up first.
+    pub fn claim(&self) -> Result<(), BatchError> {
+        match &self.0 {
+            Some(handle) if !handle.try_commit() && handle.state() != CancelState::Committing => {
+                Err(BatchError::Cancelled)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Trait for executing admin (DDL) operations.
 #[async_trait::async_trait]
 pub trait AdminExecutor: Send + Sync {
     async fn execute_admin(&self, op: &BatchOp) -> Result<QueryResult, BatchError>;
+
+    /// [`execute_admin`](Self::execute_admin) of a writing op. An implementor
+    /// that waits for a lock before its first write claims after the wait.
+    async fn execute_admin_claiming(
+        &self,
+        op: &BatchOp,
+        claim: CommitClaim,
+    ) -> Result<QueryResult, BatchError> {
+        claim.claim()?;
+        self.execute_admin(op).await
+    }
 }
 
 /// Trait for invoking stored procedures / callable getter-functions.

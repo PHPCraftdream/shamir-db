@@ -184,6 +184,7 @@ impl ShamirDb {
             actor: auth.actor().clone(),
             repo_admin_observer: options.repo_admin_observer,
             pinned: pinned.clone(),
+            claim: Default::default(),
         };
 
         let invoker = ShamirFunctionInvoker {

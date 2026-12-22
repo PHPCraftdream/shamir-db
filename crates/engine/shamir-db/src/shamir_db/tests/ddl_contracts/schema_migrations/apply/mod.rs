@@ -9,4 +9,8 @@ mod apply_fence_error_mapping_tests;
 #[path = "fence/apply_fence_tests.rs"]
 mod apply_fence_tests;
 mod apply_legacy_rules_tests;
+#[path = "fence/clean_end_tests.rs"]
+mod clean_end_tests;
+#[path = "fence/early_refusal_tests.rs"]
+mod early_refusal_tests;
 mod helpers;
