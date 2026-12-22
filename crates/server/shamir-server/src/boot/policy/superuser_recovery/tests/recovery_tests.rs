@@ -1,0 +1,258 @@
+//! Superuser recovery on a stopped data directory, both privilege answers.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use clap::Parser;
+use shamir_connect::common::kdf_params::KdfParams;
+use shamir_connect::common::scram::DerivedKeys;
+use shamir_connect::server::admin::UserDirectory;
+use shamir_connect::server::user_record::UserRecord;
+use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
+use shamir_server_security::auth_keys::AuthKeyAuditAction;
+use tempfile::TempDir;
+
+use crate::bootstrap::{password_verifier, BOOTSTRAP_TOKEN_FILE};
+use crate::config::KdfConfig;
+use crate::server::{Cli, Subcmd};
+use crate::server_meta::ServerMetaStore;
+use crate::superuser_recovery::{run, RecoveryError, SuperuserRecoveryArgs};
+use crate::user_directory::FjallUserDirectory;
+
+fn kdf_config() -> KdfConfig {
+    KdfConfig {
+        memory_kb: 19_456,
+        time: 2,
+        parallelism: 1,
+        argon2_version: 0x13,
+    }
+}
+
+fn kdf_params() -> KdfParams {
+    let kdf = kdf_config();
+    KdfParams {
+        memory_kb: kdf.memory_kb,
+        time: kdf.time,
+        parallelism: kdf.parallelism,
+        argon2_version: kdf.argon2_version,
+    }
+}
+
+fn args(user: &str) -> SuperuserRecoveryArgs {
+    SuperuserRecoveryArgs {
+        user: user.to_string(),
+        actor: "test-operator".to_string(),
+    }
+}
+
+fn users(data_dir: &Path) -> FjallUserDirectory {
+    FjallUserDirectory::open(data_dir.join("users")).expect("users")
+}
+
+fn meta(data_dir: &Path) -> ServerMetaStore {
+    ServerMetaStore::open_or_init(data_dir.join("server_meta")).expect("server_meta")
+}
+
+fn record(data_dir: &Path, name: &str) -> UserRecord {
+    users(data_dir).lookup_by_name(name).expect("account")
+}
+
+/// Superusers `root` and `second`, plain user `reader`; `root` has a key.
+fn data_dir() -> TempDir {
+    let temp = TempDir::new().expect("tempdir");
+    {
+        let directory = users(temp.path());
+        for name in ["root", "second", "reader"] {
+            let verifier = password_verifier(b"some old password", &kdf_params()).expect("derive");
+            directory
+                .insert(name.to_string(), verifier)
+                .expect("insert");
+        }
+        for name in ["root", "second"] {
+            directory.set_superuser(name, true, 0).expect("superuser");
+        }
+        directory
+            .enroll_auth_key("root", AuthKeyAlgorithm::Ed25519, &[7; 32], "k", "root", 1)
+            .expect("key");
+    }
+    drop(meta(temp.path()));
+    temp
+}
+
+/// Every entry below `dir`; files with their bytes.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(next).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                pending.push(path.clone());
+                out.insert(path, None);
+            } else {
+                let bytes = std::fs::read(&path).expect("read");
+                out.insert(path, Some(bytes));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn an_unprivileged_process_is_refused_and_nothing_changes() {
+    let temp = data_dir();
+    let before = snapshot(temp.path());
+
+    let refused = run(temp.path(), &args("root"), &kdf_config(), || false);
+
+    assert!(matches!(refused, Err(RecoveryError::NotPrivileged)));
+    assert_eq!(snapshot(temp.path()), before);
+}
+
+#[test]
+fn a_privileged_run_resets_the_named_superuser_only() {
+    let temp = data_dir();
+    let second = record(temp.path(), "second");
+    let reader = record(temp.path(), "reader");
+    let old_root = record(temp.path(), "root");
+    std::fs::write(temp.path().join(BOOTSTRAP_TOKEN_FILE), "dead").expect("old token file");
+
+    let report = run(temp.path(), &args("root"), &kdf_config(), || true).expect("recovery");
+
+    assert_eq!(report.user, "root");
+    assert_eq!(report.revoked_keys, 1);
+    assert!(!format!("{report:?}").contains(report.token.as_str()));
+    assert!(!temp.path().join(BOOTSTRAP_TOKEN_FILE).exists());
+
+    let root = record(temp.path(), "root");
+    let by_token =
+        DerivedKeys::derive(report.token.as_bytes(), &root.salt, &root.kdf_params).expect("derive");
+    assert_eq!(root.stored_key.0, by_token.stored_key.0);
+    assert!(root.tickets_invalid_before_ns > old_root.tickets_invalid_before_ns);
+    for (name, before) in [("second", second), ("reader", reader)] {
+        let after = record(temp.path(), name);
+        assert_eq!(after.stored_key.0, before.stored_key.0, "{name}");
+        assert_eq!(
+            after.tickets_invalid_before_ns, before.tickets_invalid_before_ns,
+            "{name}"
+        );
+    }
+    {
+        let directory = users(temp.path());
+        assert!(!directory.password_chosen("root").expect("flag"));
+        let keys = directory.list_auth_keys("root").expect("keys");
+        assert!(keys.iter().all(|key| !key.is_active()));
+        let audit = directory.list_auth_key_audit_records().expect("audit");
+        let last = audit.last().expect("record");
+        assert_eq!(last.action, AuthKeyAuditAction::RecoverSuperuser);
+        assert_eq!(last.actor, "test-operator");
+        assert_eq!(last.target_username, "root");
+        assert_eq!(last.revoked_keys, Some(1));
+    }
+    let token = meta(temp.path())
+        .read_bootstrap_token_state(0)
+        .expect("token record");
+    assert!(token.active && !token.expired);
+    assert_eq!(token.username.as_deref(), Some("root"));
+}
+
+#[test]
+fn only_an_existing_enabled_superuser_is_recovered() {
+    let temp = data_dir();
+    {
+        let directory = users(temp.path());
+        directory
+            .insert_disabled_import("imported".to_string(), None)
+            .expect("import");
+        directory
+            .set_superuser("imported", true, 0)
+            .expect("superuser");
+    }
+    let reader = record(temp.path(), "reader");
+    let recover = |user: &str| run(temp.path(), &args(user), &kdf_config(), || true);
+
+    assert!(matches!(
+        recover("nobody"),
+        Err(RecoveryError::UnknownUser(_))
+    ));
+    assert!(matches!(
+        recover("reader"),
+        Err(RecoveryError::NotSuperuser(_))
+    ));
+    assert!(matches!(
+        recover("imported"),
+        Err(RecoveryError::Disabled(_))
+    ));
+    assert_eq!(
+        record(temp.path(), "reader").stored_key.0,
+        reader.stored_key.0
+    );
+    assert!(!meta(temp.path()).bootstrap_token_active());
+}
+
+#[test]
+fn a_directory_without_server_data_is_left_empty() {
+    let temp = TempDir::new().expect("tempdir");
+
+    let refused = run(temp.path(), &args("root"), &kdf_config(), || true);
+
+    assert!(matches!(refused, Err(RecoveryError::NoServerData(_))));
+    assert!(snapshot(temp.path()).is_empty());
+}
+
+#[test]
+fn another_accounts_unused_token_is_never_turned_into_a_password() {
+    let temp = data_dir();
+    let plant = |expires_at_ns| {
+        meta(temp.path())
+            .set_bootstrap_token(
+                "second",
+                [0; 32],
+                expires_at_ns,
+                temp.path().join(BOOTSTRAP_TOKEN_FILE),
+            )
+            .expect("plant");
+    };
+    let second = record(temp.path(), "second");
+    let root = record(temp.path(), "root");
+
+    plant(u64::MAX);
+    let refused = run(temp.path(), &args("root"), &kdf_config(), || true);
+    assert!(
+        matches!(&refused, Err(RecoveryError::TokenOutstanding(name)) if name == "second"),
+        "{refused:?}"
+    );
+    assert_eq!(record(temp.path(), "root").stored_key.0, root.stored_key.0);
+
+    plant(1);
+    run(temp.path(), &args("root"), &kdf_config(), || true).expect("recovery");
+    assert_ne!(
+        record(temp.path(), "second").stored_key.0,
+        second.stored_key.0,
+        "the expired token must be ended before its record is replaced"
+    );
+    assert_eq!(
+        meta(temp.path()).bootstrap_username().as_deref(),
+        Some("root")
+    );
+}
+
+#[test]
+fn the_command_line_names_one_user() {
+    let cli = Cli::try_parse_from([
+        "shamir-server",
+        "--config",
+        "X",
+        "recover-superuser",
+        "--user",
+        "root",
+    ])
+    .expect("parse");
+    match cli.command {
+        Some(Subcmd::RecoverSuperuser { user, actor }) => {
+            assert_eq!(user, "root");
+            assert_eq!(actor, "operator");
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+}

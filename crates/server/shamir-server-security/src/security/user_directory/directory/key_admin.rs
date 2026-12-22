@@ -427,6 +427,47 @@ impl FjallUserDirectory {
         Ok(true)
     }
 
+    /// A new way into one superuser account: ONE batch installs `verifier` as a
+    /// password the owner has not chosen (password login enabled), lifts a
+    /// quarantine, revokes the keys, bumps the epoch, invalidates sessions and
+    /// tickets and writes the audit record. Refuses any other account and a
+    /// disabled one. Returns how many keys were revoked.
+    pub fn reset_superuser_access(
+        &self,
+        username: &str,
+        verifier: &UserRecord,
+        actor: &str,
+        now_ns: u64,
+    ) -> Result<usize> {
+        self.validate_actor(actor)?;
+        let mut fence = self.fence_after_write();
+        let _guard = self.write_lock.lock();
+        let (user_id, mut user) = self.load_user_for_auth_key_op(username)?;
+        if !user.superuser || user.disabled {
+            return Err(Error::InvalidInput("not an enabled superuser"));
+        }
+        user.set_verifier(verifier);
+        user.password_chosen = false;
+        user.password_login_disabled = false;
+        user.credentials_quarantined = false;
+        user.credential_epoch = user.credential_epoch.saturating_add(1);
+        if now_ns > user.tickets_invalid_before_ns {
+            user.tickets_invalid_before_ns = now_ns;
+        }
+        fence.account(user_id);
+        let mut batch = self.db.batch();
+        // The same epoch on both sides: the keys are revoked, never moved.
+        self.stage_account(&mut batch, username, &user, user.credential_epoch)?;
+        let revoked = self.stage_revoked_keys(&mut batch, &user_id, now_ns)?;
+        let action = AuthKeyAuditAction::RecoverSuperuser;
+        let mut audit = self.account_audit(&user_id, username, actor, now_ns, action);
+        audit.revoked_keys = Some(revoked as u64);
+        self.stage_audit(&mut batch, &audit)?;
+        self.commit_batch(batch)?;
+        self.update_cache(&user_id, user.tickets_invalid_before_ns);
+        Ok(revoked)
+    }
+
     /// The password change of a bootstrap-token session: like
     /// `update_credentials`, but refused once the account has a password of
     /// its own. The check and the write share the write lock and the batch,

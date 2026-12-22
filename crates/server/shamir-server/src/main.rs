@@ -342,6 +342,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
         Some(
             Subcmd::Restore { .. }
             | Subcmd::ReleaseQuarantine { .. }
+            | Subcmd::RecoverSuperuser { .. }
             | Subcmd::Backup { .. }
             | Subcmd::LogicalExport(_)
             | Subcmd::LogicalImport(_)
@@ -506,6 +507,28 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
                 } else {
                     "already released"
                 }
+            );
+            return Ok((0, false));
+        }
+        Some(Subcmd::RecoverSuperuser { user, actor }) => {
+            let report = shamir_server::superuser_recovery::run(
+                &config.data_dir,
+                &shamir_server::superuser_recovery::SuperuserRecoveryArgs { user, actor },
+                &config.kdf_defaults,
+                shamir_server::superuser_recovery::process_is_privileged,
+            )?;
+            println!(
+                "superuser recovery ok: {}, {} authentication key(s) revoked",
+                report.user, report.revoked_keys
+            );
+            println!(
+                "one-time token (shown only now, valid 24 hours): {}",
+                report.token.as_str()
+            );
+            println!(
+                "start the server, log in as {} with the token as the password and set a new \
+                 password (the old password is the token)",
+                report.user
             );
             return Ok((0, false));
         }
