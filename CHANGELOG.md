@@ -16,7 +16,6 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
-
 ### What a closed connection or a refused migration step leaves behind
 - A kick, a logout or a closed connection stops a writing batch between its
   operations, interactive transactions included. The operation under way
@@ -40,16 +39,6 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   checked the rules an earlier step set.
 
 ### One stored form of a value (breaking)
-- Fixed: an integer above `i64::MAX` was a number after `insert` and a string
-  after `update` or upsert, so a bound, a comparison, an order, an index and a
-  `unique` check saw two values. Every write stores the number. Rows already
-  stored as strings are not converted; see "Integers above `i64::MAX`" in
-  `docs/guide-docs/guide/07-operations.md`. Sorted indexes of such columns
-  have to be created again.
-- Fixed: `$in`, `$nin`, `between`, sorted indexes, an upsert key and schema
-  `unique`/`foreign_key` checks did not match a stored integer above
-  `i64::MAX`. A filter with such a value as a string now finds it through a
-  hash or unique index too. `logical-export` accepts it.
 - An upsert refuses a computed default that gives a decimal, as an insert does.
 - A new schema rule of type `dec` or `set` is refused: a record holds neither.
 - Fixed: two transactions deleting one record, or one updating what the other
@@ -78,9 +67,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 ### An unsigned integer above the signed range stays a number
 - Fixed: an update or an upsert stored a value above `i64::MAX` as text, while
   an insert stored a number. A `one_of` member of that size came back as text
-  after a later rule change. Rows already stored as text are not converted.
+  after a later rule change. Rows already stored as text are not converted;
+  see "Integers above `i64::MAX`" in `docs/guide-docs/guide/07-operations.md`.
+- Filters, `$in`, `between`, index lookups, unique and foreign keys, upsert keys
+  and the logical export read such a number. A sorted index built before the
+  upgrade lacks it: drop the index and create it again.
 - The function `to_json` writes such a value as a number, not as a string.
-
 
 ### A partly applied batch is no longer reported as safe to repeat (breaking)
 - Fixed: a batch that is not transactional commits each operation on its own
@@ -127,7 +119,6 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: after a restart or a restore, rows written to a table without a
   store id (one made by an early version) could appear in a new table created
   under its old name after it was dropped or renamed away.
-
 
 ### Logical dump and writes during shutdown
 - A logical dump carries a table's buffer configuration whole. A table with a
