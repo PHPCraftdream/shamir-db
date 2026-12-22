@@ -141,6 +141,9 @@ fn fault_code_of(response: DbResponse) -> WireFaultCode {
     fault.code
 }
 
+/// Builds a wrong enrollment signature from the server pin, the key and the challenge.
+type Forgery = fn(&[u8; 32], &Ed25519Keypair, &Begun) -> Vec<u8>;
+
 /// One issued challenge of `session`'s own account.
 struct Begun {
     challenge_id: String,
@@ -658,7 +661,7 @@ async fn signature_outside_the_enrollment_transcript_is_refused() {
     let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
     let own_key = env.identity.current_pub();
     // The bare nonce, another server's identity, another account.
-    let forgeries: [fn(&[u8; 32], &Ed25519Keypair, &Begun) -> Vec<u8>; 3] = [
+    let forgeries: [Forgery; 3] = [
         |_, _, begun| begun.nonce.to_vec(),
         |_, keypair, begun| transcript(&[5; 32], "alice", keypair, begun),
         |server_key, keypair, begun| transcript(server_key, "bob", keypair, begun),
