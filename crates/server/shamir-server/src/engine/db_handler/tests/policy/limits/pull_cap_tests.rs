@@ -12,15 +12,16 @@ use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::access::{principal64, Actor};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
-use shamir_db::engine::ChangelogEvent;
+use shamir_db::engine::{ChangeOp, ChangelogEvent, RecordChange};
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
-use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
+use shamir_query_types::wire::replicated::{ReplicatedChangeOp, ReplicatedEvent as WireEvent};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::db_handler::handler::ShamirDbHandler;
@@ -175,8 +176,7 @@ async fn wire_pull(
     .await
     .expect("wire Pull reply within 30s")
     .expect("dispatch wire Pull");
-    let response: DbResponse =
-        shamir_query_types::wire::codec::wire_decode(&reply).expect("decode wire response");
+    let response: DbResponse = wire_decode(&reply).expect("decode wire response");
     match response {
         DbResponse::Repl(ReplResponse::Pull {
             leader_epoch,
@@ -188,9 +188,38 @@ async fn wire_pull(
             assert_eq!(leader_epoch, 1);
             assert_eq!(gap_at, None);
             assert_eq!(current_version, current);
-            rmp_serde::from_slice(&events).expect("decode Pull events")
+            let events: Vec<WireEvent> = wire_decode(&events).expect("decode numeric Pull events");
+            events.into_iter().map(journal_form).collect()
         }
         other => panic!("expected authorized wire Pull, got {other:?}"),
+    }
+}
+
+/// The journal entry an event of the wire stands for.
+fn journal_form(event: WireEvent) -> ChangelogEvent {
+    let table_incarnations = event
+        .table_incarnations()
+        .expect("one incarnation per table name");
+    ChangelogEvent {
+        repo: event.repo,
+        commit_version: event.commit_version,
+        tx_id: event.tx_id,
+        actor: event.actor,
+        timestamp_ns: event.timestamp_ns,
+        changes: event
+            .changes
+            .into_iter()
+            .map(|change| RecordChange {
+                table: change.table,
+                key: change.key.into(),
+                op: match change.op {
+                    ReplicatedChangeOp::Put => ChangeOp::Put,
+                    ReplicatedChangeOp::Delete => ChangeOp::Delete,
+                },
+                value: change.value.map(Into::into),
+            })
+            .collect(),
+        table_incarnations,
     }
 }
 

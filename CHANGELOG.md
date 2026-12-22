@@ -34,6 +34,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - A write through a read cache no longer spawns a task.
 - Two refusals about atomic batches named a raw repository; a `fjall` one works.
 
+### An unsigned integer above the signed range stays a number
+- Fixed: an update or an upsert stored a value above `i64::MAX` as text, while
+  an insert stored a number. A `one_of` member of that size came back as text
+  after a later rule change. Rows already stored as text are not converted.
+- The function `to_json` writes such a value as a number, not as a string.
+
 ### A partly applied batch is no longer reported as safe to repeat (breaking)
 - Fixed: a batch that is not transactional commits each operation on its own
   but answers one error. Every client called that error by its code alone, so
@@ -61,6 +67,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Changed: a call on a closed Node client rejects with `ConnectionClosedError`
   instead of a plain `Error`, and after `logout` with `LoggedOutError`.
 - Rust: `Client::generation` and `RestSession::with_request_timeout`.
+
+### A renamed table without a store id keeps its rows to itself
+- Fixed: after a restart or a restore, rows written to a table without a
+  store id (one made by an early version) could appear in a new table created
+  under its old name after it was dropped or renamed away.
 
 ### Logical dump and writes during shutdown
 - A logical dump carries a table's buffer configuration whole. A table with a

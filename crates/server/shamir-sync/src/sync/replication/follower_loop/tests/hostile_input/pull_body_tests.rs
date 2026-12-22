@@ -174,6 +174,32 @@ impl ReplSource for MutatingSource {
     }
 }
 
+/// The accepted producer page. `decode_events_strict` leaves each event's
+/// `dictionary` out, so a mutation of it shows in `dictionaries` only.
+struct Seed {
+    events: Vec<ReplicatedEvent>,
+    dictionaries: Vec<Option<[u8; 16]>>,
+}
+
+fn dictionaries(body: &[u8]) -> Vec<Option<[u8; 16]>> {
+    wire_decode::<Vec<WireEvent>>(body)
+        .expect("a decodable body")
+        .into_iter()
+        .map(|event| event.dictionary)
+        .collect()
+}
+
+/// Two source tables of one name in a page, or another than the leader named.
+fn incarnations_differ(left: &[ReplicatedEvent], right: &[ReplicatedEvent]) -> bool {
+    let of = |events: &[ReplicatedEvent]| {
+        events
+            .iter()
+            .map(|event| event.event.table_incarnations.clone())
+            .collect::<Vec<_>>()
+    };
+    of(left) != of(right)
+}
+
 /// outcome. `control = true` marks the accepted-seed control: the producer
 /// body must decode and APPLY (bookmark advances to `expected_bookmark`).
 /// Otherwise the case is classified with the loop's own decode call:
@@ -182,7 +208,7 @@ impl ReplSource for MutatingSource {
 async fn run_case(
     name: &str,
     mutated: Vec<u8>,
-    seed_events: &[ReplicatedEvent],
+    seed: &Seed,
     leader: &ShamirDb,
     expected_bookmark: u64,
     control: bool,
@@ -240,15 +266,16 @@ async fn run_case(
                 .collect::<Vec<_>>();
             if control {
                 assert_eq!(
-                    decoded_events, seed_events,
+                    decoded_events, seed.events,
                     "case {name}: accepted control must decode to the seed value; input={hex}"
                 );
             } else {
-                assert_ne!(
-                    decoded_events, seed_events,
+                assert!(
+                    decoded_events != seed.events || dictionaries(&mutated) != seed.dictionaries,
                     "case {name}: mutated body decoded to unchanged seed events; input={hex}"
                 );
             }
+            let replaced = incarnations_differ(&decoded_events, &seed.events);
             if let Some(event_version) = decoded_versions
                 .iter()
                 .copied()
@@ -276,7 +303,8 @@ async fn run_case(
                     matches!(
                         loop_result,
                         Ok(()) | Err(ReplError::ApplyRejected { .. })
-                    ),
+                    ) || (replaced
+                        && matches!(loop_result, Err(ReplError::TableReplaced { .. }))),
                     "case {name}: decodable in-head body must finish cleanly or be rejected at apply, \
                      got {loop_result:?}; input={hex}"
                 );
@@ -326,16 +354,18 @@ async fn hostile_pull_bodies_never_advance_the_bookmark() {
     assert_eq!(source_events.len(), 2, "fixture needs a two-event page");
     let seed_bytes = producer_pull_body(&leader).await;
     let seed_events = pull_body_events(&seed_bytes);
-    let seed_wire: Vec<WireEvent> =
-        wire_decode(&seed_bytes).expect("numeric producer seed decodes");
-    assert_eq!(seed_wire.len(), seed_events.len());
+    let seed = Seed {
+        dictionaries: dictionaries(&seed_bytes),
+        events: seed_events,
+    };
+    assert_eq!(seed.dictionaries.len(), seed.events.len());
     let len = seed_bytes.len();
 
     // Strict numeric producer control verifies application; mutations below each get a new store.
     let bookmark = run_case(
         "accepted_seed_control",
         seed_bytes.clone(),
-        &seed_events,
+        &seed,
         &leader,
         0,
         true,
@@ -348,14 +378,14 @@ async fn hostile_pull_bodies_never_advance_the_bookmark() {
     // Hostile mutations use a fresh store per run, independent of the control.
 
     // EMPTY prefix.
-    run_case("empty_prefix", Vec::new(), &seed_events, &leader, 0, false).await;
+    run_case("empty_prefix", Vec::new(), &seed, &leader, 0, false).await;
 
     // Every proper prefix.
     for end in 1..len {
         run_case(
             &format!("prefix_{end}_of_{len}"),
             seed_bytes[..end].to_vec(),
-            &seed_events,
+            &seed,
             &leader,
             0,
             false,
@@ -374,7 +404,7 @@ async fn hostile_pull_bodies_never_advance_the_bookmark() {
             run_case(
                 &format!("replace_{offset:#06x}_with_{byte:#04x}"),
                 mutated,
-                &seed_events,
+                &seed,
                 &leader,
                 0,
                 false,
@@ -391,7 +421,7 @@ async fn hostile_pull_bodies_never_advance_the_bookmark() {
     ] {
         let declared = if wide { u64::from(u32::MAX) } else { count };
         let mutated = inflate_declared_count(&seed_bytes, declared);
-        run_case(label, mutated, &seed_events, &leader, 0, false).await;
+        run_case(label, mutated, &seed, &leader, 0, false).await;
     }
 
     // Trailing bytes after the complete producer value.
@@ -401,7 +431,7 @@ async fn hostile_pull_bodies_never_advance_the_bookmark() {
     ] {
         let mut mutated = seed_bytes.clone();
         mutated.push(extra);
-        run_case(label, mutated, &seed_events, &leader, 0, false).await;
+        run_case(label, mutated, &seed, &leader, 0, false).await;
     }
 
     // Pseudo-random byte strings (deterministic xorshift, fixed seed).
@@ -410,15 +440,7 @@ async fn hostile_pull_bodies_never_advance_the_bookmark() {
         let body_len = 1 + (rng.next_u64() as usize) % (2 * len.max(1));
         let mut mutated = vec![0_u8; body_len];
         rng.fill_bytes(&mut mutated);
-        run_case(
-            &format!("random_{i}"),
-            mutated,
-            &seed_events,
-            &leader,
-            0,
-            false,
-        )
-        .await;
+        run_case(&format!("random_{i}"), mutated, &seed, &leader, 0, false).await;
     }
 }
 

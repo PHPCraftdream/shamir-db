@@ -33,7 +33,6 @@ use shamir_db::engine::repo::{
     BoxRepoFactory, DurabilityPolicy, RepoConfig, SeedHold, SeedReceipt,
 };
 use shamir_db::engine::table::TableConfig;
-use shamir_db::types::value::QueryValue;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{alter_subscription, publication, repl_scope};
@@ -47,6 +46,7 @@ use shamir_query_types::admin::{
 use shamir_query_types::batch::TransactionStatus;
 use shamir_query_types::read::QueryRecord;
 use shamir_query_types::wire::repl::ReplResponse;
+use shamir_query_types::write::DVal;
 use shamir_query_types::{ReplicationServe, RetentionOverflow, WalCommitTier};
 
 use crate::replication::error::ReplError;
@@ -132,7 +132,7 @@ async fn insert_committed(source: &ShamirDb, table: &str, row: Doc) {
     let result = response.result(&handle).expect("insert result");
     assert_eq!(result.records.len(), 1, "exactly one inserted row");
     assert!(
-        matches!(&result.records[0], QueryRecord::Inserted(_)),
+        matches!(&result.records[0], QueryRecord::Full(_, Some(_))),
         "expected an inserted record, got {result:?}",
     );
 }
@@ -317,9 +317,9 @@ async fn row_count(db: &ShamirDb, table: &str) -> usize {
     count
 }
 
-/// Read the committed rows of `app/main` through the typed query builder
-/// and return them sorted by `id` (canonical order for equality compare).
-async fn committed_rows(db: &ShamirDb) -> Vec<QueryValue> {
+/// Read the committed `(id, v)` rows of `app/main.items` through the typed
+/// query builder, sorted by `id`. Rows come back keyed by this db's field ids.
+async fn committed_rows(db: &ShamirDb) -> Vec<(String, i64)> {
     let mut batch = Batch::new();
     let handle = batch
         .try_query("rows", Query::from("items"))
@@ -328,16 +328,23 @@ async fn committed_rows(db: &ShamirDb) -> Vec<QueryValue> {
     let result = response.result(&handle).expect("rows result");
     assert!(!result.skipped);
     assert!(result.corrupt_records.is_empty(), "{result:?}");
+    let (resolver, _) = field_scope(db, "app", "main", &["id", "v"]).await;
+    let id = resolver.field("id").expect("id interned");
+    let v = resolver.field("v").expect("v interned");
     let mut rows: Vec<_> = result
         .records
         .iter()
-        .map(|record| record.as_value().into_owned())
+        .map(|record| {
+            let QueryRecord::Full(DVal::Map(map), _) = record else {
+                panic!("expected an id-keyed row, got {record:?}");
+            };
+            match (map.get(&id), map.get(&v)) {
+                (Some(DVal::String(key)), Some(DVal::Int(value))) => (key.to_string(), *value),
+                other => panic!("unexpected row cells: {other:?}"),
+            }
+        })
         .collect();
-    rows.sort_by(|left, right| {
-        left.get("id")
-            .and_then(QueryValue::as_str)
-            .cmp(&right.get("id").and_then(QueryValue::as_str))
-    });
+    rows.sort();
     rows
 }
 
@@ -635,9 +642,11 @@ async fn resume_phase(source_root: &Path, follower_root: &Path, phase: &InstallP
     // STRICT postcondition: the follower's committed data as well as its
     // bookmark match the source's committed state.
     wait_until_bookmark_covers(&follower, source_version).await;
+    let source_rows = committed_rows(&source).await;
+    assert_eq!(source_rows.len(), 3, "{source_rows:?}");
     assert_eq!(
         committed_rows(&follower).await,
-        committed_rows(&source).await,
+        source_rows,
         "resumed follower's committed rows must equal the source's rows"
     );
     assert_eq!(

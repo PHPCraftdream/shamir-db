@@ -697,7 +697,8 @@ async fn recover_entries(
 ///
 /// Ops of a table whose incarnation the entry records and which no longer
 /// holds its name are skipped. A version 4 entry records none, so its ops
-/// apply to whatever holds the name.
+/// apply to whatever holds the name, unless the name was retired at or after
+/// the entry's version (`RepoCore::retire_names`).
 ///
 /// Replay all ops in one WAL entry. Iterates ops in declared order
 /// (counter → interner → index → data per `wal_ops_from_tx` emission
