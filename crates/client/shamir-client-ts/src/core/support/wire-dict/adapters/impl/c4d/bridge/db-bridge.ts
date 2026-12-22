@@ -128,8 +128,8 @@ export function lowerDbRequest<T extends object>(req: T, ctx: BridgeContext = {}
   for (const [key, raw] of Object.entries(record)) {
     if (key === 'op') continue;
     const field = declared.get(key);
-    // The v5 scope fence is absent from the generated cursor table.
-    if (op === 'create_cursor' && key === 'scopes') {
+    // The v5 scope fence is absent from the generated cursor and point-read tables.
+    if ((op === 'create_cursor' || op === 'get_record') && key === 'scopes') {
       out[key] = raw;
       continue;
     }

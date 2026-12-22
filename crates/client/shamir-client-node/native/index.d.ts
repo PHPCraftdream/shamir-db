@@ -45,6 +45,11 @@ export declare class ShamirClient {
    */
   static connectWsBrowser(opts: ConnectWsBrowserOptions): Promise<ShamirClient>
   /**
+   * Log in with an enrolled Ed25519 key over the browser-profile WebSocket
+   * listener; the transport and trust of `connectWsBrowser`.
+   */
+  static connectKeyWsBrowser(opts: ConnectKeyWsBrowserOptions): Promise<ShamirClient>
+  /**
    * Continue this session on a new TLS connection without a password.
    * The resolved client replaces this one: the old connection stops
    * serving requests, but still has to be closed. The new connection must
@@ -57,6 +62,11 @@ export declare class ShamirClient {
   reconnectPlain(opts: ReconnectPlainOptions): Promise<ShamirClient>
   /** Same as `reconnect` over local IPC. */
   reconnectLocal(opts: ReconnectLocalOptions): Promise<ShamirClient>
+  /**
+   * Continue a browser-profile session (binding 0x02) on a new WebSocket
+   * connection, with the `Origin` it was opened with.
+   */
+  reconnectWsBrowser(opts: ReconnectWsBrowserOptions): Promise<ShamirClient>
   /**
    * `SHA256(server_ed25519_pub_key)` — persist this and pass back
    * as `trustedPin` on subsequent connections.
@@ -130,6 +140,66 @@ export declare class ShamirClient {
    * a no-op.
    */
   close(): Promise<void>
+  /**
+   * Take the pushes of subscription `subId`, granted by an `execute` of
+   * this client, the ones that arrived before included. At most 256 wait;
+   * a further one is dropped and the connection keeps being read.
+   */
+  openSubscription(subId: bigint): void
+  /**
+   * The next push of an open subscription, or `null` once it was closed
+   * here. Rejects when the connection ended under it.
+   */
+  nextPush(subId: bigint): Promise<PushFrame | null>
+  /**
+   * Stop taking the pushes of `subId`; a waiting `nextPush` resolves to
+   * `null`. The server keeps sending until the batch op `unsubscribe`.
+   */
+  closeSubscription(subId: bigint): void
+  /**
+   * Send one numeric `DbRequest`; resolves to the numeric `DbResponse`, a
+   * database refusal included. `changePassword` and `logout` change this
+   * client's state and have their own methods.
+   */
+  request(req: Buffer): Promise<Buffer>
+  /**
+   * Grant or revoke superuser status on an existing SCRAM user; the client
+   * signs the request. Requires a superuser session.
+   */
+  setSuperuser(user: string, on: boolean): Promise<Buffer>
+  /**
+   * Hex HMAC tag of `canonical` under this session's key, which the server
+   * requires on destructive operations. The TS builders take the client as
+   * their signer.
+   */
+  hmacTagHex(canonical: Buffer): string
+  /**
+   * The bytes a new login key signs to complete its enrollment: this
+   * session's server identity, the account (`forUser`, else the own one),
+   * the key and the challenge.
+   */
+  authKeyEnrollmentTranscript(publicKey: Buffer, challengeId: string, nonce: Buffer, expiresAtNs: bigint, forUser?: string | undefined | null): Buffer
+  /** The 16 bytes of a record id as rows spell it in `_id`. */
+  recordIdBytes(id: string): Buffer
+  /**
+   * Cancel a running batch by the id `ListActivity` shows. Resolves to the
+   * numeric `CancelOutcome` reply.
+   */
+  cancelRequest(db: string, requestExecId: bigint): Promise<Buffer>
+  /** Cancel an open interactive transaction of any session. */
+  cancelTx(db: string, txHandle: bigint): Promise<Buffer>
+  /** Cancel a result cursor of another session. */
+  cancelCursorAdmin(db: string, cursorId: bigint): Promise<Buffer>
+  /** One page of the query-shape statistics of a repository. */
+  listShapeStats(db: string, repo: string, limit?: number | undefined | null): Promise<Buffer>
+  /** Wipe the query-shape statistics of a repository. */
+  resetShapeStats(db: string, repo: string): Promise<Buffer>
+  /** Highest query-language version the server advertised; `0` if none. */
+  serverQueryVersion(): number
+  /** The server asks for a password change to upgrade the KDF. */
+  kdfUpgradeRequired(): boolean
+  /** The identity rotation the server announced at authorization, if any. */
+  rotationInProgress(): RotationHint | null
 }
 
 /**
@@ -222,6 +292,51 @@ export interface ConnectKeyPlainOptions {
   /**
    * Listener authority as the server configures it; it is part of the
    * signed challenge. Defaults to `host:port` as dialled.
+   */
+  authority?: string
+  /** Deadline (ms) for the TCP connect attempt. */
+  connectTimeoutMs?: number
+  /** Deadline (ms) for the whole login, DNS included. */
+  handshakeTimeoutMs?: number
+  /** Deadline (ms) for each request/response round-trip. */
+  requestTimeoutMs?: number
+}
+
+/**
+ * Parameters of `ShamirClient.connectKeyWsBrowser`: login with an enrolled
+ * Ed25519 key over the browser-profile WebSocket listener (binding 0x02).
+ *
+ * A JavaScript `Buffer` cannot be wiped; only the owned native copy of
+ * `privateKey` is zeroized.
+ */
+export interface ConnectKeyWsBrowserOptions {
+  /** Server host; only its first resolved address is used. */
+  host: string
+  /** Server port. */
+  port: number
+  /** TLS server name the certificate is checked against. */
+  serverName: string
+  /**
+   * `Origin` header of the WebSocket upgrade; it is also part of the signed
+   * challenge.
+   */
+  origin: string
+  /** Username (raw — server-side normalisation applies). */
+  username: string
+  /** Id of the enrolled key. */
+  kid: string
+  /** Ed25519 private key seed, exactly 32 bytes. */
+  privateKey: Buffer
+  /** Required pin of the server identity, exactly 32 bytes. */
+  trustedPin: Buffer
+  /**
+   * PEM bundle of trusted CAs for the TLS certificate check; defaults to
+   * the bundled WebPKI roots.
+   */
+  caPem?: string
+  /**
+   * Listener authority as the server configures it; defaults to
+   * `host:port` as dialled.
    */
   authority?: string
   /** Deadline (ms) for the TCP connect attempt. */
@@ -376,6 +491,18 @@ export interface ConnectWsBrowserOptions {
   requestTimeoutMs?: number
 }
 
+/** One push of a subscription; `data` is the numeric `SubscriptionData`. */
+export interface PushFrame {
+  /** `'event'`, `'gap'`, `'slow_consumer'`, `'ready'` or `'closed'`. */
+  kind: string
+  /** Position in the subscription; a jump means pushes were dropped here. */
+  seq: bigint
+  /** Payload of an `event` push. */
+  data?: Buffer
+  /** First version missed, on a `gap` push. */
+  gapAt?: bigint
+}
+
 /** Parameters of `client.reconnectLocal`. */
 export interface ReconnectLocalOptions {
   /** Unix socket path or `\\.\pipe\name` Windows pipe, used as is. */
@@ -431,4 +558,39 @@ export interface ReconnectPlainOptions {
    * value of the session being continued.
    */
   requestTimeoutMs?: number
+}
+
+/**
+ * Parameters of `client.reconnectWsBrowser`; the upgrade sends the `Origin`
+ * the session was opened with.
+ */
+export interface ReconnectWsBrowserOptions {
+  /** Server host; only its first resolved address is used. */
+  host: string
+  /** Server port. */
+  port: number
+  /** TLS server name the certificate is checked against. */
+  serverName: string
+  /**
+   * PEM bundle of trusted CAs for the TLS certificate check; defaults to
+   * the bundled WebPKI roots.
+   */
+  caPem?: string
+  /** Deadline (ms) for the TCP connect attempt. */
+  connectTimeoutMs?: number
+  /** Deadline (ms) for the whole reconnect, DNS included. */
+  handshakeTimeoutMs?: number
+  /**
+   * Deadline (ms) for each request/response round-trip; defaults to the
+   * value of the session being continued.
+   */
+  requestTimeoutMs?: number
+}
+
+/** The server is changing its identity key. */
+export interface RotationHint {
+  /** The previous server public identity key (32 bytes). */
+  previousPub: Buffer
+  /** End of the overlap, unix nanoseconds. */
+  transitionUntilNs: bigint
 }

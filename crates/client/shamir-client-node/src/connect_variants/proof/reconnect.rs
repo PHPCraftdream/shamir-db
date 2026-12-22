@@ -6,7 +6,10 @@ use tokio::sync::watch;
 use shamir_client as core;
 
 use crate::client::{from_core, ShamirClient, SharedState};
-use crate::connect_variants::{ReconnectLocalOptions, ReconnectOptions, ReconnectPlainOptions};
+use crate::connect_variants::{
+    browser_trust, ReconnectLocalOptions, ReconnectOptions, ReconnectPlainOptions,
+    ReconnectWsBrowserOptions,
+};
 use crate::{
     bounded, checked_port, infra_error, millis, run_request, unresolved_addr, ClientFuture,
 };
@@ -31,11 +34,11 @@ where
     })
 }
 
-#[derive(Clone, Copy)]
 enum ReconnectTransport {
     Tls,
     Ws,
     Plain,
+    WsBrowser(core::WssTrust),
 }
 
 /// DNS and the core reconnect run under ONE handshake budget.
@@ -65,6 +68,9 @@ fn reconnect_host<'env>(
                     ReconnectTransport::Tls => client.reconnect(core_opts).await,
                     ReconnectTransport::Ws => client.reconnect_ws(core_opts).await,
                     ReconnectTransport::Plain => client.reconnect_plain(core_opts).await,
+                    ReconnectTransport::WsBrowser(trust) => {
+                        client.reconnect_ws_browser(core_opts, trust).await
+                    }
                 }
             };
             bounded(budget, "reconnect", reconnected).await
@@ -106,6 +112,24 @@ pub(crate) fn reconnect_plain<'env>(
         request_timeout_ms: opts.request_timeout_ms,
     };
     reconnect_host(env, client, opts, ReconnectTransport::Plain)
+}
+
+/// `client.reconnectWsBrowser`.
+pub(crate) fn reconnect_ws_browser<'env>(
+    env: &'env Env,
+    client: &ShamirClient,
+    opts: ReconnectWsBrowserOptions,
+) -> Result<PromiseRaw<'env, ShamirClient>> {
+    let transport = ReconnectTransport::WsBrowser(browser_trust(opts.ca_pem.as_deref())?);
+    let opts = ReconnectOptions {
+        host: opts.host,
+        port: opts.port,
+        server_name: opts.server_name,
+        connect_timeout_ms: opts.connect_timeout_ms,
+        handshake_timeout_ms: opts.handshake_timeout_ms,
+        request_timeout_ms: opts.request_timeout_ms,
+    };
+    reconnect_host(env, client, opts, transport)
 }
 
 /// `client.reconnectLocal`; there is no DNS.

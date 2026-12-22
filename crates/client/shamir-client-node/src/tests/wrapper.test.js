@@ -25,11 +25,16 @@ class NativeClient {
   static async connectKeyWs(o) { nativeCalls.push(['connectKeyWs', o]); return new NativeClient(); }
   static async connectKeyPlain(o) { nativeCalls.push(['connectKeyPlain', o]); return new NativeClient(); }
   static async connectKeyLocal(o) { nativeCalls.push(['connectKeyLocal', o]); return new NativeClient(); }
+  static async connectKeyWsBrowser(o) { nativeCalls.push(['connectKeyWsBrowser', o]); return new NativeClient(); }
+  async reconnectWsBrowser(o) { nativeCalls.push(['reconnectWsBrowser', o]); return new NativeClient(); }
+  async setSuperuser(...args) { nativeCalls.push(['setSuperuser', args]); return response; }
+  async cancelTx(...args) { nativeCalls.push(['cancelTx', args]); return response; }
   async reconnect(o) { nativeCalls.push(['reconnect', o]); return new NativeClient(); }
   async reconnectWs(o) { nativeCalls.push(['reconnectWs', o]); return new NativeClient(); }
   async reconnectPlain(o) { nativeCalls.push(['reconnectPlain', o]); return new NativeClient(); }
   async reconnectLocal(o) { nativeCalls.push(['reconnectLocal', o]); return new NativeClient(); }
   async createScramUser() { return response; }
+  async execute() { return response; }
   async repl() { return response; }
   async setReplicator() { return response; }
   async logout(...args) { nativeCalls.push(['logout', args]); return response; }
@@ -104,7 +109,8 @@ const errorBuf = (code, extra = {}) => {
 };
 test('a nesting refusal keeps its limit and is not retryable', async () => {
   response = errorBuf(85, { 9: 64 });
-  await assert.rejects(() => new wrapper.ShamirClient().execute('db', {}), error =>
+  const batch = { id: 'n', queries: {} };
+  await assert.rejects(() => new wrapper.ShamirClient().execute('db', batch), error =>
     error instanceof wrapper.ShamirDbError && error.code === 'nesting_too_deep' &&
     error.retryable === false && error.detail.includes('limit=64'));
 });
@@ -118,6 +124,7 @@ test('new statics return wrapped instances and forward options', async () => {
     connectKeyWs: { ...KEY, host: 'h', port: 1, serverName: 's', authority: 'h:1' },
     connectKeyPlain: { ...KEY, host: '127.0.0.1', port: 1 },
     connectKeyLocal: { ...KEY, addr: '/tmp/s' },
+    connectKeyWsBrowser: { ...KEY, host: 'h', port: 1, serverName: 's', origin: 'https://app.test' },
   };
   for (const [name, o] of Object.entries(opts)) {
     nativeCalls = [];
@@ -138,6 +145,8 @@ test('validation rejects with TypeError, leaks no secret, skips native', async (
     ['connectKeyPlain', { ...KEY, kid: 5, host: 'h', port: 1, authority: 'h:1' }],
     ['connectKeyLocal', { ...KEY, addr: 5 }],
     ['connectKeyLocal', { ...KEY, addr: '/tmp/s', authority: 5 }],
+    ['connectKeyWsBrowser', { ...KEY, host: 'h', port: 1, serverName: 's' }],
+    ['connectKeyWsBrowser', { ...KEY, host: 'h', port: 1, serverName: 's', origin: 'https://app.test', caPem: 7 }],
     ['connectPlain', { host: '127.0.0.1', port: 1, username: 'u', password: 5 }],
     ['connectPlain', { host: '127.0.0.1', port: 1, username: 'u', password: SECRET, trustedPin: SECRET_BYTES }],
     ['connectLocal', { addr: 5, username: 'u', password: SECRET }],
@@ -172,6 +181,7 @@ test('reconnect methods validate, forward options and return wrapped instances',
     reconnectWs: { host: 'h', port: 1, serverName: 's' },
     reconnectPlain: { host: '127.0.0.1', port: 1 },
     reconnectLocal: { addr: '/tmp/s' },
+    reconnectWsBrowser: { host: 'h', port: 1, serverName: 's' },
   };
   const client = await wrapper.ShamirClient.connectKeyLocal({ ...KEY, addr: '/tmp/s' });
   for (const [name, o] of Object.entries(good)) {
@@ -289,4 +299,37 @@ test('kickSessions sends the handle as a bigint and throws the server refusal', 
   response = errorBuf(79);
   await assert.rejects(() => client.kickSessions('bob'), error =>
     error instanceof wrapper.ShamirDbError && error.code === 'permission_denied');
+});
+
+test('session, envelope and deadline reasons are typed and never retryable', async () => {
+  const pin = 'ab'.repeat(32);
+  const cases = [
+    ['connection_closed:peer eof', wrapper.ConnectionClosedError, 'connection_closed'],
+    ['server_error:rate_limited', wrapper.ServerEnvelopeError, 'rate_limited'],
+    ['reconnect_required', wrapper.ReconnectRequiredError, 'reconnect_required'],
+    [`identity_rotation_pending:${pin}:${pin}:7`, wrapper.IdentityRotationPendingError, 'identity_rotation_pending'],
+    ['request_timeout:request timed out after 1s', wrapper.RequestTimeoutError, 'client_timeout'],
+  ];
+  try {
+    for (const [reason, type, code] of cases) {
+      nativeFailure = reason;
+      await assert.rejects(() => new wrapper.ShamirClient().ping(), error =>
+        error instanceof type && error.code === code && error.retryable === false);
+    }
+  } finally {
+    nativeFailure = undefined;
+  }
+});
+
+test('superuser calls check their arguments and throw the refusal', async () => {
+  const client = new wrapper.ShamirClient();
+  nativeCalls = [];
+  await assert.rejects(() => client.setSuperuser('bob', 'yes'), TypeError);
+  await assert.rejects(() => client.cancelTx('db', -1), RangeError);
+  assert.equal(nativeCalls.length, 0);
+  response = errorBuf(79);
+  await assert.rejects(() => client.setSuperuser('bob', true), error =>
+    error instanceof wrapper.ShamirDbError && error.code === 'permission_denied');
+  await assert.rejects(() => client.cancelTx('db', 4), error => error.code === 'permission_denied');
+  assert.deepEqual(nativeCalls, [['setSuperuser', ['bob', true]], ['cancelTx', ['db', 4n]]]);
 });

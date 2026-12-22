@@ -115,6 +115,10 @@ pub use shamir_query_types::batch::{
 pub use shamir_query_types::durability::DurabilityOverride;
 // The authority rule of key login, for callers that know the dialled host.
 pub use shamir_connect::common::key_login::canonical_authority;
+// The public half of a login key, a subscription's push and a record id.
+pub use shamir_connect::common::credential::UserPublicKey;
+pub use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
+pub use shamir_types::types::record_id::RecordId;
 
 // Typed service reply projections (reply ids 11, 12, 15, 16, 17, 20, 26, 27)
 // re-exported so callers can name every parameter and result without a

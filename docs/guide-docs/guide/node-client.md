@@ -99,7 +99,7 @@ const local = await ShamirClient.connectLocal({
 
 ## Вход по ключу
 
-Вместо пароля можно войти ключом Ed25519, открытая часть которого уже добавлена к учётной записи (через консоль или Rust-клиент; сам Node-клиент ключи не добавляет). Пин сервера обязателен: клиент ничего не подписывает, пока сервер не докажет, что он тот самый.
+Вместо пароля можно войти ключом Ed25519, открытая часть которого уже добавлена к учётной записи (см. «Ключи входа»). Пин сервера обязателен: клиент ничего не подписывает, пока сервер не докажет, что он тот самый.
 
 ```js
 const client = await ShamirClient.connectKey({
@@ -113,7 +113,7 @@ const client = await ShamirClient.connectKey({
 
 `authority` — необязательный параметр: по умолчанию клиент подписывает набранные `host:port`. Слушатель должен на это отвечать: настройка `authority` принимает только своё значение, а без неё (только loopback) — его адрес и `localhost` с тем же портом. Задайте параметр или настройку, если клиенты набирают другое имя.
 
-Есть варианты `connectKeyWs` (те же параметры), `connectKeyPlain` (только loopback, без `serverName`) и `connectKeyLocal` (`addr` вместо `host` и `port`; `authority` по умолчанию равен `addr`).
+Есть варианты `connectKeyWs` (те же параметры), `connectKeyPlain` (только loopback, без `serverName`), `connectKeyLocal` (`addr` вместо `host` и `port`; `authority` по умолчанию равен `addr`) и `connectKeyWsBrowser` (браузерный профиль: к параметрам `connectKeyWs` добавляются `origin` и необязательный `caPem`).
 
 ## Незнакомый сервер
 
@@ -159,7 +159,8 @@ await next.ping();
 
 - `reconnectWs`, `reconnectPlain` и `reconnectLocal` делают то же через WebSocket, TCP без TLS (только loopback) и локальный IPC.
 - Привязка канала должна совпадать: TCP+TLS и обычный WebSocket взаимозаменяемы, а сессию TLS нельзя продолжить по TCP без TLS, и наоборот.
-- Для браузерного профиля (`connectWsBrowser`) переподключения в Node-клиенте нет: войдите заново.
+- Для браузерного профиля — `reconnectWsBrowser({ host, port, serverName, caPem })`: `Origin` берётся тот, с которым открыта сессия.
+- Подписки на новое соединение не переносятся: подпишитесь заново.
 - После перезапуска сервера или истечения сессии нужен обычный вход. Закрытый клиент продолжить нельзя.
 
 ## Завершение сессии
@@ -173,9 +174,104 @@ await admin.kickSessions('bob', sessionHandle); // одна: session_handle из
 
 `logout()` завершает сессию на сервере, забывает её секреты и закрывает клиент; каждый вызов возвращает число завершённых сессий. `close()` закрывает только соединение: сама сессия живёт дальше, и пока клиент не закрыт, её можно продолжить на новом соединении. Сессия заканчивается также при смене пароля, отзыве ключа входа (все сессии этого пользователя), изменении флага superuser или replicator, перезапуске сервера, после 15 минут без запросов и через 8 часов после первичного входа.
 
+## Транзакции
+
+```js
+const tx = await client.txBegin('shop', 'main', 'serializable'); // без третьего аргумента — snapshot
+await client.txExecute('shop', tx.tx_handle, Batch.create('t')
+  .add('w', write.upsert('items', { id: 'b' }, { id: 'b', qty: 2 }))
+  .build());
+const receipt = await client.txCommit('shop', tx.tx_handle, { mode: 'strict' }); // или txRollback
+await client.waitForVisibility('shop', 'main', receipt.commit_version, { mode: 'strict' });
+```
+
+`txCommit` делает одну попытку. Если ответа нет (`RequestTimeoutError`, `ConnectionClosedError`), исход неизвестен: повторять вслепую нельзя.
+
+## Курсоры
+
+```js
+for await (const row of await client.streamCursor('shop', Query.from('items'), 100)) {
+  console.log(row); // выход из цикла отменяет курсор
+}
+
+const first = await client.createCursor('shop', Query.from('items'), 100);
+const next = await client.fetchNext(first.cursor_id, 500); // свой размер страницы
+await client.cancelCursor(first.cursor_id);
+```
+
+## Подписки
+
+```js
+const { subscribe } = require('@shamir/client');
+
+const subscription = await client.subscribe('shop', subscribe({ table: 'items' }));
+for await (const push of subscription) {
+  if (push.kind === 'event') console.log(push.data.op, push.data.value);
+  if (push.missed > 0) await reread(); // ваша функция
+}
+```
+
+- Выход из `for await` отписывается на сервере; то же делает `subscription.unsubscribe()`.
+- `push.kind`: `ready` (живая доставка началась), `event`, `gap` (сервер пропустил версии начиная с `gapAt`), `slow_consumer` (сервер закрыл подписку, цикл заканчивается).
+- **Медленный читатель.** Пуши ждут в клиенте, не больше 256 на подписку. Дальше новый пуш отбрасывается, а соединение продолжает читаться, поэтому сервер этого не замечает. Следующий доставленный пуш сообщает в `missed`, сколько потеряно: перечитайте данные или подпишитесь заново с `fromVersion`.
+- Разрыв соединения — отклонённый `next()` с `ConnectionClosedError`.
+
+## Чтение записи и статус
+
+```js
+const row = await client.getRecord('shop', 'main', 'items', resp.results.r.records[0]._id);
+const status = await client.operatorStatus();                        // superuser
+const ddlStatus = await client.getDdlOpStatus('shop', 'main', 'items', opId); // null — сервер операцию не знает
+```
+
+Нет записи — `ShamirDbError` с `code: 'not_found'`.
+
+## Superuser и подпись разрушающих операций
+
+```js
+await client.createScramUser('bob', password, []);
+await client.setSuperuser('bob', true);
+await client.setReplicator('bob', true);
+
+// Клиент сам служит подписантом для билдеров.
+await client.execute('shop', Batch.create('d').add('d', ddl.dropTable(client, 'shop', 'main', 'items')).build());
+
+const page = await client.listActivity('shop', { scope: 'all', kind: 'all' });
+await client.cancelRequest('shop', requestExecId);
+await client.cancelTx('shop', txHandle);
+await client.cancelCursorAdmin('shop', cursorId);
+await client.listShapeStats('shop', { repo: 'main', limit: 50 });
+await client.resetShapeStats('shop', { repo: 'main' });
+```
+
+У `list_activity`, отмен и статистики форм свой вид ответа: через `execute` они не идут, нужны методы выше.
+
+## Ключи входа
+
+```js
+const { Ed25519Keypair } = require('@shamir/client');
+
+const seed = require('crypto').randomBytes(32);   // это privateKey для connectKey
+const key = Ed25519Keypair.fromSeed(seed);
+const publicKey = Buffer.from(key.publicKey);
+const challenge = await client.beginAuthKeyEnrollment(publicKey, 'laptop');
+const transcript = client.authKeyEnrollmentTranscript(publicKey, challenge);
+const { kid } = await client.addAuthKey(challenge.challenge_id, publicKey, key.sign(transcript));
+
+await client.listAuthKeys();
+await client.revokeAuthKey(kid);
+```
+
+`{ forUser }` у каждого вызова — чужая учётная запись (superuser).
+
+## Подсказки входа
+
+`client.rotationInProgress()` — объявленная сервером смена ключа (`previousPub`, `transitionUntilNs`) или `null`; `client.kdfUpgradeRequired()` — сервер просит сменить пароль ради усиления KDF; `client.serverQueryVersion()` — версия языка запросов сервера.
+
 ## Ошибки и секреты
 
-- Ошибки уровня базы приходят как `ShamirDbError` с полем `.code`; ошибки транспорта и входа — обычный `Error`. Типизированы ещё две: `UnknownServerError` (незнакомый сервер) и `PasswordChangedError` (пароль сменён этим клиентом).
+- Ошибки уровня базы приходят как `ShamirDbError` с полями `.code` и `.retryable`; ошибки чтения по версии — его подкласс `VisibilityError` (у `as_of_visibility_timeout` есть `requested`, `visible_through`, `blocking_version`).
+- Сессия и конверт: `ServerEnvelopeError` (`.code` от сервера), `ReconnectRequiredError`, `ConnectionClosedError` (`.cause`), `IdentityRotationPendingError` (`previousPin`, `newPin`, `transitionUntilNs`), `RequestTimeoutError`, `UnknownServerError`, `PasswordChangedError`. Ни одна из них не помечена `retryable`: после потери ответа исход запроса неизвестен. Прочие ошибки транспорта и входа — обычный `Error`.
 - Текста от сервера в ошибке нет, только числовой код (и место отказа, когда сервер его назвал): разные серверные причины с одним кодом неразличимы. Например, `hmac_required` и `hmac_mismatch` приходят как `access_denied`, а отказы миграций схемы на уровне всего запроса — как `table_migrating`.
 - Батч, который нельзя записать (например, ссылка на неизвестный алиас), отклоняется до отправки как `ShamirDbError` с `code: 'validation'`.
 - Тексты ошибок не содержат пароль, билет и пин.

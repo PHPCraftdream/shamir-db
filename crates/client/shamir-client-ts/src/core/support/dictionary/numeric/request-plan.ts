@@ -71,3 +71,23 @@ export function planBatch(batch: unknown): BatchPlan {
   }
   return out;
 }
+
+/** What the pushes of one subscribe op are named with. */
+export interface PushPlan {
+  /** Repo of each source, by source ordinal. */
+  readonly repos: readonly string[];
+  /** The batch a reactive delivery runs; its reply is what a push carries. */
+  readonly reactive?: object;
+}
+
+export function planSubscribe(entry: object): PushPlan {
+  const op = entry as Record<string, unknown>;
+  const sources = Array.isArray(op['subscribe']) ? (op['subscribe'] as unknown[]) : [];
+  const repos = sources.map((source) => repoOfEntry({ from: isRec(source) ? source['table'] : undefined }));
+  const deliver = op['deliver'];
+  if (!isRec(deliver)) return { repos };
+  const batch = isRec(deliver['batch']) ? deliver['batch']['batch'] : undefined;
+  if (isRec(batch)) return { repos, reactive: batch };
+  // The server runs a delivered call as the only operation of a batch.
+  return deliver['call'] === undefined ? { repos } : { repos, reactive: { queries: { call: deliver['call'] } } };
+}

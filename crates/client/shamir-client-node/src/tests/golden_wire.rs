@@ -20,7 +20,7 @@ use shamir_query_types::read::{
 };
 use shamir_query_types::subscription_wire::{SubscribeGrant, SubscriptionResultValue};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
+use shamir_query_types::wire::{DbRequest, DbResponse, WireFault, WireFaultCode};
 use shamir_query_types::write::DVal;
 use shamir_query_types::TableRef;
 
@@ -269,4 +269,29 @@ fn raw_result_values_are_resolved_by_the_request_and_encoded() {
     let bytes =
         encode_batch_reply(decode_raw(), &value_plans(&request)).expect("resolved by the request");
     assert_eq!(bytes, expected);
+}
+
+/// The addon's `request` method takes these with its strict numeric reader.
+#[test]
+fn whole_requests_of_the_lowering_decode_as_db_requests() {
+    let decode = |name: &str| {
+        wire_decode::<DbRequest>(&golden(REQUESTS, name))
+            .unwrap_or_else(|error| panic!("golden request {name} must decode: {error}"))
+    };
+    assert!(matches!(
+        decode("tx_begin"),
+        DbRequest::TxBegin { db, repo, .. } if db == "shop" && repo == "main"
+    ));
+    assert!(matches!(
+        decode("tx_execute"),
+        DbRequest::TxExecute { tx_handle: 5, .. }
+    ));
+    assert!(matches!(
+        decode("create_cursor"),
+        DbRequest::CreateCursor { page_size: 1, scopes, .. } if scopes[0].incarnation == INC
+    ));
+    assert!(matches!(
+        decode("get_record"),
+        DbRequest::GetRecord { key, scopes, .. } if key.0 == [9; 16] && scopes[0].repo == "main"
+    ));
 }
