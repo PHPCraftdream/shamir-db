@@ -441,6 +441,7 @@ pub fn all_variants() -> Vec<BatchOp> {
             hmac: None,
         }),
         BatchOp::ChangesSince(ChangesSinceOp {
+            incarnations: false,
             changes_since: 1,
             repo: "m".into(),
             limit: None,
@@ -460,6 +461,7 @@ pub fn all_variants() -> Vec<BatchOp> {
             batch: sample_request(),
         }),
         BatchOp::Subscribe(SubscribeOp {
+            incarnations: false,
             subscribe: vec![SubscriptionSource {
                 table: TableRef::new("t"),
                 filter: None,

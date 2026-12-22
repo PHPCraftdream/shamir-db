@@ -20,6 +20,7 @@ pub(in crate::shell) struct WatchWork {
     pub(super) events: u32,
     pub(super) seconds: u32,
     pub(super) initial: bool,
+    pub(super) incarnations: bool,
 }
 
 impl WatchWork {
@@ -34,6 +35,9 @@ impl WatchWork {
                         .deliver_records();
                 if self.initial {
                     watch = watch.with_initial();
+                }
+                if self.incarnations {
+                    watch = watch.incarnations();
                 }
                 Ok(batch.subscribe("watch", watch.build()))
             })
@@ -73,7 +77,7 @@ impl WatchWork {
 }
 
 fn change_value(change: &NamedChange) -> Result<Value, ShellError> {
-    Ok(json!({
+    let mut row = json!({
         "table": output::sanitize(&change.table),
         "op": match change.op {
             SubscriptionDataOp::Put => "put",
@@ -82,5 +86,9 @@ fn change_value(change: &NamedChange) -> Result<Value, ShellError> {
         "key": output::value(&change.key)?,
         "value": change.value.as_ref().map(output::value).transpose()?,
         "commit_version": change.commit_version.to_string(),
-    }))
+    });
+    if let Some(incarnation) = change.incarnation {
+        row["incarnation"] = json!(hex::encode(incarnation));
+    }
+    Ok(row)
 }

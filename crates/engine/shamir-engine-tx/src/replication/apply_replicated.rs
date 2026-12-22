@@ -34,7 +34,7 @@
 #[path = "follower_durability/mod.rs"]
 pub mod follower_durability;
 #[path = "table_sources.rs"]
-mod table_sources;
+pub mod table_sources;
 
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::KvOp;

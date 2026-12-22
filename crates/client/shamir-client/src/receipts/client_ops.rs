@@ -71,6 +71,31 @@ impl Client {
         cursor: u64,
         limit: Option<u64>,
     ) -> Result<(ChangesSinceResponse, Option<[u8; 16]>), ClientError> {
+        self.changes_since_read(db, repo, cursor, limit, false)
+            .await
+    }
+
+    /// [`Client::changes_since_with_dictionary`] where every change also
+    /// names the incarnation of its table, so a table dropped and created
+    /// again under its name shows. Older servers refuse the request.
+    pub async fn changes_since_with_incarnations(
+        &self,
+        db: &str,
+        repo: &str,
+        cursor: u64,
+        limit: Option<u64>,
+    ) -> Result<(ChangesSinceResponse, Option<[u8; 16]>), ClientError> {
+        self.changes_since_read(db, repo, cursor, limit, true).await
+    }
+
+    async fn changes_since_read(
+        &self,
+        db: &str,
+        repo: &str,
+        cursor: u64,
+        limit: Option<u64>,
+        incarnations: bool,
+    ) -> Result<(ChangesSinceResponse, Option<[u8; 16]>), ClientError> {
         let declared = OnceLock::new();
         let slot = &declared;
         let response = changes_since_via(
@@ -86,6 +111,7 @@ impl Client {
             repo,
             cursor,
             limit,
+            incarnations,
         )
         .await?;
         Ok((response, declared.into_inner()))
@@ -151,6 +177,7 @@ pub(crate) async fn changes_since_via<F, Fut>(
     repo: &str,
     cursor: u64,
     limit: Option<u64>,
+    incarnations: bool,
 ) -> Result<ChangesSinceResponse, ClientError>
 where
     F: FnOnce(DbRequest) -> Fut,
@@ -161,6 +188,7 @@ where
         Some(limit) => op.limit(limit),
         None => op,
     };
+    let op = if incarnations { op.incarnations() } else { op };
     let mut batch = crate::builder::batch::Batch::new();
     let handle = batch.changes_since(CHANGES_SINCE_ALIAS, op);
     // FK1 row 7: aliases never travel; results are keyed by the builder's

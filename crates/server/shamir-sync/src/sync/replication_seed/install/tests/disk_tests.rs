@@ -3,14 +3,23 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig, SeedInstallState, SeedTable};
 use shamir_db::storage::types::{KvOp, RecordKey};
 use shamir_db::{ShamirDb, SystemStoreConfig};
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::doc;
+use shamir_query_builder::write::insert;
 use shamir_types::codecs::interned::{inner_value_to_query_value, query_value_to_inner};
 use shamir_types::types::record_id::RecordId;
 use tokio::runtime::{Builder, Runtime};
+use tokio_util::sync::CancellationToken;
 
+use crate::replication::error::ReplError;
+use crate::replication::follower_loop::test_support::field_scope;
+use crate::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
+use crate::replication::in_process::InProcessReplSource;
 use crate::replication_seed::codec::decode;
 use crate::replication_seed::error::invalid;
 use crate::replication_seed::exporter::export_open;
@@ -98,6 +107,11 @@ fn runtime() -> Runtime {
 }
 
 async fn artifact(root: &Path) -> String {
+    exported_source(root).await.1
+}
+
+/// The source of an artifact, still serving, and the manifest digest.
+async fn exported_source(root: &Path) -> (ShamirDb, String) {
     let source = ShamirDb::init_memory().await.unwrap();
     source.create_db("app").await.expect("create_db");
     source
@@ -127,9 +141,10 @@ async fn artifact(root: &Path) -> String {
             .await
             .unwrap();
     }
-    export_open(&source, "app", "main", root, 1024)
+    let hash = export_open(&source, "app", "main", root, 1024)
         .await
-        .unwrap()
+        .unwrap();
+    (source, hash)
 }
 
 async fn artifact_with_source_id(root: &Path) -> (String, String, Vec<RecordId>) {
@@ -560,4 +575,71 @@ fn an_install_stage_can_be_entered_by_its_owner_only() {
 
     let mode = fs::metadata(&stage).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "{mode:o}");
+}
+
+/// `rows` dropped and created again under its name, holding one new row.
+async fn replace_rows(source: &ShamirDb) {
+    source.drop_table("app", "main", "rows").await.unwrap();
+    source
+        .add_table("app", "main", "rows", false)
+        .await
+        .unwrap();
+    let (resolver, scope) = field_scope(source, "app", "main", &["name"]).await;
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.transactional();
+    batch.scopes([scope]);
+    batch
+        .try_insert(
+            "put",
+            insert("rows").row(doc! { "name" => "other table" }),
+            resolver.as_ref(),
+        )
+        .unwrap();
+    source.execute("app", &batch.build()).await.unwrap();
+}
+
+// The artifact names each table's incarnation, so a table replaced between the
+// export and the first pull stops the replica, also after a resumed install.
+#[test]
+fn a_table_replaced_before_the_first_pull_stops_the_installed_replica() {
+    for resumed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = dir.path().join("artifact");
+        let data = dir.path().join("data");
+        // Multi-thread: the source keeps running while the install has its own.
+        let serving = Builder::new_multi_thread().enable_all().build().unwrap();
+        let (source, hash) = serving.block_on(exported_source(&seed));
+        if resumed {
+            interrupted(&data, &seed, &hash);
+        }
+        let rt = runtime();
+        rt.block_on(install(&data, "app", "main", &seed, &hash))
+            .unwrap();
+        drop(rt);
+        serving.block_on(async {
+            replace_rows(&source).await;
+            let follower =
+                ShamirDb::init_seed(SystemStoreConfig::Fjall(data.join("shamir_db_meta.redb")))
+                    .await
+                    .unwrap();
+            let error = run_follower_loop(
+                Arc::new(follower.clone()),
+                Arc::new(InProcessReplSource::new(source.clone())),
+                FollowerLoopConfig::new("probe", "app", "main")
+                    .with_poll_wait_ms(500)
+                    .with_max_iterations(20),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("the replaced table must not be applied");
+            assert!(
+                matches!(&error, ReplError::TableReplaced { table, .. } if table == "rows"),
+                "resumed={resumed}: {error}"
+            );
+            let repo = follower.get_db("app").unwrap().get_repo("main").unwrap();
+            let rows = repo.get_table("rows").await.unwrap();
+            assert_eq!(rows.counter_for_test().get().await.unwrap(), 2);
+        });
+    }
 }

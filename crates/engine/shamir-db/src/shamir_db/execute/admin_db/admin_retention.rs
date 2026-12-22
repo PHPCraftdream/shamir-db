@@ -311,7 +311,11 @@ impl ShamirAdminExecutor {
             .require_live(self.shamir.get_db(&self.db_name).as_ref(), &op.repo)?;
         let response = ChangesSinceResponse {
             changes_since: op.changes_since,
-            events: jr.events.iter().map(changes_event_from_source).collect(),
+            events: jr
+                .events
+                .iter()
+                .map(|event| changes_event_from_source(event, op.incarnations))
+                .collect(),
             gap_at: jr.gap_at,
             visible_through,
         };
@@ -326,6 +330,7 @@ impl ShamirAdminExecutor {
 
 fn changes_event_from_source(
     event: &ChangelogEvent,
+    incarnations: bool,
 ) -> shamir_query_types::admin::ChangesSinceEvent {
     shamir_query_types::admin::ChangesSinceEvent {
         repo: event.repo.clone(),
@@ -333,12 +338,20 @@ fn changes_event_from_source(
         tx_id: event.tx_id,
         actor: event.actor.clone(),
         timestamp_ns: event.timestamp_ns,
-        changes: event.changes.iter().map(change_from_source).collect(),
+        changes: event
+            .changes
+            .iter()
+            .map(|change| {
+                let written = event.incarnation_of(&change.table);
+                change_from_source(change, written.filter(|_| incarnations))
+            })
+            .collect(),
     }
 }
 
 fn change_from_source(
     change: &RecordChange,
+    incarnation: Option<[u8; 16]>,
 ) -> shamir_query_types::admin::ChangesSinceRecordChange {
     shamir_query_types::admin::ChangesSinceRecordChange {
         table: change.table.clone(),
@@ -348,6 +361,7 @@ fn change_from_source(
             ChangeOp::Delete => ChangeOpKind::Delete,
         },
         value: change.value.as_ref().map(|value| value.to_vec()),
+        incarnation,
     }
 }
 

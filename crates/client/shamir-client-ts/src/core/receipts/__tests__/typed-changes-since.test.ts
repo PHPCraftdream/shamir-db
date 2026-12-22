@@ -94,3 +94,36 @@ describe('the typed changes-since reply through the public reader', () => {
     );
   });
 });
+
+describe('the table incarnation in a changes-since reply', () => {
+  const reply = (incarnation?: Uint8Array) => ({
+    typedReply: 4,
+    changes_since: 0,
+    events: [{
+      repo: 'main',
+      commit_version: 1,
+      tx_id: 1,
+      actor: 'System',
+      timestamp_ns: 0,
+      changes: [{
+        table: 'users',
+        key: Uint8Array.of(1),
+        op: 'Delete',
+        value: null,
+        ...(incarnation === undefined ? {} : { incarnation }),
+      }],
+    }],
+    gap_at: null,
+  });
+
+  it('survives the adapter and reaches the public result, and only when sent', () => {
+    for (const incarnation of [undefined, new Uint8Array(16).fill(7)]) {
+      const writer = new WireWriter();
+      QUERY_RECORD_ADAPTER.write(writer, reply(incarnation), 8);
+      const typed = QUERY_RECORD_ADAPTER.read(new StrictReader(writer.finish()), 8);
+      const change = decodeChangesSince(typed).events[0]!.changes[0]!;
+      expect(change.incarnation).toEqual(incarnation);
+      expect('incarnation' in change).toBe(incarnation !== undefined);
+    }
+  });
+});

@@ -62,8 +62,8 @@ fn live_records_numeric_bytes_match_frozen_vector() {
     let change = put_change();
     let value = QueryValue::Int(42);
     let cell = interner_with_id_field();
-    let built =
-        make_event_data(&change, Some(&value), Some(&cell), 7, 0).expect("numeric records encode");
+    let built = make_event_data(&change, Some(&value), Some(&cell), 7, 0, None)
+        .expect("numeric records encode");
     assert_eq!(hex(&built), "81008600a57573657273010002a16b032a04070500");
     match assert_records_shape(&built) {
         SubscriptionData::Records(record) => {
@@ -82,7 +82,8 @@ fn live_records_numeric_bytes_match_frozen_vector() {
 fn omitted_value_is_absent_member_not_nil() {
     let change = put_change();
     let cell = interner_with_id_field();
-    let built = make_event_data(&change, None, Some(&cell), 3, 0).expect("numeric records encode");
+    let built =
+        make_event_data(&change, None, Some(&cell), 3, 0, None).expect("numeric records encode");
     assert_eq!(hex(&built), "81008500a57573657273010002a16b04030500");
     match assert_records_shape(&built) {
         SubscriptionData::Records(record) => {
@@ -96,7 +97,7 @@ fn omitted_value_is_absent_member_not_nil() {
 fn present_nil_value_survives_as_present_nil_member() {
     let change = put_change();
     let cell = interner_with_id_field();
-    let built = make_event_data(&change, Some(&QueryValue::Null), Some(&cell), 7, 0)
+    let built = make_event_data(&change, Some(&QueryValue::Null), Some(&cell), 7, 0, None)
         .expect("numeric records encode");
     assert_eq!(hex(&built), "81008600a57573657273010002a16b03c004070500");
     match assert_records_shape(&built) {
@@ -111,7 +112,7 @@ fn present_nil_value_survives_as_present_nil_member() {
 fn keys_delete_numeric_bytes_match_frozen_vector() {
     let key = rmp_serde::encode::to_vec("k").unwrap();
     let built =
-        make_keys_data("users", &ChangeOp::Delete, &key, 9, 0).expect("numeric keys encode");
+        make_keys_data("users", &ChangeOp::Delete, &key, 9, 0, None).expect("numeric keys encode");
     assert_eq!(hex(&built), "81018500a57573657273010102a16b03090400");
     match decode_subscription_data(&built).unwrap() {
         SubscriptionData::Keys(record) => {
@@ -128,7 +129,8 @@ fn unparseable_key_falls_back_to_raw_binary() {
     // 0xc1 is the one MessagePack marker that is never used, so it cannot
     // parse: the raw bytes must ride as binary, not as hex text.
     let key = [0xc1];
-    let built = make_keys_data("users", &ChangeOp::Put, &key, 1, 0).expect("numeric keys encode");
+    let built =
+        make_keys_data("users", &ChangeOp::Put, &key, 1, 0, None).expect("numeric keys encode");
     assert_eq!(hex(&built), "81018500a57573657273010002c401c103010400");
     match decode_subscription_data(&built).unwrap() {
         SubscriptionData::Keys(record) => {
@@ -145,8 +147,8 @@ fn snapshot_records_numeric_bytes_match_frozen_vector() {
     row.insert("_id".to_owned(), QueryValue::Str("k".into()));
     let value = QueryValue::Map(row);
     let cell = interner_with_id_field();
-    let built =
-        make_snapshot_data("users", &key, &value, Some(&cell), 0).expect("numeric snapshot encode");
+    let built = make_snapshot_data("users", &key, &value, Some(&cell), 0, None)
+        .expect("numeric snapshot encode");
     assert_eq!(
         hex(&built),
         "81008600a57573657273010002a16b0381c40101a16b04000500"
@@ -169,7 +171,8 @@ fn snapshot_records_numeric_bytes_match_frozen_vector() {
 #[test]
 fn snapshot_keys_numeric_bytes_match_frozen_vector() {
     let key = rmp_serde::encode::to_vec("k").unwrap();
-    let built = make_snapshot_keys_data("users", &key, 0).expect("numeric snapshot keys encode");
+    let built =
+        make_snapshot_keys_data("users", &key, 0, None).expect("numeric snapshot keys encode");
     assert_eq!(hex(&built), "81018500a57573657273010002a16b03000400");
     match decode_subscription_data(&built).unwrap() {
         SubscriptionData::Keys(record) => {

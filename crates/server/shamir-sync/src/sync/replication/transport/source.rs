@@ -25,7 +25,7 @@ use shamir_query_types::wire::repl::{
 #[path = "seed/mod.rs"]
 pub(crate) mod seed;
 
-pub use seed::advertisement::authorized_publications;
+pub use seed::advertisement::{advertised_tables, authorized_publications};
 pub use seed::fence::live_schema;
 
 use crate::replication::error::ReplError;

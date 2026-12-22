@@ -58,6 +58,7 @@ fn sample_event() -> ChangesSinceEvent {
 
 fn sample_change() -> ChangesSinceRecordChange {
     ChangesSinceRecordChange {
+        incarnation: None,
         table: String::from("t"),
         key: vec![1, 2],
         op: ChangeOpKind::Put,

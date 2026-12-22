@@ -41,6 +41,7 @@ fn changes_since(repo_bytes: usize, payload_bytes: usize) -> ChangesSinceRespons
             actor: Actor::Admin(u64::MAX),
             timestamp_ns: u64::MAX,
             changes: vec![ChangesSinceRecordChange {
+                incarnation: None,
                 table: "t".repeat(repo_bytes),
                 key: vec![1; repo_bytes],
                 op: ChangeOpKind::Put,

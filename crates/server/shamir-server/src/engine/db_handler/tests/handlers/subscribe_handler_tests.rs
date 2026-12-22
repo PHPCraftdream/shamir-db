@@ -95,6 +95,7 @@ async fn activate_subscriptions_injects_sub_id_into_response() {
     };
 
     let subscribe_op = SubscribeOp {
+        incarnations: false,
         subscribe: vec![source],
         deliver: DeliverMode::Records,
         initial: false,
@@ -198,6 +199,7 @@ async fn activate_subscriptions_enforces_per_connection_cap() {
     };
     let make_op = || {
         BatchOp::Subscribe(SubscribeOp {
+            incarnations: false,
             subscribe: vec![make_source()],
             deliver: DeliverMode::Records,
             initial: false,
@@ -304,6 +306,7 @@ async fn bridge_self_exit_releases_registry_slot() {
     // Empty `subscribe` list → the bridge authorizes zero sources and returns
     // early. No explicit Unsubscribe is ever sent.
     let subscribe_op = SubscribeOp {
+        incarnations: false,
         subscribe: vec![],
         deliver: DeliverMode::Records,
         initial: false,
@@ -582,6 +585,7 @@ fn legacy_unsub_value(sub_id: i64) -> QueryResultValue {
 
 fn subscribe_op() -> SubscribeOp {
     SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef {
                 repo: "main".into(),

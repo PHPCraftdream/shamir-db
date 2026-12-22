@@ -38,6 +38,20 @@ reactive batch or call) ends the subscription: one `Event` carrying
 repository it uses; a missing or stale scope is refused. See the fence in
 [WIRE_BODY_CODEC.md](WIRE_BODY_CODEC.md#repository-dictionary-fence-normative).
 
+A subscription follows the table its source named at activation, not the name.
+When that table is dropped and created again (or another one is renamed into the
+name), the stream ends before anything of the new table is delivered: one `Event`
+carrying `ReactiveError{unknown_table}`, then `Closed`. The check runs when a
+change of the new table arrives (in a source's `events` mask) or its initial
+snapshot is read; a drop with nothing written under the name afterwards leaves
+the stream silent.
+
+A journal resume (`from_version`) that starts before such a replacement, made
+before this subscription, replays the changes of the earlier table too. Set
+`incarnations` to tell them apart: every record and key change then names the
+16-byte incarnation of its table, and a consumer keeps the value it applied last
+and compares.
+
 ### 1.1. Volatility contract (normative)
 
 Subscriptions are **volatile by design**. They are an application-reactivity primitive,
@@ -138,6 +152,7 @@ Operation: `BatchOp::Subscribe`; the batch op is the numeric variant map `{68: S
 | `deliver` (`1`)     | `DeliverMode`               | no       | `0` (records) | How events are projected before being pushed (§5).                                              |
 | `initial` (`2`)     | `bool`                      | no       | `false`     | If `true`, server emits a snapshot of current matching records, followed by a single `ready`.     |
 | `from_version` (`3`) | `u64`                      | no       | absent      | Resume cursor. Server replays journal events strictly after `from_version`. See §13.              |
+| `incarnations` (`4`) | `bool`                     | no       | `false`     | Name the table incarnation on every record and key change (§1). Written only when `true`; a server that does not know the member refuses the request. |
 
 `initial: true` and `from_version` are not mutually exclusive: journal backfill (if any)
 runs first, then the snapshot, then the `ready` frame, then live events.
@@ -177,8 +192,8 @@ Batch, `{3: CallOp}` Call. Exactly one of:
 
 | Wire form           | Variant | Pushed payload (`data` field of PushEnvelope)                                  |
 |---------------------|---------|--------------------------------------------------------------------------------|
-| `0`                 | Records | `SubscriptionData::Records` (variant `0`, §15): `{0: table, 1: op, 2: key, 3?: value, 4: commit_version, 5: source_ordinal}`. `value` only on Put. |
-| `1`                 | Keys    | `SubscriptionData::Keys` (variant `1`, §15): `{0: table, 1: op, 2: key, 3: commit_version, 4: source_ordinal}`. No value, both ops. |
+| `0`                 | Records | `SubscriptionData::Records` (variant `0`, §15): `{0: table, 1: op, 2: key, 3?: value, 4: commit_version, 5: source_ordinal, 6?: incarnation}`. `value` only on Put. |
+| `1`                 | Keys    | `SubscriptionData::Keys` (variant `1`, §15): `{0: table, 1: op, 2: key, 3: commit_version, 4: source_ordinal, 5?: incarnation}`. No value, both ops. |
 | `{2: SubBatchOp}`   | Batch   | `SubscriptionData::ReactiveSuccess` (variant `2`, §15) carrying the reactive sub-batch `BatchResponse`. |
 | `{3: CallOp}`       | Call    | `SubscriptionData::ReactiveSuccess` (variant `2`, §15) carrying the `BatchResponse` with the call result. |
 
@@ -495,8 +510,11 @@ through the dictionary.
   `data` bin: `{0: Records, 1: Keys, 2: ReactiveSuccess, 3:
   ReactiveError}` (tags ARE declaration order). `Records` =
   `{0: table:str, 1: op(0=put/1=delete), 2: key, 3?: value, 4:
-  commit_version:u64, 5: source_ordinal:u64}`; `Keys` = `{0, 1, 2, 3:
-  commit_version:u64, 4: source_ordinal:u64}` with NO value member. The op
+  commit_version:u64, 5: source_ordinal:u64, 6?: incarnation}`; `Keys` =
+  `{0, 1, 2, 3: commit_version:u64, 4: source_ordinal:u64, 5?: incarnation}`
+  with NO value member. `incarnation` is an array of 16 unsigned bytes,
+  present only when `SubscribeOp.incarnations` was set and the change names
+  one (journal entries written by an earlier build do not). The op
   discriminants are the numeric `ChangeOpKind` values (0 = put, 1 = delete);
   the SDK representation uses `put`/`delete`. Absent vs PRESENT nil user value
   is preserved by member presence (a present nil is never dropped; `Delete`

@@ -170,6 +170,7 @@ export type {
   ReplPullRequest,
   ReplRequest,
   ReplRepoInfo,
+  ReplTableInfo,
   ReplResponse,
 } from './stream/replication.js';
 

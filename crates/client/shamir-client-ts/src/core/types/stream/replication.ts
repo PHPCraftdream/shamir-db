@@ -104,6 +104,12 @@ export interface ReplPullRequest {
 }
 export type ReplRequest = ReplHelloRequest | ReplPullRequest;
 
+export interface ReplTableInfo {
+  table: string;
+  /** The 16 bytes of the source table's incarnation. */
+  incarnation: number[] | Uint8Array;
+}
+
 export interface ReplRepoInfo {
   db: string;
   repo: string;
@@ -116,6 +122,8 @@ export interface ReplRepoInfo {
   schema_digest?: string | null;
   settled_version?: number | bigint | null;
   publications?: CreatePublicationOp[];
+  /** Listed before `current_version` was read (absent from older servers). */
+  tables?: ReplTableInfo[];
 }
 export type ReplResponse =
   | { variant: 'hello'; leader_epoch: number | bigint; repos: ReplRepoInfo[] }

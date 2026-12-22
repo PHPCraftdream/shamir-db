@@ -54,11 +54,14 @@ fn source_storage_key_raw_bytes_stay_raw_binary_for_records_and_keys() {
     let key = [0x11u8; 16];
     let change = change_with_key(key.to_vec());
 
-    let live_records = make_event_data(&change, None, None, 7, 0).expect("live records encode");
-    let live_keys = make_keys_data(table, &ChangeOp::Put, &key, 7, 0).expect("live keys encode");
-    let snapshot_records = make_snapshot_data(table, &key, &QueryValue::Null, None, 0)
+    let live_records =
+        make_event_data(&change, None, None, 7, 0, None).expect("live records encode");
+    let live_keys =
+        make_keys_data(table, &ChangeOp::Put, &key, 7, 0, None).expect("live keys encode");
+    let snapshot_records = make_snapshot_data(table, &key, &QueryValue::Null, None, 0, None)
         .expect("snapshot records encode");
-    let snapshot_keys = make_snapshot_keys_data(table, &key, 0).expect("snapshot keys encode");
+    let snapshot_keys =
+        make_snapshot_keys_data(table, &key, 0, None).expect("snapshot keys encode");
 
     let expected = DVal::Binary(key.to_vec());
     assert_eq!(decoded_records_key(&live_records), expected);
@@ -74,9 +77,9 @@ fn snapshot_key_is_storage_key_not_id_field() {
     let cell = interner_with_id_field();
 
     let no_id_value = QueryValue::Map(shamir_db::types::common::new_map());
-    let records_no_id = make_snapshot_data(table, &key, &no_id_value, Some(&cell), 0)
+    let records_no_id = make_snapshot_data(table, &key, &no_id_value, Some(&cell), 0, None)
         .expect("snapshot records encode");
-    let keys_no_id = make_snapshot_keys_data(table, &key, 0).expect("snapshot keys encode");
+    let keys_no_id = make_snapshot_keys_data(table, &key, 0, None).expect("snapshot keys encode");
     assert_eq!(
         decoded_records_key(&records_no_id),
         DVal::Binary(key.to_vec())
@@ -86,9 +89,9 @@ fn snapshot_key_is_storage_key_not_id_field() {
     let mut row = shamir_db::types::common::new_map();
     row.insert("_id".to_owned(), QueryValue::Int(7));
     let int_id_value = QueryValue::Map(row);
-    let records = make_snapshot_data(table, &key, &int_id_value, Some(&cell), 0)
+    let records = make_snapshot_data(table, &key, &int_id_value, Some(&cell), 0, None)
         .expect("snapshot records encode");
-    let keys = make_snapshot_keys_data(table, &key, 0).expect("snapshot keys encode");
+    let keys = make_snapshot_keys_data(table, &key, 0, None).expect("snapshot keys encode");
     assert_eq!(decoded_records_key(&records), DVal::Binary(key.to_vec()));
     assert_eq!(decoded_keys_key(&keys), DVal::Binary(key.to_vec()));
 
@@ -111,14 +114,14 @@ fn snapshot_and_live_agree_on_identity_for_same_row() {
     let value = QueryValue::Map(shamir_db::types::common::new_map());
     let change = change_with_key(key.to_vec());
 
-    let snapshot_records =
-        make_snapshot_data(table, &key, &value, None, ordinal).expect("snapshot records encode");
+    let snapshot_records = make_snapshot_data(table, &key, &value, None, ordinal, None)
+        .expect("snapshot records encode");
     let snapshot_keys =
-        make_snapshot_keys_data(table, &key, ordinal).expect("snapshot keys encode");
-    let live_records =
-        make_event_data(&change, Some(&value), None, 7, ordinal).expect("live records encode");
+        make_snapshot_keys_data(table, &key, ordinal, None).expect("snapshot keys encode");
+    let live_records = make_event_data(&change, Some(&value), None, 7, ordinal, None)
+        .expect("live records encode");
     let live_keys =
-        make_keys_data(table, &ChangeOp::Put, &key, 7, ordinal).expect("live keys encode");
+        make_keys_data(table, &ChangeOp::Put, &key, 7, ordinal, None).expect("live keys encode");
 
     let binary_key = DVal::Binary(key.to_vec());
     assert_eq!(decoded_records_key(&snapshot_records), binary_key);
@@ -128,13 +131,14 @@ fn snapshot_and_live_agree_on_identity_for_same_row() {
 
     let skey = rmp_serde::encode::to_vec("k").unwrap();
     let str_change = change_with_key(skey.clone());
-    let str_snap_records =
-        make_snapshot_data(table, &skey, &value, None, ordinal).expect("snapshot records encode");
-    let str_snap_keys = make_snapshot_keys_data(table, &skey, ordinal).expect("snapshot keys");
-    let str_live_records =
-        make_event_data(&str_change, Some(&value), None, 7, ordinal).expect("live records encode");
+    let str_snap_records = make_snapshot_data(table, &skey, &value, None, ordinal, None)
+        .expect("snapshot records encode");
+    let str_snap_keys =
+        make_snapshot_keys_data(table, &skey, ordinal, None).expect("snapshot keys");
+    let str_live_records = make_event_data(&str_change, Some(&value), None, 7, ordinal, None)
+        .expect("live records encode");
     let str_live_keys =
-        make_keys_data(table, &ChangeOp::Put, &skey, 7, ordinal).expect("live keys encode");
+        make_keys_data(table, &ChangeOp::Put, &skey, 7, ordinal, None).expect("live keys encode");
 
     let expected_string = DVal::String("k".into());
     assert_eq!(decoded_records_key(&str_snap_records), expected_string);

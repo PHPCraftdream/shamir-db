@@ -143,6 +143,7 @@ SubscriptionKeyRecord	1	op	live
 SubscriptionKeyRecord	2	key	live
 SubscriptionKeyRecord	3	commit_version	live
 SubscriptionKeyRecord	4	source_ordinal	live
+SubscriptionKeyRecord	5	incarnation	live
 SubscriptionPush	0	kind	live
 SubscriptionPush	1	sub	live
 SubscriptionPush	2	seq	live
@@ -154,5 +155,6 @@ SubscriptionRecord	2	key	live
 SubscriptionRecord	3	value	live
 SubscriptionRecord	4	commit_version	live
 SubscriptionRecord	5	source_ordinal	live
+SubscriptionRecord	6	incarnation	live
 UnsubscribeGrant	0	unsubscribe_grant	live
 UnsubscribeGrant	1	sub_id	live

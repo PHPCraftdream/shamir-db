@@ -86,6 +86,7 @@ fn identity_interval_roundtrips_and_an_old_reader_ignores_it() {
         let hello = ReplResponse::Hello {
             leader_epoch: 1,
             repos: vec![ReplRepoInfo {
+                tables: Vec::new(),
                 schema_digest: None,
                 settled_version: None,
                 publications: Vec::new(),

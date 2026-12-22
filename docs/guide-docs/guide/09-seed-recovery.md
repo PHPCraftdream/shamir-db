@@ -377,13 +377,14 @@ not a power-loss guarantee beyond the configured storage durability.
   indexes disabled.
 * **Whole-repository scope only.** One artifact = one `(db, repo)`; the
   subscription is a single whole-repository pull.
-* **A table replaced between export and first pull can go unnoticed.** The
-  artifact does not record which table incarnations it copied; the follower
-  takes them from the first changes it applies
-  ([guide 08](./08-interconnect.md)). If the leader drops a table and creates it
-  again after the export, and no change of the earlier table follows the export,
-  the new table's rows are applied on top of the seeded ones. Keep DDL frozen for
-  the relationship, or reseed.
+* **A replaced table stops the follower.** A format 2 artifact names the source
+  incarnation of every table, so a table the leader drops and creates again after
+  the export is refused (`table_replaced`, see
+  [guide 08](./08-interconnect.md)), also before the first pull. A format 1
+  artifact does not name them: such a follower takes them from the leader's first
+  Hello, and a table replaced between the export and that contact goes unnoticed.
+  Reseed from a format 2 artifact where that matters. An installer refuses a
+  format newer than it reads and says so.
 * **Unix-only publication.** Install requires directory fsync and refuses
   off-Unix.
 * **Not** an online snapshot, **not** automatic reseeding, **not**

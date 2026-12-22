@@ -181,11 +181,19 @@ fn parse_change(value: &QueryValue) -> Result<ChangesSinceRecordChange, String> 
         QueryValue::Null => None,
         bytes => Some(parse_bytes(bytes, "value")?),
     };
+    let incarnation = match map.get("incarnation") {
+        None | Some(QueryValue::Null) => None,
+        Some(bytes) => Some(
+            <[u8; 16]>::try_from(parse_bytes(bytes, "incarnation")?)
+                .map_err(|_| "incarnation must be 16 bytes".to_owned())?,
+        ),
+    };
     Ok(ChangesSinceRecordChange {
         table,
         key,
         op,
         value,
+        incarnation,
     })
 }
 

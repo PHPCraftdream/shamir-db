@@ -39,6 +39,8 @@ const RECORD_CHANGE_FIELDS: readonly ReplyField[] = [
   { index: 2, wire: 'op', kind: { bareNames: CHANGE_OP_NAMES }, req: true },
   // `Option<Vec<u8>>` without the skip attr: present-nil (`c0`).
   { index: 3, wire: 'value', kind: 'optBinInts', req: false, nilWhenAbsent: true },
+  // Present only when the request set `incarnations`.
+  { index: 4, wire: 'incarnation', kind: 'checksum16Skip', req: false },
 ];
 
 const EVENT_FIELDS: readonly ReplyField[] = [

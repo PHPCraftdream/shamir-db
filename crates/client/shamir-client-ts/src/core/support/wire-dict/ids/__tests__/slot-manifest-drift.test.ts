@@ -249,7 +249,7 @@ const rows = parseManifest(manifestText);
 describe('frozen slot/role manifest', () => {
   it('manifest_shape_is_the_pinned_slot_set_per_root', () => {
     assertFrozen(rows);
-    expect(rows.length, 'frozen manifest size').toBe(133);
+    expect(rows.length, 'frozen manifest size').toBe(135);
   });
 
   it('db_roots_agree_with_the_generated_id_tables', () => {

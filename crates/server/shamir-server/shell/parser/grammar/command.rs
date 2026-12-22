@@ -86,6 +86,9 @@ pub(in crate::shell::parser) enum Command {
         from: u64,
         #[arg(long, value_name = "N")]
         limit: Option<u64>,
+        /// Name the incarnation of each change's table.
+        #[arg(long)]
+        incarnations: bool,
     },
     /// Wait until a committed version is visible.
     Wait {

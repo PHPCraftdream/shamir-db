@@ -231,3 +231,24 @@ describe('inner SubscriptionData union', () => {
     expect(() => decodeSubscriptionData(hex('8103'))).toThrow(); // ReactiveError missing field
   });
 });
+
+describe('the table incarnation of a change', () => {
+  const incarnation = new Uint8Array(16).fill(9);
+
+  it.each(['records', 'keys'] as const)('%s carry it and omit it when unknown', (variant) => {
+    const bare = {
+      variant,
+      table: 'users',
+      op: 'delete' as const,
+      key: 'k',
+      valuePresent: false,
+      commitVersion: 3,
+      sourceOrdinal: 0,
+    };
+    const without = encodeSubscriptionData(bare);
+    const carrying = encodeSubscriptionData({ ...bare, incarnation });
+    expect(carrying.length).toBeGreaterThan(without.length);
+    expect(decodeSubscriptionData(without)).not.toHaveProperty('incarnation');
+    expect(decodeSubscriptionData(carrying)).toMatchObject({ variant, incarnation });
+  });
+});

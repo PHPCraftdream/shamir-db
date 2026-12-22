@@ -32,9 +32,9 @@ pub(super) const INTERACTIVE_HELP: &str = r#"commands:
   data count DATABASE REPO TABLE | data head DATABASE REPO TABLE N | data get DATABASE REPO TABLE KEY [SCOPE]
   data query DATABASE [--file PATH] [--page-size N]
   data insert DATABASE [--file PATH] [--yes] | data update DATABASE [--file PATH] [--yes] | data delete DATABASE [--file PATH] [--yes] | data upsert DATABASE [--file PATH] [--yes] | data apply DATABASE [--file PATH] [--yes]
-  data watch DATABASE REPO TABLE [--events N] [--seconds S] [--initial]
+  data watch DATABASE REPO TABLE [--events N] [--seconds S] [--initial] [--incarnations]
   tx begin DATABASE REPO [--isolation LEVEL] | tx commit [--yes] | tx rollback [--yes] (interactive only)
-  changes REPO FROM [--limit N] | wait REPO VERSION [--timeout-ms MS]
+  changes REPO FROM [--limit N] [--incarnations] | wait REPO VERSION [--timeout-ms MS]
   user list | user create NAME [--role ROLE] [--database DB] [--yes] | user drop NAME [--if-exists] [--yes] | user superuser NAME on|off [--yes] | user replicator NAME on|off [--yes]
   role grant ROLE USER [--yes] | role revoke ROLE USER [--yes]
   group tree [--db DB] | group members | group create NAME [--yes] | group drop NAME [--if-exists] [--yes] | group rename NAME TO [--yes] | group add NAME USER [--yes] | group remove NAME USER [--yes]

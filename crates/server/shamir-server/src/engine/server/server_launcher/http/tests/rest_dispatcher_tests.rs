@@ -133,6 +133,7 @@ fn subscribe_batch() -> BatchRequest {
         OpSlot(0),
         QueryEntry {
             op: BatchOp::Subscribe(SubscribeOp {
+                incarnations: false,
                 subscribe: vec![source],
                 deliver: DeliverMode::Records,
                 initial: false,

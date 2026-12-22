@@ -59,6 +59,8 @@ export interface SubscribeOp {
   deliver?: DeliverMode;
   initial?: boolean;
   from_version?: SubId;
+  /** Name the table incarnation on every change (older servers refuse the member). */
+  incarnations?: boolean;
 }
 
 // ── UnsubscribeOp ───────────────────────────────────────────────────

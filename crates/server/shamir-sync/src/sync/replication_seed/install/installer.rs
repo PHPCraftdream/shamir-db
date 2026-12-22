@@ -204,6 +204,13 @@ async fn install_inner(
                     })
                     .collect::<Vec<_>>();
                 let schema_store = home.prepare_seed_schema(&image, db, repo, &schemas).await?;
+                writer.follows(
+                    manifest
+                        .tables
+                        .iter()
+                        .filter_map(|table| Some((table.name.clone(), table.source_incarnation?)))
+                        .collect(),
+                );
                 writer.finish(&[schema_store]).await?;
                 image.seed_stop_journal_writer().await?;
                 drop(image);

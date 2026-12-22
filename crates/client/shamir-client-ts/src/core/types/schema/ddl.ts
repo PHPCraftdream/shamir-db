@@ -543,6 +543,8 @@ export interface ChangesSinceOp {
   changes_since: number | bigint;
   repo: string;
   limit?: number;
+  /** Name each change's table incarnation (older servers refuse the member). */
+  incarnations?: boolean;
 }
 
 /**

@@ -80,6 +80,25 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - A replication hello or pull reads the source repository's stored identity
   without write admission or a flush. The first pull from a repository whose
   dictionary nobody fetched yet still takes admission once.
+- A seed artifact names the source incarnation of every table (format 2), and
+  a follower installed from it refuses a table replaced after the export, also
+  before the first pull. Verify and install still read format 1 and refuse a
+  newer format by name; an installer built before this cannot read format 2.
+- A replication Hello lists the source tables with their incarnations. A
+  follower that records nothing about a table takes it from that list once it
+  is caught up. `ReplRepoInfo` has a new public field, `tables`.
+
+### A table is followed, not its name (breaking)
+- A live subscription ends with `unknown_table` and `closed` when a source table
+  is dropped and created again, instead of continuing with the new table.
+- On request (`incarnations`), `changes_since` record changes and subscription
+  records carry the incarnation of their table: TypeScript
+  `subscribe(..., { incarnations: true })` and the `changesSince` flag, Rust
+  `Subscribe::incarnations` and `Client::changes_since_with_incarnations`, shell
+  `--incarnations`. A server without this change refuses the member.
+- Rust: `SubscribeOp`, `ChangesSinceOp`, `ChangesSinceRecordChange`,
+  `SubscriptionRecord`, `SubscriptionKeyRecord` and `NamedChange` have new
+  public fields.
 
 ### Lambdas in the `shamir` language (breaking)
 - `map`, `filter`, `fold` and `sort_by` are reserved builtin names: a source

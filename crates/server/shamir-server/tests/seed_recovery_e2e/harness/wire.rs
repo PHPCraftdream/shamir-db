@@ -431,6 +431,7 @@ pub fn synthetic_hello(
     ReplResponse::Hello {
         leader_epoch: 1,
         repos: vec![ReplRepoInfo {
+            tables: Vec::new(),
             db: DB.to_string(),
             repo: REPO.to_string(),
             current_version: settled_version,

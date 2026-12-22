@@ -194,6 +194,8 @@ pub(crate) struct BridgeTask {
     pub(crate) liveness: Option<BridgeLiveness>,
     /// The scope table of the `Subscribe` request.
     pub(crate) declared: Vec<ScopeTable>,
+    /// `SubscribeOp::incarnations`.
+    pub(crate) incarnations: bool,
 }
 
 #[cfg(test)]
@@ -226,6 +228,7 @@ pub(crate) async fn bridge_task(
             registry,
             liveness: None,
             declared: Vec::new(),
+            incarnations: false,
         },
         None,
     )
@@ -254,6 +257,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
         registry,
         liveness,
         declared,
+        incarnations,
     } = task;
     // Release this subscription's registry slot on EVERY exit path. Bound
     // before any `.await` so cancellation-unwind fires its `Drop` too.
@@ -482,6 +486,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                         return false;
                     }
                     for (change_idx, change) in event.changes.iter().enumerate() {
+                        let written = event.incarnation_of(&change.table);
                         // O(1) pre-check via target index: skip the async
                         // interner lookup entirely when no target could match.
                         if !any_target_interested_indexed(
@@ -552,17 +557,24 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                             .get(&(ri, change.table.clone()))
                             .and_then(|indices| indices.first().copied())
                             .map_or(0, |index| index as u64);
+                        if !watch.admits_table(db, db_name, source_ordinal as usize, written) {
+                            tracing::info!(sub_id, "subscription closed: a source was replaced");
+                            return false;
+                        }
+                        let carried = written.filter(|_| incarnations);
                         // Lazy decode of the interner-encoded value into a
                         // QueryValue. Only `DeliverMode::Records` reads it
                         // (via `make_event_data`); Keys/Batch/Call never do.
                         // We therefore defer the de-intern until we know we're
                         // on a Records deliver-cache MISS -- on cache hits and
                         // in every other mode the decode is skipped entirely.
+                        // Bit 1: the payload names the table incarnation.
                         let deliver_mode_disc = match deliver {
                             DeliverMode::Records => Some(0u8),
                             DeliverMode::Keys => Some(1u8),
                             _ => None,
-                        };
+                        }
+                        .map(|mode| mode | (u8::from(incarnations) << 1));
                         // For Records/Keys the payload is shared via Arc --
                         // we borrow it for serialization (zero-copy fan-out).
                         // For Batch/Call the payload is built per-subscriber.
@@ -584,7 +596,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                 // (`make_event_data`); Keys/Batch/Call ignore
                                 // it, so gate the de-intern on Records (mode 0)
                                 // to skip it entirely in Keys mode.
-                                let value_qv: Option<QueryValue> = if mode == 0 {
+                                let value_qv: Option<QueryValue> = if mode & 1 == 0 {
                                     match bytes_ref {
                                         Some((bytes, cell)) => bytes_to_query_value(bytes, cell),
                                         None => None,
@@ -609,6 +621,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                     interner,
                                     event.commit_version,
                                     source_ordinal,
+                                    carried,
                                     query_limits,
                                 )
                                 .await;
@@ -651,6 +664,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                 None,
                                 event.commit_version,
                                 source_ordinal,
+                                carried,
                                 query_limits,
                             )
                             .await
@@ -795,6 +809,12 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                             Ok(response) => {
                                 #[cfg(test)]
                                 bridge_snapshot_cut_tests::pause(4, cut).await;
+                                // The rows were read by name.
+                                if !watch.admits_table(&db, &db_name, source_ordinal, None) {
+                                    return;
+                                }
+                                let carried =
+                                    watch.opened_table(source_ordinal).filter(|_| incarnations);
                                 for qr in response.results.values() {
                                     for record in &qr.records {
                                         let record_id = match record {
@@ -826,6 +846,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                                 target_table,
                                                 record_id.as_bytes(),
                                                 source_ordinal as u64,
+                                                carried,
                                             )
                                         } else {
                                             make_snapshot_data(
@@ -834,6 +855,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                                 &value_qv,
                                                 snapshot_interner.as_deref(),
                                                 source_ordinal as u64,
+                                                carried,
                                             )
                                         };
                                         let data = match encoded {
@@ -952,7 +974,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
     if activated.load(Ordering::Acquire) {
         let mut s = seq.load(Ordering::Relaxed);
         if watch.is_replaced() {
-            if let Some(reason) = DictionaryWatch::reason_frame(sub_id, s) {
+            if let Some(reason) = watch.reason_frame(sub_id, s) {
                 if push.try_push(reason).is_ok() {
                     s += 1;
                 }

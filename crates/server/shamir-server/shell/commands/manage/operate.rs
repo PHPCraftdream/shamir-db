@@ -114,6 +114,7 @@ pub(in crate::shell) enum OperateWork {
         repo: String,
         from: u64,
         limit: Option<u64>,
+        incarnations: bool,
     },
     Wait {
         repo: String,
@@ -133,8 +134,18 @@ fn operate_plan(id: &'static str, op: &'static str, guard: Guard, work: OperateW
 }
 
 /// `changes REPO FROM`: the change journal after a version.
-pub(in crate::shell) fn plan_changes(repo: String, from: u64, limit: Option<u64>) -> Plan {
-    let work = OperateWork::Changes { repo, from, limit };
+pub(in crate::shell) fn plan_changes(
+    repo: String,
+    from: u64,
+    limit: Option<u64>,
+    incarnations: bool,
+) -> Plan {
+    let work = OperateWork::Changes {
+        repo,
+        from,
+        limit,
+        incarnations,
+    };
     operate_plan("changes", "ChangesSince", Guard::Read, work)
 }
 
@@ -387,11 +398,20 @@ impl OperateWork {
                     "status": output::serialized(&status)?,
                 }))
             }
-            Self::Changes { repo, from, limit } => {
-                let changes = sdk
-                    .changes_since(db, &repo, from, limit)
-                    .await
-                    .map_err(request_error)?;
+            Self::Changes {
+                repo,
+                from,
+                limit,
+                incarnations,
+            } => {
+                let changes = if incarnations {
+                    sdk.changes_since_with_incarnations(db, &repo, from, limit)
+                        .await
+                        .map(|(changes, _)| changes)
+                } else {
+                    sdk.changes_since(db, &repo, from, limit).await
+                }
+                .map_err(request_error)?;
                 output::serialized(&changes)
             }
             Self::Wait {

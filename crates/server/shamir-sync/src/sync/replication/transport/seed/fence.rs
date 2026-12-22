@@ -112,6 +112,7 @@ pub async fn live_schema(home: &ShamirDb, db: &str, repo: &str) -> Result<String
             follower_enable_indexes: false,
             excluded_indexes: Vec::new(),
             live_records: 0,
+            source_incarnation: None,
         });
     }
     schema_digest(&tables).map_err(|_| ReplError::Seed(SeedRefusal::WrongSchema))

@@ -662,7 +662,7 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // lineage-id member (repl_response_tests.rs Hello goldens); the five
   // adapter-owned C4l types mirror the `../nested-seeds.ts` additions
   // (`batch_response_tests.rs`, `schema_migration_*_tests.rs` literals).
-  'ReplRepoInfo',
+  'ReplRepoInfo', 'ReplTableInfo',
   'BatchResponse', 'SchemaMigrationSubmission', 'SchemaMigrationMetadata', 'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp',
   'InsertConflict', // round numeric-fktsgen: target is the Vec<IdPath> widening.
 ]);

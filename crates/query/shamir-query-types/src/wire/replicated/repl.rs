@@ -103,6 +103,13 @@ pub enum ReplRequest {
     },
 }
 
+/// One source table and the incarnation a follower of it takes its rows from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplTableInfo {
+    pub table: String,
+    pub incarnation: [u8; 16],
+}
+
 /// Per-repo advertisement in a [`ReplResponse::Hello`] reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplRepoInfo {
@@ -131,6 +138,11 @@ pub struct ReplRepoInfo {
     /// Named publications visible in full to this caller. Missing on older peers.
     #[serde(default)]
     pub publications: Vec<crate::admin::CreatePublicationOp>,
+    /// The repo's tables, listed before [`Self::current_version`] was read:
+    /// a follower holding everything through that version and recording
+    /// nothing about a table records these. Empty from older peers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<ReplTableInfo>,
 }
 
 /// Privileged replication reply. Every variant carries `leader_epoch`

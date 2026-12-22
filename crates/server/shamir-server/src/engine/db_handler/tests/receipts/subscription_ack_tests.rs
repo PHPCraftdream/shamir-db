@@ -65,6 +65,7 @@ async fn subscribe_batch(db: &ShamirDb) -> BatchRequest {
 
 fn subscribe_op() -> SubscribeOp {
     SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef {
                 repo: "main".into(),

@@ -7,6 +7,7 @@ use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{RecordKey, Store};
 
 use crate::meta::{MetaEnvelope, MetaKey};
+use crate::tx::commit::core::RepoCore;
 
 /// `(table, source incarnation, replica incarnation it was taken into)`.
 type Row = (String, [u8; 16], Option<[u8; 16]>);
@@ -49,13 +50,17 @@ impl TableSources {
             }
         }
         for (table, source) in event {
-            let binding = (*source, replica(table));
-            if self.by_table.get(table) != Some(&binding) {
-                self.by_table.insert(table.clone(), binding);
-                self.changed = true;
-            }
+            self.bind(table, *source, replica(table));
         }
         Ok(())
+    }
+
+    fn bind(&mut self, table: &str, source: [u8; 16], replica: Option<[u8; 16]>) {
+        let binding = (source, replica);
+        if self.by_table.get(table) != Some(&binding) {
+            self.by_table.insert(table.to_owned(), binding);
+            self.changed = true;
+        }
     }
 
     pub(super) async fn save(&self, store: &Arc<dyn Store>) -> DbResult<()> {
@@ -74,6 +79,52 @@ impl TableSources {
         store.set(key(), bytes.into()).await?;
         store.flush().await
     }
+}
+
+/// Records, in a seed image before it is published, the source tables its
+/// rows were copied from: each replica table follows that one.
+pub async fn record_seeded_sources(
+    info: &Arc<dyn Store>,
+    sources: &[(String, [u8; 16])],
+    replica: impl Fn(&str) -> Option<[u8; 16]>,
+) -> DbResult<()> {
+    let mut followed = TableSources::load(info).await?;
+    for (table, source) in sources {
+        followed.bind(table, *source, replica(table));
+    }
+    followed.save(info).await
+}
+
+/// Records, for the replica tables nothing is recorded about, the source
+/// table each follows. The caller knows the replica holds nothing older than
+/// those source tables.
+pub async fn follow_source_tables(repo: &RepoCore, sources: &[(String, [u8; 16])]) -> DbResult<()> {
+    // The same admissions as an apply.
+    let _admission_lease = repo.commit_admission().try_acquire().map_err(|_| {
+        DbError::Conflict("commit admission closed; follower record refused".to_string())
+    })?;
+    let _permit = repo
+        .write_domain()
+        .admit()
+        .await
+        .map_err(|error| DbError::Internal(error.to_string()))?;
+    let _marker = repo.marker_write_mutex().lock().await;
+    let info = repo.tx_info_store().await?;
+    let mut followed = TableSources::load(&info).await?;
+    for (table, source) in sources {
+        if !repo.has_table(table) {
+            continue;
+        }
+        let replica = repo.table_incarnation(table).map(|id| id.0);
+        if followed
+            .by_table
+            .get(table)
+            .is_none_or(|(_, into)| *into != replica)
+        {
+            followed.bind(table, *source, replica);
+        }
+    }
+    followed.save(&info).await
 }
 
 fn key() -> RecordKey {
