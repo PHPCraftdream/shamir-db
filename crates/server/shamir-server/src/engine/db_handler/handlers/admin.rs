@@ -17,6 +17,7 @@ use shamir_query_types::auth::SecretString;
 use shamir_query_types::batch::BatchTreeVisitor;
 use shamir_query_types::hmac as canon;
 use shamir_query_types::wire::ActiveKeysChoice;
+use shamir_server_security::background::JobKind;
 
 use crate::tables_registry::TablesRegistry;
 use crate::user_directory::FjallUserDirectory;
@@ -25,6 +26,7 @@ use shamir_server_security::user_directory::{
 };
 
 use crate::db_handler::handler::{session_actor, DbResponse};
+use crate::engine::db_handler::activity::server_busy_response;
 
 /// Optional admin glue — supplied by the boot path so admin ops that
 /// require server-side state (the SCRAM user directory + KDF cost
@@ -298,10 +300,16 @@ pub(crate) async fn set_superuser(
     // The write fsyncs and ends the sessions it revokes: off the async worker.
     let user_dir = Arc::clone(&admin.user_dir);
     let target = user.clone();
-    let written = tokio::task::spawn_blocking(move || {
+    let Some(job) = user_dir
+        .background_jobs()
+        .try_start(JobKind::DirectoryWrite)
+    else {
+        return server_busy_response();
+    };
+    let written = tokio::task::spawn_blocking(job.cover_blocking(move || {
         let _maintenance = maintenance;
         user_dir.set_superuser(&target, on, now_ns)
-    })
+    }))
     .await;
     let Ok(written) = written else {
         return crate::db_handler::db_error_response("internal_error", "set_superuser failed");
@@ -397,10 +405,16 @@ pub(crate) async fn set_replicator(
     };
     let user_dir = Arc::clone(&admin.user_dir);
     let target = user.clone();
-    let written = tokio::task::spawn_blocking(move || {
+    let Some(job) = user_dir
+        .background_jobs()
+        .try_start(JobKind::DirectoryWrite)
+    else {
+        return server_busy_response();
+    };
+    let written = tokio::task::spawn_blocking(job.cover_blocking(move || {
         let _maintenance = maintenance;
         user_dir.set_replicator(&target, on, now_ns)
-    })
+    }))
     .await;
     let Ok(written) = written else {
         return crate::db_handler::db_error_response("internal_error", "set_replicator failed");
@@ -589,7 +603,13 @@ pub(crate) async fn change_password_verify(
     let username = session.username.clone();
     let audit = audit.filter(|_| initial).cloned();
     let origin = audit_origin(session);
-    let written = tokio::task::spawn_blocking(move || {
+    let Some(job) = user_dir
+        .background_jobs()
+        .try_start(JobKind::DirectoryWrite)
+    else {
+        return server_busy_response();
+    };
+    let written = tokio::task::spawn_blocking(job.cover_blocking(move || {
         let _maintenance = maintenance;
         let written = if initial {
             user_dir.set_initial_password(&username, apply, active_keys, now_ns)
@@ -602,7 +622,7 @@ pub(crate) async fn change_password_verify(
             audit_initial_password(&audit, origin, username, now_ns);
         }
         written
-    })
+    }))
     .await;
     let Ok(written) = written else {
         return crate::db_handler::db_error_response(

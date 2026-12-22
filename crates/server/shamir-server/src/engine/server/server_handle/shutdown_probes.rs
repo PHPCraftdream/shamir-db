@@ -404,3 +404,26 @@ pub(crate) fn last_rollback_summary() -> String {
         .clone()
         .unwrap_or_else(|| "no rollback summary was recorded".to_owned())
 }
+
+/// One-shot probe fired once shutdown closed the job registry, immediately
+/// before it waits for the running jobs.
+#[cfg(test)]
+static BACKGROUND_JOBS_WAIT_PROBE: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn arm_background_jobs_wait_probe(probe: impl FnOnce() + Send + 'static) {
+    *BACKGROUND_JOBS_WAIT_PROBE
+        .lock()
+        .expect("background jobs wait probe") = Some(Box::new(probe));
+}
+
+#[cfg(test)]
+pub(in crate::engine::server) fn fire_background_jobs_wait_probe() {
+    let probe = BACKGROUND_JOBS_WAIT_PROBE
+        .lock()
+        .expect("background jobs wait probe")
+        .take();
+    if let Some(probe) = probe {
+        probe();
+    }
+}

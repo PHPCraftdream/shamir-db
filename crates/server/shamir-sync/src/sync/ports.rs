@@ -13,6 +13,7 @@ use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::admin::UserDirectory as _;
 use shamir_db::{PortError, PrincipalInfo, PrincipalResolver, UserAdminPort};
+use shamir_server_security::background::JobKind;
 
 use shamir_server_security::user_directory::{
     derive_scram_record_gated, ScramDerivationError, ScramDerivationGate,
@@ -68,13 +69,18 @@ impl DirectoryPorts {
 impl DirectoryPorts {
     /// Run a directory write on a blocking thread: it fsyncs, and it ends the
     /// sessions it revokes before returning, so a dropped request cannot split
-    /// the two.
+    /// the two. Shutdown waits for the thread; once it began, the write is
+    /// refused.
     async fn write<T: Send + 'static>(
         &self,
         op: impl FnOnce(&FjallUserDirectory) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, PortError> {
         let dir = Arc::clone(&self.dir);
-        tokio::task::spawn_blocking(move || op(&dir))
+        let job = dir
+            .background_jobs()
+            .try_start(JobKind::DirectoryWrite)
+            .ok_or_else(|| PortError::server_busy("the server is shutting down"))?;
+        tokio::task::spawn_blocking(job.cover_blocking(move || op(&dir)))
             .await
             .map_err(|error| PortError::other(error.to_string()))?
             .map_err(|error| match error {

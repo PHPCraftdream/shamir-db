@@ -7,6 +7,7 @@ use shamir_db::engine::table::TableManager;
 use shamir_db::query::batch::BatchError;
 use shamir_db::query::read::{At, Pagination, QueryResult, ReadQuery, Temporal};
 use shamir_query_types::wire::CursorId;
+use shamir_server_security::background::JobKind;
 use shamir_types::types::common::{new_map, TMap};
 
 use crate::byte_budget::stash_serialized_response;
@@ -130,7 +131,9 @@ impl ShamirDbHandler {
         let activity = activity.cloned();
         // This owned cleanup task is deliberately detached on request cancellation;
         // dropping the request's JoinHandle must not strand a claimed cursor.
-        let cleanup = tokio::spawn(async move {
+        // Shutdown waits for it through the job registry.
+        let job = self.background_jobs.start_cleanup(JobKind::CursorCleanup);
+        let cleanup = tokio::spawn(job.cover(async move {
             let _state = cursor.state().lock().await;
             #[cfg(test)]
             registry.pause_before_remove(id).await;
@@ -140,7 +143,7 @@ impl ShamirDbHandler {
                 Some(activity) => registry.remove_activity_identity(id, &activity).is_some(),
                 None => registry.remove_identity(id, &cursor).is_some(),
             }
-        });
+        }));
         cleanup.await.unwrap_or(false)
     }
 

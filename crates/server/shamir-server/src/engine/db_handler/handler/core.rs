@@ -83,6 +83,7 @@ use shamir_db::ShamirDb;
 use shamir_query_types::hmac as canon;
 use shamir_query_types::wire::preflight::DecodedRequest;
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
+use shamir_server_security::background::BackgroundJobs;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
@@ -257,6 +258,9 @@ pub struct ShamirDbHandler {
     // the response byte budget is unbounded or reserves zero bytes.
     owned_mutation_slots: Arc<Semaphore>,
     owned_mutation_tasks: Arc<MutationTasks>,
+    /// The registry shutdown waits on for detached cleanups; the user
+    /// directory's when the handler has one.
+    pub(in crate::engine::db_handler) background_jobs: Arc<BackgroundJobs>,
     /// R4b-3 — per-server cancellation outcome counters (one fixed slot
     /// per `CancelOutcome`), backing the `shamir_cancellations_total`
     /// family. Shared across all clones of the handler (`Arc`).
@@ -364,6 +368,7 @@ impl ShamirDbHandler {
                 shamir_tunables::instance_defaults::CONN_MAX_IN_FLIGHT,
             )),
             owned_mutation_tasks: Arc::new(MutationTasks::new()),
+            background_jobs: Arc::default(),
             online_export: None,
             operator_boot: None,
             auth_key_challenges: Arc::new(AuthKeyEnrollmentChallenges::new()),
@@ -382,6 +387,7 @@ impl ShamirDbHandler {
     /// Construct a handler with admin (SCRAM user-creation) support.
     pub fn with_admin(db: Arc<ShamirDb>, admin: AdminGlue) -> Self {
         db.require_admin_for_migration_functions();
+        let background_jobs = Arc::clone(admin.user_dir.background_jobs());
         Self {
             db,
             audit: None,
@@ -410,6 +416,7 @@ impl ShamirDbHandler {
                 shamir_tunables::instance_defaults::CONN_MAX_IN_FLIGHT,
             )),
             owned_mutation_tasks: Arc::new(MutationTasks::new()),
+            background_jobs,
             online_export: None,
             operator_boot: None,
             auth_key_challenges: Arc::new(AuthKeyEnrollmentChallenges::new()),

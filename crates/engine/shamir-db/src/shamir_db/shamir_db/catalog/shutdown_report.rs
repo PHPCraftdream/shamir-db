@@ -32,6 +32,9 @@ pub enum ShutdownWaitStage {
     /// The periodic meta-snapshot task did not stop within its bound (its
     /// `server_meta` store handle may still be held).
     MetaSnapshotJoin,
+    /// A detached background job (derivation, backup, directory write,
+    /// cleanup) was still running; the report entry names the kinds.
+    BackgroundJobsDrain,
 }
 
 impl ShutdownWaitStage {
@@ -48,6 +51,7 @@ impl ShutdownWaitStage {
             Self::HttpLoginWorkerDrain => "http login worker drain",
             Self::HttpAuditConsumerDrain => "http login audit consumer drain",
             Self::MetaSnapshotJoin => "meta snapshot join",
+            Self::BackgroundJobsDrain => "background jobs drain",
         }
     }
 }

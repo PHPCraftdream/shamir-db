@@ -1,6 +1,7 @@
 //! Tests for the four key-administration wire operations.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use shamir_connect::common::credential::{
     build_auth_key_enrollment_transcript, HolderSigner, UserPublicKey,
@@ -880,6 +881,46 @@ fn key_commits_wait_for_a_blocking_thread() {
         assert!(futures_util::poll!(revoke.as_mut()).is_pending());
         release.send(()).expect("release");
         assert!(matches!(revoke.await, DbResponse::AuthKeyRevoked { .. }));
+        blocker.await.expect("blocker").expect("released");
+    });
+}
+
+/// A dropped request leaves its commit running, so it stays counted for
+/// shutdown until the blocking job ends.
+#[test]
+fn a_dropped_key_commit_is_counted_until_its_thread_ends() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let env = open_env();
+        let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
+        let session = fresh_session(&env, alice_id, "alice", false);
+        let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
+        let (challenge_id, message) = begin_for(&env, &session, &keypair);
+        let signature = keypair.sign(&message).to_vec();
+        let jobs = Arc::clone(env.user_dir.background_jobs());
+
+        let (release, parked) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || parked.recv());
+        let mut add = Box::pin(add_auth_key(
+            ctx(&env, &session),
+            None,
+            None,
+            challenge_id,
+            keypair.public_bytes().to_vec(),
+            signature,
+        ));
+        assert!(futures_util::poll!(add.as_mut()).is_pending());
+        drop(add);
+        assert_eq!(jobs.live(), 1);
+
+        release.send(()).expect("release");
+        jobs.settle(tokio::time::Instant::now() + Duration::from_secs(120))
+            .await
+            .expect("the commit ends");
         blocker.await.expect("blocker").expect("released");
     });
 }
