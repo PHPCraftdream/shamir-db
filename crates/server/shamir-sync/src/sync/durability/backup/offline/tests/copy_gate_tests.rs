@@ -304,6 +304,35 @@ fn streamed_copy_preserves_source_permissions() {
     }
 }
 
+/// A copy made by root must not hand out root's account: set-uid, set-gid and
+/// sticky stay behind.
+#[cfg(unix)]
+#[test]
+fn a_streamed_copy_drops_set_uid_set_gid_and_sticky() {
+    let root = TempDir::new().expect("temp root");
+    let src = root.path().join("src");
+    let dst = root.path().join("dst");
+    fs::create_dir_all(&src).expect("create source dir");
+    fs::create_dir_all(&dst).expect("create destination dir");
+    let cases = [("setuid", 0o4755), ("setgid", 0o2750), ("sticky", 0o1700)];
+    for (name, mode) in cases {
+        let path = src.join(name);
+        fs::write(&path, name.as_bytes()).expect("write source file");
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("set source mode");
+    }
+    let (mut bytes, mut files) = (0u64, 0u64);
+    copy_dir_recursive(&src, &dst, &mut bytes, &mut files, false, true, None)
+        .expect("the backup-path copy succeeds");
+    for (name, mode) in cases {
+        let copied = fs::metadata(dst.join(name))
+            .expect("copied file metadata")
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(copied, mode & 0o777, "{name}");
+    }
+}
+
 /// Kills the mutant that drops the restore walk's non-Unicode-name refusal: a
 /// name that is not valid Unicode is rejected by both verifiers and could alias
 /// a listed entry through the ledger's lossy relative form, so the restore walk

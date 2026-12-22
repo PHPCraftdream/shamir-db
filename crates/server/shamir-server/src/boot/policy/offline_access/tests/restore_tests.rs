@@ -1,6 +1,8 @@
 //! What a restore leaves in the server audit log, and what it refuses to open.
 
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -150,4 +152,33 @@ fn a_lock_that_is_not_a_regular_file_refuses_the_restore() {
         .expect("mkfifo")
         .success());
     refused("fifo");
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).expect("metadata").permissions().mode() & 0o7777
+}
+
+/// A snapshot and restored data hold the server's secrets, and no copy of a
+/// file keeps set-uid, whenever the snapshot was taken.
+#[cfg(unix)]
+#[test]
+fn snapshots_and_restored_data_are_their_owners_alone_without_set_uid() {
+    let set_uid = || fs::Permissions::from_mode(0o4755);
+    let temp = source(0);
+    let tool = temp.path().join("data").join("tool");
+    fs::write(&tool, b"#!").expect("file");
+    fs::set_permissions(&tool, set_uid()).expect("chmod");
+
+    let from = snapshot(temp.path());
+    assert_eq!(mode(&from) & 0o077, 0);
+    assert_eq!(mode(&from.join("tool")), 0o755);
+
+    // As in a snapshot taken before copies dropped the bit.
+    fs::set_permissions(from.join("tool"), set_uid()).expect("chmod");
+    let data = temp.path().join("restored");
+    restore_with_record(&from, &data, true).expect("restore");
+
+    assert_eq!(mode(&data) & 0o077, 0);
+    assert_eq!(mode(&data.join("tool")), 0o755);
 }

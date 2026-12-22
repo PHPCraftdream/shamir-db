@@ -1,4 +1,6 @@
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use sha2::{Digest, Sha256};
 use shamir_sync::format_stamp::{check_data_dir, EpochPolicy, IgnoreSet, StampMode, StampOutcome};
@@ -209,4 +211,22 @@ fn prepared_stage_with_sidecar_passes_format_stamp_gate() {
     explicit_stage
         .discard()
         .expect("discard explicit-epoch stage");
+}
+
+/// The stage is published as the data directory.
+#[cfg(unix)]
+#[test]
+fn a_stage_can_be_entered_by_its_owner_only() {
+    let parent = tempfile::tempdir().expect("tempdir");
+    let target = parent.path().join("data");
+    let _lock = ImportLock::acquire(&target).expect("target lock");
+
+    let stage = ImportStage::prepare(&target).expect("stage");
+
+    let mode = fs::metadata(stage.path())
+        .expect("stage")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
+    stage.discard().expect("discard");
 }

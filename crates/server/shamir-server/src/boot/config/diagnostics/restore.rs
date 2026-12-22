@@ -1,17 +1,25 @@
 //! Server-facing restore: a read-only liveness probe before the swap, the
-//! server audit entry after it.
+//! server audit entry after it. Restored data of an older format keeps the
+//! entry pending until `format-migrate` or the first start writes it.
 
 pub use shamir_sync::restore::*;
 
-use std::io::ErrorKind;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use shamir_connect::common::time::UnixNanos;
 use shamir_sync::durability::maintenance_lock::open_to_probe;
 use shamir_sync::format_stamp::{inspect_gate, EpochPolicy, StampError};
 
 use crate::offline_access::{AuditRecordError, OfflineAudit};
+
+/// Where a pending entry waits, at the top of the data directory.
+pub const PENDING_AUDIT_FILE: &str = ".shamir_restore_audit";
+
+/// The most a pending entry takes.
+const PENDING_LIMIT: u64 = 4096;
 
 /// Why a completed restore is not in the server's audit log. The restored data
 /// is in place all the same, and its log is as the snapshot had it.
@@ -20,12 +28,22 @@ pub enum RestoreRecordError {
     /// The snapshot has no `server_meta/`.
     #[error("the snapshot holds no server metadata, so there is no audit chain key")]
     NoServerMeta,
-    /// The restored directory could not be locked.
-    #[error("data directory lock: {0}")]
-    Lock(#[from] std::io::Error),
+    /// The restored directory could not be locked, or the pending entry not
+    /// read or written.
+    #[error("data directory: {0}")]
+    Io(#[from] std::io::Error),
+    /// The restored data is of an older format; the entry is pending.
+    #[error(
+        "the restored data is of an older format: `format-migrate` or the first start writes \
+         the entry ({0})"
+    )]
+    Deferred(#[source] StampError),
     /// This binary must not write the restored directory's format.
     #[error("data directory format: {0}")]
     Format(#[from] StampError),
+    /// The pending entry does not decode.
+    #[error("pending entry: {0}")]
+    Pending(#[from] rmp_serde::decode::Error),
     /// The system clock could not produce a timestamp.
     #[error("system clock unavailable")]
     Clock,
@@ -34,12 +52,12 @@ pub enum RestoreRecordError {
     Audit(#[from] AuditRecordError),
 }
 
-/// Details of the server audit entry.
-#[derive(Serialize)]
-struct RestoreDetails<'a> {
-    snapshot: &'a str,
-    files_restored: u64,
-    users_quarantined: usize,
+/// Details of the server audit entry of one restore.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PendingRestoreAudit {
+    pub snapshot: String,
+    pub files_restored: u64,
+    pub users_quarantined: u64,
 }
 
 /// Restore `from` into `data_dir` with a read-only liveness probe unless forced.
@@ -60,34 +78,108 @@ pub fn restore_with_record(
     data_dir: &Path,
     force: bool,
 ) -> Result<(RestoreReport, Option<RestoreRecordError>), RestoreError> {
+    restore_under(from, data_dir, force, &EpochPolicy::compiled())
+}
+
+/// [`restore_with_record`] by a binary whose format epochs are `policy`.
+pub(crate) fn restore_under(
+    from: &Path,
+    data_dir: &Path,
+    force: bool,
+    policy: &EpochPolicy,
+) -> Result<(RestoreReport, Option<RestoreRecordError>), RestoreError> {
     let report = restore_with_probe(from, data_dir, force, probe_target_stopped_read_only)?;
     // After the swap: the entry continues the chain of the restored log. A
     // failure cannot undo the restore, so it is reported instead.
-    let unrecorded = record(from, data_dir, &report).err();
+    let unrecorded = record(from, data_dir, &report, policy).err();
     Ok((report, unrecorded))
 }
 
 /// Chains a `restore` entry to the restored audit log. A log that does not
 /// verify is left untouched: an entry would not mend it, and the server
 /// refuses to start on it.
-fn record(from: &Path, data_dir: &Path, report: &RestoreReport) -> Result<(), RestoreRecordError> {
+fn record(
+    from: &Path,
+    data_dir: &Path,
+    report: &RestoreReport,
+    policy: &EpochPolicy,
+) -> Result<(), RestoreRecordError> {
     if !data_dir.join("server_meta").is_dir() {
         return Err(RestoreRecordError::NoServerMeta);
     }
     let _lock = crate::maintenance_lock::acquire(data_dir)?;
-    inspect_gate(data_dir, &EpochPolicy::compiled())?;
+    // One the snapshot brought along belongs to an earlier restore.
+    let marker = data_dir.join(PENDING_AUDIT_FILE);
+    remove_if_present(&marker)?;
+    let entry = PendingRestoreAudit {
+        snapshot: from
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        files_restored: report.files_restored,
+        users_quarantined: report.users_invalidated as u64,
+    };
+    match append(data_dir, &entry, policy) {
+        Err(RestoreRecordError::Format(
+            older @ (StampError::OlderEpoch { .. } | StampError::AbsentOlderBase { .. }),
+        )) => {
+            write_pending(&marker, &entry)?;
+            Err(RestoreRecordError::Deferred(older))
+        }
+        other => other,
+    }
+}
+
+/// Writes the entry a restore left pending, if any. The caller holds the
+/// data-directory lock and no store of `server_meta/` or the audit log.
+pub(crate) fn record_pending(
+    data_dir: &Path,
+    policy: &EpochPolicy,
+) -> Result<bool, RestoreRecordError> {
+    let marker = data_dir.join(PENDING_AUDIT_FILE);
+    let file = match open_to_probe(&marker) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(PENDING_LIMIT).read_to_end(&mut bytes)?;
+    append(data_dir, &rmp_serde::from_slice(&bytes)?, policy)?;
+    remove_if_present(&marker)?;
+    Ok(true)
+}
+
+fn append(
+    data_dir: &Path,
+    entry: &PendingRestoreAudit,
+    policy: &EpochPolicy,
+) -> Result<(), RestoreRecordError> {
+    inspect_gate(data_dir, policy)?;
     let now_ns = UnixNanos::try_now().map_err(|_| RestoreRecordError::Clock)?;
     let Some(audit) = OfflineAudit::open_in(data_dir)? else {
         return Err(RestoreRecordError::NoServerMeta);
     };
-    let snapshot = from.file_name().unwrap_or_default().to_string_lossy();
-    let details = RestoreDetails {
-        snapshot: &snapshot,
-        files_restored: report.files_restored,
-        users_quarantined: report.users_invalidated,
-    };
-    audit.append("restore", "", &details, now_ns.0)?;
+    audit.append("restore", "", entry, now_ns.0)?;
     Ok(())
+}
+
+fn write_pending(marker: &Path, entry: &PendingRestoreAudit) -> Result<(), RestoreRecordError> {
+    let bytes = rmp_serde::to_vec_named(entry).map_err(AuditRecordError::from)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Probe server lock artifacts using read-only handles; never initialize

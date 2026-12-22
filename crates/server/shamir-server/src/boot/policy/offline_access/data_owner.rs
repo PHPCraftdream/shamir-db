@@ -1,14 +1,23 @@
 //! Unix: root's rights are given up before anything in the data directory is
 //! opened. Its owner controls every name in it, so whatever root did there by
 //! name, that account could redirect.
+//!
+//! The path is walked once. Who to work as follows from that walk: every
+//! directory above the data must be root's or that account's, and the command
+//! gets the link-free path, so nobody else can change where it leads.
 
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{lchown, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::ptr;
 
 use super::access::{has_entries, AccessError, DataUse, OfflineAccess};
+
+/// The most links one walk follows.
+const MAX_LINKS: usize = 40;
 
 /// A `(uid, gid)` other than root's.
 pub(super) type Account = (u32, u32);
@@ -40,14 +49,119 @@ impl Owned {
     fn account(self) -> Option<Account> {
         (self.uid != 0).then_some((self.uid, self.gid))
     }
+
+    fn roots_alone(self) -> bool {
+        self.uid == 0 && !self.open_to_others()
+    }
+}
+
+/// One walk of a path.
+#[derive(Debug)]
+pub(super) struct Walk {
+    /// Absolute and without links.
+    pub(super) path: PathBuf,
+    /// The directories of `path` that exist, from `/` down.
+    pub(super) dirs: Vec<Owned>,
+    /// Each followed link, with the directories it was found through.
+    pub(super) links: Vec<(PathBuf, Vec<Owned>)>,
+    /// What `path` itself is.
+    pub(super) end: End,
+}
+
+/// What a walked path leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum End {
+    Dir,
+    File,
+    Missing,
+}
+
+impl Walk {
+    /// The directories above the data.
+    fn above(&self) -> &[Owned] {
+        match self.end {
+            End::Dir => &self.dirs[..self.dirs.len() - 1],
+            End::File | End::Missing => &self.dirs,
+        }
+    }
+}
+
+fn names(path: &Path) -> impl DoubleEndedIterator<Item = OsString> + '_ {
+    path.components().filter_map(|part| match part {
+        Component::Normal(name) => Some(name.to_os_string()),
+        Component::ParentDir => Some(OsString::from("..")),
+        _ => None,
+    })
+}
+
+/// Looks `path` up component by component, keeping what it passed through.
+pub(super) fn walk(path: &Path) -> Result<Walk, AccessError> {
+    let absolute = std::path::absolute(path).map_err(denied(path))?;
+    let mut rest: VecDeque<OsString> = names(&absolute).collect();
+    let mut walk = Walk {
+        path: PathBuf::from("/"),
+        dirs: vec![owned(Path::new("/"))?],
+        links: Vec::new(),
+        end: End::Dir,
+    };
+    while let Some(name) = rest.pop_front() {
+        let up = name == OsStr::new("..");
+        if walk.end != End::Dir {
+            // Only names that are still to be created may follow.
+            if walk.end == End::File || up {
+                return Err(denied(path)(io::Error::from(ErrorKind::NotFound)));
+            }
+            walk.path.push(name);
+            continue;
+        }
+        if up {
+            if walk.dirs.len() > 1 {
+                walk.dirs.pop();
+                walk.path.pop();
+            }
+            continue;
+        }
+        let next = walk.path.join(&name);
+        match entry(&next)? {
+            Some(meta) if meta.is_symlink() => {
+                if walk.links.len() == MAX_LINKS {
+                    return Err(AccessError::Link(next));
+                }
+                let target = fs::read_link(&next).map_err(denied(&next))?;
+                walk.links.push((next, walk.dirs.clone()));
+                if target.is_absolute() {
+                    walk.path = PathBuf::from("/");
+                    walk.dirs.truncate(1);
+                }
+                for name in names(&target).rev() {
+                    rest.push_front(name);
+                }
+            }
+            Some(meta) => {
+                walk.path = next;
+                if meta.is_dir() {
+                    walk.dirs.push((&meta).into());
+                } else {
+                    walk.end = End::File;
+                }
+            }
+            None => {
+                walk.path = next;
+                walk.end = End::Missing;
+            }
+        }
+    }
+    Ok(walk)
 }
 
 /// The `(uid, gid)` of `users/`, which the work runs as. `None` only when the
-/// data is root's own and nobody else can change it.
+/// data is root's own and nobody else can change it: the directory, `users/`,
+/// `server_meta/` and every other directory in it.
 pub(super) fn choose_owner(
     data_dir: Owned,
     users: Owned,
     server_meta: Owned,
+    others: &[Owned],
 ) -> Result<Option<Account>, AccessError> {
     if users.uid != 0 {
         if data_dir.uid != 0 && data_dir.uid != users.uid {
@@ -57,22 +171,25 @@ pub(super) fn choose_owner(
         }
         return Ok(Some((users.uid, users.gid)));
     }
-    if [data_dir, users, server_meta]
+    let mut all = [data_dir, users, server_meta]
         .into_iter()
-        .any(|dir| dir.uid != 0 || dir.open_to_others())
-    {
+        .chain(others.iter().copied());
+    if !all.all(Owned::roots_alone) {
         return Err(AccessError::Ownership(
-            "users/ belongs to root, but the data is not root's alone",
+            "the data belongs to root, but not all of it is root's alone",
         ));
     }
     Ok(None)
 }
 
-/// The account that can rename what lies below the last of `chain`, the
-/// directories from `/` down; `None`: only root can.
-pub(super) fn holder(chain: &[Owned]) -> Result<Option<Account>, AccessError> {
+/// The account that can rename what lies in the last of `chain`, the
+/// directories from `/` down; `None`: only root can. With `new_names` the
+/// command creates entries in the last one.
+pub(super) fn holder(chain: &[Owned], new_names: bool) -> Result<Option<Account>, AccessError> {
     let mut holder: Option<Account> = None;
     for (depth, dir) in chain.iter().enumerate() {
+        // A sticky directory protects the entries already in it only.
+        let creating_here = new_names && depth + 1 == chain.len();
         if let Some((uid, gid)) = dir.account() {
             if holder.is_some_and(|(held, _)| held != uid) {
                 return Err(AccessError::Ownership(
@@ -80,14 +197,29 @@ pub(super) fn holder(chain: &[Owned]) -> Result<Option<Account>, AccessError> {
                 ));
             }
             holder = Some((uid, gid));
-        } else if dir.open_to_others() && (depth + 1 == chain.len() || dir.mode & 0o1000 == 0) {
-            // A sticky directory protects the entries already in it only.
+        } else if dir.open_to_others() && (creating_here || dir.mode & 0o1000 == 0) {
             return Err(AccessError::Ownership(
                 "others can create or rename entries on the way to the data",
             ));
         }
     }
     Ok(holder)
+}
+
+/// Every directory of `chain` must be root's or `work_as`'s.
+pub(super) fn only(
+    work_as: Option<Account>,
+    chain: &[Owned],
+    new_names: bool,
+) -> Result<(), AccessError> {
+    match holder(chain, new_names)? {
+        Some((uid, _)) if work_as.map(|account| account.0) != Some(uid) => {
+            Err(AccessError::Ownership(
+                "a directory above the data belongs to another account than the data",
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Whom a swapped-in data directory is built by, and whom it is handed to,
@@ -114,43 +246,6 @@ fn owned(path: &Path) -> Result<Owned, AccessError> {
     Ok((&meta).into())
 }
 
-/// `dir`, resolved, and everything above it, from `/` down.
-fn chain(dir: &Path) -> Result<Vec<Owned>, AccessError> {
-    let mut chain = dir.ancestors().map(owned).collect::<Result<Vec<_>, _>>()?;
-    chain.reverse();
-    Ok(chain)
-}
-
-/// The nearest directory of `path` that exists, resolved.
-fn nearest_existing(path: &Path) -> Result<PathBuf, AccessError> {
-    let absolute = std::path::absolute(path).map_err(denied(path))?;
-    let existing = absolute.ancestors().find(|p| p.exists());
-    fs::canonicalize(existing.unwrap_or(Path::new("/"))).map_err(denied(path))
-}
-
-/// Root follows a link on the way only if nobody but the account it is about
-/// to become could have put it there.
-fn refuse_planted_links(path: &Path, work_as: Option<Account>) -> Result<(), AccessError> {
-    let absolute = std::path::absolute(path).map_err(denied(path))?;
-    for entry in absolute.ancestors() {
-        if !fs::symlink_metadata(entry).is_ok_and(|meta| meta.is_symlink()) {
-            continue;
-        }
-        let Some(parent) = entry.parent() else {
-            continue;
-        };
-        let parent = fs::canonicalize(parent).map_err(denied(parent))?;
-        let planted = match holder(&chain(&parent)?) {
-            Ok(by) => by.is_some_and(|(uid, _)| work_as.map(|account| account.0) != Some(uid)),
-            Err(_) => true,
-        };
-        if planted {
-            return Err(AccessError::Link(entry.to_path_buf()));
-        }
-    }
-    Ok(())
-}
-
 /// The metadata of an entry that need not exist, without following it.
 fn entry(path: &Path) -> Result<Option<Metadata>, AccessError> {
     match fs::symlink_metadata(path) {
@@ -160,54 +255,49 @@ fn entry(path: &Path) -> Result<Option<Metadata>, AccessError> {
     }
 }
 
-/// Whose an existing data directory is.
-fn data_account(dir: &Path) -> Result<Option<Account>, AccessError> {
-    let users = entry(&dir.join("users"))?.and_then(|meta| Owned::from(&meta).account());
-    Ok(users.or(owned(dir)?.account()))
-}
-
-/// The account to work inside the existing data directory `root` as.
-fn inside_account(root: &Path) -> Result<Option<Account>, AccessError> {
-    let dir = owned(root)?;
-    let users_path = root.join("users");
-    if let Some(users) = entry(&users_path)? {
-        if users.is_symlink() {
-            return Err(AccessError::Link(users_path));
-        }
-        let meta_path = root.join("server_meta");
-        let server_meta = match entry(&meta_path)? {
-            Some(_) => owned(&meta_path)?,
-            None => dir,
-        };
-        return choose_owner(dir, (&users).into(), server_meta);
-    }
-    if let Some(account) = dir.account() {
-        return Ok(Some(account));
-    }
-    let mut shared = dir.open_to_others();
+/// Every directory directly in `root`; links are not directories.
+fn child_dirs(root: &Path) -> Result<Vec<Owned>, AccessError> {
+    let mut dirs = Vec::new();
     for child in fs::read_dir(root).map_err(denied(root))? {
         let path = child.map_err(denied(root))?.path();
         let meta = fs::symlink_metadata(&path).map_err(denied(&path))?;
-        let child = Owned::from(&meta);
-        shared |= meta.is_dir() && (child.uid != 0 || child.open_to_others());
+        if meta.is_dir() {
+            dirs.push((&meta).into());
+        }
     }
-    if shared {
-        return Err(AccessError::Ownership(
-            "the data directory belongs to root, but the data is not root's alone",
-        ));
-    }
-    Ok(None)
+    Ok(dirs)
 }
 
-/// Root keeps root for existing data only if no one else can swap it away.
-/// The directory itself ends the chain: a sticky parent protects it.
-fn require_roots_path(root: &Path) -> Result<(), AccessError> {
-    match holder(&chain(root)?)? {
-        None => Ok(()),
-        Some(_) => Err(AccessError::Ownership(
-            "the data is root's, but a directory above it is not",
-        )),
+/// Whose an existing data directory is.
+fn data_account(root: &Path, dir: Owned) -> Result<Option<Account>, AccessError> {
+    let users = entry(&root.join("users"))?.and_then(|meta| Owned::from(&meta).account());
+    Ok(users.or(dir.account()))
+}
+
+/// The account to work inside the existing data directory `root` as.
+fn inside_account(root: &Path, dir: Owned) -> Result<Option<Account>, AccessError> {
+    let users_path = root.join("users");
+    let Some(users) = entry(&users_path)? else {
+        return match dir.account() {
+            Some(account) => Ok(Some(account)),
+            None => choose_owner(dir, dir, dir, &child_dirs(root)?),
+        };
+    };
+    if users.is_symlink() {
+        return Err(AccessError::Link(users_path));
     }
+    let meta_path = root.join("server_meta");
+    let server_meta = match entry(&meta_path)? {
+        Some(_) => owned(&meta_path)?,
+        None => dir,
+    };
+    // Only a root-owned `users/` needs the look at everything else.
+    let others = if users.uid() == 0 {
+        child_dirs(root)?
+    } else {
+        Vec::new()
+    };
+    choose_owner(dir, (&users).into(), server_meta, &others)
 }
 
 pub(super) fn enter(data_use: DataUse<'_>) -> Result<OfflineAccess, AccessError> {
@@ -223,93 +313,90 @@ pub(super) fn enter_as(
 ) -> Result<OfflineAccess, AccessError> {
     let mut access = OfflineAccess::default();
     // Only root can take another identity; anyone else has nothing to give up.
-    let (path, work_as) = match data_use {
+    if euid != 0 {
+        if let DataUse::Existing(data_dir) = data_use {
+            let root = fs::canonicalize(data_dir).map_err(missing(data_dir, data_dir))?;
+            require_server_data(&root, data_dir)?;
+            access.path = Some(root);
+        }
+        return Ok(access);
+    }
+    let walk = walk(data_use.path())?;
+    let work_as = match data_use {
         DataUse::Existing(data_dir) => {
-            let root = server_data(data_dir)?;
-            access.dir = root.clone();
-            if euid != 0 {
-                return Ok(access);
-            }
-            let users = root.join("users");
-            let work_as = choose_owner(
-                owned(&root)?,
-                owned(&users)?,
-                owned(&root.join("server_meta"))?,
-            )?;
-            if work_as.is_none() {
-                require_roots_path(&root)?;
-            }
-            (data_dir, work_as)
+            require_server_data(&walk.path, data_dir)?;
+            inside(&walk, &mut access)?
         }
-        _ if euid != 0 => return Ok(access),
-        DataUse::Inside(data_dir) => (data_dir, inside(data_dir, &mut access)?),
-        DataUse::Create(target) if has_entries(target) => (target, inside(target, &mut access)?),
-        DataUse::Create(target) | DataUse::Replace(target) => {
-            (target, beside(target, &mut access)?)
-        }
+        DataUse::Inside(_) => inside(&walk, &mut access)?,
+        DataUse::Create(_) if has_entries(&walk.path) => inside(&walk, &mut access)?,
+        DataUse::Create(_) | DataUse::Replace(_) => beside(&walk, &mut access)?,
     };
-    refuse_planted_links(path, work_as)?;
+    // Root follows a link only if nobody but the account it is about to
+    // become could have put it there or moved it into place.
+    for (link, through) in &walk.links {
+        only(work_as, through, true).map_err(|_| AccessError::Link(link.clone()))?;
+    }
     if let Some((uid, gid)) = work_as {
         become_to(uid, gid).map_err(AccessError::Identity)?;
         access.account = work_as;
     }
+    access.path = Some(walk.path);
     Ok(access)
 }
 
-/// The resolved data directory, which has to hold server data; a linked
-/// `users/` is refused for anyone.
-fn server_data(data_dir: &Path) -> Result<PathBuf, AccessError> {
-    let failed = |path: &Path, e: io::Error| match e.kind() {
-        ErrorKind::NotFound => AccessError::NoServerData(data_dir.to_path_buf()),
+fn missing<'a>(path: &'a Path, named: &'a Path) -> impl FnOnce(io::Error) -> AccessError + 'a {
+    move |e| match e.kind() {
+        ErrorKind::NotFound => AccessError::NoServerData(named.to_path_buf()),
         _ => AccessError::Access(path.to_path_buf(), e),
-    };
-    let root = fs::canonicalize(data_dir).map_err(|e| failed(data_dir, e))?;
+    }
+}
+
+/// The resolved directory `root` has to hold server data; a linked `users/`
+/// is refused for anyone.
+fn require_server_data(root: &Path, named: &Path) -> Result<(), AccessError> {
     let users_path = root.join("users");
-    let users = fs::symlink_metadata(&users_path).map_err(|e| failed(&users_path, e))?;
+    let users = fs::symlink_metadata(&users_path).map_err(missing(&users_path, named))?;
     if users.is_symlink() {
         return Err(AccessError::Link(users_path));
     }
     let meta_path = root.join("server_meta");
-    let server_meta = fs::metadata(&meta_path).map_err(|e| failed(&meta_path, e))?;
+    let server_meta = fs::metadata(&meta_path).map_err(missing(&meta_path, named))?;
     if !users.is_dir() || !server_meta.is_dir() {
-        return Err(AccessError::NoServerData(data_dir.to_path_buf()));
+        return Err(AccessError::NoServerData(named.to_path_buf()));
     }
-    Ok(root)
+    Ok(())
 }
 
-fn inside(data_dir: &Path, access: &mut OfflineAccess) -> Result<Option<Account>, AccessError> {
-    if data_dir.exists() {
-        let root = fs::canonicalize(data_dir).map_err(denied(data_dir))?;
-        let work_as = inside_account(&root)?;
-        if work_as.is_none() {
-            require_roots_path(&root)?;
+/// For a command that works in the walked directory.
+fn inside(walk: &Walk, access: &mut OfflineAccess) -> Result<Option<Account>, AccessError> {
+    match (walk.end, walk.dirs.last()) {
+        (End::Dir, Some(&dir)) => {
+            let work_as = inside_account(&walk.path, dir)?;
+            only(work_as, walk.above(), false)?;
+            Ok(work_as)
         }
-        return Ok(work_as);
+        (End::Missing, _) => {
+            let work_as = holder(&walk.dirs, true)?;
+            access.stays_roots = work_as.is_none();
+            Ok(work_as)
+        }
+        _ => Err(AccessError::Access(
+            walk.path.clone(),
+            io::Error::other("not a directory"),
+        )),
     }
-    let work_as = holder(&chain(&nearest_existing(data_dir)?)?)?;
-    access.stays_roots = work_as.is_none();
-    Ok(work_as)
 }
 
-/// For a command that works in the parent of `target`.
-fn beside(target: &Path, access: &mut OfflineAccess) -> Result<Option<Account>, AccessError> {
-    let resolved = match fs::canonicalize(target) {
-        Ok(path) => path,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            std::path::absolute(target).map_err(denied(target))?
-        }
-        Err(e) => return Err(AccessError::Access(target.to_path_buf(), e)),
-    };
-    let parent = resolved.parent().unwrap_or(&resolved);
-    let parent = holder(&chain(&nearest_existing(parent)?)?)?;
-    let data = if resolved.exists() {
-        data_account(&resolved)?
-    } else {
-        None
+/// For a command that works in the parent of the walked path.
+fn beside(walk: &Walk, access: &mut OfflineAccess) -> Result<Option<Account>, AccessError> {
+    let parent = holder(walk.above(), true)?;
+    let data = match (walk.end, walk.dirs.last()) {
+        (End::Dir, Some(&dir)) => data_account(&walk.path, dir)?,
+        _ => None,
     };
     let (work_as, hand_over) = plan_replace(parent, data)?;
     access.stays_roots = work_as.is_none() && hand_over.is_none();
-    access.hand_over = hand_over.map(|(uid, gid)| (resolved, uid, gid));
+    access.hand_over = hand_over.map(|(uid, gid)| (walk.path.clone(), uid, gid));
     Ok(work_as)
 }
 

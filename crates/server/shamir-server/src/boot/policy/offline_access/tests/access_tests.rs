@@ -61,9 +61,9 @@ fn every_command_that_writes_a_data_directory_goes_through_the_entry() {
         (&["format-migrate", "--yes"], inside),
         (&["access-tree"], inside),
         (&["access-tree", "--connect", "127.0.0.1:1"], None),
+        (&["backup", "--to", "out"], inside),
         // Enters by itself, after its privilege check.
         (&["recover-superuser", "--user", "admin"], None),
-        (&["backup", "--to", "out"], None),
         (&["replication-seed-verify", "dir"], None),
         (&["service", "status"], None),
         (&["run"], None),

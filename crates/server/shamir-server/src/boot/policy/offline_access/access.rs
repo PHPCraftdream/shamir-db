@@ -3,7 +3,8 @@
 //! The data directory belongs to the server's account, which controls every
 //! name in it. A command started with more rights must not be redirected by
 //! them: on Unix it takes that account's identity, on Windows, where it
-//! cannot, it refuses reparse points.
+//! cannot, it refuses reparse points. A path is looked up once, and the
+//! command gets what was checked ([`OfflineAccess::path`]).
 
 use std::fs::{self, File};
 use std::io;
@@ -28,6 +29,17 @@ pub(crate) enum DataUse<'a> {
     Create(&'a Path),
 }
 
+impl<'a> DataUse<'a> {
+    pub(crate) fn path(self) -> &'a Path {
+        match self {
+            Self::Existing(path)
+            | Self::Inside(path)
+            | Self::Replace(path)
+            | Self::Create(path) => path,
+        }
+    }
+}
+
 /// No catch-all: a new command has to say what it does here.
 pub(crate) fn data_use<'a>(command: Option<&'a Subcmd>, data_dir: &'a Path) -> Option<DataUse<'a>> {
     match command? {
@@ -35,7 +47,10 @@ pub(crate) fn data_use<'a>(command: Option<&'a Subcmd>, data_dir: &'a Path) -> O
         // it stays root only where nobody else controls the target's parent.
         Subcmd::Restore { .. } => Some(DataUse::Replace(data_dir)),
         Subcmd::LogicalImport(args) => Some(DataUse::Create(&args.target)),
-        Subcmd::ReleaseQuarantine { .. }
+        // `backup` writes outside the data directory, but what it reads is
+        // the server account's to rearrange.
+        Subcmd::Backup { .. }
+        | Subcmd::ReleaseQuarantine { .. }
         | Subcmd::Doctor { .. }
         | Subcmd::LogicalExport(_)
         | Subcmd::ReplicationSeedExport { .. }
@@ -43,10 +58,7 @@ pub(crate) fn data_use<'a>(command: Option<&'a Subcmd>, data_dir: &'a Path) -> O
         | Subcmd::FormatMigrate(_)
         | Subcmd::AccessTree { connect: None, .. } => Some(DataUse::Inside(data_dir)),
         // `recover-superuser` enters by itself, after its privilege check.
-        // `backup` writes nothing into the data directory, and its
-        // destination need not be writable by the data's owner.
         Subcmd::RecoverSuperuser { .. }
-        | Subcmd::Backup { .. }
         | Subcmd::AccessTree { .. }
         | Subcmd::ReplicationSeedVerify { .. }
         | Subcmd::BackupVerify { .. }
@@ -74,6 +86,14 @@ pub enum AccessError {
     /// Unix: the identity of the data's owner could not be taken.
     #[error("could not take the identity of the data owner: {0}")]
     Identity(#[source] io::Error),
+    /// Windows: another account can write where a data directory is swapped
+    /// in or created.
+    #[error(
+        "{0} can be written by another account than Administrators and SYSTEM; \
+         an elevated command swaps in or creates a data directory only below a \
+         directory nobody else can write into"
+    )]
+    Writable(PathBuf),
     /// Unix: a directory built as root could not be given to its owner.
     #[error("could not give {0} to the owner of the data: {1}")]
     HandOver(PathBuf, #[source] io::Error),
@@ -88,15 +108,30 @@ pub struct OfflineAccess {
     pub(super) hand_over: Option<(PathBuf, u32, u32)>,
     /// Root builds a data directory that has no previous owner.
     pub(super) stays_roots: bool,
-    /// The resolved directory of [`DataUse::Existing`].
-    pub(super) dir: PathBuf,
+    /// The path that was checked; `None` where nothing was.
+    pub(super) path: Option<PathBuf>,
+    /// Windows: the new directory gets its parent's permissions.
+    pub(super) inherits_parent: bool,
     /// Windows: handles that keep checked directories in place.
     pub(super) _held: Vec<File>,
 }
 
 impl OfflineAccess {
-    pub(crate) fn dir(&self) -> &Path {
-        &self.dir
+    /// The path to use instead of the one that was asked for: absolute, and
+    /// the one that was checked.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// What a refused file operation under a taken identity needs.
+    pub fn rights_hint(&self) -> Option<String> {
+        self.account.map(|(uid, gid)| {
+            format!(
+                "this command works as uid {uid}, gid {gid}, the owner of the data, so every file \
+                 on its command line needs that account's access; for a destination, for example \
+                 `install -d -o {uid} -g {gid} -m 0700 DIR`"
+            )
+        })
     }
 
     /// What the operator has to know before the command runs.
@@ -112,6 +147,13 @@ impl OfflineAccess {
                 "{} will be given to uid {uid}, gid {gid}, the owner of the data it replaces",
                 dir.display()
             ));
+        }
+        if self.inherits_parent {
+            return Some(
+                "the new data directory gets the permissions of its parent: give the server's \
+                 account access to it again"
+                    .to_string(),
+            );
         }
         self.stays_roots.then(|| {
             "the new data directory will belong to root: give it to the server's account"

@@ -113,6 +113,12 @@ pub(super) async fn open(
         }
     };
 
+    // A restore of an older format left its audit entry for now, before the
+    // metadata and the chain are opened.
+    if let Err(why) = crate::restore::record_pending(&config.data_dir, &EpochPolicy::compiled()) {
+        tracing::warn!(%why, "the restore is not in the server audit log");
+    }
+
     let meta = Arc::new(
         ServerMetaStore::open_or_init(config.data_dir.join("server_meta"))
             .map_err(|e| BootError::ServerMeta(e.to_string()))?,

@@ -60,6 +60,18 @@ impl OfflineAudit {
         &self.meta
     }
 
+    /// Written before the first change of an offline action on `user`: if
+    /// the process dies on the way, the log still tells what was begun.
+    pub(crate) fn intend(
+        &self,
+        event: &str,
+        user: &str,
+        details: &impl Serialize,
+        now_ns: u64,
+    ) -> Result<(), AuditRecordError> {
+        self.write(event, user, "intent", details, now_ns)
+    }
+
     /// One durable entry for a successful offline action on `user`.
     pub(crate) fn append(
         &self,
@@ -68,9 +80,20 @@ impl OfflineAudit {
         details: &impl Serialize,
         now_ns: u64,
     ) -> Result<(), AuditRecordError> {
+        self.write(event, user, "ok", details, now_ns)
+    }
+
+    fn write(
+        &self,
+        event: &str,
+        user: &str,
+        result: &str,
+        details: &impl Serialize,
+        now_ns: u64,
+    ) -> Result<(), AuditRecordError> {
         let details = rmp_serde::to_vec_named(details)?;
         self.writer
-            .append(event, "offline", user, "", [0; 8], "ok", details, now_ns)?;
+            .append(event, "offline", user, "", [0; 8], result, details, now_ns)?;
         self.writer.checkpoint_now()?;
         let (next_seq, prev_hmac) = self.writer.chain().checkpoint();
         self.meta.store_audit_checkpoint(next_seq, prev_hmac)?;

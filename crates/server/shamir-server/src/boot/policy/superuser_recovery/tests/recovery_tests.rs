@@ -158,8 +158,8 @@ fn a_privileged_run_resets_the_named_superuser_only() {
     assert_eq!(token.username.as_deref(), Some("root"));
 }
 
-/// Each recovery adds one entry that verifies against the chain key and both
-/// anchors: the server's next recovery of the log accepts it.
+/// Each recovery adds an intent and an outcome that verify against the chain
+/// key and both anchors: the server's next recovery of the log accepts them.
 #[test]
 fn a_recovery_is_chained_into_the_server_audit_log() {
     let temp = data_dir();
@@ -168,12 +168,12 @@ fn a_recovery_is_chained_into_the_server_audit_log() {
     }
 
     let entries = FjallAuditAppender::read_log_for_verify(temp.path()).expect("audit log");
-    assert_eq!(entries.len(), 2);
+    let results: Vec<&str> = entries.iter().map(|entry| entry.result.as_str()).collect();
+    assert_eq!(results, ["intent", "ok", "intent", "ok"]);
     for entry in &entries {
         assert_eq!(entry.event, "recover_superuser");
         assert_eq!(entry.transport, "offline");
         assert_eq!(entry.user, "root");
-        assert_eq!(entry.result, "ok");
     }
     let (key, anchor) = {
         let meta = meta(temp.path());
@@ -183,10 +183,10 @@ fn a_recovery_is_chained_into_the_server_audit_log() {
         )
     };
     AuditChain::verify_chain(&key, &entries).expect("unbroken chain");
-    assert_eq!(anchor, Some((3, entries[1].hmac)));
+    assert_eq!(anchor, Some((5, entries[3].hmac)));
     let (_, position) =
         FjallAuditAppender::open_recovered_strict(temp.path(), &key, anchor).expect("recovers");
-    assert_eq!(position, (3, entries[1].hmac));
+    assert_eq!(position, (5, entries[3].hmac));
 }
 
 #[test]
@@ -209,6 +209,30 @@ fn a_tampered_audit_log_refuses_the_recovery() {
         "{refused:?}"
     );
     assert_eq!(record(temp.path(), "root").stored_key.0, root.stored_key.0);
+}
+
+/// The history is verified before the token record of another account is
+/// touched.
+#[test]
+fn a_broken_audit_log_leaves_another_accounts_expired_token_alone() {
+    let temp = data_dir();
+    run(temp.path(), &args("root"), &kdf_config(), || true).expect("recovery");
+    std::fs::write(temp.path().join("audit.log"), "not an audit record\n").expect("tamper");
+    meta(temp.path())
+        .set_bootstrap_token("second", [0; 32], 1, temp.path().join(BOOTSTRAP_TOKEN_FILE))
+        .expect("plant");
+    let second = record(temp.path(), "second");
+
+    let refused = run(temp.path(), &args("root"), &kdf_config(), || true);
+
+    assert!(
+        matches!(refused, Err(RecoveryError::Audit(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        record(temp.path(), "second").stored_key.0,
+        second.stored_key.0
+    );
 }
 
 #[test]

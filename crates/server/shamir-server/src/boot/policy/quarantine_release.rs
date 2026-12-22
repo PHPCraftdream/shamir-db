@@ -119,13 +119,17 @@ pub fn run(
                 _ => ReleaseError::NewPassword("refused"),
             })?;
             let verifier = password_verifier(&password, &kdf).map_err(ReleaseError::Derive)?;
-            // Before the release: a crash in between leaves the account
-            // quarantined, never with a password the next boot replaces.
-            forget_bootstrap_token(data_dir, &args.user, now_ns.0)?;
-            // Verified before the release: a broken history refuses.
+            // Verified before anything changes: a broken history refuses.
             audit = OfflineAudit::open_in(data_dir)?;
-            if audit.is_none() {
-                tracing::warn!("release: no server metadata, no server audit entry");
+            match &audit {
+                Some(audit) => {
+                    let details = ReleaseDetails { actor: &args.actor };
+                    audit.intend("release_quarantine", &args.user, &details, now_ns.0)?;
+                    // Before the release: a crash in between leaves the account
+                    // quarantined, never with a password the next boot replaces.
+                    forget_bootstrap_token(audit.meta(), data_dir, &args.user, now_ns.0)?;
+                }
+                None => tracing::warn!("release: no server metadata, no server audit entry"),
             }
             Ok(verifier)
         },
@@ -143,12 +147,12 @@ pub fn run(
 /// A snapshot taken before the first token login brings the unused token
 /// record back; once it is expired the next boot's sweep would replace the
 /// password of `user` with a random one.
-fn forget_bootstrap_token(data_dir: &Path, user: &str, now_ns: u64) -> Result<(), ReleaseError> {
-    let meta_dir = data_dir.join("server_meta");
-    if !meta_dir.exists() {
-        return Ok(());
-    }
-    let meta = ServerMetaStore::open_or_init(meta_dir)?;
+fn forget_bootstrap_token(
+    meta: &ServerMetaStore,
+    data_dir: &Path,
+    user: &str,
+    now_ns: u64,
+) -> Result<(), ReleaseError> {
     let token = meta.read_bootstrap_token_state(now_ns)?;
     if !token.active || token.username.as_deref() != Some(user) {
         return Ok(());

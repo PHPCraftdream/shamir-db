@@ -427,11 +427,11 @@ where
     // W-5(b) (#790, Wave D review): a separate `exists()` check followed by
     // `create_dir_all` was a check-then-act TOCTOU (a second concurrent
     // `restore()` call could create `temp_dir` in the gap between the check
-    // and the create). `fs::create_dir` closes this atomically — it is a
+    // and the create). One `mkdir` closes this atomically — it is a
     // single syscall that itself fails with `ErrorKind::AlreadyExists` if
     // the target already exists, so there is no window between "check" and
     // "create" at all.
-    if let Err(e) = fs::create_dir(&temp_dir) {
+    if let Err(e) = snapshot_lease::create_private_dir(&temp_dir) {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             return Err(RestoreError::Io(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,

@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig, SeedInstallState, SeedTable};
@@ -15,7 +16,7 @@ use crate::replication_seed::error::invalid;
 use crate::replication_seed::exporter::export_open;
 use crate::replication_seed::install;
 use crate::replication_seed::install::installer::install_with;
-use crate::replication_seed::install::staging::{destination, open_image};
+use crate::replication_seed::install::staging::{destination, fresh, open_image};
 use crate::replication_seed::{verify, Manifest};
 
 // String-keyed record literal (the pre-interning shape `doc!` used to lower to).
@@ -450,4 +451,14 @@ fn ordinary_destination_and_different_completed_artifact_are_refused() {
     assert!(rt
         .block_on(install(&ordinary, "app", "main", &seed, &hash))
         .is_err());
+}
+
+#[test]
+fn an_install_stage_can_be_entered_by_its_owner_only() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let stage = fresh(&destination(dir.path(), "app", "main")).unwrap();
+
+    let mode = fs::metadata(&stage).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
 }

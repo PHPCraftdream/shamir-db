@@ -140,6 +140,8 @@ pub enum Subcmd {
     /// batches are safe — but stop-and-copy is the strongest guarantee.
     /// A `manifest.json` (file list + sha256 + size per file) is written
     /// into the snapshot so `restore` can verify it before trusting it.
+    /// Run as root (Unix), it works as the owner of the data, which must be
+    /// able to write `--to`.
     Backup {
         /// Destination directory. Created if missing. The actual snapshot
         /// goes into `<to>/YYYYMMDD_HHMMSS/`.

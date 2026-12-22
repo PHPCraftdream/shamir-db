@@ -314,7 +314,7 @@ Audit-line (одна запись на строку, no inner whitespace в prod
 
 **Rotation:** `rotate_server_identity`, `rotate_server_secret`, `rotate_audit_chain_key`.
 
-**Офлайн-команды** (сервер остановлен, transport `offline`, записываются в `audit.log`): `recover_superuser`, `release_quarantine`, `restore`.
+**Офлайн-команды** (сервер остановлен, transport `offline`, записываются в `audit.log`): `recover_superuser`, `release_quarantine`, `restore`. Первые две пишут запись с `result: intent` до первого изменения и `result: ok` после.
 
 **Audit integrity:** `audit_chain_verify_failed` (startup truncation/tamper detection).
 
@@ -532,15 +532,17 @@ shamir-server --config <config> recover-superuser --user <name> [--actor <кто
 - Unix: сразу после проверки прав и до открытия или создания чего-либо процесс
   безвозвратно переходит на владельца `users/` — его uid, основную и
   дополнительные группы (для uid без записи в passwd — группа каталога). Если
-  `users/`, `data_dir` и `server_meta/` принадлежат root и изменить их может
-  только root, переходить не на кого. Отказ: `users/` — симлинк; `data_dir` и
-  `users/` принадлежат разным не-root учётным записям; `users/` принадлежит
-  root, а `data_dir` или `server_meta/` принадлежат не root либо открыты на запись
-  не только root. Файлы, оставшиеся от root
+  `data_dir` и все каталоги в нём принадлежат root и изменить их может только
+  root, переходить не на кого. Отказ: `users/` — симлинк; `data_dir` и `users/`
+  принадлежат разным не-root учётным записям; `users/` принадлежит root, а
+  `data_dir` или любой каталог в нём принадлежит не root либо открыт на запись
+  не только root; каталог над `data_dir` принадлежит не root и не той учётной
+  записи. Путь разбирается один раз, команда работает по разрешённому пути.
+  Файлы, оставшиеся от root
   (`.shamir.lock` или файлы хранилищ после офлайн-команд, запущенных от root),
   дают «permission denied»: сначала `chown -R` на служебную учётную запись;
 - Windows: права не понижаются. Отказ, если reparse point (симлинк, junction)
-  есть где угодно внутри `users/`, `server_meta/` или `audit_checkpoint/`, или
+  — сам `data_dir` или есть где угодно внутри `users/`, `server_meta/` или `audit_checkpoint/`, или
   это `.shamir.lock` либо файл `audit.log`; на время работы каталоги внутри
   этих трёх нельзя переименовать или заменить. Ссылку, добавленную уже после
   проверки, это не исключает.
@@ -559,8 +561,8 @@ guide/07-operations.md, «Офлайн-команды, запущенные от
 - пишет событие `recover_superuser` в аудит ключей каталога пользователей
   (actor — значение `--actor`, по умолчанию `operator`) и в аудит сервера
   `audit.log` (transport `offline`; actor и число отозванных ключей — в
-  details). Цепочка аудита проверяется до изменения учётной записи: не прошла —
-  отказ.
+  details): запись `intent` до первого изменения, `ok` после. Цепочка аудита
+  проверяется раньше, чем команда трогает запись токена: не прошла — отказ.
 
 Дальше: запустить сервер и войти обычным SCRAM с токеном в роли пароля. Эта
 сессия может один раз задать собственный пароль (`changePassword`, старый пароль —

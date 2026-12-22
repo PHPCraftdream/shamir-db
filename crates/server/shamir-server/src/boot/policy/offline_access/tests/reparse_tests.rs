@@ -8,6 +8,31 @@ use tempfile::TempDir;
 use super::super::access::{AccessError, DataUse};
 use super::super::reparse::enter_as;
 
+/// Only this user, Administrators and SYSTEM, whatever the temp folder of
+/// the machine grants.
+fn restrict(dir: &Path) {
+    let me = std::env::var("USERNAME").expect("USERNAME");
+    let status = Command::new("icacls")
+        .arg(dir)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!("{me}:(OI)(CI)F"))
+        .args(["/grant:r", "*S-1-5-32-544:(OI)(CI)F"])
+        .args(["/grant:r", "*S-1-5-18:(OI)(CI)F"])
+        .status()
+        .expect("icacls");
+    assert!(status.success());
+}
+
+/// `Everyone` may modify.
+fn open_to_everyone(dir: &Path) {
+    let status = Command::new("icacls")
+        .arg(dir)
+        .args(["/grant", "*S-1-1-0:(OI)(CI)M"])
+        .status()
+        .expect("icacls");
+    assert!(status.success());
+}
+
 fn junction(target: &Path, link: &Path) {
     let status = Command::new("cmd")
         .args(["/c", "mklink", "/J"])
@@ -63,6 +88,59 @@ fn a_linked_target_of_a_new_data_directory_is_refused() {
 #[test]
 fn a_clean_directory_is_let_in() {
     let temp = data_dir();
+    restrict(temp.path());
     enter_as(DataUse::Inside(temp.path()), true).expect("no reparse point");
     enter_as(DataUse::Inside(&temp.path().join("absent")), true).expect("not created yet");
+}
+
+#[test]
+fn a_junction_at_the_data_directory_itself_is_refused() {
+    let temp = TempDir::new().expect("tempdir");
+    let real = data_dir();
+    let linked = temp.path().join("data");
+    junction(real.path(), &linked);
+
+    for data_use in [DataUse::Inside(&linked), DataUse::Existing(&linked)] {
+        let refused = enter_as(data_use, true);
+        assert!(
+            matches!(refused, Err(AccessError::Link(_))),
+            "{data_use:?}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn the_data_directory_stays_in_place_while_a_command_works_in_it() {
+    let temp = TempDir::new().expect("tempdir");
+    let data = temp.path().join("data");
+    std::fs::create_dir(&data).expect("data");
+    let moved = temp.path().join("moved");
+
+    let held = enter_as(DataUse::Inside(&data), true).expect("enter");
+    assert!(std::fs::rename(&data, &moved).is_err());
+    drop(held);
+    std::fs::rename(&data, &moved).expect("free again");
+}
+
+#[test]
+fn a_data_directory_is_not_swapped_in_where_others_can_write() {
+    let temp = TempDir::new().expect("tempdir");
+    restrict(temp.path());
+    let parent = temp.path().join("parent");
+    std::fs::create_dir(&parent).expect("parent");
+    let data = parent.join("data");
+    for data_use in [DataUse::Replace(&data), DataUse::Create(&data)] {
+        enter_as(data_use, true).expect("nobody else can write there");
+    }
+
+    open_to_everyone(&parent);
+
+    for data_use in [DataUse::Replace(&data), DataUse::Create(&data)] {
+        let refused = enter_as(data_use, true);
+        assert!(
+            matches!(refused, Err(AccessError::Writable(_))),
+            "{data_use:?}: {refused:?}"
+        );
+        enter_as(data_use, false).expect("its own rights");
+    }
 }

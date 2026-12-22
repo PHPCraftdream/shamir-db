@@ -402,7 +402,7 @@ pub fn backup(from: &Path, to: &Path) -> Result<BackupReport, BackupError> {
             format!("destination already exists: {}", dest_dir.display()),
         )));
     }
-    fs::create_dir_all(&dest_dir)?;
+    snapshot_lease::create_private_dir_all(&dest_dir)?;
 
     let mut bytes = 0u64;
     let mut files = 0u64;
@@ -953,7 +953,7 @@ pub(crate) fn copy_dir_recursive(
             let opened_size = input_metadata.len();
             // `fs::copy` kept the source permissions; the streamed copy must
             // too (a 0600 key must not become 0644 under the umask).
-            let source_permissions = input_metadata.permissions();
+            let source_permissions = copy_gate::plain_mode(input_metadata.permissions());
             let mut output =
                 create_copy_output(&target, &source_permissions).map_err(CopyGateError::Io)?;
             // Finding 1a/1b: copy+hash in one pass, gate on the verified

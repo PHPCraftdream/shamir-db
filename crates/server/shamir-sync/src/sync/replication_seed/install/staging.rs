@@ -6,6 +6,7 @@ use shamir_db::engine::repo::{
 };
 use shamir_db::storage::types::Repo;
 
+use crate::backup::create_private_dir;
 use crate::replication_seed::artifact_writer::{sync_directory, write_new};
 use crate::replication_seed::codec::digest;
 use crate::replication_seed::error::invalid;
@@ -26,7 +27,7 @@ pub(super) fn fresh(target: &Path) -> Result<PathBuf, SeedError> {
         .ok_or_else(|| invalid("seed name is not UTF-8"))?;
     for attempt in 0..u64::MAX {
         let path = parent.join(format!("{prefix}-attempt-{attempt}"));
-        match fs::create_dir(&path) {
+        match create_private_dir(&path) {
             Ok(()) => {
                 // Designation survives even interruption BEFORE Installing.
                 write_new(&path.join(".seed-install"), b"SEED-3")?;

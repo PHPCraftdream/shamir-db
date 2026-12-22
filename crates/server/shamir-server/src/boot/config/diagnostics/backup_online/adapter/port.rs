@@ -201,6 +201,16 @@ impl EngineBackupPort {
     }
 }
 
+/// Copies the bytes into a new file, leaving the source's mode behind.
+fn copy_content(source: &Path, destination: &Path) -> io::Result<()> {
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    io::copy(&mut fs::File::open(source)?, &mut output)?;
+    Ok(())
+}
+
 /// Copy a Fjall directory for validation without exposing the backup tree to recovery writes.
 fn copy_validation_tree(source: &Path, destination: &Path, depth: usize) -> io::Result<()> {
     const MAX_DEPTH: usize = 64;
@@ -224,7 +234,7 @@ fn copy_validation_tree(source: &Path, destination: &Path, depth: usize) -> io::
         } else if metadata.is_dir() {
             copy_validation_tree(&source_path, &destination_path, depth + 1)?;
         } else if metadata.is_file() {
-            fs::copy(source_path, destination_path)?;
+            copy_content(&source_path, &destination_path)?;
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -471,7 +481,7 @@ fn validate_copied_data_dir(
                 "unsupported copied audit validation entry",
             )));
         }
-        fs::copy(&copied_path, temp.path().join(&name)).map_err(PortError::SystemStore)?;
+        copy_content(&copied_path, &temp.path().join(&name)).map_err(PortError::SystemStore)?;
     }
     if source_has_audit_chain && !copied_has_chain {
         return Err(PortError::SystemStore(io::Error::other(

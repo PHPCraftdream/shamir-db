@@ -17,6 +17,18 @@ use super::{ManifestFileEntry, MANIFEST_FILE_NAME};
 // Mirrors offline.rs's hash-stream buffer.
 const COPY_STREAM_BUFFER_SIZE: usize = 1024 * 1024;
 
+/// The permission bits a copy keeps: never set-uid, set-gid or sticky, which
+/// would lend the copier's account to whoever runs the file.
+#[cfg(unix)]
+pub(crate) fn plain_mode(source: fs::Permissions) -> fs::Permissions {
+    fs::Permissions::from_mode(source.mode() & 0o777)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn plain_mode(source: fs::Permissions) -> fs::Permissions {
+    source
+}
+
 /// Create the destination handle of one streamed copy. `fs::copy` carried the
 /// source permissions over; the streamed copy keeps that behaviour: on Unix the
 /// file is CREATED with the source's permission bits (so a private file is never
@@ -26,7 +38,7 @@ pub(crate) fn create_copy_output(path: &Path, source: &fs::Permissions) -> io::R
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    options.mode(source.mode());
+    options.mode(source.mode() & 0o777);
     #[cfg(not(unix))]
     let _ = source;
     options.open(path)

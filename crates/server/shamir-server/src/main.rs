@@ -168,7 +168,7 @@ fn run_main() -> anyhow::Result<u8> {
                 );
             }
         }
-        let _access = enter_data_dir(cli.command.as_ref(), &config)?;
+        let _access = enter_data_dir(cli.command.as_ref(), &mut config)?;
         shamir_server::migrate::run(&config, args)?;
         return Ok(0);
     }
@@ -225,13 +225,40 @@ fn run_main() -> anyhow::Result<u8> {
 }
 
 /// Root's rights (Unix) or unchecked reparse points (Windows) end here for a
-/// command that works in a data directory.
-fn enter_data_dir(command: Option<&Subcmd>, config: &Config) -> anyhow::Result<OfflineAccess> {
+/// command that works in a data directory. It then gets the path that was
+/// checked, never the one that was asked for.
+fn enter_data_dir(command: Option<&Subcmd>, config: &mut Config) -> anyhow::Result<OfflineAccess> {
     let access = shamir_server::offline_access::enter_for_command(command, &config.data_dir)?;
     if let Some(notice) = access.notice() {
         eprintln!("{notice}");
     }
+    // `logical-import` checked its `--target`, not the configured directory.
+    let import = matches!(command, Some(Subcmd::LogicalImport(_)));
+    if let Some(checked) = access.path().filter(|_| !import) {
+        // A log file inside the data directory keeps being inside it.
+        let asked = shamir_server::service::absolute(&config.data_dir)?;
+        if let Some(log) = config.logging.file.clone().map(PathBuf::from) {
+            if let Some(name) = log
+                .file_name()
+                .filter(|_| log.parent() == Some(asked.as_path()))
+            {
+                config.logging.file = checked.join(name).to_str().map(str::to_owned);
+            }
+        }
+        config.data_dir = checked.to_path_buf();
+    }
     Ok(access)
+}
+
+/// A file refused under the identity of the data's owner says what it needs.
+fn explained<T, E>(result: Result<T, E>, access: &OfflineAccess) -> anyhow::Result<T>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    result.map_err(|error| match access.rights_hint() {
+        Some(hint) => anyhow::Error::new(error).context(hint),
+        None => error.into(),
+    })
 }
 
 /// Fixed usage line for the standalone `backup-verify` command (stderr; the
@@ -383,7 +410,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
     )?;
 
     // Before any command opens the data directory.
-    let access = enter_data_dir(cli.command.as_ref(), &config)?;
+    let access = enter_data_dir(cli.command.as_ref(), &mut config)?;
 
     // Subcommand dispatch — `backup` / `access-tree` exit without booting
     // the server.
@@ -408,7 +435,10 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             );
             return Ok((0, false));
         }
-        Some(Subcmd::LogicalImport(args)) => {
+        Some(Subcmd::LogicalImport(mut args)) => {
+            if let Some(checked) = access.path() {
+                args.target = checked.to_path_buf();
+            }
             let cancel = tokio_util::sync::CancellationToken::new();
             let mut operation =
                 on_heap(|| shamir_server::logical_import::import(args, cancel.clone()));
@@ -482,7 +512,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             return Ok((0, false));
         }
         Some(Subcmd::Backup { to }) => {
-            let report = backup::backup(&config.data_dir, &to)?;
+            let report = explained(backup::backup(&config.data_dir, &to), &access)?;
             println!(
                 "backup ok: {} files, {} bytes → {}",
                 report.files_copied,
@@ -493,8 +523,9 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             return Ok((0, false));
         }
         Some(Subcmd::Restore { from, force }) => {
-            let (report, unrecorded) =
-                shamir_server::restore::restore_with_record(&from, &config.data_dir, force)?;
+            let restored =
+                shamir_server::restore::restore_with_record(&from, &config.data_dir, force);
+            let (report, unrecorded) = explained(restored, &access)?;
             if let Some(why) = unrecorded {
                 eprintln!("warning: the restore is not in the server audit log: {why}");
             }

@@ -3,6 +3,7 @@ pub mod online;
 pub mod restore;
 mod snapshot_lease;
 pub(crate) use offline::open_plain_snapshot_file;
+pub(crate) use snapshot_lease::create_private_dir;
 
 pub use offline::*;
 pub use restore::*;

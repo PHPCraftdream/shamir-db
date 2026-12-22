@@ -8,7 +8,9 @@ use std::path::Path;
 use tempfile::TempDir;
 
 use super::super::access::{AccessError, DataUse, OfflineAccess};
-use super::super::data_owner::{choose_owner, enter_as, holder, plan_replace, Owned};
+use super::super::data_owner::{
+    choose_owner, enter_as, holder, only, plan_replace, walk, End, Owned,
+};
 
 fn owned(uid: u32, gid: u32, mode: u32) -> Owned {
     Owned { uid, gid, mode }
@@ -20,7 +22,7 @@ fn a_service_accounts_data_is_worked_on_as_that_account() {
     let root_dir = owned(0, 0, 0o755);
 
     for data_dir in [service, root_dir] {
-        let owner = choose_owner(data_dir, service, service).expect("owner");
+        let owner = choose_owner(data_dir, service, service, &[]).expect("owner");
         assert_eq!(owner, Some((990, 991)));
     }
 }
@@ -28,7 +30,7 @@ fn a_service_accounts_data_is_worked_on_as_that_account() {
 #[test]
 fn data_that_is_roots_alone_keeps_root() {
     for dir in [owned(0, 0, 0o700), owned(0, 0, 0o775), owned(0, 5, 0o750)] {
-        assert_eq!(choose_owner(dir, dir, dir).expect("owner"), None);
+        assert_eq!(choose_owner(dir, dir, dir, &[dir]).expect("owner"), None);
     }
 }
 
@@ -47,11 +49,40 @@ fn mixed_or_shared_ownership_is_refused() {
         (root, root, service),
     ];
     for (data_dir, users, server_meta) in cases {
-        let refused = choose_owner(data_dir, users, server_meta);
+        let refused = choose_owner(data_dir, users, server_meta, &[]);
         assert!(
             matches!(refused, Err(AccessError::Ownership(_))),
             "{data_dir:?} {users:?} {server_meta:?}: {refused:?}"
         );
+    }
+}
+
+/// With `users/` of root, everything else has to be root's alone as well.
+#[test]
+fn roots_data_with_another_accounts_directory_in_it_is_refused() {
+    let root = owned(0, 0, 0o700);
+    for child in [owned(990, 990, 0o700), owned(0, 0, 0o777)] {
+        let refused = choose_owner(root, root, root, &[root, child]);
+        assert!(
+            matches!(refused, Err(AccessError::Ownership(_))),
+            "{child:?}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn only_root_or_the_chosen_account_may_lie_above_the_data() {
+    let root = owned(0, 0, 0o755);
+    let service = owned(990, 991, 0o755);
+
+    only(Some((990, 991)), &[root, service], false).expect("its own");
+    only(Some((990, 991)), &[root, root], false).expect("roots");
+    only(None, &[root, owned(0, 0, 0o1777)], false).expect("sticky keeps what is there");
+    for work_as in [None, Some((1001, 1001))] {
+        assert!(matches!(
+            only(work_as, &[root, service], false),
+            Err(AccessError::Ownership(_))
+        ));
     }
 }
 
@@ -61,9 +92,9 @@ fn the_account_above_a_directory_holds_it() {
     let sticky = owned(0, 0, 0o1777);
     let service = owned(990, 991, 0o755);
 
-    assert_eq!(holder(&[root, root]).expect("roots"), None);
+    assert_eq!(holder(&[root, root], true).expect("roots"), None);
     for chain in [[root, service, root], [sticky, service, service]] {
-        assert_eq!(holder(&chain).expect("held"), Some((990, 991)));
+        assert_eq!(holder(&chain, true).expect("held"), Some((990, 991)));
     }
     let refused = [
         vec![root, service, owned(1001, 1001, 0o755)],
@@ -73,7 +104,7 @@ fn the_account_above_a_directory_holds_it() {
     ];
     for chain in refused {
         assert!(
-            matches!(holder(&chain), Err(AccessError::Ownership(_))),
+            matches!(holder(&chain, true), Err(AccessError::Ownership(_))),
             "{chain:?}"
         );
     }
@@ -183,4 +214,56 @@ fn root_does_not_follow_a_link_someone_else_planted() {
 
     assert!(matches!(access, Err(AccessError::Link(_))), "{access:?}");
     assert_eq!(taken, None);
+}
+
+/// The command works on what was checked: swapping the link afterwards does
+/// not change the path it got.
+#[test]
+fn a_root_run_hands_the_command_the_resolved_path() {
+    let temp = TempDir::new().expect("tempdir");
+    if myself(temp.path()).is_none() {
+        return;
+    }
+    let data = temp.path().join("data");
+    for name in ["users", "server_meta"] {
+        std::fs::create_dir_all(data.join(name)).expect("dir");
+    }
+    let outer = TempDir::new().expect("tempdir");
+    let link = outer.path().join("data");
+    symlink(&data, &link).expect("symlink");
+    let real = std::fs::canonicalize(&data).expect("canonical");
+
+    for data_use in [
+        DataUse::Existing(&link),
+        DataUse::Inside(&link),
+        DataUse::Replace(&link),
+    ] {
+        let (access, _) = as_root(data_use);
+        let access = access.unwrap_or_else(|e| panic!("{data_use:?}: {e}"));
+        assert_eq!(access.path(), Some(real.as_path()), "{data_use:?}");
+    }
+}
+
+#[test]
+fn a_walk_keeps_every_link_and_ends_free_of_them() {
+    let temp = TempDir::new().expect("tempdir");
+    let real = std::fs::canonicalize(temp.path()).expect("canonical");
+    std::fs::create_dir_all(real.join("a/data")).expect("dirs");
+    symlink("a", real.join("b")).expect("relative link");
+    symlink(real.join("b"), real.join("c")).expect("absolute link");
+
+    let walked = walk(&real.join("c/data/../data")).expect("walk");
+    assert_eq!(walked.path, real.join("a/data"));
+    assert_eq!(walked.end, End::Dir);
+    assert_eq!(walked.links.len(), 2);
+
+    let walked = walk(&real.join("c/new/data")).expect("walk");
+    assert_eq!(walked.path, real.join("a/new/data"));
+    assert_eq!(walked.end, End::Missing);
+
+    symlink("loop", real.join("loop")).expect("link to itself");
+    assert!(matches!(
+        walk(&real.join("loop")),
+        Err(AccessError::Link(_))
+    ));
 }
