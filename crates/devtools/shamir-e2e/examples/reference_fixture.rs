@@ -42,10 +42,8 @@ use shamir_connect::common::crypto::derive_session_hmac_key;
 use shamir_query_types::admin::{AddGroupMemberOp, ChmodOp, ChownOp, CreateGroupOp};
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::hmac;
-use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
 use shamir_query_types::read::receipts::ListDirectoryReceipt;
 use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
-use shamir_query_types::write::DVal;
 use shamir_types::access::principal64;
 use shamir_types::types::value::QueryValue;
 
@@ -710,20 +708,15 @@ async fn verify(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), Str
         .results
         .get(&OpSlot(2))
         .ok_or("verification response missing the call-lang-fn slot")?;
-    let value = called
-        .value
-        .as_ref()
-        .ok_or("ref_lang_fn returned no scalar value")?;
-    // Generic wire decode leaves the value slot unresolved (request-directed
-    // interpretation): resolve it as a call value, as the client does.
-    let got_i64 = match value.clone().resolve(QueryResultValueKind::Call) {
-        Ok(QueryResultValue::Call(DVal::Int(v))) => Some(v),
-        _ => None,
-    };
-    if got_i64 != Some(42) {
-        return Err(format!(
-            "ref_lang_fn(41) returned {value:?}, expected Int(42)"
-        ));
+    // The reply is named by the client: a call result is the single row of
+    // its alias, not a `value`.
+    match called.records.as_slice() {
+        [QueryRecord::Direct(QueryValue::Int(42))] => {}
+        other => {
+            return Err(format!(
+                "ref_lang_fn(41) returned {other:?}, expected Int(42)"
+            ))
+        }
     }
 
     // ── describe: 4 indexes ──────────────────────────────────────
