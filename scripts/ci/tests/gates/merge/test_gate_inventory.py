@@ -152,6 +152,21 @@ class LiveEvidenceInventoryTests(unittest.TestCase):
             for job in LIVE_EVIDENCE_JOBS:
                 self.assertIn(job, needs, "%s does not require %s" % (consumer, job))
 
+    def test_release_signs_and_attaches_every_client_package(self):
+        text = read_workflow(RELEASE)
+        sign = job_block(text, "sign")
+        self.assertIn("pattern: client-*", sign)
+        self.assertIn("for f in *.tar.gz *.tgz *.zip; do", sign)
+        release = job_block(text, "github-release")
+        self.assertIn("fail_on_unmatched_files: true", release)
+        for attachment in (
+            "shamir-client-bundle-*.tar.gz",
+            "shamir-client-ts-*.tgz",
+            "shamir-client-node-*.tgz",
+        ):
+            for line in (attachment, attachment + ".sha256"):
+                self.assertRegex(release, r"(?m)^            artifacts/%s$" % re.escape(line))
+
     def test_live_lanes_fail_closed_on_their_own_evidence(self):
         for path in (RELEASE, NIGHTLY):
             text = read_workflow(path)
