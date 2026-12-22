@@ -14,11 +14,11 @@ from typing import Any, Callable
 NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 RANGE_RE = re.compile(r"[A-Za-z0-9_./^~:@{}+%-]+\.\.[A-Za-z0-9_./^~:@{}+%-]+")
 SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
-FLAG_NAMES = ("engine", "ts", "node", "wasm32", "deny", "pipeline", "docs_only")
+FLAG_NAMES = ("engine", "ts", "node", "live", "wasm32", "deny", "pipeline", "docs_only")
 CONSUMER_OUTPUTS = (
     "lib_args", "integration_args", "integration_filter", "integration_targets", "check_args",
     "run_lib", "run_integration", "run_check", "run_engine", "run_ts",
-    "run_node", "run_wasm32", "run_deny", "run_pipeline",
+    "run_node", "run_wasm32", "run_deny", "run_pipeline", "run_live",
 )
 
 
@@ -224,10 +224,11 @@ def consume(matrix: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
         "run_wasm32": flags["wasm32"],
         "run_deny": flags["deny"],
         "run_pipeline": flags["pipeline"],
+        "run_live": flags["live"],
     }
     if flags["pipeline"]:
         result.update({"run_engine": True, "run_ts": True, "run_node": True,
-                       "run_wasm32": True, "run_deny": True})
+                       "run_wasm32": True, "run_deny": True, "run_live": True})
     return result
 
 
@@ -237,6 +238,8 @@ def _manual_flags(names: set[str], workspace: bool = False) -> dict[str, bool]:
         "engine": workspace or "shamir-engine" in names,
         "ts": workspace or bool(names & {"shamir-query-types", "shamir-client-ts"}),
         "node": workspace or bool(names & {"shamir-client", "shamir-client-node"}),
+        "live": workspace or bool(names & {"shamir-query-types", "shamir-client-ts",
+                                           "shamir-client", "shamir-client-node"}),
         "wasm32": workspace or bool(names & wasm_crates),
         "deny": workspace,
         "pipeline": workspace,

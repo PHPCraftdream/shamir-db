@@ -51,6 +51,8 @@ REQUIRED_JOBS = [
     "engine-features",
     "test-discovery",
     "node-binding",
+    "ts-e2e",
+    "node-e2e",
     "matrix-self-check",
 ]
 
@@ -67,11 +69,13 @@ TREE_SKIP_JOBS = frozenset(
         "test-discovery",
         "rust-guard-selftest",
         "node-binding",
+        "ts-e2e",
+        "node-e2e",
     }
 )
 
 MATRIX_FLAGS = frozenset(
-    {"engine", "ts", "node", "wasm32", "deny", "pipeline", "docs_only"}
+    {"engine", "ts", "node", "live", "wasm32", "deny", "pipeline", "docs_only"}
 )
 CRATE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 VALID_RESULTS = frozenset(("success", "failure", "cancelled", "skipped"))
@@ -94,6 +98,8 @@ FULL_TIER_ONLY_JOBS = frozenset(
         "rustdoc",
         "engine-features",
         "node-binding",
+        "ts-e2e",
+        "node-e2e",
     }
 )
 
@@ -232,6 +238,8 @@ def _matrix_skip_reason(job: str, matrix: dict[str, Any]) -> str | None:
         return "matrix ts flag is false"
     if job == "node-binding" and not flags["node"]:
         return "matrix node flag is false"
+    if job in {"ts-e2e", "node-e2e"} and not flags["live"]:
+        return "matrix live flag is false"
     if job == "deny" and not flags["deny"]:
         return "matrix deny flag is false"
     return None
