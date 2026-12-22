@@ -24,7 +24,7 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
 use crate::read::dispatch::explain::{
-    apply_select_value_bytes, finalize_qvs, paginate_ids, select_slot_keys, try_project_page_only,
+    apply_select_value_bytes, finalize_qvs, order_slot_keys, paginate_ids, try_project_page_only,
     try_project_page_only_bytes,
 };
 use crate::read::execution::dispatch::{collect_versions, versions_from_matched};
@@ -331,7 +331,7 @@ impl TableManager {
                     order_by,
                     interner,
                     ctx.interner_overlay_reverse(),
-                    &select_slot_keys(&query.select, interner, ctx.interner_overlay_reverse())?,
+                    &order_slot_keys(query, interner, ctx.interner_overlay_reverse())?,
                 );
             }
 
@@ -850,7 +850,7 @@ impl TableManager {
                     order_by,
                     interner,
                     ctx.interner_overlay_reverse(),
-                    &select_slot_keys(&query.select, interner, ctx.interner_overlay_reverse())?,
+                    &order_slot_keys(query, interner, ctx.interner_overlay_reverse())?,
                 );
             }
 

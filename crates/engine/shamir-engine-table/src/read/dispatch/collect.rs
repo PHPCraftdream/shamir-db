@@ -423,8 +423,8 @@ impl TableManager {
                 qv_result = exec::apply_distinct_qv(qv_result);
             }
             if let Some(ref order_by) = query.order_by {
-                let slot_keys = crate::read::dispatch::explain::select_slot_keys(
-                    &query.select,
+                let slot_keys = crate::read::dispatch::explain::order_slot_keys(
+                    query,
                     interner,
                     ctx.interner_overlay_reverse(),
                 )?;
