@@ -85,7 +85,7 @@ fn reconnect_types_redact_secrets() {
         handle: opened.handle,
         client_nonce: [0x33; 32],
         audience: "shamir-db".to_owned(),
-        origin: Some("https://new.example".to_owned()),
+        origin: Some("https://shamir.example".to_owned()),
         binding: profile(),
         server_identity_version: 7,
     };

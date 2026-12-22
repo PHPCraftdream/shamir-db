@@ -107,13 +107,8 @@ impl ListenerEnv<'_> {
             family_store: Arc::clone(self.family_store),
             audience: STREAM_AUDIENCE.to_owned(),
             canonical_authority: l.addr.clone(),
-            origin: if transport_kind == TransportKind::WebSocket
-                && binding_mode == BindingMode::TlsNoExport
-            {
-                l.browser_origin_allowlist.first().cloned()
-            } else {
-                None
-            },
+            // The browser accept loop sets the origin of each connection.
+            origin: None,
             listener_profile: shamir_connect::frames::session::listener_profile_name(
                 transport_kind,
             )

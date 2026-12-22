@@ -35,6 +35,7 @@ pub struct SessionSettings {
 }
 
 /// Live shared state passed into [`handle_connection`].
+#[derive(Clone)]
 pub struct ConnectionContext {
     pub identity: Arc<ServerIdentityState>,
     pub secrets: Arc<ServerSecrets>,
@@ -90,6 +91,14 @@ pub struct ConnectionContext {
 }
 
 impl ConnectionContext {
+    /// Copy of the listener context bound to the web origin accepted on one
+    /// browser connection.
+    pub fn with_origin(&self, origin: String) -> Self {
+        let mut ctx = self.clone();
+        ctx.session.origin = Some(origin);
+        ctx
+    }
+
     /// Build a ConnectionContext from its listener-wide shared state.
     #[allow(clippy::too_many_arguments)]
     pub fn new<M: BootstrapMeta + 'static>(

@@ -64,7 +64,7 @@ fn reconnect_request(handle: &SessionHandle) -> ReconnectRequest {
         handle: *handle,
         client_nonce: [0x33; 32],
         audience: "shamir-db".to_owned(),
-        origin: Some("https://new.example".to_owned()),
+        origin: Some("https://shamir.example".to_owned()),
         binding: profile_with_exporter(0x9b),
         server_identity_version: 7,
     }
@@ -110,7 +110,7 @@ fn reconnect_happy_path_ed25519_and_mac_holders() {
 
     let snapshot = store.snapshot_for_handle(&outcome.handle).unwrap();
     assert_eq!(snapshot.binding.tls_exporter_or_zeros, [0x9b; 32]);
-    assert_eq!(snapshot.origin.as_deref(), Some("https://new.example"));
+    assert_eq!(snapshot.origin.as_deref(), Some("https://shamir.example"));
     assert_eq!(snapshot.created_at_ns, NOW);
     assert_eq!(snapshot.audience, "shamir-db");
     assert!(matches!(
@@ -225,7 +225,7 @@ fn expired_challenge_is_rejected_without_touching_family() {
 }
 
 #[test]
-fn reconnect_binds_audience_and_binding_mode() {
+fn reconnect_binds_audience_origin_and_binding_mode() {
     let (store, handle, _holder_signer, identity) = open_ed_family();
 
     let mut wrong_audience = reconnect_request(&handle);
@@ -252,10 +252,28 @@ fn reconnect_binds_audience_and_binding_mode() {
         Err(FamilyError::ProofRejected)
     ));
 
-    let mut fresh_origin = reconnect_request(&handle);
-    fresh_origin.origin = Some("https://other.example".to_owned());
-    fresh_origin.binding = profile_with_exporter(0x9b);
-    assert!(store.begin_reconnect(&fresh_origin, &identity, NOW).is_ok());
+    let mut mutated = challenge.clone();
+    mutated.origin = Some("https://other.example".to_owned());
+    assert!(matches!(
+        store.complete_reconnect(&mutated, &proof, NOW + 1),
+        Err(FamilyError::ProofRejected)
+    ));
+
+    for origin in [Some("https://other.example".to_owned()), None] {
+        let mut other_origin = reconnect_request(&handle);
+        other_origin.origin = origin;
+        assert!(matches!(
+            store.begin_reconnect(&other_origin, &identity, NOW),
+            Err(FamilyError::ProofRejected)
+        ));
+    }
+
+    // A fresh TLS connection has another exporter; that alone is accepted.
+    let mut fresh_exporter = reconnect_request(&handle);
+    fresh_exporter.binding = profile_with_exporter(0x9b);
+    assert!(store
+        .begin_reconnect(&fresh_exporter, &identity, NOW)
+        .is_ok());
 }
 
 #[test]

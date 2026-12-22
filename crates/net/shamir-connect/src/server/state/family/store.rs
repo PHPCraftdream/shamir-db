@@ -369,6 +369,9 @@ impl SessionFamilyStore {
         if request.binding.binding_mode != current.binding.binding_mode {
             return Err(FamilyError::ProofRejected);
         }
+        if request.origin != current.origin {
+            return Err(FamilyError::ProofRejected);
+        }
 
         let server_nonce = random_nonzero::<32>()?;
         let new_connection_nonce = random_nonzero::<32>()?;
@@ -428,6 +431,9 @@ impl SessionFamilyStore {
             return Err(FamilyError::ProofRejected);
         }
         if challenge.binding.binding_mode != snapshot.binding.binding_mode {
+            return Err(FamilyError::ProofRejected);
+        }
+        if challenge.origin != snapshot.origin {
             return Err(FamilyError::ProofRejected);
         }
         let challenge_transcript = build_reconnect_challenge_transcript(challenge);
