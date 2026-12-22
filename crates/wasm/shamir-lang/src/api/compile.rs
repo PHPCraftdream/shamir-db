@@ -93,6 +93,9 @@ pub fn compile(source: &str, options: &CompileOptions) -> Result<CompiledModule,
             observed,
         },
         IrError::Internal(message) => CompileError::InternalInvariant(message.to_string()),
+        IrError::Stack { message, span } => {
+            CompileError::Diagnostics(vec![Diagnostic::new("B001", message, span)])
+        }
     })?;
     verify(&ir)
         .map_err(|error| CompileError::InternalInvariant(format!("ir verifier: {error}")))?;

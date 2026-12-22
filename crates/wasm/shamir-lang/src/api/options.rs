@@ -38,6 +38,10 @@ pub struct CompileLimits {
     /// Bounds the emitted recursive frame (parameters, locals, generated
     /// temporaries, operand stack, call overhead).
     pub max_recursive_frame_bytes: usize,
+    /// Bounds the frames that can be active at once, estimated at compile time
+    /// (`B001`). Leaves the engine's 512 KiB Wasm stack a reserve for the
+    /// entry wrapper and the guest runtime helpers.
+    pub max_stack_bytes: usize,
     pub compile_fuel: u64,
 }
 
@@ -111,6 +115,7 @@ impl CompileLimits {
                 2_048,
                 "max_recursive_frame_bytes",
             )?,
+            max_stack_bytes: clamp_usize(self.max_stack_bytes, 458_752, "max_stack_bytes")?,
             compile_fuel: clamp_u64(self.compile_fuel, 20_000_000, "compile_fuel")?,
         })
     }
@@ -138,6 +143,7 @@ impl Default for CompileLimits {
             max_ir_nodes: 200_000,
             max_call_chain: 64,
             max_recursive_frame_bytes: 2_048,
+            max_stack_bytes: 458_752,
             compile_fuel: 20_000_000,
         }
     }

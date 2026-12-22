@@ -126,6 +126,7 @@ FULL_OK = NEEDS(
     semver="success",
     ts__e2e="success",
     node__e2e="success",
+    recursion__release="success",
     matrix__self__check="success",
 )
 
@@ -152,6 +153,7 @@ DRAFT_OK = NEEDS(
     semver="skipped",
     ts__e2e="skipped",
     node__e2e="skipped",
+    recursion__release="skipped",
     matrix__self__check="success",
 )
 
@@ -357,7 +359,7 @@ class EvaluateTests(unittest.TestCase):
         self.assertNotIn("source-integrity", mgc.TREE_SKIP_JOBS)
         self.assertIn("test-discovery", mgc.TREE_SKIP_JOBS)
         self.assertIn("rust-guard-selftest", mgc.TREE_SKIP_JOBS)
-        for job in set(mgc.REQUIRED_JOBS) - mgc.TREE_SKIP_JOBS - {
+        for job in set(mgc.REQUIRED_JOBS) - mgc.TREE_SKIP_JOBS - mgc.SCHEDULED_ONLY_JOBS - {
             "plan", "affected", "fast", "fmt", "cooldown", "source-integrity", "matrix-self-check"
         }:
             outside = copy.deepcopy(FULL_OK)
@@ -735,8 +737,36 @@ class EvaluateTests(unittest.TestCase):
                 "semver",
                 "ts-e2e",
                 "node-e2e",
+                "recursion-release",
                 "matrix-self-check",
             },
+        )
+
+    def test_the_release_recursion_job_is_judged_on_weekly_and_manual_runs(self):
+        self.assertEqual(mgc.SCHEDULED_ONLY_JOBS, {"recursion-release"})
+        data = copy.deepcopy(FULL_OK)
+        data["recursion-release"] = {"result": "skipped", "outcome": "skipped"}
+        for event in ("pull_request", "push"):
+            with self.subTest(event=event):
+                self.assertEqual(mgc.evaluate(data, event=event, draft=False), [])
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertIn(
+                    "job recursion-release unexpectedly skipped",
+                    mgc.evaluate(data, event=event, draft=False),
+                )
+        # a leg that got no runner ends as a cancelled or failed job
+        for result in ("cancelled", "failure"):
+            with self.subTest(result=result):
+                data["recursion-release"] = {"result": result, "outcome": result}
+                self.assertIn(
+                    "job recursion-release: %s" % result,
+                    mgc.evaluate(data, event="schedule", draft=False),
+                )
+        del data["recursion-release"]
+        self.assertIn(
+            "missing required job: recursion-release",
+            mgc.evaluate(data, event="schedule", draft=False),
         )
 
 

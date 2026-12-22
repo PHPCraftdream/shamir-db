@@ -1,7 +1,5 @@
 use shamir_types::types::value::QueryValue;
 
-use super::numeric::{kept_by_decimal, sqrt_bound};
-
 /// Ceiling on a string result, the funclib string amplification bound.
 pub(crate) const MAX_RESULT_BYTES: u64 = 1 << 20;
 /// Ceiling on a list result and on the arguments of a variadic call, the
@@ -30,8 +28,7 @@ pub(crate) struct AllowedScalar {
     /// The last parameter may repeat, so the arity is a minimum.
     pub(crate) variadic: bool,
     /// Upper bound of the result bytes for checked arguments, charged as fuel
-    /// before the call; `None` refuses the call as `out_of_range`: the result
-    /// cannot fit under the ceiling or would not be the exact one.
+    /// before the call; `None` when the result cannot fit under the ceiling.
     pub(crate) output_bound: fn(&[QueryValue]) -> Option<u64>,
 }
 
@@ -64,9 +61,9 @@ const THREE_NUM: &[ScalarKind] = &[ScalarKind::Num, ScalarKind::Num, ScalarKind:
 pub(crate) const ALLOWED_SCALARS: &[AllowedScalar] = &[
     fixed("math/abs", ONE_INT, ScalarKind::Int, |_| Some(9)),
     fixed("math/between", THREE_NUM, ScalarKind::Bool, |_| Some(1)),
-    fixed("math/ceil", ONE_FLOAT, ScalarKind::Int, kept_by_decimal),
+    fixed("math/ceil", ONE_FLOAT, ScalarKind::Int, |_| Some(9)),
     fixed("math/clamp", THREE_NUM, ScalarKind::Num, |_| Some(9)),
-    fixed("math/floor", ONE_FLOAT, ScalarKind::Int, kept_by_decimal),
+    fixed("math/floor", ONE_FLOAT, ScalarKind::Int, |_| Some(9)),
     AllowedScalar {
         name: "math/max",
         params: ONE_NUM,
@@ -85,7 +82,7 @@ pub(crate) const ALLOWED_SCALARS: &[AllowedScalar] = &[
     fixed("math/neg", ONE_INT, ScalarKind::Int, |_| Some(9)),
     fixed("math/round", ONE_FLOAT, ScalarKind::Int, |_| Some(9)),
     fixed("math/sign", ONE_INT, ScalarKind::Int, |_| Some(9)),
-    fixed("math/sqrt", ONE_FLOAT, ScalarKind::Float, sqrt_bound),
+    fixed("math/sqrt", ONE_FLOAT, ScalarKind::Float, |_| Some(9)),
     fixed("math/trunc", ONE_FLOAT, ScalarKind::Int, |_| Some(9)),
     fixed("strings/byte_length", ONE, ScalarKind::Int, |_| Some(9)),
     AllowedScalar {

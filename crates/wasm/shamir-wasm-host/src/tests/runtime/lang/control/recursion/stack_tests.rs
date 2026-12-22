@@ -1,7 +1,6 @@
 //! CI evidence that recursion 128 frames deep stays inside the Wasm stack the
-//! engine grants, on both tiers. The host reports a stack overflow as `call
-//! depth exceeded`, as the guest counter does, so the proof is that a call of
-//! 128 frames succeeds, and does so with half the stack.
+//! engine grants, on both tiers: a call of 128 frames succeeds, also with half
+//! the stack, and the 129th frame is refused by the guest counter.
 
 use std::sync::Arc;
 
@@ -53,10 +52,9 @@ async fn call(
         .await
 }
 
-fn assert_depth_exceeded(result: Result<QueryValue, FunctionError>, label: &str) {
+fn assert_compute(result: Result<QueryValue, FunctionError>, marker: &str, label: &str) {
     assert!(
-        matches!(&result, Err(FunctionError::Compute(message))
-            if message.contains("call depth exceeded")),
+        matches!(&result, Err(FunctionError::Compute(message)) if message.contains(marker)),
         "{label}: {result:?}"
     );
 }
@@ -81,16 +79,17 @@ async fn the_widest_frames_reach_depth_128_with_half_the_stack_to_spare() {
                     .await
                     .unwrap_or_else(|error| panic!("{label}: {error}"));
                 assert_eq!(value, QueryValue::Int(shape.answer(DEPTH, live)), "{label}");
-                assert_depth_exceeded(call(&function, shape.args(DEPTH + 1)).await, &label);
+                let deeper = call(&function, shape.args(DEPTH + 1)).await;
+                assert_compute(deeper, "call depth exceeded", &label);
             }
         }
     }
 }
 
 /// The control of the measurement above: the same frames overflow a small
-/// stack, and the trap surfaces as the typed depth error.
+/// stack, and the trap has its own message.
 #[tokio::test]
-async fn a_stack_too_small_for_the_frames_is_the_typed_depth_error() {
+async fn a_stack_too_small_for_the_frames_is_a_stack_error() {
     let engine = with_stack(16 * 1024);
     let shape = Shape::Parameters;
     let live = widest(|live| shape.source(live));
@@ -101,7 +100,8 @@ async fn a_stack_too_small_for_the_frames_is_the_typed_depth_error() {
             .await
             .unwrap_or_else(|error| panic!("{:?}: {error}", mode.0));
         assert_eq!(shallow, QueryValue::Int(shape.answer(2, live)));
-        assert_depth_exceeded(call(&function, shape.args(DEPTH)).await, "small stack");
+        let deep = call(&function, shape.args(DEPTH)).await;
+        assert_compute(deep, "wasm stack exhausted", "small stack");
     }
 }
 

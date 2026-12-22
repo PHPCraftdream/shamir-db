@@ -79,6 +79,8 @@ pub(crate) struct LowerCtx<'a, 'b> {
     pub(crate) next_lambda: u32,
     /// The recursion flag of each queued lambda, in function-index order.
     pub(crate) lambda_recursive: Vec<bool>,
+    /// The source function of each lowered lambda, in the same order.
+    pub(crate) lambda_sources: Vec<FunctionId>,
 }
 
 impl<'a, 'b> LowerCtx<'a, 'b> {

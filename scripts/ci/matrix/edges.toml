@@ -88,6 +88,12 @@ flags = ["ts"]
 reason = "TypeScript login tests read shared shamir-connect vectors"
 
 [[edge]]
+paths = ["docs/guide-docs/guide/05-functions.md"]
+crates = ["shamir-lang"]
+propagate = "tests"
+reason = "the shamir-lang stack-bound test compiles the language examples of this guide"
+
+[[edge]]
 paths = ["deploy/**"]
 crates = ["shamir-server"]
 propagate = "tests"

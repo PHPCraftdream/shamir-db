@@ -127,6 +127,17 @@ class GateInventoryTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", block)
         self.assertIn("run_semver: ${{ steps.select.outputs.run_semver }}", job_block(text, "affected"))
 
+    def test_release_recursion_runs_on_three_systems_outside_pull_requests(self):
+        block = job_block(read_ci(), "recursion-release")
+        self.assertIn(
+            "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n",
+            block)
+        self.assertIn("os: [ubuntu-latest, windows-latest, macos-latest]\n", block)
+        self.assertIn("--release", block)
+        self.assertIn("--no-tests=fail", block)
+        self.assertNotIn("continue-on-error", block)
+        self.assertEqual(mgc.SCHEDULED_ONLY_JOBS, {"recursion-release"})
+
     def test_tree_skip_inventory_is_exact(self):
         self.assertEqual(mgc.TREE_SKIP_JOBS, EXPECTED_TREE_SKIP_JOBS)
         self.assertTrue(

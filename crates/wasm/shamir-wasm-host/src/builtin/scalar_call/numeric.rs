@@ -1,34 +1,9 @@
-//! The numeric rules of the `math` builtins: the arguments the decimal
-//! arithmetic cannot answer exactly, and the language form of its results.
+//! The language form of the decimal results of the `math` builtins.
 
-use shamir_funclib::registry::{arg_dec, arg_i64, v_f64};
+use shamir_funclib::registry::{arg_i64, v_f64};
 use shamir_types::types::value::QueryValue;
 
 use super::allowlist::ScalarKind;
-
-/// Below this a square root has fewer digits in decimal form than `f64` needs.
-const SQRT_MIN: f64 = 1e-20;
-
-/// `floor` and `ceil` would answer for zero when the decimal form of a nonzero
-/// argument is zero, so such an argument is refused.
-pub(crate) fn kept_by_decimal(args: &[QueryValue]) -> Option<u64> {
-    match args.first() {
-        Some(QueryValue::F64(value))
-            if *value != 0.0 && arg_dec(args, 0).is_ok_and(|decimal| decimal.is_zero()) =>
-        {
-            None
-        }
-        _ => Some(9),
-    }
-}
-
-/// A negative argument is left to the function to refuse.
-pub(crate) fn sqrt_bound(args: &[QueryValue]) -> Option<u64> {
-    match args.first() {
-        Some(QueryValue::F64(value)) if *value > 0.0 && *value < SQRT_MIN => None,
-        _ => Some(9),
-    }
-}
 
 /// Turns a decimal result into the declared integer or float; anything that
 /// would change the value is `out_of_range`.

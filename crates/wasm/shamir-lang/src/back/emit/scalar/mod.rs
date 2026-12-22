@@ -13,6 +13,7 @@ use crate::back::emit::core::module::{EmissionPlan, EmitContext, EmitError};
 use crate::back::ir::inst_result_kind;
 use crate::back::ir::{IrFunction, ValueKind};
 use crate::back::runtime::CONTEXT_RECURSION_DEPTH_OFFSET;
+use crate::back::stack::RECURSION_DEPTH;
 
 use control::EmitEnv;
 
@@ -24,7 +25,7 @@ mod insts;
 const MAX_WASM_DEPTH: usize = 256;
 
 /// Guest recursion cap: 128 active recursive frames allowed.
-const RECURSION_DEPTH_LIMIT: i32 = 128;
+const RECURSION_DEPTH_LIMIT: i32 = RECURSION_DEPTH as i32;
 /// Kind-2 error message raised when entering recursive frame 129.
 pub(crate) const CALL_DEPTH_MESSAGE: &[u8] = b"call depth exceeded";
 

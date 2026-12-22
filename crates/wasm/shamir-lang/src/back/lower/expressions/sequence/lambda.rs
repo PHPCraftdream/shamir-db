@@ -63,6 +63,7 @@ pub(in crate::back::lower) fn lower_lambda(
     ctx.builder.finish_function()?;
     ctx.projections.push((Vec::new(), None));
     ctx.lambda_recursive.push(lambda.recursive);
+    ctx.lambda_sources.push(lambda.source);
     ctx.slot_map.clear();
     Ok(())
 }

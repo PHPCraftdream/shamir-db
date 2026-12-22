@@ -107,6 +107,9 @@ pub enum IrError {
     },
     #[error("internal invariant: {0}")]
     Internal(&'static str),
+    /// A function that does not fit the stack; `message` names it (`B001`).
+    #[error("{message}")]
+    Stack { message: String, span: Span },
 }
 
 /// Block under construction; converted to `IrBlock` at `finish_function`.

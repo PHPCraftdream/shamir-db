@@ -3,6 +3,7 @@ mod emit;
 pub(crate) mod ir;
 pub(crate) mod lower;
 pub mod runtime;
+mod stack;
 
 pub use emit::emit_runtime_module;
 #[cfg(feature = "testsupport")]
