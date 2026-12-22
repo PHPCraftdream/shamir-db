@@ -25,10 +25,10 @@ fn mode_guard_is_private_and_constructed_only_in_the_entry_file() {
     let entry_text = fs::read_to_string(&entry).unwrap();
     assert_private_declaration(&entry_text, &declaration);
     assert_private_declaration(&entry_text, install);
-    // Four entry points install the guard today: `wire_encode`, `local_encode`,
-    // `wire_decode` and `local_decode`. All constructions stay inside this
-    // entry file, keeping the guard private to the codec boundary.
-    assert_eq!(entry_text.matches(&install_call).count(), 4);
+    // Two entry points install the guard: `wire_encode` and `wire_decode`.
+    // All constructions stay inside this entry file, keeping the guard private
+    // to the codec boundary.
+    assert_eq!(entry_text.matches(&install_call).count(), 2);
     for path in &sources {
         if path != &entry {
             let source = fs::read_to_string(path).unwrap();

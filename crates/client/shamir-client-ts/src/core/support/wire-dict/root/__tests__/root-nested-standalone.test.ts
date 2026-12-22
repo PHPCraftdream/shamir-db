@@ -440,8 +440,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       'QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)',
       'Temporal::History',
     ]);
-    // The current standalone table is EXACTLY 317 rows.
-    expect(NESTED_ACCEPT_VECTORS.length).toBe(317);
+    // The current standalone table is EXACTLY 325 rows.
+    expect(NESTED_ACCEPT_VECTORS.length).toBe(325);
   });
 
   it('the retired bare QueryRecord JSON rejects are refused with the decode class', () => {
@@ -618,8 +618,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // Shared-vector counts (recomputed from the shared Rust JSON): the tree
     // has grown through rounds C4a/C4c/C4d/C4f/C4gh/C4hi/C4j/C4j2/C4k, the
     // wn8/SW6a/replication merges and the round-373 InsertOp closure to the
-    // CURRENT totals asserted below (964 vectors = 530 accept / 434 reject,
-    // 47 root accepts / 44 root rejects; the standalone table is 317 rows).
+    // CURRENT totals asserted below (964 vectors = 538 accept / 426 reject,
+    // 47 root accepts / 44 root rejects; the standalone table is 325 rows).
     const accepts = vectors.filter((vector) => vector.kind === 'accept');
     const acceptVectorNames = accepts.map((vector) => vector.name);
     // The exact accept partition: every accept vector is either a standalone
@@ -642,7 +642,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         .map((vector) => vector.name),
     ];
     expect([...new Set(expectedAcceptNames)].sort()).toEqual([...acceptVectorNames].sort());
-    expect(accepts.length).toBe(530); // 964 vectors = 530 accept / 434 reject, recomputed from the shared Rust JSON.
+    expect(accepts.length).toBe(538); // 964 vectors = 538 accept / 426 reject, recomputed from the shared Rust JSON.
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(44); // recomputed from the shared Rust JSON
     expect(vectors.length).toBe(964);

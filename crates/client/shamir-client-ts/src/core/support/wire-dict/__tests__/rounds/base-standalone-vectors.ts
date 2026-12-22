@@ -65,7 +65,7 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // Round numeric-fkts27: the canonical Rust golden `810080` — member 0 is
   // the EMPTY `CheckFunctionSpec` map (every member omitted), and the absent
   // `Option` members decode as `null` in the named form (they re-encode as
-  // omitted). The artifact members are admitted only absent.
+  // omitted). The `-source`/`-wasm` rows carry an artifact body as opaque text.
   { name: 'check-function-op-canonical', type: 'CheckFunctionOp', expected: {
       check_function: {
         lang: null,
@@ -94,6 +94,34 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       source: null,
       optimize: null,
     } },
+  { name: 'check-function-op-source', type: 'CheckFunctionOp', expected: {
+      check_function: {
+        lang: null,
+        wasm: null,
+        source: 'x',
+        optimize: null,
+      },
+    } },
+  { name: 'check-function-op-wasm', type: 'CheckFunctionOp', expected: {
+      check_function: {
+        lang: null,
+        wasm: 'x',
+        source: null,
+        optimize: null,
+      },
+    } },
+  { name: 'check-function-spec-source', type: 'CheckFunctionSpec', expected: {
+      lang: null,
+      wasm: null,
+      source: 'x',
+      optimize: null,
+    } },
+  { name: 'check-function-spec-wasm', type: 'CheckFunctionSpec', expected: {
+      lang: null,
+      wasm: 'x',
+      source: null,
+      optimize: null,
+    } },
   { name: 'compare-dto-numeric-path', type: 'CompareDto', expected: {
       other: [1],
       op: '>',
@@ -102,7 +130,7 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // declaration-order members with every `skip_serializing_if` member
   // omitted: only member 0 (`create_function`) and member 3 (`replace`, a
   // `default` bool with NO skip predicate, written as `false`) ride the
-  // frame. The artifact members are admitted only absent.
+  // frame.
   { name: 'create-function-op-canonical', type: 'CreateFunctionOp', expected: {
       create_function: 'f',
       source: null,
@@ -116,13 +144,53 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       optimize: null,
       hmac: null,
     } },
+  { name: 'create-function-op-source', type: 'CreateFunctionOp', expected: {
+      create_function: 'f',
+      source: 'x',
+      wasm: null,
+      replace: false,
+      visibility: null,
+      security: null,
+      secret_grants: [],
+      net_grants: [],
+      lang: null,
+      optimize: null,
+      hmac: null,
+    } },
+  { name: 'create-function-op-wasm', type: 'CreateFunctionOp', expected: {
+      create_function: 'f',
+      source: null,
+      wasm: 'x',
+      replace: false,
+      visibility: null,
+      security: null,
+      secret_grants: [],
+      net_grants: [],
+      lang: null,
+      optimize: null,
+      hmac: null,
+    } },
   // Round numeric-fkts27: the canonical Rust golden `8200a17603c2` — member
   // 0 (`create_validator`) and member 3 (`replace`, always written `false`);
-  // every skip-listed member omitted, the artifact members only absent.
+  // every skip-listed member omitted.
   { name: 'create-validator-op-canonical', type: 'CreateValidatorOp', expected: {
       create_validator: 'v',
       source: null,
       wasm: null,
+      replace: false,
+      hmac: null,
+    } },
+  { name: 'create-validator-op-source', type: 'CreateValidatorOp', expected: {
+      create_validator: 'v',
+      source: 'x',
+      wasm: null,
+      replace: false,
+      hmac: null,
+    } },
+  { name: 'create-validator-op-wasm', type: 'CreateValidatorOp', expected: {
+      create_validator: 'v',
+      source: null,
+      wasm: 'x',
       replace: false,
       hmac: null,
     } },

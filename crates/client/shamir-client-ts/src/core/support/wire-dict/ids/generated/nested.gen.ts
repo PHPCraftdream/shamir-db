@@ -885,8 +885,8 @@ export const SLICE_STRUCTS = Object.freeze({
     deny: true,
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'create_function', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 1, wire: 'source', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'serialize_artifact_refusal'], ['deserialize_with', 'deserialize_artifact_refusal']] }),
-      Object.freeze({ index: 2, wire: 'wasm', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'serialize_artifact_refusal'], ['deserialize_with', 'deserialize_artifact_refusal']] }),
+      Object.freeze({ index: 1, wire: 'source', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 2, wire: 'wasm', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
       Object.freeze({ index: 3, wire: 'replace', type: 'bool', option: false, dv: false, serde: [['default']] }),
       Object.freeze({ index: 4, wire: 'visibility', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
       Object.freeze({ index: 5, wire: 'security', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
@@ -928,8 +928,8 @@ export const SLICE_STRUCTS = Object.freeze({
     deny: true,
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'lang', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
-      Object.freeze({ index: 1, wire: 'wasm', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'serialize_artifact_refusal'], ['deserialize_with', 'deserialize_artifact_refusal']] }),
-      Object.freeze({ index: 2, wire: 'source', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'serialize_artifact_refusal'], ['deserialize_with', 'deserialize_artifact_refusal']] }),
+      Object.freeze({ index: 1, wire: 'wasm', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 2, wire: 'source', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
       Object.freeze({ index: 3, wire: 'optimize', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
@@ -1099,8 +1099,8 @@ export const SLICE_STRUCTS = Object.freeze({
     deny: true,
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'create_validator', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 1, wire: 'source', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'serialize_artifact_refusal'], ['deserialize_with', 'deserialize_artifact_refusal']] }),
-      Object.freeze({ index: 2, wire: 'wasm', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'serialize_artifact_refusal'], ['deserialize_with', 'deserialize_artifact_refusal']] }),
+      Object.freeze({ index: 1, wire: 'source', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 2, wire: 'wasm', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
       Object.freeze({ index: 3, wire: 'replace', type: 'bool', option: false, dv: false, serde: [['default']] }),
       Object.freeze({ index: 4, wire: 'hmac', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),

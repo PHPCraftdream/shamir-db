@@ -742,10 +742,6 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     // same public `wire_decode` entry point as their accept twins.
     ("Select", observe_reject::<crate::read::Select>),
     ("ReadQuery", observe_reject::<crate::read::ReadQuery>),
-    ("CheckFunctionOp", observe_reject::<CheckFunctionOp>),
-    ("CheckFunctionSpec", observe_reject::<CheckFunctionSpec>),
-    ("CreateFunctionOp", observe_reject::<CreateFunctionOp>),
-    ("CreateValidatorOp", observe_reject::<CreateValidatorOp>),
     ("ReplResponse", observe_reject::<ReplResponse>),
 ];
 

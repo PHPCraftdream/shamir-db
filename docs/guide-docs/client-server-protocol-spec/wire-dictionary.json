@@ -12162,7 +12162,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
-   "reason": "plain struct; the source/wasm artifact members carry serialize_with/deserialize_with = *_artifact_refusal (function_ops.rs 11-32): on the numeric wire path a PRESENT artifact is refused (function source and module artifacts are not admitted on the network) and the members are admitted only absent",
+   "reason": "plain struct; the source/wasm members are opaque text values (Rust or shamir source; base64 module bytes) that the protocol never interprets",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -12186,14 +12186,6 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
-      },
-      {
-       "name": "serialize_with",
-       "value": "serialize_artifact_refusal"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -12208,14 +12200,6 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
-      },
-      {
-       "name": "serialize_with",
-       "value": "serialize_artifact_refusal"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -12453,7 +12437,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
-   "reason": "plain struct; the wasm/source artifact members carry serialize_with/deserialize_with = *_artifact_refusal (function_ops.rs 11-32): on the numeric wire path a PRESENT artifact is refused (function source and module artifacts are not admitted on the network) and the members are admitted only absent",
+   "reason": "plain struct; the wasm/source members are opaque text values (base64 module bytes; Rust or shamir source) that the protocol never interprets",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -12485,14 +12469,6 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
-      },
-      {
-       "name": "serialize_with",
-       "value": "serialize_artifact_refusal"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -12507,14 +12483,6 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
-      },
-      {
-       "name": "serialize_with",
-       "value": "serialize_artifact_refusal"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -12540,7 +12508,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
-   "reason": "plain struct; member check_function is the CheckFunctionSpec struct whose wasm/source artifact members carry serialize_with/deserialize_with = *_artifact_refusal (function_ops.rs 11-32)",
+   "reason": "plain struct; member check_function is the CheckFunctionSpec struct",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -13893,7 +13861,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
-   "reason": "plain struct; the source/wasm artifact members carry serialize_with/deserialize_with = *_artifact_refusal (validator_ops.rs 8-29): on the numeric wire path a PRESENT artifact is refused (validator source and module artifacts are not admitted on the network) and the members are admitted only absent",
+   "reason": "plain struct; the source/wasm members are opaque text values (Rust or shamir source; base64 module bytes) that the protocol never interprets",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -13917,14 +13885,6 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
-      },
-      {
-       "name": "serialize_with",
-       "value": "serialize_artifact_refusal"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -13939,14 +13899,6 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
-      },
-      {
-       "name": "serialize_with",
-       "value": "serialize_artifact_refusal"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_artifact_refusal"
       }
      ]
     },

@@ -1468,6 +1468,20 @@ each a single unrepeated run) and are a floor, not a promise.
   forbidden-macro guard is a lexical scan, not a sandbox
   (`crates/wasm/shamir-wasm-host/src/compile.rs:8-47`,
   `crates/engine/shamir-db/src/shamir_db/shamir_db/access_control.rs:163-173`).
+- Over the network, function and validator DDL needs a superuser, with one
+  other route: an application schema migration is authorized by `Manage` on its
+  database, so a database manager can create functions and validators, which
+  are server-global, if the function namespace `fn://` grants `Create` (open by default)
+  and, for source, `compiler://` grants `Execute`
+  (`crates/server/shamir-server/src/engine/db_handler/handlers/admin.rs`,
+  `is_coarse_admin_gate_exempt`). Operations that need an HMAC tag (`definer`,
+  secret grants, replace, drop) are refused inside a migration.
+- A stored function that returns a map can be called over the network only if
+  every key is a registered field of the call's repo; otherwise the call is
+  refused with `unknown_field_id`. This includes the `args` and positional
+  keys of the parameters when a function echoes them
+  (`crates/engine/shamir-db/src/shamir_db/execute/core/helpers.rs`,
+  `query_value_to_dval`).
 - The TypeScript client neither verifies the server's Ed25519 identity nor
   uses TLS channel binding
   (`crates/client/shamir-client-ts/src/core/types/connection.ts:43-49`); use a

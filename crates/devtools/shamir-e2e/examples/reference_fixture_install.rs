@@ -4,12 +4,9 @@
 //! echo WASM) and `ref_lang_fn` (`shamir` scalar `x + 1` with persisted
 //! call signature).
 //!
-//! Function and module artifacts are refused on the network wire (both the
-//! client encoder and the server decoder enforce `is_network_admission`), so
-//! the artifacts can only enter through the embedded executor. The generator
-//! (`scripts/runners/make_reference_datadir.py`) runs this binary between the
-//! first boot's clean stop and the second boot, while the data directory is
-//! unlocked.
+//! The generator (`scripts/runners/make_reference_datadir.py`) runs this
+//! binary between the first boot's clean stop and the second boot, while the
+//! data directory is unlocked.
 //!
 //! CLI contract:
 //!
@@ -31,8 +28,7 @@ use shamir_db::{ShamirDb, SystemStoreConfig};
 const LANG_FN: &str = "ref_lang_fn";
 const WASM_FN: &str = "ref_wasm_fn";
 
-/// Same source the network phase used to send before the artifact refusal:
-/// a `shamir` scalar `x + 1`; the host source service compiles it in-process
+/// A `shamir` scalar `x + 1`; the host source service compiles it in-process
 /// and persists the call signature.
 const LANG_FN_SOURCE: &str = "@entry scalar ref_lang_fn(x: i64) -> i64 { return x + 1; }";
 
