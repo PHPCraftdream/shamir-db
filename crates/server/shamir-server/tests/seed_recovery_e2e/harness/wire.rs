@@ -320,6 +320,8 @@ pub async fn delete_row(admin: &Client, table: &str, id: &str) {
 }
 
 /// Full row set of `table`, sorted by `id` — the convergence comparator.
+/// Fields only: the `_id` the client adds is dropped, since the follower
+/// rows read in-process carry none.
 pub async fn read_rows(client: &Client, table: &str) -> Vec<QueryValue> {
     let mut batch = Batch::new();
     batch.id(11);
@@ -346,7 +348,13 @@ pub async fn read_rows(client: &Client, table: &str) -> Vec<QueryValue> {
                     "leader read must arrive as a name-keyed Direct row after client de-interning, got {record:?}"
                 );
             };
-            value.clone()
+            let mut row = value.clone();
+            let id = match &mut row {
+                QueryValue::Map(map) => map.shift_remove("_id"),
+                _ => None,
+            };
+            assert!(id.is_some(), "leader row carries no `_id`: {value:?}");
+            row
         })
         .collect();
     sort_rows(&mut rows);

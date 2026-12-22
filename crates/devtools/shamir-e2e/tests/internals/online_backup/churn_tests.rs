@@ -60,7 +60,7 @@ use tokio::time::timeout;
 
 use super::copy_observation::{active_seal_copy, CopyProgress};
 use super::fixture::{self, paced_execute, DB, REPO, REQUEST_TIMEOUT, TABLE};
-use super::gate_tests::{expect_start_reply, expect_status_reply, projection_i64, STATUS_PACE};
+use super::gate_tests::{expect_start_reply, expect_status_reply, row_i64, STATUS_PACE};
 
 /// The second, mid-copy repository (Q9's created-after-capture repo).
 const CHURN_REPO: &str = "churn";
@@ -530,19 +530,18 @@ async fn churn_scenario(guard: FlakeGuard) {
         .records
         .pop()
         .expect("exactly one row (just checked)");
-    // The scan selects ["writer", "seq", "value"], so slots are 0, 1, 2.
     assert_eq!(
-        projection_i64(&row, 0, "restored 'main' scan", "writer"),
+        row_i64(&row, "restored 'main' scan", "writer"),
         1,
         "seeded 'writer'"
     );
     assert_eq!(
-        projection_i64(&row, 1, "restored 'main' scan", "seq"),
+        row_i64(&row, "restored 'main' scan", "seq"),
         1,
         "seeded 'seq'"
     );
     assert_eq!(
-        projection_i64(&row, 2, "restored 'main' scan", "value"),
+        row_i64(&row, "restored 'main' scan", "value"),
         7,
         "seeded 'value'"
     );
