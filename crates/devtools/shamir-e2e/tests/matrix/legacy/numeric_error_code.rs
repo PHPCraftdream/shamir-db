@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::db_message::DbResponse;
-use shamir_query_types::wire::preflight::{sniff_root, BodyCodec as SniffCodec};
+use shamir_query_types::wire::preflight::check_numeric_root;
 use shamir_query_types::wire::WireFaultCode;
 use shamir_test_diag::FlakeGuard;
 
@@ -23,8 +23,8 @@ const AWAIT: Duration = Duration::from_secs(60);
 /// owns numeric id 0).
 fn assert_numeric_pong(rid: u8, res: &[u8]) {
     assert_eq!(
-        sniff_root(res),
-        Ok(SniffCodec::Numeric),
+        check_numeric_root(res),
+        Ok(()),
         "numeric ping reply {rid} is numeric-coded"
     );
     assert_eq!(
@@ -46,8 +46,8 @@ fn assert_numeric_pong(rid: u8, res: &[u8]) {
 /// `invalid_request` with the numeric strict-decode diagnostic.
 fn assert_numeric_error_classified(res: &[u8]) {
     assert_eq!(
-        sniff_root(res),
-        Ok(SniffCodec::Numeric),
+        check_numeric_root(res),
+        Ok(()),
         "error reply of a numeric request is numeric-coded"
     );
     let decoded = wire_decode::<DbResponse>(res).expect("numeric error decodes strictly");

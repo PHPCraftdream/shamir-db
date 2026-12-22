@@ -17,6 +17,9 @@
 //! inventory unit, not a coverage percentage: comments and doc links count
 //! too, exactly as the report's reproducible count defines it.
 //!
+//! The register's exemption manifest claims the same hits one by one:
+//! [`occurrences`] keys each of them by file, enclosing `fn`, token and line.
+//!
 //! Product means: no `tests` / `benches` / `examples` / `node_modules` /
 //! `dist` / `target` path segment, no dot-directory and no `*_tests.rs` /
 //! `*_test.rs` file name. Test trees legitimately carry captured named bytes
@@ -59,6 +62,18 @@ const NON_PRODUCT_SEGMENTS: &[&str] = &[
 
 /// `(group/crate, token)` → non-overlapping hit count over the product tree.
 pub(in crate::wire::tests::wire_dictionary) type SurfaceTokens = BTreeMap<(String, String), usize>;
+
+/// Where one named-token hit sits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::wire::tests::wire_dictionary) struct Occurrence {
+    pub(in crate::wire::tests::wire_dictionary) path: String,
+    pub(in crate::wire::tests::wire_dictionary) symbol: String,
+    pub(in crate::wire::tests::wire_dictionary) token: String,
+    pub(in crate::wire::tests::wire_dictionary) line: String,
+}
+
+/// Occurrence → number of hits.
+pub(in crate::wire::tests::wire_dictionary) type Occurrences = BTreeMap<Occurrence, usize>;
 
 /// Repository root resolved from this crate's manifest directory.
 pub(in crate::wire::tests::wire_dictionary) fn workspace_root() -> Result<PathBuf, String> {
@@ -120,10 +135,10 @@ pub(in crate::wire::tests::wire_dictionary) fn surface_tokens(
     counts
 }
 
-/// The whole-product named-surface count over every product `*.rs` file.
-pub(in crate::wire::tests::wire_dictionary) fn scan_workspace(
+/// Every product `*.rs` file as `(path relative to `crates/`, source)`.
+pub(in crate::wire::tests::wire_dictionary) fn product_sources(
     root: &Path,
-) -> Result<SurfaceTokens, String> {
+) -> Result<Vec<(String, String)>, String> {
     let crates = root.join("crates");
     let mut files = Vec::new();
     collect_rs_files(&crates, &mut files)?;
@@ -142,7 +157,69 @@ pub(in crate::wire::tests::wire_dictionary) fn scan_workspace(
             .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
         sources.push((relative, text));
     }
-    Ok(surface_tokens(&sources))
+    Ok(sources)
+}
+
+/// The whole-product named-surface count over every product `*.rs` file.
+pub(in crate::wire::tests::wire_dictionary) fn scan_workspace(
+    root: &Path,
+) -> Result<SurfaceTokens, String> {
+    Ok(surface_tokens(&product_sources(root)?))
+}
+
+/// The name declared by the `fn` on `line`, if it declares one.
+fn declared_fn(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    if line.starts_with("//") {
+        return None;
+    }
+    let (at, _) = line
+        .match_indices("fn ")
+        .find(|(at, _)| *at == 0 || line[..*at].ends_with(' '))?;
+    let name = line[at + 3..]
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .next()?;
+    (!name.is_empty()).then_some(name)
+}
+
+/// Pure occurrence inventory of the product files among `sources`. A hit is
+/// keyed by the repository path, the nearest `fn` declared at or above the
+/// line (`-` for a comment or a file-level line), the token and the trimmed
+/// line; the value counts the hits sharing that key.
+pub(in crate::wire::tests::wire_dictionary) fn occurrences(
+    sources: &[(String, String)],
+) -> Occurrences {
+    let mut found = Occurrences::new();
+    for (relative, text) in sources {
+        if !is_product_path(relative) {
+            continue;
+        }
+        let mut symbol = "-";
+        for line in text.lines() {
+            if let Some(name) = declared_fn(line) {
+                symbol = name;
+            }
+            let trimmed = line.trim();
+            for token in NAMED_TOKENS {
+                let count = hits(trimmed, token);
+                if count == 0 {
+                    continue;
+                }
+                let key = Occurrence {
+                    path: format!("crates/{relative}"),
+                    symbol: if trimmed.starts_with("//") {
+                        "-".to_string()
+                    } else {
+                        symbol.to_string()
+                    },
+                    token: (*token).to_string(),
+                    line: trimmed.to_string(),
+                };
+                *found.entry(key).or_insert(0) += count;
+            }
+        }
+    }
+    found
 }
 
 /// Total hits of a [`SurfaceTokens`] map.
@@ -159,7 +236,8 @@ pub(in crate::wire::tests::wire_dictionary) fn workspace_total() -> Result<usize
         .clone()
 }
 
-/// Read the register's probe files as `path → source` pairs.
+/// Read the register's probe files as `path → source` pairs. A file that no
+/// longer exists reads as empty.
 pub(in crate::wire::tests::wire_dictionary) fn read_sources(
     root: &Path,
     paths: &BTreeSet<String>,

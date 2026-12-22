@@ -19,7 +19,7 @@ use shamir_query_types::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use shamir_query_types::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use shamir_query_types::wire::preflight::raw_cursor::{RawCursorError, MAX_RAW_WIRE_DEPTH};
 use shamir_query_types::wire::preflight::{
-    decode_db_request, decode_db_response, BodyCodec, ReplyDecodeError, RequestDecodeError,
+    decode_db_request, decode_db_response, ReplyDecodeError, RequestDecodeError, RootRefusal,
 };
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_query_types::write::DVal;
@@ -163,9 +163,7 @@ fn both_request_codecs_reject_trailing_bytes_with_typed_refusal() {
     named_trailing.push(0xff);
     assert!(matches!(
         decode_db_request(&named_trailing),
-        Err(RequestDecodeError::NamedDecode(
-            rmp_serde::decode::Error::Syntax(ref message)
-        )) if message.as_str() == "numeric request required"
+        Err(RequestDecodeError::Root(RootRefusal::TextKeys))
     ));
 
     let mut numeric_trailing = wire_encode(&DbRequest::Ping).expect("numeric Ping");
@@ -256,7 +254,7 @@ fn shared_reply_decoder_accepts_256_and_refuses_257_by_codec() {
     assert_eq!(measured_depth(&named_at_limit), MAX_RAW_WIRE_DEPTH);
     assert!(matches!(
         decode_db_response(&named_at_limit),
-        Err(ReplyDecodeError::NamedKindTag)
+        Err(ReplyDecodeError::NotNumeric)
     ));
     let named_over = named_deep_record(MAX_RAW_WIRE_DEPTH);
     assert!(matches!(
@@ -271,9 +269,8 @@ fn shared_reply_decoder_accepts_256_and_refuses_257_by_codec() {
     let at_leaves = over_leaves - 1;
     let numeric_at_limit =
         wire_encode(&nested_loop_reply(83, at_leaves)).expect("numeric depth 256");
-    let (numeric, codec) = decode_db_response(&numeric_at_limit).expect("numeric depth 256 reply");
+    let numeric = decode_db_response(&numeric_at_limit).expect("numeric depth 256 reply");
     assert!(matches!(numeric, DbResponse::Batch { .. }));
-    assert_eq!(codec, BodyCodec::Numeric);
     let numeric_over = wire_encode(&nested_loop_reply(83, over_leaves)).expect("numeric depth 257");
     assert!(matches!(
         decode_db_response(&numeric_over),
@@ -302,7 +299,7 @@ fn shared_reply_decoder_rejects_trailing_bytes_and_wrong_named_kind() {
 
     assert!(matches!(
         decode_db_response(&[0x81, 0xa4, b'k', b'i', b'n', b'd', 0x00]),
-        Err(ReplyDecodeError::NamedKindTag)
+        Err(ReplyDecodeError::NotNumeric)
     ));
 
     assert!(matches!(
@@ -330,7 +327,7 @@ fn numeric_alias_cap_error_layer_stays_typed_and_precedes_depth() {
 }
 
 #[test]
-fn named_alias_cap_diagnostic_matches_standalone_helper_exactly() {
+fn named_over_cap_body_is_refused_at_the_root_without_a_cap_diagnostic() {
     let mut truncated_key = vec![
         0x81, 0xa5, b'b', b'a', b't', b'c', b'h', 0x81, 0xa7, b'q', b'u', b'e', b'r', b'i', b'e',
         b's', 0xde, 0x03, 0xe9,
@@ -339,23 +336,12 @@ fn named_alias_cap_diagnostic_matches_standalone_helper_exactly() {
         truncated_key.extend_from_slice(&[0xa0, 0x80]);
     }
     truncated_key.push(0xa0);
-    // The standalone helper still diagnoses the over-cap named body.
-    let standalone = shamir_query_types::validate_request_alias_caps(&truncated_key)
-        .expect_err("over-cap named body is refused by the helper")
-        .to_string();
-    assert!(
-        !standalone.is_empty(),
-        "the standalone helper yields a diagnostic"
-    );
-    // The decoder no longer runs any named alias-cap preflight: the
-    // numeric-only grammar refuses the named body up front with the fixed
-    // refusal and never echoes the named diagnostic.
     match decode_db_request(&truncated_key) {
-        Err(RequestDecodeError::NamedDecode(rmp_serde::decode::Error::Syntax(message))) => {
-            assert_eq!(message, "numeric request required");
-            assert_ne!(message, standalone);
-        }
-        other => panic!("expected the named numeric-request refusal, got {other:?}"),
+        Err(error @ RequestDecodeError::Root(RootRefusal::TextKeys)) => assert_eq!(
+            error.to_string(),
+            "named body refused by the numeric-only grammar: numeric request required"
+        ),
+        other => panic!("expected the text-keyed root refusal, got {other:?}"),
     }
 }
 

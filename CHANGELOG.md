@@ -32,6 +32,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - `push` in a loop no longer copies the list each time; a list built this way
   takes memory in proportion to its length.
 
+### One numeric entry for database bodies (breaking, Rust)
+- `shamir_query_types::wire::preflight`: `decode_db_request` returns
+  `DbRequest`, `decode_db_response` returns `DbResponse` and `encode_reply`
+  takes the reply alone. `BodyCodec`, `sniff_root`, the body-codec header
+  parser, `validate_request_alias_caps` and the named variants of the decode
+  errors are removed; `check_numeric_root` says why a root is refused.
+- `shamir_db::AdminReplyCodec::from_body_codec` is removed.
+- The bytes on the wire do not change, the refusal of a named body included.
+
 ### Lists in the `shamir` language (breaking)
 - `push`, `set_at`, `reverse`, `sort` and `keys` are reserved builtin names: a
   source that declares one no longer compiles (`N002`).

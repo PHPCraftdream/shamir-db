@@ -1,4 +1,4 @@
-//! Body-codec byte pinning for the raw native decode path
+//! Reply byte pinning for the raw native decode path
 //! (`ShamirDbHandler::handle_decoded`): numeric replies match `wire_encode`
 //! and strict `wire_decode` recovers the exact `DbResponse`.
 
@@ -7,7 +7,6 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::ShamirDb;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use std::sync::Arc;
 
@@ -39,7 +38,6 @@ async fn rv_codec_status_non_superuser_numeric_error_bytes_are_exact() {
             &session(false),
             DbRequest::Status,
             &ConnectionServices::without_push(0),
-            BodyCodec::Numeric,
         )
         .await
         .expect("status refusal encodes");
@@ -63,7 +61,6 @@ async fn rv_codec_ping_numeric_reply_matches_wire_encode_oracle_and_roundtrips()
             &session(false),
             DbRequest::Ping,
             &ConnectionServices::without_push(0),
-            BodyCodec::Numeric,
         )
         .await
         .expect("ping reply encodes");
@@ -79,16 +76,12 @@ async fn rv_codec_numeric_ping_reply_ignores_stale_numeric_stash_bytes() {
     let handler = handler().await;
     // A stale Numeric encoding from a previous response must not be served for this request.
     let reply = run_with_guard_slot(async {
-        stash_serialized_response(
-            wire_encode(&DbResponse::Pong).expect("numeric stash bytes"),
-            BodyCodec::Numeric,
-        );
+        stash_serialized_response(wire_encode(&DbResponse::Pong).expect("numeric stash bytes"));
         handler
             .handle_decoded(
                 &session(false),
                 DbRequest::Ping,
                 &ConnectionServices::without_push(0),
-                BodyCodec::Numeric,
             )
             .await
             .expect("numeric ping reply encodes")

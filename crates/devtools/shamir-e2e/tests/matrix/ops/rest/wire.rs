@@ -74,7 +74,7 @@ impl Control {
         let mut reply = vec![0; len as usize];
         self.tls.read_exact(&mut reply).await.expect("reply");
         let envelope = ResponseEnvelope::from_msgpack(&reply).expect("response envelope");
-        decode_db_response(&envelope.res).expect("response").0
+        decode_db_response(&envelope.res).expect("response")
     }
 
     async fn open_rest(&mut self, authority: &str) -> Grant {

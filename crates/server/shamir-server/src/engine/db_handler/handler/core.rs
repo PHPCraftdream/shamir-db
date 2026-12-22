@@ -81,8 +81,7 @@ use shamir_db::engine::db_instance::logical_export::MaintenanceGate;
 use shamir_db::engine::table::writer_drain_barrier::WriterDrainGuard;
 use shamir_db::ShamirDb;
 use shamir_query_types::hmac as canon;
-use shamir_query_types::wire::preflight::DecodedRequest;
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
+use shamir_query_types::wire::preflight::encode_reply;
 use shamir_server_security::background::BackgroundJobs;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -558,21 +557,19 @@ impl RequestHandler for ShamirDbHandler {
         request_id: Option<u32>,
     ) -> shamir_connect::server::dispatch::HandlerFuture<'a> {
         Box::pin(async move {
-            let DecodedRequest { request, .. } =
-                match super::super::native_handler::decode_request_gated(req) {
-                    Ok(decoded) => decoded,
-                    Err(refused) => {
-                        let response =
-                            crate::db_handler::db_error_response(refused.label, refused.message);
-                        return encode_reply(&response, BodyCodec::Numeric)
-                            .map_err(|encode_err| format!("response encode: {}", encode_err));
-                    }
-                };
-            let codec = BodyCodec::Numeric;
+            let request = match super::super::native_handler::decode_request_gated(req) {
+                Ok(request) => request,
+                Err(refused) => {
+                    let response =
+                        crate::db_handler::db_error_response(refused.label, refused.message);
+                    return encode_reply(&response)
+                        .map_err(|encode_err| format!("response encode: {}", encode_err));
+                }
+            };
             #[cfg(test)]
             self.begin_pause.note_decoded_request();
             crate::db_handler::subscribe_handler::with_projected_reply_slot(|| {
-                self.handle_decoded_with_request_id(session, request, conn, request_id, codec)
+                self.handle_decoded_with_request_id(session, request, conn, request_id)
             })
             .await
         })
@@ -592,11 +589,10 @@ impl ShamirDbHandler {
         session: &Session,
         request: DbRequest,
         conn: &ConnectionServices,
-        codec: BodyCodec,
     ) -> Result<Vec<u8>, String> {
         // R4b-1 — compatibility path has no request id; rid callers use the variant below.
         crate::db_handler::subscribe_handler::with_projected_reply_slot(|| {
-            self.handle_decoded_with_request_id(session, request, conn, None, codec)
+            self.handle_decoded_with_request_id(session, request, conn, None)
         })
         .await
     }
@@ -610,7 +606,6 @@ impl ShamirDbHandler {
         request: DbRequest,
         conn: &ConnectionServices,
         client_rid: Option<u32>,
-        codec: BodyCodec,
     ) -> Result<Vec<u8>, String> {
         let top_level_canonical = match canon::canonical_db_request(&request) {
             Ok(bytes) => Some(bytes),
@@ -620,7 +615,7 @@ impl ShamirDbHandler {
                     "hmac_required",
                     "request canonical encoding failed",
                 );
-                return encode_reply(&response, codec)
+                return encode_reply(&response)
                     .map_err(|encode_err| format!("response encode: {}", encode_err));
             }
         };
@@ -650,7 +645,7 @@ impl ShamirDbHandler {
                 db,
                 batch,
             } => {
-                let ctx = super::super::execute::ExecuteCtx::new(session, conn, client_rid, codec);
+                let ctx = super::super::execute::ExecuteCtx::new(session, conn, client_rid);
                 on_heap(|| self.execute_with_rid(&ctx, query_version, &db, batch)).await
             }
             // R3-2b — identity mutations are enrolled: admission is taken
@@ -735,9 +730,7 @@ impl ShamirDbHandler {
                 tx_handle,
                 batch,
             } => {
-                // S8: codec rides the dispatch ctx (additive admin reply
-                // codec selection, immutable per-request value).
-                let ctx = super::super::execute::ExecuteCtx::new(session, conn, client_rid, codec);
+                let ctx = super::super::execute::ExecuteCtx::new(session, conn, client_rid);
                 on_heap(|| {
                     self.tx_execute_with_rid(session, query_version, &db, tx_handle, batch, &ctx)
                 })
@@ -818,14 +811,14 @@ impl ShamirDbHandler {
                 scopes,
             } => {
                 on_heap(|| {
-                    self.create_cursor(session, query_version, &db, query, page_size, scopes, codec)
+                    self.create_cursor(session, query_version, &db, query, page_size, scopes)
                 })
                 .await
             }
             DbRequest::FetchNext {
                 cursor_id,
                 page_size,
-            } => on_heap(|| self.fetch_next(session, cursor_id, page_size, codec)).await,
+            } => on_heap(|| self.fetch_next(session, cursor_id, page_size)).await,
             DbRequest::CancelCursor { cursor_id } => {
                 on_heap(|| self.cancel_cursor(session, cursor_id)).await
             }
@@ -845,24 +838,24 @@ impl ShamirDbHandler {
                 table,
                 key,
                 scopes,
-            } => on_heap(|| self.get_record(session, &db, &repo, &table, key, scopes, codec)).await,
+            } => on_heap(|| self.get_record(session, &db, &repo, &table, key, scopes)).await,
             // Admin-shell PR3, P1 — the typed operator status snapshot.
             // See `repo_admin/operator_state.rs`: superuser gate, boot
             // capture (no request-time stamp or data-dir inspection; the
             // one catalogue read may touch disk), exported replication
             // snapshot.
-            DbRequest::Status => on_heap(|| self.operator_status(session, codec)).await,
+            DbRequest::Status => on_heap(|| self.operator_status(session)).await,
         };
 
         // CR-B2: reuse the bytes `execute` already serialized and stashed. Lane 4: the measured
         // projected reply bytes (typed grants) win over that stash.
-        let stashed = crate::db_handler::subscribe_handler::take_projected_reply(codec)
-            .or_else(|| crate::byte_budget::take_stashed_serialized_response(codec));
+        let stashed = crate::db_handler::subscribe_handler::take_projected_reply()
+            .or_else(crate::byte_budget::take_stashed_serialized_response);
         if let Some(bytes) = stashed {
             return Ok(bytes);
         }
 
-        encode_reply(&response, codec).map_err(|e| format!("encode_error: {}", e))
+        encode_reply(&response).map_err(|e| format!("encode_error: {}", e))
     }
 }
 

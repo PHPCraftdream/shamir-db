@@ -15,7 +15,7 @@ use shamir_query_types::subscription_wire::{
     SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
 };
 use shamir_query_types::wire::codec::serialize_indexed_struct;
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec, ReplyEncodeError};
+use shamir_query_types::wire::preflight::{encode_reply, ReplyEncodeError};
 use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
 
 use crate::subscriptions::{bridge, SubscriptionRegistry};
@@ -134,32 +134,22 @@ tokio::task_local! {
     /// exists, the measured projected bytes are handed off HERE and
     /// `RequestHandler::handle` emits exactly these bytes — never a
     /// fresh re-encode of the unprojected batch.
-    static PROJECTED_REPLY: std::cell::RefCell<Option<StashedProjectedReply>>;
-}
-
-struct StashedProjectedReply {
-    bytes: Vec<u8>,
-    codec: BodyCodec,
+    static PROJECTED_REPLY: std::cell::RefCell<Option<Vec<u8>>>;
 }
 
 /// Store the measured projected reply bytes for this request (one-shot
 /// slot; a later successful take consumes them).
-pub(crate) fn stash_projected_reply(bytes: Vec<u8>, codec: BodyCodec) {
+pub(crate) fn stash_projected_reply(bytes: Vec<u8>) {
     let _ = PROJECTED_REPLY.try_with(|cell| {
-        *cell.borrow_mut() = Some(StashedProjectedReply { bytes, codec });
+        *cell.borrow_mut() = Some(bytes);
     });
 }
 
-/// Take the projected reply bytes produced for this request under
-/// `codec`. `None` when the request carried no typed grant projection.
-pub(crate) fn take_projected_reply(codec: BodyCodec) -> Option<Vec<u8>> {
+/// Take the projected reply bytes produced for this request. `None` when the
+/// request carried no typed grant projection.
+pub(crate) fn take_projected_reply() -> Option<Vec<u8>> {
     PROJECTED_REPLY
-        .try_with(|cell| {
-            cell.borrow_mut()
-                .take()
-                .filter(|stashed| stashed.codec == codec)
-                .map(|stashed| stashed.bytes)
-        })
+        .try_with(|cell| cell.borrow_mut().take())
         .ok()
         .flatten()
 }
@@ -592,7 +582,7 @@ pub(crate) fn encode_activation_reply(
             let activation = activation.expect("projected implies an activation");
             project_reply_bytes(response, activation.grants())
         }
-        _ => encode_reply(final_response, BodyCodec::Numeric),
+        _ => encode_reply(final_response),
     };
     (encoded, projected)
 }
@@ -611,7 +601,6 @@ pub(crate) fn encode_activation_reply(
 pub(crate) fn finalize_reply(
     final_response: &DbResponse,
     activation: Option<&mut SubscriptionActivation>,
-    codec: BodyCodec,
     control_op: bool,
     size_cap: usize,
     budget_guard: Option<crate::byte_budget::ByteBudgetGuard>,
@@ -645,10 +634,10 @@ pub(crate) fn finalize_reply(
                 // Explicit request-local byte handoff: the measured projected bytes
                 // are emitted exactly as measured; never re-encoded from the
                 // unprojected batch value.
-                crate::byte_budget::stash_serialized_response(bytes.clone(), codec);
-                stash_projected_reply(bytes, codec);
+                crate::byte_budget::stash_serialized_response(bytes.clone());
+                stash_projected_reply(bytes);
             } else {
-                crate::byte_budget::stash_serialized_response(bytes, codec);
+                crate::byte_budget::stash_serialized_response(bytes);
             }
             if let Some(held) = activation {
                 held.release_ok();
@@ -678,7 +667,7 @@ pub(crate) fn finalize_reply(
 /// execute path uses for unrecoverable internal failures), with the
 /// encoder's own diagnostics in the message.
 pub(crate) fn failed_projection_reply(error: &ReplyEncodeError) -> DbResponse {
-    tracing::error!(codec = ?error.codec, source = %error.source, "projected reply encode failed");
+    tracing::error!(source = %error.source, "projected reply encode failed");
     // "internal_error" is the existing code the execute path uses for
     // unrecoverable internal failures (`repo_admin/execute.rs`); there is
     // no constant for it in `wire::error_code` (only `CANCELLED`), so the
@@ -702,12 +691,9 @@ pub(crate) fn project_reply_bytes(
     response: &BatchResponse,
     grants: &[(OpSlot, SubscriptionResultValue)],
 ) -> Result<Vec<u8>, ReplyEncodeError> {
-    encode_reply(
-        &ProjectedBatchReply {
-            body: GrantProjectedBatch { response, grants },
-        },
-        BodyCodec::Numeric,
-    )
+    encode_reply(&ProjectedBatchReply {
+        body: GrantProjectedBatch { response, grants },
+    })
 }
 
 /// The `DbResponse::Batch` envelope around a projected batch body: the

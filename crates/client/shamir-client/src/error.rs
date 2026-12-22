@@ -519,10 +519,9 @@ pub(crate) fn reply_decode_refusal(error: ReplyDecodeError) -> ClientError {
         ReplyDecodeError::Raw(error) => {
             refuse_decode(&format!("strict decode refused: {error}"))
         }
-        ReplyDecodeError::NamedKindTag => refuse_decode(
+        ReplyDecodeError::NotNumeric => refuse_decode(
             "strict decode refused: DbResponse `kind` tag must be a string (numeric variant index is out of contract)",
         ),
-        ReplyDecodeError::NamedDecode(error) => ClientError::Decode(error),
         ReplyDecodeError::NumericDecode(error) => {
             ClientError::Decode(rmp_serde::decode::Error::Syntax(error.to_string()))
         }

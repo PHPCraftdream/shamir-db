@@ -255,15 +255,15 @@ impl ShamirDbHandler {
                 db_name,
                 tx_handle,
                 batch,
-                (ctx.client_rid(), ctx.codec()),
+                ctx.client_rid(),
             )
         })
         .await
     }
 
     /// The tx-execute body, parameterized directly: the rid-carrying entry
-    /// (above) reads both transport-scoped values (`client_rid`, `codec`)
-    /// from the dispatch ctx, the legacy test entry passes the numeric default.
+    /// (above) reads the transport request id from the dispatch ctx, the
+    /// legacy test entry passes none.
     async fn tx_execute_inner(
         &self,
         session: &Session,
@@ -271,9 +271,8 @@ impl ShamirDbHandler {
         db_name: &str,
         tx_handle: u64,
         batch: BatchRequest,
-        transport: (Option<u32>, shamir_query_types::wire::preflight::BodyCodec),
+        client_rid: Option<u32>,
     ) -> DbResponse {
-        let (client_rid, codec) = transport;
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return crate::db_handler::db_error_response(
                 "unsupported_query_version",
@@ -523,11 +522,7 @@ impl ShamirDbHandler {
         let db = Arc::clone(&self.db);
         let tx_registry = Arc::clone(&self.tx_registry);
         let policy = self.execution_policy();
-        let admin_codec = shamir_db::AdminReplyCodec::from_body_codec(codec);
         let max_tx_bytes = self.tx_limits.max_tx_bytes;
-        // The options value is built OUTSIDE the engine call so the lock
-        // body stays one call; the codec remains an immutable per-request
-        // selection carried by the options, never a global.
         let execute = async move {
             let (_slot, _maintenance, _in_flight, _lease) = (slot, maintenance, _in_flight, _lease);
             let exec = {
@@ -544,7 +539,7 @@ impl ShamirDbHandler {
                                     policy,
                                     deadline_cap: Some(it.remaining_lifetime()),
                                     repo_admin_observer: repo_observer,
-                                    admin_codec,
+                                    admin_codec: shamir_db::AdminReplyCodec::Numeric,
                                 },
                             )
                         })
@@ -824,18 +819,7 @@ impl ShamirDbHandler {
         tx_handle: u64,
         batch: BatchRequest,
     ) -> DbResponse {
-        // Legacy test entry: numeric codec, identical semantics.
-        self.tx_execute_inner(
-            session,
-            query_version,
-            db_name,
-            tx_handle,
-            batch,
-            (
-                None,
-                shamir_query_types::wire::preflight::BodyCodec::Numeric,
-            ),
-        )
-        .await
+        self.tx_execute_inner(session, query_version, db_name, tx_handle, batch, None)
+            .await
     }
 }

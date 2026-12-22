@@ -2,7 +2,7 @@
 //! register of the legacy named NETWORK surface.
 //!
 //! Report §4 item 1 asks for identities — not a total, not a grep baseline —
-//! and for four counters that must each be exactly zero before release:
+//! and for four counters that are each exactly zero at release:
 //!
 //! 1. live named emitters,
 //! 2. live named acceptors,
@@ -12,22 +12,26 @@
 //! The data file `named_surface.txt` holds one row per identity with the
 //! report's tuple `(boundary, root/slot, direction, producer/acceptor,
 //! positive fixture, consumer)` plus a PROBE (`path` + `token`) that ties the
-//! row to the tree and a `state` (`live` / `retired`). The four counters are
-//! recorded in the file's `[counters]` section, and the mechanical count of
-//! [`super::surface_scan`] is recorded in `[tokens]`.
+//! row to the tree and a `state` (`live` / `retired`). Beside them it holds
+//! one evidence row per identity (the test that exercises what replaced it)
+//! and the exemption manifest: the named serialization that is not a network
+//! exchange (stored and interchange formats, service representations,
+//! in-process conversions), claimed hit by hit under a contract.
 //!
-//! The ratchet, in the terms the plan uses ("set inclusion; a removed
-//! identity cannot buy a new one"):
+//! The ratchet:
 //!
-//! * a `live` row whose probe token is GONE from its file is STALE — the
-//!   wave that removed the mechanism must retire the row in the same change;
+//! * a `live` row whose probe token is GONE from its file is STALE, and at
+//!   release no row is live at all;
 //! * a `retired` row whose probe token is BACK is a resurrection — refused;
-//! * the recorded counters must EQUAL the counts derived from the live rows,
-//!   so retiring a row and admitting a new one cannot cancel out;
-//! * the mechanical baseline may only SHRINK: a new `(crate, token)` pair or
-//!   a higher hit count fails, a lower one is a hint to lower the baseline;
-//! * a register that reports all four counters at zero while the mechanical
-//!   scan still finds named-writer hits is VACUOUS and refused.
+//!   when the probe file itself is gone, the token must be absent from the
+//!   whole product tree;
+//! * the recorded counters must EQUAL the counts derived from the live rows;
+//! * every named-token hit of the product tree is claimed by exactly one
+//!   exemption row with its count; an unclaimed hit, a stale or unused
+//!   exemption and a changed count all fail, and `BodyCodec::Named` and
+//!   `named_with` cannot be claimed at all;
+//! * a register at zero beside an unclaimed hit is VACUOUS and refused;
+//! * every evidence and contract oracle names a test that exists.
 //!
 //! Retired rows are kept forever (they are the tombstone of an identity that
 //! must not be reused by a different producer/consumer/fixture tuple).
@@ -35,14 +39,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::surface_scan::{self, SurfaceTokens};
+use super::surface_scan::{self, Occurrence, Occurrences};
 
 /// Section marker of the recorded counter block.
 const COUNTERS_SECTION: &str = "[counters]";
 /// Section marker of the identity rows.
 const IDENTITIES_SECTION: &str = "[identities]";
-/// Section marker of the mechanical named-surface baseline.
-const TOKENS_SECTION: &str = "[tokens]";
+/// Section marker of the per-identity evidence.
+const EVIDENCE_SECTION: &str = "[evidence]";
+/// Section marker of the exemption contracts.
+const CONTRACTS_SECTION: &str = "[contracts]";
+/// Section marker of the exemption manifest.
+const EXEMPTIONS_SECTION: &str = "[exemptions]";
+/// Spellings that select or keep a named network form: never exempt.
+const NEVER_EXEMPT: &[&str] = &["BodyCodec::Named", "named_with"];
 
 /// Which of the four zero counters an identity feeds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -145,12 +155,59 @@ impl Identity {
     }
 }
 
-/// The parsed register: rows, recorded counters and the mechanical baseline.
+/// A test that proves a claim: `path::name`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Oracle {
+    path: String,
+    test: String,
+}
+
+impl Oracle {
+    fn parse(text: &str, line_number: usize) -> Result<Self, String> {
+        match text.split_once("::") {
+            Some((path, test)) if !path.is_empty() && !test.is_empty() => Ok(Self {
+                path: path.to_string(),
+                test: test.to_string(),
+            }),
+            _ => Err(format!(
+                "register line {line_number}: an oracle is path::test, got `{text}`"
+            )),
+        }
+    }
+
+    /// Whether `source` still declares the test.
+    fn declared_in(&self, source: &str) -> bool {
+        if self.path.ends_with(".rs") {
+            source.contains(&format!("fn {}(", self.test))
+        } else {
+            source.contains(&self.test)
+        }
+    }
+}
+
+/// The oracles of one exemption contract.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Contract {
+    positive: Oracle,
+    negative: Oracle,
+}
+
+/// The claim of one exemption row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Exemption {
+    count: usize,
+    contract: String,
+}
+
+/// The parsed register.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::wire::tests::wire_dictionary) struct Register {
     rows: Vec<Identity>,
     counters: BTreeMap<Class, usize>,
-    tokens: SurfaceTokens,
+    /// `(class, boundary)` of an identity → its evidence.
+    evidence: BTreeMap<(String, String), Oracle>,
+    contracts: BTreeMap<String, Contract>,
+    exemptions: BTreeMap<Occurrence, Exemption>,
 }
 
 /// What a successful [`check`] reports.
@@ -159,18 +216,13 @@ pub(in crate::wire::tests::wire_dictionary) struct Summary {
     pub(in crate::wire::tests::wire_dictionary) counts: BTreeMap<Class, usize>,
     pub(in crate::wire::tests::wire_dictionary) retired: usize,
     pub(in crate::wire::tests::wire_dictionary) surface_hits: usize,
-    pub(in crate::wire::tests::wire_dictionary) hints: Vec<String>,
+    pub(in crate::wire::tests::wire_dictionary) unclaimed_hits: usize,
 }
 
 impl Register {
     /// The identity rows, in data-file order.
     pub(in crate::wire::tests::wire_dictionary) fn rows(&self) -> &[Identity] {
         &self.rows
-    }
-
-    /// The mechanical baseline recorded in `[tokens]`.
-    pub(in crate::wire::tests::wire_dictionary) fn tokens(&self) -> &SurfaceTokens {
-        &self.tokens
     }
 
     /// The counters recorded in `[counters]`.
@@ -288,57 +340,161 @@ impl Register {
         Err(failures.join("\n"))
     }
 
-    /// Rule 3: the mechanical named-surface baseline may only shrink.
-    ///
-    /// Growth and new pairs fail; shrink and zeroing are returned as hints so
-    /// the wave that removes the last hit lowers the baseline.
-    pub(in crate::wire::tests::wire_dictionary) fn validate_tokens(
+    /// Rule 3: a probe file that is gone proves nothing by itself, so the
+    /// token of such a row must be absent from every product source.
+    pub(in crate::wire::tests::wire_dictionary) fn validate_removed_probes(
         &self,
-        observed: &SurfaceTokens,
-    ) -> Result<Vec<String>, String> {
+        removed: &BTreeSet<String>,
+        product: &[(String, String)],
+    ) -> Result<(), String> {
         let mut failures = Vec::new();
-        let mut hints = Vec::new();
-        for ((crate_name, token), found) in observed {
-            match self.tokens.get(&(crate_name.clone(), token.clone())) {
-                None => failures.push(format!(
-                    "`{crate_name}` x `{token}`: {found} hit(s) outside the recorded baseline; \
-                     the named surface may not grow"
-                )),
-                Some(recorded) if found > recorded => failures.push(format!(
-                    "`{crate_name}` x `{token}`: {found} hit(s) above the recorded {recorded}; \
-                     the named surface may not grow"
-                )),
-                Some(recorded) if found < recorded => hints.push(format!(
-                    "`{crate_name}` x `{token}`: {found} hit(s) below the recorded {recorded}; \
-                     lower the baseline"
-                )),
-                Some(_) => {}
-            }
-        }
-        for (crate_name, token) in self.tokens.keys() {
-            if !observed.contains_key(&(crate_name.clone(), token.clone())) {
-                hints.push(format!(
-                    "`{crate_name}` x `{token}`: reached zero; drop the baseline row"
-                ));
+        for row in self.rows.iter().filter(|row| removed.contains(&row.path)) {
+            for (relative, text) in product {
+                if text.contains(&row.token) {
+                    failures.push(format!(
+                        "{} `{}`: `{}` is gone, but `{}` reappeared in `crates/{relative}`",
+                        row.class.tag(),
+                        row.boundary,
+                        row.path,
+                        row.token
+                    ));
+                }
             }
         }
         if failures.is_empty() {
-            return Ok(hints);
+            return Ok(());
         }
         Err(failures.join("\n"))
     }
 
-    /// Rule 4: a four-zero register beside a non-zero mechanical count is a
-    /// vacuous zero, not a finished migration.
+    /// Rule 4: every hit is claimed exactly; returns the unclaimed hit count,
+    /// which is zero whenever this succeeds.
+    pub(in crate::wire::tests::wire_dictionary) fn validate_exemptions(
+        &self,
+        observed: &Occurrences,
+    ) -> Result<usize, String> {
+        let mut failures = Vec::new();
+        for (at, found) in observed {
+            match self.exemptions.get(at) {
+                None => failures.push(format!(
+                    "`{}` x `{}` in `{}`: {found} unclaimed hit(s) on `{}`; the named surface may not grow",
+                    at.path, at.token, at.symbol, at.line
+                )),
+                Some(claim) if claim.count != *found => failures.push(format!(
+                    "`{}` x `{}` in `{}`: {found} hit(s), {} claimed on `{}`",
+                    at.path, at.token, at.symbol, claim.count, at.line
+                )),
+                Some(_) => {}
+            }
+        }
+        for at in self.exemptions.keys() {
+            if !observed.contains_key(at) {
+                failures.push(format!(
+                    "stale exemption: `{}` x `{}` in `{}` no longer has `{}`",
+                    at.path, at.token, at.symbol, at.line
+                ));
+            }
+        }
+        for name in self.contracts.keys() {
+            if !self
+                .exemptions
+                .values()
+                .any(|claim| &claim.contract == name)
+            {
+                failures.push(format!("unused contract `{name}`"));
+            }
+        }
+        if failures.is_empty() {
+            return Ok(0);
+        }
+        Err(failures.join("\n"))
+    }
+
+    /// Rule 5: the release state has no live identity.
+    pub(in crate::wire::tests::wire_dictionary) fn validate_release_zero(
+        &self,
+    ) -> Result<(), String> {
+        let live = self
+            .rows
+            .iter()
+            .filter(|row| row.state == State::Live)
+            .map(|row| format!("{} `{}`", row.class.tag(), row.boundary))
+            .collect::<Vec<_>>();
+        if live.is_empty() {
+            return Ok(());
+        }
+        Err(format!("live legacy identities: {}", live.join(", ")))
+    }
+
+    /// Rule 6: every identity has evidence, and every oracle names a test that
+    /// is still declared. `sources` maps an oracle path to its text.
+    pub(in crate::wire::tests::wire_dictionary) fn validate_oracles(
+        &self,
+        sources: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        let mut failures = Vec::new();
+        let identities = self
+            .rows
+            .iter()
+            .map(|row| (row.class.tag().to_string(), row.boundary.clone()))
+            .collect::<BTreeSet<_>>();
+        if identities.len() != self.rows.len() {
+            failures.push("two identities share a class and a boundary".to_string());
+        }
+        for (class, boundary) in &identities {
+            if !self
+                .evidence
+                .contains_key(&(class.clone(), boundary.clone()))
+            {
+                failures.push(format!("{class} `{boundary}` has no evidence"));
+            }
+        }
+        for (class, boundary) in self.evidence.keys() {
+            if !identities.contains(&(class.clone(), boundary.clone())) {
+                failures.push(format!("evidence for unknown {class} `{boundary}`"));
+            }
+        }
+        for oracle in self.oracles() {
+            if !sources
+                .get(&oracle.path)
+                .is_some_and(|source| oracle.declared_in(source))
+            {
+                failures.push(format!(
+                    "oracle `{}::{}` is not declared",
+                    oracle.path, oracle.test
+                ));
+            }
+        }
+        if failures.is_empty() {
+            return Ok(());
+        }
+        Err(failures.join("\n"))
+    }
+
+    fn oracles(&self) -> impl Iterator<Item = &Oracle> {
+        self.evidence.values().chain(
+            self.contracts
+                .values()
+                .flat_map(|contract| [&contract.positive, &contract.negative]),
+        )
+    }
+
+    /// The files the oracles live in.
+    pub(in crate::wire::tests::wire_dictionary) fn oracle_paths(&self) -> BTreeSet<String> {
+        self.oracles().map(|oracle| oracle.path.clone()).collect()
+    }
+
+    /// Rule 7: a four-zero register beside an unclaimed hit is a vacuous zero,
+    /// not a finished migration.
     pub(in crate::wire::tests::wire_dictionary) fn validate_zero(
         &self,
-        surface_hits: usize,
+        unclaimed_hits: usize,
     ) -> Result<(), String> {
         let live = self.counts().values().sum::<usize>();
-        if live == 0 && surface_hits > 0 {
+        if live == 0 && unclaimed_hits > 0 {
             return Err(format!(
                 "the register reports all four counters at zero while the mechanical scan still \
-                 finds {surface_hits} named-writer hit(s); the zero is vacuous"
+                 finds {unclaimed_hits} unclaimed named-writer hit(s); the zero is vacuous"
             ));
         }
         Ok(())
@@ -352,7 +508,8 @@ pub(in crate::wire::tests::wire_dictionary) fn parse_register(
     let mut register = Register::default();
     let mut section = "";
     let mut previous_row = String::new();
-    let mut previous_token_row = (String::new(), String::new());
+    let mut previous_contract = String::new();
+    let mut previous_claim: Option<Occurrence> = None;
     for (line_index, raw) in text.lines().enumerate() {
         let line = raw.trim_end_matches('\r');
         let trimmed = line.trim();
@@ -361,10 +518,10 @@ pub(in crate::wire::tests::wire_dictionary) fn parse_register(
             continue;
         }
         match trimmed {
-            COUNTERS_SECTION | IDENTITIES_SECTION | TOKENS_SECTION => {
+            COUNTERS_SECTION | IDENTITIES_SECTION | EVIDENCE_SECTION | CONTRACTS_SECTION
+            | EXEMPTIONS_SECTION => {
                 section = trimmed;
                 previous_row.clear();
-                previous_token_row = (String::new(), String::new());
                 continue;
             }
             _ => {}
@@ -398,41 +555,93 @@ pub(in crate::wire::tests::wire_dictionary) fn parse_register(
                 previous_row = line.to_string();
                 register.rows.push(row);
             }
-            TOKENS_SECTION => {
+            EVIDENCE_SECTION => {
                 let columns = line.split('\t').collect::<Vec<_>>();
                 if columns.len() != 3 {
                     return Err(format!(
-                        "register line {line_number}: a token row is crate<TAB>token<TAB>hits"
+                        "register line {line_number}: an evidence row is class<TAB>boundary<TAB>path::test"
                     ));
                 }
-                let (crate_name, token) = (columns[0], columns[1]);
-                if !surface_scan::NAMED_TOKENS.contains(&token) {
+                Class::parse(columns[0])?;
+                let key = (columns[0].to_string(), columns[1].to_string());
+                let oracle = Oracle::parse(columns[2], line_number)?;
+                if register.evidence.insert(key, oracle).is_some() {
+                    return Err(format!("register line {line_number}: duplicate evidence"));
+                }
+            }
+            CONTRACTS_SECTION => {
+                let columns = line.split('\t').collect::<Vec<_>>();
+                if columns.len() != 5 || columns.iter().any(|column| column.is_empty()) {
                     return Err(format!(
-                        "register line {line_number}: `{token}` is not one of the counted named-surface tokens"
+                        "register line {line_number}: a contract row is \
+                         id<TAB>owner<TAB>authority<TAB>positive<TAB>negative"
                     ));
                 }
-                let found = columns[2].parse::<usize>().map_err(|error| {
-                    format!("register line {line_number}: bad token count {error}")
+                if !previous_contract.is_empty() && previous_contract.as_str() >= columns[0] {
+                    return Err(format!(
+                        "register line {line_number}: contracts must be sorted and unique"
+                    ));
+                }
+                previous_contract = columns[0].to_string();
+                register.contracts.insert(
+                    columns[0].to_string(),
+                    Contract {
+                        positive: Oracle::parse(columns[3], line_number)?,
+                        negative: Oracle::parse(columns[4], line_number)?,
+                    },
+                );
+            }
+            EXEMPTIONS_SECTION => {
+                let columns = line.splitn(6, '\t').collect::<Vec<_>>();
+                if columns.len() != 6 {
+                    return Err(format!(
+                        "register line {line_number}: an exemption row is \
+                         path<TAB>symbol<TAB>token<TAB>count<TAB>contract<TAB>line"
+                    ));
+                }
+                let token = columns[2];
+                if !surface_scan::NAMED_TOKENS.contains(&token) || NEVER_EXEMPT.contains(&token) {
+                    return Err(format!(
+                        "register line {line_number}: `{token}` cannot be exempted"
+                    ));
+                }
+                let count = columns[3].parse::<usize>().map_err(|error| {
+                    format!("register line {line_number}: bad exemption count {error}")
                 })?;
-                if found == 0 {
+                if count == 0 {
                     return Err(format!(
-                        "register line {line_number}: a zero-hit baseline row belongs to no surface"
+                        "register line {line_number}: a zero-hit exemption claims nothing"
                     ));
                 }
-                let key = (crate_name.to_string(), token.to_string());
-                if !previous_token_row.0.is_empty() && previous_token_row >= key {
+                if !register.contracts.contains_key(columns[4]) {
                     return Err(format!(
-                        "register line {line_number}: baseline rows must be sorted and unique; \
-                         `{crate_name}\t{token}` follows `{}\t{}`",
-                        previous_token_row.0, previous_token_row.1
+                        "register line {line_number}: unknown contract `{}`",
+                        columns[4]
                     ));
                 }
-                previous_token_row = key.clone();
-                register.tokens.insert(key, found);
+                let at = Occurrence {
+                    path: columns[0].to_string(),
+                    symbol: columns[1].to_string(),
+                    token: token.to_string(),
+                    line: columns[5].to_string(),
+                };
+                if previous_claim.as_ref().is_some_and(|last| last >= &at) {
+                    return Err(format!(
+                        "register line {line_number}: exemptions must be sorted and unique"
+                    ));
+                }
+                previous_claim = Some(at.clone());
+                register.exemptions.insert(
+                    at,
+                    Exemption {
+                        count,
+                        contract: columns[4].to_string(),
+                    },
+                );
             }
             _ => {
                 return Err(format!(
-                    "register line {line_number}: content outside a [counters]/[identities]/[tokens] section"
+                    "register line {line_number}: content outside a register section"
                 ))
             }
         }
@@ -446,11 +655,6 @@ pub(in crate::wire::tests::wire_dictionary) fn parse_register(
     if register.rows.is_empty() {
         return Err(
             "[identities] is empty; the register must list every legacy identity".to_string(),
-        );
-    }
-    if register.tokens.is_empty() {
-        return Err(
-            "[tokens] is empty; the baseline must show the surface it ratchets".to_string(),
         );
     }
     let mut keys = BTreeSet::new();
@@ -505,23 +709,31 @@ fn parse_identity(line: &str, line_number: usize) -> Result<Identity, String> {
     })
 }
 
-/// Parse the register, resolve every probe and apply all four ratchet rules.
+/// Parse the register, resolve every probe and apply every ratchet rule.
 pub(in crate::wire::tests::wire_dictionary) fn check(
     root: &Path,
     text: &str,
 ) -> Result<Summary, String> {
     let register = parse_register(text)?;
     register.validate_counters()?;
-    let sources = surface_scan::read_sources(root, &register.probe_paths())?;
+    register.validate_release_zero()?;
+    let probe_paths = register.probe_paths();
+    let sources = surface_scan::read_sources(root, &probe_paths)?;
     register.validate_probes(&sources)?;
-    let observed = surface_scan::scan_workspace(root)?;
-    let hints = register.validate_tokens(&observed)?;
-    let surface_hits = surface_scan::total(&observed);
-    register.validate_zero(surface_hits)?;
+    let product = surface_scan::product_sources(root)?;
+    let removed: BTreeSet<String> = probe_paths
+        .into_iter()
+        .filter(|path| !root.join(path).exists())
+        .collect();
+    register.validate_removed_probes(&removed, &product)?;
+    let observed = surface_scan::occurrences(&product);
+    let unclaimed_hits = register.validate_exemptions(&observed)?;
+    register.validate_zero(unclaimed_hits)?;
+    register.validate_oracles(&surface_scan::read_sources(root, &register.oracle_paths())?)?;
     Ok(Summary {
         counts: register.counts(),
         retired: register.retired().len(),
-        surface_hits,
-        hints,
+        surface_hits: observed.values().sum(),
+        unclaimed_hits,
     })
 }

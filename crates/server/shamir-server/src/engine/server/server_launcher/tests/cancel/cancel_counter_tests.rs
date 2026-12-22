@@ -240,7 +240,7 @@ async fn cancel_via_wire(
     .await
     .expect("bounded cancel handle")
     .expect("cancel handle");
-    match decode_db_response(&raw).expect("decode cancel reply").0 {
+    match decode_db_response(&raw).expect("decode cancel reply") {
         DbResponse::CancelOutcome { outcome } => outcome,
         other => panic!("expected CancelOutcome, got {other:?}"),
     }
@@ -363,7 +363,7 @@ async fn run() {
     .await
     .expect("bounded TxBegin")
     .expect("TxBegin handle");
-    let tx_handle = match decode_db_response(&raw).expect("decode TxBegin").0 {
+    let tx_handle = match decode_db_response(&raw).expect("decode TxBegin") {
         DbResponse::TxOpened { tx_handle, .. } => tx_handle,
         other => panic!("expected TxOpened, got {other:?}"),
     };

@@ -315,9 +315,8 @@ async fn control_unmutated_batch_decodes_and_reaches_db_layer() {
     assert_eq!(handler.decoded_request_count(), 1);
 }
 
-// WIRE-DICT-2.5a — the raw native decode point now sniffs the body and decodes
-// under exactly one codec. These tests call `handle_with_request_id` (the raw
-// bytes entry) directly and pin the codec-preserving reply bytes.
+// The raw native decode point admits the numeric grammar only. These tests call
+// `handle_with_request_id` (the raw bytes entry) directly and pin the reply bytes.
 
 /// A named `Ping` body is refused by the numeric-only native entrance.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -392,7 +391,7 @@ async fn numeric_unknown_identifier_replies_numeric_invalid_request() {
     assert_eq!(handler.decoded_request_count(), 0);
 }
 
-/// A body the sniff cannot classify answers a numeric invalid_request error.
+/// A body refused at its root answers a numeric invalid_request error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unclassifiable_body_replies_numeric_invalid_request() {
     let db = ShamirDb::init_memory().await.expect("init shamir");
@@ -404,7 +403,7 @@ async fn unclassifiable_body_replies_numeric_invalid_request() {
     let response = handler
         .handle_with_request_id(&session, body, &ConnectionServices::without_push(0), None)
         .await
-        .expect("sniff failure still returns an error body");
+        .expect("root refusal still returns an error body");
     let decoded: DbResponse = wire_decode(&response).expect("the failure reply is numeric-encoded");
     assert!(
         matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"),
@@ -413,7 +412,8 @@ async fn unclassifiable_body_replies_numeric_invalid_request() {
     assert_eq!(handler.decoded_request_count(), 0);
 }
 
-/// A named body is refused before named decoding and returns numeric error bytes.
+/// A named or mixed body is refused and answers the same reply bytes: the
+/// numeric `invalid_request` fault and nothing else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn named_body_is_refused_by_numeric_entrance() {
     let db = ShamirDb::init_memory().await.expect("init shamir");
@@ -426,15 +426,19 @@ async fn named_body_is_refused_by_numeric_entrance() {
         0x82, 0xa2, b'o', b'p', 0xa7, b'e', b'x', b'e', b'c', b'u', b't', b'e', 0xa2, b'd', b'b',
         0xa4, b'p', b'r', b'o', b'd',
     ];
-    let response = handler
-        .handle_with_request_id(&session, &named, &ConnectionServices::without_push(0), None)
-        .await
-        .expect("named body refusal returns numeric error");
-    let decoded: DbResponse = wire_decode(&response).expect("refusal uses numeric wire");
-    assert!(
-        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"),
-        "named body must be numeric invalid_request, got {decoded:?}"
-    );
+    // Text first key followed by a numeric one.
+    let mixed = [0x82, 0xa1, b'a', 0x01, 0x02, 0x03];
+    let expected = wire_encode(&DbResponse::Error {
+        fault: Box::new(WireFault::code(WireFaultCode::InvalidRequest)),
+    })
+    .expect("encode the refusal");
+    for body in [&named[..], &mixed[..]] {
+        let response = handler
+            .handle_with_request_id(&session, body, &ConnectionServices::without_push(0), None)
+            .await
+            .expect("named body refusal returns numeric error");
+        assert_eq!(response, expected, "{body:02x?}");
+    }
     assert_eq!(handler.decoded_request_count(), 0);
 }
 

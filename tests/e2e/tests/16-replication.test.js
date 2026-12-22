@@ -529,6 +529,13 @@ module.exports = async function ({ client, server, fixtures, test, assert, asser
       'active',
       `replication_status should reflect active mid-lifecycle: ${JSON.stringify(statusEntry)}`
     );
+    // The live numeric reply carries the same subscriptions, in the same
+    // states, as list_subscriptions.
+    for (const listed of listAfterSetProfile.results.l.records[0].subscriptions) {
+      const row = statusEntries.find((s) => s.name === listed.name);
+      assert(row, `${listed.name} missing from replication_status: ${JSON.stringify(statusEntries)}`);
+      assertEq(row.state, listed.state, `replication_status state: ${JSON.stringify(row)}`);
+    }
 
     // alter_subscription against a name that never existed → not_found
     // (admin_replication.rs::handle_alter_subscription returns a
@@ -580,25 +587,5 @@ module.exports = async function ({ client, server, fixtures, test, assert, asser
         dpb: replication.dropReplicationProfile(hmac.signerFor(client), profileB),
       },
     });
-  });
-
-  // S8 NUMERIC-CONNECTION reader leg — SKIPPED PLACEHOLDER, do not delete.
-  //
-  // Blocker (verified against `crates/client/shamir-client-node/src/**`):
-  // the napi addon exposes NO numeric body-codec dial option. Every
-  // connect variant (`connect_local`, `connect_plain`, `connect_ws`,
-  // `connect_ws_browser`) dials the Rust client with the
-  // default NAMED codec; there is no `with_body_codec(BodyCodec::Numeric)`
-  // equivalent in the FFI options, so a numeric (reply-record ID 8)
-  // replication_status reply cannot be requested from JS at all. The Rust
-  // producer->reader parity for both codecs is covered end to end by
-  // `shamir-e2e` `tests/matrix/numeric/status.rs`; this leg must be
-  // written once the addon exposes a numeric dial (then: dial numeric,
-  // run `replication.replicationStatus()` via `client.execute`, and
-  // assert the returned row fields match the named reply's fields —
-  // the reader-side slot decode happens in the Rust client, so the JS
-  // assertion is field-level equality against the named control above).
-  test.skip('numeric connection: replication_status returns the same rows as the named reply', async () => {
-    // Blocked: no numeric dial option in the napi addon (see above).
   });
 };

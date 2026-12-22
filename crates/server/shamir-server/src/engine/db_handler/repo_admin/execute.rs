@@ -12,7 +12,6 @@ use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsR
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationAdminOp;
 use shamir_query_types::batch::BatchTreeVisitor;
 use shamir_query_types::read::QueryResult;
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::CursorId;
 use shamir_query_types::wire::DbResponse;
 use shamir_sync::subscriptions::SubscriptionRegistry;
@@ -75,13 +74,11 @@ fn batch_needs_maintenance_admission(batch: &BatchRequest) -> bool {
 
 /// Per-request dispatch context for [`ShamirDbHandler::execute_with_rid`]
 /// (WIRE-DICT-2.4c): groups the transport-scoped parameters that ride
-/// unchanged through the request path. The trailing `codec` is an explicit
-/// per-request parameter by design (no hidden default).
+/// unchanged through the request path.
 pub(super) struct ExecuteCtx<'a> {
     session: &'a Session,
     conn: &'a ConnectionServices,
     client_rid: Option<u32>,
-    codec: BodyCodec,
 }
 
 impl<'a> ExecuteCtx<'a> {
@@ -89,25 +86,17 @@ impl<'a> ExecuteCtx<'a> {
         session: &'a Session,
         conn: &'a ConnectionServices,
         client_rid: Option<u32>,
-        codec: BodyCodec,
     ) -> Self {
         Self {
             session,
             conn,
             client_rid,
-            codec,
         }
     }
 
     /// The OPTIONAL transport request id.
     pub(super) fn client_rid(&self) -> Option<u32> {
         self.client_rid
-    }
-
-    /// The sniffed request body codec (S8: also the additive admin reply
-    /// codec selection source for the tx path).
-    pub(super) fn codec(&self) -> BodyCodec {
-        self.codec
     }
 }
 
@@ -137,7 +126,6 @@ impl ShamirDbHandler {
         let session = ctx.session;
         let conn = ctx.conn;
         let client_rid = ctx.client_rid;
-        let codec = ctx.codec;
         // Query-language version dispatch — fast reject before any DB work.
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return crate::db_handler::db_error_response(
@@ -505,12 +493,11 @@ impl ShamirDbHandler {
                     let worker_actor = actor.clone();
                     let worker_policy = self.execution_policy();
                     let worker_cancel = std::sync::Arc::clone(&cancel);
-                    let worker_codec = shamir_db::AdminReplyCodec::from_body_codec(codec);
                     let worker_options = shamir_db::AdminExecOptions {
                         policy: worker_policy,
                         repo_admin_observer: repo_observer,
                         cancel: Some(worker_cancel),
-                        admin_codec: worker_codec,
+                        admin_codec: shamir_db::AdminReplyCodec::Numeric,
                     };
                     let worker_in_flight = in_flight;
                     // Boot-replay registry (item 5): the lifecycle record
@@ -599,7 +586,7 @@ impl ShamirDbHandler {
                                 policy: self.execution_policy(),
                                 repo_admin_observer: repo_observer,
                                 cancel: Some(cancel.clone()),
-                                admin_codec: shamir_db::AdminReplyCodec::from_body_codec(codec),
+                                admin_codec: shamir_db::AdminReplyCodec::Numeric,
                             },
                         )
                     })
@@ -742,7 +729,6 @@ impl ShamirDbHandler {
         if let Some(refusal) = subscribe_handler::finalize_reply(
             &final_response,
             pending_activation.as_mut(),
-            codec,
             control_op,
             size_cap,
             budget_guard,
@@ -874,38 +860,6 @@ fn is_typed_server_busy_refusal(error: &BatchError) -> bool {
     matches!(error,
         BatchError::QueryError { alias, code: Some(code), .. }
             if alias.is_empty() && code == "server_busy")
-}
-
-#[cfg(test)]
-impl ShamirDbHandler {
-    /// Legacy test entry point: the pre-R4b-1 5-argument `execute`
-    /// (no transport request id). Test-only forwarding — identical
-    /// semantics to `execute_with_rid(..., None)`; production callers
-    /// (`handler.rs`) use `execute_with_rid` directly so the rid-carrying
-    /// path stays the single real implementation.
-    pub(super) async fn execute(
-        &self,
-        session: &Session,
-        query_version: u32,
-        db_name: &str,
-        batch: BatchRequest,
-        conn: &ConnectionServices,
-    ) -> DbResponse {
-        // WIRE-DICT-2.4c — test-only compat shim: the byte-pinning tests
-        // assert named bytes, so the legacy 5-argument form stays Named.
-        self.execute_with_rid(
-            &ExecuteCtx {
-                session,
-                conn,
-                client_rid: None,
-                codec: BodyCodec::Named,
-            },
-            query_version,
-            db_name,
-            batch,
-        )
-        .await
-    }
 }
 
 /// R3-2b — the session's connection-lifetime token, extracted from the

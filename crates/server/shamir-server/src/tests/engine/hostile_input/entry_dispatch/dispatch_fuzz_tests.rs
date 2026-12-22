@@ -306,8 +306,7 @@ const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
 ///
 /// Stage precision: the native entry (`handler/core.rs`) now runs the
 /// iterative full-input/depth extent precheck FIRST — before the
-/// recursive `IgnoredAny` walk in `validate_request_alias_caps` AND
-/// before `rmp_serde::from_slice` — so a body nested past
+/// alias-cap walk AND before the typed decode — so a body nested past
 /// `msgpack_extent::DEFAULT_MAX_DEPTH` is deterministically
 /// refused typed at the gate; the recursion never starts. The deep case
 /// therefore ASSERTS the typed `nesting_too_deep` refusal (the DB-layer

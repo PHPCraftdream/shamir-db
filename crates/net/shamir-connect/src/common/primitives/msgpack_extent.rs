@@ -79,8 +79,7 @@ pub const DEFAULT_MAX_DEPTH: usize = 448;
 /// with the later alias preflight / strict decoder and its prior specific
 /// typed errors. The walk keeps an explicit stack of at most
 /// `max_depth + 1` entries. Used as the pre-recursion gate at every
-/// request entrance, BEFORE `validate_request_alias_caps` and the typed
-/// decode.
+/// request entrance, BEFORE the alias-cap preflight and the typed decode.
 pub fn depth_exceeds(buf: &[u8], max_input: usize, max_depth: usize) -> bool {
     walk_depth(buf, max_input, Some(max_depth)).0
 }

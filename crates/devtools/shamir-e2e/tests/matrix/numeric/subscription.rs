@@ -18,7 +18,7 @@ use shamir_query_types::read::OpSlot;
 use shamir_query_types::subscription_wire::{check_grant, ExpectedGrant, SubscriptionResultValue};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
-use shamir_query_types::wire::preflight::{sniff_root, BodyCodec};
+use shamir_query_types::wire::preflight::check_numeric_root;
 use shamir_query_types::wire::WireFaultCode;
 use shamir_query_types::TableRef;
 use shamir_test_diag::FlakeGuard;
@@ -490,7 +490,7 @@ async fn raw_numeric_subscribe_receives_typed_grant() {
         raw.send_request(1, &numeric_body("off_native", &sub_request))
             .expect("send numeric subscribe");
         let response = next_reply(&mut raw, &mut stash, 1).expect("numeric subscribe reply");
-        assert_eq!(sniff_root(&response), Ok(BodyCodec::Numeric));
+        assert_eq!(check_numeric_root(&response), Ok(()));
         let sub = numeric_grant_sub_from_body(&response);
         assert!(sub > 0);
     });

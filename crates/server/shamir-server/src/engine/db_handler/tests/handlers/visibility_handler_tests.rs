@@ -19,6 +19,7 @@ use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION
 
 use crate::config::TransactionsConfig;
 use crate::db_handler::declare_live_scopes;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::ShamirDbHandler;
 
 fn session(id: [u8; 16]) -> Session {
@@ -291,8 +292,9 @@ async fn configured_nonzero_budget_times_out_at_server_read_seam() {
     let mut batch = batch.build();
     declare_live_scopes(handler.db(), "app", &mut batch).await;
     let conn = ConnectionServices::without_push(0);
+    let ctx = ExecuteCtx::new(&owner, &conn, None);
     let mut execution =
-        Box::pin(handler.execute(&owner, CURRENT_QUERY_LANG_VERSION, "app", batch, &conn));
+        Box::pin(handler.execute_with_rid(&ctx, CURRENT_QUERY_LANG_VERSION, "app", batch));
     poll_fn(|cx| {
         assert!(execution.as_mut().poll(cx).is_pending());
         Poll::Ready(())

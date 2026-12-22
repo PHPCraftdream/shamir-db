@@ -1,5 +1,5 @@
 use shamir_query_types::wire::db_message::DbRequest;
-use shamir_query_types::wire::preflight::{decode_db_request, BodyCodec};
+use shamir_query_types::wire::preflight::decode_db_request;
 
 use crate::common::{NAMED_PING, NUM_PING};
 
@@ -17,10 +17,9 @@ fn named_and_numeric_decoder_controls_are_independent() {
         "named body refused by the numeric-only grammar: numeric request required"
     );
 
-    let decoded_numeric = decode_db_request(NUM_PING).expect("dual decoder accepts numeric Ping");
-    assert_eq!(decoded_numeric.codec, BodyCodec::Numeric);
+    let decoded_numeric = decode_db_request(NUM_PING).expect("decoder accepts numeric Ping");
     assert!(
-        matches!(decoded_numeric.request, DbRequest::Ping),
+        matches!(decoded_numeric, DbRequest::Ping),
         "numeric positive control"
     );
 }

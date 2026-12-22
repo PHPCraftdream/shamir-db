@@ -1,5 +1,5 @@
-//! The single reply-decode entry and codec-aware request encode entry for DB
-//! wire bodies (wire-dict-3, client side).
+//! The single reply-decode entry and request encode entry for DB wire bodies
+//! (wire-dict-3, client side).
 
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
 use shamir_query_types::read::query_record::{ProducerRole, QueryRecord};
@@ -21,9 +21,7 @@ use crate::error::{reply_decode_refusal, ClientError};
 /// Decode a reply body into a typed `DbResponse`. Classification, full-body
 /// depth validation and decoding all happen at the shared peer-byte boundary.
 pub(crate) fn decode_db_response(body: &[u8]) -> Result<DbResponse, ClientError> {
-    shamir_query_types::wire::preflight::decode_db_response(body)
-        .map(|(response, _)| response)
-        .map_err(reply_decode_refusal)
+    shamir_query_types::wire::preflight::decode_db_response(body).map_err(reply_decode_refusal)
 }
 
 /// The expected-slot reader, installed BEFORE general DB projection: the

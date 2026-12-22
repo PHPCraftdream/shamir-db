@@ -31,6 +31,7 @@ use crate::byte_budget::{
 };
 use crate::db_handler::config::QueryLimitsCap;
 use crate::db_handler::declare_live_scopes;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::ShamirDbHandler;
 use crate::ports::DirectoryPorts;
 use crate::user_directory::{FjallUserDirectory, ScramDerivationGate};
@@ -89,12 +90,11 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
             .expect("insert registers");
         run_with_guard_slot(async {
             let response = handler
-                .execute(
-                    &session,
+                .execute_with_rid(
+                    &ExecuteCtx::new(&session, &conn, None),
                     CURRENT_QUERY_LANG_VERSION,
                     "app",
                     batch.build(),
-                    &conn,
                 )
                 .await;
             match &response {
@@ -111,10 +111,8 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
                 }
                 other => panic!("expected the coded INSERT-miss reply, got {other:?}"),
             }
-            let wire = take_stashed_serialized_response(
-                shamir_query_types::wire::preflight::BodyCodec::Numeric,
-            )
-            .expect("the accepted envelope is stashed for the writer");
+            let wire = take_stashed_serialized_response()
+                .expect("the accepted envelope is stashed for the writer");
             assert!(
                 wire.len() <= 1024,
                 "the folded envelope fits the cap without the message member: {}",
@@ -189,12 +187,11 @@ async fn seeded_handler(result_cap: usize) -> ShamirDbHandler {
         .with_query_limits(QueryLimitsCap::UNLIMITED)
         .with_byte_budget(ByteBudget::unbounded());
     let seeded = seeder
-        .execute(
-            &alice_session(),
+        .execute_with_rid(
+            &ExecuteCtx::new(&alice_session(), &ConnectionServices::without_push(0), None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             seed.build(),
-            &ConnectionServices::without_push(0),
         )
         .await;
     assert!(
@@ -522,7 +519,12 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
 
     run_with_guard_slot(async {
         let response = handler
-            .execute(&session, CURRENT_QUERY_LANG_VERSION, "app", batch, &conn)
+            .execute_with_rid(
+&ExecuteCtx::new(&session, &conn, None),
+CURRENT_QUERY_LANG_VERSION,
+"app",
+batch,
+)
             .await;
         match &response {
             DbResponse::Error { fault } => {
@@ -532,9 +534,7 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
             other => panic!("expected the canonical refusal, got {other:?}"),
         }
 
-        let wire = take_stashed_serialized_response(
-            shamir_query_types::wire::preflight::BodyCodec::Numeric,
-        )
+        let wire = take_stashed_serialized_response()
         .expect("the accepted envelope is stashed");
         let decoded: DbResponse = shamir_query_types::wire::codec::wire_decode(&wire)
             .expect("decode the stashed reply");

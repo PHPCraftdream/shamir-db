@@ -13,6 +13,6 @@
 //! Nested-batch note: `BatchOp::deserialize` buffers the entire nested op into
 //! a `QueryValue` before typed `SubBatchOp` decoding. Duplicate keys in that
 //! intermediate map can collapse, so a typed `BatchRequest` decode is not a
-//! trustworthy network boundary. Untrusted request bytes MUST pass
-//! `validate_request_alias_caps` first; its raw-wire walk checks nested maps
-//! before buffering or duplicate collapse.
+//! trustworthy network boundary. Untrusted request bytes go through
+//! [`decode_db_request`](crate::wire::preflight::decode_db_request), whose
+//! raw-wire walk checks nested maps before buffering or duplicate collapse.

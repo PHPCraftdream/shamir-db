@@ -98,9 +98,9 @@ impl RestDispatcher for RestDispatcherImpl {
         body: &'a [u8],
     ) -> RestDispatchFuture<'a> {
         Box::pin(async move {
-            let decoded = shamir_query_types::wire::preflight::decode_db_request(body)
+            let request = shamir_query_types::wire::preflight::decode_db_request(body)
                 .map_err(|_| RestDispatchError::InvalidRequest)?;
-            if let Some(unsupported) = unsupported_operation(&decoded.request) {
+            if let Some(unsupported) = unsupported_operation(&request) {
                 return Err(RestDispatchError::Unsupported(unsupported));
             }
             let conn = ConnectionServices::without_push(0);

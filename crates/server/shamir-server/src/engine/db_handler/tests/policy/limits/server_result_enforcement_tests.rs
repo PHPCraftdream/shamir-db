@@ -21,6 +21,7 @@ use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 
 use crate::config::QueryLimitsConfig;
 use crate::db_handler::config::QueryLimitsCap;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
@@ -40,12 +41,11 @@ fn session() -> Session {
 
 async fn execute(handler: &ShamirDbHandler, request: BatchRequest) -> DbResponse {
     handler
-        .execute(
-            &session(),
+        .execute_with_rid(
+            &ExecuteCtx::new(&session(), &ConnectionServices::without_push(0), None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             request,
-            &ConnectionServices::without_push(0),
         )
         .await
 }

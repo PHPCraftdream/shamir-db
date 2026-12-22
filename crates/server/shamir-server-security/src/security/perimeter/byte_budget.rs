@@ -55,7 +55,6 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_tx::{CancelHandle, WaitState};
 use tokio::sync::Notify;
 
@@ -498,29 +497,24 @@ tokio::task_local! {
 /// for the RI-15 shrink step. Overwrites any previously stashed bytes for
 /// this request (there is at most one response per dispatched request).
 ///
-/// The stashed reply is always the numeric encoding. The `BodyCodec`
-/// parameter is retained until the shared preflight removal and has no
-/// effect on the stash.
-///
 /// Outside a [`run_with_guard_slot`] scope this is a silent no-op — the
 /// bytes are simply dropped, and the caller falls back to serializing fresh
 /// (see [`take_stashed_serialized_response`]).
-pub fn stash_serialized_response(bytes: Vec<u8>, _codec: BodyCodec) {
+pub fn stash_serialized_response(bytes: Vec<u8>) {
     let _ = PENDING_SERIALIZED_RESPONSE.try_with(|cell| {
         *cell.borrow_mut() = Some(bytes);
     });
 }
 
 /// Called from `RequestHandler::handle` right before it would otherwise
-/// serialize `response` fresh for the wire. Returns the numeric reply bytes
+/// serialize `response` fresh for the wire. Returns the reply bytes
 /// `ShamirDbHandler::execute` already produced for this SAME response value,
 /// or `None` when the request never went through `execute`'s stash point
 /// (`Ping`, `CreateScramUser`, cursor ops, etc.), in which case the caller
 /// falls through to its existing fresh-serialize path. Either way the stash
 /// is always cleared — the take is one-shot, so a stale stash can never leak
-/// into a later response. The `BodyCodec` parameter is retained until the
-/// shared preflight removal.
-pub fn take_stashed_serialized_response(_codec: BodyCodec) -> Option<Vec<u8>> {
+/// into a later response.
+pub fn take_stashed_serialized_response() -> Option<Vec<u8>> {
     PENDING_SERIALIZED_RESPONSE
         .try_with(|cell| cell.borrow_mut().take())
         .ok()
