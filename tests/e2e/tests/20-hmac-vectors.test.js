@@ -11,19 +11,13 @@ const vectors = JSON.parse(fs.readFileSync(vectorsPath, 'utf8'));
 
 module.exports = async function ({ test, assertEq }) {
   test('rv_query_types_f1dc8e9a verifies all HMAC known-answer vectors and TS builder', () => {
-    assertEq(vectors.vectors.length, 35, 'fixture contains all 35 operations');
-    // The token-admin ops (tags 32-35) were removed from the client with the
-    // token-admin surface; their fixture vectors no longer apply to this encoder.
-    const activeVectors = vectors.vectors.filter(
-      (v) => !['create_api_token', 'list_api_tokens', 'revoke_api_token', 'revoke_user_tokens'].includes(v.op),
-    );
-    assertEq(activeVectors.length, 31, 'fixture contains all 31 active operations');
+    assertEq(vectors.vectors.length, 31, 'fixture contains all 31 operations');
     assert(/^[0-9a-f]{64}$/.test(vectors.session_id_hex), 'session id is valid 32-byte hex');
     const sessionId = Buffer.from(vectors.session_id_hex, 'hex');
     assertEq(sessionId.length, 32, 'session id length');
     const clientForVector = { sessionId: () => sessionId };
 
-    for (const vector of activeVectors) {
+    for (const vector of vectors.vectors) {
       assert(/^[0-9a-f]{4}$/.test(vector.op_tag), `invalid op_tag for ${vector.op}`);
       assert(/^[0-9a-f]+$/.test(vector.fields_hex) && vector.fields_hex.length % 2 === 0, `invalid fields_hex for ${vector.op}`);
       assert(/^[0-9a-f]+$/.test(vector.canonical_hex) && vector.canonical_hex.length % 2 === 0, `invalid canonical_hex for ${vector.op}`);
@@ -35,7 +29,7 @@ module.exports = async function ({ test, assertEq }) {
       assertEq(hmac.sign(clientForVector, canonical), vector.tag_hex, `helper signing matches fixture for ${vector.op}`);
     }
 
-    const vector = activeVectors.find((v) => v.op === 'drop_db');
+    const vector = vectors.vectors.find((v) => v.op === 'drop_db');
     assert(vector, 'drop_db fixture vector exists');
     const tsBuiltOp = ddl.dropDb(
       { hmacTagHex: (bytes) => hmac.sign(clientForVector, Buffer.from(bytes)) },

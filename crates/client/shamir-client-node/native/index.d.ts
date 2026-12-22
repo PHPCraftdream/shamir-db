@@ -72,14 +72,15 @@ export declare class ShamirClient {
   /** Health check. */
   ping(): Promise<void>
   /**
-   * Execute a `BatchRequest` (passed as a MessagePack-encoded `Buffer`)
-   * against the named database. Returns the full `BatchResponse` as a
-   * MessagePack-encoded `Buffer`.
+   * Execute a numeric `BatchRequest` (field ids, op slots) against the
+   * named database. Resolves to a numeric `DbResponse`: `Batch` on success,
+   * `Error` on a database refusal. The JS wrapper turns names into ids and
+   * back.
    */
   execute(db: string, batch: Buffer): Promise<Buffer>
   /**
-   * Privileged replication pull-API (REPLICATION §5). Takes a msgpack
-   * `ReplRequest` Buffer, returns a msgpack `ReplResponse` Buffer. The
+   * Privileged replication pull-API (REPLICATION §5). Takes the numeric
+   * bytes of a `ReplRequest`, resolves to those of a `ReplResponse`. The
    * session must hold the `replicator` role (or be superuser).
    */
   repl(req: Buffer): Promise<Buffer>

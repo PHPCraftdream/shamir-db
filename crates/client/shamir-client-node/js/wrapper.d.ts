@@ -20,14 +20,15 @@ export declare function isRetryableCode(code: string): boolean;
 /**
  * A typed DB-layer error carrying the server's `code` and a `retryable`
  * classification. Thrown for every `DbResponse::Error` the server returns
- * from `execute`, `repl`, or `createScramUser`.
+ * from `execute`, `repl`, or `createScramUser`, and by `execute` for a batch
+ * it refuses before sending (`validation`).
  *
  * Mirrors the TS SDK's `ShamirDbError` (`shamir-client-ts/src/core/support/errors.ts`).
  */
 export declare class ShamirDbError extends Error {
   /** Server error code (e.g. "timeout", "validation", "tx_conflict"). */
   readonly code: string;
-  /** Human-readable detail returned by the server (without the code prefix). */
+  /** Where the server refused, or the local reason; no server text travels. */
   readonly detail: string;
   /** Whether retrying the same request may succeed. */
   readonly retryable: boolean;
@@ -203,8 +204,7 @@ export interface ConnectWsBrowserOptions {
 /**
  * A connected, authenticated client. This is a subset of the Rust SDK;
  * subscriptions and cursors are not exposed.
- * `execute` accepts a plain JS object and
- * returns a plain JS object (msgpack encode/decode is handled internally).
+ * `execute` accepts and returns plain JS objects with field names.
  */
 export declare class ShamirClient {
   static connect(opts: ConnectOptions): Promise<ShamirClient>;
@@ -254,13 +254,25 @@ export declare class ShamirClient {
   expiresAtNs(): bigint;
   ping(): Promise<void>;
   /**
-   * Low-level object FFI: pass a TS Batch builder's `build()` result.
+   * Run a batch: pass a TS Batch builder's `build()` result, get results keyed
+   * by alias, rows keyed by field name.
+   *
+   * Needs the optional peer dependency `@shamir/client` (same version as this
+   * package declares); without it the call rejects and says what to install.
+   * The first use of a repo's field names asks the server for its dictionary,
+   * so one call may take several round trips, each with its own
+   * `requestTimeoutMs`.
+   *
    * `Batch.execute(nodeClient, db)` is unsupported (no executeWithTouch);
    * DTO reexports and a full adapter are deferred.
-   * Decoded 64-bit integers are number when safe, otherwise bigint. Supply
-   * bigint for unsafe integers; bigint inputs must fit int64 or uint64.
+   * Integers are number when safe, otherwise bigint. Supply bigint for unsafe
+   * integers; bigint inputs must fit int64 or uint64.
    */
   execute(db: string, batch: object): Promise<object>;
+  /**
+   * Replication pull frames as bytes: build them with `encodeReplRequest` and
+   * read the answer with `decodeReplResponse` of `@shamir/client/numeric`.
+   */
   repl(req: Buffer): Promise<Buffer>;
   createScramUser(name: string, password: string, roles: string[]): Promise<Buffer>;
   /**

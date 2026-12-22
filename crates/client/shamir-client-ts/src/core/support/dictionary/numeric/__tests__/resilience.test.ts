@@ -141,3 +141,31 @@ describe('a repository created by the same batch', () => {
     expect(server.log).toEqual(['dump logs', 'touch logs id']);
   });
 });
+
+describe('a host transport with its own ShamirDbError class', () => {
+  // What the Node package throws: the same name and code, another prototype.
+  const hostError = (code: string) => Object.assign(new Error(code), { name: 'ShamirDbError', code });
+
+  it('is retried on dictionary_mismatch', async () => {
+    let sent = 0;
+    await new NumericSession(cacheWith(['age']), fakeServer(['age'])).send(read, async () => {
+      sent += 1;
+      if (sent === 1) throw hostError('dictionary_mismatch');
+      return OK();
+    });
+    expect(sent).toBe(2);
+  });
+
+  it('keeps a read of a never-written field working without Write', async () => {
+    const server = fakeServer();
+    server.touch = async () => {
+      throw hostError('access_denied');
+    };
+    let absent: ReadonlySet<string> | undefined;
+    await new NumericSession(cacheWith([]), server).send(read, async (_r, missing) => {
+      absent = missing.get('main');
+      return OK();
+    });
+    expect([...(absent ?? [])]).toEqual(['age']);
+  });
+});

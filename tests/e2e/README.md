@@ -70,8 +70,9 @@ What it does:
 - The native binding loads on the host platform.
 - The Rust SDK's TLS+SCRAM handshake interoperates with a real server
   binary (not just an in-process `ServerLauncher` test).
-- BatchRequest/BatchResponse round-trip cleanly across the napi/JS
-  boundary (MessagePack encoding).
+- Batches round-trip across the napi/JS boundary as numeric wire bytes;
+  the wrapper turns field names into ids and back with
+  `@shamir/client/numeric`.
 - The release-mode server is functional end-to-end.
 
 For pure-Rust integration tests (in-process `ServerLauncher`, no

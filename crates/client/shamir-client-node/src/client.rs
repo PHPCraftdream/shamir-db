@@ -10,6 +10,7 @@ use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::repl::ReplRequest;
 use shamir_query_types::wire::DbResponse;
 
+use crate::batch_reply::{encode_batch_reply, value_plans};
 use crate::connect_variants::{
     self, ConnectKeyLocalOptions, ConnectKeyOptions, ConnectKeyPlainOptions, ConnectLocalOptions,
     ConnectPlainOptions, ConnectWsBrowserOptions, ReconnectLocalOptions, ReconnectOptions,
@@ -327,9 +328,10 @@ impl ShamirClient {
         })
     }
 
-    /// Execute a `BatchRequest` (passed as a MessagePack-encoded `Buffer`)
-    /// against the named database. Returns the full `BatchResponse` as a
-    /// MessagePack-encoded `Buffer`.
+    /// Execute a numeric `BatchRequest` (field ids, op slots) against the
+    /// named database. Resolves to a numeric `DbResponse`: `Batch` on success,
+    /// `Error` on a database refusal. The JS wrapper turns names into ids and
+    /// back.
     #[napi]
     pub fn execute<'env>(
         &self,
@@ -346,21 +348,24 @@ impl ShamirClient {
             // grammar only — no named decode, no sniff fallback (FK1 §D).
             let request: core::BatchRequest = wire_decode(&batch)
                 .map_err(|error| Error::from_reason(format!("invalid batch payload: {error}")))?;
+            let plans = value_plans(&request);
             let result: std::result::Result<core::BatchResponse, core::ClientError> =
                 run_request(&state, &mut shutdown, deadline, timeout, |client| {
                     Box::pin(async move { client.execute(&db, request).await })
                 })
                 .await?;
             match result {
-                Ok(response) => encode_wire_buffer(&response, "encode response"),
+                Ok(response) => encode_batch_reply(response, &plans)
+                    .map(Buffer::from)
+                    .map_err(|error| Error::from_reason(format!("encode response: {error}"))),
                 Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
                 Err(error) => Err(infra_error(error)),
             }
         })
     }
 
-    /// Privileged replication pull-API (REPLICATION §5). Takes a msgpack
-    /// `ReplRequest` Buffer, returns a msgpack `ReplResponse` Buffer. The
+    /// Privileged replication pull-API (REPLICATION §5). Takes the numeric
+    /// bytes of a `ReplRequest`, resolves to those of a `ReplResponse`. The
     /// session must hold the `replicator` role (or be superuser).
     #[napi]
     pub fn repl<'env>(&self, env: &'env Env, req: Buffer) -> Result<PromiseRaw<'env, Buffer>> {

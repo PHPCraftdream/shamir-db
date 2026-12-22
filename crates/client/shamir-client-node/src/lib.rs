@@ -6,6 +6,10 @@
 //! and session reconnect over TLS, native WebSocket, plain loopback TCP and
 //! local IPC, batch execution, replication, SCRAM user administration and
 //! password change.
+//!
+//! The addon speaks the numeric wire only. `js/wrapper.js` is the package
+//! entry: it turns field names into ids and back with the executor of the
+//! optional peer `@shamir/client` (`@shamir/client/numeric`).
 //! JavaScript sees:
 //!
 //! ```js
@@ -26,12 +30,12 @@
 //! const batch = Batch.create('rw')
 //!   .add('rd', Query.from('items').asOfVersion(4294967296))
 //!   .build();
-//! const resp = await client.execute('prod', batch);
+//! const resp = await client.execute('prod', batch); // rows with field names
 //!
 //! await client.close();
 //! ```
 //!
-//! `execute` is the low-level object FFI; use the TS builder's `.build()`.
+//! `execute` takes the TS builder's `.build()` object.
 //! `Batch.execute(client, db)` is not supported by this Node client: it requires
 //! `executeWithTouch`. DTO reexports and a full adapter are deferred.
 //!
@@ -52,6 +56,7 @@ use std::time::Duration;
 use napi::bindgen_prelude::*;
 use tokio::sync::watch;
 
+mod batch_reply;
 mod client;
 mod connect_variants;
 mod request_state;
@@ -154,10 +159,10 @@ where
     }
 }
 
-/// Encode an **FK1 wire payload** (`BatchResponse`, `ReplResponse`,
-/// `DbResponse`) with the strict numeric grammar: struct members carry
-/// declaration-order numeric ids, never named fields. Used for the DB
-/// result buffers the addon hands to JS over the OQL channel only.
+/// Encode an **FK1 wire payload** (`ReplResponse`, `DbResponse`) with the
+/// strict numeric grammar: struct members carry declaration-order numeric
+/// ids, never named fields. Used for the DB result buffers the addon hands
+/// to JS over the OQL channel only.
 fn encode_wire_buffer<T: serde::Serialize>(value: &T, context: &str) -> Result<Buffer> {
     wire_encode(value)
         .map(Buffer::from)
@@ -181,8 +186,9 @@ fn encode_wire_buffer<T: serde::Serialize>(value: &T, context: &str) -> Result<B
 // NOT thrown at the napi boundary. The Rust method returns `Ok(Buffer)` where
 // the buffer is a NUMERIC (wire-mode) msgpack `DbResponse::Error { fault }` —
 // the typed `WireFault` map with unsigned integer members only, member 1
-// (former DB prose) forbidden. The JS wrapper in `js/wrapper.js` decodes the
-// buffer and, if it detects the one-entry `{14: fault}` marker, throws a
+// (former DB prose) forbidden. `execute` answers success with the same enum
+// (`DbResponse::Batch`). The JS wrapper in `js/wrapper.js` reads the buffer
+// and, if it detects the one-entry `{14: fault}` marker, throws a
 // typed `ShamirDbError`, rendering the stable code name and the fault detail
 // LOCALLY from the typed fault (FK1 §15: no server prose travels, and no
 // named fields cross the JS↔addon boundary).

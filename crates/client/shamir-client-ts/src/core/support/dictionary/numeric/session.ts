@@ -93,8 +93,11 @@ function retiredRepos(db: string, plan: BatchPlan): [db: string, repo?: string][
   });
 }
 
+/** A host transport may throw its own `ShamirDbError` (the Node package): same name, string `code`. */
 function codeOf(error: unknown): string | undefined {
-  return error instanceof ShamirDbError ? error.code : undefined;
+  if (error instanceof ShamirDbError) return error.code;
+  const shaped = error as { name?: unknown; code?: unknown } | null | undefined;
+  return shaped?.name === 'ShamirDbError' && typeof shaped.code === 'string' ? shaped.code : undefined;
 }
 
 /** Repo -> spellings the request lowers through that repo's dictionary. */

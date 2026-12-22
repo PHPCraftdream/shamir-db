@@ -16,6 +16,10 @@ name = "error_wire"
 path = "src/tests/error_wire.rs"
 
 [[test]]
+name = "golden_wire"
+path = "src/tests/golden_wire.rs"
+
+[[test]]
 name = "secrets_lifecycle"
 path = "src/tests/secrets_lifecycle.rs"
 
