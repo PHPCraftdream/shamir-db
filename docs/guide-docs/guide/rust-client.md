@@ -25,6 +25,8 @@ let client = Client::connect(options).await?;
 client.ping().await?;
 ```
 
+Таймауты одинаковы во всех SDK: `None` — значение по умолчанию, `Some(Duration::ZERO)` — без ограничения. Подключение (`connect_timeout`) — 10 с, запрос (`request_timeout`) — 35 с, у всего рукопожатия (`handshake_timeout`) ограничения по умолчанию нет.
+
 `connect_ws`, `connect_plain` (только loopback), `connect_ws_browser` и `connect_local` — те же правила на других транспортах; `connect_key*` — вход по ключу Ed25519, пин для него обязателен.
 
 ## Незнакомый сервер
@@ -340,7 +342,7 @@ let CommitResult::Committed { visibility, .. } = tx.commit(None).await?;
 | изоляция: `Snapshot` (по умолчанию), `Serializable`, `Pessimistic` | `transaction` / `tx_begin` |
 | ожидание видимости (`VisibilityWait`) | `commit` / `tx_commit`; в пакете внутри транзакции сервер его отклоняет |
 | лимиты и предельное время выполнения | `limits` пакета, переданного в `execute` |
-| таймаут ответа на клиенте | `ConnectOptions::request_timeout` |
+| таймаут ответа на клиенте | `ConnectOptions::request_timeout` (по умолчанию 35 с, `Some(Duration::ZERO)` — без ограничения) |
 | `durability` | поля у интерактивной транзакции в протоколе нет: значение `durability` пакета внутри неё сервер не применяет; действует настройка репозитория |
 
 Транзакция из одного пакета без интерактивности — `execute_transactional`.
@@ -418,6 +420,8 @@ let client = Client::connect_key_ws_browser(
 | `client_action()` | что делать приложению: `ClientAction`, имена как у TypeScript (`as_str()`) |
 | `is_outcome_unknown()` | запись могла быть применена; сначала сверьте состояние |
 | `field_faults()` | отказы по полям отклонённой записи: код и путь из номеров полей |
+
+`ClientError::ServerIdentityChanged` — ключ сервера не тот, что в пине, или подпись не сошлась. Проверенная подписанная смена ключа лежит в `rotation` (`previous_pin`, `new_pin`, `transition_until_ns`) и сама не принимается: сверьте `new_pin` по доверенному каналу и передайте его как `trusted_pin`.
 
 У `execute_named` текст ошибки называет эти пути и именами (`fields=[..]`) — по словарю, который объявил батч. Для причины отменённой транзакции есть `client.refused_field_names(&reply, fault)`.
 

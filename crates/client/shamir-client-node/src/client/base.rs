@@ -47,7 +47,7 @@ pub struct ConnectOptions {
     pub connect_timeout_ms: Option<u32>,
     /// Deadline (ms) for the WHOLE TCP→TLS→SCRAM handshake — covers the
     /// TLS and SCRAM awaits that `connectTimeoutMs` does not
-    /// (RV-CLIENT-NODE-1CFB3796). Omitted = unbounded (prior behaviour).
+    /// (RV-CLIENT-NODE-1CFB3796). Omitted or 0 = no deadline.
     pub handshake_timeout_ms: Option<u32>,
     /// Deadline (ms) for each request/response round-trip after connect.
     pub request_timeout_ms: Option<u32>,
@@ -108,7 +108,8 @@ pub struct ShamirClient {
     expires_at_ns: u64,
     /// Cached at connect time: the terminal per-request deadline — bounds
     /// each JS call (lock wait + write + response wait) from the moment it
-    /// starts (RV-CLIENT-NODE-1CFB3796). `None` = unbounded (prior behaviour).
+    /// starts (RV-CLIENT-NODE-1CFB3796). The effective value: `None` is no
+    /// deadline.
     pub(super) request_timeout: Option<Duration>,
     /// What the server said at authorization, kept for synchronous reads.
     pub(super) server_query_version: u8,
@@ -138,7 +139,10 @@ pub(crate) fn from_core(client: core::Client, request_timeout: Option<Duration>)
         pin,
         session_id: Snapshot::new(session_id),
         expires_at_ns,
-        request_timeout,
+        request_timeout: core::effective_timeout(
+            request_timeout,
+            Some(core::DEFAULT_REQUEST_TIMEOUT),
+        ),
         server_query_version,
         kdf_upgrade_required,
         rotation,

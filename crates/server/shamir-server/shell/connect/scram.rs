@@ -226,8 +226,11 @@ impl Connection {
             // Verified-pin only; enrollment is a profile step (§6).
             accept_new_host: false,
             trusted_pin: self.pin,
+            // Never zero: zero would be no deadline.
             connect_timeout: Some(
-                dial_deadline.saturating_duration_since(tokio::time::Instant::now()),
+                dial_deadline
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .max(Duration::from_nanos(1)),
             ),
             handshake_timeout: Some(CONNECT_TOTAL),
             request_timeout: Some(REQUEST_TIMEOUT),
@@ -348,8 +351,11 @@ impl KeyConnection {
             trusted_pin: self.pin,
             canonical_authority: self.inner.authority,
             origin: None,
+            // Never zero: zero would be no deadline.
             connect_timeout: Some(
-                dial_deadline.saturating_duration_since(tokio::time::Instant::now()),
+                dial_deadline
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .max(Duration::from_nanos(1)),
             ),
             handshake_timeout: Some(CONNECT_TOTAL),
             request_timeout: Some(REQUEST_TIMEOUT),
@@ -464,8 +470,9 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         ClientError::ConnectionClosed(CloseCause::PasswordChanged) => {
             ShellError::PrimaryLoginRequired
         }
-        // Identity rotation pending: hard shell-policy refusal (§3.2/§6).
-        ClientError::IdentityRotationPending { .. } => ShellError::PinMismatch,
+        // A changed identity, pending rotation included: hard shell-policy
+        // refusal (§3.2/§6).
+        ClientError::ServerIdentityChanged(_) => ShellError::PinMismatch,
         // Native WSS upgrade rejected BEFORE SCRAM: dial_ws.rs wraps the
         // typed tungstenite error under `Handshake.source` — a connection
         // failure, not an authentication failure. Real SCRAM failures

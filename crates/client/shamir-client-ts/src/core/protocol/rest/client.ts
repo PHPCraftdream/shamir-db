@@ -17,6 +17,7 @@ import {
   RestNotSentError,
   RestUnknownOutcomeError,
 } from '../../support/errors.js';
+import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../types/connection.js';
 import {
   REST_PING_PATH,
   REST_REQUEST_PATH,
@@ -30,7 +31,6 @@ import {
 } from './proof.js';
 
 const U32_MAX = 0xffff_ffff;
-const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 /** Minimal response surface the client needs from an injected `fetch`. */
 export type RestFetchResponse = {
@@ -59,7 +59,7 @@ export interface RestClientOptions {
   session: RestSessionMaterial;
   /** `fetch`-compatible implementation; defaults to `globalThis.fetch`. */
   fetch?: RestFetch;
-  /** Per-request deadline; `0` disables the timeout. Default 30_000. */
+  /** Per-request deadline; `0` disables the timeout. Default 35_000. */
   requestTimeoutMs?: number;
   /** Injectable clock (reserved for expiry/telemetry); default `Date.now`. */
   now?: () => bigint;

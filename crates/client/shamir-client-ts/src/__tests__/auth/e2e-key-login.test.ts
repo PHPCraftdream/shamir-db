@@ -23,6 +23,7 @@ import {
 import {
   SERVER_AVAILABLE,
   HOST,
+  ORIGIN,
   ADMIN_USER,
   ADMIN_PASSWORD,
   startMultiListenerServer,
@@ -125,6 +126,25 @@ describe.skipIf(!SERVER_AVAILABLE)('e2e key login (requires release binary)', ()
       port: server!.tcpPort,
       transport: 'tcp',
       tls: { ca: server!.caPem },
+    }));
+  }, 30_000);
+
+  it('over plain loopback TCP', async () => {
+    await serves(() => connectWithKey({
+      ...login(),
+      host: HOST,
+      port: server!.tcpPlainPort,
+      transport: 'tcp-plain',
+    }));
+  }, 30_000);
+
+  it('over the browser-profile WebSocket', async () => {
+    await serves(() => connectWithKey({
+      ...login(),
+      host: HOST,
+      port: server!.browserPort,
+      origin: ORIGIN,
+      tls: { rejectUnauthorized: false },
     }));
   }, 30_000);
 

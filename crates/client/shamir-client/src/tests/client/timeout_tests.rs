@@ -3,8 +3,8 @@
 //! These prove that the two new [`crate::ConnectOptions`] knobs actually
 //! *fire* (not merely compile): a bounded `connect_timeout` gives up on an
 //! unresponsive endpoint, a bounded `request_timeout` gives up on a server
-//! that accepts the connection but never answers a request — and that in
-//! both cases `None` preserves the original *unbounded-wait* behaviour.
+//! that accepts the connection but never answers a request — that an unset
+//! option is the default deadline and zero is none.
 //!
 //! We exercise the exact timeout wrappers directly (`connect_tcp` and
 //! `await_pending_response`) so the tests are deterministic and independent
@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::client::transport::connect_with_timeout;
 use crate::client::{await_pending_response, ConnectOptions, Lifecycle, LifecycleHooks};
 use crate::error::ClientError;
-use crate::Client;
+use crate::{effective_timeout, Client, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT};
 
 fn make_state() -> Lifecycle {
     Lifecycle::new()
@@ -48,6 +48,47 @@ async fn connect_none_preserves_unbounded_wait() {
     )
     .await;
     assert!(raced.is_err());
+}
+
+// ─── the option rule ─────────────────────────────────────────────────────────
+
+#[test]
+fn a_timeout_option_is_the_default_when_unset_and_none_when_zero() {
+    let default = Some(DEFAULT_CONNECT_TIMEOUT);
+    assert_eq!(effective_timeout(None, default), default);
+    assert_eq!(effective_timeout(Some(Duration::ZERO), default), None);
+    let two = Duration::from_secs(2);
+    assert_eq!(effective_timeout(Some(two), default), Some(two));
+    assert_eq!(effective_timeout(None, None), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unset_request_timeout_is_the_default_deadline() {
+    // The peer half stays open and never answers.
+    let (client_io, _server_io) = tokio::io::duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(client_io);
+    let client = Client::for_test(reader, writer, LifecycleHooks::default());
+
+    let raced = tokio::time::timeout(Duration::from_secs(3600), client.ping()).await;
+    match raced.expect("an unanswered request must not wait forever") {
+        Err(ClientError::RequestTimeout(d)) => assert_eq!(d, DEFAULT_REQUEST_TIMEOUT),
+        other => panic!("expected RequestTimeout, got {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_zero_request_timeout_is_no_deadline() {
+    let (client_io, _server_io) = tokio::io::duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(client_io);
+    let client = Client::for_test_with_timeout(
+        reader,
+        writer,
+        LifecycleHooks::default(),
+        Some(Duration::ZERO),
+    );
+
+    let raced = tokio::time::timeout(Duration::from_secs(3600), client.ping()).await;
+    assert!(raced.is_err(), "zero disables the deadline, got {raced:?}");
 }
 
 // ─── request_timeout ─────────────────────────────────────────────────────────

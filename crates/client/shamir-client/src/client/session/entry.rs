@@ -36,8 +36,8 @@ use crate::client::handshake::{
 };
 use crate::client::session::client::{Client, SessionMeta};
 use crate::client::session::options::{
-    ConnectLocalOptions, ConnectOptions, KeyConnectOptions, KeyLocalOptions, ReconnectLocalOptions,
-    ReconnectOptions,
+    effective_timeout, ConnectLocalOptions, ConnectOptions, KeyConnectOptions, KeyLocalOptions,
+    ReconnectLocalOptions, ReconnectOptions,
 };
 use crate::client::transport::{
     dial_ipc, dial_tcp_plain, dial_tcp_tls, ChannelBinding, Dialed, LifecycleHooks,
@@ -116,10 +116,9 @@ pub(super) struct KeyLoginInputs {
 impl Client {
     /// Run the full TCP→TLS→SCRAM handshake and return a ready client.
     pub async fn connect(opts: ConnectOptions) -> Result<Self, ClientError> {
-        let budget = opts.handshake_timeout.unwrap_or_default();
-        let deadline = opts
-            .handshake_timeout
-            .map(|d| tokio::time::Instant::now() + d);
+        let limit = effective_timeout(opts.handshake_timeout, None);
+        let budget = limit.unwrap_or_default();
+        let deadline = limit.map(|d| tokio::time::Instant::now() + d);
         on_heap(|| Self::connect_until(opts, budget, deadline)).await
     }
 
@@ -170,10 +169,9 @@ impl Client {
         port: u16,
         mut opts: ConnectOptions,
     ) -> Result<Self, ClientError> {
-        let budget = opts.handshake_timeout.unwrap_or_default();
-        let deadline = opts
-            .handshake_timeout
-            .map(|d| tokio::time::Instant::now() + d);
+        let limit = effective_timeout(opts.handshake_timeout, None);
+        let budget = limit.unwrap_or_default();
+        let deadline = limit.map(|d| tokio::time::Instant::now() + d);
 
         // IP literal: no resolver involved.
         if let Ok(ip) = host.parse::<IpAddr>() {
@@ -374,10 +372,9 @@ impl Client {
         let _ = default_provider().install_default();
         let username = NormalizedUsername::from_raw(&opts.username)
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
-        let budget = opts.handshake_timeout.unwrap_or_default();
-        let deadline = opts
-            .handshake_timeout
-            .map(|d| tokio::time::Instant::now() + d);
+        let limit = effective_timeout(opts.handshake_timeout, None);
+        let budget = limit.unwrap_or_default();
+        let deadline = limit.map(|d| tokio::time::Instant::now() + d);
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let fut = on_heap(|| Self::handshake_key(opts, username, phase.clone()));
         match deadline {
@@ -433,10 +430,9 @@ impl Client {
         }
         let username = NormalizedUsername::from_raw(&opts.username)
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
-        let budget = opts.handshake_timeout.unwrap_or_default();
-        let deadline = opts
-            .handshake_timeout
-            .map(|d| tokio::time::Instant::now() + d);
+        let limit = effective_timeout(opts.handshake_timeout, None);
+        let budget = limit.unwrap_or_default();
+        let deadline = limit.map(|d| tokio::time::Instant::now() + d);
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let fut = on_heap(|| Self::handshake_key_plain(opts, username, phase.clone()));
         match deadline {
@@ -704,10 +700,9 @@ impl Client {
     /// [`ClientError::PrimaryLoginRequired`].
     pub async fn reconnect(&self, opts: ReconnectOptions) -> Result<Self, ClientError> {
         let _ = default_provider().install_default();
-        let budget = opts.handshake_timeout.unwrap_or_default();
-        let deadline = opts
-            .handshake_timeout
-            .map(|d| tokio::time::Instant::now() + d);
+        let limit = effective_timeout(opts.handshake_timeout, None);
+        let budget = limit.unwrap_or_default();
+        let deadline = limit.map(|d| tokio::time::Instant::now() + d);
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let fut = async {
             let mut dialed = on_heap(|| {
@@ -754,10 +749,9 @@ impl Client {
         if !opts.addr.ip().to_canonical().is_loopback() {
             return Err(ClientError::handshake("plain TCP is loopback-only"));
         }
-        let budget = opts.handshake_timeout.unwrap_or_default();
-        let deadline = opts
-            .handshake_timeout
-            .map(|d| tokio::time::Instant::now() + d);
+        let limit = effective_timeout(opts.handshake_timeout, None);
+        let budget = limit.unwrap_or_default();
+        let deadline = limit.map(|d| tokio::time::Instant::now() + d);
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let fut = async {
             let mut dialed = on_heap(|| dial_tcp_plain(opts.addr, opts.connect_timeout)).await?;

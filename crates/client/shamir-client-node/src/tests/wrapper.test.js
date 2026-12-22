@@ -325,13 +325,42 @@ test('openRestSession wraps the native session and types its failures', async ()
   restFailure = undefined;
 });
 
+test('a changed identity is one error, a signed rotation riding on it', async () => {
+  const [presented, previous, next] = ['ab', 'cd', 'ef'].map(pair => pair.repeat(32));
+  const fail = async reason => {
+    nativeFailure = reason;
+    try {
+      await new wrapper.ShamirClient().ping();
+    } catch (error) {
+      return error;
+    } finally {
+      nativeFailure = undefined;
+    }
+    throw new Error('no refusal');
+  };
+
+  const rotated = await fail(`server_identity_changed:${presented}:${previous}:${next}:7`);
+  assert.ok(rotated instanceof wrapper.ServerIdentityChangedError);
+  assert.deepStrictEqual(rotated.presentedPin, Buffer.from(presented, 'hex'));
+  assert.deepStrictEqual(rotated.rotation, {
+    previousPin: Buffer.from(previous, 'hex'),
+    newPin: Buffer.from(next, 'hex'),
+    transitionUntilNs: 7n,
+  });
+
+  const changed = await fail('server_identity_changed::');
+  assert.ok(changed instanceof wrapper.ServerIdentityChangedError);
+  assert.equal(changed.presentedPin, undefined);
+  assert.equal(changed.rotation, undefined);
+});
+
 test('session, envelope and deadline reasons are typed and never retryable', async () => {
   const pin = 'ab'.repeat(32);
   const cases = [
     ['connection_closed:peer eof', wrapper.ConnectionClosedError, 'connection_closed'],
     ['server_error:rate_limited', wrapper.ServerEnvelopeError, 'rate_limited'],
     ['reconnect_required', wrapper.ReconnectRequiredError, 'reconnect_required'],
-    [`identity_rotation_pending:${pin}:${pin}:7`, wrapper.IdentityRotationPendingError, 'identity_rotation_pending'],
+    [`server_identity_changed:${pin}:${pin}:${pin}:7`, wrapper.ServerIdentityChangedError, 'server_identity_changed'],
     ['request_timeout:request timed out after 1s', wrapper.RequestTimeoutError, 'client_timeout'],
   ];
   try {

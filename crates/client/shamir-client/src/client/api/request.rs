@@ -286,8 +286,8 @@ impl Client {
 
     /// `auth_ok.rotation_in_progress` (spec §6.5), when the server sent one.
     /// Surfaced as a hint when unchanged; a verified changed identity returns
-    /// `ClientError::IdentityRotationPending`. The caller must approve out of
-    /// band and reconnect with the new pin; no pin is updated automatically.
+    /// `ClientError::ServerIdentityChanged` with the rotation. The caller must
+    /// approve out of band and reconnect with the new pin; no pin is updated.
     pub fn rotation_in_progress(&self) -> Option<&RotationInProgressPayload> {
         self.rotation_in_progress.as_ref()
     }
@@ -688,10 +688,9 @@ impl Client {
         }
 
         // Await our oneshot.  The reader task delivers Ok(payload) or Err.
-        // When `request_timeout` is set, bound the wait: a server that
-        // accepts the connection but never answers this rid must not hang
-        // the caller forever. `None` preserves the original unbounded await.
-        let payload = await_pending_response(rx, self.request_timeout, &self.state, rid).await?;
+        // Bound the wait: a server that accepts the connection but never
+        // answers this rid must not hang the caller forever.
+        let payload = await_pending_response(rx, self.request_deadline(), &self.state, rid).await?;
 
         drop(registration_guard);
         if let DbRequest::Execute { batch, .. } | DbRequest::TxExecute { batch, .. } = req {

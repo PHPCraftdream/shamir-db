@@ -9,9 +9,22 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import type { ShamirClient } from '../../../index.js';
-import { Batch, Query, ShamirDbError, ddl, replHello, write } from '../../../index.js';
 import {
+  Batch,
+  Query,
+  ServerIdentityChangedError,
+  ShamirDbError,
+  UnknownServerError,
+  connect,
+  ddl,
+  replHello,
+  write,
+} from '../../../index.js';
+import {
+  ADMIN_PASSWORD,
+  ADMIN_USER,
   HOST,
+  ORIGIN,
   SERVER_AVAILABLE,
   connectAdmin,
   startServer,
@@ -92,6 +105,47 @@ describe.skipIf(!SERVER_AVAILABLE)('e2e operator calls', () => {
     expect((await cursor.setPageSize(1).next()).value).toMatchObject({ name: 'b' });
     expect(await admin.cancelCursorAdmin(db, cursor.cursorId!)).toBe('cancelled');
     await expect(cursor.next()).rejects.toBeInstanceOf(ShamirDbError);
+  });
+
+  it('getDdlOpStatus answers null for an unknown operation', async () => {
+    expect(await admin.getDdlOpStatus(db, 'main', 'items', 'no-such-operation')).toBeNull();
+  });
+
+  it('waitForVisibility observes a committed position', async () => {
+    const opened = await admin.txBegin(db, 'main');
+    await admin.txExecute(db, opened.tx_handle,
+      Batch.create(1).add('i', write.insert('items', [{ name: 'z-seen' }])).build());
+    const info = await admin.txCommit(db, opened.tx_handle, { mode: 'strict' });
+    const seen = await admin.waitForVisibility(db, 'main', BigInt(info.commit_version!), { mode: 'strict' });
+    expect(seen.state).toBe('visible');
+  });
+
+  it('a serializable conflict rejects the later commit', async () => {
+    const read = Batch.create(1).add('r', Query.from('items')).build();
+    const stage = (name: string) => Batch.create(1).add('i', write.insert('items', [{ name }])).build();
+    const one = await admin.txBegin(db, 'main', 'serializable');
+    const two = await other.txBegin(db, 'main', 'serializable');
+    await admin.txExecute(db, one.tx_handle, read);
+    await other.txExecute(db, two.tx_handle, read);
+    await admin.txExecute(db, one.tx_handle, stage('z-first'));
+    await other.txExecute(db, two.tx_handle, stage('z-second'));
+    expect((await admin.txCommit(db, one.tx_handle)).status).toBe('committed');
+    await expect(other.txCommit(db, two.tx_handle))
+      .rejects.toMatchObject({ code: 'tx_conflict', transaction: { status: 'aborted' } });
+  });
+
+  it('refuses an unknown server and a changed identity', async () => {
+    const login = {
+      host: HOST,
+      port: server!.port,
+      username: ADMIN_USER,
+      password: ADMIN_PASSWORD,
+      tls: { rejectUnauthorized: false },
+      origin: ORIGIN,
+    };
+    await expect(connect(login)).rejects.toBeInstanceOf(UnknownServerError);
+    await expect(connect({ ...login, trustedPin: new Uint8Array(32).fill(0xa5) }))
+      .rejects.toBeInstanceOf(ServerIdentityChangedError);
   });
 
   it('answers a replication hello', async () => {

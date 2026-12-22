@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 
 use shamir_connect::common::key_login::canonical_authority;
 use zeroize::Zeroizing;
@@ -9,6 +10,22 @@ use zeroize::Zeroizing;
 use crate::client::handshake::CredentialKey;
 use crate::client::transport::WssTrust;
 use crate::error::ClientError;
+
+/// Deadline of the TCP or IPC dial when `connect_timeout` is `None`.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Deadline of one request when `request_timeout` is `None`: above the server's
+/// default execution limit of 30 s, so a slow batch is bounded by the server.
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// The deadline a timeout option stands for, the same rule in every SDK:
+/// `None` takes `default`, zero is no deadline.
+pub fn effective_timeout(option: Option<Duration>, default: Option<Duration>) -> Option<Duration> {
+    match option {
+        None => default,
+        Some(limit) => Some(limit).filter(|d| !d.is_zero()),
+    }
+}
 
 /// Connection parameters.
 #[derive(Clone)]
@@ -35,25 +52,21 @@ pub struct ConnectOptions {
     /// which carries the presented pin.
     pub trusted_pin: Option<[u8; 32]>,
     /// Deadline for establishing the underlying TCP connection
-    /// ([`TcpStream::connect`]). `Some(d)` bounds the connect attempt and
-    /// returns [`ClientError::ConnectTimeout`] if the socket does not
-    /// connect within `d`. `None` (the default for existing callers)
-    /// preserves the prior unbounded-wait behaviour — the OS TCP stack's
-    /// own timeout is the only bound. Mirrors the TS SDK's
-    /// `connectTimeoutMs`.
+    /// ([`TcpStream::connect`]). `None` is [`DEFAULT_CONNECT_TIMEOUT`], zero
+    /// is no deadline (the OS TCP stack is the only bound), otherwise the
+    /// attempt fails with [`ClientError::ConnectTimeout`] after that long.
+    /// Mirrors the TS SDK's `connectTimeoutMs`.
     pub connect_timeout: Option<std::time::Duration>,
     /// Deadline for the WHOLE TCP→TLS→SCRAM handshake ([`Client::connect`]).
-    /// `Some(d)` bounds the TLS handshake and the SCRAM frame awaits —
-    /// previously only the TCP connect was bounded, leaving the TLS and
-    /// SCRAM awaits unbounded (RV-CLIENT-NODE-1CFB3796). Elapsing returns
-    /// [`ClientError::HandshakeTimeout`]. `None` (the default for existing
-    /// callers) preserves the prior unbounded behaviour.
+    /// `Some(d)` bounds the TLS handshake and the SCRAM frame awaits
+    /// (RV-CLIENT-NODE-1CFB3796); elapsing returns
+    /// [`ClientError::HandshakeTimeout`]. `None` and zero are no deadline.
     pub handshake_timeout: Option<std::time::Duration>,
     /// Deadline for a single request/response round-trip in
-    /// [`Client::execute`]/[`Client::ping`]/etc. `Some(d)` bounds the
-    /// response await and returns [`ClientError::RequestTimeout`] if no
-    /// response arrives within `d`. `None` (the default) preserves the
-    /// prior unbounded-wait behaviour. Mirrors the TS SDK's
+    /// [`Client::execute`]/[`Client::ping`]/etc.; no reply in time is
+    /// [`ClientError::RequestTimeout`], and a sent write then has an unknown
+    /// outcome. `None` is [`DEFAULT_REQUEST_TIMEOUT`], zero is no deadline
+    /// (for long operations such as an index build). Mirrors the TS SDK's
     /// `requestTimeoutMs`.
     pub request_timeout: Option<std::time::Duration>,
 }
@@ -198,7 +211,7 @@ pub struct KeyConnectOptions {
     pub credential: CredentialKey,
     /// Pre-pinned `SHA256(server_ed25519_pub_key)` — the key login REQUIRES a
     /// pin; there is no accept-on-first-use path. A signed rotation away from
-    /// it fails with [`ClientError::IdentityRotationPending`].
+    /// it fails with [`ClientError::ServerIdentityChanged`].
     pub trusted_pin: [u8; 32],
     /// Canonical authority bound into the challenge transcript. Empty: the
     /// address when it is loopback, else `server_name` and the port.

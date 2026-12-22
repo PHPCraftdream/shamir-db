@@ -90,6 +90,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
       expect(ev).not.toBeNull();
       expect(ev!.done).toBe(false);
       expect(ev!.value.kind).toBe('event');
+      expect(await subs.m.nameData(ev!.value)).toMatchObject({ value: { id: 'k1', x: 1 } });
 
       await subs.m.unsubscribe().catch(() => {});
     });

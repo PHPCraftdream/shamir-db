@@ -12,6 +12,8 @@ import { createNumericExecutor, lowerForWire } from '../executor.js';
 import { encodeSubscriptionData } from '../../../wire-dict/adapters/impl/c4k/subscription/data.js';
 import { keyedReplyRepos, planBatch } from '../request-plan.js';
 import { NumericSession } from '../session.js';
+import { SubscriptionHandle } from '../../../../client/subscription-handle.js';
+import { SubscriptionRouter } from '../../../../client/subscription-router.js';
 import { cacheWith, execute, fakeServer, snapshot } from './fixtures.js';
 
 const other = new Uint8Array(16).fill(9);
@@ -114,6 +116,22 @@ describe('ids of a replaced dictionary', () => {
     const reason = encodeSubscriptionData({ variant: 'reactive-error', error: { code: 2 } } as never);
     await expect(decoderOf(cacheWith(['a']), { deliver })(reason))
       .resolves.toEqual({ variant: 'reactive-error', code: 'dictionary_mismatch' });
+  });
+});
+
+describe('a push of the client', () => {
+  it('is named by the handle it arrives on', async () => {
+    const session = new NumericSession(cacheWith(['a']), fakeServer(['a']));
+    const handle = new SubscriptionHandle(
+      7n, new SubscriptionRouter(), undefined, undefined,
+      session.pushNamer('app', { subscribe: [{ table: ['main', 't'] }] }),
+    );
+    const data = encodeSubscriptionData({
+      variant: 'records', table: 't', op: 'put', key: 'k', value: { entries: [{ key: 1n, value: 'x' }] },
+      valuePresent: true, commitVersion: 1n, sourceOrdinal: 0n,
+    } as never);
+    await expect(handle.nameData({ kind: 'event', data } as never)).resolves.toMatchObject({ value: { a: 'x' } });
+    await expect(handle.nameData({ kind: 'ready' } as never)).resolves.toBeUndefined();
   });
 });
 

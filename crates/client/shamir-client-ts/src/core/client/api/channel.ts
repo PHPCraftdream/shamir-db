@@ -110,7 +110,7 @@ export class RequestChannel {
     private readonly router: SubscriptionRouter,
     private readonly dictionaries: DictionaryCache,
     /** Per-request deadline in ms; `0` disables it. */
-    private readonly requestTimeoutMs: number,
+    readonly requestTimeoutMs: number,
     execute: (db: string, batch: object) => Promise<BatchResponse>,
     private readonly onUnrouted: (frame: ServerSessionFrame) => void,
   ) {
@@ -128,6 +128,11 @@ export class RequestChannel {
   /** `true` once no further request can leave. */
   get isClosed(): boolean {
     return this.closed || this.terminalError !== undefined;
+  }
+
+  /** See `NumericSession.pushNamer`. */
+  pushNamer(db: string, op: object): (data: Uint8Array) => Promise<Record<string, unknown>> {
+    return this.numeric.pushNamer(db, op);
   }
 
   /** How many request frames were started; unchanged while the channel is quiet. */

@@ -150,7 +150,18 @@ fn unresolved_addr() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
 }
 
-/// Run `fut` under an optional budget; an elapsed budget maps to
+/// What is left of a handshake budget. A zero budget is no deadline and stays
+/// zero; a spent one stays positive, or it would turn into no deadline.
+fn remaining(budget: Duration, started: tokio::time::Instant) -> Duration {
+    if budget.is_zero() {
+        return budget;
+    }
+    budget
+        .saturating_sub(started.elapsed())
+        .max(Duration::from_nanos(1))
+}
+
+/// Run `fut` under an optional budget (zero is none); an elapsed budget maps to
 /// `HandshakeTimeout(budget, phase)` exactly like the core handshakes do.
 async fn bounded<T, F>(
     budget: Option<Duration>,
@@ -160,7 +171,7 @@ async fn bounded<T, F>(
 where
     F: Future<Output = std::result::Result<T, core::ClientError>>,
 {
-    match budget {
+    match core::effective_timeout(budget, None) {
         None => fut.await,
         Some(budget) => tokio::time::timeout(budget, fut)
             .await
@@ -228,15 +239,24 @@ fn infra_error(e: core::ClientError) -> Error {
         core::ClientError::ConnectionClosed(cause) => format!("connection_closed:{cause}"),
         core::ClientError::Server { code } => format!("server_error:{code}"),
         core::ClientError::PrimaryLoginRequired => String::from("reconnect_required"),
-        core::ClientError::IdentityRotationPending {
-            previous_pin,
-            new_pin,
-            transition_until_ns,
-        } => format!(
-            "identity_rotation_pending:{}:{}:{transition_until_ns}",
-            hex(&previous_pin),
-            hex(&new_pin)
-        ),
+        core::ClientError::ServerIdentityChanged(change) => {
+            let presented = change
+                .presented_pin
+                .map(|pin| hex(&pin))
+                .unwrap_or_default();
+            let rotation = change
+                .rotation
+                .map(|r| {
+                    format!(
+                        "{}:{}:{}",
+                        hex(&r.previous_pin),
+                        hex(&r.new_pin),
+                        r.transition_until_ns
+                    )
+                })
+                .unwrap_or_default();
+            format!("server_identity_changed:{presented}:{rotation}")
+        }
         timeout @ core::ClientError::RequestTimeout(_) => format!("request_timeout:{timeout}"),
         other => other.to_string(),
     };

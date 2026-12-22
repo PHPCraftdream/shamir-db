@@ -23,6 +23,8 @@ type Reply = Record<string, unknown>;
 export interface RestSessionHost {
   readonly platform: Platform;
   readonly holder: HolderSigner;
+  /** Deadline of the connection, taken when the options give none. */
+  readonly requestTimeoutMs?: number;
   /** One `DbRequest` on the connection. */
   control(request: object): Promise<Reply>;
   /**
@@ -39,7 +41,7 @@ export interface RestSessionOptions {
    * the certificate the server names, in a browser `globalThis.fetch`.
    */
   fetch?: RestFetch;
-  /** Per-request deadline; `0` disables it. Default 30_000. */
+  /** Per-request deadline; `0` disables it. Default: the connection's. */
   requestTimeoutMs?: number;
 }
 
@@ -112,7 +114,7 @@ export class RestSession {
         holder: host.holder,
       },
       ...(fetch !== undefined ? { fetch } : {}),
-      ...(options.requestTimeoutMs !== undefined ? { requestTimeoutMs: options.requestTimeoutMs } : {}),
+      requestTimeoutMs: options.requestTimeoutMs ?? host.requestTimeoutMs,
     });
     return new RestSession(host, client, authority, u64(opened['expires_at_ns'], 'expiry'));
   }

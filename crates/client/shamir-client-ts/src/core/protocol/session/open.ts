@@ -11,7 +11,7 @@ import { sha512 } from '@noble/hashes/sha512';
 import { WsFramer } from '../framing.js';
 import { runHandshake } from '../protocol.js';
 import { normalizeUsername } from '../scram.js';
-import { withConnectTimeout } from '../../client/api/internals.js';
+import { withConnectTimeout, withHandshakeTimeout } from '../../client/api/internals.js';
 import { DEFAULT_CONNECT_TIMEOUT_MS } from '../../types/connection.js';
 import type {
   ConnectOptions as ScramConnectOptions,
@@ -513,19 +513,22 @@ export async function openScramSession(
   opts: ScramConnectOptions,
 ): Promise<SessionOpened> {
   const endpoint = endpointFromOptions(opts);
-  const link = await dialEndpoint(
-    platform,
-    endpoint,
-    opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
-  );
-  // Activation transcript origin: a web origin, ws-browser only. `opts.origin`
-  // is ignored for native transports (see ConnectOptions.origin docs).
-  const origin = endpoint.kind === 'ws-browser' ? endpoint.origin : undefined;
-  return openSession(platform, link, opts.username, opts.password, {
-    trustedPin: opts.trustedPin,
-    acceptNewHost: opts.acceptNewHost,
-    audience: opts.audience,
-    origin,
+  return withHandshakeTimeout(opts.handshakeTimeoutMs, async (dialed) => {
+    const link = await dialEndpoint(
+      platform,
+      endpoint,
+      opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+    );
+    dialed(link.socket);
+    // Activation transcript origin: a web origin, ws-browser only. `opts.origin`
+    // is ignored for native transports (see ConnectOptions.origin docs).
+    const origin = endpoint.kind === 'ws-browser' ? endpoint.origin : undefined;
+    return openSession(platform, link, opts.username, opts.password, {
+      trustedPin: opts.trustedPin,
+      acceptNewHost: opts.acceptNewHost,
+      audience: opts.audience,
+      origin,
+    });
   });
 }
 
@@ -550,22 +553,26 @@ export async function openLocalSession(
         '(local IPC has no browser equivalent — Node only)',
     );
   }
-  const socket = await withConnectTimeout(
-    platform.openIpcSocket(opts.addr),
-    opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
-  );
-  return openSession(
-    platform,
-    { socket, binding: ipcBinding() },
-    opts.username,
-    opts.password,
-    {
-      trustedPin: opts.trustedPin,
-      acceptNewHost: opts.acceptNewHost,
-      audience: opts.audience,
-      origin: undefined,
-    },
-  );
+  const openIpcSocket = platform.openIpcSocket.bind(platform);
+  return withHandshakeTimeout(opts.handshakeTimeoutMs, async (dialed) => {
+    const socket = await withConnectTimeout(
+      openIpcSocket(opts.addr),
+      opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+    );
+    dialed(socket);
+    return openSession(
+      platform,
+      { socket, binding: ipcBinding() },
+      opts.username,
+      opts.password,
+      {
+        trustedPin: opts.trustedPin,
+        acceptNewHost: opts.acceptNewHost,
+        audience: opts.audience,
+        origin: undefined,
+      },
+    );
+  });
 }
 
 // ── reconnect (in-memory handle + fresh challenge/proof) ────────────────────
@@ -581,6 +588,8 @@ export interface ReconnectState {
   holder: HolderSigner;
   /** `SHA256(server_pub_key)`; checked before the client proves anything. */
   trustedPin: Uint8Array;
+  /** The session's request deadline; a reconnect keeps it. */
+  requestTimeoutMs?: number;
   /** Identity of the session being resumed; the grant must name the same one. */
   internalIdentity: Uint8Array;
   /** Normalized username of the original login, carried over a reconnect. */
@@ -614,6 +623,7 @@ export interface ReconnectOptions extends ReconnectSessionOptions {
    */
   origin?: string;
   connectTimeoutMs?: number;
+  handshakeTimeoutMs?: number;
   requestTimeoutMs?: number;
 }
 
@@ -622,6 +632,7 @@ export interface ReconnectLocalOptions extends ReconnectSessionOptions {
   /** Raw platform IPC endpoint; see ConnectLocalOptions.addr. */
   addr: string;
   connectTimeoutMs?: number;
+  handshakeTimeoutMs?: number;
   requestTimeoutMs?: number;
 }
 
@@ -775,11 +786,14 @@ export async function openReconnectConnect(
 ): Promise<SessionOpened> {
   requireServerPin(opts.trustedPin, 'reconnect');
   const endpoint = endpointFromOptions(opts);
-  const link = await dialEndpoint(platform, endpoint, opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
-  // Transcript origin is a web origin: ws-browser only (server
-  // SessionSettings.origin is web-origin-only); native transports get undefined.
-  const origin = endpoint.kind === 'ws-browser' ? (opts.origin ?? endpoint.origin) : undefined;
-  return openReconnectSession(platform, link, { ...opts, origin });
+  return withHandshakeTimeout(opts.handshakeTimeoutMs, async (dialed) => {
+    const link = await dialEndpoint(platform, endpoint, opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
+    dialed(link.socket);
+    // Transcript origin is a web origin: ws-browser only (server
+    // SessionSettings.origin is web-origin-only); native transports get undefined.
+    const origin = endpoint.kind === 'ws-browser' ? (opts.origin ?? endpoint.origin) : undefined;
+    return openReconnectSession(platform, link, { ...opts, origin });
+  });
 }
 
 /**
@@ -798,9 +812,13 @@ export async function openReconnectLocal(
         '(local IPC has no browser equivalent — Node only)',
     );
   }
-  const socket = await withConnectTimeout(
-    platform.openIpcSocket(opts.addr),
-    opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
-  );
-  return openReconnectSession(platform, { socket, binding: ipcBinding() }, { ...opts, origin: undefined });
+  const openIpcSocket = platform.openIpcSocket.bind(platform);
+  return withHandshakeTimeout(opts.handshakeTimeoutMs, async (dialed) => {
+    const socket = await withConnectTimeout(
+      openIpcSocket(opts.addr),
+      opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+    );
+    dialed(socket);
+    return openReconnectSession(platform, { socket, binding: ipcBinding() }, { ...opts, origin: undefined });
+  });
 }

@@ -318,7 +318,11 @@ export class ShamirClient {
    */
   reconnectState(): ReconnectState {
     this._endsOnClose = false;
-    return { handle: this._handle, holder: this._holder, trustedPin: this._trustedPin, internalIdentity: this._internalIdentity, normalizedUser: this._normalizedUser };
+    return {
+      handle: this._handle, holder: this._holder, trustedPin: this._trustedPin,
+      internalIdentity: this._internalIdentity, normalizedUser: this._normalizedUser,
+      requestTimeoutMs: this.channel.requestTimeoutMs,
+    };
   }
 
   /** Session generation (incremented per reconnect grant). */
@@ -337,11 +341,15 @@ export class ShamirClient {
     return signCanonical(this.platform, this._internalIdentity, canonical);
   }
 
-  /** REST session for `authority` (`host[:port]` of the server's REST listener); ends with this connection. */
+  /**
+   * REST session for `authority` (`host[:port]` of the server's REST listener);
+   * ends with this connection and takes its request deadline.
+   */
   openRestSession(authority: string, options?: RestSessionOptions): Promise<RestSession> {
     return RestSession.open({
       platform: this.platform,
       holder: this._holder,
+      requestTimeoutMs: this.channel.requestTimeoutMs,
       control: (req) => this.channel.send(req),
       carry: (req, transport) => this.channel.carry(req, transport),
     }, authority, options);
@@ -476,6 +484,10 @@ export class ShamirClient {
     return waitForVisibility(this.sender(options), db, repo, version, wait);
   }
 
+  /**
+   * One attempt. Resolves only for a committed transaction: an aborted or
+   * indeterminate outcome rejects with a `ShamirDbError` carrying `transaction`.
+   */
   async txCommit(db: string, txHandle: number | bigint, visibilityWait?: VisibilityWait, options?: CallOptions): Promise<TransactionInfo> {
     return commitTransaction(this.sender(options), db, txHandle, visibilityWait);
   }
@@ -775,6 +787,11 @@ export class ShamirClient {
    */
   db(name: string): Db {
     return new Db(this, name);
+  }
+
+  /** Names the pushes of a granted `subscribe(...)` op of this client. */
+  pushNamer(db: string, op: object): (data: Uint8Array) => Promise<Record<string, unknown>> {
+    return this.channel.pushNamer(db, op);
   }
 
   /** Access the subscription router for registering/unregistering push handlers. */

@@ -112,7 +112,7 @@ impl Client {
             connector: pinned_connector(exact32(&certificate_sha256, "certificate hash")?)?,
             expires_at_ns,
             next_request_id: AtomicU32::new(1),
-            request_timeout: self.request_timeout,
+            request_timeout: self.request_deadline(),
         })
     }
 }

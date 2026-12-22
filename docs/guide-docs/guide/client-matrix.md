@@ -39,9 +39,9 @@
 | 3 | сессия × WS, браузерный профиль (`tls_no_export`) | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_session.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да | да |
 | 4 | сессия × IPC | да | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (смена пароля по IPC: исправление S4) | невозможно |
 | 5a | вход по ключу × TCP+TLS | да (тест: crates/server/shamir-server/tests/admin/identity/change_password_keys_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-key-login.test.ts) | невозможно: нет TCP |
-| 5b | вход по ключу × TCP без TLS (loopback) | да (тест: crates/server/shamir-server/tests/e2e/key_login_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (без e2e) | невозможно |
+| 5b | вход по ключу × TCP без TLS (loopback) | да (тест: crates/server/shamir-server/tests/e2e/key_login_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-key-login.test.ts) | невозможно |
 | 5c | вход по ключу × WS native | да (тест: crates/server/shamir-server/tests/e2e/key_login_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-key-login.test.ts) | невозможно: нет exporter |
-| 5d | вход по ключу × WS, браузерный профиль | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_key_login.rs) | да (тест: tests/e2e/tests/26-node-parity.test.js) | да (без e2e) | да (без e2e) |
+| 5d | вход по ключу × WS, браузерный профиль | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_key_login.rs) | да (тест: tests/e2e/tests/26-node-parity.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-key-login.test.ts) | да (без e2e) |
 | 5e | вход по ключу × IPC | да (тест: crates/server/shamir-server/tests/e2e/key_login_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-key-login.test.ts) | невозможно |
 | 6a | reconnect × TCP+TLS | да | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-native-transports.test.ts) | невозможно |
 | 6b | reconnect × WS native | да (тест: crates/devtools/shamir-e2e/tests/matrix/session/ws_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-native-transports.test.ts) | невозможно |
@@ -53,7 +53,7 @@
 
 Примечания:
 - Ячейка меняет статус на **да** только в PR, где лежит e2e, который её доказывает.
-- Во всех сессиях TS-клиент проверяет личность сервера: подпись `identity_sig` (Ed25519) и пин `SHA256(pub_key)`. Передайте `trustedPin` — пин из доверенного источника или с прошлого соединения (`client.trustedPin()`). Несовпадение — типизированная ошибка `ServerIdentityChangedError`, в том числе при подписанной ротации ключа сервера (Rust- и Node-клиенты сообщают о ней ошибкой `server identity rotation pending`; сама собой она не принимается). TS-клиент кладёт проверенную подписанную смену ключа в `error.rotation` (прежний и новый пин, конец окна перехода). Незнакомый сервер по умолчанию не принимается ни одним клиентом: вход по паролю без пина требует явного `acceptNewHost: true` (trust-on-first-use), вход по ключу и переподключение требуют пин всегда. Отказ называет предъявленный пин — см. таблицу ниже. Транспортное доверие (`rejectUnauthorized` по умолчанию true и опция `tls.ca`) остаётся без изменений.
+- Во всех сессиях TS-клиент проверяет личность сервера: подпись `identity_sig` (Ed25519) и пин `SHA256(pub_key)`. Передайте `trustedPin` — пин из доверенного источника или с прошлого соединения (`client.trustedPin()`). Несовпадение — одна типизированная ошибка во всех клиентах (Rust `ClientError::ServerIdentityChanged`, Node и TypeScript `ServerIdentityChangedError`), в том числе при подписанной ротации ключа сервера. Проверенная подписанная смена ключа лежит в `rotation` этой ошибки (прежний и новый пин, конец окна перехода) и сама собой не принимается. Незнакомый сервер по умолчанию не принимается ни одним клиентом: вход по паролю без пина требует явного `acceptNewHost: true` (trust-on-first-use), вход по ключу и переподключение требуют пин всегда. Отказ называет предъявленный пин — см. таблицу ниже. Транспортное доверие (`rejectUnauthorized` по умолчанию true и опция `tls.ca`) остаётся без изменений.
 
 ## Пароль и личность сервера
 
@@ -62,7 +62,8 @@
 | Смена пароля; выбор `keep_active`/`revoke_all` обязателен | да: `change_password` (тест: crates/server/shamir-server/tests/admin/identity/change_password_keys_e2e.rs) | да: `changePassword` (тест: tests/e2e/tests/24-password-change.test.js) | да: `changePassword` (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-change-password.test.ts) | да: `password change` (тест: crates/server/shamir-server/tests/admin/shell/secure/password_change.rs) |
 | Сообщение о завершённых сессиях после смены | `CloseCause::PasswordChanged` | `PasswordChangedError` | `PasswordChangedError` | `sessions_ended`, затем `primary_login_required` |
 | Пин сервера — отпечаток `SHA256(pub_key)`, годный для следующего соединения | `server_pub_key_pin()` | `serverPubKeyPin()` | `serverPubKeyPin()`, `trustedPin()` | поле `pin` профиля |
-| Незнакомый сервер: отказ с предъявленным пином | `ClientError::UnknownServer { presented_pin }` | `UnknownServerError.presentedPin` | `UnknownServerError.presentedPin` | stderr `server presented pin: …` |
+| Незнакомый сервер: отказ с предъявленным пином | `ClientError::UnknownServer { presented_pin }` | `UnknownServerError.presentedPin` (тест: tests/e2e/tests/24-password-change.test.js) | `UnknownServerError.presentedPin` (тест: crates/client/shamir-client-ts/src/__tests__/engine/surface/e2e-operator.test.ts) | stderr `server presented pin: …` |
+| Изменившийся ключ сервера, в том числе подписанная ротация | `ClientError::ServerIdentityChanged` (тест: crates/server/shamir-server/tests/admin/identity/auth_ok_hints_e2e.rs) | `ServerIdentityChangedError` (тест: tests/e2e/tests/26-node-parity.test.js; ротация — без e2e) | `ServerIdentityChangedError` (тест: crates/client/shamir-client-ts/src/__tests__/engine/surface/e2e-operator.test.ts; ротация — без e2e) | `pin_mismatch` |
 | Имя учётной записи сохраняется после reconnect | да | да (ядро Rust) | да (`reconnectState()`) | не требуется: оболочка не переподключает |
 | Ключи входа: список, регистрация, добавление, отзыв | да | да: `listAuthKeys`, `beginAuthKeyEnrollment`, `addAuthKey`, `revokeAuthKey` (тест: tests/e2e/tests/26-node-parity.test.js) | да | да: `key enroll` |
 | Подсказки входа по паролю: смена ключа сервера и обновление KDF | да: `rotation_in_progress()`, `kdf_upgrade_required()` | да: `rotationInProgress()`, `kdfUpgradeRequired()` | да: `rotationInProgress()`, `kdfUpgradeRequired()` (тест: crates/client/shamir-client-ts/src/core/protocol/session/__tests__/identity.test.ts) | нет |
@@ -135,19 +136,33 @@
 |---|---|---|---|
 | `ping`, батч (`execute`) | да | да | да |
 | Интерактивные транзакции: begin, execute, commit (с ожиданием видимости), rollback | да | да (тест: tests/e2e/tests/26-node-parity.test.js) | да |
-| Ожидание видимости версии | да | да: `waitForVisibility` | да |
+| Ожидание видимости версии | да (тест: crates/devtools/shamir-e2e/tests/matrix/ops/admin/operator_calls.rs) | да: `waitForVisibility` (тест: tests/e2e/tests/26-node-parity.test.js) | да (тест: `__tests__/engine/surface/e2e-operator.test.ts`) |
 | Курсоры: размер страницы, свой размер на `fetch_next`, отмена | да | да: `streamCursor`, `createCursor`, `fetchNext`, `cancelCursor` | да |
-| Подписки с доставкой по именам | да: `named_subscription` | да: `subscribe` | да (данные push с id полей) |
+| Подписки с доставкой по именам | да: `named_subscription` | да: `subscribe` | да: `runLive` + `nameData` |
 | Точечное чтение по id | да: `get_record` | да: `getRecord` | да: `getRecord` |
 | Статус оператора | да: `operator_status` | да: `operatorStatus` | да: `operatorStatus` |
-| Статус DDL-операции | да | да: `getDdlOpStatus` | да |
+| Статус DDL-операции | да (тест: crates/devtools/shamir-e2e/tests/matrix/ops/admin/operator_calls.rs) | да: `getDdlOpStatus` (тест: tests/e2e/tests/26-node-parity.test.js) | да (тест: `__tests__/engine/surface/e2e-operator.test.ts`) |
 | Активность | да: `list_activity` | да: `listActivity` | да |
-| Отмена запроса, транзакции, курсора; статистика форм запросов | да | да: `cancelRequest`, `cancelTx`, `cancelCursorAdmin`, `listShapeStats`, `resetShapeStats` | да |
+| Отмена запроса, транзакции, курсора; статистика форм запросов | да (курсор и статистика — тест: crates/devtools/shamir-e2e/tests/matrix/ops/admin/operator_calls.rs) | да: `cancelRequest`, `cancelTx`, `cancelCursorAdmin`, `listShapeStats`, `resetShapeStats` | да |
 | Пользователи: создать, superuser, replicator | да | да | да |
 | Метка HMAC разрушающих операций | `sign_op`, `hmac_tag_hex` | `hmacTagHex` (билдеры берут клиента как подписанта) | `hmacTagHex` |
 | Репликация (`repl`) | да | да: `repl` | да: `repl` |
-| Удержания журнала (superuser) | да: `list_journal_holds`, `cancel_journal_hold` | да: `listJournalHolds`, `cancelJournalHold` | да: `listJournalHolds`, `cancelJournalHold` |
+| Удержания журнала (superuser) | да: `list_journal_holds`, `cancel_journal_hold` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/admin/operator_calls.rs) | да: `listJournalHolds`, `cancelJournalHold` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `listJournalHolds`, `cancelJournalHold` |
 | Подсказки входа: ротация ключа сервера, обновление KDF, версия языка запросов | да | да: `rotationInProgress`, `kdfUpgradeRequired`, `serverQueryVersion` | да: `rotationInProgress`, `kdfUpgradeRequired`, `serverQueryVersion` |
+
+## Дедлайны и исход `commit`
+
+Правило одно для всех SDK.
+
+| Что | По умолчанию | `0` | Rust | Node и TypeScript |
+|---|---|---|---|---|
+| Подключение | 10 с | без ограничения | `connect_timeout` | `connectTimeoutMs` |
+| Всё рукопожатие | без ограничения | без ограничения | `handshake_timeout` (локальный IPC такой опции не имеет) | `handshakeTimeoutMs` |
+| Запрос | 35 с | без ограничения | `request_timeout` | `requestTimeoutMs` |
+
+REST-сессия берёт дедлайн запроса своего соединения, `reconnect` — прежнего соединения. Ушедшая запись после дедлайна имеет неизвестный исход.
+
+`commit` успешен только для закоммиченной транзакции: `aborted` и `indeterminate` — ошибка (Rust `ClientError::TransactionOutcome`; Node и TypeScript — `ShamirDbError` с `transaction`). Оболочка сообщает их как `transaction_aborted` и `timeout_outcome_unknown`. Транзакционный пакет через `execute` разрешается с `transaction.status`.
 
 ## REST
 
@@ -156,7 +171,7 @@
 | Клиент | Открыть | Отправить |
 |---|---|---|
 | Rust `shamir-client` | `open_rest_session(authority)` | `ping`, `request`, `execute` |
-| napi `shamir-client-node` | `openRestSession(authority, { caPem })` | `ping`, `execute` |
+| napi `shamir-client-node` | `openRestSession(authority, { caPem })` (тест: tests/e2e/tests/26-node-parity.test.js) | `ping`, `execute` |
 | TS в Node и в браузере | `openRestSession(authority, options)` | `ping`, `request`, `execute` |
 | Оболочка `shamir-server shell` | на каждую команду | `rest ping`, `rest count` |
 

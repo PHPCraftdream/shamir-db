@@ -704,7 +704,7 @@ fn client_error_code(error: &shamir_client::ClientError) -> String {
         Wire::Transport { .. } => String::from("transport"),
         Wire::Handshake { .. } => String::from("handshake"),
         Wire::Protocol(_) => String::from("protocol"),
-        Wire::IdentityRotationPending { .. } => String::from("identity_rotation_pending"),
+        Wire::ServerIdentityChanged(_) => String::from("server_identity_changed"),
         Wire::TransactionOutcome(_) => String::from("transaction_outcome"),
         Wire::AsOfVisibilityTimeout { .. } => String::from("as_of_visibility_timeout"),
         Wire::AsOfFutureVersion { .. } => String::from("as_of_future_version"),

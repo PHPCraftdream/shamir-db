@@ -77,7 +77,7 @@ fn auth_ok_continuity_precedes_recovery_decode() {
     let mismatch = envelope.ensure_continuity(&expected_server_key);
     assert!(matches!(
         mismatch,
-        Err(ClientError::Handshake { context, .. }) if context.starts_with("server identity continuity failure")
+        Err(ClientError::ServerIdentityChanged(change)) if change.context.starts_with("server identity continuity failure")
     ));
 
     let matching_server_key: [u8; 32] = envelope.server_pub_key.as_slice().try_into().unwrap();

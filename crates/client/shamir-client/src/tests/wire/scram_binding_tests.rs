@@ -193,24 +193,33 @@ async fn run_negative_case(case: ChallengeCase) {
             source: Some(source),
             ..
         }) => {
-            let expected_layout = matches!(
-                case,
-                ChallengeCase::V1Layout | ChallengeCase::MalformedOuter
+            assert!(
+                matches!(
+                    case,
+                    ChallengeCase::V1Layout | ChallengeCase::MalformedOuter
+                ),
+                "an identity case must report a changed identity, got {source}"
             );
             let typed = source
                 .downcast_ref::<shamir_connect::Error>()
                 .expect("typed shamir_connect handshake error");
-            if expected_layout {
-                assert!(
-                    matches!(typed, shamir_connect::Error::ChallengeLayout),
-                    "expected ChallengeLayout, got {typed:?}"
-                );
-            } else {
-                assert!(
-                    matches!(typed, shamir_connect::Error::ServerIdentityChanged),
-                    "expected ServerIdentityChanged, got {typed:?}"
-                );
-            }
+            assert!(
+                matches!(typed, shamir_connect::Error::ChallengeLayout),
+                "expected ChallengeLayout, got {typed:?}"
+            );
+        }
+        Err(ClientError::ServerIdentityChanged(change)) => {
+            assert!(
+                !matches!(
+                    case,
+                    ChallengeCase::V1Layout | ChallengeCase::MalformedOuter
+                ),
+                "a layout case is not an identity refusal"
+            );
+            assert!(
+                matches!(change.cause, shamir_connect::Error::ServerIdentityChanged),
+                "expected ServerIdentityChanged, got {change:?}"
+            );
         }
         Ok(_) => panic!("expected typed handshake error, got a completed handshake"),
         Err(other) => panic!("expected typed handshake error, got {other:?}"),

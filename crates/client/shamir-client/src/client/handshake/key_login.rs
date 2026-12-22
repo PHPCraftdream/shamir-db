@@ -23,7 +23,7 @@ use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFA
 
 use super::wire::login_reply_error;
 use crate::client::transport::ChannelBinding;
-use crate::error::ClientError;
+use crate::error::{ClientError, PendingRotation};
 
 pub(crate) const PHASE_KEY_LOGIN: u8 = 5;
 
@@ -224,7 +224,10 @@ where
 
     let verified = client
         .verify_challenge(&challenge_frame.challenge, now_ns)
-        .map_err(|e| ClientError::handshake_with(e.to_string(), e))?;
+        .map_err(|e| {
+            ClientError::handshake_with(e.to_string(), e)
+                .presenting(sha256(&challenge_frame.challenge.server_identity_key))
+        })?;
 
     // Another key passes `verify_challenge` only over a signed rotation chain.
     // As with password login it is not taken silently: the caller decides, and
@@ -232,16 +235,17 @@ where
     let pinned_hash = sha256(&verified.server_identity_key);
     if pinned_hash != req.trusted_pin {
         if let Some(rotation) = challenge_frame.challenge.challenge_rotation.as_ref() {
-            return Err(ClientError::IdentityRotationPending {
+            return Err(ClientError::rotation_pending(PendingRotation {
                 previous_pin: req.trusted_pin,
                 new_pin: pinned_hash,
                 transition_until_ns: rotation.transition_until_ns,
-            });
+            }));
         }
         return Err(ClientError::handshake_with(
             "key login server identity changed",
             shamir_connect::Error::ServerIdentityChanged,
-        ));
+        )
+        .presenting(pinned_hash));
     }
 
     let proofs = client

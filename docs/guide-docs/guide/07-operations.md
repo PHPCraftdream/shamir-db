@@ -544,7 +544,12 @@ retry, дождитесь завершения/отмены и заново ра
 Pending is **committed**, never an instruction to resend. Rust exposes
 `CommitResult::Committed { transaction, visibility }` from `tx_commit` and
 `execute_transactional`; TS `db.tx()` returns `{ status: 'committed', state,
-value, transaction, visibility }`. Published `wal_durability` warnings remain
+value, transaction, visibility }`. `commit` is a success only for a committed
+transaction in every SDK: Rust `tx_commit` returns
+`ClientError::TransactionOutcome`, TypeScript and Node `txCommit` reject with a
+`ShamirDbError` whose `transaction` holds the `aborted` or `indeterminate`
+outcome. A transactional batch sent through `execute` still resolves: read
+`transaction.status`. Published `wal_durability` warnings remain
 in `transaction.error`, independently of pending/visible. Aborts and
 `wal_requires_reopen` remain errors with their original reason, and an abort
 exposes the failing op's stable code in `transaction.abort_code` when one
@@ -597,7 +602,9 @@ if (receipt.state === 'pending') {
 
 Rust reconciliation is `client.wait_for_visibility(db, repo, version,
 VisibilityWait::Bounded { timeout_ms: 0 }).await?`. Zero is an immediate
-predicate check, not infinity. Strict is explicit and may wait indefinitely.
+predicate check, not infinity. Strict is explicit and waits on the server
+without a bound; the client's request deadline (35 s by default, `0` for none)
+still ends the wait, with an unknown acknowledgement.
 Use the SAME repository incarnation; names cannot detect deletion/recreation.
 Observation proves settlement through a position, not whether an unknown write
 committed, and upgrades neither durability nor `async` index visibility.
@@ -1248,7 +1255,7 @@ intent для алерта — неограниченный рост без но
 
 Разность `capacity` − `available` — оценка числа работающих дериваций, а не точное число держателей разрешений. Счётчик учитывает отказы, а не доставленные ответы. Тот же код `server_busy` возвращается при исчерпании посессионных слотов запросов после аутентификации, но такой отказ не увеличивает счётчик Argon2.
 
-Флаг `retryable` в SDK TypeScript и Node.js лишь классифицирует ошибку. SDK не повторяют запросы автоматически, и этот флаг не делает безопасным повтор смешанного батча.
+Флаг `retryable` в SDK TypeScript и Node.js лишь классифицирует ошибку. SDK не повторяют запросы по нему, и этот флаг не делает безопасным повтор смешанного батча. Единственный автоматический повтор — один раз после `dictionary_mismatch`, когда сервер ничего не выполнил.
 
 Известные ограничения (ни одно не обходит гейт):
 

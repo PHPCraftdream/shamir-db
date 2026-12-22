@@ -555,13 +555,14 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     separately-scoped task. See `create_unique_index_body`'s F-78 deferral
     comment in `crates/engine/shamir-engine/src/table/table_manager_index_mgmt.rs`.
   - **Operational recommendation: run `CREATE INDEX` (unique/sorted/index2) on
-    large tables during a maintenance window.** For TS/JS client callers, pass
-    a generous `requestTimeoutMs` (or `0` to disable) on the `execute`/
-    `Batch.execute` call that carries the `create_index`/`create_unique_index`/
-    `create_sorted_index` op — the default 35 s client timeout will abort the
-    request long before a 100k-row build completes. There is NO server-side
-    per-DDL timeout, so the only timeout that can fire is the client's. See
-    the JSDoc on `createIndex` in `crates/client/shamir-client-ts/src/core/builders/ddl/`.
+    large tables during a maintenance window.** Connect the client that carries
+    the `create_index`/`create_unique_index`/`create_sorted_index` op with a
+    generous request deadline, or `0` for none (`requestTimeoutMs` in TypeScript
+    and Node, `ConnectOptions::request_timeout` in Rust): the default 35 s of
+    every SDK ends the wait long before a 100k-row build completes, and the
+    outcome is then unknown. There is NO server-side per-DDL timeout, so the only
+    timeout that can fire is the client's. See the JSDoc on `createIndex` in
+    `crates/client/shamir-client-ts/src/core/builders/ddl/`.
   - **Progress visibility + post-crash recovery.** The backfill now emits
     periodic `log::info!` progress lines (rows processed so far, elapsed time)
     so an operator watching logs can confirm the DDL is progressing, not hung.
@@ -1479,7 +1480,7 @@ each a single unrepeated run) and are a floor, not a promise.
 
 ## Client coverage and shutdown limits
 
-- **Client coverage.** Every handshake x transport cell the protocol admits is implemented in the Rust client, the napi binding and the TypeScript clients, except the cells that are physically impossible on a platform (for example TCP in a browser). Changing the password over a local IPC session from the TypeScript client is not verified and is expected to fail. The full table with per-cell status and the test that proves each cell is in the [client matrix](guide/client-matrix.md). Session over HTTP, QUIC and mTLS are not part of the protocol.
+- **Client coverage.** Every handshake x transport cell the protocol admits is implemented in the Rust client, the napi binding and the TypeScript clients, except the cells that are physically impossible on a platform (for example TCP in a browser). The full table with per-cell status and the test that proves each cell is in the [client matrix](guide/client-matrix.md). Session over HTTP, QUIC and mTLS are not part of the protocol.
 - **Shutdown is not a request-completion guarantee.** Shutdown bounds waits, not synchronous work: the connection-drain stage budget is `CONN_DRAIN_TIMEOUT` = 10 seconds (`crates/server/shamir-server/src/engine/server/server_handle/shutdown_owner.rs:68`), the outer shutdown deadline is 30 seconds (`crates/server/shamir-server/src/boot/runtime.rs:29`), and the login-worker drain budget is zero (`crates/server/shamir-server/src/engine/server/server_handle/shutdown_owner.rs:248`). These are not a guaranteed additive grace period; forced shutdown can interrupt work.
 - **Fjall status is unverified.** Reviewed material provides no current evidence to classify a Fjall-specific flake as present or closed; reassess if current CI evidence is reported.
 
@@ -1522,10 +1523,10 @@ each a single unrepeated run) and are a floor, not a promise.
   keys of the parameters when a function echoes them
   (`crates/engine/shamir-db/src/shamir_db/execute/core/helpers.rs`,
   `query_value_to_dval`).
-- The TypeScript client neither verifies the server's Ed25519 identity nor
-  uses TLS channel binding
-  (`crates/client/shamir-client-ts/src/core/types/connection.ts:43-49`); use a
-  CA-verified certificate outside local development.
+- The browser profile (`tls_no_export`) cannot bind a session to TLS: browsers
+  offer no TLS exporter. The server identity is still verified against the pin;
+  use a CA-verified certificate
+  (`docs/guide-docs/client-server-protocol-spec/CLIENT_BROWSER.md` §4).
 - No at-rest encryption (`security/data-protection.md`); the audit log covers
   authentication events only.
 

@@ -51,7 +51,8 @@ fn reconnect_host<'env>(
     let port = checked_port(opts.port)?;
     let budget = millis(opts.handshake_timeout_ms);
     let (state, shutdown, _, inherited) = client.request_parts();
-    let request_timeout = millis(opts.request_timeout_ms).or(inherited);
+    // An inherited `None` is "no deadline", which the core spells zero.
+    let request_timeout = millis(opts.request_timeout_ms).or(Some(inherited.unwrap_or_default()));
     let host = opts.host;
     let mut core_opts = core::ReconnectOptions {
         addr: unresolved_addr(),
@@ -140,7 +141,8 @@ pub(crate) fn reconnect_local<'env>(
 ) -> Result<PromiseRaw<'env, ShamirClient>> {
     let budget = millis(opts.handshake_timeout_ms);
     let (state, shutdown, _, inherited) = client.request_parts();
-    let request_timeout = millis(opts.request_timeout_ms).or(inherited);
+    // An inherited `None` is "no deadline", which the core spells zero.
+    let request_timeout = millis(opts.request_timeout_ms).or(Some(inherited.unwrap_or_default()));
     let core_opts = core::ReconnectLocalOptions {
         addr: opts.addr,
         connect_timeout: millis(opts.connect_timeout_ms),

@@ -113,6 +113,15 @@ describe('RestSession', () => {
     expect(sent[0]!['X-Shamir-Rest-Nonce']).not.toBe(sent[1]!['X-Shamir-Rest-Nonce']);
   });
 
+  it('takes the request deadline of its connection', async () => {
+    const hung: RestFetch = (_url, init) => new Promise((_, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+    const host = { ...fakeHost([]), requestTimeoutMs: 20 };
+    const rest = await RestSession.open(host, AUTHORITY, { fetch: hung });
+    await expect(rest.request({ op: 'ping' })).rejects.toBeInstanceOf(RestUnknownOutcomeError);
+  }, 5_000);
+
   it('refuses a non-canonical authority before asking the server', async () => {
     const log: object[] = [];
     await expect(RestSession.open(fakeHost(log), 'https://host')).rejects.toBeInstanceOf(RestConfigError);

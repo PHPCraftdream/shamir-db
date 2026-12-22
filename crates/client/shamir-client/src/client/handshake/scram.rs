@@ -309,7 +309,9 @@ where
             .as_nanos()
             .min(u64::MAX as u128) as u64;
         hs.verify_challenge_identity(&challenge_v2, now_ns)
-            .map_err(|error| ClientError::handshake_with(error.to_string(), error))?;
+            .map_err(|error| {
+                ClientError::handshake_with(error.to_string(), error).presenting(sha256(&key))
+            })?;
         // Nothing derived from the password has been sent yet.
         if req.trusted_pin.is_none() && !req.accept_new_host {
             return Err(ClientError::UnknownServer {

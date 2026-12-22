@@ -37,10 +37,8 @@ async fn rv_client_2d0142dd_trusted_pin_rejects_substituted_identity() {
     assert!(
         matches!(
             result,
-            Err(shamir_client::ClientError::Handshake { ref source, .. })
-                if source.as_ref().is_some_and(|err| {
-                    err.to_string().contains("server_identity_changed")
-                })
+            Err(shamir_client::ClientError::ServerIdentityChanged(ref change))
+                if change.rotation.is_none() && change.presented_pin.is_some()
         ),
         "a substituted identity must fail with ServerIdentityChanged"
     );

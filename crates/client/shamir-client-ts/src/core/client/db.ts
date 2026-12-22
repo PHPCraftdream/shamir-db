@@ -150,6 +150,7 @@ export class Db {
         this.client.subscriptions,
         this.client,
         this.name,
+        this.client.pushNamer(this.name, request.queries[alias] as object),
       );
     }
     return { response, subs };

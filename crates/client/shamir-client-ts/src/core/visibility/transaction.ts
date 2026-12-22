@@ -1,6 +1,6 @@
 import type { ShamirClient } from '../client/client.js';
 import { Tx } from '../client/db.js';
-import { ShamirDbError } from '../support/errors.js';
+import { assertCommitted } from './commit.js';
 import { validateTransactionVisibility } from './positions.js';
 import type { TransactionOptions, TransactionResult } from './types.js';
 
@@ -18,14 +18,7 @@ export async function runTransaction<T>(
     commitAttempted = true;
     const transaction = await client.txCommit(db, opened.tx_handle, opts?.visibilityWait);
     validateTransactionVisibility(transaction);
-    if (transaction.status === 'aborted') {
-      throw Object.assign(new ShamirDbError(transaction.reason ?? 'tx_error',
-        `transaction aborted: ${transaction.reason ?? 'unknown'}`, transaction.faults), { transaction });
-    }
-    if (transaction.status === 'indeterminate') {
-      throw Object.assign(new ShamirDbError(transaction.reason ?? 'wal_requires_reopen',
-        'transaction outcome indeterminate: WAL result unknown; reopen and reconcile, do not replay writes'), { transaction });
-    }
+    assertCommitted(transaction);
     const visibility = transaction.visibility;
     if (visibility === undefined) throw new Error('missing committed visibility');
     if (visibility.state === 'pending') {

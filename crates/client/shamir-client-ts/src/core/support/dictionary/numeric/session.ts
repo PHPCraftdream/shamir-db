@@ -7,11 +7,12 @@
 
 import { lowerDbRequest } from '../../wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import type { BridgeDictionary } from '../../wire-dict/adapters/impl/c4d/bridge/lower-schema.js';
+import { decodeSubscriptionData } from '../../wire-dict/adapters/impl/c4k/subscription/data.js';
 import type { DictionaryCache } from '../dictionary-cache.js';
 import { dbFaultDetail, ShamirDbError, type FieldFault } from '../../errors.js';
 import { collectReposDeep, type DictionaryTransport } from '../dictionary-execute.js';
 import { ReplyNamer } from './name-reply.js';
-import { keyedReplyRepos, planBatch, planRead, type AliasPlan, type BatchPlan } from './request-plan.js';
+import { keyedReplyRepos, planBatch, planRead, planSubscribe, type AliasPlan, type BatchPlan } from './request-plan.js';
 
 type Rec = Record<string, unknown>;
 /** Repo -> spellings lowered as matching nothing. */
@@ -181,6 +182,18 @@ export class NumericSession {
    */
   namer(db: string, pins?: Pins): ReplyNamer {
     return new ReplyNamer(db, this.cache, (repo) => this.serial(db, repo, () => this.dump(db, repo)), pins);
+  }
+
+  /**
+   * The namer of the pushes of subscription `op`, as `subscribe(...)` builds
+   * it: data bin in, the push with field names out.
+   */
+  pushNamer(db: string, op: object): (data: Uint8Array) => Promise<Rec> {
+    const plan = planSubscribe(op);
+    const reactive = plan.reactive === undefined ? [] : keyedReplyRepos(planBatch(plan.reactive));
+    // The pushes belong to the dictionaries of the time they were asked for.
+    const pins = this.pins(db, [...plan.repos, ...reactive]);
+    return (data) => this.namer(db, pins).push(decodeSubscriptionData(data), plan);
   }
 
   /** The cached incarnations of `repos`. */

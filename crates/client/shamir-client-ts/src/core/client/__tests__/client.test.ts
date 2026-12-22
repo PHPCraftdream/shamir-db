@@ -21,7 +21,12 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { encode } from '../../protocol/framing.js';
 import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
 import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
-import { PasswordChangedError, ShamirDbError, ShamirTimeoutError } from '../../support/errors.js';
+import {
+  PasswordChangedError,
+  ShamirDbError,
+  ShamirTimeoutError,
+  isOutcomeUnknown,
+} from '../../support/errors.js';
 import { ShamirClient } from '../client.js';
 import {
   numericPushEnvelope,
@@ -334,7 +339,7 @@ describe('ShamirClient — typed DbResponse::Error surface (Finding 2.1)', () =>
     expect(err.retryable).toBe(true);
   });
 
-  it('preserves txCommit aborted WAL admission reason across the wire', async () => {
+  it('txCommit rejects an aborted commit, keeping its WAL admission reason', async () => {
     const { client, socket } = await resumeV2Client();
     const pending = client.txCommit('mydb', 7);
     pushDbResponse(socket, 1, {
@@ -342,11 +347,29 @@ describe('ShamirClient — typed DbResponse::Error surface (Finding 2.1)', () =>
       // Numeric WireFault on the wire: code 19 = wal_retention_exceeded.
       transaction: { tx_id: 7, status: 'aborted', reason: { code: 19 }, materialized: false },
     });
-    await expect(pending).resolves.toMatchObject({
-      status: 'aborted',
-      reason: 'wal_retention_exceeded',
-      materialized: false,
+    await expect(pending).rejects.toMatchObject({
+      name: 'ShamirDbError',
+      code: 'wal_retention_exceeded',
+      retryable: true,
+      transaction: { status: 'aborted', reason: 'wal_retention_exceeded', materialized: false },
     });
+  });
+
+  it('txCommit rejects an indeterminate commit as an unknown outcome', async () => {
+    const { client, socket } = await resumeV2Client();
+    const pending = client.txCommit('mydb', 7);
+    pushDbResponse(socket, 1, {
+      kind: 'tx_committed',
+      transaction: { tx_id: 7, status: 'indeterminate', commit_version: 9n, materialized: false },
+    });
+    const error: unknown = await pending.then(() => 'resolved', (e: unknown) => e);
+    expect(error).toMatchObject({ code: 'wal_requires_reopen', transaction: { status: 'indeterminate' } });
+    expect(isOutcomeUnknown(error)).toBe(true);
+  });
+
+  it('reconnectState() carries the request deadline to the successor', async () => {
+    const { client } = await resumeV2Client();
+    expect(client.reconnectState().requestTimeoutMs).toBe(0);
   });
 
   it('classifies wal_retention_exceeded as retryable=true (S5c-X)', async () => {

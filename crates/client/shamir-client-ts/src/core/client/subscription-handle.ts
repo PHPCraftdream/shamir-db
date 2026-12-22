@@ -63,6 +63,7 @@ export class SubscriptionHandle implements AsyncIterableIterator<SubscriptionEve
     private readonly router: SubscriptionRouter,
     private readonly client?: ShamirClient,
     private readonly db?: string,
+    private readonly namer?: (data: Uint8Array) => Promise<Record<string, unknown>>,
   ) {
     this.router.register(subId, {
       onEvent: (ev) => this.push(ev),
@@ -78,6 +79,15 @@ export class SubscriptionHandle implements AsyncIterableIterator<SubscriptionEve
   decodeData(ev: SubscriptionEvent): SubscriptionData | undefined {
     if (ev.data === undefined) return undefined;
     return decodeSubscriptionData(ev.data);
+  }
+
+  /**
+   * The push's data with field names, as the Rust and Node clients deliver it.
+   * `undefined` for an event without data, or a handle built without a namer.
+   */
+  async nameData(ev: SubscriptionEvent): Promise<Record<string, unknown> | undefined> {
+    if (ev.data === undefined || this.namer === undefined) return undefined;
+    return this.namer(ev.data);
   }
 
   private push(ev: SubscriptionEvent): void {

@@ -420,6 +420,17 @@ test('a commit with no reply is an unknown outcome, never retryable', async () =
     error.acknowledgement === 'unknown');
 });
 
+test('an aborted commit rejects with its reason and outcome', async () => {
+  const { reply } = await codec();
+  const client = start(reply({
+    kind: 'tx_committed',
+    transaction: { tx_id: 7n, status: 'aborted', reason: { code: 15 }, materialized: false },
+  }));
+  await assert.rejects(() => client.txCommit('shop', 5), error =>
+    error instanceof wrapper.ShamirDbError && error.code === 'tx_conflict' && error.retryable &&
+    error.transaction.status === 'aborted' && error.transaction.tx_id === 7);
+});
+
 test('a visibility timeout keeps its positions', async () => {
   const { reply } = await codec();
   const client = start(reply({

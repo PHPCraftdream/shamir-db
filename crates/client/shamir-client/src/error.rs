@@ -536,6 +536,32 @@ fn pin_hex(pin: &[u8; 32]) -> String {
     })
 }
 
+/// A signed rotation of the server identity key, verified against the pin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRotation {
+    pub previous_pin: [u8; 32],
+    pub new_pin: [u8; 32],
+    /// End of the overlap window, unix nanoseconds.
+    pub transition_until_ns: u64,
+}
+
+/// Why [`ClientError::ServerIdentityChanged`] was raised.
+#[derive(Debug, Error)]
+#[error("handshake: {context}")]
+pub struct ServerIdentityChange {
+    /// Failure description, naming the handshake step.
+    pub context: String,
+    /// `SHA256(server_pub_key)` the server presented, where the step knows it.
+    pub presented_pin: Option<[u8; 32]>,
+    /// The server's signed rotation away from the pinned key, when there is
+    /// one. It is never accepted by itself: confirm `new_pin` out of band,
+    /// then pass it as `trusted_pin`.
+    pub rotation: Option<PendingRotation>,
+    /// `ServerIdentityChanged` or `ServerSignatureInvalid`.
+    #[source]
+    pub cause: shamir_connect::Error,
+}
+
 /// All errors surfaced by the SDK.
 #[derive(Debug, Error)]
 pub enum ClientError {
@@ -599,12 +625,11 @@ pub enum ClientError {
         fault: Option<Box<WireFault>>,
     },
 
-    #[error("server identity rotation pending: transition until {transition_until_ns}")]
-    IdentityRotationPending {
-        previous_pin: [u8; 32],
-        new_pin: [u8; 32],
-        transition_until_ns: u64,
-    },
+    /// The server is not the pinned one: its key differs, or its proof of the
+    /// key did not verify. A verified signed rotation rides on the error and is
+    /// not a separate outcome.
+    #[error(transparent)]
+    ServerIdentityChanged(Box<ServerIdentityChange>),
 
     #[error("transaction not known committed: {0:?}")]
     TransactionOutcome(Box<shamir_query_types::batch::TransactionInfo>),
@@ -837,7 +862,8 @@ impl ClientError {
     }
 
     /// Handshake failure carrying a typed source (SCRAM `model::Error`,
-    /// tokio `JoinError`, …); the source joins the error chain.
+    /// tokio `JoinError`, …); the source joins the error chain. A server
+    /// identity failure is [`ClientError::ServerIdentityChanged`].
     pub(crate) fn handshake_with(
         context: impl Into<String>,
         source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -850,10 +876,52 @@ impl ClientError {
         } else {
             format!("{context}: {detail}")
         };
-        ClientError::Handshake {
-            context,
-            source: Some(source),
+        match source.downcast::<shamir_connect::Error>() {
+            Ok(cause)
+                if matches!(
+                    *cause,
+                    shamir_connect::Error::ServerIdentityChanged
+                        | shamir_connect::Error::ServerSignatureInvalid
+                ) =>
+            {
+                Self::ServerIdentityChanged(Box::new(ServerIdentityChange {
+                    context,
+                    presented_pin: None,
+                    rotation: None,
+                    cause: *cause,
+                }))
+            }
+            Ok(cause) => ClientError::Handshake {
+                context,
+                source: Some(cause),
+            },
+            Err(source) => ClientError::Handshake {
+                context,
+                source: Some(source),
+            },
         }
+    }
+
+    /// Record the key an identity failure was raised about.
+    pub(crate) fn presenting(mut self, server_pin: [u8; 32]) -> Self {
+        if let Self::ServerIdentityChanged(change) = &mut self {
+            change.presented_pin = Some(server_pin);
+        }
+        self
+    }
+
+    /// The pinned key was rotated: the server proved `rotation` and the caller
+    /// decides.
+    pub(crate) fn rotation_pending(rotation: PendingRotation) -> Self {
+        Self::ServerIdentityChanged(Box::new(ServerIdentityChange {
+            context: format!(
+                "server identity rotation pending: transition until {}",
+                rotation.transition_until_ns
+            ),
+            presented_pin: Some(rotation.new_pin),
+            rotation: Some(rotation),
+            cause: shamir_connect::Error::ServerIdentityChanged,
+        }))
     }
 }
 

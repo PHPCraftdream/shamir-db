@@ -273,7 +273,7 @@ impl ClientError {
             | Self::InvalidUsername(_)
             | Self::InvalidCredential(_)
             | Self::PrimaryLoginRequired
-            | Self::IdentityRotationPending { .. }
+            | Self::ServerIdentityChanged(_)
             | Self::UnknownServer { .. }
             | Self::InvalidPassword(_)
             | Self::ConnectionClosed(CloseCause::PasswordChanged)

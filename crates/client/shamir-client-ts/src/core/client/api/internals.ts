@@ -1,4 +1,4 @@
-import type { Platform } from '../../support/platform.js';
+import type { Platform, Socket } from '../../support/platform.js';
 import type { BatchResponse } from '../../types/write/batch.js';
 import type { HmacSigner } from '../../types/access/admin.js';
 import type { KdfParams } from '../../protocol/scram.js';
@@ -24,6 +24,40 @@ import {
   type DictionaryRefresher,
   type ResultDvalDecodeResult,
 } from '../../support/interner-ops.js';
+
+/**
+ * Bound a whole login, dial included, by `timeoutMs`; absent or `0` is no
+ * deadline. `open` reports the socket it dialed; it is closed when the
+ * deadline wins, and a session that opens afterwards is closed too.
+ */
+export async function withHandshakeTimeout<T extends { framer: { close(): Promise<unknown> } }>(
+  timeoutMs: number | undefined,
+  open: (dialed: (socket: Socket) => void) => Promise<T>,
+): Promise<T> {
+  if (timeoutMs === undefined || timeoutMs <= 0) return open(() => {});
+  let socket: Socket | undefined;
+  let expired = false;
+  const attempt = open((dialed) => {
+    socket = dialed;
+    if (expired) void dialed.close();
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      reject(new ShamirTimeoutError('handshake', timeoutMs));
+      void socket?.close();
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([attempt, deadline]);
+  } catch (e) {
+    if (expired) attempt.then((late) => void late.framer.close(), () => {});
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Project the decoded `DVal` result value of a CALL (`QueryResult.value`,

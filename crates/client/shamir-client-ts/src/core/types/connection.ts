@@ -87,6 +87,12 @@ export interface ConnectOptions {
    * to {@link DEFAULT_CONNECT_TIMEOUT_MS}. Pass `0` to disable.
    */
   connectTimeoutMs?: number;
+  /**
+   * Deadline in ms for the whole login, dial and handshake: rejects with a
+   * {@link ShamirTimeoutError} of phase `'handshake'`. Unset or `0` is no
+   * deadline.
+   */
+  handshakeTimeoutMs?: number;
 }
 export type ScramConnectOptions = ConnectOptions;
 
@@ -122,6 +128,8 @@ export interface ConnectLocalOptions {
    * {@link ConnectOptions.connectTimeoutMs}.
    */
   connectTimeoutMs?: number;
+  /** See {@link ConnectOptions.handshakeTimeoutMs}. */
+  handshakeTimeoutMs?: number;
 }
 
 /**
