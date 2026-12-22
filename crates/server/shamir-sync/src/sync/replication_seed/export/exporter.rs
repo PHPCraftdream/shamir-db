@@ -57,7 +57,7 @@ pub async fn export(
 }
 
 /// Exports an already open source with the default journal hold.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) async fn export_open(
     source: &ShamirDb,
     db_name: &str,
@@ -69,7 +69,7 @@ pub(crate) async fn export_open(
 }
 
 /// As [`export_open`], with a lower (never higher) descriptor-set budget.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) async fn export_open_with_index_limit(
     source: &ShamirDb,
     db_name: &str,
