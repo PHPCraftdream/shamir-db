@@ -1,6 +1,7 @@
 //! Operator tools, replication definitions and schema migrations through the
 //! shell against a real server.
 
+use serde_json::Value;
 use shamir_types::types::record_id::RecordId;
 
 use super::harness::{DB_NAME, INDEXED_TABLE, INDEX_NAME, PLAIN_TABLE, REPO_NAME};
@@ -68,13 +69,14 @@ fn shell_operator_tools() {
     asks_first(&fixture, &["replication", "profile-drop", "wide"]);
     ok(&fixture, &["replication", "profile-drop", "wide", "--yes"]);
 
-    // The server keeps engine migration off by default and says so itself.
+    // The server keeps engine migration off by default and says so itself:
+    // the shell reports that refusal as `unsupported`.
     let start = ["engine-migration", "start", REPO_NAME, PLAIN_TABLE];
     let target = ["--to-repo", "moved", "--to-engine", "in_memory", "--yes"];
-    assert_eq!(
-        run(&fixture, &[&start[..], &target[..]].concat()).exit_code,
-        5
-    );
+    let refused = run(&fixture, &[&start[..], &target[..]].concat());
+    assert_eq!(refused.exit_code, 6);
+    let record: Value = serde_json::from_slice(&refused.stdout).expect("one JSON record");
+    assert_eq!(record["code"], "unsupported");
     assert_eq!(
         run(&fixture, &["engine-migration", "status", "absent"]).exit_code,
         5

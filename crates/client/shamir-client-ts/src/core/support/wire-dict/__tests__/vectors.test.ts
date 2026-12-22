@@ -545,7 +545,7 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
     // production QueryRecord typed-reply readers.
     const value = id === 8
       ? readSeedStatusReply(reader, 5)
-      : readTypedReplyPayload(reader, id, 5);
+      : readTypedReplyPayload(reader, id);
     reader.finish();
     return value;
   }

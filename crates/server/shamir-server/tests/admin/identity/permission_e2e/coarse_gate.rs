@@ -583,7 +583,30 @@ async fn coarse_gate_non_exempted_ops_stay_superuser_only() {
         }
     }
 
-    // The dictionary dump passes the coarse gate; `main` is open to eve.
+    // The dictionary dump passes the coarse gate: the engine's rights on the
+    // database and on `main` decide. Both are private until opened.
+    let resp = roundtrip(
+        &interner_dump_only_req(db_name),
+        eve_sid,
+        &mut eve_rid,
+        &mut eve_w,
+        &mut eve_r,
+    )
+    .await;
+    match resp {
+        DbResponse::Error { fault } => {
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "access_denied", "InternerDump: {message}");
+        }
+        other => panic!("InternerDump of a closed database: {other:?}"),
+    }
+    for open in [
+        chmod_db_batch(admin_sid, db_name, 0o755),
+        chmod_store_batch(admin_sid, db_name, "main", 0o755),
+    ] {
+        let resp = roundtrip(&open, admin_sid, &mut admin_rid, &mut admin_w, &mut admin_r).await;
+        assert!(matches!(resp, DbResponse::Batch { .. }), "open: {resp:?}");
+    }
     let resp = roundtrip(
         &interner_dump_only_req(db_name),
         eve_sid,

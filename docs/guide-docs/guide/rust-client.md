@@ -100,7 +100,7 @@ let reply = rest.request(&client, &DbRequest::Ping).await?;
 
 - Каждый запрос берёт одноразовый nonce по соединению `client`; закрытие соединения, `reconnect`, `logout` и kick завершают REST-сессию.
 - Сертификат слушателя закреплён отпечатком, названным сервером по этому соединению; `RestSession::with_trust` заменяет это доверием к своему CA.
-- `execute(&client, db, batch)` принимает батч с уже переведёнными в номера именами, как `Client::execute`.
+- `execute(&client, db, batch)` принимает батч с уже переведёнными в номера именами и отдаёт строки с номерами, как `Client::execute`. По именам: `prepare_named`, затем `rest.execute(&client, db, named.request().clone())` и `client.name_response(&named, reply)`.
 - `prepare` и `send` разделяют подпись и отправку; подготовленный запрос действует один раз и не дольше 30 секунд.
 - `ClientError::RestStatus { status }` — отказ сервера; `ClientError::RestOutcomeUnknown` — запрос ушёл, ответ потерян: запись могла примениться, клиент её не повторяет.
 

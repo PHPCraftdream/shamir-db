@@ -153,8 +153,11 @@ export class RequestChannel {
    * dictionaries: names go out as ids, the reply comes back named.
    */
   carry(req: object, transport: (body: Uint8Array) => Promise<Uint8Array>): Promise<Reply> {
-    return this.numeric.send(req, async (r, absent) =>
-      decodeDbReply(await transport(this.encode(r, absent))));
+    return this.numeric.send(req, async (r, absent) => {
+      // Results arrive by operation slot; these carry the aliases back.
+      const expected = deriveGrantExpectations((r as { batch?: object }).batch ?? {});
+      return decodeDbReply(await transport(this.encode(r, absent)), expected);
+    });
   }
 
   /** Lowering attaches the `[repo, Inc]` scope table and turns field names into ids. */

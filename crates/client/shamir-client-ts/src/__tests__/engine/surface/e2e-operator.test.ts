@@ -109,8 +109,13 @@ describe.skipIf(!SERVER_AVAILABLE)('e2e operator calls', () => {
   }, 90_000);
 
   it('export without a configured export root is refused, not lost', async () => {
-    for (const call of [admin.startExport(db), admin.exportStatus(db), admin.cancelExport(db)]) {
-      await expect(call).rejects.toMatchObject({ code: 'unsupported_operation' });
+    // One at a time: a rejection nobody awaits yet kills the worker.
+    for (const call of [
+      () => admin.startExport(db),
+      () => admin.exportStatus(db),
+      () => admin.cancelExport(db),
+    ]) {
+      await expect(call()).rejects.toMatchObject({ code: 'unsupported_operation' });
     }
   });
 });

@@ -10,6 +10,7 @@ use crate::common::{boot, create_db_and_items, options};
 
 const DB: &str = "signed_ops";
 const WRONG: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+const GATE_REFUSALS: [&str; 3] = ["access_denied", "hmac_required", "hmac_mismatch"];
 
 /// Every gated operation, each carrying a wrong tag. Most targets do not
 /// exist: the gate is checked before execution.
@@ -112,7 +113,7 @@ async fn every_signed_operation_passes_the_gate_and_a_wrong_tag_does_not() {
     for op in ops {
         let refused = send(&client, op.clone()).await;
         assert!(
-            matches!(&refused, Err(ClientError::Db { code, .. }) if code == "access_denied"),
+            matches!(&refused, Err(ClientError::Db { code, .. }) if code == "hmac_mismatch"),
             "wrong tag on {op:?}: {refused:?}"
         );
 
@@ -120,7 +121,7 @@ async fn every_signed_operation_passes_the_gate_and_a_wrong_tag_does_not() {
         let outcome = send(&client, signed).await;
         match &outcome {
             Ok(()) => {}
-            Err(ClientError::Db { code, .. }) if code != "access_denied" => {}
+            Err(ClientError::Db { code, .. }) if !GATE_REFUSALS.contains(&code.as_str()) => {}
             Err(error) => panic!("signed {op:?} did not pass the gate: {error}"),
         }
     }
