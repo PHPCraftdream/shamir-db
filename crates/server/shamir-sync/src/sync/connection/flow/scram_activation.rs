@@ -417,12 +417,12 @@ pub(crate) async fn run<F: Framer>(
         let client_key =
             verify_client_proof_recover_key(&proof, &user_record.stored_key, &auth_message)
                 .ok_or(HandshakeError::BadProof { backoff_ms: 0 })?;
-        let activation_identity =
-            SessionIdentity::try_generate().map_err(|_| HandshakeError::Io)?;
+        // The identity signature in auth_ok covers its session id, so the
+        // activation must use that same (fresh, random) id.
+        let activation_identity = SessionIdentity::from_bytes(auth_ok.session_id);
 
-        // Auth_ok wire emission (11-slot frame, always fully present). The
-        // session id is the fresh activation identity; resumption tickets are
-        // no longer issued on this path.
+        // Auth_ok wire emission (11-slot frame, always fully present).
+        // Resumption tickets are no longer issued on this path.
         let (rotation_hint, kdf_hint) = auth_ok_hints(&hs, &auth_ok, &snapshot, kdf);
         let dictionaries = auth_ok_dictionaries(ctx, &actor).await;
         let bytes = match rmp_serde::to_vec(&wire::AuthOk {
