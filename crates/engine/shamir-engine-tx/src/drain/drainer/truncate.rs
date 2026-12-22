@@ -164,9 +164,16 @@ impl Drainer {
             #[cfg(any(test, feature = "test-util"))]
             test_seam::record(repo, "truncate");
             // Recheck actual retained bytes after unlink; clear admission refusal only below cap.
-            let _retention_action =
+            let retention_action =
                 crate::tx::clean_horizon::retention::enforce_retention(repo, checkpoint_ceiling)
                     .await?;
+            if retention_action == crate::tx::clean_horizon::retention::RetentionAction::Held {
+                log::warn!(
+                    "drain_step: WAL of repository '{}' stays above wal_retention_max_bytes \
+                     while a replica's first load holds the journal (replication-seed-holds)",
+                    repo.name()
+                );
+            }
             // F6c crash seam: AFTER a successful truncate. The unlinked
             // segments are durable in `history` (flushed above, I2), so
             // recovery from the survivors is correct and complete.

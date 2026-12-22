@@ -49,7 +49,8 @@ use shamir_connect::server::session::Session;
 use shamir_db::access::{Action, ResourcePath};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::{
-    ReplRepoInfo, ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER, REPL_CAP_IDENTITY_FENCE,
+    seed_hold_of, ReplRepoInfo, ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER,
+    REPL_CAP_IDENTITY_FENCE,
 };
 use shamir_query_types::wire::replicated::{
     ReplicatedChangeOp as WireChangeOp, ReplicatedEvent as WireReplicatedEvent,
@@ -350,6 +351,13 @@ impl ShamirDbHandler {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::Validation,
             };
+        }
+        // A seeded follower's first load keeps the journal it still needs
+        // (best-effort: a hold that is not renewed only expires sooner).
+        if let Some(seed_digest) = seed_hold_of(capabilities) {
+            if let Err(error) = instance.renew_seed_hold(seed_digest, from_version).await {
+                tracing::warn!("replication: seed hold renewal for {db}/{repo} failed: {error}");
+            }
         }
         // Clamp limit to a non-zero floor so the journal read always has
         // room to return at least one event. A `limit == 0` request is

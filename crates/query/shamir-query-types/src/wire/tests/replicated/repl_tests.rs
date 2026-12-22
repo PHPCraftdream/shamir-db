@@ -7,7 +7,7 @@
 
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::db_message::{DbRequest, DbResponse};
-use crate::wire::repl::REPL_CAP_IDENTITY_FENCE;
+use crate::wire::repl::{seed_hold_of, REPL_CAP_IDENTITY_FENCE, REPL_CAP_SEED_HOLD_PREFIX};
 use crate::wire::repl::{ReplRepoInfo, ReplRequest, ReplResponse};
 
 fn roundtrip_db_request(req: &DbRequest) -> DbRequest {
@@ -257,4 +257,19 @@ fn repl_hello_capabilities_additive_serde() {
         }
         other => panic!("expected Hello, got {other:?}"),
     }
+}
+
+#[test]
+fn seed_hold_capability_names_only_a_manifest_digest() {
+    assert_eq!(REPL_CAP_SEED_HOLD_PREFIX, "seed_hold:");
+    let digest = "a1".repeat(32);
+    let capabilities = vec![
+        REPL_CAP_IDENTITY_FENCE.to_string(),
+        format!("{REPL_CAP_SEED_HOLD_PREFIX}{digest}"),
+    ];
+    assert_eq!(seed_hold_of(Some(&capabilities)), Some(digest.as_str()));
+    assert_eq!(seed_hold_of(None), None);
+    assert_eq!(seed_hold_of(Some(&capabilities[..1])), None);
+    let short = vec![format!("{REPL_CAP_SEED_HOLD_PREFIX}abc")];
+    assert_eq!(seed_hold_of(Some(&short)), None);
 }

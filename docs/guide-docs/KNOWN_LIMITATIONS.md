@@ -812,7 +812,10 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   online snapshot: `replication-seed-export` / `-verify` / `-install` move the
   leader's logical state at a settled version `V >= certified_gap.through`
   into a NEW follower repository with a paused, receipt-bound subscription,
-  and validated `Resume` starts the first pull at `V+1` (runbook:
+  and validated `Resume` starts the first pull at `V+1`. The export leaves a
+  time-limited journal hold on the leader so that retention does not overtake
+  the loading follower; an interrupted install continues, an interrupted export
+  starts over (runbook:
   `guide/09-seed-recovery.md`; format:
   `guide-docs/architecture/SEED_FORMAT.md`). It does NOT replicate DDL (schema
   divergence is refused), does NOT seed secondary indexes, is Unix-only,

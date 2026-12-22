@@ -111,6 +111,20 @@ pub enum Subcmd {
         repo: String,
         #[arg(long)]
         out: PathBuf,
+        /// Hours the source keeps the journal a replica loading this seed
+        /// will need (0 = none, at most 720).
+        #[arg(long, default_value_t = 72, value_parser = clap::value_parser!(u32).range(0..=720))]
+        hold_hours: u32,
+    },
+    /// List the journal holds of first loads; server stopped.
+    ReplicationSeedHolds {
+        #[arg(long)]
+        db: String,
+        #[arg(long)]
+        repo: String,
+        /// Cancel this hold first (an id as listed).
+        #[arg(long, value_name = "ID")]
+        release: Option<String>,
     },
     /// Verify a seed artifact without opening a repository.
     ReplicationSeedVerify {

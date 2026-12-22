@@ -31,6 +31,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   TypeScript client learns a name another writer registered without write
   access; `shamir-server shell data watch` reports why a watch ended.
 
+### Replica first load survives retention and restarts
+- `replication-seed-export` leaves a journal hold on the source (`--hold-hours`,
+  default 72, at most 720, `0` = none): WAL retention certifies no recovery gap
+  above the exported version until the replica has caught up or the hold
+  expires. `replication-seed-holds` lists and cancels holds.
+- An interrupted `replication-seed-install` continues its staging attempt and
+  verifies the rows already loaded. A different artifact now starts a clean
+  attempt instead of being refused (`conflicting incomplete seed receipt`).
+
 ### P1 query-types remediation
 - `InsertedRecord::get_value_owned("_id")` now also finds a decoded `_id`
   (previously `None` for every deserialized record).

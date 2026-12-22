@@ -10,7 +10,10 @@ from a STOPPED server, install it into a NEW follower data directory, and
 Resume from the seed version + 1. Cold open first reconciles derivable
 journal events from surviving WAL; an unclean shutdown alone no longer
 implies a gap or a seed. This remains the supported operator-driven recovery
-path for residual gaps. A seed is a point-in-time artifact, not a pin on source history. If the source has advanced beyond retained catch-up history, reseed; the seed artifact does not make the source retain events. It is "R2-lite": an offline, whole-repository
+path for residual gaps. A seed is a point-in-time artifact; the export also
+leaves a time-limited **journal hold** on the source (§3.2) so that retention
+does not take away the history a replica loading that artifact still has to
+pull. It is "R2-lite": an offline, whole-repository
 logical seed — NOT an online snapshot, NOT automatic reseeding,
 NOT promotion/failover, and NOT full-server disaster recovery.
 
@@ -104,11 +107,14 @@ the leader address the follower will pull from, e.g. `tcp://10.0.0.5:7331`.
 # 1. STOP the leader server (systemctl stop / service stop). Verify it is
 #    down; the export takes the maintenance lock and refuses otherwise.
 
-# 2. Export the repository into a new artifact directory.
+# 2. Export the repository into a new artifact directory. --hold-hours (default
+#    72, at most 720, 0 = none) must cover transfer, install and Resume (§3.2).
 shamir-server --config <leader-config> replication-seed-export \
-    --db app --repo main --out /secure/seed-app-main
+    --db app --repo main --out /secure/seed-app-main --hold-hours 72
 # expected stdout:
 #   manifest sha256: <64 hex chars>       <- this is DIGEST
+#   journal hold: 72 h
+# The leader can be started again as soon as the export has finished.
 
 # 3. (Optional but recommended) Verify without opening any repository —
 #    safe to run anywhere, including on the follower host.
@@ -172,20 +178,63 @@ seeded and ordinary subscriptions. Missing identity fails closed even on
 first contact (`seed_missing_identity`). There is no production disable
 switch. Fresh ordinary bookmarks use the same one-WARN adoption rule.
 
+### 3.2 The journal hold: what the source keeps, and for how long
+
+The only thing that takes catch-up history away from a replica is a recovery
+gap certified by WAL retention (`on_wal_retention_exceeded = declare_gap`,
+when the sealed WAL exceeds `wal_retention_max_bytes`); journal rows themselves
+are never purged. The export records a durable hold in the source repository:
+
+* **Taken** before the rows are copied, at version `V + 1`; a failed export
+  cancels it, and an unfinished one left by a killed export is cancelled by the
+  next export. The lifetime starts again when the artifact is complete.
+* **Effect:** retention certifies no gap at or above the held version, and
+  does not refuse writes on account of it. The WAL is still truncated as soon
+  as the journal checkpoint covers it, so a hold costs no disk in normal
+  operation. Only while that checkpoint fails can the WAL grow past
+  `wal_retention_max_bytes`, and only until the hold expires; the source then
+  logs `WAL of repository ... stays above wal_retention_max_bytes`.
+* **Renewed** by the replica's pulls once it is resumed (each renewal grants
+  the export's `--hold-hours` again) and **released** when the replica pulls
+  from above the source's settled head, i.e. it has caught up.
+* **Expires** on its own when nobody renews it: a replica that died cannot
+  hold the source forever. The export and install are offline, so nothing
+  renews the hold before Resume. An expiry is logged; if retention then
+  certifies a gap above the bookmark, Resume refuses with
+  `seed_horizon_above_bookmark`.
+* **Listed and cancelled** with the source stopped:
+
+  ```sh
+  shamir-server --config <leader-config> replication-seed-holds --db app --repo main
+  # hold <DIGEST>: from version V+1, expires in N s
+  # journal holds: 1
+  shamir-server --config <leader-config> replication-seed-holds --db app --repo main \
+      --release <DIGEST>
+  ```
+
+A hold does not protect against a gap certified by crash recovery (history the
+source itself lost), nor against a restored or recreated source: those change
+the identity or the certified gap and require a new export. Under
+`refuse_writes` no gap is ever certified, so the hold changes nothing there.
+
 ## 4. Failure boundaries during install
 
 Durability order (SEED-3): data + schema + interner + counters + local
 floor → upstream bookmark → `Complete` receipt → registry publication →
 paused subscription. An interruption at any point leaves the destination
 UNUSABLE-but-HARMLESS: the image is never registered or served, and a
-retry of the SAME artifact (same digest, same identity) finishes the job
-without replaying rows. Abandoned staging attempts are preserved for
-inspection and cleaned up by the retry.
+retry of the SAME artifact (same digest, same identity) into the same data
+directory continues where the install stopped. Every row already there is read
+back and compared with the artifact; a different or unreadable one is written
+again, and an image holding rows the artifact does not name is set aside for a
+clean attempt. A DIFFERENT artifact (the source was exported again) never
+continues an earlier attempt: it starts clean and leaves the old
+`*-attempt-*` directory for the operator to delete.
 
 | Failure after… | On disk | Operator action |
 |---|---|---|
 | artifact verification | nothing created | fix digest/artifact, rerun install |
-| data/schema/bindings/counter import (partial) | staging attempt only (`*-attempt-*`), nothing published, bookmark 0 | rerun the SAME install command; retry starts a fresh attempt |
+| data/schema/bindings/counter import (partial) | staging attempt only (`*-attempt-*`), nothing published, bookmark 0 | rerun the SAME install command; it continues that attempt, verifying the rows already loaded |
 | image durable, bookmark NOT yet durable | staging image complete but unbookmarked | rerun the SAME install command |
 | bookmark durable, `Complete` NOT written | image looks usable but is refused (`seed_incomplete_install`) | rerun the SAME install command |
 | `Complete` written, repo NOT published | receipt on disk, repository absent | rerun: exact retry verifies the receipt and finishes publication without replay |
@@ -228,7 +277,7 @@ Refusal codes (they appear in admin errors, terminal
 | `seed_wrong_identity` | the leader repository was RECREATED or regenerated (new lineage) — checked on EVERY subscription, seeded or not (§3.1) | the old replication relationship is dead: re-export and reseed into a new repository |
 | `seed_wrong_history_epoch` | leader history was restored/rewound (epoch advanced) — checked on EVERY subscription, seeded or not (§3.1) | same as above: reseed |
 | `seed_wrong_schema` | leader schema diverged after the export (DDL is not replicated) | re-export and reseed (§8) |
-| `seed_horizon_above_bookmark` | a NEW crash/recovery pass left a certified gap above the follower bookmark | repeat this runbook: export again, seed into ANOTHER new repository |
+| `seed_horizon_above_bookmark` | a certified gap lies above the follower bookmark: a crash/recovery pass on the source, or retention after the journal hold expired or was cancelled (§3.2) | repeat this runbook: export again, seed into ANOTHER new repository |
 | `seed_source_regression` | leader settled version regressed below the seed position | leader inconsistency — investigate before trusting it |
 | `seed_bookmark_overflow` | bookmark+1 would overflow u64 | practically unreachable; file a bug |
 | `seed_competing_owner` | another subscription already owns a pull stream for this repository | keep exactly one pull subscription per repository |
