@@ -257,6 +257,7 @@ The response variants described here are encoded on the numeric-only database wi
 
 | Code                        | Condition                                                                                          |
 |------------------------------|------------------------------------------------------------------------------------------------------|
+| `dictionary_mismatch`       | The scope incarnation of `CreateCursor` is not the live repository dictionary, or the repository was replaced while the cursor was open (the next `FetchNext` closes it). See the fence in [WIRE_BODY_CODEC.md](WIRE_BODY_CODEC.md#repository-dictionary-fence-normative). |
 | `cursor_not_found`          | `FetchNext` against a cursor id the server never issued (`CancelCursor` is idempotent instead — see §4). |
 | `cursor_expired`            | `FetchNext` against a cursor the server evicted after an idle-timeout. Wire-distinguishable from `cursor_not_found` via a short-lived server-side tombstone. |
 | `cursor_limit_exceeded`     | `CreateCursor` rejected because the session already has `security.cursors.max_cursors_per_session` cursors open. |

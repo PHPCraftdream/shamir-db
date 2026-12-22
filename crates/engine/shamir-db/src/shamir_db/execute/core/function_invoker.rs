@@ -9,11 +9,14 @@ use shamir_query_types::read::OpSlot;
 
 use super::super::shamir_db::ShamirDb;
 use super::helpers::{filter_value_to_query_value, query_value_to_dval};
+use super::scope_pin::PinnedRepos;
 
 /// FunctionInvoker that invokes functions via `ShamirDb::invoke_function_in_db_as`.
 pub(super) struct ShamirFunctionInvoker {
     pub(super) shamir: ShamirDb,
     pub(super) db_name: String,
+    /// Field ids of the params and the reply belong to these dictionaries.
+    pub(super) pinned: PinnedRepos,
 }
 
 #[async_trait::async_trait]
@@ -47,13 +50,14 @@ impl FunctionInvoker for ShamirFunctionInvoker {
                 message: format!("Database '{}' not found", self.db_name),
                 code: None,
             })?;
-        let repo_instance = db
-            .get_repo(&op.repo)
-            .ok_or_else(|| BatchError::QueryError {
-                alias: String::new(),
-                message: format!("Repository '{}/{}' not found", self.db_name, op.repo),
-                code: None,
-            })?;
+        let repo_instance =
+            self.pinned
+                .resolve(&db, &op.repo)
+                .ok_or_else(|| BatchError::QueryError {
+                    alias: String::new(),
+                    message: format!("Repository '{}/{}' not found", self.db_name, op.repo),
+                    code: None,
+                })?;
         let interner_mgr =
             repo_instance
                 .repo_interner()

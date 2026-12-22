@@ -15,13 +15,14 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::filter::Filter;
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{QueryRecord, ScopeTable};
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscribe::event_mask::EventMask;
 use shamir_query_types::subscribe::source::SubscriptionSource;
 use shamir_tx::ChangeOp;
 use tracing::Instrument;
 
+use crate::subscriptions::core::dictionary_watch::DictionaryWatch;
 #[cfg(test)]
 use crate::subscriptions::core::test_hooks as activation_gate_test_hooks;
 use crate::subscriptions::db_journal_source::DbJournalSource;
@@ -142,6 +143,8 @@ pub(crate) struct BridgeTask {
     pub(crate) initial: bool,
     pub(crate) query_limits: BatchLimits,
     pub(crate) registry: Arc<SubscriptionRegistry>,
+    /// The scope table of the `Subscribe` request.
+    pub(crate) declared: Vec<ScopeTable>,
 }
 
 #[cfg(test)]
@@ -172,6 +175,7 @@ pub(crate) async fn bridge_task(
             initial,
             query_limits,
             registry,
+            declared: Vec::new(),
         },
         None,
     )
@@ -198,6 +202,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
         initial,
         query_limits,
         registry,
+        declared,
     } = task;
     // Release this subscription's registry slot on EVERY exit path. Bound
     // before any `.await` so cancellation-unwind fires its `Drop` too.
@@ -216,6 +221,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
     // databases that share a repo name ("main") and overlapping low
     // commit-versions collide in the GLOBAL cache — returning another db's
     // record bytes for filter evaluation. Hashing in `db_name` isolates them.
+    let mut watch = DictionaryWatch::default();
     let db_disc: u64 = {
         let mut h = shamir_collections::THasher::default().build_hasher();
         db_id.hash(&mut h);
@@ -277,6 +283,9 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
             r.dedup();
             r
         };
+
+        watch = DictionaryWatch::open(&db, &db_name, &sources, &deliver, &declared).await;
+        let db_disc = watch.discriminate(db_disc);
 
         // Subscribe to each repo's changefeed FIRST -- before journal backfill --
         // so we don't miss events between journal read and live subscription.
@@ -344,6 +353,10 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
             }
         }
         activated.store(true, Ordering::Release);
+        let watch = &watch;
+        if watch.is_replaced() {
+            return;
+        }
 
         let terminal_gates = delivery_gates.clone();
         let bridge_work = async {
@@ -584,6 +597,9 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                             };
                             &owned_buf
                         };
+                        if watch.is_replaced() {
+                            return false;
+                        }
                         if !try_push_event_gated(gate, push, sub_id, seq, data_ref).await {
                             tracing::warn!(
                                 repo = %repo,
@@ -761,7 +777,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                                 return;
                                             }
                                         };
-                                        if delivery_gates[ri].closed_now() {
+                                        if delivery_gates[ri].closed_now() || watch.is_replaced() {
                                             return;
                                         }
                                         if !try_push_event_gated(
@@ -837,6 +853,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
         tokio::select! {
             biased;
             _ = first_closed => (),
+            () = watch.wait_replaced() => (),
             () = bridge_work => (),
         }
     };
@@ -855,7 +872,14 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
     // no client-visible grant, so emitting Closed would leak a frame for an
     // unknown subscription. Once activated, self-exits remain observable.
     if activated.load(Ordering::Acquire) {
-        let s = seq.load(Ordering::Relaxed);
+        let mut s = seq.load(Ordering::Relaxed);
+        if watch.is_replaced() {
+            if let Some(reason) = DictionaryWatch::reason_frame(sub_id, s) {
+                if push.try_push(reason).is_ok() {
+                    s += 1;
+                }
+            }
+        }
         let frame = encode_outer_frame(PushKind::Closed, sub_id, s, None, None);
         if let Ok(frame) = frame {
             let _ = push.try_push(frame);

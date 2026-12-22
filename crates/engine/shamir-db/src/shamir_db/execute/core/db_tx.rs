@@ -27,6 +27,7 @@ use super::super::shamir_db::ShamirDb;
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::db_execute::quarantined_read_hit;
 use super::function_invoker::ShamirFunctionInvoker;
+use super::scope_pin::PinnedRepos;
 use super::table_resolver::DbTableResolver;
 
 /// S5c-X PR8b: ordinary READS of a quarantined (`resync_required`) repo fail
@@ -324,6 +325,7 @@ impl ShamirDb {
     ) -> Result<BatchResponse, BatchError> {
         // Authorization must consume, not renew, the caller's remaining budget.
         let started = Instant::now();
+        let pinned = PinnedRepos::bind(self.get_db(db_name).as_ref(), &request.scopes)?;
         let mut auth = self
             .authorize_batch(request, actor, db_name)
             .await?
@@ -361,16 +363,19 @@ impl ShamirDb {
         let resolver = DbTableResolver {
             db,
             validators: self.validators().clone(),
+            pinned: pinned.clone(),
         };
         let admin = ShamirAdminExecutor {
             shamir: self.clone(),
             db_name: db_name.to_string(),
             actor: auth.actor().clone(),
             repo_admin_observer: options.repo_admin_observer,
+            pinned: pinned.clone(),
         };
         let invoker = ShamirFunctionInvoker {
             shamir: self.clone(),
             db_name: db_name.to_string(),
+            pinned,
         };
         match options.admin_codec {
             crate::AdminReplyCodec::Named => {

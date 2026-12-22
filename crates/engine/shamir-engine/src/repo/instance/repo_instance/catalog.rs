@@ -312,7 +312,9 @@ impl RepoInstance {
             .admit()
             .await
             .map_err(|error| DbError::Internal(error.to_string()))?;
-        self.core.bump_history_epoch_admitted(&permit).await
+        let bumped = self.core.bump_history_epoch_admitted(&permit).await;
+        self.write_domain().forget_dictionary_incarnation();
+        bumped
     }
 
     /// Retry-safe even when a previous open bumped before marker removal.
@@ -342,7 +344,9 @@ impl RepoInstance {
             .debug_check_permit(permit);
         let _guard = self.core.durability_handle.marker_write_mutex.lock().await;
         let store = self.tx_info_store().await?;
-        RepoIdentity::bump(&store, Some(operation)).await
+        let bumped = RepoIdentity::bump(&store, Some(operation)).await;
+        self.write_domain().forget_dictionary_incarnation();
+        bumped
     }
 
     /// Safe only with a persisted destination row; source registration is switched after the write.

@@ -328,6 +328,9 @@ pub struct Cursor {
     /// the registry mirrors it only when present, so existing call sites
     /// keep compiling and simply produce no activity row.
     activity: Option<CursorActivity>,
+    /// The repository dictionary the client declared at creation; rows are
+    /// served only while it is the live one.
+    dictionary: Option<[u8; 16]>,
 }
 
 impl Cursor {
@@ -372,6 +375,7 @@ impl Cursor {
             #[cfg(test)]
             terminal_close_losers: AtomicUsize::new(0),
             activity: None,
+            dictionary: None,
         }
     }
 
@@ -387,6 +391,18 @@ impl Cursor {
     pub(crate) fn with_activity(mut self, activity: CursorActivity) -> Self {
         self.activity = Some(activity);
         self
+    }
+
+    /// Bind the cursor to the dictionary incarnation it was created under.
+    #[must_use]
+    pub(crate) fn with_dictionary(mut self, incarnation: [u8; 16]) -> Self {
+        self.dictionary = Some(incarnation);
+        self
+    }
+
+    /// The bound dictionary incarnation, if any.
+    pub(crate) fn dictionary(&self) -> Option<&[u8; 16]> {
+        self.dictionary.as_ref()
     }
 
     /// The attached activity metadata, if any (read by the registry's

@@ -30,7 +30,9 @@ mod tests;
 // `super::visibility_handlers` / `super::repl_handler` keep resolving for
 // sibling modules (`handler.rs`, `cursor_handlers.rs`, `repo_admin/*`)
 // and for the tests under `tests/`.
-pub(crate) use handlers::{admin, subscribe_handler, subscribe_prevalidate, visibility_handlers};
+pub(crate) use handlers::{
+    admin, scope_fence, subscribe_handler, subscribe_prevalidate, visibility_handlers,
+};
 
 pub(crate) use crate::security::user_directory::derive_scram_record;
 pub use config::{CursorLimitsCap, NodeMode, QueryLimitsCap, SlowQueryConfig, TxLimitsCap};

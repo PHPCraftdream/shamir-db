@@ -361,6 +361,8 @@ impl ShamirAdminExecutor {
         let repo = &op.repo;
         let db = &self.db_name;
         let _namespace_guard = self.shamir.lock_replication_control().await;
+        self.pinned
+            .require_live(self.shamir.get_db(db).as_ref(), repo)?;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;
 
         // Authz: Action::Write on the table.
@@ -582,6 +584,8 @@ impl ShamirAdminExecutor {
         let repo = &op.repo;
         let db = &self.db_name;
         let _namespace_guard = self.shamir.lock_replication_control().await;
+        self.pinned
+            .require_live(self.shamir.get_db(db).as_ref(), repo)?;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;
 
         self.shamir
@@ -788,6 +792,8 @@ impl ShamirAdminExecutor {
         let repo = &op.repo;
         let db = &self.db_name;
         let _namespace_guard = self.shamir.lock_replication_control().await;
+        self.pinned
+            .require_live(self.shamir.get_db(db).as_ref(), repo)?;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;
 
         self.shamir

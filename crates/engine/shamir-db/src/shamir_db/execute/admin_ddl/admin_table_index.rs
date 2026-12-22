@@ -349,8 +349,13 @@ impl ShamirAdminExecutor {
             .shamir
             .get_db(&self.db_name)
             .ok_or_else(|| err(format!("Database '{}' not found", self.db_name)))?;
-        let table = db
-            .get_table(&op.repo, &op.table)
+        // The index paths' field ids are resolved through this instance.
+        let repo = self
+            .pinned
+            .resolve(&db, &op.repo)
+            .ok_or_else(|| err(format!("Repository '{}' not found", op.repo)))?;
+        let table = repo
+            .get_table(&op.table)
             .await
             .map_err(|e| err(e.to_string()))?;
         // Inject the per-DB scalar resolver so create_index_v2 can validate

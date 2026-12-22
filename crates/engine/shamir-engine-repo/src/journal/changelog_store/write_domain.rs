@@ -48,6 +48,8 @@ pub struct RepoWriteDomain {
     /// proceed. 0 = no reservation.
     reserved_token: AtomicU64,
     dictionary_incarnation: arc_swap::ArcSwapOption<DictionaryIncarnation>,
+    /// Signalled when this instance stops being the one under its name.
+    replaced: tokio::sync::watch::Sender<()>,
     #[cfg(any(test, feature = "test-util"))]
     contended_admission: arc_swap::ArcSwapOption<Notify>,
 }
@@ -129,6 +131,7 @@ impl RepoWriteDomain {
             mutex: Arc::new(tokio::sync::Mutex::new(())),
             reserved_token: AtomicU64::new(0),
             dictionary_incarnation: arc_swap::ArcSwapOption::empty(),
+            replaced: tokio::sync::watch::Sender::new(()),
             #[cfg(any(test, feature = "test-util"))]
             contended_admission: arc_swap::ArcSwapOption::empty(),
         })
@@ -157,6 +160,28 @@ impl RepoWriteDomain {
         self.dictionary_incarnation
             .store(Some(Arc::new(DictionaryIncarnation { identity, token })));
         Ok(token)
+    }
+
+    /// The live dictionary token, from memory. `None`: no caller can hold a
+    /// valid token for this instance.
+    pub fn current_dictionary_incarnation(&self) -> Option<[u8; 16]> {
+        let current = self.dictionary_incarnation.load();
+        current.as_ref().map(|current| current.token)
+    }
+
+    /// Retire the token after the durable repository identity changed.
+    pub fn forget_dictionary_incarnation(&self) {
+        self.dictionary_incarnation.store(None);
+    }
+
+    /// The registry removed, renamed or replaced this instance.
+    pub fn announce_replaced(&self) {
+        self.replaced.send_replace(());
+    }
+
+    /// Changes once the instance is announced as replaced.
+    pub fn replacement_watch(&self) -> tokio::sync::watch::Receiver<()> {
+        self.replaced.subscribe()
     }
 
     /// Admit an ordinary repository write.

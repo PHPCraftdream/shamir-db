@@ -138,6 +138,7 @@ async fn backup_executor(actor: Actor, stub: Arc<BackupPortStub>) -> ShamirAdmin
         db_name: "app".into(),
         actor,
         repo_admin_observer: None,
+        pinned: Default::default(),
     }
 }
 
@@ -202,6 +203,7 @@ async fn create_repo_on_missing_database_is_typed_unknown_db() {
         db_name: "missing_db".into(),
         actor: Actor::System,
         repo_admin_observer: None,
+        pinned: Default::default(),
     };
     let op = ddl::create_repo("r1").build();
     let error = executor

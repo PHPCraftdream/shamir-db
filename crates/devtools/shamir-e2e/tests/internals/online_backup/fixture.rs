@@ -319,6 +319,7 @@ pub async fn setup(client: &Client) {
     let mut index = Batch::new();
     index.id(4);
     let dict = field_dict(client, DB, REPO, &["writer"]).await;
+    index.scope_auto(&dict);
     index.create_index(
         "idx-hash",
         ddl::create_index("rows_hash_idx", TABLE)

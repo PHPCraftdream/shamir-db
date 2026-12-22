@@ -1,0 +1,260 @@
+//! Field-id usage of one operation's expression trees. Iterative: the trees
+//! are caller-shaped and not yet depth-checked here.
+
+use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::read::{
+    AggregateField, FieldTarget, NavStep, OpSlot, Pagination, ReadQuery, SelectExpr, SelectItem,
+};
+use shamir_query_types::write::DVal;
+
+enum Node<'a> {
+    Filter(&'a Filter),
+    Value(&'a FilterValue),
+    Data(&'a DVal),
+}
+
+/// What the walked trees use: field ids of the operation's own repository,
+/// and field ids of the results of other operations (`$query` navigation).
+#[derive(Default)]
+pub(super) struct FieldUsage<'a> {
+    pending: Vec<Node<'a>>,
+    own: bool,
+    producers: Vec<OpSlot>,
+}
+
+impl<'a> FieldUsage<'a> {
+    /// The operation carries field ids regardless of its expressions.
+    pub(super) fn own_fields(&mut self) {
+        self.own = true;
+    }
+
+    pub(super) fn filter(&mut self, filter: &'a Filter) {
+        self.pending.push(Node::Filter(filter));
+    }
+
+    pub(super) fn value(&mut self, value: &'a FilterValue) {
+        self.pending.push(Node::Value(value));
+    }
+
+    pub(super) fn data(&mut self, data: &'a DVal) {
+        self.pending.push(Node::Data(data));
+    }
+
+    pub(super) fn read(&mut self, query: &'a ReadQuery) {
+        for item in &query.select.items {
+            self.select_item(item);
+        }
+        if let Some(filter) = &query.r#where {
+            self.filter(filter);
+        }
+        if let Some(group_by) = &query.group_by {
+            self.own |= !group_by.fields.is_empty();
+            if let Some(having) = &group_by.having {
+                self.filter(having);
+            }
+        }
+        for item in query.order_by.iter().flat_map(|order| &order.items) {
+            self.target(&item.field);
+        }
+        if let Pagination::After { key, .. } = &query.pagination {
+            for part in key {
+                self.data(part);
+            }
+        }
+    }
+
+    /// Drain the worklist: own-repository usage and the referenced producers.
+    pub(super) fn finish(mut self) -> (bool, Vec<OpSlot>) {
+        while let Some(node) = self.pending.pop() {
+            match node {
+                Node::Filter(filter) => self.visit_filter(filter),
+                Node::Value(value) => self.visit_value(value),
+                Node::Data(data) => self.visit_data(data),
+            }
+        }
+        (self.own, self.producers)
+    }
+
+    fn target(&mut self, target: &FieldTarget) {
+        self.own |= matches!(target, FieldTarget::Source(_));
+    }
+
+    fn select_item(&mut self, item: &'a SelectItem) {
+        match item {
+            SelectItem::All | SelectItem::CountAll { .. } => {}
+            SelectItem::Field { path, .. } => self.target(path),
+            SelectItem::Aggregate { field, input, .. } => {
+                self.own |= matches!(field, AggregateField::Field(_));
+                if let Some(input) = input {
+                    self.value(input);
+                }
+            }
+            SelectItem::AggregateFn {
+                field, input, args, ..
+            } => {
+                self.own |= matches!(field, AggregateField::Field(_));
+                if let Some(input) = input {
+                    self.value(input);
+                }
+                for arg in args {
+                    self.value(arg);
+                }
+            }
+            SelectItem::Function { args, .. } => {
+                for arg in args {
+                    self.value(arg);
+                }
+            }
+            SelectItem::Expression { expr, .. } => self.select_expr(expr),
+        }
+    }
+
+    fn select_expr(&mut self, expr: &SelectExpr) {
+        let mut pending = vec![expr];
+        while let Some(expr) = pending.pop() {
+            match expr {
+                SelectExpr::Add { left, right }
+                | SelectExpr::Sub { left, right }
+                | SelectExpr::Mul { left, right }
+                | SelectExpr::Div { left, right } => {
+                    pending.push(left);
+                    pending.push(right);
+                }
+                SelectExpr::Field { path } => self.target(path),
+                SelectExpr::Literal { .. } => {}
+            }
+        }
+    }
+
+    fn visit_filter(&mut self, filter: &'a Filter) {
+        match filter {
+            Filter::Eq { field, value }
+            | Filter::Ne { field, value }
+            | Filter::Gt { field, value }
+            | Filter::Gte { field, value }
+            | Filter::Lt { field, value }
+            | Filter::Lte { field, value }
+            | Filter::Contains { field, value }
+            | Filter::FieldEq { field, value } => {
+                self.target(field);
+                self.value(value);
+            }
+            Filter::Like { field, .. }
+            | Filter::ILike { field, .. }
+            | Filter::Regex { field, .. }
+            | Filter::IsNull { field }
+            | Filter::IsNotNull { field }
+            | Filter::Exists { field }
+            | Filter::NotExists { field }
+            | Filter::Fts { field, .. }
+            | Filter::VectorSimilarity { field, .. } => self.target(field),
+            Filter::In { field, values }
+            | Filter::NotIn { field, values }
+            | Filter::ContainsAny { field, values }
+            | Filter::ContainsAll { field, values } => {
+                self.target(field);
+                for value in values {
+                    self.value(value);
+                }
+            }
+            Filter::Between { field, from, to } => {
+                self.target(field);
+                self.value(from);
+                self.value(to);
+            }
+            Filter::Computed {
+                field,
+                expr_args,
+                value,
+                ..
+            } => {
+                self.target(field);
+                self.value(value);
+                for arg in expr_args.iter().flatten() {
+                    self.value(arg);
+                }
+            }
+            Filter::ValueCompare { left, right, .. } => {
+                self.value(left);
+                self.value(right);
+            }
+            Filter::And { filters } | Filter::Or { filters } => {
+                for filter in filters {
+                    self.filter(filter);
+                }
+            }
+            Filter::Not { filter } => self.filter(filter),
+        }
+    }
+
+    fn visit_value(&mut self, value: &'a FilterValue) {
+        match value {
+            FilterValue::Null
+            | FilterValue::Bool(_)
+            | FilterValue::Int(_)
+            | FilterValue::Float(_)
+            | FilterValue::Binary(_)
+            | FilterValue::String(_)
+            | FilterValue::Param { .. }
+            | FilterValue::Reactive { .. } => {}
+            FilterValue::Array(items) => {
+                for item in items {
+                    self.value(item);
+                }
+            }
+            FilterValue::FieldRef { path } => self.target(path),
+            FilterValue::QueryRef { reference } => {
+                if has_field_step(&reference.steps) {
+                    self.producers.push(reference.op);
+                }
+            }
+            FilterValue::FnCall { call } => {
+                for arg in call.args() {
+                    self.value(arg);
+                }
+            }
+            FilterValue::Expr { expr } => {
+                for arg in &expr.args {
+                    self.value(arg);
+                }
+            }
+            FilterValue::Cond { cond } => {
+                self.filter(&cond.condition);
+                self.value(&cond.then);
+                self.value(&cond.or_else);
+            }
+            FilterValue::LiteralKey { .. } => self.own = true,
+            FilterValue::Navigation { steps } => self.own |= has_field_step(steps),
+            FilterValue::LiteralDocument { value } => self.data(value),
+        }
+    }
+
+    fn visit_data(&mut self, data: &'a DVal) {
+        match data {
+            DVal::Null
+            | DVal::Bool(_)
+            | DVal::Int(_)
+            | DVal::Uint(_)
+            | DVal::Float(_)
+            | DVal::Binary(_)
+            | DVal::String(_) => {}
+            DVal::Array(items) => {
+                for item in items {
+                    self.data(item);
+                }
+            }
+            DVal::Map(map) => {
+                self.own |= !map.is_empty();
+                for item in map.values() {
+                    self.data(item);
+                }
+            }
+            DVal::Executable(value) => self.value(value),
+            DVal::ReflectiveKey { .. } => self.own = true,
+        }
+    }
+}
+
+fn has_field_step(steps: &[NavStep]) -> bool {
+    steps.iter().any(|step| matches!(step, NavStep::Field(_)))
+}

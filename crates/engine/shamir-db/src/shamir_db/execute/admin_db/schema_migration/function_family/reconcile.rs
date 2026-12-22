@@ -270,6 +270,7 @@ pub(in crate::shamir_db) async fn test_capture_intent(
         db_name: db_name.into(),
         actor,
         repo_admin_observer: None,
+        pinned: Default::default(),
     };
     Box::pin(capture_intent(&executor, operation)).await
 }
@@ -287,6 +288,7 @@ pub(in crate::shamir_db) async fn test_verify(
         db_name: db_name.into(),
         actor,
         repo_admin_observer: None,
+        pinned: Default::default(),
     };
     Box::pin(verify(&executor, operation, intent)).await
 }
