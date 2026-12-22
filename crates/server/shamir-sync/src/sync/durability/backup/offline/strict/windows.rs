@@ -128,7 +128,7 @@ impl Output {
 }
 
 pub(super) fn list_strict(path: &Path) -> io::Result<Vec<(OsString, EntryKind)>> {
-    let held = held_dir(path)?;
+    let _held = held_dir(path)?;
     let mut entries = Vec::new();
     for entry in fs::read_dir(path)? {
         let entry = entry?;
