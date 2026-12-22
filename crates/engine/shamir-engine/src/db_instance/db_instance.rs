@@ -219,7 +219,7 @@ impl DbInstance {
     pub async fn remove_repo(&self, repo_name: &str) -> bool {
         let removed = self.repos.remove(repo_name);
         if let Some((_, instance)) = &removed {
-            instance.write_domain().announce_replaced();
+            instance.write_domain().announce_removed();
         }
         removed.is_some()
     }
@@ -239,18 +239,18 @@ impl DbInstance {
         if let Some((_, instance)) = self.repos.remove(from) {
             let renamed = instance.with_name(to.to_string());
             self.repos.insert(to.to_string(), renamed);
-            instance.write_domain().announce_replaced();
+            instance.write_domain().announce_removed();
             true
         } else {
             false
         }
     }
 
-    /// Announce every repository as replaced: the database itself was dropped
+    /// Announce every repository as removed: the database itself was dropped
     /// or renamed, so the names no longer lead to these instances.
     pub fn retired(self) -> Self {
         for repo in self.repos.iter() {
-            repo.write_domain().announce_replaced();
+            repo.write_domain().announce_removed();
         }
         self
     }

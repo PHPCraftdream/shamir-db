@@ -382,7 +382,8 @@ not a power-loss guarantee beyond the configured storage durability.
   the export is refused (`table_replaced`, see
   [guide 08](./08-interconnect.md)), also before the first pull. A format 1
   artifact does not name them: such a follower takes them from the leader's first
-  Hello, and a table replaced between the export and that contact goes unnoticed.
+  Hello, and a table replaced between the export and that contact goes unnoticed;
+  its subscription's `status_message` names the tables taken on trust.
   Reseed from a format 2 artifact where that matters. An installer refuses a
   format newer than it reads and says so.
 * **Unix-only publication.** Install requires directory fsync and refuses

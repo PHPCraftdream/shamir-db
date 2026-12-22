@@ -232,8 +232,13 @@ impl RepoInstance {
     }
 
     fn remove_table_inner(&self, table_name: &str) -> bool {
-        self.core.catalog().remove_table_with(table_name, || {
+        let removed = self.core.catalog().remove_table_with(table_name, || {
             self.core.fk_reverse_cache().invalidate();
-        })
+        });
+        // After the removal, so that whoever is woken finds the name free.
+        if removed {
+            self.write_domain().announce_table_removed();
+        }
+        removed
     }
 }

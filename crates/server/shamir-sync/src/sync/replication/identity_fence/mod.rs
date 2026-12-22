@@ -13,6 +13,9 @@
 //! - [`checks`] — the per-response verification + first-contact adoption.
 //! - [`followed_tables`] — which source tables a replica that records none
 //!   follows.
+//! - [`greeting`] — the loop's Hello, asked until one is accepted.
+//! - [`trusted_tables`] — the replica tables whose source identity cannot be
+//!   checked, as the status reports them.
 //!
 //! Each loop start reflushes an existing record BEFORE contacting the leader:
 //! a readable set from a failed/cancelled adoption does not prove durability.
@@ -26,7 +29,9 @@
 
 pub(crate) mod checks;
 pub(crate) mod followed_tables;
+pub(crate) mod greeting;
 pub(crate) mod recorded;
+pub(crate) mod trusted_tables;
 
 #[cfg(test)]
 mod tests;

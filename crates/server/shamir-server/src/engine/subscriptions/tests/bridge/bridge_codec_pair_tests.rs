@@ -1,8 +1,6 @@
-use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
-use shamir_collections::THasher;
 use shamir_connect::server::conn_services::{ConnectionServices, PushSink};
 use shamir_db::access::Actor;
 use shamir_db::types::value::QueryValue;
@@ -41,12 +39,8 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
         .expect("seed insert returned its record id")
         .clone();
     let version = db.changelog_visible_floor(db_name, "main").await.unwrap();
-    let db_id = Arc::as_ptr(&db) as u64;
-    let mut hasher = THasher::default().build_hasher();
-    db_id.hash(&mut hasher);
-    db_name.hash(&mut hasher);
-    // The bridge keys the shared cache by the dictionary instance as well.
-    let cache_db_id = DictionaryWatch::open(
+    // The bridge keys the shared cache by the repository instance.
+    let repo_instance = DictionaryWatch::open(
         &db,
         db_name,
         &[SourceBuilder::table("users").build()],
@@ -54,7 +48,8 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
         &[],
     )
     .await
-    .discriminate(hasher.finish());
+    .repo_instance("main")
+    .expect("the repository is watched");
     let order = [1u64, 2u64];
     let registry = Arc::new(SubscriptionRegistry::with_cap(4));
     let mut cache_receivers = Vec::new();
@@ -88,13 +83,13 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
         } else {
             1
         };
-        let cached = deliver_cache_get(cache_db_id, "main", version, 0, mode)
+        let cached = deliver_cache_get(repo_instance, version, 0, mode, 0)
             .expect("cache stores the numeric payload");
         assert_eq!(cached.as_slice(), event.data.as_deref().unwrap());
         if !cache_receivers.is_empty() {
             // A later subscriber over the same version is served the SAME
             // cached numeric payload — byte-identical cache reuse.
-            let earlier = deliver_cache_get(cache_db_id, "main", version, 0, mode)
+            let earlier = deliver_cache_get(repo_instance, version, 0, mode, 0)
                 .expect("the cached payload survives for the next subscriber");
             assert_eq!(earlier.as_slice(), cached.as_slice());
         }
@@ -258,4 +253,57 @@ async fn concurrent_bridges_share_numeric_payloads_records_and_keys() {
 async fn concurrent_bridges_share_numeric_payloads_keys_and_records_reverse_order() {
     bridge_codec_pair(true, DeliverMode::Records, "codec_reverse_records").await;
     bridge_codec_pair(true, DeliverMode::Keys, "codec_reverse_keys").await;
+}
+
+// The payload names the subscriber's own source: a shared one built for another
+// source list would name the wrong repository's fields, or none.
+#[tokio::test]
+async fn subscribers_with_different_sources_each_get_their_own_ordinal() {
+    for (deliver, db_name) in [
+        (DeliverMode::Records, "ordinal_records"),
+        (DeliverMode::Keys, "ordinal_keys"),
+    ] {
+        let db = database_named(db_name).await;
+        let version_before = db.changelog_visible_floor(db_name, "main").await.unwrap();
+        write_to(&db, db_name, "seed", false).await;
+        let registry = Arc::new(SubscriptionRegistry::with_cap(2));
+        let lists = [
+            vec![SourceBuilder::table("users").build()],
+            vec![
+                SourceBuilder::table("other").build(),
+                SourceBuilder::table("users").build(),
+            ],
+        ];
+        // One after the other: the first fills the shared cache.
+        for (ordinal, sources) in lists.into_iter().enumerate() {
+            let id = ordinal as u64 + 1;
+            registry.try_reserve().unwrap();
+            registry.reserve_pending(id);
+            let (frames, mut observed) = mpsc::channel(8);
+            tokio::spawn(bridge_task(
+                id,
+                Arc::clone(&db),
+                db_name.to_owned(),
+                sources,
+                deliver.clone(),
+                Actor::System,
+                Arc::new(Sink(frames)),
+                Some(version_before + 1),
+                false,
+                shamir_query_types::batch::BatchLimits::default(),
+                Arc::clone(&registry),
+            ));
+            let event = tokio::time::timeout(Duration::from_secs(5), observed.recv())
+                .await
+                .expect("history delivery deadline")
+                .expect("history event");
+            let named = match decode_subscription_data(event.data.as_deref().unwrap()).unwrap() {
+                SubscriptionData::Records(record) => record.source_ordinal,
+                SubscriptionData::Keys(record) => record.source_ordinal,
+                other => panic!("expected a change, got {other:?}"),
+            };
+            assert_eq!(named, ordinal as u64);
+        }
+        registry.close_all();
+    }
 }

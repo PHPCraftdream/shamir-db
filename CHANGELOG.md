@@ -146,8 +146,18 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   is caught up. `ReplRepoInfo` has a new public field, `tables`.
 
 ### A table is followed, not its name (breaking)
-- A live subscription ends with `unknown_table` and `closed` when a source table
-  is dropped and created again, instead of continuing with the new table.
+- A live subscription ends with `unknown_table` and `closed` as soon as a source
+  table is dropped or renamed, after delivering the changes made before; before,
+  it stayed open and silent, or continued with a new table of the name.
+- A subscription whose repository or database is dropped or renamed ends with
+  `unknown_table` instead of `dictionary_mismatch`, which now means that another
+  instance or dictionary is under the repository's name.
+- Fixed: subscribers of one repository with different source lists could get
+  each other's `source_ordinal`, so that a record was named with the wrong
+  dictionary or refused by the client.
+- A follower asks for the Hello again when the one at its start failed. A
+  replica that cannot check which source table some of its tables came from says
+  so in the subscription's `status_message`.
 - On request (`incarnations`), `changes_since` record changes and subscription
   records carry the incarnation of their table: TypeScript
   `subscribe(..., { incarnations: true })` and the `changesSince` flag, Rust

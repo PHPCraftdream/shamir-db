@@ -2,7 +2,7 @@
 //! putting the new table's rows into the one it holds, and resumes once the
 //! operator re-creates it. A source that names no table incarnation is applied
 //! by table name, as before. A replica upgraded with its source records what it
-//! follows at the first contact.
+//! follows at the first contact and says which of its tables it takes on trust.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -92,6 +92,35 @@ impl ReplSource for CountingSource {
     }
 }
 
+/// A current source whose first Hello is lost.
+struct FirstHelloLost {
+    source: InProcessReplSource,
+    hellos: Arc<AtomicUsize>,
+    pulls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ReplSource for FirstHelloLost {
+    async fn hello(&self, node: &str) -> Result<ReplResponse, ReplError> {
+        if self.hellos.fetch_add(1, Ordering::AcqRel) == 0 {
+            return Err(ReplError::Transport("hello lost".into()));
+        }
+        self.source.hello(node).await
+    }
+
+    async fn pull(
+        &self,
+        db: &str,
+        repo: &str,
+        from: u64,
+        limit: u32,
+        wait: Option<u32>,
+    ) -> Result<ReplResponse, ReplError> {
+        self.pulls.fetch_add(1, Ordering::AcqRel);
+        self.source.pull(db, repo, from, limit, wait).await
+    }
+}
+
 fn owner() -> Actor {
     Actor::User(principal64_from_username("alice"))
 }
@@ -159,6 +188,12 @@ async fn wait_for_ids(db: &ShamirDb, expected: &BTreeSet<String>) {
 }
 
 async fn status_message(db: &ShamirDb) -> String {
+    read_status(db)
+        .await
+        .expect("a stopped subscription says why")
+}
+
+async fn read_status(db: &ShamirDb) -> Option<String> {
     let table = db.system_store().subscriptions_table().await.unwrap();
     let refs = shamir_db::types::common::new_map();
     let ctx = table
@@ -172,7 +207,6 @@ async fn status_message(db: &ShamirDb) -> String {
     row.get("status_message")
         .and_then(|value| value.as_str())
         .map(String::from)
-        .expect("a stopped subscription says why")
 }
 
 fn supervisor(
@@ -308,5 +342,100 @@ async fn an_upgraded_replica_records_its_tables_before_any_change_of_them() {
     put(&leader, "new-1").await;
     wait_for_sub_state(&follower, "table_replaced").await;
     assert_eq!(item_ids(&follower).await, old, "two tables were mixed");
+    sup.stop_all().await;
+}
+
+/// A follower of `leader` that holds its rows and records nothing about the
+/// tables, as one built before incarnations did.
+async fn upgraded_follower(leader: &Arc<ShamirDb>) -> Arc<ShamirDb> {
+    let follower = build_db().await;
+    create_profile_and_subscription(&follower).await;
+    let source_db = Arc::clone(leader);
+    let older = supervisor(&follower, move || {
+        Arc::new(OlderSource(InProcessReplSource::new((*source_db).clone())))
+    });
+    older.reconcile().await;
+    wait_for_ids(&follower, &item_ids(leader).await).await;
+    older.stop_all().await;
+    follower
+}
+
+// The replacement leaves no change of the earlier table to read, so it cannot
+// be told from none: the status has to say what is taken on trust.
+#[tokio::test]
+async fn an_upgraded_replica_says_which_tables_it_takes_on_trust() {
+    let leader = build_db().await;
+    put(&leader, "old-1").await;
+    let old = item_ids(&leader).await;
+    let follower = upgraded_follower(&leader).await;
+
+    recreate_items(&leader).await;
+    put(&leader, "new-1").await;
+    let mut both = item_ids(&leader).await;
+    both.extend(old);
+
+    let source_db = Arc::clone(&leader);
+    let sup = supervisor(&follower, move || {
+        Arc::new(InProcessReplSource::new((*source_db).clone()))
+    });
+    sup.reconcile().await;
+    wait_for_ids(&follower, &both).await;
+
+    let mut status = None;
+    for _ in 0..300 {
+        status = read_status(&follower).await;
+        if status
+            .as_deref()
+            .is_some_and(|s| s.contains("replica tables"))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let status = status.expect("the status says what is taken on trust");
+    assert!(
+        status.contains("replica tables 'items'") && status.contains("cannot be detected"),
+        "{status}"
+    );
+    assert_eq!(
+        sub_state(&follower, "sub_a").await.as_deref(),
+        Some("active")
+    );
+    sup.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_hello_that_failed_at_start_is_asked_again() {
+    let leader = build_db().await;
+    put(&leader, "old-1").await;
+    let old = item_ids(&leader).await;
+    let follower = upgraded_follower(&leader).await;
+
+    let hellos = Arc::new(AtomicUsize::new(0));
+    let pulls = Arc::new(AtomicUsize::new(0));
+    let (source_db, asked, counted) =
+        (Arc::clone(&leader), Arc::clone(&hellos), Arc::clone(&pulls));
+    let sup = supervisor(&follower, move || {
+        Arc::new(FirstHelloLost {
+            source: InProcessReplSource::new((*source_db).clone()),
+            hellos: Arc::clone(&asked),
+            pulls: Arc::clone(&counted),
+        })
+    });
+    sup.reconcile().await;
+    // The second iteration asks again and records the listing.
+    for _ in 0..300 {
+        if pulls.load(Ordering::Acquire) >= 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(pulls.load(Ordering::Acquire) >= 3, "the loop is pulling");
+
+    recreate_items(&leader).await;
+    put(&leader, "new-1").await;
+    wait_for_sub_state(&follower, "table_replaced").await;
+    assert_eq!(item_ids(&follower).await, old, "two tables were mixed");
+    assert_eq!(hellos.load(Ordering::Acquire), 2);
     sup.stop_all().await;
 }

@@ -18,8 +18,11 @@ use tracing::{debug, info, warn};
 
 use crate::replication::error::ReplError;
 use crate::replication::identity_fence::followed_tables::FollowedTables;
+use crate::replication::identity_fence::greeting::Greeting;
 use crate::replication::source;
-use crate::replication::source::seed::terminal::{clear_stall, note_swallowed_failure};
+use crate::replication::source::seed::terminal::{
+    clear_stall, note_swallowed_failure, report_note,
+};
 use crate::replication::source::{leader_epoch_of, PullClaim, ReplSource};
 
 use super::config::FollowerLoopConfig;
@@ -254,64 +257,27 @@ pub(super) async fn run_follower_loop_internal(
             return Ok(());
         }
     }
-    // Cancellation-aware: a stop must not wait for a slow or silent upstream
-    // (the production request timeout is 35 s).
-    let hello = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Ok(()),
-        reply = source.hello(&node_id) => reply,
+    #[cfg(test)]
+    let info_override = identity_store.as_ref().map(|store| &store.info);
+    #[cfg(not(test))]
+    let info_override: Option<&Arc<dyn shamir_db::storage::types::Store>> = None;
+    let mut greeting = Greeting {
+        db: db.as_ref(),
+        db_name: &db_name,
+        repo_name: &repo,
+        node_id: &node_id,
+        source: source.as_ref(),
+        receipt: seed_receipt.as_ref(),
+        info_override,
+        identity_fence,
+        accepted: false,
+        followed: None,
+        trust: Default::default(),
     };
-    let mut followed: Option<FollowedTables> = None;
-    let mut max_seen_epoch = match hello {
-        Ok(resp) => {
-            // S5c-X PR7: universal identity fence — verify the recorded
-            // (lineage, history_epoch) on EVERY Hello, before any pull.
-            if identity_fence {
-                #[cfg(test)]
-                let override_info = identity_store.as_ref().map(|store| &store.info);
-                #[cfg(not(test))]
-                let override_info: Option<
-                    &Arc<dyn shamir_db::storage::types::Store>,
-                > = None;
-                if let Some(info) = override_info {
-                    crate::replication::identity_fence::checks::fence_hello_identity(
-                        info,
-                        &db_name,
-                        &repo,
-                        &resp,
-                        seed_receipt.as_ref(),
-                    )
-                    .await?;
-                } else {
-                    crate::replication::identity_fence::checks::fence_hello_recorded(
-                        &db,
-                        &db_name,
-                        &repo,
-                        &resp,
-                        seed_receipt.as_ref(),
-                    )
-                    .await?;
-                }
-            } else {
-                source::seed::fence::fence_hello(seed_receipt.as_ref(), &resp)?;
-            }
-            followed = FollowedTables::from_hello(&resp, &db_name, &repo);
-            source::leader_epoch_of(&resp)
-        }
-        // A hello that already trips fencing is fatal — propagate.
-        Err(e @ ReplError::StaleLeaderEpoch { .. })
-        | Err(e @ ReplError::Seed(_))
-        | Err(e @ ReplError::UpstreamKeyMismatch { .. })
-        | Err(e @ ReplError::IdentityMismatch { .. }) => return Err(e),
-        Err(e) => {
-            warn!(
-                node_id = %node_id,
-                error = %e,
-                "follower_loop: initial hello failed; will retry with backoff"
-            );
-            0
-        }
-    };
+    let mut max_seen_epoch = 0;
+    greeting.ask(&mut max_seen_epoch, &cancel).await?;
+    // A later Hello is asked for once a pull has shown the upstream answers.
+    let mut upstream_answers = false;
     info!(
         node_id = %node_id,
         db = %db_name,
@@ -421,6 +387,7 @@ pub(super) async fn run_follower_loop_internal(
                             v,
                             lease_generation,
                             &mut stall_reported,
+                            greeting.trust.note().as_deref(),
                         )
                         .await;
                     }
@@ -451,6 +418,26 @@ pub(super) async fn run_follower_loop_internal(
                 continue;
             }
         };
+
+        // Before anything of this run is applied, and before the loop's apply
+        // gate: the status writer takes the replication control lock.
+        greeting.trust.survey(&repo_instance, bookmark).await;
+        if !greeting.accepted && upstream_answers {
+            greeting.ask(&mut max_seen_epoch, &cancel).await?;
+        }
+        if let Some(note) = greeting.trust.unwritten() {
+            if report_note(
+                status_local,
+                &node_id,
+                subscription,
+                lease_generation,
+                &note,
+            )
+            .await
+            {
+                greeting.trust.written();
+            }
+        }
 
         // 3. pull — always from the durable bookmark; a journal gap is now
         // terminal (see step 6), so there is no cursor-shift state to track
@@ -585,6 +572,7 @@ pub(super) async fn run_follower_loop_internal(
                 ..
             } => {
                 backoff_ms = INITIAL_BACKOFF_MS;
+                upstream_answers = true;
                 stream_metrics.set_state(StreamState::Streaming);
                 stream_metrics.set_lag(current_version.saturating_sub(bookmark));
                 (events, gap_at, current_version)
@@ -700,7 +688,7 @@ pub(super) async fn run_follower_loop_internal(
 
         // Before the apply below: its changes may follow those tables.
         FollowedTables::record_when_due(
-            &mut followed,
+            &mut greeting.followed,
             &repo_instance,
             bookmark,
             events.is_empty(),
@@ -732,6 +720,7 @@ pub(super) async fn run_follower_loop_internal(
                             bookmark,
                             lease_generation,
                             &mut stall_reported,
+                            greeting.trust.note().as_deref(),
                         )
                         .await;
                     }
@@ -942,6 +931,7 @@ pub(super) async fn run_follower_loop_internal(
                     progress_bookmark,
                     lease_generation,
                     &mut stall_reported,
+                    greeting.trust.note().as_deref(),
                 )
                 .await;
             }
