@@ -466,6 +466,45 @@ async fn parameters_keep_their_values_through_helpers_recursion_and_loops() {
     );
 }
 
+/// The database host call under 128 recursive frames, on both tiers with half
+/// the production Wasm stack.
+#[tokio::test]
+async fn a_database_call_under_a_full_recursion_fits_half_the_stack() {
+    let options = CompileOptions {
+        stage: ShamirStage::Procedures,
+        allow_recursion: true,
+        ..CompileOptions::default()
+    };
+    let module = compile(
+        "fn lookup(key: i64) -> i64 {\n\
+         let user: { id: i64 }? = db_get(\"users\", key);\n\
+         return unwrap(user).id;\n\
+         }\n\
+         fn dig(n: i64, key: i64) -> i64 {\n\
+         if (n <= 0) { return lookup(key); }\n\
+         return dig(n - 1, key) + 0;\n\
+         }\n\
+         @entry procedure walk(n: i64) -> i64 { return dig(n, 2); }\n",
+        &options,
+    )
+    .expect("procedure source compiles");
+    let stack = WasmEngine::MAX_WASM_STACK_BYTES / 2;
+    let engine = Arc::new(WasmEngine::build_with_wasm_stack(stack).expect("engine"));
+    for mode in [TierMode::Never, TierMode::Now] {
+        let function = WasmFunction::from_binary_with_mode(
+            Arc::clone(&engine),
+            &module.wasm,
+            WasmLimits::default(),
+            mode,
+        )
+        .expect("procedure module loads");
+        let value = call_with(&function, users(), &params_from(&[("n", int(127))]))
+            .await
+            .unwrap_or_else(|error| panic!("{mode:?}: {error}"));
+        assert_eq!(value, int(2), "{mode:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_parameter_sent_after_a_reply_reaches_the_database_unchanged() {
     let function = compiled(

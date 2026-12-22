@@ -7,7 +7,7 @@ use shamir_lang::sem::{ScalarStatus, ScalarType, SCALAR_LEDGER, SCALAR_SIGNATURE
 use shamir_types::types::value::QueryValue;
 
 use crate::builtin::builtin_scalars;
-use crate::builtin::scalar_call::{ScalarKind, ALLOWED_SCALARS};
+use crate::builtin::scalar_call::{prepare_scalar, ScalarKind, ALLOWED_SCALARS};
 
 fn language_type(kind: ScalarKind) -> ScalarType {
     match kind {
@@ -15,13 +15,16 @@ fn language_type(kind: ScalarKind) -> ScalarType {
         ScalarKind::Int => ScalarType::I64,
         ScalarKind::Bool => ScalarType::Bool,
         ScalarKind::StrList => ScalarType::StringList,
+        ScalarKind::Float => ScalarType::F64,
+        ScalarKind::Num => ScalarType::Number,
     }
 }
 
 fn sample(kind: ScalarType) -> QueryValue {
     match kind {
         ScalarType::String => QueryValue::Str("a".to_string()),
-        ScalarType::I64 => QueryValue::Int(2),
+        ScalarType::I64 | ScalarType::Number => QueryValue::Int(2),
+        ScalarType::F64 => QueryValue::F64(2.5),
         ScalarType::Bool => QueryValue::Bool(true),
         ScalarType::StringList => QueryValue::List(vec![QueryValue::Str("a".to_string())]),
     }
@@ -31,7 +34,9 @@ fn sample(kind: ScalarType) -> QueryValue {
 fn wrong_sample(kind: ScalarType) -> QueryValue {
     match kind {
         ScalarType::String | ScalarType::StringList => QueryValue::Int(1),
-        ScalarType::I64 | ScalarType::Bool => QueryValue::Str("x".to_string()),
+        ScalarType::I64 | ScalarType::F64 | ScalarType::Number | ScalarType::Bool => {
+            QueryValue::Str("x".to_string())
+        }
     }
 }
 
@@ -44,7 +49,23 @@ fn has_kind(value: &QueryValue, kind: ScalarType) -> bool {
         (ScalarType::String, QueryValue::Str(_))
             | (ScalarType::I64, QueryValue::Int(_))
             | (ScalarType::Bool, QueryValue::Bool(_))
+            | (ScalarType::F64, QueryValue::F64(_))
+            // `sample` hands every `Number` an integer
+            | (ScalarType::Number, QueryValue::Int(_))
     )
+}
+
+/// Builtins whose optional registry argument the language does not take: the
+/// result of the longer form is not one of its types.
+const NARROWED: [&str; 1] = ["math/round"];
+
+/// The answer of the host to these arguments, decoded.
+fn dispatched(name: &str, args: Vec<QueryValue>) -> Result<QueryValue, String> {
+    let bytes = QueryValue::List(args).to_bytes().expect("arguments encode");
+    let answer = prepare_scalar(name.as_bytes(), &bytes)
+        .and_then(|call| call.run())
+        .map_err(|error| error.to_string())?;
+    Ok(QueryValue::from_bytes(&answer).expect("answer decodes"))
 }
 
 #[test]
@@ -81,7 +102,11 @@ fn enabled_entries_match_registry_arity_and_purity() {
         assert!(entry.pure && entry.deterministic, "{}", signature.name);
         assert_eq!(entry.min_args, signature.params.len(), "{}", signature.name);
         let max_args = (!signature.variadic).then_some(signature.params.len());
-        assert_eq!(entry.max_args, max_args, "{}", signature.name);
+        if NARROWED.contains(&signature.name) {
+            assert!(entry.max_args > max_args, "{}", signature.name);
+        } else {
+            assert_eq!(entry.max_args, max_args, "{}", signature.name);
+        }
     }
 }
 
@@ -126,8 +151,9 @@ fn host_allowlist_equals_the_compiler_table() {
 fn registry_behaviour_matches_the_declared_types() {
     for signature in SCALAR_SIGNATURES {
         let good: Vec<QueryValue> = signature.params.iter().copied().map(sample).collect();
-        let value = builtin_scalars()
-            .call(signature.name, &good)
+        // the host's form of the registry result: a decimal becomes an integer
+        // or a float
+        let value = dispatched(signature.name, good.clone())
             .unwrap_or_else(|error| panic!("{}: {error}", signature.name));
         assert!(
             has_kind(&value, signature.result),
@@ -138,10 +164,19 @@ fn registry_behaviour_matches_the_declared_types() {
             let mut bad = good.clone();
             bad[position] = wrong_sample(kind);
             assert!(
-                builtin_scalars().call(signature.name, &bad).is_err(),
-                "{} accepts a wrong argument {position}",
+                dispatched(signature.name, bad.clone()).is_err(),
+                "the host accepts a wrong argument {position} of {}",
                 signature.name
             );
+            // `compare` orders any two values, so only the host refuses a
+            // wrong argument of a `Number` parameter
+            if kind != ScalarType::Number {
+                assert!(
+                    builtin_scalars().call(signature.name, &bad).is_err(),
+                    "{} accepts a wrong argument {position}",
+                    signature.name
+                );
+            }
         }
     }
 }
@@ -157,7 +192,7 @@ fn every_category_is_exposed_staged_or_excluded() {
         ("datetime", [false, true, true]),
         ("encode", [false, true, false]),
         ("gen", [false, false, true]),
-        ("math", [false, true, false]),
+        ("math", [true, true, false]),
         ("null", [false, true, false]),
         ("object", [false, true, false]),
         ("strings", [true, false, true]),

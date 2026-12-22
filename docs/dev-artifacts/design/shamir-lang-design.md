@@ -205,6 +205,12 @@ These run in the guest without a host import. The work is linear in the elements
 
 **Code.** A lambda is compiled to a function of its own, `(captures, parameters...) -> result`, and called directly by a generated helper that loops over the list; there is no function value, table or `call_indirect`. The captured values are copied once per call into one block of cells (an aggregate capture copies the 16-byte cell, not the data). `map` and `filter` allocate their result once; `sort_by` is the merge sort of `sort` with the lambda as its comparison. A comparison that is not a consistent order yields a fixed but unspecified permutation. Each lambda and its helper count against the 384 defined functions and the code budget (`B001`). Every element costs fuel. In a recursive function a lambda counts against the recursion depth of 128.
 
+### Recursion (off by default)
+
+`CompileOptions::allow_recursion` is off, so a call cycle is `T008`. With it on, at most 128 recursive frames (lambdas of recursive functions included) are active, the 129th raising kind 2 `call depth exceeded`, and the compiler refuses a recursive frame it estimates above 2,048 bytes (`B001`). The engine grants 512 KiB of Wasm stack (`WasmEngine::MAX_WASM_STACK_BYTES`) on both tiers and maps a stack overflow to the same error.
+
+**CI evidence** (`shamir-wasm-host`, `tests/runtime/lang/control/recursion/`, and one test in `procedures/`): for direct recursion with the most live locals or parameters the frame ceiling admits, mutual recursion and recursion through a lambda, 128 frames succeed and 129 are refused, on both tiers, also on an engine with half the stack; so do 28-helper chains above and below a recursion, and guest helpers, `scalar_call`, `raise_error` and `db_get` at its bottom; on a 16 KiB stack the same frames end in the typed error. A green run shows this for the operating systems that run the lib tests (macOS only on a manual or scheduled full run that selects the crate) and for the debug profile. It does not show a release build, every admitted frame shape (the 2,048-byte figure is an estimate, not a bound on native frames), or non-recursive functions, which have no frame ceiling and can exhaust the stack under or without a recursion.
+
 ### Definite initialization, returns, scope, and mutation
 
 All variables are explicitly `let` or `const`, initialized at declaration, and statically typed from initializer or optional annotation. `const` is immutable; `let` allows reassignment of its binding only, and its type never changes. Both shadow names in nested lexical blocks; same-scope duplicate parameters, locals, or record fields are errors. A declaration's initializer is resolved before the new binding becomes visible, so `let x = x;` uses an outer `x` or errors. Assignment requires a mutable `let` local, never a parameter, `const`, function, field, or list slot. Records/lists and all aggregate descendants are immutable; assignment to `r.field` or `xs[i]` always errors. Field access requires a statically present field; list indexing requires `i32`; a negative or out-of-range index raises kind 2. Optional field/index navigation is not special: check null first as specified below.
@@ -227,7 +233,7 @@ Calls are only direct named calls. `fn` declarations are ordinary pure-or-effect
 | validator (MVP) | `@entry validator name(record: { ... }?, old_record: { ... }?) -> Validation { ... }` | pure computation; validator constructors only |
 | `procedure` (stage 2, implemented at `Stage::Procedures`) | `@entry procedure name(p: T, ...) -> T { ... }` | database and typed batch builtins only |
 
-Every helper is declared with `fn name(...) -> T`; helpers have no entry annotation. Effects are inferred from reachable calls. Entry kind is a capability ceiling; validator entries may call constructors and pure helpers, procedure entries may call pure helpers and procedure builtins, scalar entries only pure builtins. Calling another marked entry is rejected. No other native `FnEntry` is implicitly available; scalar user-function resolution uses the existing resolver catalog, which must be explicitly registered by the integration. No builtin name is made an external function import. Recursion is rejected by call-graph cycle detection. Procedure entries compile at `Stage::Procedures`; standalone `CompileOptions::default()` remains `Stage::Mvp`. The DB `FunctionSource::Shamir` create and check paths explicitly set `Stage::Procedures` (`crates/engine/shamir-db/src/shamir_db/shamir_db/db/function/facade/source_gate.rs`, `facade/check.rs`).
+Every helper is declared with `fn name(...) -> T`; helpers have no entry annotation. Effects are inferred from reachable calls. Entry kind is a capability ceiling; validator entries may call constructors and pure helpers, procedure entries may call pure helpers and procedure builtins, scalar entries only pure builtins. Calling another marked entry is rejected. No other native `FnEntry` is implicitly available; scalar user-function resolution uses the existing resolver catalog, which must be explicitly registered by the integration. No builtin name is made an external function import. Recursion is rejected by call-graph cycle detection unless `allow_recursion` is set (section 2, "Recursion"). Procedure entries compile at `Stage::Procedures`; standalone `CompileOptions::default()` remains `Stage::Mvp`. The DB `FunctionSource::Shamir` create and check paths explicitly set `Stage::Procedures` (`crates/engine/shamir-db/src/shamir_db/shamir_db/db/function/facade/source_gate.rs`, `facade/check.rs`).
 
 Stage-2 checked `call` is a procedure-only intrinsic taking a compile-time target name and a named argument record. The compiler checks the record against the target's persisted compiler-emitted signature; arguments must contain exactly the declared names and types, and nullable parameters are still required to be present (they may contain nil). Procedure entries carry a canonical signature descriptor in `CompiledModule.signature`; scalar and validator entries carry `None`. Creation persists a procedure descriptor as `call_signature` MessagePack `Bin` alongside its artifact, and the compiler catalog includes only eligible stored Shamir procedures with coherent artifact metadata. Missing catalog/signature metadata fails closed. The `call_checked` host path shares the stage-2a nested-call runtime path and decodes the returned bytes with the shared guest codec. An actual encoded MessagePack nil is a valid nullable result; a missing/zero packed host result raises kind 4 (host-contract failure), not nil.
 
@@ -373,20 +379,129 @@ The compiler's checked-in signature table (`SCALAR_SIGNATURES`, `sem/check/built
 | `strings::repeat(s, n)` | `string`, `i64` | `string`, at most 1 MiB; negative `n` is kind 2 |
 | `strings::pad_left(s, width, pad)`, `pad_right` | `string`, `i64`, `string` | `string`, at most 1 MiB; `width` counts code points; `pad` must be one code point |
 | `validate::is_email(s)`, `is_url`, `is_uuid`, `is_ipv4`, `is_phone` | `string` | `bool` |
+| `math::abs(a)`, `neg`, `sign` | `i64` | `i64`; `abs` and `neg` of the minimum are kind 2 |
+| `math::mod(a, b)` | `i64`, `i64` | `i64`, the remainder with the sign of `a`; `b = 0` is kind 2; `mod(MIN, -1)` is 0 (the operator `%` raises there) |
+| `math::ceil(x)`, `floor`, `trunc`, `round` | `f64` | `i64`; `round` takes halves away from zero; a result outside `i64` is kind 2 |
+| `math::sqrt(x)` | `f64` | `f64`; a negative `x` is kind 2 |
+| `math::min(a, ...)`, `max` | one or more of one type, `i64` or `f64` | that type, one of the arguments |
+| `math::clamp(x, lo, hi)` | three of one type, `i64` or `f64` | that type; `lo > hi` is kind 2 |
+| `math::between(x, lo, hi)` | three of one type, `i64` or `f64` | `bool`, bounds included; `lo > hi` is kind 2 |
+
+**Math rules.** The registry computes in decimals; the language has none, so a decimal result is turned into the declared `i64` or `f64` only when that keeps its value, and the call is refused (`out_of_range`) otherwise.
+
+* Determinism. Enabled: decimal and integer arithmetic, `compare` (exact over floats) and `sqrt`, which IEEE 754 requires to be correctly rounded. `pow`, `exp`, `ln` and `log` call the platform math library, whose precision Rust does not specify, so they stay staged although the registry flags them deterministic.
+* Exactness. The decimal form of a float holds 28 decimal places. `floor` and `ceil` refuse a nonzero argument whose decimal form is zero (magnitude below about `1e-28`), where the registry would answer 0; `sqrt` refuses `0 < x < 1e-20`, whose root would lose digits. `abs`, `neg` and `sign` take only `i64` for the same reason: for floats use `x < 0.0 ? -x : x` and comparisons.
+* NaN and infinities never cross the ABI: the guest encoder rejects them with kind 3 (`guest codec: nonfin`) and the host refuses them in a hand-written module. Negative zero travels as zero.
+* Numeric type. `i64` or `f64` is chosen by the first argument (another type is `T003`); the others must match it, with no implicit conversion. `round` with decimal places and `log` with a base are not available.
+* Bounded results. Each answer is one number or one boolean.
+
 
 The five `validate` predicates match a fixed internal pattern with a linear-time engine over at most 1 MiB, so their work is bounded and their answer depends only on the input. The exclusion of regular expressions covers patterns supplied by the caller: `validate::matches` and the `strings` regex family take one and stay excluded.
 
-Arguments are non-optional and never converted: a `T?` value must be unwrapped first (`unwrap` raises kind 2 on null), and the host refuses a nil argument of a hand-written module with kind 2 `null_argument`. No enabled function takes a `bool`; the kind exists in the ABI and both checkers. A variadic builtin (`strings::concat`) takes its fixed parameters and any number more of the last kind.
+Arguments are non-optional and never converted: a `T?` value must be unwrapped first (`unwrap` raises kind 2 on null), and the host refuses a nil argument of a hand-written module with kind 2 `null_argument`. No enabled function takes a `bool`; the kind exists in the ABI and both checkers. A variadic builtin (`strings::concat`, `math::min`, `math::max`) takes its fixed parameters and any number more of the last kind.
 
-Diagnostics: unknown folder or name `N001`; a registered name that is not enabled `N003`, with the reason from the ledger; wrong argument count `T004`; wrong argument type `T001` or `T002`; a qualified name that is not called `T004`.
+Diagnostics: unknown folder or name `N001`; a registered name that is not enabled `N003`, with the reason from the ledger; wrong argument count `T004`; wrong argument type `T001` or `T002`; a numeric builtin given neither `i64` nor `f64` `T003`; a qualified name that is not called `T004`.
 
-**Ledger.** `SCALAR_LEDGER` (`sem/check/builtins/scalar/ledger.rs`) lists every other registry name as staged or excluded with a reason. A host test fails on a registry name in neither table, on a listed name the registry lacks, on an enabled entry whose arity or purity flags differ, and on an impure or nondeterministic function that is not excluded. Staged: `math`, the civil-calendar part of `datetime`, `null`, `arrays`, `cast`, the other non-regex `validate`, `encode`, `object`, most of `text`. Excluded: regular expressions, `datetime::now`/`age`, `gen`, `crypto`, `value_nav`, the `text` similarity functions.
+**Ledger.** `SCALAR_LEDGER` (`sem/check/builtins/scalar/ledger.rs`) lists every other registry name as staged or excluded with a reason. A host test fails on a registry name in neither table, on a listed name the registry lacks, on an enabled entry whose arity or purity flags differ, and on an impure or nondeterministic function that is not excluded. Staged: `math::pow`, `exp`, `ln`, `log`, the civil-calendar part of `datetime`, `null`, `arrays`, `cast`, the other non-regex `validate`, `encode`, `object`, most of `text`. Excluded: regular expressions, `datetime::now`/`age`, `gen`, `crypto`, `value_nav`, the `text` similarity functions.
+
+**What each staged function waits for.** One row per registry name the ledger stages.
+
+| Function | Waits for |
+|---|---|
+| `math::pow` | a platform-independent implementation: it calls the platform math library |
+| `math::exp` | a platform-independent implementation: it calls the platform math library |
+| `math::ln` | a platform-independent implementation: it calls the platform math library |
+| `math::log` | a platform-independent implementation: it calls the platform math library |
+| `datetime::to_epoch_s` | the civil calendar wave: a signature over `i64` epoch milliseconds |
+| `datetime::to_epoch_ms` | the civil calendar wave: a signature over `i64` epoch milliseconds |
+| `datetime::from_epoch_ms` | the civil calendar wave: a signature over `i64` epoch milliseconds |
+| `datetime::from_epoch_s` | the civil calendar wave: a signature over `i64` epoch milliseconds and its overflow refusal |
+| `datetime::parse_rfc3339` | the civil calendar wave: a signature over `i64` epoch milliseconds and a review of the accepted forms |
+| `datetime::format_rfc3339` | the civil calendar wave: a signature over `i64` epoch milliseconds and a result bound |
+| `datetime::parse` | a work bound for a caller-supplied `strftime` pattern |
+| `datetime::format` | an output bound for a caller-supplied `strftime` pattern |
+| `datetime::year` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::month` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::day` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::hour` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::minute` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::second` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::weekday` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::is_weekend` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::add_secs` | the civil calendar wave: a signature over `i64` epoch milliseconds and the overflow rules |
+| `datetime::add_days` | the civil calendar wave: a signature over `i64` epoch milliseconds and the overflow rules |
+| `datetime::diff_secs` | the civil calendar wave: a signature over `i64` epoch milliseconds and the rounding rule |
+| `datetime::start_of_day` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::start_of_week` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::start_of_month` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::truncate` | the civil calendar wave: a signature over `i64` epoch milliseconds and the set of unit names |
+| `null::coalesce` | optional parameters (`T?`) in signatures, variadic |
+| `null::if_null` | optional parameters (`T?`) in signatures |
+| `null::nullif` | an optional result and the meaning of equality across types |
+| `null::is_null` | nothing to add: the language has `is_null`; to be excluded or aliased |
+| `arrays::length` | a decision: the language has `len` |
+| `arrays::get` | a decision: the language has `a[i]` |
+| `arrays::slice` | a decision: the language has the builtin of the same name |
+| `arrays::sort` | a decision: the language has the builtin of the same name |
+| `arrays::sort_desc` | list parameters in the ABI (today `reverse(sort(a))`) |
+| `arrays::contains` | list parameters and an equality rule that matches `==` |
+| `arrays::index_of` | list parameters and an equality rule that matches `==` |
+| `arrays::distinct` | list parameters and an equality rule that matches `==` |
+| `arrays::first` | list parameters and a generic element type; an empty list is an error |
+| `arrays::last` | list parameters and a generic element type; an empty list is an error |
+| `arrays::flatten` | nested list parameters and a generic element type |
+| `arrays::join` | a `[string]` parameter and an output bound |
+| `arrays::sum` | list parameters and a numeric result for a decimal |
+| `arrays::avg` | list parameters and a numeric result for a decimal |
+| `arrays::min` | list parameters (today `fold` with `math::min`) |
+| `arrays::max` | list parameters (today `fold` with `math::min`) |
+| `cast::to_int` | the conversion review: accepted source types and text forms |
+| `cast::to_bool` | the conversion review: accepted source types and text forms |
+| `cast::parse_int` | the conversion review: accepted text forms and range |
+| `cast::to_float` | a float form of a decimal result that keeps its value |
+| `cast::to_dec` | a float form of a decimal result that keeps its value |
+| `cast::parse_float` | a float form of a decimal result that keeps its value |
+| `cast::to_string` | the conversion review: the text form of each type |
+| `cast::try_cast` | a result type that does not depend on a run-time string |
+| `validate::is_ipv6` | a review of accepted forms and work bound |
+| `validate::luhn` | a review of accepted forms and work bound |
+| `validate::in_range` | a numeric signature and the decimal exactness rule |
+| `validate::is_json` | a bound on JSON nesting and parse work |
+| `validate::is_empty` | parameters of more than one type |
+| `validate::len_between` | a review of its bound errors |
+| `encode::base64_enc` | a `bytes` parameter and an output ratio bound |
+| `encode::base64url_enc` | a `bytes` parameter and an output ratio bound |
+| `encode::hex_enc` | a `bytes` parameter and an output ratio bound |
+| `encode::base32_enc` | a `bytes` parameter and an output ratio bound |
+| `encode::base64_dec` | a `bytes` result in the ABI |
+| `encode::base64url_dec` | a `bytes` result in the ABI |
+| `encode::hex_dec` | a `bytes` result in the ABI |
+| `encode::base32_dec` | a `bytes` result in the ABI |
+| `encode::url_encode` | an output amplification bound |
+| `encode::html_escape` | an output amplification bound |
+| `encode::json_escape` | an output amplification bound |
+| `encode::url_decode` | a review of malformed input |
+| `encode::to_json` | a parameter of any type and an output bound |
+| `encode::parse_json` | a typed result: the language has no dynamic value |
+| `object::keys` | nothing to add: the language has `keys`; to be excluded or aliased |
+| `object::values` | a result type for record values of different types |
+| `object::entries` | a result type for record values of different types |
+| `object::has_key` | a record parameter |
+| `object::get_path` | a typed navigation model |
+| `object::merge` | a static rule for the record type of the result |
+| `object::pick` | a static rule for the record type of the result |
+| `object::omit` | a static rule for the record type of the result |
+| `text::normalize_nfc` | a fuel model and an expansion bound |
+| `text::normalize_nfkc` | a fuel model and an expansion bound |
+| `text::slugify` | a fuel model and an output bound |
+| `text::word_count` | a fuel model |
+| `text::truncate_ellipsis` | a signature review of its length rule |
 
 **ABI.** `shamir_host.scalar_call(name_ptr, name_len, args_ptr, args_len) -> i64` is imported only by a module that calls a qualified builtin; admission checks that exact signature.
 
 * Name: the canonical UTF-8 `folder/name`, at most 64 bytes.
-* Arguments: one MessagePack array, at most 1 MiB, with exactly the declared count (for a variadic builtin at least that many, at most 100,000) of `str`, integer (any width that fits `i64`) or `bool` values, and no trailing bytes. The guest encodes it in the shared argument buffer; a longer list is the encoder's kind-3 error.
-* Result: `(ptr << 32) | len` of one MessagePack `str`, integer, `bool` or array of `str` written through `shamir_alloc`; never zero. The guest decodes it and checks its type (kind 3 on a mismatch).
+* Arguments: one MessagePack array, at most 1 MiB, with exactly the declared count (for a variadic builtin at least that many, at most 100,000) of `str`, integer (any width that fits `i64`), finite float64 or `bool` values, and no trailing bytes; the numbers of one `min`, `max`, `clamp` or `between` call are all integers or all floats. The guest encodes it in the shared argument buffer; a longer list is the encoder's kind-3 error.
+* Result: `(ptr << 32) | len` of one MessagePack `str`, integer, float64, `bool` or array of `str` written through `shamir_alloc`; never zero. The guest decodes it and checks its type (kind 3 on a mismatch).
 * Errors: a refusal by the host or by the function is `guest invalid argument: <name>: <code>`, the kind-2 form, with a funclib code (`arity`, `type_mismatch`, `out_of_range`, `decode_failed`, `unknown_function`) or `null_argument`. A name outside the allowlist is reported as `scalar_call: unknown_function`. Pointers or lengths outside the limits are a compute error prefixed `scalar_call:`.
 * Fuel: the host takes `100 + args_len` before reading the arguments and the result bound before running the function: the exact result length for `concat`, `repeat`, `replace` and padding; the input length for the trims, `reverse` and `substring`; twice it for `lower`, three times for `upper`; the pieces and their headers for `split`; 9 for a number and 1 for a boolean. A result that cannot fit its ceiling is refused (`out_of_range`) before it is built. Not enough fuel is the ordinary fuel-exhaustion failure.
 

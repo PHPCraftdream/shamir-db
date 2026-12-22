@@ -2,6 +2,7 @@ use shamir_types::types::value::QueryValue;
 
 use super::allowlist::{allowed, AllowedScalar, ScalarKind, MAX_ITEMS, MAX_RESULT_BYTES};
 use super::args::decode_args;
+use super::numeric::narrow;
 use crate::builtin::builtin_scalars;
 use crate::runtime::error::FunctionError;
 
@@ -62,13 +63,21 @@ impl PreparedScalar {
         let value = builtin_scalars()
             .call(name, &self.args)
             .map_err(|error| refusal(name, &error.code))?;
+        let value = narrow(self.entry.result, value).map_err(|code| refusal(name, code))?;
         match (self.entry.result, &value) {
             (ScalarKind::Str, QueryValue::Str(text)) => {
                 if text.len() as u64 > MAX_RESULT_BYTES {
                     return Err(refusal(name, "out_of_range"));
                 }
             }
-            (ScalarKind::Int, QueryValue::Int(_)) | (ScalarKind::Bool, QueryValue::Bool(_)) => {}
+            (ScalarKind::Int, QueryValue::Int(_))
+            | (ScalarKind::Bool, QueryValue::Bool(_))
+            | (ScalarKind::Float, QueryValue::F64(_)) => {}
+            // `min`, `max` and `clamp` answer with one of their arguments
+            (ScalarKind::Num, QueryValue::Int(_))
+                if matches!(self.args.first(), Some(QueryValue::Int(_))) => {}
+            (ScalarKind::Num, QueryValue::F64(_))
+                if matches!(self.args.first(), Some(QueryValue::F64(_))) => {}
             // the bound already refused a longer list
             (ScalarKind::StrList, QueryValue::List(items))
                 if items.len() as u64 <= MAX_ITEMS

@@ -16,6 +16,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Math functions in the `shamir` language
+- New qualified builtins: `math::abs`, `neg`, `sign`, `mod`, `ceil`, `floor`,
+  `trunc`, `round`, `sqrt`, `min`, `max`, `clamp` and `between`. `min`, `max`,
+  `clamp` and `between` take `i64` or `f64` arguments of one type. They answer
+  only when the result is exact; `pow`, `exp`, `ln` and `log` stay unavailable.
+  See [the functions guide](docs/guide-docs/guide/05-functions.md).
+
 ### Lambdas in the `shamir` language (breaking)
 - `map`, `filter`, `fold` and `sort_by` are reserved builtin names: a source
   that declares one no longer compiles (`N002`).

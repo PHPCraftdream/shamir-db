@@ -33,7 +33,7 @@ async fn names_outside_the_allowlist_are_refused() {
     let names: [(&str, &[u8]); 9] = [
         ("unknown", b"strings/nope"),
         ("source spelling", b"strings::lower"),
-        ("staged", b"math/abs"),
+        ("staged", b"math/pow"),
         ("regex", b"strings/is_reg_match"),
         ("generator", b"gen/uuid_v4"),
         ("clock", b"datetime/now"),
@@ -185,7 +185,7 @@ fn a_wrong_import_signature_does_not_load() {
 
 #[test]
 fn mutated_argument_blobs_never_panic() {
-    let seeds: [(&[u8], &[u8]); 6] = [
+    let seeds: [(&[u8], &[u8]); 10] = [
         (LOWER, &[0x91, 0xd9, 0x03, b'A', b'b', b'C']),
         (REPEAT, &[0x92, 0xa2, b'a', b'b', 0xcd, 0x00, 0x09]),
         (
@@ -203,6 +203,13 @@ fn mutated_argument_blobs_never_panic() {
         (
             b"strings/pad_left",
             &[0x93, 0xa1, b'a', 0xcd, 0x00, 0x09, 0xa1, b'-'],
+        ),
+        (b"math/floor", &[0x91, 0xcb, 0x40, 0x04, 0, 0, 0, 0, 0, 0]),
+        (b"math/sqrt", &[0x91, 0xcb, 0x40, 0x00, 0, 0, 0, 0, 0, 0]),
+        (b"math/mod", &[0x92, 0xd3, 0x80, 0, 0, 0, 0, 0, 0, 0, 0xff]),
+        (
+            b"math/clamp",
+            &[0x93, 0xcc, 0xc8, 0xd0, 0x80, 0xcd, 0x01, 0x00],
         ),
     ];
     let mut state = 0x5eed_9876_u64;
@@ -231,7 +238,8 @@ fn a_null_argument_is_refused_everywhere() {
             .params
             .iter()
             .map(|kind| match kind {
-                ScalarType::I64 => QueryValue::Int(1),
+                ScalarType::I64 | ScalarType::Number => QueryValue::Int(1),
+                ScalarType::F64 => QueryValue::F64(1.0),
                 _ => QueryValue::Str("a".to_string()),
             })
             .collect();

@@ -6,6 +6,10 @@ pub enum ScalarType {
     Bool,
     /// `[string]`; only ever a result.
     StringList,
+    F64,
+    /// `i64` or `f64`: every `Number` argument of one call has the same type,
+    /// and a `Number` result is that type.
+    Number,
 }
 
 /// One enabled funclib builtin. The canonical registry name is its stable
@@ -34,6 +38,84 @@ impl ScalarSignature {
 /// Every enabled builtin, sorted by name. The host keeps its own allowlist;
 /// its tests pin both tables to each other and to the registry.
 pub const SCALAR_SIGNATURES: &[ScalarSignature] = &[
+    ScalarSignature {
+        name: "math/abs",
+        params: &[ScalarType::I64],
+        result: ScalarType::I64,
+        variadic: false,
+    },
+    ScalarSignature {
+        name: "math/between",
+        params: &[ScalarType::Number, ScalarType::Number, ScalarType::Number],
+        result: ScalarType::Bool,
+        variadic: false,
+    },
+    ScalarSignature {
+        name: "math/ceil",
+        params: &[ScalarType::F64],
+        result: ScalarType::I64,
+        variadic: false,
+    },
+    ScalarSignature {
+        name: "math/clamp",
+        params: &[ScalarType::Number, ScalarType::Number, ScalarType::Number],
+        result: ScalarType::Number,
+        variadic: false,
+    },
+    ScalarSignature {
+        name: "math/floor",
+        params: &[ScalarType::F64],
+        result: ScalarType::I64,
+        variadic: false,
+    },
+    ScalarSignature {
+        name: "math/max",
+        params: &[ScalarType::Number],
+        result: ScalarType::Number,
+        variadic: true,
+    },
+    ScalarSignature {
+        name: "math/min",
+        params: &[ScalarType::Number],
+        result: ScalarType::Number,
+        variadic: true,
+    },
+    ScalarSignature {
+        name: "math/mod",
+        params: &[ScalarType::I64, ScalarType::I64],
+        result: ScalarType::I64,
+        variadic: false,
+    },
+    ScalarSignature {
+        name: "math/neg",
+        params: &[ScalarType::I64],
+        result: ScalarType::I64,
+        variadic: false,
+    },
+    ScalarSignature {
+        name: "math/round",
+        params: &[ScalarType::F64],
+        result: ScalarType::I64,
+        variadic: false,
+    },
+    ScalarSignature {
+        name: "math/sign",
+        params: &[ScalarType::I64],
+        result: ScalarType::I64,
+        variadic: false,
+    },
+    ScalarSignature {
+        name: "math/sqrt",
+        params: &[ScalarType::F64],
+        result: ScalarType::F64,
+        variadic: false,
+    },
+    ScalarSignature {
+        name: "math/trunc",
+        params: &[ScalarType::F64],
+        result: ScalarType::I64,
+        variadic: false,
+    },
     ScalarSignature {
         name: "strings/byte_length",
         params: &[ScalarType::String],

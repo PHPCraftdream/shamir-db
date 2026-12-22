@@ -27,12 +27,21 @@ pub(crate) fn decode_args(
         return Err("decode_failed");
     }
     let mut args = Vec::with_capacity(count as usize);
+    // whether the first `Num` argument is a float
+    let mut float_numbers = None;
     for position in 0..count as usize {
         let kind = params
             .get(position)
             .or_else(|| params.last())
             .ok_or("arity")?;
-        args.push(reader.value(*kind)?);
+        let value = reader.value(*kind)?;
+        if *kind == ScalarKind::Num {
+            let float = matches!(value, QueryValue::F64(_));
+            if *float_numbers.get_or_insert(float) != float {
+                return Err("type_mismatch");
+            }
+        }
+        args.push(value);
     }
     if !reader.rest.is_empty() {
         return Err("decode_failed");
@@ -90,7 +99,22 @@ impl<'a> Reader<'a> {
                 _ => Err("type_mismatch"),
             },
             ScalarKind::StrList => Err("type_mismatch"),
+            ScalarKind::Float => self.float(marker),
+            ScalarKind::Num if marker == 0xcb => self.float(marker),
+            ScalarKind::Num => self.integer(marker),
         }
+    }
+
+    /// A finite float64, the only float form the guest writes.
+    fn float(&mut self, marker: u8) -> Result<QueryValue, &'static str> {
+        if marker != 0xcb {
+            return Err("type_mismatch");
+        }
+        let value = f64::from_bits(self.uint(8)?);
+        if !value.is_finite() {
+            return Err("out_of_range");
+        }
+        Ok(QueryValue::F64(value))
     }
 
     fn string(&mut self, marker: u8) -> Result<QueryValue, &'static str> {
