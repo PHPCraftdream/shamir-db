@@ -50,8 +50,8 @@ fn member_ten_and_fault_maps_refuse_invalid_forms() {
         &[0x82, 0x00, 0x0a, 0x00, 0x0e, 0xc0][..],
         &[0x82, 0x00, 0x0a, 0x00, 0x00, 0x06][..],
         &[0x81, 0x00, 0x0a, 0x00][..],
-        // unknown fault code 86 (FK1 §15 pins the closed namespace)
-        &[0x81, 0x00, 0x56][..],
+        // first unassigned fault code (FK1 §15 pins the closed namespace)
+        &[0x81, 0x00, 98][..],
         &[0x82, 0x00, 0x0a, 0x0a, 0x90][..],
     ] {
         assert!(wire_decode::<WireFault>(bytes).is_err(), "{bytes:02x?}");
