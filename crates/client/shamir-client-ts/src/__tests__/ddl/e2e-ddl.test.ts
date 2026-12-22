@@ -360,7 +360,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
 
     // ── 7. Buffer config lifecycle ─────────────────────────────────────
 
-    it('buffer-config: refused without a write buffer; set -> get -> alter with one', async () => {
+    it('buffer-config: refused without a buffer; set -> get -> alter with one', async () => {
       const config = {
         max_bytes: 1048576,
         max_entries: 500,
@@ -368,13 +368,31 @@ describe.skipIf(!SERVER_AVAILABLE)(
         flush_batch_size: 256,
       };
 
-      // A repository made over the wire has no write buffer to configure.
-      const raw = await setupDb(client!, 'ddl_buf', ['data']);
+      // An in_memory repository has no buffer to configure.
+      const mem = uniqueDbName('ddl_buf_mem');
+      br(await Batch.create('mk-mem-db')
+        .add('c', ddl.createDb(mem))
+        .execute(client!, 'default'));
+      br(await Batch.create('mk-mem')
+        .add('r', ddl.createRepo('main', { engine: 'in_memory' }))
+        .add('t', ddl.createTable('data', { repo: 'main' }))
+        .execute(client!, mem));
       await expect(
-        Batch.create('set-raw').add('s', ddl.setBufferConfig('data', config)).execute(client!, raw),
+        Batch.create('set-mem').add('s', ddl.setBufferConfig('data', config)).execute(client!, mem),
       ).rejects.toMatchObject({ code: 'buffer_config_no_effect' });
 
-      // The server's own `default.main` is buffered.
+      // A repository made by createRepo takes it.
+      const made = await setupDb(client!, 'ddl_buf', ['data']);
+      br(await Batch.create('set-made')
+        .add('s', ddl.setBufferConfig('data', config))
+        .execute(client!, made));
+      const got = br(await Batch.create('get-made')
+        .add('g', ddl.getBufferConfig('data'))
+        .execute(client!, made));
+      const madeRow = got.results.g.records[0] as Record<string, unknown>;
+      expect((madeRow.config as Record<string, unknown>).max_entries).toBe(500);
+
+      // So does the server's own `default.main`.
       const table = uniqueDbName('ddl_buf_t');
       br(await Batch.create('mk-buf')
         .add('t', ddl.createTable(table, { repo: 'main' }))

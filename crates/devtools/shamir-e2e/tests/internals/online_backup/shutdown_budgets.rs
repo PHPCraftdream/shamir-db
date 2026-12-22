@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 /// catalogue `shamir_db_meta.redb` and the boot default repo
 /// `shamir_db_default_main.redb` (launch.rs:407/408), and the
 /// fixture-created workload repo `backup_load/main`
-/// (BoxRepoFactory::fjall_raw → root.join(db).join(repo), no extension).
+/// (BoxRepoFactory::fjall → root.join(db).join(repo), no extension).
 /// Classification is component-wise `Path::starts_with`, so exactly the
 /// `backup_load/main` subtree matches — never all of `backup_load`; the
 /// flat `audit.log` file falls under `other`.

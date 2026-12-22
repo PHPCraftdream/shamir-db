@@ -1312,13 +1312,20 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 - **`ttl_ms` governs the in-memory read cache, not data expiration.**
   `MemBufferConfig::ttl_ms` controls how long an entry stays cached in RAM in
   front of the storage engine; the next read after that goes to the engine.
-  Nothing is deleted: pending writes are held apart from the cache.
+  Nothing is deleted: no write is held in the cache.
 
-- **The buffer configuration needs a buffered repository.** Repositories made
-  by `CREATE REPO` have no write buffer, so `set`/`alter` of a table's buffer
-  configuration there are refused (`buffer_config_no_effect`). Record writes
-  go through any buffer, so `flush_interval_ms` and `flush_batch_size` cannot
-  be changed from their defaults.
+- **The buffer configuration needs a buffered repository.** `in_memory` and
+  `hybrid` repositories have no buffer, nor have those recorded as
+  `fjall_raw` (made by `CREATE REPO` in an earlier release, or loaded from a
+  seed); they are not converted. `set`/`alter` of a table's buffer
+  configuration there are refused (`buffer_config_no_effect`). No write is
+  delayed, so `flush_interval_ms` and `flush_batch_size` cannot be changed
+  from their defaults.
+
+- **The read caches have no total bound.** Each cached store of a table holds
+  up to 64 MiB or 100 000 entries by default, so the bound of a server grows
+  with its tables, and an idle cache is not released. Lower `max_bytes` per
+  table where there are many.
 
 - **A logical export carries only `ttl_ms` of the buffer configuration.** An
   import leaves `max_bytes` and `max_entries` at their defaults; set them

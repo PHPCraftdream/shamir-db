@@ -187,12 +187,21 @@ fn shell_changes_storage_settings() {
             "flush_batch_size": 256
         }"#,
     );
-    // A repository made over the wire has no write buffer to configure.
-    let refused = ["table", "buffer-set", REPO_NAME, PLAIN_TABLE, "--file"];
+    // An in_memory repository has no buffer to configure.
+    let plain = ["repo", "create", "memrepo", "--engine", "in_memory"];
+    ok(&fixture, &[&plain[..], &["--yes"]].concat());
+    ok(&fixture, &["table", "create", "memrepo", "items", "--yes"]);
+    let refused = ["table", "buffer-set", "memrepo", "items", "--file"];
     let refused = [&refused[..], &[config.as_str(), "--yes"]].concat();
     assert_ne!(run(&fixture, &refused).exit_code, 0);
 
-    // The server's own `default.main` is buffered.
+    // A repository made over the wire takes it.
+    let made = ["table", "buffer-set", REPO_NAME, PLAIN_TABLE, "--file"];
+    ok(&fixture, &[&made[..], &[config.as_str(), "--yes"]].concat());
+    let buffer = ok(&fixture, &["table", "buffer", REPO_NAME, PLAIN_TABLE]);
+    assert_eq!(buffer["config"]["max_entries"], "1000");
+
+    // So does the server's own `default.main`.
     write_profile_on(&fixture, "default");
     ok(&fixture, &["table", "create", "main", "buffered", "--yes"]);
     let set = ["table", "buffer-set", "main", "buffered", "--file"];

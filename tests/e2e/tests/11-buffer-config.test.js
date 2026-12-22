@@ -21,8 +21,8 @@
  * The other knobs (max_bytes, max_entries, flush_interval_ms,
  * flush_batch_size) are plain optional.
  *
- * Only `default.main` has a write buffer, so a change is accepted there
- * alone, and the two write-back knobs keep their defaults (500 ms, 256).
+ * A disk repository has a buffer, an `in_memory` one has none. No write is
+ * delayed, so the two write-back knobs keep their defaults (500 ms, 256).
  */
 
 'use strict';
@@ -65,8 +65,19 @@ module.exports = async function ({
     );
   });
 
-  test('a repository made by CREATE REPO refuses a buffer config', async () => {
-    const dbName = await fixtures.setupDb(client, 'bcfg_nobuf', ['t']);
+  test('an in_memory repository refuses a buffer config', async () => {
+    const dbName = fixtures.uniqueDbName('bcfg_nobuf');
+    await client.execute('default', {
+      id: 'mk-db',
+      queries: { mk: ddl.createDb(dbName) },
+    });
+    await client.execute(dbName, {
+      id: 'mk-repo',
+      queries: {
+        mr: ddl.createRepo('main', { engine: 'in_memory' }),
+        t: ddl.createTable('t', { repo: 'main' }),
+      },
+    });
     await assertThrows(
       () =>
         client.execute(dbName, {
@@ -75,6 +86,19 @@ module.exports = async function ({
         }),
       (e) => e.code === 'buffer_config_no_effect'
     );
+  });
+
+  test('a repository made by CREATE REPO takes a buffer config', async () => {
+    const dbName = await fixtures.setupDb(client, 'bcfg_made', ['t']);
+    await client.execute(dbName, {
+      id: 'set',
+      queries: { s: ddl.setBufferConfig('t', fullCfg(), { repo: 'main' }) },
+    });
+    const resp = await client.execute(dbName, {
+      id: 'get',
+      queries: { g: ddl.getBufferConfig('t', { repo: 'main' }) },
+    });
+    assertEq(resp.results.g.records[0].config.max_entries, 500);
   });
 
   test('set_buffer_config then get_buffer_config roundtrip', async () => {

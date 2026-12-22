@@ -16,6 +16,17 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### No disk repository delays a write
+- Fixed: `default.main` and imported repositories put table metadata and index
+  postings on disk some time after the reply. A killed process, an online
+  backup or a `RENAME TABLE` in that window lost them: an index could miss
+  rows or be gone. Every write now reaches the storage engine before the reply.
+  Indexes already damaged this way are not repaired: drop and create them again.
+- `CREATE REPO` with `fjall`, or without an engine, now has the same read cache
+  as `default.main`, so its tables take a buffer configuration. Repositories
+  made earlier open as they were made. The caches have no total bound.
+- `default.main` and imported repositories can now be replication destinations.
+
 ### Renames survive a crash
 - `RENAME TABLE` removes the old stores once readers release them. Before, they
   stayed on disk.

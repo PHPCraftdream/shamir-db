@@ -80,7 +80,7 @@ module.exports = async function ({ client, fixtures, test, assert, assertEq, ass
   // ── describe_table ───────────────────────────────────────────────────
 
   test('describe_table: all 11 fields reflect configured state', async () => {
-    // `default.main` is the repository with a write buffer to describe.
+    // `default.main` has a buffer to describe.
     const dbName = 'default';
     const [tbl] = await fixtures.setupBufferedTables(client, ['desc_tbl']);
     const repo = 'main';

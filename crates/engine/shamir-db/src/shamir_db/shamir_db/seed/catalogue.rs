@@ -236,11 +236,8 @@ impl ShamirDb {
                 &receipt.source_db,
                 &receipt.source_repo,
                 // S5c-X PR6b-3: the staged image is RAW Fjall — record the
-                // raw kind so the boot path re-attaches it UNBUFFERED via
-                // `factory_from_meta`. Kind `"fjall"` maps to the
-                // MemBuffer-wrapped factory, whose repos report
-                // `supports_atomic_batch() == false` and stall seeded
-                // followers on the admission capability check forever.
+                // raw kind so the boot path re-attaches it as it was made
+                // (unbuffered) via `factory_from_meta`.
                 "fjall_raw",
                 Some(path),
                 &meta,

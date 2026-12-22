@@ -13,9 +13,9 @@ use shamir_query_types::read::receipts::{BufferConfigOpKind, BufferConfigReceipt
 
 /// Refuse a change that would have no effect on the records of `table`.
 ///
-/// Without a write buffer no member acts. With one, record writes go through
-/// to the storage engine, so the two write-back members stay at their default
-/// (or at the value an earlier release stored).
+/// Without a buffer no member acts. With one, every write goes through to the
+/// storage engine, so the two write-back members stay at their default (or at
+/// the value an earlier release stored).
 async fn refuse_ineffective_change(
     table: &TableManager,
     flush_interval_ms: Option<u64>,
@@ -28,8 +28,8 @@ async fn refuse_ineffective_change(
     };
     if !table.records_are_buffered() {
         return Err(refuse(
-            "the records of this table have no write buffer (no repository made by CREATE REPO \
-             has one), so a buffer configuration would have no effect"
+            "the records of this table have no buffer (an in_memory or hybrid repository has \
+             none, nor one recorded as fjall_raw), so a buffer configuration would have no effect"
                 .to_string(),
         ));
     }
@@ -45,7 +45,7 @@ async fn refuse_ineffective_change(
         .unwrap_or_default();
     let fixed = |member: &str, value: u64| {
         refuse(format!(
-            "{member} has no effect on records, which are written through: \
+            "{member} has no effect, no write is delayed: \
              leave it at {value} (or omit it in an alter)"
         ))
     };
