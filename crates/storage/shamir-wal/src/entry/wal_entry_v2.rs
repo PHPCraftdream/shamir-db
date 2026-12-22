@@ -25,8 +25,11 @@
 //!
 //! ## Version history and the old-format refusal
 //!
-//! * **4** — current. Postcard body (`docs/dev-artifacts/design/
-//!   bincode-to-postcard.md`, lane 1). Decoded through the strict
+//! * **5** — current. The version 4 body, whose ops may also carry
+//!   [`WalOpV2::TableIncarnation`].
+//! * **4** — still decoded. Postcard body (`docs/dev-artifacts/design/
+//!   bincode-to-postcard.md`, lane 1). It names tables by token alone, so
+//!   its ops apply to whatever holds the name. Decoded through the strict
 //!   `shamir_types::codecs::basic::postcard::from_bytes`, which refuses an
 //!   input over [`WAL_V2_MAX_BODY_BYTES`], a truncated body and a body with
 //!   bytes the value did not consume.
@@ -52,11 +55,15 @@ use crate::event_header::WalEventHeader;
 pub const WAL_V2_MAGIC: [u8; 4] = *b"WAL2";
 /// Current version written by `encode`: a postcard body.
 ///
-/// Bumped from 3 to 4 by the bincode-to-postcard migration. Version 3 carried
+/// Bumped from 4 to 5 by [`WalOpV2::TableIncarnation`]; the body layout is
+/// otherwise unchanged. Bumped from 3 to 4 by the bincode-to-postcard migration. Version 3 carried
 /// the journal-event header (`event`, S5c-X I1), version 2 carried
 /// `interner_delta` (Stage A2), version 1 predates `commit_version` — all
 /// three had a bincode body and are refused (see the module docs).
-pub const WAL_V2_VERSION: u8 = 4;
+pub const WAL_V2_VERSION: u8 = 5;
+
+/// Oldest version still decoded: the postcard body without table incarnations.
+pub(crate) const WAL_V2_VERSION_NAME_ONLY: u8 = 4;
 
 /// Highest body version that used bincode. Every entry at or below this
 /// version is refused with [`WAL_OLD_FORMAT_REFUSAL`] instead of decoded.
@@ -147,9 +154,42 @@ pub enum WalOpV2 {
     /// Net counter delta to apply (e.g. +N for batch insert, -K for
     /// batch delete). Per (interned) table id.
     CounterDelta { table_id_interned: u64, delta: i64 },
+
+    /// Which table of this name the entry's ops for `table_id_interned` were
+    /// written against. A table of the same name created later must not
+    /// receive them. Appended last: postcard numbers variants by position.
+    TableIncarnation {
+        table_id_interned: u64,
+        incarnation: RecordId,
+    },
 }
 
 impl WalOpV2 {
+    /// The table this op belongs to; `None` for a repo-wide op.
+    pub fn table_token(&self) -> Option<u64> {
+        match self {
+            Self::Put {
+                table_id_interned, ..
+            }
+            | Self::Delete {
+                table_id_interned, ..
+            }
+            | Self::IndexPut {
+                table_id_interned, ..
+            }
+            | Self::IndexDel {
+                table_id_interned, ..
+            }
+            | Self::CounterDelta {
+                table_id_interned, ..
+            }
+            | Self::TableIncarnation {
+                table_id_interned, ..
+            } => Some(*table_id_interned),
+            Self::InternerOverlayMerge { .. } => None,
+        }
+    }
+
     /// Exact postcard length of this operation in a `WalEntryV2::ops` vector.
     pub fn encoded_len(&self) -> usize {
         postcard::to_stdvec(self)
@@ -319,9 +359,13 @@ impl WalEntryV2 {
         Ok(out)
     }
 
+    fn decodes(version: u8) -> bool {
+        version == WAL_V2_VERSION || version == WAL_V2_VERSION_NAME_ONLY
+    }
+
     /// Validate only `[magic][version]`; the body is not inspected.
     ///
-    /// A version this build does not write is refused here too, so an
+    /// A version this build does not decode is refused here too, so an
     /// old-format payload is rejected by the append path (which validates the
     /// header before sequencing or touching the file) instead of being written
     /// as a frame replay would later hard-fail on.
@@ -335,7 +379,7 @@ impl WalEntryV2 {
                 )))
             }
         };
-        if version == WAL_V2_VERSION {
+        if Self::decodes(version) {
             Ok(())
         } else {
             Err(version_refusal("wal_v2 header", version))
@@ -354,7 +398,7 @@ impl WalEntryV2 {
 
     /// Decode from `[magic][version][postcard body]`.
     ///
-    /// Only [`WAL_V2_VERSION`] is decoded. A version 1-3 frame (bincode body)
+    /// Versions 4 and [`WAL_V2_VERSION`] are decoded. A version 1-3 frame (bincode body)
     /// answers the typed [`WAL_OLD_FORMAT_REFUSAL`] error naming the version;
     /// any other version is an unsupported-version decode error. The body is
     /// decoded strictly: it must be at most [`WAL_V2_MAX_BODY_BYTES`], must not
@@ -363,10 +407,10 @@ impl WalEntryV2 {
     pub fn decode(bytes: &[u8]) -> DbResult<Self> {
         let version = frame_version(bytes)
             .map_err(|problem| DbError::Codec(format!("wal_v2 decode: {}", problem.message())))?;
-        if version != WAL_V2_VERSION {
+        if !Self::decodes(version) {
             return Err(version_refusal("wal_v2 decode", version));
         }
         from_bytes::<Self>(&bytes[5..], WAL_V2_MAX_BODY_BYTES)
-            .map_err(|e| DbError::Codec(format!("wal_v2 decode v{WAL_V2_VERSION}: {e}")))
+            .map_err(|e| DbError::Codec(format!("wal_v2 decode v{version}: {e}")))
     }
 }

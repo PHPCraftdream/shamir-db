@@ -308,6 +308,12 @@ impl ShamirAdminExecutor {
             code: None,
         };
         let path = ResourcePath::table(&op.db, &op.repo, &op.table);
+        let repo_of = || {
+            self.shamir
+                .get_db(&op.db)
+                .and_then(|db| db.get_repo(&op.repo))
+        };
+        let held = NameHeld::observe(&self.actor, repo_of(), &op.table);
         let _reservation = if reserve_target {
             self.authorize_admin_binding_target_write(
                 explicit_migration_target(batch_op),
@@ -323,15 +329,16 @@ impl ShamirAdminExecutor {
                 .map_err(|error| BatchError::query_coded("", "access_denied", error.to_string()))?;
             None
         };
+        // The write below is by name: it must still be the authorized table.
+        let control = self.shamir.lock_replication_control().await;
+        held.require(repo_of(), &op.table)?;
         on_heap(|| {
-            self.shamir.bind_validator_as(
-                &op.db,
-                &op.repo,
-                &op.table,
+            self.shamir.bind_validator_locked(
+                (op.db.as_str(), op.repo.as_str(), op.table.as_str()),
                 &op.bind_validator,
                 op.ops.clone(),
                 op.priority,
-                self.actor.clone(),
+                &control,
             )
         })
         .await
@@ -364,6 +371,12 @@ impl ShamirAdminExecutor {
             code: None,
         };
         let path = ResourcePath::table(&op.db, &op.repo, &op.table);
+        let repo_of = || {
+            self.shamir
+                .get_db(&op.db)
+                .and_then(|db| db.get_repo(&op.repo))
+        };
+        let held = NameHeld::observe(&self.actor, repo_of(), &op.table);
         let _reservation = if reserve_target {
             self.authorize_admin_binding_target_write(
                 explicit_migration_target(batch_op),
@@ -379,13 +392,15 @@ impl ShamirAdminExecutor {
                 .map_err(|error| BatchError::query_coded("", "access_denied", error.to_string()))?;
             None
         };
+        let control = self.shamir.lock_replication_control().await;
+        held.require(repo_of(), &op.table)?;
         let removed = on_heap(|| {
-            self.shamir.unbind_validator_as(
+            self.shamir.unbind_validator_locked(
                 &op.db,
                 &op.repo,
                 &op.table,
                 &op.unbind_validator,
-                self.actor.clone(),
+                &control,
             )
         })
         .await

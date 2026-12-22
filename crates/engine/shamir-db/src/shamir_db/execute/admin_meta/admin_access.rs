@@ -1,6 +1,6 @@
 //! Admin handlers: Chmod, Chown, Chgrp, CreateGroup, DropGroup, RenameGroup, AddGroupMember, RemoveGroupMember, AccessTree.
 
-use crate::access::{Action, Actor, ResourcePath};
+use crate::access::{Action, Actor, ResourceMeta, ResourcePath};
 use crate::query::batch::{BatchError, BatchOp};
 use crate::query::read::QueryResult;
 use crate::types::value::QueryValue;
@@ -277,6 +277,42 @@ impl ShamirAdminExecutor {
 }
 
 impl ShamirAdminExecutor {
+    /// Apply `change` to the metadata of a catalogued resource. The control
+    /// lock is held across the ACL check, the read and the write, so no drop or
+    /// rename hands the name to another resource in between. Function metadata
+    /// has its own lock and is not changed here.
+    async fn change_resource_meta(
+        &self,
+        path: &ResourcePath,
+        change: impl FnOnce(&mut ResourceMeta) + Send,
+    ) -> Result<(), BatchError> {
+        let err = |message: String| BatchError::QueryError {
+            alias: String::new(),
+            message,
+            code: None,
+        };
+        let control = self.shamir.lock_replication_control().await;
+        self.shamir
+            .authorize_access(&self.actor, path, Action::Manage)
+            .await
+            .map_err(|e| BatchError::query_coded("", "access_denied", e.to_string()))?;
+        let mut meta = self
+            .shamir
+            .resource_meta(path)
+            .await
+            .map_err(|e| err(e.to_string()))?;
+        change(&mut meta);
+        match path {
+            ResourcePath::Table { db, store, table } => {
+                self.shamir
+                    .set_table_resource_meta_locked(db, store, table, &meta, &control)
+                    .await
+            }
+            _ => self.shamir.set_resource_meta(path, &meta).await,
+        }
+        .map_err(|e| err(e.to_string()))
+    }
+
     pub(super) async fn handle_chmod(
         &self,
         op: &crate::query::admin::ChmodOp,
@@ -325,16 +361,8 @@ impl ShamirAdminExecutor {
                 )
                 .await?;
         } else {
-            let mut meta = self
-                .shamir
-                .resource_meta(&path)
-                .await
-                .map_err(|e| err(e.to_string()))?;
-            meta.mode = op.mode;
-            self.shamir
-                .set_resource_meta(&path, &meta)
-                .await
-                .map_err(|e| err(e.to_string()))?;
+            self.change_resource_meta(&path, |meta| meta.mode = op.mode)
+                .await?;
         }
         admin_typed_result(TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(
             ChmodAckReceipt {
@@ -433,16 +461,9 @@ impl ShamirAdminExecutor {
                 )
                 .await?;
         } else {
-            let mut meta = self
-                .shamir
-                .resource_meta(&path)
-                .await
-                .map_err(|e| err(e.to_string()))?;
-            meta.owner = Actor::from_owner_id(op.owner);
-            self.shamir
-                .set_resource_meta(&path, &meta)
-                .await
-                .map_err(|e| err(e.to_string()))?;
+            let owner = Actor::from_owner_id(op.owner);
+            self.change_resource_meta(&path, |meta| meta.owner = owner)
+                .await?;
         }
         admin_typed_result(TypedReplyDto::AccessAck(AccessAckReceipt::Chown(
             ChownAckReceipt {
@@ -516,16 +537,8 @@ impl ShamirAdminExecutor {
                 )
                 .await?;
         } else {
-            let mut meta = self
-                .shamir
-                .resource_meta(&path)
-                .await
-                .map_err(|e| err(e.to_string()))?;
-            meta.group = op.group;
-            self.shamir
-                .set_resource_meta(&path, &meta)
-                .await
-                .map_err(|e| err(e.to_string()))?;
+            self.change_resource_meta(&path, |meta| meta.group = op.group)
+                .await?;
         }
         admin_typed_result(TypedReplyDto::AccessAck(AccessAckReceipt::Chgrp(
             ChgrpAckReceipt {

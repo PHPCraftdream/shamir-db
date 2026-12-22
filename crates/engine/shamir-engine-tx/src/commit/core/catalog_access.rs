@@ -8,8 +8,11 @@ use crate::table::fk_reverse_cache::FkReverseCache;
 use crate::table::table_manager::table_token_for;
 use crate::table::{table_store_names, TableManager};
 use crate::tx::commit::cold_open::{ColdOpenRegistration, ColdOpenTasks};
+use shamir_collections::TFxSet;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{fully_unwrap_store, Repo as _, Store};
+use shamir_types::types::record_id::RecordId;
+use shamir_wal::{WalEntryV2, WalOpV2};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -80,6 +83,39 @@ impl RepoCore {
                 .map(Some),
             None => Ok(None),
         }
+    }
+
+    /// The incarnation of the table holding `name`, if it has one.
+    pub fn table_incarnation(&self, name: &str) -> Option<RecordId> {
+        self.catalog.table_incarnation(name)
+    }
+
+    /// Whether `token` now names another table than the one written under
+    /// `recorded`. A token naming no table is not replaced: resolving it
+    /// finds nothing. A replaced incarnation never comes back, so ask after
+    /// resolving the write target.
+    pub fn table_replaced(&self, token: u64, recorded: RecordId) -> bool {
+        self.catalog.token_name_for(token).is_some_and(|name| {
+            self.catalog.has_table(&name) && self.catalog.table_incarnation(&name) != Some(recorded)
+        })
+    }
+
+    /// The tables of `entry` that were replaced since it was written. An
+    /// entry that records no incarnation (version 4) names none.
+    pub fn replaced_tables(&self, entry: &WalEntryV2) -> TFxSet<u64> {
+        entry
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                WalOpV2::TableIncarnation {
+                    table_id_interned,
+                    incarnation,
+                } => self
+                    .table_replaced(*table_id_interned, *incarnation)
+                    .then_some(*table_id_interned),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Catalogue read; see `TableCatalog`.

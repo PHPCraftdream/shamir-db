@@ -4,9 +4,13 @@
 pub mod clean_horizon;
 pub mod cold_reconcile;
 mod index_scope;
+mod interner_delta;
+mod staged_incarnations;
 mod v2;
 
 pub use index_scope::is_supported_posting_key;
+pub(crate) use interner_delta::apply_interner_delta;
+pub(crate) use staged_incarnations::StagedIncarnations;
 pub use v2::recover_inflight_v2_strict;
 #[cfg(all(debug_assertions, any(test, feature = "test-util")))]
 pub use v2::FAIL_HISTORY_SEED_TX_ID;

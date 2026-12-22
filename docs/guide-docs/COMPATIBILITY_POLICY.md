@@ -21,7 +21,7 @@ The code has component-level markers, not one universal compatibility guarantee.
 
 | Format | Current observed behavior | Evidence |
 |---|---|---|
-| WAL entry | Writes magic `WAL2`, version 3; decoder accepts versions 1, 2 and 3; unknown versions fail. Body uses bincode. | `crates/storage/shamir-wal/src/entry/wal_entry_v2.rs:32–45,270–339` |
+| WAL entry | Writes magic `WAL2`, version 5 (a postcard body that records which table incarnation the ops belong to); decoder accepts versions 4 and 5. A version 4 entry records no incarnation, so it applies by table name. Versions 1-3 (bincode) are refused by name; unknown versions fail. A version 4 server refuses a version 5 entry, so a downgrade needs an empty journal. | `crates/storage/shamir-wal/src/entry/wal_entry_v2.rs` |
 | WAL segment sidecar | Writes `WMT3`; valid `WMT2` is recognized as a legacy sealed segment, but lacks the pin state and requires replay. | `crates/storage/shamir-wal/src/entry/segment_meta.rs:52–65,117–145` |
 | Data-directory epoch | `BASE_FORMAT_EPOCH = 1`, `CURRENT_FORMAT_EPOCH = 1`; migration module registry is empty. | `crates/server/shamir-sync/src/format_stamp/model/epochs.rs:1–8`; `.../format_stamp/migration/registry.rs:1–6` |
 | Offline backup manifest | Offline writer emits format version 1; decoder accepts versions 1 and 2. Version 2 includes optional `format_epoch` fields. | Writer `crates/server/shamir-sync/src/sync/durability/backup/offline.rs:514–527,335–336`; decoder and v2 fields `.../backup/online/manifest.rs:115–128,137–147` |
