@@ -30,8 +30,8 @@ export type EventName = 'put' | 'delete' | 'any';
 
 /** User-friendly subscription source config. */
 export interface SubscribeSource {
-  /** Repository name. */
-  store: string;
+  /** Repository name; `'main'` when left out. */
+  store?: string;
   /** Table name. */
   table: string;
   /** Filter — callback receiving the filter namespace, or a literal Filter. */
@@ -119,7 +119,7 @@ export function subscribe(
 
   const wireSources: SubscriptionSource[] = arr.map((src) => {
     const ws: SubscriptionSource = {
-      table: resolveTableRef(src.store, src.table),
+      table: resolveTableRef(src.store ?? 'main', src.table),
     };
     const f = resolveFilter(src.where);
     if (f) ws.filter = f;

@@ -167,7 +167,7 @@ module.exports = async function ({ test, assert, assertEq, assertThrows, fixture
     assert(m.caPem.includes('BEGIN CERTIFICATE'), 'caPem must be a PEM certificate');
     assert(m.ipcAddr.length > 0, 'ipc address must be set');
     assertEq(m.browserOrigin, 'https://shamir.test');
-    assertEq(Object.keys(m.ports).sort().join(','), 'browser,plain,tcp,ws');
+    assertEq(Object.keys(m.ports).sort().join(','), 'browser,plain,rest,tcp,ws');
   });
 
   // ─── connectWs ─────────────────────────────────────────────────────────

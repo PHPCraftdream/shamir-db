@@ -191,3 +191,83 @@ async fn a_resumed_step_that_is_refused_ends_the_run_too() {
     assert!(!history.in_doubt);
     assert!(!db.schema_migration_in_doubt("testdb"));
 }
+
+/// A corrected body cut short while it records what the refused run had done:
+/// the resume does not run the rest of those operations as new ones.
+#[tokio::test]
+async fn a_resume_remembers_every_operation_of_the_refused_run() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    let scope = field_scope(&db, "testdb", "main", &["name"]).await;
+    let resolver = scope.resolver.as_ref();
+    duplicates(&db, resolver).await;
+    let steps = |unique: bool| {
+        let index = ddl::create_index("by_name", "people").field("name");
+        let index = if unique { index.unique() } else { index };
+        body(vec![
+            ddl::create_table("first").build(),
+            ddl::create_table("second").build(),
+            index.build(resolver).expect("index"),
+        ])
+    };
+    let submitted = submission_with_fields(&steps(true), "main", resolver, &["name"]);
+    run_apply(
+        &db,
+        apply_request(&target, empty_predecessor(), 0, submitted),
+    )
+    .await
+    .expect_err("a unique index over duplicates is refused");
+
+    let corrected = steps(false);
+    let submitted = submission_with_fields(&corrected, "main", resolver, &["name"]);
+    let store = db.system_store();
+    let history = store.read_schema_migration_history(target).await.unwrap();
+    let recorded = history.refused.expect("a refused run").completed;
+    assert_eq!(recorded.len(), 2);
+    let generation = store
+        .acquire_schema_migration_fence(
+            target,
+            2,
+            corrected.metadata.clone(),
+            corrected.clone(),
+            submitted.checksum,
+            false,
+            &context(),
+        )
+        .await
+        .unwrap();
+    for (kind, evidence) in [
+        (JournalEventKind::OperationIntent, recorded[0].clone()),
+        (
+            JournalEventKind::OperationComplete,
+            Some("table present".to_string()),
+        ),
+    ] {
+        store
+            .append_schema_migration_event(
+                target,
+                generation,
+                corrected.metadata.clone(),
+                submitted.checksum,
+                SchemaMigrationStep {
+                    kind,
+                    operation_index: Some(0),
+                    evidence,
+                },
+                &context(),
+            )
+            .await
+            .unwrap();
+    }
+
+    let applied = run_apply(
+        &db,
+        apply_request(&target, empty_predecessor(), generation, submitted),
+    )
+    .await
+    .expect("the second table is not created again");
+
+    assert_eq!(str_field(&applied, "status"), "applied");
+    let instance = db.get_db("testdb").unwrap();
+    assert!(instance.has_table("main", "first") && instance.has_table("main", "second"));
+}

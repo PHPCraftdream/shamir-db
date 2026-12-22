@@ -59,7 +59,7 @@ const BEFORE_ANY_OP: ReadonlySet<string> = new Set([
 
 /** The same, unless the batch holds a schema migration, which gives them itself. */
 const BEFORE_ANY_OP_WITHOUT_MIGRATION: ReadonlySet<string> = new Set([
-  'permission_denied', 'hmac_required', 'hmac_mismatch', 'schema_migration_in_progress',
+  'permission_denied', 'hmac_required', 'hmac_mismatch',
 ]);
 
 /** Refusal codes also given after the operations ran. */
@@ -93,24 +93,38 @@ function writesOutsideTransaction(entry: Rec): boolean {
 function allOrNothing(batch: unknown): boolean {
   if (!isRec(batch)) return false;
   if (batch['transactional'] === true) return !someEntry(batch, writesOutsideTransaction);
+  return singleOperation(batch, false);
+}
+
+/**
+ * Whether `batch` is one operation that applies as a whole. Inside a
+ * transaction a sub-batch's own `transactional` flag adds nothing.
+ */
+function singleOperation(batch: unknown, inTx: boolean): boolean {
   const entries = entriesOf(batch);
   const [only] = entries;
   if (entries.length !== 1 || only === undefined) return false;
-  if ('batch' in only) return allOrNothing(only['batch']);
+  if ('batch' in only) return inTx ? singleOperation(only['batch'], true) : allOrNothing(only['batch']);
   return !['for_each', 'call', 'application_schema'].some((key) => key in only);
 }
 
 /** Whether a write may be behind the refusal `code` of `request`. */
 function mayHaveWritten(request: Rec, code: string, reply: Rec): boolean {
-  // A transaction's batch only stages: its commit is a request of its own.
-  if (request['op'] !== 'execute' || isRepeatable(request)) return false;
-  if (AFTER_OPS.has(code)) return true;
+  const inTx = request['op'] === 'tx_execute';
+  if ((!inTx && request['op'] !== 'execute') || isRepeatable(request)) return false;
   const batch = request['batch'];
-  if (allOrNothing(batch) || BEFORE_ANY_OP.has(code)) return false;
+  // The data operations of a transaction only stage, its commit is a request of
+  // its own; administrative writes commit at once.
+  const administers = someEntry(batch, writesOutsideTransaction);
+  if (inTx && !administers) return false;
+  if (AFTER_OPS.has(code)) return true;
+  if ((inTx ? singleOperation(batch, true) : allOrNothing(batch)) || BEFORE_ANY_OP.has(code)) return false;
   // Only the static scope check names the operation it refused.
   if (code === 'unknown_repo_scope' && Array.isArray(reply['op_trace'])) return false;
-  return !(BEFORE_ANY_OP_WITHOUT_MIGRATION.has(code)
-    && !someEntry(batch, (entry) => 'application_schema' in entry));
+  const migrates = someEntry(batch, (entry) => 'application_schema' in entry);
+  // Also given in turn to an administrative write.
+  if (code === 'schema_migration_in_progress') return migrates || administers;
+  return !(BEFORE_ANY_OP_WITHOUT_MIGRATION.has(code) && !migrates);
 }
 
 /**

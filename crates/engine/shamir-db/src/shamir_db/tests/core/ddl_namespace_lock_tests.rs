@@ -217,12 +217,12 @@ async fn rv_db_30ac7f3a_rename_fails_closed_on_malformed_sibling_schema() {
     assert!(!instance.has_table("repo", "renamed"));
 }
 
-#[tokio::test]
-async fn rv_db_72e8717c_rename_reads_table_catalogue_once_for_many_siblings() {
+/// Catalogue reads of one rename in a repository with so many other tables.
+async fn rename_catalogue_reads(siblings: usize) -> usize {
     let db = fixture().await;
     db.create_db("testdb").await.unwrap();
     let mut config = RepoConfig::new("repo", BoxRepoFactory::in_memory());
-    for index in 0..8 {
+    for index in 0..siblings {
         config = config.add_table(TableConfig::new(format!("sibling-{index}")));
     }
     config = config.add_table(TableConfig::new("target"));
@@ -238,7 +238,14 @@ async fn rv_db_72e8717c_rename_reads_table_catalogue_once_for_many_siblings() {
     db.rename_table("testdb", "repo", "target", "renamed")
         .await
         .unwrap();
-    assert_eq!(store.table_catalogue_read_count(), 2);
+    store.table_catalogue_read_count()
+}
+
+#[tokio::test]
+async fn rv_db_72e8717c_rename_reads_table_catalogue_once_for_many_siblings() {
+    let many = rename_catalogue_reads(16).await;
+    assert_eq!(rename_catalogue_reads(1).await, many);
+    assert!(many <= 8, "{many} catalogue reads");
 }
 
 #[tokio::test]
