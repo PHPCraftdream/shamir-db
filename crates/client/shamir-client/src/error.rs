@@ -516,12 +516,8 @@ pub(crate) fn decode_strict<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Clie
 
 pub(crate) fn reply_decode_refusal(error: ReplyDecodeError) -> ClientError {
     match error {
-        ReplyDecodeError::Raw(error) => {
-            refuse_decode(&format!("strict decode refused: {error}"))
-        }
-        ReplyDecodeError::NotNumeric => refuse_decode(
-            "strict decode refused: DbResponse `kind` tag must be a string (numeric variant index is out of contract)",
-        ),
+        ReplyDecodeError::Raw(error) => refuse_decode(&format!("strict decode refused: {error}")),
+        error @ ReplyDecodeError::NotNumeric => refuse_decode(&error.to_string()),
         ReplyDecodeError::NumericDecode(error) => {
             ClientError::Decode(rmp_serde::decode::Error::Syntax(error.to_string()))
         }

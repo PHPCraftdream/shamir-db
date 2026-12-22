@@ -13,6 +13,7 @@ use crate::types::value::QueryValue;
 use crate::{DbError, DbResult, ShamirDb};
 use serde::de::DeserializeOwned;
 use shamir_query_types::admin::ReplScope;
+use shamir_types::codecs::basic::from_query_value;
 
 /// One blocking subscription row, materialised while the binding guard
 /// scans the catalogue so ONE typed error can name them ALL (round 5 B4).
@@ -102,8 +103,7 @@ fn decode_row<T: DeserializeOwned>(
     let value = row
         .get(field)
         .ok_or_else(|| invalid("missing".to_string()))?;
-    let bytes = rmp_serde::to_vec_named(value).map_err(|e| invalid(e.to_string()))?;
-    let decoded = rmp_serde::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
+    let decoded = from_query_value(value).map_err(|e| invalid(e.to_string()))?;
     Ok((name, decoded))
 }
 

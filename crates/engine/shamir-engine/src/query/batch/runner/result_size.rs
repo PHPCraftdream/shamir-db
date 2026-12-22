@@ -7,6 +7,7 @@ use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::TypedReplyDto;
 use shamir_query_types::write::DVal;
+use shamir_types::codecs::basic::to_query_value;
 use shamir_types::types::common::TMap;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
@@ -101,8 +102,7 @@ impl ResultSize {
     /// surface as an undercharge, which the typed-reply byte-budget oracle
     /// refuses by asserting the charge covers the record's encoded length.
     pub(in crate::query::batch) fn typed_reply(reply: &TypedReplyDto) -> u64 {
-        let payload = crate::query::batch::query_value_serializer::to_query_value(reply)
-            .unwrap_or(QueryValue::Null);
+        let payload = to_query_value(reply).unwrap_or(QueryValue::Null);
         ValueBytes::row_bytes(&payload)
     }
 

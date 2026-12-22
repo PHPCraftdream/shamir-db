@@ -255,7 +255,7 @@ describe('native numeric-only client (public ShamirClient path)', () => {
         execution_time_us: 1,
       },
     }));
-    await expect(pending).rejects.toThrow(/named reply to a numeric request/i);
+    await expect(pending).rejects.toThrow(/the reply is not keyed by numeric field ids/);
     await client.close();
   });
 

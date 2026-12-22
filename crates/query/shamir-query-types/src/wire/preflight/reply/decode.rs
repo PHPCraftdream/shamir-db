@@ -24,9 +24,9 @@ impl fmt::Display for ReplyDecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ReplyDecodeError::Raw(error) => write!(f, "strict decode refused: {error}"),
-            ReplyDecodeError::NotNumeric => {
-                f.write_str("strict decode refused: named reply; only numeric replies are accepted")
-            }
+            ReplyDecodeError::NotNumeric => f.write_str(
+                "strict decode refused: the reply is keyed by text, not by numeric field ids",
+            ),
             ReplyDecodeError::NumericDecode(error) => {
                 write!(f, "numeric reply failed strict decode: {error}")
             }

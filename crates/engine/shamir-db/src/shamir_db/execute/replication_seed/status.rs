@@ -48,7 +48,7 @@ impl ShamirDb {
                     DbError::Internal(
                         "replication status: the catalogue fallback record is not \
                          representable in the numeric form (unmodelled key or unshaped \
-                         leaf); the named projection must be used for this record"
+                         leaf)"
                             .to_owned(),
                     )
                 })?;

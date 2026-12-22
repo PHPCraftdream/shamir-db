@@ -490,7 +490,7 @@ async fn unknown_receipt_field_fails_closed_without_echo() {
         .expect_err("fail closed");
     assert_eq!(
         error.to_string(),
-        "decode: strict decode refused: DbResponse `kind` tag must be a string (numeric variant index is out of contract)"
+        "decode: strict decode refused: the reply is keyed by text, not by numeric field ids"
     );
     assert!(!format!("{error:?}").contains("/srv/private/out"));
     bound(peer).await.expect("peer task");
@@ -754,7 +754,7 @@ async fn named_export_still_accepts_legacy_direct_receipt_map() {
         .expect_err("the retired named direct receipt map must be refused");
     assert_eq!(
         error.to_string(),
-        "decode: strict decode refused: DbResponse `kind` tag must be a string (numeric variant index is out of contract)"
+        "decode: strict decode refused: the reply is keyed by text, not by numeric field ids"
     );
     bound(peer).await.expect("peer task");
 }

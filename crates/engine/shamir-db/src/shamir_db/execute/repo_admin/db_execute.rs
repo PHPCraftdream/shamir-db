@@ -20,10 +20,9 @@ use super::scope_pin::{NamePins, PinnedRepos};
 use super::table_resolver::DbTableResolver;
 
 /// Per-request admin execution options (S8): the server-owned resource
-/// policy, the optional repo-durability observer, the optional cancellation
-/// handle and the immutable admin reply-codec selection travel as ONE small
-/// immutable value, so the network entry points stay within the argument
-/// budget; the embedded chain builds it with the Named codec.
+/// policy, the optional repo-durability observer and the optional cancellation
+/// handle travel as ONE small immutable value, so the network entry points
+/// stay within the argument budget.
 pub struct AdminExecOptions {
     /// The server-owned resource policy.
     pub policy: ExecPolicy,
@@ -31,10 +30,6 @@ pub struct AdminExecOptions {
     pub repo_admin_observer: Option<Arc<dyn RepoAdminObserver>>,
     /// Disconnect/cancellation handle.
     pub cancel: Option<Arc<CancelHandle>>,
-    /// The immutable admin reply-codec selection (Named is the historical
-    /// byte-for-byte behaviour; Numeric makes ONLY the authorized
-    /// `replication_status` arm emit the typed reply-record ID 8).
-    pub admin_codec: crate::AdminReplyCodec,
 }
 
 impl ShamirDb {
@@ -105,10 +100,6 @@ impl ShamirDb {
     }
 
     /// Execute with a resource policy, optional observer and optional cancellation.
-    ///
-    /// Public embedded default: the admin reply codec stays [`AdminReplyCodec::Named`] —
-    /// the historical Direct-record behaviour, byte-for-byte. The numeric
-    /// (reply-record ID 8) selection rides the `*_and_codec` entry below.
     pub async fn execute_with_policy_and_repo_observer_and_cancel(
         &self,
         actor: Actor,
@@ -122,18 +113,11 @@ impl ShamirDb {
             policy,
             repo_admin_observer,
             cancel,
-            admin_codec: crate::AdminReplyCodec::Named,
         };
         on_heap(|| self.execute_with_admin_options(actor, db_name, request, options)).await
     }
 
-    /// Execute with the ADDITIVE admin reply-codec selection (S8, network
-    /// entry): the per-request [`AdminExecOptions`] carry the policy, the
-    /// observer, the cancellation handle and the immutable
-    /// [`AdminReplyCodec`]. `Named` (the default of every other entry
-    /// point) is byte-identical to the historical behaviour; `Numeric`
-    /// makes ONLY the authorized `replication_status` arm emit the typed
-    /// reply-record ID 8.
+    /// Execute with per-request [`AdminExecOptions`] (the network entry).
     pub async fn execute_with_admin_options(
         &self,
         actor: Actor,
@@ -207,18 +191,8 @@ impl ShamirDb {
             db_name: db_name.to_string(),
             pinned,
         };
-        let response = match options.admin_codec {
-            crate::AdminReplyCodec::Named => {
-                on_heap(|| execute_batch(auth, &resolver, Some(&admin), Some(&invoker))).await?
-            }
-            crate::AdminReplyCodec::Numeric => {
-                let wrapped = super::admin_replication::StatusCodecAdminExecutor::new(
-                    admin,
-                    options.admin_codec,
-                );
-                on_heap(|| execute_batch(auth, &resolver, Some(&wrapped), Some(&invoker))).await?
-            }
-        };
+        let response =
+            on_heap(|| execute_batch(auth, &resolver, Some(&admin), Some(&invoker))).await?;
 
         Ok(response)
     }

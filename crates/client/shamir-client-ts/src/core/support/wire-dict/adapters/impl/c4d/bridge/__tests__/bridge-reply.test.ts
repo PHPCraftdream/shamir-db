@@ -125,7 +125,7 @@ describe('numeric dial bridge: reply projection', () => {
 
   it('a_named_body_is_refused_fail_closed', () => {
     const named = bytesOf({ entries: [{ key: 'kind', value: 'batch' }] });
-    expect(() => decodeDbReply(named, undefined)).toThrow(/named reply to a numeric request is refused/);
+    expect(() => decodeDbReply(named, undefined)).toThrow(/the reply is not keyed by numeric field ids/);
   });
 
   it('records_and_value_project_to_public_data', () => {

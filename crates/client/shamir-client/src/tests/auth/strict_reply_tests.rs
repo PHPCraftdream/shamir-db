@@ -247,7 +247,10 @@ fn reply_consumption_depth_and_kind_refusals_are_typed() {
         Err(ClientError::Decode(error)) => error,
         other => panic!("expected typed kind refusal, got {other:?}"),
     };
-    assert!(error.to_string().contains("kind` tag must be a string"));
+    assert_eq!(
+        error.to_string(),
+        "strict decode refused: the reply is keyed by text, not by numeric field ids"
+    );
 
     assert!(matches!(
         shamir_query_types::wire::preflight::decode_db_response(&[0x81, 0x63, 0xc0]),

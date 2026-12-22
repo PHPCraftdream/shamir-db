@@ -5,6 +5,7 @@ use shamir_db::engine::repo::{SeedInstallState, SeedReceipt};
 use shamir_db::{ResumeProbe, SeedRefusal, ShamirDb};
 use shamir_query_types::admin::CreatePublicationOp;
 use shamir_query_types::wire::repl::ReplResponse;
+use shamir_types::codecs::basic::from_query_value;
 
 use crate::replication::error::ReplError;
 use crate::replication::supervisor::{ReplSourceFactory, Subscription};
@@ -143,11 +144,9 @@ pub(crate) async fn publications(home: &ShamirDb) -> Result<Vec<CreatePublicatio
         let name = row["name"]
             .as_str()
             .ok_or(ReplError::Seed(SeedRefusal::WrongPublication))?;
-        let bytes = rmp_serde::to_vec_named(&row["scopes"])
-            .map_err(|e| ReplError::Transport(e.to_string()))?;
         publications.push(CreatePublicationOp {
             create_publication: name.into(),
-            scopes: rmp_serde::from_slice(&bytes)
+            scopes: from_query_value(&row["scopes"])
                 .map_err(|e| ReplError::Transport(e.to_string()))?,
         });
     }
