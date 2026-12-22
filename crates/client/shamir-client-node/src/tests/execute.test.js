@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const Module = require('node:module');
+const { pathToFileURL } = require('node:url');
 const { decode, encode } = require('@msgpack/msgpack');
 
 function golden(file) {
@@ -41,6 +42,15 @@ const faultReply = code => Buffer.from([0x81, 0x0e, 0x81, 0x00, code]);
 let script = [];
 let sent = [];
 let restFailure;
+// Frames `nextPush` hands out, and the subscription calls made.
+let pushes = [];
+let subscriptionCalls = [];
+function replay(what) {
+  const next = script.shift();
+  assert.ok(next !== undefined, `unexpected native ${what}`);
+  if (next instanceof Error) throw next;
+  return Buffer.from(typeof next === 'string' ? replies.get(next) : next);
+}
 class NativeClient {
   static async connect() { return new NativeClient(); }
   async reconnect() { return new NativeClient(); }
@@ -56,10 +66,20 @@ class NativeClient {
   async execute(db, bytes) {
     assertNumericKeys(bytes);
     sent.push({ db, bytes });
-    const next = script.shift();
-    assert.ok(next !== undefined, 'unexpected native execute');
-    return Buffer.from(typeof next === 'string' ? replies.get(next) : next);
+    return replay('execute');
   }
+  async request(bytes) {
+    assertNumericKeys(bytes);
+    sent.push({ bytes });
+    return replay('request');
+  }
+  async cancelTx() { return replay('cancelTx'); }
+  recordIdBytes() { return Buffer.alloc(16, 9); }
+  authKeyEnrollmentTranscript(...args) { return args; }
+  hmacTagHex(canonical) { return canonical.toString('hex'); }
+  openSubscription(id) { subscriptionCalls.push(['open', id]); }
+  async nextPush() { return pushes.shift() ?? null; }
+  closeSubscription(id) { subscriptionCalls.push(['close', id]); }
 }
 
 const load = Module._load;
@@ -77,6 +97,8 @@ try {
 function start(...names) {
   script = names;
   sent = [];
+  pushes = [];
+  subscriptionCalls = [];
   return new wrapper.ShamirClient();
 }
 
@@ -277,7 +299,8 @@ test('without @shamir/client the package works and execute says what to install'
     fs.writeFileSync(path.join(root, file), text);
   };
   try {
-    for (const file of ['js/wrapper.js', 'package.json']) {
+    const sources = fs.readdirSync(path.join(__dirname, '../../js')).map(file => `js/${file}`);
+    for (const file of [...sources, 'package.json']) {
       write(file, fs.readFileSync(path.join(__dirname, '../..', file)));
     }
     write('native/index.js', 'exports.ShamirClient = class {\n  async ping() {}\n' +
@@ -296,4 +319,143 @@ test('without @shamir/client the package works and execute says what to install'
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+// Replies of the whole-request roots, written by the TypeScript codec from the
+// rows the Rust side committed.
+const dist = file => import(pathToFileURL(path.join(__dirname, '../../../shamir-client-ts/dist/core', file)).href);
+async function codec() {
+  const response = await dist('support/wire-dict/root/response.js');
+  const request = await dist('support/wire-dict/root/request.js');
+  const push = await dist('support/wire-dict/adapters/impl/c4k/subscription/data.js');
+  const row = response.decodeDbResponse(replies.get('quickstart_row')).response;
+  const [result] = Object.values(row.results);
+  return {
+    reply: value => Buffer.from(response.encodeDbResponse(value)),
+    decodeRequest: bytes => request.decodeDbRequest(bytes),
+    pushData: value => Buffer.from(push.encodeSubscriptionData(value)),
+    batch: row,
+    result,
+    record: result.records[0],
+  };
+}
+const ROW = { _id: ID1, id: 'a', min: 1 };
+const byId = async () => {
+  const { Query, filter } = await builders();
+  return Query.from('items').where(filter.eq('id', 'a'));
+};
+
+test('a transaction lowers its batches, names the rows and ends once', async () => {
+  const { Batch } = await builders();
+  const { reply, batch, decodeRequest } = await codec();
+  const client = start(
+    reply({ kind: 'tx_opened', tx_handle: 5n, snapshot_version: 9n, isolation: 'snapshot' }),
+    'dump_named',
+    reply({ kind: 'tx_batch', response: batch }),
+    reply({ kind: 'tx_rolled_back', tx_handle: 5n }),
+  );
+  const tx = await client.txBegin('shop', 'main', 'serializable');
+  assert.deepStrictEqual(tx, { tx_handle: 5, snapshot_version: 9, isolation: 'snapshot' });
+  const inside = await client.txExecute('shop', tx.tx_handle, Batch.create('r').add('r', await byId()).build());
+  assert.deepStrictEqual(inside.results.r.records, [ROW]);
+  await client.txRollback('shop', tx.tx_handle);
+  assert.deepEqual(sent.map(s => s.db), [undefined, 'shop', undefined, undefined]);
+  assert.deepEqual([0, 2, 3].map(at => decodeRequest(sent[at].bytes).op), ['tx_begin', 'tx_execute', 'tx_rollback']);
+  assert.deepEqual([sent[0], sent[2]].map(s => s.bytes.toString('hex')), ['tx_begin', 'tx_execute'].map(hex));
+});
+
+test('a cursor carries its scope fence and yields named rows page by page', async () => {
+  const { reply, result, decodeRequest } = await codec();
+  const page = more => reply({ kind: 'cursor_page', cursor_id: 3n, page: result, has_more: more });
+  const client = start('dump_named', page(true), page(false));
+  const rows = [];
+  for await (const row of await client.streamCursor('shop', await byId(), 1)) rows.push(row);
+  assert.deepStrictEqual(rows, [ROW, ROW]);
+  const create = decodeRequest(sent[1].bytes);
+  assert.deepEqual([create.op, create.page_size], ['create_cursor', 1]);
+  assert.equal(create.scopes[0].repo, 'main');
+  assert.equal(sent[1].bytes.toString('hex'), hex('create_cursor'));
+  assert.equal(decodeRequest(sent[2].bytes).op, 'fetch_next');
+});
+
+test('a point read declares its repo and returns a named row', async () => {
+  const { reply, record, decodeRequest } = await codec();
+  const client = start('dump_named', reply({ kind: 'record', record }));
+  assert.deepStrictEqual(await client.getRecord('shop', 'main', 'items', ID1), ROW);
+  const request = decodeRequest(sent[1].bytes);
+  assert.equal(request.op, 'get_record');
+  assert.deepEqual(Array.from(request.key), new Array(16).fill(9));
+  assert.equal(request.scopes[0].repo, 'main');
+  assert.equal(sent[1].bytes.toString('hex'), hex('get_record'));
+});
+
+test('pushes are named and say how many a slow reader lost', async () => {
+  const { subscribe } = await builders();
+  const { record, pushData } = await codec();
+  const client = start('dump_named');
+  const data = pushData({
+    variant: 'records', table: 'items', op: 'put', key: 'k', value: record.value, valuePresent: true,
+    commitVersion: 4n, sourceOrdinal: 0n,
+  });
+  const subscription = await client.subscription('shop', subscribe({ table: 'items' }), 7);
+  pushes = [
+    { kind: 'event', seq: 0n, data },
+    { kind: 'event', seq: 3n, data },
+    { kind: 'slow_consumer', seq: 4n },
+  ];
+  const seen = [];
+  for await (const push of subscription) seen.push(push);
+  assert.deepEqual(seen.map(p => [p.kind, p.seq, p.missed]), [['event', 0, 0], ['event', 3, 2], ['slow_consumer', 4, 0]]);
+  assert.deepStrictEqual(seen[0].data, {
+    variant: 'records', table: 'items', op: 'put', key: 'k', value: { id: 'a', min: 1 },
+    commitVersion: 4, sourceOrdinal: 0,
+  });
+  assert.deepEqual(subscriptionCalls, [['open', 7n], ['close', 7n]]);
+});
+
+test('a commit with no reply is an unknown outcome, never retryable', async () => {
+  const client = start(new Error('request_timeout:request timed out after 1s'));
+  await assert.rejects(() => client.txCommit('shop', 5), error =>
+    error instanceof wrapper.RequestTimeoutError && error.retryable === false &&
+    error.acknowledgement === 'unknown');
+});
+
+test('a visibility timeout keeps its positions', async () => {
+  const { reply } = await codec();
+  const client = start(reply({
+    kind: 'as_of_visibility_timeout', fault: { code: 'as_of_visibility_timeout' },
+    requested: 12n, visible_through: 10n, blocking_version: 11n,
+  }));
+  await assert.rejects(() => client.txCommit('shop', 5), error =>
+    error instanceof wrapper.VisibilityError && error instanceof wrapper.ShamirDbError &&
+    error.code === 'as_of_visibility_timeout' && !error.retryable &&
+    error.requested === 12n && error.blocking_version === 11n);
+});
+
+test('operator reads are built by the builders and answered by name', async () => {
+  const { reply, decodeRequest } = await codec();
+  const client = start(
+    reply({ kind: 'activity_page', page: { rows: [], continuation: null } }),
+    reply({ kind: 'ddl_op_status', status: null }),
+    reply({ kind: 'auth_keys_listed', keys: [] }),
+  );
+  assert.deepStrictEqual(await client.listActivity('shop', { scope: 'own', kind: 'all' }), { rows: [] });
+  assert.equal(await client.getDdlOpStatus('shop', 'main', 'items', 'op-1'), null);
+  assert.deepStrictEqual((await client.listAuthKeys({ forUser: 'bob' })).keys, []);
+  assert.deepEqual(sent.map(s => decodeRequest(s.bytes).op), ['execute', 'get_ddl_op_status', 'list_auth_keys']);
+});
+
+test('an operator call answers with the outcome name', async () => {
+  const { reply } = await codec();
+  const client = start(reply({ kind: 'cancel_outcome', outcome: 'already_finished' }));
+  assert.equal(await client.cancelTx('shop', 7), 'already_finished');
+});
+
+test('signing and the enrollment transcript hand the native client exact bytes', () => {
+  const client = start();
+  assert.equal(client.hmacTagHex(Uint8Array.of(1, 2)), '0102');
+  const challenge = { challenge_id: 'c', nonce: new Uint8Array(32), expires_at_ns: 1800000000000000000n };
+  const args = client.authKeyEnrollmentTranscript(new Uint8Array(32), challenge);
+  assert.ok(Buffer.isBuffer(args[0]) && Buffer.isBuffer(args[2]));
+  assert.deepEqual([args[1], args[3], args[4]], ['c', 1800000000000000000n, undefined]);
 });

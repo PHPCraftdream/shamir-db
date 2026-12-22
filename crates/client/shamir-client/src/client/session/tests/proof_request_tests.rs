@@ -4,8 +4,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use shamir_connect::common::crypto::derive_session_hmac_key;
 use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_connect::common::handle::SessionHandle;
+use shamir_query_types::hmac::compute_tag_hex;
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbRequest;
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
@@ -13,7 +15,7 @@ use tokio::io::{duplex, DuplexStream};
 
 use crate::client::{
     LifecycleHooks, TestRequestFrame, TEST_CONNECTION_NONCE, TEST_GENERATION,
-    TEST_GENERATION_NONCE, TEST_HANDLE,
+    TEST_GENERATION_NONCE, TEST_HANDLE, TEST_INTERNAL_IDENTITY,
 };
 use crate::error::ClientError;
 use crate::{Client, DbResponse};
@@ -179,5 +181,16 @@ async fn lost_reply_is_an_unknown_outcome_and_is_never_retried() {
             .map
             .contains_sync(&next_rid),
         "the answered rid must be gone from the pending map"
+    );
+}
+
+/// The public tag is the one the client puts on the requests it signs itself.
+#[tokio::test]
+async fn hmac_tag_hex_is_keyed_by_the_session_identity() {
+    let (client, _server_in, _server_out) = setup(None);
+    let key = derive_session_hmac_key(&TEST_INTERNAL_IDENTITY);
+    assert_eq!(
+        client.hmac_tag_hex(b"canonical"),
+        compute_tag_hex(&key, b"canonical")
     );
 }

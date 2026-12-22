@@ -6,16 +6,16 @@ mod options;
 mod proof;
 
 pub use options::{
-    ConnectKeyLocalOptions, ConnectKeyOptions, ConnectKeyPlainOptions, ConnectLocalOptions,
-    ConnectPlainOptions, ConnectWsBrowserOptions, ReconnectLocalOptions, ReconnectOptions,
-    ReconnectPlainOptions,
+    ConnectKeyLocalOptions, ConnectKeyOptions, ConnectKeyPlainOptions, ConnectKeyWsBrowserOptions,
+    ConnectLocalOptions, ConnectPlainOptions, ConnectWsBrowserOptions, ReconnectLocalOptions,
+    ReconnectOptions, ReconnectPlainOptions, ReconnectWsBrowserOptions,
 };
 
 pub(crate) use connect_local::connect_local;
 pub(crate) use connect_plain::connect_plain;
 pub(crate) use connect_ws::connect_ws;
-pub(crate) use connect_ws_browser::connect_ws_browser;
+pub(crate) use connect_ws_browser::{browser_trust, connect_ws_browser};
 pub(crate) use proof::{
-    connect_key, connect_key_local, connect_key_plain, connect_key_ws, reconnect, reconnect_local,
-    reconnect_plain, reconnect_ws,
+    connect_key, connect_key_local, connect_key_plain, connect_key_ws, connect_key_ws_browser,
+    reconnect, reconnect_local, reconnect_plain, reconnect_ws, reconnect_ws_browser,
 };

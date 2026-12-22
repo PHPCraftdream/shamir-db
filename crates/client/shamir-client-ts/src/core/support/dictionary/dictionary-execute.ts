@@ -383,7 +383,7 @@ export function prepareDictionaryRequest(
   const record = req as Record<string, unknown>;
   const op = record['op'];
   if (op === 'create_cursor') return prepareCursorRequest(record, cache, databaseOf(req), absent);
-  if (op === 'get_record') return preparePointRead(record, cache, databaseOf(req));
+  if (op === 'get_record') return { request: preparePointRead(record, cache, databaseOf(req)) };
   if (op !== 'execute' && op !== 'tx_execute') return { request: req };
   const batch = record['batch'];
   if (batch === null || typeof batch !== 'object' || Array.isArray(batch)) return { request: req };
@@ -463,12 +463,11 @@ function preparePointRead(
   record: Record<string, unknown>,
   cache: DictionaryCache,
   db: string | undefined,
-): PreparedDictionaryRequest {
+): Record<string, unknown> {
   const repo = record['repo'];
-  if (db === undefined || typeof repo !== 'string' || record['scopes'] !== undefined) return { request: record };
+  if (db === undefined || typeof repo !== 'string' || record['scopes'] !== undefined) return record;
   const incarnation = cache.incarnationOf(db, repo);
-  if (incarnation === undefined) return { request: record };
-  return { request: { ...record, scopes: [{ repo, incarnation }] } };
+  return { ...record, scopes: incarnation === undefined ? [] : [{ repo, incarnation }] };
 }
 
 // ── the orchestration ───────────────────────────────────────────────────────

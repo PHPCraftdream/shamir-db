@@ -42,12 +42,21 @@ pub(crate) fn encode_batch_reply(
     mut response: BatchResponse,
     plans: &[(OpSlot, ValuePlan)],
 ) -> Result<Vec<u8>, String> {
+    resolve_batch_values(&mut response, plans)?;
+    wire_encode(&DbResponse::Batch { response }).map_err(|error| error.to_string())
+}
+
+/// Resolve the raw values of `response` in place.
+pub(crate) fn resolve_batch_values(
+    response: &mut BatchResponse,
+    plans: &[(OpSlot, ValuePlan)],
+) -> Result<(), String> {
     for (slot, plan) in plans {
         if let Some(result) = response.results.get_mut(slot) {
             resolve(result, plan)?;
         }
     }
-    wire_encode(&DbResponse::Batch { response }).map_err(|error| error.to_string())
+    Ok(())
 }
 
 fn resolve(result: &mut QueryResult, plan: &ValuePlan) -> Result<(), String> {

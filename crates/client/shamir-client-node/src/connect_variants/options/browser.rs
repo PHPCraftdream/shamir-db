@@ -39,3 +39,41 @@ pub struct ConnectWsBrowserOptions {
     /// Deadline (ms) for each request/response round-trip.
     pub request_timeout_ms: Option<u32>,
 }
+
+/// Parameters of `ShamirClient.connectKeyWsBrowser`: login with an enrolled
+/// Ed25519 key over the browser-profile WebSocket listener (binding 0x02).
+///
+/// A JavaScript `Buffer` cannot be wiped; only the owned native copy of
+/// `privateKey` is zeroized.
+#[napi(object)]
+pub struct ConnectKeyWsBrowserOptions {
+    /// Server host; only its first resolved address is used.
+    pub host: String,
+    /// Server port.
+    pub port: u32,
+    /// TLS server name the certificate is checked against.
+    pub server_name: String,
+    /// `Origin` header of the WebSocket upgrade; it is also part of the signed
+    /// challenge.
+    pub origin: String,
+    /// Username (raw — server-side normalisation applies).
+    pub username: String,
+    /// Id of the enrolled key.
+    pub kid: String,
+    /// Ed25519 private key seed, exactly 32 bytes.
+    pub private_key: Buffer,
+    /// Required pin of the server identity, exactly 32 bytes.
+    pub trusted_pin: Buffer,
+    /// PEM bundle of trusted CAs for the TLS certificate check; defaults to
+    /// the bundled WebPKI roots.
+    pub ca_pem: Option<String>,
+    /// Listener authority as the server configures it; defaults to
+    /// `host:port` as dialled.
+    pub authority: Option<String>,
+    /// Deadline (ms) for the TCP connect attempt.
+    pub connect_timeout_ms: Option<u32>,
+    /// Deadline (ms) for the whole login, DNS included.
+    pub handshake_timeout_ms: Option<u32>,
+    /// Deadline (ms) for each request/response round-trip.
+    pub request_timeout_ms: Option<u32>,
+}

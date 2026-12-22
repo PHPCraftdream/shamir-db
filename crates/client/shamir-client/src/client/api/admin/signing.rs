@@ -82,6 +82,12 @@ impl Client {
         Ok(op)
     }
 
+    /// The hex tag of `canonical` under this session's key, for a destructive
+    /// operation built outside [`Client::sign_op`].
+    pub fn hmac_tag_hex(&self, canonical: &[u8]) -> String {
+        compute_tag_hex(&self.session_hmac_key(), canonical)
+    }
+
     /// Tag of an HMAC-bearing top-level request.
     pub(super) fn request_tag(&self, request: &DbRequest) -> Result<String, ClientError> {
         let canonical = canonical_db_request(request)

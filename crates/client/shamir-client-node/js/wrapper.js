@@ -17,11 +17,12 @@
 //   4. **connectWs / connectPlain / connectLocal / connectWsBrowser,
 //      connectKey* and reconnect*** — extra transports, key login and
 //      session reconnect, validated in JS before native.
-//   5. **changePassword**, and the typed `UnknownServerError` /
-//      `PasswordChangedError`.
+//   5. **changePassword**, and the typed session errors (`errors.js`).
 //   6. **logout / kickSessions** — resolve to the number of sessions ended.
 //   7. **openRestSession** — a `RestSession` whose `execute` takes objects and
 //      whose failures are `RestHttpError` / `RestUnknownOutcomeError`.
+//   8. **The rest of the server** (`operations.js`): transactions, cursors,
+//      subscriptions, point reads, operator calls, login keys and signing.
 //
 // **Why a JS-side wrapper (task #519):** napi-rs 3.x async `#[napi]` fns
 // hard-pin the error type to `napi::Error<Status>`, so a structured error
@@ -35,44 +36,29 @@
 
 const { decode } = require('@msgpack/msgpack');
 const native = require('../native/index.js');
-const { peerDependencies } = require('../package.json');
-
-const MIN_I64 = -(1n << 63n);
-const MAX_U64 = (1n << 64n) - 1n;
-
-/**
- * Copy of a batch taken before the first `await`, so later changes by the
- * caller are not sent; refuses integers the wire cannot carry.
- */
-function snapshot(value) {
-  if (typeof value === 'bigint' && (value < MIN_I64 || value > MAX_U64)) {
-    throw new RangeError('BigInt outside MessagePack int64/uint64 range');
-  }
-  if (typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value)) {
-    throw new RangeError('Unsafe integer Number; use BigInt');
-  }
-  if (value instanceof Uint8Array) return new Uint8Array(value);
-  if (ArrayBuffer.isView(value) || value instanceof Date) return value;
-  if (Array.isArray(value)) return value.map(snapshot);
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, snapshot(item)]));
-  }
-  return value;
-}
-
-/** Integers that are exact as `number` become one; the rest stay `bigint`. */
-function publicNumbers(value) {
-  if (typeof value === 'bigint') {
-    return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER)
-      ? Number(value) : value;
-  }
-  if (ArrayBuffer.isView(value)) return value;
-  if (Array.isArray(value)) return value.map(publicNumbers);
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, publicNumbers(item)]));
-  }
-  return value;
-}
+const { errorClasses, typed } = require('./errors.js');
+const { snapshot, publicNumbers, executorCache } = require('./numeric.js');
+const { operations } = require('./operations.js');
+const {
+  requireObject,
+  optionalString,
+  toU64,
+  toBuffer,
+  normaliseBytes,
+  validateConnect,
+  validateConnectTls,
+  validateConnectLocal,
+  validateEndpoint,
+  validateConnectKey,
+  validateConnectKeyPlain,
+  validateConnectKeyLocal,
+  validateConnectKeyBrowser,
+  validateReconnect,
+  validateReconnectLocal,
+  validateReconnectBrowser,
+  validateConnectBrowser,
+  validateChangePassword,
+} = require('./validate.js');
 
 // ---------------------------------------------------------------------------
 // ShamirDbError — mirrors the TS SDK's ShamirDbError
@@ -268,84 +254,35 @@ class ShamirDbError extends Error {
   }
 }
 
-/**
- * A SCRAM login met a server with no `trustedPin` and without `acceptNewHost`:
- * it stopped before any password-derived byte was sent. Show `presentedPin`
- * (`SHA256(server_pub_key)`, 32 bytes) to the user, then retry with it as
- * `trustedPin`. Mirrors the TS SDK's `UnknownServerError`.
- */
-class UnknownServerError extends Error {
-  constructor(presentedPin) {
-    super('unknown server: no trustedPin and acceptNewHost is not set');
-    this.name = 'UnknownServerError';
-    this.code = 'unknown_server';
-    this.retryable = false;
-    this.presentedPin = presentedPin;
-  }
-}
+/** Fault codes of the read-visibility family, as the TS SDK groups them. */
+const VISIBILITY_CODES = new Set([
+  'as_of_visibility_timeout',
+  'as_of_future_version',
+  'as_of_reopen_required',
+  'resync_required',
+  'visibility_future_version',
+  'visibility_wait_invalid',
+  'write_committed_visibility_pending',
+]);
 
 /**
- * The client's password change succeeded, so the server ended every session of
- * the account. Log in again with the new password.
+ * A read could not be served at the asked version. Only
+ * `as_of_visibility_timeout` carries the positions.
  */
-class PasswordChangedError extends Error {
-  constructor() {
-    super(
-      'password changed: the server ended every session of this account; log in with the new password',
-    );
-    this.name = 'PasswordChangedError';
-    this.code = 'password_changed';
-    this.retryable = false;
+class VisibilityError extends ShamirDbError {
+  constructor(code, detail, positions = {}) {
+    super(code, detail);
+    this.name = 'VisibilityError';
+    this.requested = positions.requested;
+    this.visible_through = positions.visible_through;
+    this.blocking_version = positions.blocking_version;
   }
 }
 
-/** The REST listener refused a request. A 500 does not prove a write was not applied. */
-class RestHttpError extends Error {
-  constructor(status) {
-    super(`REST request failed (HTTP ${status})`);
-    this.name = 'RestHttpError';
-    this.code = 'rest_status';
-    this.status = status;
-    this.retryable = status === 408 || status === 429 || status === 503;
-  }
-}
-
-/**
- * The REST request was sent and no usable reply arrived. A write may have been
- * applied: never resend it.
- */
-class RestUnknownOutcomeError extends Error {
-  constructor(detail) {
-    super(`REST outcome unknown: ${detail}`);
-    this.name = 'RestUnknownOutcomeError';
-    this.code = 'rest_unknown_outcome';
-    this.unknownOutcome = true;
-    this.retryable = false;
-  }
-}
-
-// The exact reasons `infra_error` in `src/lib.rs` produces for typed errors.
-const UNKNOWN_SERVER_REASON = /^unknown_server:([0-9a-f]{64})$/;
-
-function typedError(error) {
-  if (!(error instanceof Error)) return error;
-  if (error.message === 'password_changed') return new PasswordChangedError();
-  if (error.message.startsWith('rest_status:')) {
-    return new RestHttpError(Number(error.message.slice('rest_status:'.length)));
-  }
-  if (error.message.startsWith('rest_unknown_outcome:')) {
-    return new RestUnknownOutcomeError(error.message.slice('rest_unknown_outcome:'.length));
-  }
-  const unknown = UNKNOWN_SERVER_REASON.exec(error.message);
-  return unknown === null ? error : new UnknownServerError(Buffer.from(unknown[1], 'hex'));
-}
-
-async function typed(pending) {
-  try {
-    return await pending;
-  } catch (error) {
-    throw typedError(error);
-  }
+function dbError(code, detail, faults) {
+  return VISIBILITY_CODES.has(code)
+    ? new VisibilityError(code, detail)
+    : new ShamirDbError(code, detail, faults);
 }
 
 // ---------------------------------------------------------------------------
@@ -376,7 +313,7 @@ function decodeOrThrow(buf) {
   if (isDbErrorMarker(decoded)) {
     const code = FAULT_CODE_NAMES[decoded[14][0]];
     if (code !== undefined) {
-      throw new ShamirDbError(code, renderFault(decoded[14]), fieldFaults(decoded[14]));
+      throw dbError(code, renderFault(decoded[14]), fieldFaults(decoded[14]));
     }
   }
   return decoded;
@@ -404,58 +341,34 @@ function throwIfError(buf) {
 }
 
 // ---------------------------------------------------------------------------
-// execute: the lowering of field names to ids lives in `@shamir/client`.
+// The lowering of field names to ids lives in `@shamir/client`.
 // ---------------------------------------------------------------------------
 
-const PEER = '@shamir/client';
-
-let numericModule;
-
-/** `true` when the failed import is of the peer itself, not of something it needs. */
-function isPeerMissing(error) {
-  if (error.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') return /@shamir[\\/]client/.test(error.message);
-  return error.code === 'ERR_MODULE_NOT_FOUND' &&
-    /Cannot find (?:package|module) '[^']*@shamir[\\/]client/.test(error.message);
+/** A native `send` as the executor takes it: typed failures, thrown refusals. */
+function carrier(send) {
+  return async (...args) => {
+    const reply = await typed(send(...args));
+    throwIfError(reply);
+    return reply;
+  };
 }
 
-function loadNumeric() {
-  numericModule ??= import('@shamir/client/numeric').catch((error) => {
-    numericModule = undefined;
-    if (!isPeerMissing(error)) throw error;
-    const version = peerDependencies[PEER];
-    throw new Error(
-      `execute needs ${PEER} ${version}, the optional peer dependency that turns field names ` +
-        `into ids: npm install ${PEER}@${version} (release file shamir-client-ts-<tag>.tgz)`,
-      { cause: error },
-    );
-  });
-  return numericModule;
-}
+const executorFor = executorCache((client) => ({
+  execute: carrier((db, bytes) =>
+    native.ShamirClient.prototype.execute.call(client, db, toBuffer(bytes))),
+  request: carrier((bytes) =>
+    native.ShamirClient.prototype.request.call(client, toBuffer(bytes))),
+}));
 
-// One executor, and so one dictionary cache, per client or REST session.
-const executors = new WeakMap();
+// A REST session carries stateless batches only.
+const restExecutorFor = executorCache((session) => ({
+  execute: carrier((db, bytes) => session.execute(db, toBuffer(bytes))),
+}));
 
-/** `send` is the native `execute` of `owner`. */
-function executorFor(owner, send) {
-  let executor = executors.get(owner);
-  if (executor === undefined) {
-    executor = loadNumeric().then(({ createNumericExecutor }) => createNumericExecutor({
-      async execute(db, batchBytes) {
-        const reply = await typed(send(db, toBuffer(batchBytes)));
-        throwIfError(reply);
-        return reply;
-      },
-    }));
-    executors.set(owner, executor);
-    executor.catch(() => executors.delete(owner));
-  }
-  return executor;
-}
-
-/** A named batch in, named results out, over the native `send`. */
-async function executeNamed(owner, send, db, batchObj) {
+/** A named batch in, named results out, through the executor of `owner`. */
+async function executeNamed(executorOf, owner, db, batchObj) {
   const batch = snapshot(batchObj);
-  const executor = await executorFor(owner, send);
+  const executor = await executorOf(owner);
   try {
     return publicNumbers(await executor.execute(db, batch));
   } catch (error) {
@@ -463,158 +376,20 @@ async function executeNamed(owner, send, db, batchObj) {
   }
 }
 
-/** Errors raised by the lowering itself become this package's `ShamirDbError`. */
+/** Errors raised by the lowering itself become this package's classes. */
 function ownError(error) {
   if (error instanceof ShamirDbError) return error;
   if (error?.name !== 'ShamirDbError' && error?.name !== 'VisibilityError') return error;
-  const own = new ShamirDbError(error.code, error.detail, error.faults);
+  const own = error.name === 'VisibilityError'
+    ? new VisibilityError(error.code, error.detail, error)
+    : new ShamirDbError(error.code, error.detail, error.faults);
   own.cause = error;
   return own;
 }
 
-// ---------------------------------------------------------------------------
-// Argument validation. Messages never include input values: they may be
-// secrets (privateKey, password, caPem).
-// ---------------------------------------------------------------------------
-
-function isBytes(value) {
-  return Buffer.isBuffer(value) || value instanceof Uint8Array;
-}
-
-function requireObject(options) {
-  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
-    throw new TypeError('options must be an object');
-  }
-}
-
-function requireString(options, key) {
-  if (typeof options[key] !== 'string') throw new TypeError(`${key} must be a string`);
-}
-
-// Convert a non-Buffer Uint8Array view to a Buffer over the same memory.
-function toBuffer(v) {
-  return Buffer.isBuffer(v) ? v : Buffer.from(v.buffer, v.byteOffset, v.byteLength);
-}
-
-// Return `options` itself unless a byte field needs normalising, in which case
-// return a shallow copy with those fields converted (inputs are validated).
-function normaliseBytes(options, keys) {
-  let out = options;
-  for (const key of keys) {
-    const v = options[key];
-    if (v != null && !Buffer.isBuffer(v) && v instanceof Uint8Array) {
-      if (out === options) out = { ...options };
-      out[key] = toBuffer(v);
-    }
-  }
-  return out;
-}
-
-function optionalString(options, key) {
-  if (options[key] != null && typeof options[key] !== 'string') {
-    throw new TypeError(`${key} must be a string`);
-  }
-}
-
-function validateOptionalPin(options) {
-  if (options.trustedPin != null &&
-      (!isBytes(options.trustedPin) || options.trustedPin.length !== 32)) {
-    throw new TypeError('trustedPin must be 32 bytes');
-  }
-}
-
-function validateCredentials(options) {
-  requireObject(options);
-  requireString(options, 'username');
-  requireString(options, 'password');
-  validateOptionalPin(options);
-}
-
-function validateConnect(options) {
-  validateCredentials(options);
-  requireString(options, 'host');
-  if (!Number.isInteger(options.port)) throw new TypeError('port must be an integer');
-}
-
-function validateConnectTls(options) {
-  validateConnect(options);
-  requireString(options, 'serverName');
-}
-
-function validateConnectLocal(options) {
-  validateCredentials(options);
-  requireString(options, 'addr');
-  const t = options.handshakeTimeoutMs;
-  if (t != null && (!Number.isInteger(t) || t < 0 || t > 0xffffffff)) {
-    throw new TypeError('handshakeTimeoutMs must be a non-negative integer');
-  }
-}
-
-function requirePin(options) {
-  if (!isBytes(options.trustedPin) || options.trustedPin.length !== 32) {
-    throw new TypeError('trustedPin must be 32 bytes');
-  }
-}
-
-function validateKey(options) {
-  requireObject(options);
-  requireString(options, 'username');
-  requireString(options, 'kid');
-  if (!isBytes(options.privateKey) || options.privateKey.length !== 32) {
-    throw new TypeError('privateKey must be 32 bytes');
-  }
-  requirePin(options);
-}
-
-function validateEndpoint(options) {
-  requireObject(options);
-  requireString(options, 'host');
-  if (!Number.isInteger(options.port)) throw new TypeError('port must be an integer');
-}
-
-function validateConnectKeyPlain(options) {
-  validateKey(options);
-  validateEndpoint(options);
-  optionalString(options, 'authority');
-}
-
-function validateConnectKey(options) {
-  validateConnectKeyPlain(options);
-  requireString(options, 'serverName');
-}
-
-function validateConnectKeyLocal(options) {
-  validateKey(options);
-  requireString(options, 'addr');
-  optionalString(options, 'authority');
-}
-
-function validateReconnect(options) {
-  validateEndpoint(options);
-  requireString(options, 'serverName');
-}
-
-function validateReconnectLocal(options) {
-  requireObject(options);
-  requireString(options, 'addr');
-}
-
-function validateConnectBrowser(options) {
-  validateConnectTls(options);
-  requireString(options, 'origin');
-  optionalString(options, 'caPem');
-}
-
-// Refused before native: nothing is sent without an explicit key choice.
-function validateChangePassword(oldPassword, newPassword, activeKeys) {
-  if (typeof oldPassword !== 'string') throw new TypeError('oldPassword must be a string');
-  if (typeof newPassword !== 'string') throw new TypeError('newPassword must be a string');
-  if (activeKeys !== 'keep_active' && activeKeys !== 'revoke_all') {
-    throw new TypeError(
-      "changePassword requires activeKeys: 'keep_active' (the login keys stay usable) " +
-        "or 'revoke_all' (every login key is revoked); there is no default",
-    );
-  }
+/** The error of a fault code number inside a reply that is not an error. */
+function faultError(code) {
+  return dbError(FAULT_CODE_NAMES[code] ?? String(code), '');
 }
 
 const KEY_BYTES = ['privateKey', 'trustedPin'];
@@ -641,7 +416,7 @@ class RestSession {
    * are looked up over REST too.
    */
   async execute(db, batchObj) {
-    return executeNamed(this, (name, bytes) => this.#native.execute(name, bytes), db, batchObj);
+    return executeNamed(restExecutorFor, this.#native, db, batchObj);
   }
 }
 
@@ -675,22 +450,27 @@ class ShamirClient extends native.ShamirClient {
 
   static async connectKey(options) {
     validateConnectKey(options);
-    return rewrap(await super.connectKey(normaliseBytes(options, KEY_BYTES)));
+    return rewrap(await typed(super.connectKey(normaliseBytes(options, KEY_BYTES))));
   }
 
   static async connectKeyWs(options) {
     validateConnectKey(options);
-    return rewrap(await super.connectKeyWs(normaliseBytes(options, KEY_BYTES)));
+    return rewrap(await typed(super.connectKeyWs(normaliseBytes(options, KEY_BYTES))));
   }
 
   static async connectKeyPlain(options) {
     validateConnectKeyPlain(options);
-    return rewrap(await super.connectKeyPlain(normaliseBytes(options, KEY_BYTES)));
+    return rewrap(await typed(super.connectKeyPlain(normaliseBytes(options, KEY_BYTES))));
   }
 
   static async connectKeyLocal(options) {
     validateConnectKeyLocal(options);
-    return rewrap(await super.connectKeyLocal(normaliseBytes(options, KEY_BYTES)));
+    return rewrap(await typed(super.connectKeyLocal(normaliseBytes(options, KEY_BYTES))));
+  }
+
+  static async connectKeyWsBrowser(options) {
+    validateConnectKeyBrowser(options);
+    return rewrap(await typed(super.connectKeyWsBrowser(normaliseBytes(options, KEY_BYTES))));
   }
 
   /**
@@ -699,22 +479,27 @@ class ShamirClient extends native.ShamirClient {
    */
   async reconnect(options) {
     validateReconnect(options);
-    return rewrap(await super.reconnect(options));
+    return rewrap(await typed(super.reconnect(options)));
   }
 
   async reconnectWs(options) {
     validateReconnect(options);
-    return rewrap(await super.reconnectWs(options));
+    return rewrap(await typed(super.reconnectWs(options)));
   }
 
   async reconnectPlain(options) {
     validateEndpoint(options);
-    return rewrap(await super.reconnectPlain(options));
+    return rewrap(await typed(super.reconnectPlain(options)));
   }
 
   async reconnectLocal(options) {
     validateReconnectLocal(options);
-    return rewrap(await super.reconnectLocal(options));
+    return rewrap(await typed(super.reconnectLocal(options)));
+  }
+
+  async reconnectWsBrowser(options) {
+    validateReconnectBrowser(options);
+    return rewrap(await typed(super.reconnectWsBrowser(options)));
   }
 
   async ping() {
@@ -764,13 +549,7 @@ class ShamirClient extends native.ShamirClient {
    */
   async kickSessions(user, session) {
     if (typeof user !== 'string') throw new TypeError('user must be a string');
-    if (session != null && typeof session !== 'bigint' && !Number.isSafeInteger(session)) {
-      throw new TypeError('session must be a bigint or a safe integer');
-    }
-    const handle = session == null ? undefined : BigInt(session);
-    if (handle !== undefined && (handle < 0n || handle > MAX_U64)) {
-      throw new RangeError('session must be an unsigned 64-bit integer');
-    }
+    const handle = session == null ? undefined : toU64(session, 'session');
     return sessionsEnded(await typed(super.kickSessions(user, handle)));
   }
 
@@ -783,8 +562,7 @@ class ShamirClient extends native.ShamirClient {
    * must be BigInt within the int64/uint64 range. Throws ShamirDbError for DB errors.
    */
   async execute(db, batchObj) {
-    const send = (name, bytes) => native.ShamirClient.prototype.execute.call(this, name, bytes);
-    return executeNamed(this, send, db, batchObj);
+    return executeNamed(executorFor, this, db, batchObj);
   }
 
   /**
@@ -825,15 +603,21 @@ class ShamirClient extends native.ShamirClient {
 
 }
 
+Object.assign(ShamirClient.prototype, operations({
+  native: native.ShamirClient.prototype,
+  executorFor,
+  ownError,
+  throwIfError,
+  faultError,
+}));
+
 module.exports = {
   ...native,
+  ...errorClasses,
   ShamirClient,
   ShamirDbError,
   RestSession,
-  UnknownServerError,
-  PasswordChangedError,
-  RestHttpError,
-  RestUnknownOutcomeError,
+  VisibilityError,
   isRetryableCode,
   RETRYABLE_ERROR_CODES,
 };

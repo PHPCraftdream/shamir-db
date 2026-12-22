@@ -1,0 +1,223 @@
+/**
+ * The capabilities of the napi client beyond a batch, against a real server:
+ * transactions, cursors, subscriptions, point reads, status, superuser calls,
+ * login keys and the browser profile.
+ */
+
+'use strict';
+
+const crypto = require('crypto');
+const process = require('process');
+const { Batch, Query, write, ddl, subscribe, filter, Ed25519Keypair } = require('@shamir/client');
+const { ShamirClient, ShamirDbError } = require('shamir-client');
+const { startMatrixServer } = require('../helpers/matrix-server');
+const { setupDb } = require('../helpers/fixtures');
+
+module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertThrows }) {
+  const TIMEOUTS = { connectTimeoutMs: 10000, handshakeTimeoutMs: 30000, requestTimeoutMs: 30000 };
+  let fixturePromise = null;
+
+  async function startFixture() {
+    const m = await startMatrixServer();
+    try {
+      const admin = await ShamirClient.connect({
+        host: m.host,
+        port: m.ports.tcp,
+        serverName: 'localhost',
+        username: m.user,
+        password: m.password,
+        acceptNewHost: true,
+        ...TIMEOUTS,
+      });
+      const db = await setupDb(admin, 'parity', ['items', 'logs']);
+      return { m, admin, db };
+    } catch (e) {
+      await m.stop();
+      throw e;
+    }
+  }
+
+  function fixture() {
+    if (fixturePromise === null) fixturePromise = startFixture();
+    return fixturePromise;
+  }
+
+  function insert(admin, db, table, doc) {
+    return admin.execute(db, Batch.create('ins').add('ins', write.insert(table, doc)).build());
+  }
+
+  function names(records) {
+    return records.map((r) => r.name).sort();
+  }
+
+  /** The next push, bounded so that a lost one fails instead of hanging. */
+  function nextPush(subscription) {
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('no push within 20s')), 20000);
+    });
+    return Promise.race([subscription.next(), late]).finally(() => clearTimeout(timer));
+  }
+
+  test('interactive transaction: commit is visible, rollback leaves nothing', async () => {
+    const { admin, db } = await fixture();
+    const opened = await admin.txBegin(db, 'main', 'serializable');
+    assertEq(opened.isolation, 'serializable');
+    const staged = await admin.txExecute(
+      db,
+      opened.tx_handle,
+      Batch.create('t').add('ins', write.insert('items', { name: 'in-tx' })).build()
+    );
+    assertEq(staged.results.ins.records.length, 1);
+    const receipt = await admin.txCommit(db, opened.tx_handle, { mode: 'strict' });
+    assertEq(receipt.status, 'committed');
+    const seen = await admin.waitForVisibility(db, 'main', receipt.commit_version, { mode: 'strict' });
+    assertEq(seen.state, 'visible');
+
+    const second = await admin.txBegin(db, 'main');
+    await admin.txExecute(
+      db,
+      second.tx_handle,
+      Batch.create('t').add('ins', write.insert('items', { name: 'rolled-back' })).build()
+    );
+    await admin.txRollback(db, second.tx_handle);
+    const read = await admin.execute(db, Batch.create('r').add('r', Query.from('items')).build());
+    assertDeepEq(names(read.results.r.records), ['in-tx']);
+  });
+
+  test('cursors: page size, per-page override, cancel', async () => {
+    const { admin, db } = await fixture();
+    for (let i = 0; i < 5; i += 1) await insert(admin, db, 'logs', { name: `row-${i}` });
+
+    const all = [];
+    for await (const row of await admin.streamCursor(db, Query.from('logs'), 2)) all.push(row);
+    assertDeepEq(names(all), ['row-0', 'row-1', 'row-2', 'row-3', 'row-4']);
+
+    const first = await admin.createCursor(db, Query.from('logs'), 2);
+    assertEq(first.page.records.length, 2);
+    assertEq(first.has_more, true);
+    const rest = await admin.fetchNext(first.cursor_id, 10);
+    assertEq(rest.page.records.length, 3);
+    assertEq(rest.has_more, false);
+
+    const other = await admin.createCursor(db, Query.from('logs'), 1);
+    assertEq(await admin.cancelCursorAdmin(db, other.cursor_id), 'cancelled');
+
+    const open = await admin.createCursor(db, Query.from('logs'), 1);
+    assertEq((await admin.cancelCursor(open.cursor_id)).kind, 'cursor_closed');
+    await assertThrows(
+      () => admin.fetchNext(open.cursor_id),
+      (e) => e instanceof ShamirDbError && e.code === 'cursor_not_found'
+    );
+  });
+
+  test('subscription: named pushes, then unsubscribe', async () => {
+    const { admin, db } = await fixture();
+    const subscription = await admin.subscribe(db, subscribe({ table: 'items' }));
+    try {
+      await insert(admin, db, 'items', { name: 'pushed' });
+      let push;
+      do {
+        push = (await nextPush(subscription)).value;
+      } while (push.kind === 'ready');
+      assertEq(push.kind, 'event');
+      assertEq(push.missed, 0);
+      assertEq(push.data.table, 'items');
+      assertEq(push.data.value.name, 'pushed');
+    } finally {
+      await subscription.unsubscribe();
+    }
+    assertEq((await subscription.next()).done, true);
+  });
+
+  test('point read, operator status and DDL operation status', async () => {
+    const { admin, db } = await fixture();
+    const made = await insert(admin, db, 'items', { name: 'point' });
+    const id = made.results.ins.records[0]._id;
+    const row = await admin.getRecord(db, 'main', 'items', id);
+    assertEq(row.name, 'point');
+    assertEq(row._id, id);
+    const found = await admin.execute(
+      db,
+      Batch.create('r').add('r', Query.from('items').where(filter.eq('name', 'point'))).build()
+    );
+    assertDeepEq(found.results.r.records[0], row);
+
+    assert(typeof (await admin.operatorStatus()) === 'object', 'status record');
+    assertEq(await admin.getDdlOpStatus(db, 'main', 'items', 'no-such-operation'), null);
+  });
+
+  test('superuser calls, signing and cancellation', async () => {
+    const { m, admin, db } = await fixture();
+    const name = `parity-user-${process.pid}`;
+    await admin.createScramUser(name, m.password, []);
+    await admin.setSuperuser(name, true);
+    await admin.setSuperuser(name, false);
+    assert((await admin.kickSessions(name)) === 0, 'no session of the new user');
+
+    const activity = await admin.listActivity(db, { scope: 'own', kind: 'sessions' });
+    assert(Array.isArray(activity.rows), 'activity rows');
+    assertEq(await admin.cancelTx(db, 999999), 'already_finished');
+    assertEq(await admin.cancelRequest(db, 999999), 'already_finished');
+    await admin.listShapeStats(db, { repo: 'main', limit: 10 });
+    await admin.resetShapeStats(db, { repo: 'main' });
+    assert(admin.serverQueryVersion() > 0, 'advertised query version');
+    assertEq(admin.kdfUpgradeRequired(), false);
+    assertEq(admin.rotationInProgress(), null);
+
+    // The builders take the client as their signer.
+    await admin.execute(db, Batch.create('d').add('d', ddl.dropTable(admin, db, 'main', 'logs')).build());
+  });
+
+  test('login keys: enroll, list, browser-profile key login and reconnect, revoke', async () => {
+    const { m, admin } = await fixture();
+    const seed = crypto.randomBytes(32);
+    const key = Ed25519Keypair.fromSeed(seed);
+    const publicKey = Buffer.from(key.publicKey);
+    const challenge = await admin.beginAuthKeyEnrollment(publicKey, 'napi parity');
+    const transcript = admin.authKeyEnrollmentTranscript(publicKey, challenge);
+    const added = await admin.addAuthKey(challenge.challenge_id, publicKey, key.sign(transcript));
+    const listed = await admin.listAuthKeys();
+    assert(listed.keys.some((k) => k.kid === added.kid), 'the new key is listed');
+
+    const browser = {
+      host: m.host,
+      port: m.ports.browser,
+      serverName: 'localhost',
+      caPem: m.caPem,
+      ...TIMEOUTS,
+    };
+    const byKey = await ShamirClient.connectKeyWsBrowser({
+      ...browser,
+      origin: m.browserOrigin,
+      username: m.user,
+      kid: added.kid,
+      privateKey: seed,
+      trustedPin: admin.serverPubKeyPin(),
+    });
+    try {
+      await byKey.ping();
+      const resumed = await byKey.reconnectWsBrowser(browser);
+      try {
+        await resumed.ping();
+      } finally {
+        await resumed.close();
+      }
+    } finally {
+      await byKey.close();
+    }
+    assertEq(await admin.revokeAuthKey(added.kid), added.kid);
+  });
+
+  test('node parity server teardown', async () => {
+    if (fixturePromise === null) return;
+    let started = null;
+    try {
+      started = await fixturePromise;
+    } catch (_) {
+      return; // start failed and already stopped its server
+    }
+    await started.admin.close();
+    await started.m.stop();
+  });
+};
