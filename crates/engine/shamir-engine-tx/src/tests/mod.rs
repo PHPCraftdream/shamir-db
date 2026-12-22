@@ -24,5 +24,5 @@ pub mod follower_receipt_tests;
 pub mod orphan_repair_tests;
 #[path = "../recovery/cold_reconcile/lifecycle/tests/repository_shutdown_tests.rs"]
 pub mod repository_shutdown_tests;
-#[path = "../commit/acknowledgement/tests/mod.rs"]
+#[path = "../commit/acknowledgement/tests/visibility_metrics_tests.rs"]
 pub mod visibility_metrics_tests;
