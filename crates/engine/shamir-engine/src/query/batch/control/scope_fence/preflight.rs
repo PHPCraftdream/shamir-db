@@ -154,16 +154,10 @@ fn field_bearing(root: &TMap<OpSlot, QueryEntry>) -> TFxSet<&str> {
                     usage.own_fields();
                     usage.filter(&delete.where_clause);
                 }
-                BatchOp::CreateIndex(op) => {
-                    if !op.fields.is_empty() || !op.include.is_empty() {
-                        usage.own_fields();
-                    }
+                BatchOp::CreateIndex(op) if !op.fields.is_empty() || !op.include.is_empty() => {
+                    usage.own_fields();
                 }
-                BatchOp::SetTableSchema(op) => {
-                    if !op.schema.is_empty() {
-                        usage.own_fields();
-                    }
-                }
+                BatchOp::SetTableSchema(op) if !op.schema.is_empty() => usage.own_fields(),
                 BatchOp::AddSchemaRule(_) | BatchOp::RemoveSchemaRule(_) => usage.own_fields(),
                 BatchOp::Call(call) => {
                     for param in &call.params {
