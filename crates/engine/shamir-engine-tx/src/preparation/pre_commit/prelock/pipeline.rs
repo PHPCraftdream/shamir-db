@@ -199,7 +199,10 @@ pub(in crate::tx) async fn pre_commit_prelock(
     let mut uwl_guards: Vec<tokio::sync::OwnedMutexGuard<()>> =
         Vec::with_capacity(unique_tokens.len());
     for token in &unique_tokens {
-        if let Some(tbl) = repo.table_by_token(*token).await? {
+        // Never opens a table: that needs the repository permit, which a DROP
+        // holds while it waits for the drain guards taken above. A table not
+        // open here was replaced, and the identity check below refuses it.
+        if let Some(tbl) = repo.table_by_token_if_live(*token).await {
             // F-68 (#895) cluster D / task #124 — this committer is still
             // holding this table's `drain_guards` (Phase 2.5's fast-path
             // guards, kept alive above for whichever OTHER tables read
