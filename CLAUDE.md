@@ -43,7 +43,7 @@ napi-rs binding, a regular member; MSVC-only on Windows) plus the vendored
 | `index` | `shamir-index-core`, `shamir-index`, `shamir-vector` |
 | `engine` | `shamir-engine`, `shamir-engine-repo`, `shamir-engine-table`, `shamir-engine-query`, `shamir-engine-validator`, `shamir-db` |
 | `wasm` | `shamir-wasm-host`, `shamir-wasm-admission`, `shamir-lang`, `shamir-sdk`, `shamir-sdk-macros` |
-| `net` | `shamir-connect`, `shamir-transport-ipc`, `shamir-transport-tcp`, `shamir-transport-ws` |
+| `net` | `shamir-connect`, `shamir-transport-http`, `shamir-transport-ipc`, `shamir-transport-tcp`, `shamir-transport-ws` |
 | `server` | `shamir-server`, `shamir-server-security`, `shamir-sync` |
 | `client` | `shamir-client`, `shamir-client-node` (and the TypeScript package `shamir-client-ts`) |
 | `devtools` | `shamir-bench-utils`, `shamir-test-diag`, `shamir-e2e`, `shamir-scram-test-support` |
@@ -592,7 +592,8 @@ and `#[ignore]` changes are never declarable**.
   `tests/e2e/packaging/consumer.ts` against the published `.d.ts`.
 * `semver` (full tier, ubuntu) — `cargo-semver-checks` 0.51.0 on the public Rust
   crates the matrix selected (`shamir-client`, `shamir-query-builder`,
-  `shamir-query-types`, `shamir-types`, `shamir-collections`, `shamir-sdk`),
+  `shamir-query-types`, `shamir-types`, `shamir-collections`, `shamir-connect`,
+  `shamir-sdk`),
   against the newest ancestor `v*` tag, else the merge base. Pre-release
   versions: breaking changes go to the job summary and the job passes; without a
   suffix they fail it; a tool error always fails. Policy and crate list:

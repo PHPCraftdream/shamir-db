@@ -216,6 +216,8 @@ impl SessionStore {
                 self.activity_len.fetch_sub(1, Ordering::Relaxed);
                 projection_update(&self.activity_projection, vk, Some(va), None);
                 slot.retain(|(k, _)| k != vk);
+                // A request still in flight must not register state for it.
+                va.mark_ended();
                 evicted.push(*vk);
             } else if self
                 .by_sid
@@ -410,6 +412,7 @@ impl SessionStore {
                 .is_some();
             if gone {
                 removed += 1;
+                gen.mark_ended();
                 self.activity_len.fetch_sub(1, Ordering::Relaxed);
                 projection_update(&self.activity_projection, &sid, Some(&gen), None);
                 let user = gen.user_id;
