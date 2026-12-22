@@ -21,6 +21,15 @@ import type {
   InternerTouchOp,
   ListOp,
 } from '../../types/schema/ddl.js';
+import type {
+  StartBackupOp,
+  BackupStatusOp,
+  CancelBackupOp,
+  ExportScope,
+  StartExportOp,
+  ExportStatusOp,
+  CancelExportOp,
+} from '../../types/access/operator.js';
 import { repoOrDefault } from './ddl-schema.js';
 import { canonicalBatchOp } from '../../protocol/hmac.js';
 
@@ -77,6 +86,43 @@ export function alterBufferConfig(
     repo: repoOrDefault(opts?.repo),
     patch,
   };
+}
+
+// ── Online backup and logical export (superuser, node-local) ────────
+
+/** Start an online backup into the destination root `to` on the server. */
+export function startBackup(to: string): StartBackupOp {
+  return { start_backup: true, to };
+}
+
+/** Status of the running (or last finished) online backup. */
+export function backupStatus(): BackupStatusOp {
+  return { backup_status: true };
+}
+
+/** Cancel the running online backup. */
+export function cancelBackup(): CancelBackupOp {
+  return { cancel_backup: true };
+}
+
+/** Start a logical export of `database`; it must be the database the batch runs on. */
+export function startExport(database: string, scope: ExportScope = {}): StartExportOp {
+  const op: StartExportOp = { start_export: true, database };
+  if (scope.repo !== undefined) op.repo = scope.repo;
+  if (scope.table !== undefined) op.table = scope.table;
+  if (scope.schemaOnly) op.schema_only = true;
+  if (scope.includeArtifacts) op.include_artifacts = true;
+  return op;
+}
+
+/** Status of this session's export job. */
+export function exportStatus(): ExportStatusOp {
+  return { export_status: true };
+}
+
+/** Cancel this session's export job. */
+export function cancelExport(): CancelExportOp {
+  return { cancel_export: true };
 }
 
 /** Query migration status by ID, or list all active migrations. */
@@ -147,12 +193,13 @@ export function changesSince(
  * set (delta-refresh cursor — only entries with id > `since`).
  */
 export function internerDump(
-  opts?: { repo?: string; since?: number },
+  opts?: { repo?: string; since?: number; incarnation?: Uint8Array },
 ): InternerDumpOp {
   const op: InternerDumpOp = {
     interner_dump: repoOrDefault(opts?.repo),
   };
   if (opts?.since != null) op.since = opts.since;
+  if (opts?.incarnation !== undefined) op.incarnation = opts.incarnation;
   return op;
 }
 
@@ -162,12 +209,15 @@ export function internerDump(
  */
 export function internerTouch(
   names: string[],
-  opts?: { repo?: string },
+  opts?: { repo?: string; incarnation?: Uint8Array },
 ): InternerTouchOp {
-  return {
+  const op: InternerTouchOp = {
     interner_touch: repoOrDefault(opts?.repo),
     names,
   };
+  // The server's fence of the repo's dictionary (`client.dictionaries.incarnationOf`).
+  if (opts?.incarnation !== undefined) op.incarnation = opts.incarnation;
+  return op;
 }
 
 // ── List ops ────────────────────────────────────────────────────────

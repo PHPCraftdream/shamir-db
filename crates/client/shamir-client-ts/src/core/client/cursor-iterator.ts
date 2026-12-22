@@ -89,6 +89,8 @@ export class CursorIterator implements AsyncIterableIterator<CursorRecord> {
   private hasMore = true;
   /** Set once the cursor is known to be closed (drained or explicitly closed). */
   private done = false;
+  /** A fetch whose reply was lost: the server position is unknown. */
+  private lost: Error | undefined;
   /**
    * CR-C1 (R-10): internal serialization chain for `next()`. Two overlapping
    * calls to `next()` (before the first resolves — e.g. a caller that
@@ -109,8 +111,20 @@ export class CursorIterator implements AsyncIterableIterator<CursorRecord> {
     private readonly sendRequest: SendCursorRequest,
     private readonly db: string,
     private readonly query: ReadQuery | QueryBuildable,
-    private readonly pageSize: number,
+    private pageSize: number,
   ) {}
+
+  /**
+   * Records per page for every fetch from now on; a page already buffered is
+   * handed out first.
+   */
+  setPageSize(pageSize: number): this {
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 0xffff_ffff) {
+      throw new RangeError('pageSize must be a positive u32');
+    }
+    this.pageSize = pageSize;
+    return this;
+  }
 
   /**
    * The server-assigned cursor id, once known. `undefined` until the first
@@ -166,11 +180,14 @@ export class CursorIterator implements AsyncIterableIterator<CursorRecord> {
           const resp = await this.sendRequest(createCursor(this.db, this.query, this.pageSize));
           this.applyPage(resp);
         } else if (this.hasMore) {
+          // Fetching again would skip the lost page: end with the same error.
+          if (this.lost !== undefined) throw this.lost;
           let resp: Record<string, unknown>;
           try {
             resp = await this.sendRequest(fetchNext(this._cursorId, this.pageSize));
           } catch (err) {
             if (isCursorHandleLost(err)) this.discard();
+            else if ((err as { unknownOutcome?: unknown }).unknownOutcome === true) this.lost = err as Error;
             throw err;
           }
           this.applyPage(resp);

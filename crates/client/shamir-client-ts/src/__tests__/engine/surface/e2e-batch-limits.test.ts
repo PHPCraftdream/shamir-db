@@ -36,8 +36,8 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
-import type { ShamirClient, BatchResponse } from '../../index.js';
-import { Query, Batch, write, ddl } from '../../index.js';
+import type { ShamirClient, BatchResponse } from '../../../index.js';
+import { Query, Batch, write, ddl } from '../../../index.js';
 import {
   SERVER_AVAILABLE,
   HOST,
@@ -45,8 +45,8 @@ import {
   connectAdmin,
   br,
   uniqueDbName,
-} from '../e2e-harness.js';
-import type { ServerHandle } from '../e2e-harness.js';
+} from '../../e2e-harness.js';
+import type { ServerHandle } from '../../e2e-harness.js';
 
 describe.skipIf(!SERVER_AVAILABLE)(
   'e2e BatchLimits.max_iterations wire compatibility (#662, requires release binary)',

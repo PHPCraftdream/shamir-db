@@ -14,7 +14,7 @@ export function computeTagHex(platform:Platform,key:Uint8Array,canonical:Uint8Ar
 export function signCanonical(platform:Platform,sessionId:Uint8Array,canonical:Uint8Array):string{return computeTagHex(platform,deriveSessionHmacKey(platform,sessionId),canonical);}
 /** Canonical DTO shape: unsigned (no required tag) and `cascade` as a plain flag. */
 type CanonOf<T> = T extends unknown ? Omit<T, 'hmac' | 'cascade'> & { hmac?: string; cascade?: boolean } : never;
-type BatchCanonicalOp = CanonOf<DropDbOp|DropRepoOp|DropTableOp|DropIndexOp|DropUserOp|StartMigrationOp|CommitMigrationOp|RollbackMigrationOp|GrantRoleOp|RevokeRoleOp|ChmodOp|ChownOp|ChgrpOp|CreateUserOp|SetRetentionOp|PurgeHistoryOp|CreateGroupOp|DropGroupOp|RenameGroupOp|AddGroupMemberOp|RemoveGroupMemberOp|CreateFunctionOp|DropFunctionOp|DropValidatorOp|CreateValidatorOp|{drop_replication_profile:string;hmac?:string}|{drop_publication:string;hmac?:string}|{drop_subscription:string;hmac?:string}>;
+export type BatchCanonicalOp = CanonOf<DropDbOp|DropRepoOp|DropTableOp|DropIndexOp|DropUserOp|StartMigrationOp|CommitMigrationOp|RollbackMigrationOp|GrantRoleOp|RevokeRoleOp|ChmodOp|ChownOp|ChgrpOp|CreateUserOp|SetRetentionOp|PurgeHistoryOp|CreateGroupOp|DropGroupOp|RenameGroupOp|AddGroupMemberOp|RemoveGroupMemberOp|CreateFunctionOp|DropFunctionOp|DropValidatorOp|CreateValidatorOp|{drop_replication_profile:string;hmac?:string}|{drop_publication:string;hmac?:string}|{drop_subscription:string;hmac?:string}>;
 export type DbCanonicalOp={op:'create_scram_user';name:string;password?:string;roles?:string[];hmac?:string}|(Omit<SetSuperuserOp,'hmac'>&{hmac?:string})|(Omit<SetReplicatorOp,'hmac'>&{hmac?:string})|(Omit<KickSessionsOp,'hmac'|'session'>&{session?:number|bigint|null;hmac?:string});
 class Encoder {
   private readonly chunks:Uint8Array[]=[PREFIX]; constructor(tag:number){this.raw(new Uint8Array([tag>>8,tag&255]));}
@@ -26,17 +26,25 @@ class Encoder {
 function writeResource(e:Encoder,r:ResourceRef){if('database'in r){e.u8(0);e.str(r.database);}else if('store'in r){e.u8(1);e.str(r.store[0]);e.str(r.store[1]);}else if('table'in r){e.u8(2);e.str(r.table[0]);e.str(r.table[1]);e.str(r.table[2]);}else if('function'in r){e.u8(3);e.str(r.function);}else if('function_folder'in r){e.u8(4);e.list(r.function_folder);}else if('compiler'in r){e.u8(6);}else e.u8(5);}
 function writeGroup(e:Encoder,r:GroupRef){if('name'in r){e.u8(0);e.str(r.name);}else{e.u8(1);e.u64(r.id);}}
 function writeScope(e:Encoder,s:import('../types/schema/ddl.js').PurgeScope){if('older_than'in s){e.u8(0);e.u64(s.older_than.timestamp);}else{e.u8(1);e.u64(s.older_than_age.age_secs);}}
-function opTag(op:BatchCanonicalOp):keyof typeof TAGS {const names=Object.keys(TAGS) as Array<keyof typeof TAGS>;const found=names.find(k=>k in op);if(!found)throw new TypeError('unsupported canonical operation');return found;}
-/** Whole-operation canonical v2 bytes; db supplies execution context for DB-scoped operation schemas. */
+const REQUEST_TAGS:ReadonlySet<string>=new Set(['set_superuser','set_replicator','create_scram_user','kick_sessions']);
+const OP_TAGS=(Object.keys(TAGS) as Array<keyof typeof TAGS>).filter(k=>!REQUEST_TAGS.has(k));
+/** `true` for a batch operation that has canonical bytes, so it can be signed. */
+export function hasCanonicalForm(op:object):boolean{return OP_TAGS.some(k=>k in op);}
+function opTag(op:BatchCanonicalOp):keyof typeof TAGS {const found=OP_TAGS.find(k=>k in op);if(!found)throw new TypeError('unsupported canonical operation');return found;}
+/**
+ * Whole-operation canonical v2 bytes of a batch operation; `db` is the database
+ * the batch runs on. `ShamirClient.signOp` uses it; call it directly only for
+ * special cases. An omitted `repo` is `main`, as the server decodes it.
+ */
 export function canonicalBatchOp(db:string,op:BatchCanonicalOp):Uint8Array {
  const tag=opTag(op),e=new Encoder(TAGS[tag]);
  switch(tag){
  case'drop_db':{const x=op as DropDbOp;e.str(x.drop_db);e.bool(Boolean(x.cascade));e.bool(Boolean(x.if_exists));break;}
  case'drop_repo':{const x=op as DropRepoOp;e.str(db);e.str(x.drop_repo);e.bool(Boolean(x.cascade));e.bool(Boolean(x.if_exists));break;}
- case'drop_table':{const x=op as DropTableOp;e.str(db);e.str(x.repo);e.str(x.drop_table);e.bool(Boolean(x.cascade));e.bool(Boolean(x.if_exists));break;}
- case'drop_index':{const x=op as DropIndexOp;e.str(db);e.str(x.repo);e.str(x.table);e.str(x.drop_index);e.bool(Boolean(x.if_exists));break;}
+ case'drop_table':{const x=op as DropTableOp;e.str(db);e.str(x.repo??'main');e.str(x.drop_table);e.bool(Boolean(x.cascade));e.bool(Boolean(x.if_exists));break;}
+ case'drop_index':{const x=op as DropIndexOp;e.str(db);e.str(x.repo??'main');e.str(x.table);e.str(x.drop_index);e.bool(Boolean(x.if_exists));break;}
  case'drop_user':{const x=op as DropUserOp;e.str(x.drop_user);e.bool(Boolean(x.if_exists));break;}
- case'start_migration':{const x=op as StartMigrationOp;e.str(db);e.str(x.repo);e.str(x.start_migration);e.str(x.dst_repo);e.str(x.dst_engine);e.opt(x.dst_path,v=>e.str(v));break;}
+ case'start_migration':{const x=op as StartMigrationOp;e.str(db);e.str(x.repo??'main');e.str(x.start_migration);e.str(x.dst_repo);e.str(x.dst_engine);e.opt(x.dst_path,v=>e.str(v));break;}
  case'commit_migration':{const x=op as CommitMigrationOp;e.str(db);e.str(x.commit_migration);break;}
  case'rollback_migration':{const x=op as RollbackMigrationOp;e.str(db);e.str(x.rollback_migration);break;}
  case'grant_role':{const x=op as GrantRoleOp;e.str(x.grant_role);e.str(x.user);break;}
@@ -45,8 +53,8 @@ export function canonicalBatchOp(db:string,op:BatchCanonicalOp):Uint8Array {
  case'chown':{const x=op as ChownOp;writeResource(e,x.chown);e.u64(x.owner);break;}
  case'chgrp':{const x=op as ChgrpOp;writeResource(e,x.chgrp);e.opt(x.group,v=>e.u64(v));break;}
  case'create_user':{const x=op as CreateUserOp;e.str(x.create_user);e.list(x.roles??[]);e.opt(x.database,v=>e.str(v));break;}
- case'set_retention':{const x=op as SetRetentionOp;e.str(db);e.str(x.repo);e.str(x.set_retention);for(const k of ['max_age_secs','max_count','min_count'] as const)e.opt(x.retention?.[k],v=>e.u64(v));break;}
- case'purge_history':{const x=op as PurgeHistoryOp;e.str(db);e.str(x.repo);e.str(x.purge_history);writeScope(e,x.scope);break;}
+ case'set_retention':{const x=op as SetRetentionOp;e.str(db);e.str(x.repo??'main');e.str(x.set_retention);for(const k of ['max_age_secs','max_count','min_count'] as const)e.opt(x.retention?.[k],v=>e.u64(v));break;}
+ case'purge_history':{const x=op as PurgeHistoryOp;e.str(db);e.str(x.repo??'main');e.str(x.purge_history);writeScope(e,x.scope);break;}
  case'create_group':{const x=op as CreateGroupOp;e.str(x.create_group);break;}
  case'drop_group':{const x=op as DropGroupOp;writeGroup(e,x.drop_group);e.bool(Boolean(x.if_exists));break;}
  case'rename_group':{const x=op as RenameGroupOp;writeGroup(e,x.rename_group);e.str(x.to);break;}

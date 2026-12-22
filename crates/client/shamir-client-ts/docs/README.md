@@ -132,6 +132,13 @@ try {
 const pin = client.trustedPin(); // SHA256(server_pub_key): persist it
 ```
 
+A signed rotation of the server key is never accepted silently. A mismatch that
+comes with one carries it in `error.rotation` (`previousPin`, `newPin`,
+`transitionUntilNs`): confirm it, then log in with `trustedPin: newPin`. A
+password login also exposes the server's hints: `client.rotationInProgress()`
+(an overlap is running) and `client.kdfUpgradeRequired()` (change the password
+to upgrade its Argon2id parameters).
+
 ### Plain TCP (loopback only) and reconnect over local IPC
 
 ```ts
@@ -397,7 +404,33 @@ A session opened with the server's one-time bootstrap token passes that token as
 key are derived from the **internal identity** (`client.sessionId()`), never
 from the opaque session handle.
 
-### Session errors
+### Errors and lost replies
+
+Every failure of a call is typed. A write whose reply was lost has an **unknown
+outcome**: it is never marked retryable; reconcile before repeating it.
+`isOutcomeUnknown(error)` answers that for any error.
+
+| Error | When | `retryable` |
+|---|---|---|
+| `ShamirDbError` (`VisibilityError`) | the server refused the request; `code`, `clientAction` | by code |
+| `ShamirServerError` | session envelope error: `session_expired`, `session_invalidated`, `rate_limited`, `application_error` | `rate_limited` only |
+| `ConnectionLostError` (`connection_closed`) | the connection ended before the reply | no |
+| `ShamirTimeoutError` (`client_timeout`) | no reply within `requestTimeoutMs` | reads only |
+| `ShamirAbortError` (`name: 'AbortError'`) | the call's `AbortSignal` fired | no |
+
+The last four carry `unknownOutcome`, `true` for a write that was already sent
+(for `ShamirServerError` only with `application_error`: the others are refused
+before execution).
+
+Every call takes `{ signal }` as its last argument. A request not yet sent is
+never sent; a sent one still runs on the server (`cancelRequest` stops a
+running batch).
+
+```ts
+const controller = new AbortController();
+const pending = client.execute('my_app', batch, undefined, { signal: controller.signal });
+controller.abort(); // `pending` rejects with ShamirAbortError
+```
 
 - `SessionAuthError` — session-layer auth failure (activation, key login,
   reconnect, request proofs); carries a stable string `.code`.
@@ -717,7 +750,7 @@ Query.from('items').limit(3).offset(0).countTotal()
 ```ts
 import { atVersion, atTimestamp } from '@shamir/client';
 
-Query.from('items').asOfVersion(42)
+Query.from('items').asOfVersion(42)          // number, or bigint above 2^53
 Query.from('items').asOfTimestamp(1718000000000)
 Query.from('items').history({ from: atVersion(10), to: atVersion(20), limit: 5 })
 Query.from('items').withVersion()
@@ -736,6 +769,10 @@ import { write, filter } from '@shamir/client';
 ```ts
 write.insert('items', { id: 'A1', name: 'widget', qty: 10 })
 write.insert('items', [{ id: 'A1', name: 'widget' }, { id: 'A2', name: 'gear' }])
+
+// Get-or-create: `name` is the field set of a unique index (or a unique schema
+// field). A record whose value exists returns that row and writes nothing.
+write.insert('tags', [{ name: 'gold' }]).onConflictSelect(['name'])
 ```
 
 ### update (fluent builder)
@@ -804,9 +841,52 @@ Batch.create(1)
   .name('debug-label')
   .durability('synced')
   .returnOnly(['q1'])
-  .limits({ max_queries: 50, max_dependency_depth: 10 })
+  .limits({ max_queries: 50, max_dependency_depth: 10, max_total_queries: 100, max_page_size: 1000 })
   .build()
 ```
+
+`limits` also takes `max_total_work` and `max_offset`; an omitted field takes
+the server default. `name` is a local debug label and is not sent.
+
+## Cursors
+
+```ts
+const cursor = client.streamCursor('my_app', Query.from('items'), 100);
+for await (const row of cursor) {
+  cursor.setPageSize(500); // the next fetch asks for 500
+}
+```
+
+A fetch whose reply was lost (timeout, abort, closed connection) is not sent
+again: the cursor keeps failing with that error, and `close()` releases it.
+
+## Point read, operator calls, replication
+
+```ts
+const row = await client.getRecord('my_app', 'main', 'items', id); // `_id` or 16 bytes
+
+await client.operatorStatus();                        // superuser
+await client.cancelRequest('my_app', requestId);      // ids come from listActivity
+await client.cancelTx('my_app', txHandle);
+await client.cancelCursorAdmin('my_app', cursorId);
+await client.listShapeStats('my_app', { repo: 'main' });
+await client.resetShapeStats('my_app', 'main');
+
+await client.startBackup('my_app', '/backups');       // path on the server
+await client.backupStatus('my_app');
+await client.cancelBackup('my_app');
+await client.startExport('my_app', { repo: 'main' }); // needs `security.export_root`
+await client.exportStatus('my_app');
+await client.cancelExport('my_app');
+
+await client.repl(replHello('follower-1'));           // replicator or superuser
+await client.repl(replPull({ db: 'my_app', repo: 'main', fromVersion: 0, limit: 100 }));
+```
+
+Each of these has a builder (`cancelTx`, `startBackup`, `getRecord`, ...); an
+admin builder is the sole operation of a standalone batch. Replication DDL
+(`replicationProfile`, `publication`, `subscription`, `listPublications`,
+`replicationStatus`, the signed `drop*`) goes into an ordinary batch.
 
 ### Query dependencies ($query)
 
@@ -881,6 +961,19 @@ await Batch.create('drop-db')
 
 The HMAC is a "did-you-mean-it" guard, not an additional authentication layer. The server rejects destructive ops that arrive without an HMAC (`hmac_required`) or with a wrong one (`hmac_mismatch`).
 
+Dropping a function or validator, `replace`, `security: 'definer'` and secret
+grants are gated too. Pass the client as `signer`, or let it tag the operation:
+
+```ts
+ddl.dropFunction('old_fn', { signer: client });
+ddl.createFunction('fn', { source, replace: true, signer: client });
+client.signOp('my_app', { drop_validator: 'v', if_exists: true }); // sub-batches too
+```
+
+`signOp(db, op)` returns a tagged copy for the database the batch runs on; an
+operation the server cannot gate comes back unchanged. `canonicalBatchOp` and
+`canonicalDbRequest` are exported for special cases.
+
 ---
 
 ## Access control + RBAC
@@ -892,29 +985,22 @@ import { admin } from '@shamir/client';
 ### ACL (POSIX-style)
 
 ```ts
-admin.chmod(admin.refTable('my_app', 'main', 'items'), 0o644)
-admin.chown(admin.refDatabase('my_app'), 1)
-admin.chgrp(admin.refTable('my_app', 'main', 'items'), 2)
+admin.chmod(client, admin.refTable('my_app', 'main', 'items'), 0o644)
+admin.chown(client, admin.refDatabase('my_app'), 1n)
+admin.chgrp(client, admin.refTable('my_app', 'main', 'items'), 2)
 ```
 
 ### Users + roles
 
+A role is a label on a user; there is no role object. These are HMAC-gated, so
+the client comes first:
+
 ```ts
-// admin.createRole(name, permissions)
-admin.createRole('reader', [
-  admin.permission('allow', ['read'], admin.scopeTable('my_app', 'main', 'items')),
-])
-
-// admin.createUser(name, password, { roles?, profile? })
-admin.createUser('alice', 'password123', { roles: ['reader'] })
-
-// HMAC-gated drops
+admin.createUser(client, 'alice', 'password123', { roles: ['reader'] })
 admin.dropUser(client, 'alice')
-admin.dropRole(client, 'reader')
 
-// Grant / revoke
-admin.grantRole('reader', 'alice')
-admin.revokeRole('reader', 'alice')
+admin.grantRole(client, 'reader', 'alice')
+admin.revokeRole(client, 'reader', 'alice')
 ```
 
 ### Activity view
@@ -1005,7 +1091,7 @@ For multi-call (interactive) transactions where you need fine-grained control ov
 ```ts
 // Open a transaction scoped to a repo
 const opened = await client.txBegin('my_app', 'main');
-// opened.tx_handle, opened.snapshot_version, opened.isolation
+// opened.tx_handle (number | bigint), opened.snapshot_version, opened.isolation
 
 // Execute a batch inside the open transaction
 await client.txExecute('my_app', opened.tx_handle,

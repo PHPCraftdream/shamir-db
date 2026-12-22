@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
 import type { Platform } from '../../../support/platform.js';
-import { changePassword } from '../../../client/client-internals.js';
+import { changePassword } from '../../../client/api/internals.js';
 import {
   TRANSPORT_KIND_WS,
   TRANSPORT_KIND_UNIX,

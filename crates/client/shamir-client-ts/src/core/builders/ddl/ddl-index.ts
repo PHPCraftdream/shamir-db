@@ -492,7 +492,7 @@ export function renameIndex(
   table: string,
   from: string,
   to: string,
-  opts?: { repo?: string; if_exists?: boolean },
+  opts?: { repo?: string; if_exists?: boolean; requestId?: string },
 ): RenameIndexOp {
   const op: RenameIndexOp = {
     rename_index: from,
@@ -501,6 +501,7 @@ export function renameIndex(
   };
   if (opts?.repo !== undefined) op.repo = opts.repo;
   if (opts?.if_exists) op.if_exists = true;
+  if (opts?.requestId !== undefined) op.request_id = opts.requestId;
   return op;
 }
 
@@ -513,7 +514,7 @@ export function dropIndex(
   repo: string,
   table: string,
   index: string,
-  opts?: { if_exists?: boolean },
+  opts?: { if_exists?: boolean; requestId?: string },
 ): DropIndexOp {
   const canonical = canonicalBatchOp(dbInUse, { drop_index: index, repo, table, if_exists: opts?.if_exists ?? false });
   const op: DropIndexOp = {
@@ -523,6 +524,7 @@ export function dropIndex(
     hmac: signer.hmacTagHex(canonical),
   };
   if (opts?.if_exists) op.if_exists = true;
+  if (opts?.requestId !== undefined) op.request_id = opts.requestId;
   return op;
 }
 

@@ -380,16 +380,18 @@ export class ShamirDbError extends Error {
  * deadline (Finding 2.2). The server bounds only `Execute` via
  * `max_execution_time_secs` — `Ping`, `TxCommit`, `CreateScramUser`, or a lost
  * response id would otherwise hang the caller forever. Carries a stable
- * `code: 'client_timeout'` and is always `retryable` (the operation may succeed
- * on a fresh attempt / connection).
+ * `code: 'client_timeout'`. A read is `retryable`; a sent write is not: its
+ * reply was lost, so `unknownOutcome` is `true`.
  */
 export class ShamirTimeoutError extends Error {
   readonly code = 'client_timeout';
-  readonly retryable = true;
+  readonly retryable: boolean;
+  /** The request may have been applied: reconcile before repeating it. */
+  readonly unknownOutcome: boolean;
   /** `"request"` (no response within `requestTimeoutMs`) or `"connect"`. */
   readonly phase: 'request' | 'connect';
 
-  constructor(phase: 'request' | 'connect', timeoutMs: number) {
+  constructor(phase: 'request' | 'connect', timeoutMs: number, unknownOutcome = false) {
     super(
       phase === 'connect'
         ? `connection attempt timed out after ${timeoutMs}ms`
@@ -397,8 +399,92 @@ export class ShamirTimeoutError extends Error {
     );
     this.name = 'ShamirTimeoutError';
     this.phase = phase;
+    this.unknownOutcome = unknownOutcome;
+    this.retryable = !unknownOutcome;
     Object.setPrototypeOf(this, ShamirTimeoutError.prototype);
   }
+}
+
+/** The connection ended before the reply arrived (`cause` is the transport error). */
+export class ConnectionLostError extends Error {
+  readonly code = 'connection_closed';
+  readonly retryable = false;
+  readonly unknownOutcome: boolean;
+  override readonly cause: unknown;
+
+  constructor(cause: unknown, unknownOutcome: boolean) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'ConnectionLostError';
+    this.cause = cause;
+    this.unknownOutcome = unknownOutcome;
+    Object.setPrototypeOf(this, ConnectionLostError.prototype);
+  }
+}
+
+/** Envelope errors after which the request may have run. */
+const DISPATCHED_ENVELOPE_CODES: ReadonlySet<string> = new Set(['application_error', 'internal_error']);
+
+/**
+ * The server answered with a session-envelope error instead of a reply.
+ * `code` is its word: `session_expired`, `session_invalidated` (log in or
+ * reconnect again), `rate_limited` (refused before execution, retryable) or
+ * `application_error` (failed after dispatch: a write's outcome is unknown).
+ */
+export class ShamirServerError extends Error {
+  readonly code: string;
+  readonly retryable: boolean;
+  readonly unknownOutcome: boolean;
+
+  constructor(code: string, sentWrite = false) {
+    super(`protocol error: ${code}`);
+    this.name = 'ShamirServerError';
+    this.code = code;
+    this.retryable = code === 'rate_limited';
+    this.unknownOutcome = sentWrite && DISPATCHED_ENVELOPE_CODES.has(code);
+    Object.setPrototypeOf(this, ShamirServerError.prototype);
+  }
+}
+
+/**
+ * The caller's `AbortSignal` fired. The client stops waiting; a request that
+ * was already sent still runs on the server (`unknownOutcome` for a write).
+ * `name` is `AbortError`, as for `fetch`.
+ */
+export class ShamirAbortError extends Error {
+  readonly code = 'aborted';
+  readonly retryable = false;
+  readonly unknownOutcome: boolean;
+  readonly reason: unknown;
+
+  constructor(reason: unknown, unknownOutcome: boolean) {
+    super('the call was aborted by its AbortSignal');
+    this.name = 'AbortError';
+    this.reason = reason;
+    this.unknownOutcome = unknownOutcome;
+    Object.setPrototypeOf(this, ShamirAbortError.prototype);
+  }
+}
+
+/** Fault codes after which a write may or may not be applied (as in the Rust SDK). */
+const UNKNOWN_OUTCOME_CODES: ReadonlySet<string> = new Set([
+  'wal_outcome_unknown',
+  'internal',
+  'timeout',
+  'schema_migration_postcondition_failed',
+  'protocol_violation',
+  'decode',
+]);
+
+/**
+ * `true` when a write sent with the failed call may have been applied. Such a
+ * write must not be repeated before it is reconciled.
+ */
+export function isOutcomeUnknown(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false;
+  const shaped = error as { unknownOutcome?: unknown; transaction?: { status?: unknown } };
+  if (typeof shaped.unknownOutcome === 'boolean') return shaped.unknownOutcome;
+  if (shaped.transaction !== undefined) return shaped.transaction.status === 'indeterminate';
+  return error instanceof ShamirDbError && UNKNOWN_OUTCOME_CODES.has(error.code);
 }
 
 /** The server closed before the challenge; the handshake version may not match. */
@@ -420,6 +506,14 @@ export class ChallengeLayoutError extends Error {
   }
 }
 
+/** A signed rotation of the server identity key, verified against the pin. */
+export interface PendingRotation {
+  previousPin: Uint8Array;
+  newPin: Uint8Array;
+  /** End of the overlap window, unix nanoseconds. */
+  transitionUntilNs: bigint;
+}
+
 /**
  * The server's Ed25519 identity did not match what the client pinned, or the
  * server's `identity_sig` did not verify. Mirrors the Rust reference's
@@ -436,12 +530,23 @@ export class ServerIdentityChangedError extends Error {
   readonly reason: 'pin_mismatch' | 'identity_sig_invalid';
   /** `SHA256(server_pub_key)` the server presented, when login refused it. */
   readonly presentedPin: Uint8Array | undefined;
+  /**
+   * The server's signed key rotation from the pinned key, when there is one.
+   * It is never accepted silently: confirm it, then log in with `newPin`.
+   */
+  readonly rotation: PendingRotation | undefined;
 
-  constructor(reason: 'pin_mismatch' | 'identity_sig_invalid', detail?: string, presentedPin?: Uint8Array) {
+  constructor(
+    reason: 'pin_mismatch' | 'identity_sig_invalid',
+    detail?: string,
+    presentedPin?: Uint8Array,
+    rotation?: PendingRotation,
+  ) {
     super(`server identity changed (${reason})${detail === undefined ? '' : `: ${detail}`}`);
     this.name = 'ServerIdentityChangedError';
     this.reason = reason;
     this.presentedPin = presentedPin;
+    this.rotation = rotation;
     Object.setPrototypeOf(this, ServerIdentityChangedError.prototype);
   }
 }

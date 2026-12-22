@@ -220,6 +220,38 @@ export interface HandshakeResult {
    * predates delivery). Reconnect redelivers them per grant.
    */
   dictionaries: DictionarySnapshot[];
+  /** The server's key rotation as signed into the challenge (verified). */
+  challengeRotation?: { previousPub: Uint8Array; transitionUntilNs: bigint };
+  /** `auth_ok.rotation_in_progress`, when the server sent one. */
+  rotationInProgress?: RotationInProgress;
+  /** `auth_ok.kdf_upgrade_required`: change the password to upgrade the KDF. */
+  kdfUpgradeRequired: boolean;
+}
+
+/** The `rotation_in_progress` hint of `auth_ok`: an identity key rotation overlap. */
+export interface RotationInProgress {
+  previousPub: Uint8Array;
+  /** Previous key's signature over the identity input of this login. */
+  identitySigPrevious: Uint8Array;
+  /** End of the overlap window, unix nanoseconds. */
+  transitionUntilNs: bigint;
+  rotationProof: Uint8Array;
+}
+
+const isBytes = (value: unknown, length: number): value is Uint8Array =>
+  value instanceof Uint8Array && value.length === length;
+
+/**
+ * `[previous_pub, identity_sig_previous, transition_until_ns, rotation_proof]`.
+ * A hint only, never a trust input: another shape (nil, an older server's) is
+ * no hint.
+ */
+function parseRotationHint(raw: unknown): RotationInProgress | undefined {
+  if (!Array.isArray(raw) || raw.length !== 4) return undefined;
+  const [previousPub, identitySigPrevious, until, rotationProof] = raw as unknown[];
+  if (!isBytes(previousPub, 32) || !isBytes(identitySigPrevious, 64) || !isBytes(rotationProof, 64)) return undefined;
+  if (typeof until !== 'bigint' && !(typeof until === 'number' && Number.isSafeInteger(until))) return undefined;
+  return { previousPub, identitySigPrevious, transitionUntilNs: BigInt(until), rotationProof };
 }
 
 /**
@@ -377,8 +409,19 @@ export async function runHandshake(
           ? parseAuthDictionaries(okRaw[OK_DICTIONARIES])
           : [];
 
+    // Slots 8/9 are the login hints in the 11-slot layout (and the older
+    // 10-slot one); the 9-slot layout carries dictionaries at 8 instead.
+    const hinted = okRaw.length === OK_DICTIONARIES_HINTED || okRaw.length === OK_DICTIONARIES_HINTED + 1;
+    const rotationInProgress = hinted ? parseRotationHint(okRaw[8]) : undefined;
+    const kdfUpgradeRequired = hinted && okRaw[9] === true;
+
     authenticated = true;
-    return { sessionId, serverPubKey, identitySig, expiresAtNs, serverQueryVersion, authMessage, clientKey, dictionaries };
+    return {
+      sessionId, serverPubKey, identitySig, expiresAtNs, serverQueryVersion, authMessage, clientKey,
+      dictionaries, kdfUpgradeRequired,
+      ...(rotationInProgress === undefined ? {} : { rotationInProgress }),
+      ...(rotationChain === undefined ? {} : { challengeRotation: rotationChain }),
+    };
   } finally {
     serverKey.fill(0);
     if (!authenticated) clientKey.fill(0);

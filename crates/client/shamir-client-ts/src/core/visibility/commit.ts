@@ -9,7 +9,7 @@ import { fieldFaults } from '../support/errors.js';
 export async function commitTransaction(
   send: (request: object) => Promise<Record<string, unknown>>,
   db: string,
-  txHandle: number,
+  txHandle: number | bigint,
   wait?: VisibilityWait,
 ): Promise<TransactionInfo> {
   const visibilityWait = wait === undefined ? undefined : normalizeWait(wait);

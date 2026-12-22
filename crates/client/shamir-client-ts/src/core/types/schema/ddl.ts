@@ -550,6 +550,8 @@ export interface ChangesSinceOp {
 export interface InternerDumpOp {
   interner_dump: string;
   since?: number;
+  /** Dictionary incarnation (16 bytes) the caller's cache belongs to. */
+  incarnation?: Uint8Array;
 }
 
 /**
@@ -562,6 +564,8 @@ export interface InternerDumpOp {
 export interface InternerTouchOp {
   interner_touch: string;
   names: string[];
+  /** Dictionary incarnation (16 bytes); the server requires it. */
+  incarnation?: Uint8Array;
 }
 
 // ── List ops (internally tagged: `#[serde(tag = "list")]`) ──────────
@@ -622,6 +626,8 @@ export interface RenameIndexOp {
   table: string;
   repo?: string;
   if_exists?: boolean;
+  /** Client correlation id (base58 record id), pollable by `getDdlOpStatus`. */
+  request_id?: string;
 }
 
 export interface DropIndexOp {
@@ -630,6 +636,8 @@ export interface DropIndexOp {
   repo: string;
   hmac: string;
   if_exists?: boolean;
+  /** Client correlation id (base58 record id), pollable by `getDdlOpStatus`. */
+  request_id?: string;
 }
 
 export interface StartMigrationOp {

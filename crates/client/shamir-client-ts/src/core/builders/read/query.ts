@@ -31,14 +31,16 @@ import type { WireValue } from '../../types/write/write.js';
 import type { ExecCtx } from '../../support/exec-ctx.js';
 import { and, or, filter as filterNs } from './filter.js';
 import { field as selectField } from './select.js';
+import { assertSafeVersion } from '../write/write.js';
 
 /** Normalise a field spec (bare string or path array) to the wire form. */
 function fp(field: string | string[]): FieldPath {
   return typeof field === 'string' ? [field] : field;
 }
 
-/** A point-in-time at an exact version. */
-export function atVersion(version: number): At {
+/** A point-in-time at an exact version (`bigint` above 2^53). */
+export function atVersion(version: number | bigint): At {
+  assertSafeVersion(version, 'atVersion(version)');
   return { version };
 }
 
@@ -332,7 +334,7 @@ export class Query {
   // ── Temporal ───────────────────────────────────────────────────────
 
   /** Read as of an exact version. */
-  asOfVersion(version: number): this {
+  asOfVersion(version: number | bigint): this {
     this.temporalValue = { kind: 'as_of', at: atVersion(version) };
     return this;
   }

@@ -198,6 +198,10 @@ describe('key login verifies the challenge before any signing', () => {
     expect(Array.from((failure as ServerIdentityChangedError).presentedPin!)).toEqual(
       Array.from(platform.sha256(serverPub)),
     );
+    const rotation = (failure as ServerIdentityChangedError).rotation!;
+    expect(Array.from(rotation.previousPin)).toEqual(Array.from(platform.sha256(oldPub)));
+    expect(Array.from(rotation.newPin)).toEqual(Array.from(platform.sha256(serverPub)));
+    expect(rotation.transitionUntilNs).toBe(transitionUntil);
     expect(signCalls()).toBe(0);
     expect(socket.bodySent.length).toBe(1);
   });

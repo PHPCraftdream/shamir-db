@@ -43,6 +43,8 @@ export {
   dropDb, dropRepo, dropTable, dropIndex,
   startMigration, commitMigration, rollbackMigration,
   renameRepo, renameDb,
+  startBackup, backupStatus, cancelBackup,
+  startExport, exportStatus, cancelExport,
   ddl,
   // `field` is NOT re-exported here — it collides with select.field.
   // Use `ddl.field(...)` or import directly from './ddl/index.js'.
