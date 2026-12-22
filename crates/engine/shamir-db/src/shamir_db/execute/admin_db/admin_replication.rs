@@ -14,6 +14,7 @@ use crate::query::read::{QueryRecord, QueryResult, QueryStats};
 use crate::repl_binding::pending::PENDING_STATE;
 use crate::repl_binding::{row_is_quarantined, SubscriptionBinding, SUBSCRIPTION_BINDING_VERSION};
 use crate::types::value::QueryValue;
+use crate::DbError;
 use shamir_query_types::admin::{ReplDirection, SeedSubscriptionLiveStatus};
 use shamir_query_types::read::{ReplyTypeId, TypedReplyDto};
 use shamir_query_types::ReplicationServe;
@@ -41,6 +42,18 @@ pub enum AdminReplyCodec {
     Numeric,
 }
 
+fn unnamed_holder_error(error: DbError) -> BatchError {
+    match error {
+        DbError::ReplicationDestinationBound { .. } => BatchError::query_coded(
+            "",
+            "replication_destination_bound",
+            "the replication configuration holds this; ask a global administrator which \
+             publication, profile or subscription, and to drop or change it",
+        ),
+        other => repl_guard_error_to_batch(other),
+    }
+}
+
 /// The uncoded [`BatchError`] mapper shared by this file's handlers.
 pub(super) fn batch_err(msg: String) -> BatchError {
     BatchError::QueryError {
@@ -61,6 +74,16 @@ impl ShamirAdminExecutor {
                 message: e.to_string(),
                 code: Some("access_denied".to_string()),
             })
+    }
+
+    /// Maps a refusal that something holds the target: publications, profiles
+    /// and subscriptions are named only to a caller who may list them.
+    pub(super) async fn holder_error_mapper(&self) -> fn(DbError) -> BatchError {
+        if self.authorize_repl_read().await.is_ok() {
+            repl_guard_error_to_batch
+        } else {
+            unnamed_holder_error
+        }
     }
 
     /// Authorize a replication read (List on root).

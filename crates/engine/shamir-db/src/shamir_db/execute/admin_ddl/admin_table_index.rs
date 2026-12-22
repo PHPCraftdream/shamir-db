@@ -210,6 +210,11 @@ impl ShamirAdminExecutor {
                 crate::DbError::Validation(message) => err_code("still_referenced", message),
                 other => err(other.to_string()),
             })?;
+        // Before the cascade: a refusal leaves the indexes in place.
+        self.shamir
+            .ensure_table_unnamed(&self.db_name, &op.repo, &op.drop_table, "DROP TABLE")
+            .await
+            .map_err(self.holder_error_mapper().await)?;
         if op.cascade {
             if let Ok(table) = db.get_table(&op.repo, &op.drop_table).await {
                 // F-3 (#1030): hold `ddl_admission` (via `begin_write_barrier`)
@@ -326,11 +331,7 @@ impl ShamirAdminExecutor {
                 &_control,
             )
             .await
-            .map_err(|e| BatchError::QueryError {
-                alias: String::new(),
-                message: e.to_string(),
-                code: e.code().map(str::to_owned),
-            })?;
+            .map_err(self.holder_error_mapper().await)?;
         Ok(admin_result(mpack!({
             "renamed_table": @(QueryValue::Str(op.rename_table.clone())),
             "to": @(QueryValue::Str(op.to.clone())),

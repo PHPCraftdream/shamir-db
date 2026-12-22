@@ -2,7 +2,8 @@
 //! lifecycle guards (S5c-X PR8b-2): destination DROP/RENAME, same-name
 //! subscription overwrite, quarantined-subscription DROP, and the
 //! destination-preserving profile mutation guards. DROP/RENAME is also
-//! refused while a publication or replication profile names the target.
+//! refused while a publication or replication profile names the target, and
+//! DROP/RENAME TABLE while one names that table.
 
 use crate::engine::table::TableManager;
 use crate::query::admin::ReplStream;
@@ -240,25 +241,11 @@ impl ShamirDb {
         repo: Option<&str>,
         operation: &str,
     ) -> DbResult<()> {
-        let names = |scope: &ReplScope| {
-            scope.db == db && repo.is_none_or(|wanted| scope.repo.as_deref() == Some(wanted))
-        };
-        let mut holders = Vec::new();
-        let publications = self.system_store().publications_table().await?;
-        for row in read_catalogue_rows(&publications, "publications").await? {
-            let (name, scopes) = decode_row::<Vec<ReplScope>>(&row, "publication", "scopes")?;
-            if scopes.iter().any(&names) {
-                holders.push(format!("publication '{name}'"));
-            }
-        }
-        let profiles = self.system_store().replication_profiles_table().await?;
-        for row in read_catalogue_rows(&profiles, "replication_profiles").await? {
-            let (name, streams) =
-                decode_row::<Vec<ReplStream>>(&row, "replication profile", "streams")?;
-            if streams.iter().any(|stream| names(&stream.scope)) {
-                holders.push(format!("replication profile '{name}'"));
-            }
-        }
+        let holders = self
+            .replication_config_naming(|scope| {
+                scope.db == db && repo.is_none_or(|wanted| scope.repo.as_deref() == Some(wanted))
+            })
+            .await?;
         if holders.is_empty() {
             return Ok(());
         }
@@ -270,6 +257,59 @@ impl ShamirDb {
                 holders.join(", ")
             ),
         })
+    }
+
+    /// Publications and replication profiles naming one table: dropped or
+    /// renamed, they would apply to a new table of that name.
+    pub(crate) async fn ensure_table_unnamed(
+        &self,
+        db: &str,
+        repo: &str,
+        table: &str,
+        operation: &str,
+    ) -> DbResult<()> {
+        let holders = self
+            .replication_config_naming(|scope| {
+                scope.db == db
+                    && scope.repo.as_deref() == Some(repo)
+                    && scope.table.as_deref() == Some(table)
+            })
+            .await?;
+        if holders.is_empty() {
+            return Ok(());
+        }
+        Err(DbError::ReplicationDestinationBound {
+            detail: format!(
+                "cannot {operation} '{db}/{repo}/{table}': named by {}\nremedy: drop them, or \
+                 recreate them without this scope, first",
+                holders.join(", ")
+            ),
+        })
+    }
+
+    /// `publication 'x'` and `replication profile 'y'` of every one with a
+    /// scope `names` accepts.
+    async fn replication_config_naming(
+        &self,
+        names: impl Fn(&ReplScope) -> bool,
+    ) -> DbResult<Vec<String>> {
+        let mut holders = Vec::new();
+        let publications = self.system_store().publications_table().await?;
+        for row in read_catalogue_rows(&publications, "publications").await? {
+            let (name, scopes) = decode_row::<Vec<ReplScope>>(&row, "publication", "scopes")?;
+            if scopes.iter().any(|scope| names(scope)) {
+                holders.push(format!("publication '{name}'"));
+            }
+        }
+        let profiles = self.system_store().replication_profiles_table().await?;
+        for row in read_catalogue_rows(&profiles, "replication_profiles").await? {
+            let (name, streams) =
+                decode_row::<Vec<ReplStream>>(&row, "replication profile", "streams")?;
+            if streams.iter().any(|stream| names(&stream.scope)) {
+                holders.push(format!("replication profile '{name}'"));
+            }
+        }
+        Ok(holders)
     }
 
     /// Read the single subscription row named `name`, if any.

@@ -380,7 +380,26 @@ impl RepoInstance {
         F: FnOnce(TableConfig) -> Fut,
         Fut: Future<Output = RenamePersistOutcome>,
     {
-        self.rename_table_transition(from, to, persist).await
+        let destination = super::table_store::new_table_store_id();
+        self.rename_table_transition(from, to, destination, persist)
+            .await
+    }
+
+    /// [`rename_table_stores_with`](Self::rename_table_stores_with) into the
+    /// stores of `destination`, so a caller can name them beforehand.
+    pub async fn rename_table_stores_into<F, Fut>(
+        &self,
+        from: &str,
+        to: &str,
+        destination: RecordId,
+        persist: F,
+    ) -> DbResult<bool>
+    where
+        F: FnOnce(TableConfig) -> Fut,
+        Fut: Future<Output = RenamePersistOutcome>,
+    {
+        self.rename_table_transition(from, to, destination, persist)
+            .await
     }
 
     /// Reconcile an already-recorded table rename.
@@ -485,6 +504,7 @@ impl RepoInstance {
         &self,
         from: &str,
         to: &str,
+        destination: RecordId,
         persist: F,
     ) -> DbResult<bool>
     where
@@ -530,7 +550,7 @@ impl RepoInstance {
             });
         }
         let config = match self
-            .prepare_table_rename_admitted(from, to, &permit, attempt.freeze()?)
+            .prepare_table_rename_admitted(from, (to, destination), &permit, attempt.freeze()?)
             .await
         {
             Ok(Some(config)) => config,
@@ -599,8 +619,9 @@ impl RepoInstance {
         let source = self.core.get_table_admitted_unfenced(from, permit).await?;
         let freeze = RenameFreeze::begin(source, permit).await?;
         freeze.await_visible(self, from).await?;
+        let destination = super::table_store::new_table_store_id();
         let config = match self
-            .prepare_table_rename_admitted(from, to, permit, &freeze)
+            .prepare_table_rename_admitted(from, (to, destination), permit, &freeze)
             .await
         {
             Ok(Some(config)) => config,
@@ -632,7 +653,7 @@ impl RepoInstance {
     pub(crate) async fn prepare_table_rename_admitted(
         &self,
         from: &str,
-        to: &str,
+        (to, destination): (&str, RecordId),
         permit: &RepoWritePermit,
         freeze: &RenameFreeze,
     ) -> DbResult<Option<TableConfig>> {
@@ -674,23 +695,24 @@ impl RepoInstance {
             );
         }
         freeze.source().counter().persist_admitted(permit).await?;
-        let config = self.copy_table_stores_for_rename(from, to, config).await?;
+        let config = self
+            .copy_table_stores_for_rename(from, (to, destination), config)
+            .await?;
         Ok(Some(config))
     }
 
     async fn copy_table_stores_for_rename(
         &self,
         from: &str,
-        to: &str,
+        (to, destination): (&str, RecordId),
         old_config: TableConfig,
     ) -> DbResult<TableConfig> {
         let source_names =
             super::table_store::table_store_names(from, old_config.store_id.as_ref());
-        let fresh_id = super::table_store::new_table_store_id();
         let new_config = TableConfig {
             name: to.into(),
             enable_indexes: old_config.enable_indexes,
-            store_id: Some(fresh_id),
+            store_id: Some(destination),
         };
         new_config.validate_store_name()?;
         let destination_names =

@@ -1,6 +1,6 @@
 use crate::access::{Actor, ResourceMeta};
 use crate::engine::repo::RenamePersistOutcome;
-use crate::engine::table::{TableConfig, TableManager};
+use crate::engine::table::{new_table_store_id, table_store_names, TableConfig, TableManager};
 use crate::shamir_db::shamir_db::schema_management::SCHEMA_FIELD;
 use crate::shamir_db::system_store::TableRenameKey;
 use crate::types::value::QueryValue;
@@ -155,6 +155,8 @@ impl ShamirDb {
             .get_repo(repo_name)
             .ok_or_else(|| DbError::NotFound(format!("Repository '{}' not found", repo_name)))?;
         repo.check_table_rename_fence(table_name)?;
+        self.ensure_table_unnamed(db_name, repo_name, table_name, "DROP TABLE")
+            .await?;
 
         // The table is recorded for journal replay before the drop, and again
         // after it: writes admitted meanwhile raise the bound.
@@ -467,34 +469,45 @@ impl ShamirDb {
                 config = config.with_indexes();
             }
             let expected_source_id = source_id;
-            repo.recover_table_rename_with(
-                from,
-                to,
-                config,
-                expected_source_id.as_ref(),
-                |destination| async move {
-                    let Some(destination_id) = destination.store_id.as_ref() else {
-                        return RenamePersistOutcome::InDoubt(DbError::Internal(
-                            "rename destination lacks store_id".into(),
-                        ));
-                    };
-                    self.system_store
-                        .complete_table_rename_row_outcome(
-                            TableRenameKey {
-                                db_name,
-                                repo_name,
-                                from,
-                                to,
-                            },
-                            source_id.as_ref(),
-                            current_source.is_some(),
-                            destination_id,
-                            target,
-                        )
-                        .await
-                },
-            )
-            .await?;
+            let stores = rename_stores((from, source_id), (to, destination_id));
+            let probes = repo.table_release_probes(from);
+            self.note_rename_stores(db_name, repo_name, &stores).await?;
+            let recovered = repo
+                .recover_table_rename_with(
+                    from,
+                    to,
+                    config,
+                    expected_source_id.as_ref(),
+                    |destination| async move {
+                        let Some(destination_id) = destination.store_id.as_ref() else {
+                            return RenamePersistOutcome::InDoubt(DbError::Internal(
+                                "rename destination lacks store_id".into(),
+                            ));
+                        };
+                        self.system_store
+                            .complete_table_rename_row_outcome(
+                                TableRenameKey {
+                                    db_name,
+                                    repo_name,
+                                    from,
+                                    to,
+                                },
+                                source_id.as_ref(),
+                                current_source.is_some(),
+                                destination_id,
+                                target,
+                            )
+                            .await
+                    },
+                )
+                .await;
+            let probes = match recovered {
+                Ok(_) => probes,
+                Err(_) => Vec::new(),
+            };
+            self.settle_rename_stores((db_name, repo_name), &repo, &stores, &probes)
+                .await;
+            recovered?;
             return Ok(());
         }
         let old_record =
@@ -513,9 +526,16 @@ impl ShamirDb {
             )));
         }
         Self::check_fk_snapshot(&snapshot, from)?;
-        let source_repo = &repo;
+        self.ensure_table_unnamed(db_name, repo_name, from, "RENAME TABLE")
+            .await?;
+        // Recorded before the copy: a crash keeps the side the catalogue names.
+        let destination_id = new_table_store_id();
+        let stores = rename_stores((from, source_id), (to, destination_id));
+        self.note_rename_stores(db_name, repo_name, &stores).await?;
+        let mut probes = Vec::new();
+        let (source_repo, released) = (&repo, &mut probes);
         let result = repo
-            .rename_table_stores_with(from, to, |destination| async move {
+            .rename_table_stores_into(from, to, destination_id, |destination| async move {
                 let Some(destination_id) = destination.store_id.as_ref() else {
                     return RenamePersistOutcome::NotCommitted(DbError::Internal(
                         "rename destination has no store_id".into(),
@@ -528,6 +548,7 @@ impl ShamirDb {
                 if let Err(error) = Box::pin(note).await {
                     return RenamePersistOutcome::NotCommitted(error);
                 }
+                *released = source_repo.table_release_probes(from);
                 self.system_store
                     .rename_table_row_outcome(
                         TableRenameKey {
@@ -542,6 +563,13 @@ impl ShamirDb {
                     )
                     .await
             })
+            .await;
+        // Only a committed rename leaves readers on the old stores.
+        let probes = match result {
+            Ok(true) => probes,
+            _ => Vec::new(),
+        };
+        self.settle_rename_stores((db_name, repo_name), &repo, &stores, &probes)
             .await;
         if !result? {
             return Err(DbError::NotFound(format!("Table '{from}' not found")));
@@ -732,4 +760,21 @@ impl ShamirDb {
         // Read the op status from this table's info store (read-only view).
         table.info_store_read_view().read_op_status(&op_id).await
     }
+}
+
+/// Every store a rename touches: the old table's and the new one's.
+fn rename_stores(
+    (from, source): (&str, Option<RecordId>),
+    (to, destination): (&str, RecordId),
+) -> Vec<String> {
+    let old = table_store_names(from, source.as_ref());
+    let new = table_store_names(to, Some(&destination));
+    vec![
+        old.data,
+        old.info,
+        old.history,
+        new.data,
+        new.info,
+        new.history,
+    ]
 }

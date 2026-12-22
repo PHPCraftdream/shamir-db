@@ -27,6 +27,15 @@ impl RepoInstance {
         self.core.repo().release_probe()
     }
 
+    /// Users of an open table's stores; empty for a table that is not open.
+    pub fn table_release_probes(&self, table_name: &str) -> Vec<ReleaseProbe> {
+        self.core
+            .catalog()
+            .initialized_table(table_name)
+            .map(|table| table.release_probes())
+            .unwrap_or_default()
+    }
+
     /// Store names a configured table maps to; empty for an unknown table.
     pub fn table_stores(&self, table_name: &str) -> Vec<String> {
         self.core

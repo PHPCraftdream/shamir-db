@@ -73,6 +73,12 @@ impl Release {
         }
     }
 
+    /// Leave the entries to the next start, which reads the catalogue as it
+    /// survived.
+    pub(super) fn defer(mut self) {
+        self.jobs.clear();
+    }
+
     /// The data is wanted after all: a creation finished.
     pub(in crate::shamir_db) async fn keep(mut self) {
         let items: Vec<_> = self.jobs.drain(..).map(|(item, _)| item).collect();

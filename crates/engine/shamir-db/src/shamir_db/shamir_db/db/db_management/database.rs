@@ -1,6 +1,5 @@
 use crate::access::{Actor, ResourceMeta};
 use crate::engine::db_instance::db_instance::DbInstance;
-use crate::shamir_db::repo_durability::durability_from_record;
 use crate::shamir_db::shamir_db::{
     database_name_case_duplicate, database_name_duplicate_refusal, database_name_refusal_rule,
     ReplicationControlGuard, ShamirDb, SYSTEM_DB_NAME,
@@ -9,6 +8,7 @@ use crate::shamir_db::system_store::DatabaseIdentity;
 use crate::types::value::QueryValue;
 use crate::{DbError, DbResult};
 
+use super::catalogue_repair::PendingRename;
 use super::lifecycle_error::{DatabaseLifecycleError, DatabaseLifecycleReservation};
 
 impl ShamirDb {
@@ -68,6 +68,12 @@ impl ShamirDb {
             database_name_case_duplicate(&self.system_store.load_databases().await?, name)
         {
             return Err(database_name_duplicate_refusal(&existing));
+        }
+        if self.holds_database(name).await? {
+            return Err(DbError::Validation(format!(
+                "database name '{name}' is held by repositories left without their database; \
+                 `shamir-server doctor --db {name} --apply` restores it"
+            )));
         }
 
         let db = DbInstance::new();
@@ -247,6 +253,7 @@ impl ShamirDb {
         control: &ReplicationControlGuard<'_>,
     ) -> Result<(), DatabaseLifecycleError> {
         let _change = self.hold_off_backup(&format!("rename of database '{from}'"))?;
+        self.finish_renames().await?;
         let reservation = self.reserve_database_lifecycle(from, control)?;
         // S5c-X PR8b-2: refuse RENAME of a destination referenced by a
         // durable subscription binding BEFORE any live or durable mutation
@@ -287,6 +294,13 @@ impl ShamirDb {
             ))
             .into());
         }
+        if self.holds_database(to).await? {
+            return Err(DbError::Validation(format!(
+                "cannot rename database '{from}' to '{to}': repositories left without their \
+                 database hold that name"
+            ))
+            .into());
+        }
 
         // ── (1) databases-registry: the new row first ─────────────────
         // Load the old row, clone it, rewrite "name" → to and persist it
@@ -309,128 +323,38 @@ impl ShamirDb {
             m.insert("name".to_string(), QueryValue::Str(to.to_string()));
         }
         let db_meta = ResourceMeta::from_record(&old_db_rec);
-        self.system_store
-            .save_database(to, &new_db_rec, &db_meta)
-            .await?;
-
-        // ── (2) In-memory re-key ──────────────────────────────────────
-        // DbInstance has no internal `name` field (only `repos` + `scalars`),
-        // so a pure map move is sufficient — open handles travel with the
-        // Arc-cloned instance and their `path` fields are untouched.
-        let inst = self
-            .dbs
-            .remove(from)
-            .map(|(_, v)| v.retired())
-            .ok_or_else(|| DbError::NotFound(format!("Database '{}' not found", from)))?;
-        self.database_identities.remove(from);
-        self.database_identities.insert(to.to_string(), identity);
-        self.dbs.insert(to.to_string(), inst);
-        self.system_store.remove_database(from).await?;
-
-        // ── (3) Re-key all child catalogue rows carrying `db_name` ────
-        // (3a) repositories: load all, filter by db_name==from, re-key.
-        let repos = self.system_store.load_repositories().await?;
-        for rec in repos {
-            let rec_db = rec
-                .get("db_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            if rec_db != from {
-                continue;
-            }
-            let repo_name = rec
-                .get("repo_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let engine = rec
-                .get("engine")
-                .and_then(|v| v.as_str())
-                .unwrap_or("in_memory")
-                .to_string();
-            let path = rec
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let repo_meta = ResourceMeta::from_record(&rec);
-            let repo_durability = durability_from_record(&rec)?;
-
-            // Write-new-before-remove-old; `path` is preserved verbatim
-            // (key invariant γ — physical location is unchanged).
+        let rename = PendingRename::database(from, to);
+        self.begin_rename(&rename).await?;
+        let moved: DbResult<()> = async {
             self.system_store
-                .save_repository(
-                    to,
-                    &repo_name,
-                    &engine,
-                    path.as_deref(),
-                    &repo_meta,
-                    repo_durability.as_ref(),
-                )
+                .save_database(to, &new_db_rec, &db_meta)
                 .await?;
-            self.system_store
-                .remove_repository(from, &repo_name)
-                .await?;
+
+            // ── (2) In-memory re-key ──────────────────────────────────
+            // DbInstance has no internal `name` field (only `repos` +
+            // `scalars`), so a pure map move is sufficient — open handles
+            // travel with the Arc-cloned instance.
+            let inst = self
+                .dbs
+                .remove(from)
+                .map(|(_, v)| v.retired())
+                .ok_or_else(|| DbError::NotFound(format!("Database '{}' not found", from)))?;
+            self.database_identities.remove(from);
+            self.database_identities.insert(to.to_string(), identity);
+            self.dbs.insert(to.to_string(), inst);
+
+            // ── (3) The old row, the child rows and the bindings ──────
+            self.move_database_rows(from, to).await?;
+            Ok::<_, DbError>(())
         }
-
-        // (3b) tables: load all, filter by db_name==from, re-key via
-        // save_table_meta so the full record (including schema /
-        // schema_validator_id / schema_version) is preserved. We rewrite
-        // the db_name field in the record body AND rely on save_table_meta
-        // to extract (db_name, repo_name, table_name) for the key.
-        let tables = self.system_store.load_tables().await?;
-        for rec in tables {
-            let rec_db = rec
-                .get("db_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            if rec_db != from {
-                continue;
+        .await;
+        if let Err(error) = moved {
+            if let Err(left) = self.finish_renames().await {
+                log::warn!("rename of database '{from}': left to the next start: {left}");
             }
-            let mut new_rec = rec.clone();
-            if let QueryValue::Map(m) = &mut new_rec {
-                m.insert("db_name".to_string(), QueryValue::Str(to.to_string()));
-            } else {
-                // Defensive: if the record isn't a map we can't re-key it.
-                log::warn!(
-                    "shamir_db::rename_db: table catalogue record for '{}/{}/{}' is not a map \
-                     (skipping)",
-                    from,
-                    rec.get("repo_name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default(),
-                    rec.get("table_name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default(),
-                );
-                continue;
-            }
-            let repo_name = new_rec
-                .get("repo_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let table_name = new_rec
-                .get("table_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-
-            // Write-new-before-remove-old.
-            self.system_store.save_table_meta(&new_rec).await?;
-            self.system_store
-                .remove_table(from, &repo_name, &table_name)
-                .await?;
+            return Err(error.into());
         }
-
-        // ── (4) validator binding re-key ─────────────────────────────
-        // Validator `bound_in` tracking is `db/repo/table` strings keyed
-        // by the database name (review finding 3 follow-up). Re-key the
-        // live registry under the same replication-control lock so no
-        // target-admission pass can observe a half-renamed binding set,
-        // then re-key the durable snapshots in the validator catalogue
-        // (live and pending rows alike — see validator_management).
-        self.validators().rename_database_bindings(from, to);
-        self.rekey_validator_bound_in_catalogue(from, to).await?;
+        self.end_rename().await?;
 
         Ok(())
     }

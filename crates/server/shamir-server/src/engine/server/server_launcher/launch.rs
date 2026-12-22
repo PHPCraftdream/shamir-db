@@ -315,7 +315,7 @@ impl ServerLauncher {
                 .into_trait_objects();
         let shamir = Arc::new(
             on_heap(|| {
-                ShamirDb::init_with_durability(SystemStoreConfig::Fjall(meta_path), durability)
+                ShamirDb::init_holding_orphans(SystemStoreConfig::Fjall(meta_path), durability)
             })
             .await
             .map_err(|e| {
@@ -421,31 +421,47 @@ impl ServerLauncher {
         // Idempotent: on the first boot the database+repo are created; on
         // every subsequent boot `ShamirDb::init` already loaded them from
         // the system store, so we skip and just use them.
-        let default_db = on_heap(|| super::helpers::ensure_default_database(&shamir))
+        // Creating `default` over repositories left without it would take
+        // them over: they wait for `doctor`, and the server starts without it.
+        let default_held = shamir
+            .held_out_repositories()
             .await
-            .map_err(|e| LaunchFailure::after_lock(e, &config.data_dir, &mut data_dir_lock))?;
-        if !default_db.has_repo("main") {
-            // A dropped `default.main` may have left a directory behind.
-            let path = on_heap(|| shamir.unused_repository_dir(&default_main_path))
+            .map_err(|e| {
+                LaunchFailure::after_lock(
+                    BootError::ShamirDbInit(format!("catalogue: {e}")),
+                    &config.data_dir,
+                    &mut data_dir_lock,
+                )
+            })?
+            .iter()
+            .any(|(db, _)| db.eq_ignore_ascii_case("default"));
+        if !default_held {
+            let default_db = on_heap(|| super::helpers::ensure_default_database(&shamir))
                 .await
-                .map_err(|e| {
-                    LaunchFailure::after_lock(
-                        BootError::ShamirDbInit(format!("default.main directory: {e}")),
-                        &config.data_dir,
-                        &mut data_dir_lock,
-                    )
-                })?;
-            let factory = BoxRepoFactory::fjall(&path);
-            on_heap(|| shamir.add_repo("default", RepoConfig::new("main", factory)))
-                .await
-                .map_err(|e| {
-                    LaunchFailure::after_lock(
-                        BootError::ShamirDbInit(format!("add_repo default.main: {e}")),
-                        &config.data_dir,
-                        &mut data_dir_lock,
-                    )
-                })?;
-            tracing::info!(?path, "created durable default.main repo");
+                .map_err(|e| LaunchFailure::after_lock(e, &config.data_dir, &mut data_dir_lock))?;
+            if !default_db.has_repo("main") {
+                // A dropped `default.main` may have left a directory behind.
+                let path = on_heap(|| shamir.unused_repository_dir(&default_main_path))
+                    .await
+                    .map_err(|e| {
+                        LaunchFailure::after_lock(
+                            BootError::ShamirDbInit(format!("default.main directory: {e}")),
+                            &config.data_dir,
+                            &mut data_dir_lock,
+                        )
+                    })?;
+                let factory = BoxRepoFactory::fjall(&path);
+                on_heap(|| shamir.add_repo("default", RepoConfig::new("main", factory)))
+                    .await
+                    .map_err(|e| {
+                        LaunchFailure::after_lock(
+                            BootError::ShamirDbInit(format!("add_repo default.main: {e}")),
+                            &config.data_dir,
+                            &mut data_dir_lock,
+                        )
+                    })?;
+                tracing::info!(?path, "created durable default.main repo");
+            }
         }
 
         // Replay the wire-tables registry: re-register every table that a

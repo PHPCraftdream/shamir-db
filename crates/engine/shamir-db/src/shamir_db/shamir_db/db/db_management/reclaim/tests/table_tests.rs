@@ -121,3 +121,62 @@ async fn the_list_of_dropped_tables_stays_small() {
     assert!(listed.len() < 40, "{}", listed.len());
     assert!(listed.iter().any(|name| name == "items"), "{listed:?}");
 }
+
+async fn stores_of(backing: &BoxRepo, table: &str) -> Vec<String> {
+    let listed = backing.stores_list().await.unwrap();
+    let name = format!("{table}--");
+    listed
+        .into_iter()
+        .filter(|store| {
+            ["__data__", "__info__", "__history__"]
+                .iter()
+                .any(|prefix| {
+                    store
+                        .strip_prefix(prefix)
+                        .is_some_and(|rest| rest == table || rest.starts_with(&name))
+                })
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn rename_removes_the_old_stores_once_unused() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = database_with_table(temp.path()).await;
+    let ids = write_row(&db, "main", "items").await;
+    let repo = db.get_db("app").unwrap().get_repo("main").unwrap();
+    let old = repo.table_stores("items");
+    let backing = repo.seed_backing_repo();
+
+    db.rename_table("app", "main", "items", "moved")
+        .await
+        .unwrap();
+
+    all_leave(&backing, &old).await;
+    let moved = repo.get_table("moved").await.unwrap();
+    assert!(moved.get_many(&ids).await.unwrap()[0].is_some());
+}
+
+#[tokio::test]
+async fn a_failed_rename_removes_the_copy_and_keeps_the_table() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = database_with_table(temp.path()).await;
+    let ids = write_row(&db, "main", "items").await;
+    let repo = db.get_db("app").unwrap().get_repo("main").unwrap();
+    let backing = repo.seed_backing_repo();
+    // The first catalogue write of a rename is its table row.
+    db.system_store().arm_catalogue_write_fault(1);
+
+    assert!(db
+        .rename_table("app", "main", "items", "moved")
+        .await
+        .is_err());
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while !stores_of(&backing, "moved").await.is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "the copy stays");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let kept = repo.get_table("items").await.unwrap();
+    assert!(kept.get_many(&ids).await.unwrap()[0].is_some());
+}

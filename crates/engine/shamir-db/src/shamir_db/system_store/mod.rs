@@ -13,7 +13,7 @@ pub use catalogue::schema_migrations::{
 };
 pub use catalogue::{load_dropped_repo_paths, load_replay_scopes};
 pub(crate) use catalogue::{table_config_from_catalogue_record, TableRenameKey};
-pub(in crate::shamir_db) use settings::{DROPPED_ROWS, PENDING_REMOVALS};
+pub(in crate::shamir_db) use settings::{DROPPED_ROWS, PENDING_REMOVALS, PENDING_RENAMES};
 
 pub(crate) use store::{dval_from_qv, dval_map1};
 pub use store::{SystemStore, SystemStoreConfig};

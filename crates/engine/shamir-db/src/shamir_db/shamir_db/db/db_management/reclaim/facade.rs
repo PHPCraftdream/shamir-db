@@ -6,7 +6,7 @@ use shamir_engine::db_instance::replay_to::DroppedTable;
 use shamir_types::types::record_id::RecordId;
 use tokio::sync::OwnedRwLockReadGuard;
 
-use crate::engine::repo::RepoInstance;
+use crate::engine::repo::{ReleaseProbe, RepoInstance};
 use crate::shamir_db::shamir_db::ShamirDb;
 use crate::{DbError, DbResult};
 
@@ -223,6 +223,49 @@ impl ShamirDb {
             self.system_store.remove_table(db, repo, table).await?;
         }
         Ok(())
+    }
+
+    /// Record the stores of a rename, old and new, before its copy. Nothing is
+    /// removed until [`settle_rename_stores`](Self::settle_rename_stores); a
+    /// crash leaves it to the next start, which keeps the side the catalogue
+    /// names.
+    pub(in crate::shamir_db) async fn note_rename_stores(
+        &self,
+        db_name: &str,
+        repo_name: &str,
+        stores: &[String],
+    ) -> DbResult<()> {
+        self.release_table_stores(db_name, repo_name, stores)
+            .await?
+            .defer();
+        Ok(())
+    }
+
+    /// The rename ended one way or the other: remove the stores the catalogue
+    /// does not name once `probes` are gone. An unresolved rename keeps both
+    /// sides until the next start.
+    pub(in crate::shamir_db) async fn settle_rename_stores(
+        &self,
+        (db_name, repo_name): (&str, &str),
+        repo: &RepoInstance,
+        stores: &[String],
+        probes: &[ReleaseProbe],
+    ) {
+        if repo.has_rename_in_doubt() {
+            return;
+        }
+        match self.release_table_stores(db_name, repo_name, stores).await {
+            Ok(mut release) if !release.records_nothing() => release.wait_for(probes),
+            // Kept in memory: nothing is recorded, and a reader keeps its handle.
+            Ok(_) => {
+                for store in stores {
+                    if let Err(error) = repo.delete_unused_store(store).await {
+                        log::warn!("rename in '{db_name}/{repo_name}': {error}");
+                    }
+                }
+            }
+            Err(error) => log::warn!("rename in '{db_name}/{repo_name}': {error}"),
+        }
     }
 
     /// Keeps backups from starting while `what` changes the catalogue and a
