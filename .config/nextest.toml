@@ -80,10 +80,13 @@ success-output = "never"
 fail-fast = false
 
 [profile.ci]
-# CI profile: never fail-fast, full output on failure.
+# CI profile: never fail-fast, full output on failure. GitHub cuts a job log at
+# about 4 MB: the output comes at the failure, and the list at the end leaves
+# out what passed.
 status-level = "all"
+final-status-level = "slow"
 slow-timeout = { period = "60s", terminate-after = 10 }
-failure-output = "final"
+failure-output = "immediate"
 success-output = "never"
 fail-fast = false
 # Task #589: nextest's default test-threads = num-cpus already caps how
