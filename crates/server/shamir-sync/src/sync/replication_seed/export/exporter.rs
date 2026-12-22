@@ -56,7 +56,8 @@ pub async fn export(
     .await
 }
 
-/// Only used under exclusive offline ownership (or isolated unit fixtures).
+/// Exports an already open source with the default journal hold.
+#[cfg(test)]
 pub(crate) async fn export_open(
     source: &ShamirDb,
     db_name: &str,
@@ -67,7 +68,8 @@ pub(crate) async fn export_open(
     export_open_with_index_limit(source, db_name, repo_name, out, chunk_limit, METADATA_LIMIT).await
 }
 
-/// Shared export path; tests may lower (never raise) the descriptor-set budget.
+/// As [`export_open`], with a lower (never higher) descriptor-set budget.
+#[cfg(test)]
 pub(crate) async fn export_open_with_index_limit(
     source: &ShamirDb,
     db_name: &str,
