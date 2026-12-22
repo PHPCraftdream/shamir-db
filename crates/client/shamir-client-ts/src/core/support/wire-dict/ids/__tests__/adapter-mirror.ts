@@ -155,8 +155,8 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   'ReactiveError',
 ]);
 // Round numeric-fktsgen mirror of the closed hand-written seed lists.
-const HANDWRITTEN_EXT_ENUM_SEEDS: ReadonlySet<string> = new Set(['SelectItem', 'SelectExpr', 'AggregateField']);
-const PLAIN_HANDWRITTEN_STRUCT_SEEDS: ReadonlySet<string> = new Set(['UpdateSelect', 'DeleteSelect', 'InsertSelect', 'ReadQuery', 'Select', 'GroupBy', 'OrderBy', 'OrderByItem', 'ForeignKeyDto', 'CompareDto']);
+const HANDWRITTEN_EXT_ENUM_SEEDS: ReadonlySet<string> = new Set(['SelectItem', 'SelectExpr', 'AggregateField', 'SelectExprValue']);
+const PLAIN_HANDWRITTEN_STRUCT_SEEDS: ReadonlySet<string> = new Set(['UpdateSelect', 'DeleteSelect', 'InsertSelect', 'ReadQuery', 'Select', 'GroupBy', 'OrderBy', 'OrderByItem', 'ForeignKeyDto', 'CompareDto', 'UpdateOp', 'SetOp', 'DeleteOp']);
 const PINNED_WITH_FACTS: Readonly<Record<string, string>> = { pagination_key: 'Vec<DVal>' };
 function fieldRidesPinnedWith(field: { readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }): boolean {
   const facts = (field.serde ?? []).filter((fact) => fact.name === 'with');

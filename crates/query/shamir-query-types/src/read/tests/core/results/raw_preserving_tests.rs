@@ -12,11 +12,58 @@
 //! public `wire_decode` / `decode_preserving_value` / `resolve_value` APIs
 //! — no forged helpers, no re-encoding anywhere in the chain.
 
+use std::collections::BTreeMap;
+
 use crate::ops::write::operand::DVal;
 use crate::read::core::results::query_result::{QueryResultValue, QueryResultValueKind};
 use crate::read::OpSlot;
 use crate::read::QueryResult;
 use crate::wire::codec::wire_decode;
+use crate::wire::codec::wire_encode;
+
+fn nested_query_result(depth: usize) -> QueryResult {
+    let mut child = QueryResult::default();
+    for _ in 0..depth {
+        let mut children = BTreeMap::new();
+        children.insert(OpSlot(1), child);
+        child = QueryResult::with_value(QueryResultValue::SubBatch(children));
+    }
+    child
+}
+
+fn resolve_nested_sub_batches(result: &mut QueryResult) {
+    if result.value.is_none() {
+        return;
+    }
+    result
+        .resolve_value(QueryResultValueKind::SubBatch)
+        .expect("nested sub-batch must resolve");
+    if let Some(QueryResultValue::SubBatch(children)) = result.value.as_mut() {
+        for child in children.values_mut() {
+            resolve_nested_sub_batches(child);
+        }
+    }
+}
+
+fn sub_batch_depth(result: &QueryResult) -> usize {
+    match &result.value {
+        Some(QueryResultValue::SubBatch(children)) => {
+            1 + children.values().map(sub_batch_depth).max().unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
+#[test]
+fn deep_query_result_sub_batch_cycle_round_trips_at_depth_six() {
+    let original = nested_query_result(6);
+    let bytes = wire_encode(&original).unwrap();
+    let mut decoded = QueryResult::decode_preserving_value(&bytes).expect("raw decode");
+    resolve_nested_sub_batches(&mut decoded);
+    assert_eq!(sub_batch_depth(&decoded), 6);
+    assert_eq!(decoded, original);
+    assert!(wire_decode::<QueryResult>(&bytes).is_ok());
+}
 
 /// Parent `QueryResult` wire map `{1: [], 4: value}` (member 1 `records` is
 /// required and empty; member 4 is the value wire slot).

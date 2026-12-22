@@ -109,23 +109,13 @@ impl ReactiveEventField {
     }
 }
 
-/// Borrows a [`FilterValue`] so its numeric serialization runs under the
-/// indexed-keys adapter even on a bare (non-`wire_encode`) serializer.
-struct IndexedFilterValue<'a>(&'a FilterValue);
-
-impl Serialize for IndexedFilterValue<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        wire::serialize(self.0, serializer)
-    }
-}
-
 impl Serialize for FilterValue {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if let FilterValue::FnCall { call } = self {
             call.validate_arguments()
                 .map_err(serde::ser::Error::custom)?;
         }
-        crate::wire::codec::serialize_indexed(&IndexedFilterValue(self), serializer)
+        wire::serialize_numeric_filter_value(self, serializer)
     }
 }
 
@@ -145,18 +135,70 @@ mod wire {
     use serde::{Serialize, Serializer};
 
     use super::super::filter_enum::Row10NavSteps;
-    use super::FilterValue;
     use super::{validate_literal_document, validate_row10_navigation_step};
-    use crate::read::BindingSlot;
+    use super::{Cond, FilterExpr, FilterExprOp, FilterValue};
 
-    #[derive(Serialize)]
-    struct SingleField<'a, T> {
-        value: &'a T,
+    struct FieldMap<'a, T: ?Sized>(&'a T);
+
+    impl<T: Serialize + ?Sized> Serialize for FieldMap<'_, T> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut map = serializer.serialize_map(Some(1))?;
+            map.serialize_entry(&0u64, self.0)?;
+            map.end()
+        }
     }
 
-    #[derive(Serialize)]
-    struct BindingPayload {
-        slot: BindingSlot,
+    struct CondFields<'a>(&'a Cond);
+
+    impl Serialize for CondFields<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut map = serializer.serialize_map(Some(3))?;
+            map.serialize_entry(&0u64, &self.0.condition)?;
+            map.serialize_entry(&1u64, &self.0.then)?;
+            map.serialize_entry(&2u64, &self.0.or_else)?;
+            map.end()
+        }
+    }
+
+    struct ExprOpWire<'a>(&'a FilterExprOp);
+
+    impl Serialize for ExprOpWire<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let index: u32 = match self.0 {
+                FilterExprOp::Add => 0,
+                FilterExprOp::Sub => 1,
+                FilterExprOp::Mul => 2,
+                FilterExprOp::Div => 3,
+                FilterExprOp::Mod => 4,
+                FilterExprOp::Neg => 5,
+                FilterExprOp::Concat => 6,
+                FilterExprOp::Lower => 7,
+                FilterExprOp::Upper => 8,
+                FilterExprOp::Trim => 9,
+                FilterExprOp::Length => 10,
+                FilterExprOp::And => 11,
+                FilterExprOp::Or => 12,
+                FilterExprOp::Not => 13,
+                FilterExprOp::Eq => 14,
+                FilterExprOp::Ne => 15,
+                FilterExprOp::Gt => 16,
+                FilterExprOp::Gte => 17,
+                FilterExprOp::Lt => 18,
+                FilterExprOp::Lte => 19,
+            };
+            serializer.serialize_u32(index)
+        }
+    }
+
+    struct ExprFields<'a>(&'a FilterExpr);
+
+    impl Serialize for ExprFields<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut map = serializer.serialize_map(Some(2))?;
+            map.serialize_entry(&0u64, &ExprOpWire(&self.0.op))?;
+            map.serialize_entry(&1u64, &self.0.args)?;
+            map.end()
+        }
     }
 
     fn serialize_payload<S: Serializer, T: Serialize + ?Sized>(
@@ -169,7 +211,7 @@ mod wire {
         map.end()
     }
 
-    pub(super) fn serialize<S: Serializer>(
+    pub(super) fn serialize_numeric_filter_value<S: Serializer>(
         value: &FilterValue,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
@@ -183,48 +225,31 @@ mod wire {
             }
             FilterValue::String(value) => serialize_payload(serializer, 5, value),
             FilterValue::Array(value) => serialize_payload(serializer, 6, value),
-            FilterValue::FieldRef { path } => {
-                serialize_payload(serializer, 7, &SingleField { value: path })
-            }
+            FilterValue::FieldRef { path } => serialize_payload(serializer, 7, &FieldMap(path)),
             FilterValue::QueryRef { reference } => serialize_payload(serializer, 8, reference),
-            FilterValue::FnCall { call } => {
-                serialize_payload(serializer, 9, &SingleField { value: call })
-            }
+            FilterValue::FnCall { call } => serialize_payload(serializer, 9, &FieldMap(call)),
             FilterValue::Expr { expr } => {
-                serialize_payload(serializer, 10, &SingleField { value: expr })
+                serialize_payload(serializer, 10, &FieldMap(&ExprFields(expr)))
             }
             FilterValue::Cond { cond } => {
-                serialize_payload(serializer, 11, &SingleField { value: cond })
+                serialize_payload(serializer, 11, &FieldMap(&CondFields(cond)))
             }
-            FilterValue::Param { slot } => {
-                serialize_payload(serializer, 12, &BindingPayload { slot: *slot })
-            }
-            FilterValue::LiteralKey { key } => {
-                serialize_payload(serializer, 13, &SingleField { value: key })
-            }
+            FilterValue::Param { slot } => serialize_payload(serializer, 12, &FieldMap(slot)),
+            FilterValue::LiteralKey { key } => serialize_payload(serializer, 13, &FieldMap(key)),
             FilterValue::Navigation { steps } => {
                 for step in steps {
                     validate_row10_navigation_step(step).map_err(serde::ser::Error::custom)?;
                 }
-                serialize_payload(
-                    serializer,
-                    14,
-                    &SingleField {
-                        value: &Row10NavSteps(steps),
-                    },
-                )
+                serialize_payload(serializer, 14, &FieldMap(&Row10NavSteps(steps)))
             }
             FilterValue::LiteralDocument { value } => {
                 validate_literal_document(value).map_err(serde::ser::Error::custom)?;
-                serialize_payload(serializer, 15, &SingleField { value })
+                serialize_payload(serializer, 15, &FieldMap(value.as_ref()))
             }
-            FilterValue::Reactive { field } => serialize_payload(
-                serializer,
-                16,
-                &SingleField {
-                    value: &field.index(),
-                },
-            ),
+            FilterValue::Reactive { field } => {
+                let index = field.index();
+                serialize_payload(serializer, 16, &FieldMap(&index))
+            }
         }
     }
 }

@@ -4,14 +4,13 @@ use serde::de::{Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
-use crate::read::filter::filter_enum::numeric_serde::NumericKeys;
+use crate::read::filter::filter_enum::numeric_serde::{next_numeric_value, NumericKeys};
 use crate::read::filter::{FilterExpr, FilterExprOp, FilterValue};
 use crate::read::FieldTarget;
 use crate::wire::codec::entry::{context_member, context_member_error};
 use crate::wire::codec::external_enum::{
     EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
 };
-use crate::wire::codec::serialize_indexed;
 
 /// Simple expressions (for future expansion)
 #[derive(Debug, Clone, PartialEq)]
@@ -45,54 +44,81 @@ pub enum SelectExpr {
     },
 }
 
+struct BinaryFields<'a>(&'a SelectExpr, &'a SelectExpr);
+
+impl Serialize for BinaryFields<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry(&0u64, self.0)?;
+        map.serialize_entry(&1u64, self.1)?;
+        map.end()
+    }
+}
+
+struct FieldFields<'a>(&'a FieldTarget);
+
+impl Serialize for FieldFields<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry(&0u64, self.0)?;
+        map.end()
+    }
+}
+
+struct LiteralFields<'a>(&'a SelectExprValue);
+
+impl Serialize for LiteralFields<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry(&0u64, self.0)?;
+        map.end()
+    }
+}
+
+fn serialize_numeric_select_expr_variant<S: Serializer>(
+    serializer: S,
+    id: u64,
+    payload: &impl Serialize,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(1))?;
+    map.serialize_entry(&id, payload)?;
+    map.end()
+}
+
 impl Serialize for SelectExpr {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        enum Repr<'a> {
-            Add {
-                left: &'a SelectExpr,
-                right: &'a SelectExpr,
-            },
-            Sub {
-                left: &'a SelectExpr,
-                right: &'a SelectExpr,
-            },
-            Mul {
-                left: &'a SelectExpr,
-                right: &'a SelectExpr,
-            },
-            Div {
-                left: &'a SelectExpr,
-                right: &'a SelectExpr,
-            },
-            Field {
-                path: &'a FieldTarget,
-            },
-            Literal {
-                value: &'a SelectExprValue,
-            },
+        match self {
+            Self::Add { left, right } => serialize_numeric_select_expr_variant(
+                serializer,
+                0,
+                &BinaryFields(left.as_ref(), right.as_ref()),
+            ),
+            Self::Sub { left, right } => serialize_numeric_select_expr_variant(
+                serializer,
+                1,
+                &BinaryFields(left.as_ref(), right.as_ref()),
+            ),
+            Self::Mul { left, right } => serialize_numeric_select_expr_variant(
+                serializer,
+                2,
+                &BinaryFields(left.as_ref(), right.as_ref()),
+            ),
+            Self::Div { left, right } => serialize_numeric_select_expr_variant(
+                serializer,
+                3,
+                &BinaryFields(left.as_ref(), right.as_ref()),
+            ),
+            Self::Field { path } => {
+                serialize_numeric_select_expr_variant(serializer, 4, &FieldFields(path))
+            }
+            Self::Literal { value } => {
+                serialize_numeric_select_expr_variant(serializer, 5, &LiteralFields(value))
+            }
         }
-        let repr = match self {
-            Self::Add { left, right } => Repr::Add {
-                left: left.as_ref(),
-                right: right.as_ref(),
-            },
-            Self::Sub { left, right } => Repr::Sub {
-                left: left.as_ref(),
-                right: right.as_ref(),
-            },
-            Self::Mul { left, right } => Repr::Mul {
-                left: left.as_ref(),
-                right: right.as_ref(),
-            },
-            Self::Div { left, right } => Repr::Div {
-                left: left.as_ref(),
-                right: right.as_ref(),
-            },
-            Self::Field { path } => Repr::Field { path },
-            Self::Literal { value } => Repr::Literal { value },
-        };
-        serialize_indexed(&repr, serializer)
     }
 }
 
@@ -192,39 +218,39 @@ impl<'de> Visitor<'de> for SelectExprVisitor {
             .0;
         let value = match id {
             0 => {
-                let p = map.next_value::<BinaryPayload>()?;
+                let p = next_numeric_value::<BinaryPayload, _>(&mut map)?;
                 SelectExpr::Add {
                     left: p.left,
                     right: p.right,
                 }
             }
             1 => {
-                let p = map.next_value::<BinaryPayload>()?;
+                let p = next_numeric_value::<BinaryPayload, _>(&mut map)?;
                 SelectExpr::Sub {
                     left: p.left,
                     right: p.right,
                 }
             }
             2 => {
-                let p = map.next_value::<BinaryPayload>()?;
+                let p = next_numeric_value::<BinaryPayload, _>(&mut map)?;
                 SelectExpr::Mul {
                     left: p.left,
                     right: p.right,
                 }
             }
             3 => {
-                let p = map.next_value::<BinaryPayload>()?;
+                let p = next_numeric_value::<BinaryPayload, _>(&mut map)?;
                 SelectExpr::Div {
                     left: p.left,
                     right: p.right,
                 }
             }
             4 => {
-                let p = map.next_value::<FieldPayload>()?;
+                let p = next_numeric_value::<FieldPayload, _>(&mut map)?;
                 SelectExpr::Field { path: p.path }
             }
             5 => {
-                let p = map.next_value::<LiteralPayload>()?;
+                let p = next_numeric_value::<LiteralPayload, _>(&mut map)?;
                 SelectExpr::Literal { value: p.value }
             }
             _ => return Err(A::Error::custom("unknown select expression identifier")),

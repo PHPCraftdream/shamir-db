@@ -703,11 +703,15 @@ fn record_with_unknown_key() -> QueryValue {
 
 #[test]
 fn a_named_frame_never_produces_a_typed_reply() {
-    // Outside wire mode the numeric reply key is refused at the record
-    // carrier: a named reply never decodes into `TypedReply`.
+    // The record carrier is numeric on every channel: the numeric envelope
+    // is the only frame that yields a `TypedReply`, a named one is refused.
     let bytes = h("8108810090");
-    assert!(rmp_serde::from_slice::<QueryRecord>(&bytes).is_err());
+    assert!(matches!(
+        rmp_serde::from_slice::<QueryRecord>(&bytes),
+        Ok(QueryRecord::TypedReply(_))
+    ));
     let named_envelope = joined(&[&[0x81], &s("subscriptions"), &[0x90]]);
+    assert!(rmp_serde::from_slice::<QueryRecord>(&named_envelope).is_err());
     assert!(rmp_serde::from_slice::<TypedReplyDto>(&named_envelope).is_err());
     assert!(decode_envelope(&named_envelope).is_err());
 }

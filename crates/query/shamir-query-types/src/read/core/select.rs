@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 use crate::filter::FilterValue;
-use crate::read::filter::filter_enum::numeric_serde::NumericKeys;
+use crate::read::filter::filter_enum::numeric_serde::{next_numeric_value, NumericKeys};
 use crate::read::{AggFunc, AggregateField, FieldTarget, OutputSlot, SelectExpr};
 use crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER;
 use crate::wire::codec::serialize_indexed;
@@ -306,14 +306,14 @@ impl<'de> Visitor<'de> for SelectItemVisitor {
         let value = match id {
             0 => return Err(A::Error::custom("All must use the bare unit tag")),
             1 => {
-                let p = map.next_value::<FieldPayload>()?;
+                let p = next_numeric_value::<FieldPayload, _>(&mut map)?;
                 SelectItem::Field {
                     path: p.path,
                     alias: p.alias,
                 }
             }
             2 => {
-                let p = map.next_value::<AggregatePayload>()?;
+                let p = next_numeric_value::<AggregatePayload, _>(&mut map)?;
                 SelectItem::Aggregate {
                     func: p.func,
                     field: p.field,
@@ -323,11 +323,11 @@ impl<'de> Visitor<'de> for SelectItemVisitor {
                 }
             }
             3 => {
-                let p = map.next_value::<CountPayload>()?;
+                let p = next_numeric_value::<CountPayload, _>(&mut map)?;
                 SelectItem::CountAll { alias: p.alias }
             }
             4 => {
-                let p = map.next_value::<AggregateFnPayload>()?;
+                let p = next_numeric_value::<AggregateFnPayload, _>(&mut map)?;
                 SelectItem::AggregateFn {
                     name: p.name,
                     field: p.field,
@@ -338,7 +338,7 @@ impl<'de> Visitor<'de> for SelectItemVisitor {
                 }
             }
             5 => {
-                let p = map.next_value::<FunctionPayload>()?;
+                let p = next_numeric_value::<FunctionPayload, _>(&mut map)?;
                 SelectItem::Function {
                     name: p.name,
                     args: p.args,
@@ -346,7 +346,7 @@ impl<'de> Visitor<'de> for SelectItemVisitor {
                 }
             }
             6 => {
-                let p = map.next_value::<ExpressionPayload>()?;
+                let p = next_numeric_value::<ExpressionPayload, _>(&mut map)?;
                 SelectItem::Expression {
                     expr: p.expr,
                     alias: p.alias,

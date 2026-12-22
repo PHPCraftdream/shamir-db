@@ -25,7 +25,9 @@ use crate::admin::{
 };
 use crate::auth::{CreateUserOp, DropUserOp, GrantRoleOp, RevokeRoleOp};
 use crate::call::CallOp;
-use crate::read::filter::filter_enum::numeric_serde::{NumericKeys, NumericValue};
+use crate::read::filter::filter_enum::numeric_serde::{
+    next_numeric_value, NumericKeys, NumericValue,
+};
 use crate::read::ReadQuery;
 use crate::subscribe::{SubscribeOp, UnsubscribeOp};
 use crate::wire::codec::entry::{context_member, context_member_error};
@@ -35,6 +37,7 @@ use crate::wire::codec::external_enum::{
 use crate::wire::CursorId;
 use crate::write::{DeleteOp, InsertOp, SetOp, UpdateOp};
 
+use crate::batch::depth_guard::BatchOpDepthGuard;
 use crate::batch::for_each_op::ForEachOp;
 use crate::batch::sub_batch_op::SubBatchOp;
 
@@ -236,19 +239,75 @@ pub enum BatchOp {
     ResetShapeStats(ResetShapeStatsReq),
 }
 
+/// Numeric-only payload writer for [`BatchOp`] serialize arms: the default
+/// wraps the payload in [`NumericValue`]; `@ raw` / `@ foreach` / `@ subscribe`
+/// instead delegate to the payload's own numeric serializer (recursion
+/// adapters are omitted on cycle edges).
+macro_rules! serialize_numeric_batch_op_payload {
+    ($serializer:ident, $id:literal, $value:ident @ raw) => {
+        encode_batch_op_entry($serializer, $id, $value)
+    };
+    ($serializer:ident, $id:literal, $value:ident @ foreach) => {
+        encode_batch_op_entry(
+            $serializer,
+            $id,
+            &crate::batch::for_each_op::ForEachOpWire($value),
+        )
+    };
+    ($serializer:ident, $id:literal, $value:ident @ subscribe) => {
+        encode_batch_op_entry(
+            $serializer,
+            $id,
+            &crate::subscribe::subscribe_op::SubscribeOpWire($value),
+        )
+    };
+    ($serializer:ident, $id:literal, $value:ident) => {
+        encode_batch_op_entry($serializer, $id, &NumericValue($value))
+    };
+}
+
+/// Writes the one-entry `{id: payload}` map of a single variant.
+///
+/// Kept out of line: nested batches recurse through the dispatch `match`, and
+/// inlining every arm there would charge each nesting level the stack of all
+/// variants instead of the one being written.
+#[inline(never)]
+fn encode_batch_op_entry<S: Serializer, T: Serialize + ?Sized>(
+    serializer: S,
+    id: i32,
+    payload: &T,
+) -> Result<S::Ok, S::Error> {
+    let mut map = serializer.serialize_map(Some(1))?;
+    map.serialize_entry(&id, payload)?;
+    map.end()
+}
+
+/// Reads the payload of a single variant; out of line for the same reason as
+/// [`encode_batch_op_entry`].
+#[inline(never)]
+fn decode_batch_op_payload<'de, T: Deserialize<'de>, A: MapAccess<'de>>(
+    map: &mut A,
+    id: u64,
+    name: &'static str,
+    wrap: fn(T) -> BatchOp,
+) -> Result<BatchOp, A::Error> {
+    match next_numeric_value::<T, _>(map) {
+        Ok(payload) => Ok(wrap(payload)),
+        Err(error) => Err(context_member("BatchOp", id, Some(name), error)),
+    }
+}
+
 /// Numeric-only serde for [`BatchOp`]: the single table below fixes the
 /// variant ids, payloads, encode/decode arms and visitor so ids and order
 /// cannot drift (field-id-wire §§3/§14).
 macro_rules! batch_op_table {
-    ($( $id:literal => $variant:ident ( $payload:ty ) ),+ $(,)?) => {
+    ($( $id:literal => $variant:ident ( $payload:ty ) $( @ $wire:ident )? ),+ $(,)?) => {
         impl Serialize for BatchOp {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 match self {
                     $(
                         BatchOp::$variant(value) => {
-                            let mut map = serializer.serialize_map(Some(1))?;
-                            map.serialize_entry(&$id, &NumericValue(value))?;
-                            map.end()
+                            serialize_numeric_batch_op_payload!(serializer, $id, value $( @ $wire )?)
                         }
                     )+
                 }
@@ -385,18 +444,21 @@ macro_rules! batch_op_table {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let _depth = BatchOpDepthGuard::enter::<A::Error>()?;
                 let id = match map.next_key::<BatchOpId>()? {
                     Some(BatchOpId(id)) => id,
                     None => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE)),
                 };
+                // `?` stays outside the match: per arm it would reserve one more
+                // `BatchOp` on the stack for every variant.
                 let op = match id {
                     $(
-                        $id => map
-                            .next_value::<$payload>()
-                            .map(BatchOp::$variant)
-                            .map_err(|error| {
-                                context_member("BatchOp", id, Some(stringify!($variant)), error)
-                            })?,
+                        $id => decode_batch_op_payload::<$payload, _>(
+                            &mut map,
+                            id,
+                            stringify!($variant),
+                            BatchOp::$variant,
+                        ),
                     )+
                     _ => {
                         return Err(context_member_error(
@@ -406,7 +468,7 @@ macro_rules! batch_op_table {
                             EXTERNAL_ENUM_INVALID_IDENTIFIER,
                         ))
                     }
-                };
+                }?;
                 if map.next_key::<IgnoredAny>()?.is_some() {
                     return Err(context_member_error(
                         "BatchOp",
@@ -508,7 +570,8 @@ batch_op_table!(
     59 => RenameFunctionFolder(RenameFunctionFolderOp), 60 => InternerDump(InternerDumpOp),
     61 => InternerTouch(InternerTouchOp), 62 => PurgeHistory(PurgeHistoryOp),
     63 => SetRetention(SetRetentionOp), 64 => ChangesSince(ChangesSinceOp), 65 => Call(CallOp),
-    66 => Batch(SubBatchOp), 67 => ForEach(ForEachOp), 68 => Subscribe(SubscribeOp),
+    66 => Batch(SubBatchOp) @ raw, 67 => ForEach(ForEachOp) @ foreach,
+    68 => Subscribe(SubscribeOp) @ subscribe,
     69 => Unsubscribe(UnsubscribeOp), 70 => CreateReplicationProfile(CreateReplicationProfileOp),
     71 => DropReplicationProfile(DropReplicationProfileOp),
     72 => CreatePublication(CreatePublicationOp), 73 => DropPublication(DropPublicationOp),

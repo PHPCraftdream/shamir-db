@@ -109,7 +109,7 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
                 other => panic!("expected the coded INSERT-miss reply, got {other:?}"),
             }
             let wire = take_stashed_serialized_response(
-                shamir_query_types::wire::preflight::BodyCodec::Named,
+                shamir_query_types::wire::preflight::BodyCodec::Numeric,
             )
             .expect("the accepted envelope is stashed for the writer");
             assert!(
@@ -524,8 +524,10 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
             other => panic!("expected the canonical refusal, got {other:?}"),
         }
 
-        let wire = take_stashed_serialized_response(shamir_query_types::wire::preflight::BodyCodec::Named)
-            .expect("the accepted envelope is stashed");
+        let wire = take_stashed_serialized_response(
+            shamir_query_types::wire::preflight::BodyCodec::Numeric,
+        )
+        .expect("the accepted envelope is stashed");
         let decoded: DbResponse = shamir_query_types::wire::codec::wire_decode(&wire)
             .expect("decode the stashed reply");
         assert!(

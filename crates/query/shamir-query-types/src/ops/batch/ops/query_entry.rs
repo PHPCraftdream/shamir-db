@@ -2,14 +2,15 @@
 //! the [`distinct_repos`] / [`collect_required_access`] helpers that inspect
 //! a map of entries.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::de::Deserializer;
+use serde::ser::{SerializeMap, Serializer};
+use serde::{Deserialize, Serialize};
 use shamir_collections::{TFxSet, TMap};
 use shamir_types::access::{Action, ResourcePath};
 
 use crate::filter::Filter;
 use crate::read::filter::filter_enum::numeric_serde::NumericKeys;
 use crate::read::{OpSlot, ReadQuery};
-use crate::wire::codec::serialize_indexed;
 use crate::write::{DeleteOp, InsertOp, SetOp, UpdateOp};
 
 use crate::batch::batch_op::BatchOp;
@@ -61,19 +62,6 @@ pub struct QueryEntry {
 
     /// Abort the enclosing transactional batch if this entry would be skipped.
     pub abort_on_skip: bool,
-}
-
-#[derive(Serialize)]
-struct WireEntryRef<'a> {
-    op: &'a BatchOp,
-    return_result: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    after: &'a Vec<OpSlot>,
-    // Filter is converted on another line; keep this closed boundary at None in numeric oracles.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    when: Option<&'a Filter>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    abort_on_skip: bool,
 }
 
 #[derive(Deserialize)]
@@ -155,18 +143,32 @@ impl<'de> Deserialize<'de> for StrictSlot {
     }
 }
 
+fn serialize_numeric_query_entry<S: Serializer>(
+    entry: &QueryEntry,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let len = 2
+        + usize::from(!entry.after.is_empty())
+        + usize::from(entry.when.is_some())
+        + usize::from(entry.abort_on_skip);
+    let mut map = serializer.serialize_map(Some(len))?;
+    map.serialize_entry(&0u64, &entry.op)?;
+    map.serialize_entry(&1u64, &entry.return_result)?;
+    if !entry.after.is_empty() {
+        map.serialize_entry(&2u64, &entry.after)?;
+    }
+    if let Some(filter) = &entry.when {
+        map.serialize_entry(&3u64, filter)?;
+    }
+    if entry.abort_on_skip {
+        map.serialize_entry(&4u64, &true)?;
+    }
+    map.end()
+}
+
 impl Serialize for QueryEntry {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serialize_indexed(
-            &WireEntryRef {
-                op: &self.op,
-                return_result: self.return_result,
-                after: &self.after,
-                when: self.when.as_ref(),
-                abort_on_skip: self.abort_on_skip,
-            },
-            serializer,
-        )
+        serialize_numeric_query_entry(self, serializer)
     }
 }
 
