@@ -408,6 +408,7 @@ function ownError(error) {
     ? new VisibilityError(error.code, error.detail, error)
     : new ShamirDbError(error.code, error.detail, error.faults);
   own.cause = error;
+  if (error.transaction !== undefined) own.transaction = publicNumbers(error.transaction);
   return own;
 }
 

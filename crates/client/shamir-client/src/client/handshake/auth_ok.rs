@@ -3,7 +3,7 @@ use shamir_connect::common::auth_message::AuthMessage;
 use shamir_connect::common::scram::DerivedKeys;
 
 use super::wire::WireAuthOk;
-use crate::error::ClientError;
+use crate::error::{ClientError, PendingRotation};
 
 pub(crate) struct VerifiedAuthOk {
     pub(crate) auth_ok: ServerAuthOk,
@@ -87,11 +87,11 @@ pub(super) fn verify_auth_ok(
             let recovery = hs
                 .verify_rotation_recovery(&auth_ok, derived, auth_message, now_ns)
                 .map_err(|error| ClientError::handshake_with(error.to_string(), error))?;
-            return Err(ClientError::IdentityRotationPending {
+            return Err(ClientError::rotation_pending(PendingRotation {
                 previous_pin: recovery.previous_pin,
                 new_pin: recovery.new_pin,
                 transition_until_ns: recovery.transition_until_ns,
-            });
+            }));
         }
         Err(error) => return Err(ClientError::handshake_with(error.to_string(), error)),
     };

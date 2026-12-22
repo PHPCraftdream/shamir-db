@@ -3,5 +3,6 @@
 
 mod export_access;
 mod granted_rights;
+mod operator_calls;
 mod signed_ops;
 mod superuser;

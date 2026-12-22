@@ -70,19 +70,21 @@ class ReconnectRequiredError extends Error {
 }
 
 /**
- * The server announced a signed change of its identity key. It is not
- * accepted by itself: verify the new pin out of band, then pass it as
- * `trustedPin`.
+ * The server is not the pinned one: its key differs, or its proof of the key
+ * did not verify. A verified signed rotation is in `rotation`; it is never
+ * accepted by itself: confirm `rotation.newPin` out of band, then pass it as
+ * `trustedPin`. Mirrors the TS SDK's `ServerIdentityChangedError`.
  */
-class IdentityRotationPendingError extends Error {
-  constructor(previousPin, newPin, transitionUntilNs) {
-    super(`server identity rotation pending: transition until ${transitionUntilNs}`);
-    this.name = 'IdentityRotationPendingError';
-    this.code = 'identity_rotation_pending';
+class ServerIdentityChangedError extends Error {
+  constructor(presentedPin, rotation) {
+    super(rotation === undefined
+      ? 'server identity changed'
+      : `server identity changed: rotation pending, transition until ${rotation.transitionUntilNs}`);
+    this.name = 'ServerIdentityChangedError';
+    this.code = 'server_identity_changed';
     this.retryable = false;
-    this.previousPin = previousPin;
-    this.newPin = newPin;
-    this.transitionUntilNs = transitionUntilNs;
+    this.presentedPin = presentedPin;
+    this.rotation = rotation;
   }
 }
 
@@ -132,9 +134,14 @@ const REASONS = [
   [/^connection_closed:(.*)$/s, ([, cause]) => new ConnectionClosedError(cause)],
   [/^server_error:(.*)$/s, ([, code]) => new ServerEnvelopeError(code)],
   [/^reconnect_required$/, () => new ReconnectRequiredError()],
-  [/^identity_rotation_pending:([0-9a-f]{64}):([0-9a-f]{64}):(\d+)$/,
-    ([, previous, next, until]) => new IdentityRotationPendingError(
-      Buffer.from(previous, 'hex'), Buffer.from(next, 'hex'), BigInt(until))],
+  [/^server_identity_changed:([0-9a-f]{64})?:(?:([0-9a-f]{64}):([0-9a-f]{64}):(\d+))?$/,
+    ([, presented, previous, next, until]) => new ServerIdentityChangedError(
+      presented === undefined ? undefined : Buffer.from(presented, 'hex'),
+      previous === undefined ? undefined : {
+        previousPin: Buffer.from(previous, 'hex'),
+        newPin: Buffer.from(next, 'hex'),
+        transitionUntilNs: BigInt(until),
+      })],
   [/^request_timeout:(.*)$/s, ([, message]) => new RequestTimeoutError(message)],
   [/^rest_status:(\d+)$/, ([, status]) => new RestHttpError(Number(status))],
   [/^rest_unknown_outcome:(.*)$/s, ([, detail]) => new RestUnknownOutcomeError(detail)],
@@ -164,7 +171,7 @@ module.exports = {
     ConnectionClosedError,
     ServerEnvelopeError,
     ReconnectRequiredError,
-    IdentityRotationPendingError,
+    ServerIdentityChangedError,
     RequestTimeoutError,
     RestHttpError,
     RestUnknownOutcomeError,

@@ -224,25 +224,29 @@ Strict CSP без `unsafe-inline`, БЕЗ `wasm-unsafe-eval`. WASM грузит�
 
 ---
 
-## 6. Connection Code (Pseudo-API)
+## 6. Connection Code
 
 ```javascript
-import { ShamirClient } from '@shamir-db/browser';
+import { connect, Batch, Query } from '@shamir/client/browser';
 
-const client = new ShamirClient({
-  url: 'wss://db.example.com/shamir/v1/browser',
-  serverPin: 'base64url(SHA256(server_pub))',  // out-of-band, embedded in bundle
-  // OR acceptNewHost: true                     // TOFU (dev only), password login only
+const client = await connect({
+  host: 'db.example.com',
+  port: 443,
+  username: 'alice',
+  password,
+  trustedPin,              // Uint8Array(32) = SHA256(server_pub), out-of-band
+  // acceptNewHost: true   // TOFU (dev only), password login only
 });
 
-await client.connect();
-await client.auth({ user: 'alice', password: '...' });
-const result = await client.query({ ... });
+const result = await Batch.create('read')
+  .add('items', Query.from('items'))
+  .execute(client, 'my_app');
+
 await client.logout(); // завершает сессию на сервере и стирает её секреты; ключи входа в IndexedDB остаются.
-                      // close() закрывает только соединение (AUTH_PROTOCOL.md §12.4)
+                      // close() тоже завершает сессию, disconnect() только закрывает соединение (AUTH_PROTOCOL.md §12.4)
 ```
 
-SDK responsibilities: Worker для Argon2id, lifecycle, переподключение в той же вкладке, error mapping, zeroize на `beforeunload`.
+SDK даёт вход, переподключение в той же вкладке (`reconnect` по `client.reconnectState()`), типизированные ошибки и дедлайны. Он **не** выносит Argon2id в Web Worker и не подписывается на `beforeunload`: если UI не должен замирать, вызывайте `connect` из своего Worker (§3.4), а секреты стирайте сами.
 
 Браузерный клиент входит по сессионному WSS `/shamir/v1/browser` (SCRAM-PIN v2, `binding_mode = 0x02`). Сессионный REST ([TRANSPORT_HTTP.md](TRANSPORT_HTTP.md)) открывается по этому соединению; CORS сервер не поддерживает, поэтому запросы из браузера проходят только со страницы того же origin, что и REST-authority. Browser API не предоставляет TLS-настроек Node или пользовательского Origin.
 

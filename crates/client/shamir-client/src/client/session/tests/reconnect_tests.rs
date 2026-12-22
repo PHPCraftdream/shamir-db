@@ -121,6 +121,7 @@ async fn expect_no_proof(server_r: &mut DuplexStream) {
 
 fn handshake_cause(error: &ClientError) -> Option<&shamir_connect::Error> {
     match error {
+        ClientError::ServerIdentityChanged(change) => Some(&change.cause),
         ClientError::Handshake {
             source: Some(source),
             ..
@@ -498,8 +499,8 @@ async fn reconnect_with_a_wrong_pin_refuses_before_any_proof() {
         panic!("wrong pin must fail the reconnect");
     };
     assert!(
-        matches!(error, ClientError::Handshake { .. }),
-        "expected a handshake error, got {error:?}"
+        matches!(&error, ClientError::ServerIdentityChanged(change) if change.rotation.is_none()),
+        "expected a changed identity, got {error:?}"
     );
     assert!(
         matches!(

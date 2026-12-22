@@ -9,7 +9,7 @@
 const crypto = require('crypto');
 const process = require('process');
 const { Batch, Query, write, ddl, subscribe, filter, Ed25519Keypair } = require('@shamir/client');
-const { ShamirClient, ShamirDbError } = require('shamir-client');
+const { ShamirClient, ShamirDbError, ServerIdentityChangedError } = require('shamir-client');
 const { startMatrixServer } = require('../helpers/matrix-server');
 const { setupDb } = require('../helpers/fixtures');
 
@@ -168,6 +168,77 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
 
     // The builders take the client as their signer.
     await admin.execute(db, Batch.create('d').add('d', ddl.dropTable(admin, db, 'main', 'logs')).build());
+  });
+
+  test('a serializable conflict rejects the later commit', async () => {
+    const { m, admin, db } = await fixture();
+    const second = await ShamirClient.connectPlain({
+      host: m.host,
+      port: m.ports.plain,
+      username: m.user,
+      password: m.password,
+      acceptNewHost: true,
+      ...TIMEOUTS,
+    });
+    try {
+      await insert(admin, db, 'items', { name: 'contended' });
+      const read = Batch.create('r').add('r', Query.from('items')).build();
+      const stage = (name) =>
+        Batch.create('w').add('w', write.insert('items', { name })).build();
+      const one = await admin.txBegin(db, 'main', 'serializable');
+      const two = await second.txBegin(db, 'main', 'serializable');
+      await admin.txExecute(db, one.tx_handle, read);
+      await second.txExecute(db, two.tx_handle, read);
+      await admin.txExecute(db, one.tx_handle, stage('first'));
+      await second.txExecute(db, two.tx_handle, stage('second'));
+      assertEq((await admin.txCommit(db, one.tx_handle)).status, 'committed');
+      await assertThrows(
+        () => second.txCommit(db, two.tx_handle),
+        (e) => e instanceof ShamirDbError && e.code === 'tx_conflict' &&
+          e.transaction.status === 'aborted'
+      );
+    } finally {
+      await second.close();
+    }
+  });
+
+  test('a wrong pin is a changed server identity', async () => {
+    const { m } = await fixture();
+    await assertThrows(
+      () => ShamirClient.connect({
+        host: m.host,
+        port: m.ports.tcp,
+        serverName: 'localhost',
+        username: m.user,
+        password: m.password,
+        trustedPin: Buffer.alloc(32, 0xa5),
+        ...TIMEOUTS,
+      }),
+      (e) => e instanceof ServerIdentityChangedError && e.rotation === undefined &&
+        e.presentedPin.length === 32
+    );
+  });
+
+  test('journal holds: an unknown id is not found', async () => {
+    const { admin, db } = await fixture();
+    await assertThrows(
+      () => admin.cancelJournalHold(db, { repo: 'main', id: 'unknown' }),
+      (e) => e instanceof ShamirDbError && e.code === 'not_found'
+    );
+  });
+
+  test('REST: ping and a named batch on the certificate the connection names', async () => {
+    const { m, admin, db } = await fixture();
+    await insert(admin, db, 'items', { name: 'over-rest' });
+    const rest = await admin.openRestSession(`${m.host}:${m.ports.rest}`);
+    await rest.ping();
+    const reply = await rest.execute(
+      db,
+      Batch.create('r')
+        .add('r', Query.from('items').where(filter.eq('name', 'over-rest')))
+        .build()
+    );
+    assertDeepEq(names(reply.results.r.records), ['over-rest']);
   });
 
   test('login keys: enroll, list, browser-profile key login and reconnect, revoke', async () => {

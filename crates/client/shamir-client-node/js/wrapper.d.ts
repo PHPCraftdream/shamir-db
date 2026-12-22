@@ -48,6 +48,8 @@ export declare class ShamirDbError extends Error {
   readonly retryable: boolean;
   /** Per-field refusals of a refused write; empty for any other error. */
   readonly faults: readonly FieldFault[];
+  /** The outcome of a `txCommit` that was not committed. */
+  readonly transaction?: TransactionInfo;
 }
 
 /**
@@ -126,13 +128,24 @@ export declare class ReconnectRequiredError extends Error {
   readonly retryable: false;
 }
 
-/** The server announced a signed change of its identity key; nothing is accepted by itself. */
-export declare class IdentityRotationPendingError extends Error {
-  readonly code: 'identity_rotation_pending';
+/** A signed rotation of the server identity key, verified against the pin. */
+export interface PendingRotation {
+  previousPin: Buffer;
+  newPin: Buffer;
+  /** End of the overlap window, unix nanoseconds. */
+  transitionUntilNs: bigint;
+}
+
+/**
+ * The server is not the pinned one; nothing is accepted by itself. A verified
+ * signed rotation is in `rotation`.
+ */
+export declare class ServerIdentityChangedError extends Error {
+  readonly code: 'server_identity_changed';
   readonly retryable: false;
-  readonly previousPin: Buffer;
-  readonly newPin: Buffer;
-  readonly transitionUntilNs: bigint;
+  /** `SHA256(server_pub_key)` the server presented, where the step knows it. */
+  readonly presentedPin?: Buffer;
+  readonly rotation?: PendingRotation;
 }
 
 /** No reply within `requestTimeoutMs`: the outcome is unknown, never retryable. */
@@ -221,7 +234,7 @@ export interface AuthKeyListOptions {
   forUser?: string;
 }
 
-/** The server announced a change of its identity key. */
+/** An identity key rotation overlap the server reported at a successful login. */
 export interface RotationHint {
   previousPub: Buffer;
   transitionUntilNs: bigint;
@@ -244,7 +257,13 @@ export interface ReconnectWsBrowserOptions extends ReconnectOptions {
  */
 export type ActiveKeysChoice = 'keep_active' | 'revoke_all';
 
-/** Connection parameters. */
+/**
+ * Connection parameters.
+ *
+ * Deadlines, here and in every other options type: `0` is no deadline. Omitted,
+ * `connectTimeoutMs` is 10000, `requestTimeoutMs` 35000 and
+ * `handshakeTimeoutMs` unbounded.
+ */
 export interface ConnectOptions {
   host: string;
   port: number;
@@ -258,7 +277,7 @@ export interface ConnectOptions {
   connectTimeoutMs?: number;
   /**
    * Deadline (ms) for the WHOLE connect: DNS resolution, TCP, TLS and
-   * SCRAM. Omitted = unbounded (prior behaviour).
+   * SCRAM.
    */
   handshakeTimeoutMs?: number;
   /** Deadline (ms) for each request/response call, from the moment the call starts. */
@@ -291,7 +310,7 @@ export interface ConnectLocalOptions {
   acceptNewHost?: boolean;
   trustedPin?: Buffer;
   connectTimeoutMs?: number;
-  /** Deadline (ms) for the whole connect handshake. Omitted = unbounded. */
+  /** Deadline (ms) for the whole connect handshake. */
   handshakeTimeoutMs?: number;
   requestTimeoutMs?: number;
 }
@@ -498,6 +517,10 @@ export declare class ShamirClient {
   /**
    * One attempt, never replayed: after a `RequestTimeoutError` or a lost
    * connection the outcome is unknown.
+   */
+  /**
+   * One attempt. Resolves only for a committed transaction; an aborted or
+   * indeterminate outcome rejects with `ShamirDbError` carrying `transaction`.
    */
   txCommit(db: string, txHandle: U64, visibilityWait?: VisibilityWait): Promise<TransactionInfo>;
   txRollback(db: string, txHandle: U64): Promise<void>;

@@ -16,6 +16,26 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### The clients behave alike (breaking)
+- Request deadline: Rust, Node and TypeScript now default to 35 s, and `0`
+  (`Duration::ZERO`) means no deadline. Before, Rust and Node had no default and
+  treated `0` as "expire at once". A long call from Rust or Node (an index
+  build, a strict visibility wait) needs `request_timeout: Some(Duration::ZERO)`
+  or `requestTimeoutMs: 0`.
+- Connect deadline: 10 s by default in Rust and Node too, as in TypeScript; `0`
+  is no deadline, for `handshake_timeout` / `handshakeTimeoutMs` as well.
+- TypeScript: new `handshakeTimeoutMs`; a REST session takes the deadline of its
+  connection (before: 30 s); `reconnectState()` carries `requestTimeoutMs`.
+- TypeScript and Node: `txCommit` rejects an aborted or indeterminate commit
+  with `ShamirDbError` carrying `transaction`, as Rust does. Before, it
+  resolved and the status had to be checked.
+- A changed server identity is one error in every client, a signed rotation
+  riding on it. Rust: `ClientError::ServerIdentityChanged` replaces
+  `IdentityRotationPending` and also takes the pin and identity-signature
+  failures that were `Handshake`. Node: `ServerIdentityChangedError` replaces
+  `IdentityRotationPendingError`; a wrong pin is no longer a plain `Error`.
+- TypeScript: `SubscriptionHandle.nameData` gives a push its field names.
+
 ### Lists in the `shamir` language (breaking)
 - `push`, `set_at`, `reverse`, `sort` and `keys` are reserved builtin names: a
   source that declares one no longer compiles (`N002`).

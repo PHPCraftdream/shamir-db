@@ -22,7 +22,6 @@ import {
   deriveGrantExpectations,
   lowerDbRequest,
 } from '../../wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
-import { decodeSubscriptionData } from '../../wire-dict/adapters/impl/c4k/subscription/data.js';
 import { sliceCodec } from '../../wire-dict/adapters/slice-codec.js';
 import { WireStrictError } from '../../wire-dict/primitives/errors.js';
 import { REQUEST_DEPTH_BUDGET } from '../../wire-dict/primitives/slice-depth.js';
@@ -31,7 +30,6 @@ import { encodeDbRequest } from '../../wire-dict/root/request.js';
 import { DictionaryCache } from '../dictionary-cache.js';
 import { prepareDictionaryRequest, wireDictionaryTransport } from '../dictionary-execute.js';
 import type { BatchResponse, DdlOpStatus, IsolationLevel, TransactionInfo } from '../../../types/write/batch.js';
-import { keyedReplyRepos, planBatch, planSubscribe } from './request-plan.js';
 import { NumericSession, type AbsentNames } from './session.js';
 
 type Rec = Record<string, unknown>;
@@ -163,12 +161,6 @@ export function createNumericExecutor(
       return expect(await request({ op: 'status' }), 'status')['status'];
     },
     ddlOpStatus: (db, repo, table, opId) => getDdlOpStatus(db, repo, table, opId, request),
-    subscription(db, op) {
-      const plan = planSubscribe(op);
-      const reactive = plan.reactive === undefined ? [] : keyedReplyRepos(planBatch(plan.reactive));
-      // The pushes belong to the dictionaries of the time they were asked for.
-      const pins = session.pins(db, [...plan.repos, ...reactive]);
-      return (data) => session.namer(db, pins).push(decodeSubscriptionData(data), plan);
-    },
+    subscription: (db, op) => session.pushNamer(db, op),
   };
 }

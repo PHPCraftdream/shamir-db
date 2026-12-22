@@ -21,7 +21,7 @@ use crate::client::handshake::{run_scram, ScramRequest};
 use crate::client::session::client::Client;
 use crate::client::session::entry::{phase_name, session_meta, KeyLoginInputs, PHASE_TCP};
 use crate::client::session::options::{
-    BrowserWsOptions, ConnectOptions, KeyConnectOptions, ReconnectOptions,
+    effective_timeout, BrowserWsOptions, ConnectOptions, KeyConnectOptions, ReconnectOptions,
 };
 use crate::client::transport::{
     dial_tcp_plain, dial_ws_browser, dial_ws_native, Dialed, LifecycleHooks, WssTrust,
@@ -33,7 +33,7 @@ async fn bound_handshake<T>(
     phase: &AtomicU8,
     fut: impl Future<Output = Result<T, ClientError>>,
 ) -> Result<T, ClientError> {
-    match handshake_timeout {
+    match effective_timeout(handshake_timeout, None) {
         None => fut.await,
         Some(budget) => tokio::time::timeout(budget, fut).await.map_err(|_| {
             ClientError::HandshakeTimeout(

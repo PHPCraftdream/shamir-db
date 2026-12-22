@@ -456,8 +456,8 @@ async fn absurd_kdf_budget_is_typed_handshake_refusal() {
         Ok(_) => panic!("absurd KDF params must refuse"),
     };
     assert!(
-        matches!(err, ClientError::Handshake { .. }),
-        "expected Handshake, got {err}"
+        matches!(err, ClientError::ServerIdentityChanged(_)),
+        "the signature covers the KDF parameters, got {err}"
     );
 }
 
@@ -494,8 +494,9 @@ async fn corrupted_identity_signature_is_typed_handshake_refusal() {
         Ok(_) => panic!("a tampered identity signature must refuse"),
     };
     assert!(
-        matches!(err, ClientError::Handshake { .. }),
-        "expected Handshake, got {err}"
+        matches!(&err, ClientError::ServerIdentityChanged(change)
+            if matches!(change.cause, shamir_connect::Error::ServerSignatureInvalid)),
+        "expected a failed identity proof, got {err}"
     );
     assert!(
         issued.recv_timeout(Duration::from_secs(1)).is_err(),

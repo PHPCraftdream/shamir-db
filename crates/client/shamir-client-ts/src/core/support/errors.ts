@@ -418,14 +418,19 @@ export class ShamirTimeoutError extends Error {
   readonly retryable: boolean;
   /** The request may have been applied: reconcile before repeating it. */
   readonly unknownOutcome: boolean;
-  /** `"request"` (no response within `requestTimeoutMs`) or `"connect"`. */
-  readonly phase: 'request' | 'connect';
+  /**
+   * `"request"` (no response within `requestTimeoutMs`), `"connect"` or
+   * `"handshake"` (`handshakeTimeoutMs`).
+   */
+  readonly phase: 'request' | 'connect' | 'handshake';
 
-  constructor(phase: 'request' | 'connect', timeoutMs: number, unknownOutcome = false) {
+  constructor(phase: 'request' | 'connect' | 'handshake', timeoutMs: number, unknownOutcome = false) {
     super(
       phase === 'connect'
         ? `connection attempt timed out after ${timeoutMs}ms`
-        : `request timed out after ${timeoutMs}ms (no server response)`,
+        : phase === 'handshake'
+          ? `handshake timed out after ${timeoutMs}ms`
+          : `request timed out after ${timeoutMs}ms (no server response)`,
     );
     this.name = 'ShamirTimeoutError';
     this.phase = phase;

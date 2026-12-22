@@ -31,7 +31,7 @@ use shamir_transport_tcp::framing::{read_frame, write_frame, FrameError};
 
 use crate::client::transport::ChannelBinding;
 use crate::client::{run_key_login, CredentialKey, KeyConnectOptions, KeyLoginRequest};
-use crate::error::ClientError;
+use crate::error::{ClientError, PendingRotation};
 
 const CONNECTION_NONCE: [u8; 32] = [0x51; 32];
 const CANONICAL_AUTHORITY: &str = "db.example:7331";
@@ -65,6 +65,7 @@ fn session_grant(now: u64) -> SessionGrant {
 
 fn handshake_cause(error: &ClientError) -> Option<&shamir_connect::Error> {
     match error {
+        ClientError::ServerIdentityChanged(change) => Some(&change.cause),
         ClientError::Handshake {
             source: Some(source),
             ..
@@ -364,16 +365,19 @@ async fn valid_rotation_chain_is_reported_to_the_caller_before_any_proof() {
         panic!("a rotated server identity must not be accepted silently");
     };
     match error {
-        ClientError::IdentityRotationPending {
-            previous_pin,
-            new_pin,
-            transition_until_ns: until,
-        } => {
-            assert_eq!(previous_pin, client_pin);
-            assert_eq!(new_pin, sha256(&new_identity.public_bytes()));
-            assert_eq!(until, transition_until_ns);
+        ClientError::ServerIdentityChanged(change) => {
+            let new_pin = sha256(&new_identity.public_bytes());
+            assert_eq!(change.presented_pin, Some(new_pin));
+            assert_eq!(
+                change.rotation,
+                Some(PendingRotation {
+                    previous_pin: client_pin,
+                    new_pin,
+                    transition_until_ns,
+                })
+            );
         }
-        other => panic!("expected IdentityRotationPending, got {other:?}"),
+        other => panic!("expected a pending rotation, got {other:?}"),
     }
 }
 

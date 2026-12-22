@@ -132,8 +132,8 @@ try {
 const pin = client.trustedPin(); // SHA256(server_pub_key): persist it
 ```
 
-A signed rotation of the server key is never accepted silently. A mismatch that
-comes with one carries it in `error.rotation` (`previousPin`, `newPin`,
+A signed rotation of the server key is never accepted silently. It is the same
+`ServerIdentityChangedError`, carrying it in `error.rotation` (`previousPin`, `newPin`,
 `transitionUntilNs`): confirm it, then log in with `trustedPin: newPin`. A
 password login also exposes the server's hints: `client.rotationInProgress()`
 (an overlap is running) and `client.kdfUpgradeRequired()` (change the password
@@ -427,8 +427,13 @@ outcome**: it is never marked retryable; reconcile before repeating it.
 | `ShamirDbError` (`VisibilityError`) | the server refused the request; `code`, `clientAction` | by code |
 | `ShamirServerError` | session envelope error: `session_expired`, `session_invalidated`, `rate_limited`, `application_error` | `rate_limited` only |
 | `ConnectionLostError` (`connection_closed`) | the connection ended before the reply | no |
-| `ShamirTimeoutError` (`client_timeout`) | no reply within `requestTimeoutMs` | reads only |
+| `ShamirTimeoutError` (`client_timeout`) | no reply within `requestTimeoutMs`, or a `connect`/`handshake` deadline | reads only |
 | `ShamirAbortError` (`name: 'AbortError'`) | the call's `AbortSignal` fired | no |
+
+Deadlines are the same in every SDK, and `0` is none: `connectTimeoutMs`
+defaults to 10 s, `requestTimeoutMs` to 35 s, `handshakeTimeoutMs` (the whole
+login) to none. A reconnect from `reconnectState()` keeps the request deadline,
+and `openRestSession` takes it.
 
 The last four carry `unknownOutcome`, `true` for a write that was already sent
 (for `ShamirServerError` only with `application_error`: the others are refused
@@ -530,7 +535,7 @@ const rest = new RestClient({
     authority: 'shamir.example.com',
     holder: client.holderSigner(),
   },
-  requestTimeoutMs: 30_000,
+  requestTimeoutMs: 30_000, // default 35_000, `0` for none
 });
 
 await rest.ping();
@@ -592,7 +597,7 @@ const receipt = await db.tx(async (t) => {
 const serializableReceipt = await db.tx(async (t) => { /* ... */ }, { isolation: 'serializable', repo: 'main' });
 ```
 
-The callback receives a `Tx` handle whose operations route through `txExecute`. If the server reports `status === 'aborted'` at commit time, the wrapper throws an error carrying the reason.
+The callback receives a `Tx` handle whose operations route through `txExecute`. If the server reports `status === 'aborted'` or `'indeterminate'` at commit time, the wrapper throws a `ShamirDbError` carrying the outcome as `error.transaction`.
 
 ---
 
@@ -1110,7 +1115,8 @@ await client.txExecute('my_app', opened.tx_handle,
   Batch.create('ins').add('i', write.insert('items', [{ id: 'a', bal: 100 }])).build(),
 );
 
-// Commit
+// Commit: resolves only for a committed transaction; an aborted or
+// indeterminate one rejects with ShamirDbError (`error.transaction`).
 const info = await client.txCommit('my_app', opened.tx_handle);
 // info.status === 'committed', info.commit_version
 
@@ -1166,6 +1172,10 @@ The names-in, names-out `execute` without this package's session, for a host
 that owns the transport. The transport receives a numeric `BatchRequest` and
 resolves a numeric `DbResponse`; field dictionaries are learned through it on
 demand (ops 60/61).
+
+A push of `db.runLive` carries its data with field ids;
+`subs.alias.nameData(event)` gives it with field names, as the Rust and Node
+clients deliver it.
 
 Every read and subscription declares its repository's dictionary: replies are
 keyed by field ids, and the server refuses a missing or replaced dictionary with

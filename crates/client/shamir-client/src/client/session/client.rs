@@ -14,6 +14,7 @@ use shamir_connect::common::proof_envelope::SequenceClaimer;
 use shamir_connect::common::wire::RotationInProgressPayload;
 use shamir_query_builder::wire::admin::logout;
 
+use crate::client::session::options::{effective_timeout, DEFAULT_REQUEST_TIMEOUT};
 use crate::client::subscription::{keepalive_task, PingLink, DEFAULT_KEEPALIVE};
 use crate::client::transport::{
     reader_task, ChannelBinding, Lifecycle, LifecycleHooks, ShutdownGuard, WriteSink,
@@ -92,13 +93,12 @@ pub struct Client {
     /// when the server did not send the field (pre-v2 server). Set once on
     /// connect; never mutated afterward.
     pub(in crate::client) server_query_version: AtomicU8,
-    /// Per-request response deadline carried over from
-    /// [`crate::client::ConnectOptions::request_timeout`]. `None` = unbounded wait
-    /// (prior behaviour). Applied in [`Self::roundtrip`].
+    /// [`crate::client::ConnectOptions::request_timeout`] as given; the deadline
+    /// it stands for is [`Self::request_deadline`].
     pub(in crate::client) request_timeout: Option<std::time::Duration>,
     /// `auth_ok` orphan-recovery hint (spec §6.5). A changed pin fails closed;
-    /// a verified pending rotation is returned as `IdentityRotationPending`
-    /// for caller-approved, out-of-band persistence and reconnect.
+    /// a verified pending rotation rides on `ServerIdentityChanged` for
+    /// caller-approved, out-of-band persistence and reconnect.
     pub(in crate::client) rotation_in_progress: Option<RotationInProgressPayload>,
     /// `auth_ok` KDF-upgrade request (spec §13).
     pub(in crate::client) kdf_upgrade_required: bool,
@@ -279,6 +279,11 @@ impl Client {
         &self,
     ) -> Vec<shamir_connect::common::wire::RepoDictionarySnapshot> {
         self.dictionary_cache.snapshots()
+    }
+
+    /// The deadline of one request: [`effective_timeout`] of the option.
+    pub(in crate::client) fn request_deadline(&self) -> Option<Duration> {
+        effective_timeout(self.request_timeout, Some(DEFAULT_REQUEST_TIMEOUT))
     }
 
     /// Internal accessor for the authorization-delivered dictionary cache

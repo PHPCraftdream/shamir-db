@@ -22,8 +22,9 @@ pub use transport::WssTrust;
 pub use api::{KeyEnrollmentChallenge, RestPreparedRequest, RestSession, Signable};
 pub use handshake::CredentialKey;
 pub use session::{
-    bound_until, resolve_host, BrowserWsOptions, Client, ConnectLocalOptions, ConnectOptions,
-    KeyConnectOptions, KeyLocalOptions, ReconnectLocalOptions, ReconnectOptions,
+    bound_until, effective_timeout, resolve_host, BrowserWsOptions, Client, ConnectLocalOptions,
+    ConnectOptions, KeyConnectOptions, KeyLocalOptions, ReconnectLocalOptions, ReconnectOptions,
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
 };
 
 #[cfg(test)]

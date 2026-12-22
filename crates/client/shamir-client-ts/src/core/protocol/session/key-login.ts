@@ -8,7 +8,7 @@
 import type { Platform } from '../../support/platform.js';
 import { WsFramer } from '../framing.js';
 import { normalizeUsername } from '../scram.js';
-import { withConnectTimeout } from '../../client/api/internals.js';
+import { withConnectTimeout, withHandshakeTimeout } from '../../client/api/internals.js';
 import { DEFAULT_CONNECT_TIMEOUT_MS } from '../../types/connection.js';
 import type { SessionTransport } from '../../types/connection.js';
 import { ipcBinding } from './binding.js';
@@ -92,6 +92,7 @@ export interface KeyLoginConnectOptions extends KeyLoginOpenOptions {
    */
   origin?: string;
   connectTimeoutMs?: number;
+  handshakeTimeoutMs?: number;
   requestTimeoutMs?: number;
 }
 
@@ -100,6 +101,7 @@ export interface KeyLoginLocalOptions extends KeyLoginOpenOptions {
   /** Raw platform IPC endpoint; see ConnectLocalOptions.addr. It is also the default authority. */
   addr: string;
   connectTimeoutMs?: number;
+  handshakeTimeoutMs?: number;
   requestTimeoutMs?: number;
 }
 
@@ -203,17 +205,20 @@ export async function openKeyLoginConnect(
   const trustedPin = requireServerPin(opts.trustedPin, 'key login');
   if ('addr' in opts) return openKeyLoginLocal(platform, opts);
   const endpoint = endpointFromOptions(opts);
-  const link = await dialEndpoint(platform, endpoint, opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
-  const origin = endpoint.kind === 'ws-browser' ? (opts.origin ?? endpoint.origin) : undefined;
-  return openKeyLoginSession(platform, link, {
-    username: opts.username,
-    kid: opts.kid,
-    credentialKey: opts.credentialKey,
-    canonicalAuthority: opts.canonicalAuthority ?? canonicalAuthorityFor(opts.host, opts.port),
-    origin,
-    audience: opts.audience,
-    trustedPin,
-    nowNs: opts.nowNs,
+  return withHandshakeTimeout(opts.handshakeTimeoutMs, async (dialed) => {
+    const link = await dialEndpoint(platform, endpoint, opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
+    dialed(link.socket);
+    const origin = endpoint.kind === 'ws-browser' ? (opts.origin ?? endpoint.origin) : undefined;
+    return openKeyLoginSession(platform, link, {
+      username: opts.username,
+      kid: opts.kid,
+      credentialKey: opts.credentialKey,
+      canonicalAuthority: opts.canonicalAuthority ?? canonicalAuthorityFor(opts.host, opts.port),
+      origin,
+      audience: opts.audience,
+      trustedPin,
+      nowNs: opts.nowNs,
+    });
   });
 }
 
@@ -228,17 +233,21 @@ async function openKeyLoginLocal(
         '(local IPC has no browser equivalent — Node only)',
     );
   }
-  const socket = await withConnectTimeout(
-    platform.openIpcSocket(opts.addr),
-    opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
-  );
-  return openKeyLoginSession(platform, { socket, binding: ipcBinding() }, {
-    username: opts.username,
-    kid: opts.kid,
-    credentialKey: opts.credentialKey,
-    canonicalAuthority: opts.canonicalAuthority ?? opts.addr,
-    audience: opts.audience,
-    trustedPin: opts.trustedPin,
-    nowNs: opts.nowNs,
+  const openIpcSocket = platform.openIpcSocket.bind(platform);
+  return withHandshakeTimeout(opts.handshakeTimeoutMs, async (dialed) => {
+    const socket = await withConnectTimeout(
+      openIpcSocket(opts.addr),
+      opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+    );
+    dialed(socket);
+    return openKeyLoginSession(platform, { socket, binding: ipcBinding() }, {
+      username: opts.username,
+      kid: opts.kid,
+      credentialKey: opts.credentialKey,
+      canonicalAuthority: opts.canonicalAuthority ?? opts.addr,
+      audience: opts.audience,
+      trustedPin: opts.trustedPin,
+      nowNs: opts.nowNs,
+    });
   });
 }

@@ -76,12 +76,13 @@ pub use client::subscription;
 pub use client::subscription::SubscriptionHandle;
 pub use client::WssTrust;
 pub use client::{
-    bound_until, resolve_host, BrowserWsOptions, Client, ConnectLocalOptions, ConnectOptions,
-    CredentialKey, KeyConnectOptions, KeyEnrollmentChallenge, KeyLocalOptions,
+    bound_until, effective_timeout, resolve_host, BrowserWsOptions, Client, ConnectLocalOptions,
+    ConnectOptions, CredentialKey, KeyConnectOptions, KeyEnrollmentChallenge, KeyLocalOptions,
     ReconnectLocalOptions, ReconnectOptions, RestPreparedRequest, RestSession, Signable,
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
 };
 pub mod visibility;
-pub use error::{rendered_limit, ClientError, CloseCause};
+pub use error::{rendered_limit, ClientError, CloseCause, PendingRotation, ServerIdentityChange};
 pub use interner_cache::{DictionaryCache, FieldMap, InternerCacheRegistry};
 // The path by name: build against `NameScopes`, get rows keyed by names.
 pub use interner_cache::{

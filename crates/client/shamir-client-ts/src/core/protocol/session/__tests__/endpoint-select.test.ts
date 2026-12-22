@@ -8,6 +8,7 @@ import {
   dialEndpoint,
   endpointFromOptions,
   isLoopbackHost,
+  openScramSession,
 } from '../open.js';
 import { tlsExporterBinding } from '../binding.js';
 import type {
@@ -273,4 +274,27 @@ describe('dialEndpoint', () => {
       dialEndpoint(platform, { kind: 'ipc', addr: 'x' }, 1000),
     ).rejects.toThrow(/openLocalSession/);
   });
+});
+
+describe('handshakeTimeoutMs', () => {
+  it('fails a login whose server stops answering, and closes the socket', async () => {
+    const close = vi.fn(async () => {});
+    const silent: Socket = { send: () => {}, onMessage: () => {}, onClose: () => {}, close };
+    const platform = {
+      openSocket: async () => silent,
+      randomBytes: (n: number) => new Uint8Array(n),
+    } as unknown as Platform;
+
+    const login = openScramSession(platform, {
+      host: 'db.example',
+      port: 1,
+      username: 'alice',
+      password: 'pw',
+      acceptNewHost: true,
+      handshakeTimeoutMs: 20,
+    });
+
+    await expect(login).rejects.toMatchObject({ name: 'ShamirTimeoutError', phase: 'handshake' });
+    expect(close).toHaveBeenCalled();
+  }, 5_000);
 });

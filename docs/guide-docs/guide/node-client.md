@@ -20,7 +20,7 @@ const { Batch, ddl, write, Query, filter } = require('@shamir/client');
 npm install ./shamir-client-node-<target>-<tag>.tgz ./shamir-client-ts-<tag>.tgz
 ```
 
-Без `@shamir/client` пакет подключается и работает (`ping`, `createScramUser`, `repl` и остальное), а `execute` отклоняется с сообщением, что установить.
+Без `@shamir/client` работают вход и переподключение, `ping`, смена пароля, `logout`/`kickSessions`, `createScramUser`, `setSuperuser`, `setReplicator`, `repl` (байты) и `hmacTagHex`. Всё, где есть имена полей или билдеры (`execute`, транзакции, курсоры, подписки, `getRecord`, операторские вызовы, ключи входа, `execute` по REST), отклоняется с сообщением, что установить.
 
 - Словари репозиториев приходят при входе (пароль, ключ, `reconnect`) и используются без запросов. Имя или репозиторий, которых в них нет, запрашиваются у сервера: это ещё один-два запроса, каждый со своим `requestTimeoutMs`. Словарь живёт вместе с объектом клиента.
 - Каждое чтение и подписка объявляют словарь репозитория. Словаря нет или репозиторий заменён — сервер отвечает `dictionary_mismatch`, ничего не выполнив; клиент загружает словарь и повторяет батч один раз.
@@ -63,7 +63,7 @@ await client.close();
 
 Параметры похожи на `connect` (`host`, `port`, `username`, `password`, `acceptNewHost`, таймауты), но не одинаковы: у `connectPlain` нет `serverName` (TLS нет), а `connectLocal` вместо `host`/`port` принимает `addr` и не имеет `handshakeTimeoutMs`. Точные имена опций — в `js/wrapper.d.ts`.
 
-Таймауты (`connectTimeoutMs`, `handshakeTimeoutMs`, `requestTimeoutMs`): если опцию не указать, остаётся значение по умолчанию из ядра; `0` означает «истечь немедленно», а не «без ограничения».
+Таймауты те же, что в Rust и TypeScript: `0` — без ограничения. Без опции `connectTimeoutMs` — 10 000 мс, `requestTimeoutMs` — 35 000 мс, а у `handshakeTimeoutMs` ограничения нет. Долгому вызову (построение индекса, `mode: 'strict'`) задайте `requestTimeoutMs` больше или `0`; REST-сессия берёт дедлайн соединения.
 
 ```js
 // Сессия по WebSocket (слушатель ws, profile: tls_exporter).
@@ -190,7 +190,7 @@ const receipt = await client.txCommit('shop', tx.tx_handle, { mode: 'strict' });
 await client.waitForVisibility('shop', 'main', receipt.commit_version, { mode: 'strict' });
 ```
 
-`txCommit` делает одну попытку. Если ответа нет (`RequestTimeoutError`, `ConnectionClosedError`), исход неизвестен: повторять вслепую нельзя.
+`txCommit` делает одну попытку и разрешается только для закоммиченной транзакции: `aborted` и `indeterminate` — `ShamirDbError` с исходом в `error.transaction`. Если ответа нет (`RequestTimeoutError`, `ConnectionClosedError`), исход неизвестен: повторять вслепую нельзя.
 
 ## Курсоры
 
@@ -275,7 +275,7 @@ await client.revokeAuthKey(kid);
 
 ## Подсказки входа
 
-`client.rotationInProgress()` — объявленная сервером смена ключа (`previousPub`, `transitionUntilNs`) или `null`; `client.kdfUpgradeRequired()` — сервер просит сменить пароль ради усиления KDF; `client.serverQueryVersion()` — версия языка запросов сервера.
+`client.rotationInProgress()` — идущая смена ключа сервера, о которой сообщил успешный вход (`previousPub`, `transitionUntilNs`), или `null`; `client.kdfUpgradeRequired()` — сервер просит сменить пароль ради усиления KDF; `client.serverQueryVersion()` — версия языка запросов сервера.
 
 ## REST
 
@@ -296,7 +296,8 @@ const reply = await rest.execute('my_app', batch.build()); // тот же объ
 ## Ошибки и секреты
 
 - Ошибки уровня базы приходят как `ShamirDbError` с полями `.code` и `.retryable`; ошибки чтения по версии — его подкласс `VisibilityError` (у `as_of_visibility_timeout` есть `requested`, `visible_through`, `blocking_version`).
-- Сессия и конверт: `ServerEnvelopeError` (`.code` от сервера), `ReconnectRequiredError`, `ConnectionClosedError` (`.cause`), `IdentityRotationPendingError` (`previousPin`, `newPin`, `transitionUntilNs`), `RequestTimeoutError`, `UnknownServerError`, `PasswordChangedError`. Ни одна из них не помечена `retryable`: после потери ответа исход запроса неизвестен. Прочие ошибки транспорта и входа — обычный `Error`.
+- Сессия и конверт: `ServerEnvelopeError` (`.code` от сервера), `ReconnectRequiredError`, `ConnectionClosedError` (`.cause`), `ServerIdentityChangedError`, `RequestTimeoutError`, `UnknownServerError`, `PasswordChangedError`. Ни одна из них не помечена `retryable`: после потери ответа исход запроса неизвестен. Прочие ошибки транспорта и входа — обычный `Error`.
+- `ServerIdentityChangedError` — ключ сервера не тот, что в пине, или подпись не сошлась (`presentedPin`, где он известен). Подписанная смена ключа лежит в `.rotation` (`previousPin`, `newPin`, `transitionUntilNs`); сама она не принимается — сверьте `newPin` по доверенному каналу.
 - Текста от сервера в ошибке нет, только числовой код (и место отказа, когда сервер его назвал): разные серверные причины с одним кодом неразличимы. Например, `pagination_too_large` и `work_budget_exceeded` приходят как `validation`, чужой дескриптор транзакции — как `access_denied`, а выключенная миграция движка — как `unsupported_operation`.
 - Запись, не прошедшая схему, приходит с кодом нарушенного правила (`missing_required`, `type_mismatch`, …). `error.faults` — отказы по полям: код и путь из номеров полей.
 - Батч, который нельзя записать (например, ссылка на неизвестный алиас), отклоняется до отправки как `ShamirDbError` с `code: 'validation'`.

@@ -488,16 +488,14 @@ mod unix_tests {
         wait_ready(ready).await;
         let result = connect(path, Some(sha256(&old.public_bytes()))).await;
         match result {
-            Err(ClientError::IdentityRotationPending {
-                previous_pin,
-                new_pin,
-                transition_until_ns,
-            }) => {
-                assert_eq!(previous_pin, sha256(&old.public_bytes()));
-                assert_eq!(new_pin, sha256(&current.public_bytes()));
-                assert!(transition_until_ns > 0);
+            Err(ClientError::ServerIdentityChanged(change)) => {
+                assert_eq!(change.presented_pin, Some(sha256(&current.public_bytes())));
+                let rotation = change.rotation.expect("a verified pending rotation");
+                assert_eq!(rotation.previous_pin, sha256(&old.public_bytes()));
+                assert_eq!(rotation.new_pin, sha256(&current.public_bytes()));
+                assert!(rotation.transition_until_ns > 0);
             }
-            other => panic!("expected IdentityRotationPending, got {:?}", other.err()),
+            other => panic!("expected a pending rotation, got {:?}", other.err()),
         }
         server.await.expect("rotation server completed");
         let path = temp
@@ -539,18 +537,12 @@ mod unix_tests {
                 sha256(&old.public_bytes())
             };
             let result = connect(path, Some(pin)).await;
-            assert!(!matches!(
-                &result,
-                Err(ClientError::IdentityRotationPending { .. })
-            ));
+            let Err(ClientError::ServerIdentityChanged(change)) = &result else {
+                panic!("{name}: got {:?}", result.as_ref().err());
+            };
+            assert!(change.rotation.is_none(), "{name}: {change:?}");
             if name == "unrelated" {
-                assert!(matches!(
-                    &result,
-                    Err(ClientError::Handshake { context, .. })
-                        if context.contains("server_identity_changed")
-                ));
-            } else {
-                assert!(matches!(&result, Err(ClientError::Handshake { .. })));
+                assert!(change.context.contains("server_identity_changed"));
             }
             server.await.expect("server completed");
         }

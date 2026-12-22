@@ -12,8 +12,9 @@ mod tests;
 
 pub use client::Client;
 pub use options::{
-    bound_until, resolve_host, BrowserWsOptions, ConnectLocalOptions, ConnectOptions,
-    KeyConnectOptions, KeyLocalOptions, ReconnectLocalOptions, ReconnectOptions,
+    bound_until, effective_timeout, resolve_host, BrowserWsOptions, ConnectLocalOptions,
+    ConnectOptions, KeyConnectOptions, KeyLocalOptions, ReconnectLocalOptions, ReconnectOptions,
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
 };
 
 #[cfg(test)]
