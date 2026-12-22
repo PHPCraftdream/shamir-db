@@ -165,7 +165,7 @@ async fn restore_quarantine_refuses_login_until_offline_release() {
         assert_login_refused(addr, password).await;
         let (mut r, mut w, sid, dicts) = login(addr, new_password).await;
 
-        let response = roundtrip(&read_req("qr_items"), sid, 1, &mut w, &mut r).await;
+        let response = roundtrip(&read_req("qr_items", &dicts), sid, 1, &mut w, &mut r).await;
         let shamir_server::db_handler::DbResponse::Batch { response } = response else {
             panic!("restored repository did not open: {response:?}");
         };

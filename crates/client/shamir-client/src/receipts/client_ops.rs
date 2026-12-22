@@ -33,7 +33,10 @@ impl Client {
         visibility_wait: Option<VisibilityWait>,
     ) -> Result<(BatchResponse, Vec<AliasReceipt>), ClientError> {
         execute_with_receipts_via(
-            |req| async move { self.roundtrip(&req).await },
+            |mut req| async move {
+                let reply = self.roundtrip_declaring(&mut req).await;
+                reply.map(|(response, _)| response)
+            },
             None,
             db,
             batch,
@@ -53,7 +56,10 @@ impl Client {
         limit: Option<u64>,
     ) -> Result<ChangesSinceResponse, ClientError> {
         changes_since_via(
-            |req| async move { self.roundtrip(&req).await },
+            |mut req| async move {
+                let reply = self.roundtrip_declaring(&mut req).await;
+                reply.map(|(response, _)| response)
+            },
             db,
             repo,
             cursor,

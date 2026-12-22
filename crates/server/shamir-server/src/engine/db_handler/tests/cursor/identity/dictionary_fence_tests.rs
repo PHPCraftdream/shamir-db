@@ -480,3 +480,136 @@ async fn a_stale_dictionary_touch_registers_nothing() {
     let interner = manager.get().await.expect("interner");
     assert!(interner.get_ind("late_name").is_none());
 }
+
+fn execute_request(batch: &Batch) -> DbRequest {
+    DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: "app".into(),
+        batch: batch.build(),
+    }
+}
+
+fn whole_read(repo: &str) -> Batch {
+    let mut batch = Batch::new();
+    batch.query(
+        "all",
+        Query::with_repo(repo, "items").build().expect("query"),
+    );
+    batch
+}
+
+/// None of these sends a field id, yet every reply is keyed by ids.
+#[test]
+fn a_read_or_subscription_without_its_dictionary_is_refused() {
+    on_big_stack(undeclared_reads_body);
+}
+
+async fn undeclared_reads_body() {
+    let handler = build_handler().await;
+    let (_, scope) = repo_scope(handler.db(), "main", &[]).await;
+    let session = session(true);
+
+    let mut changes = Batch::new();
+    changes.changes_since("cs", ddl::changes_since(0));
+    let mut schema = Batch::new();
+    schema.get_table_schema("schema", ddl::get_table_schema("items"));
+    let mut describe = Batch::new();
+    describe.describe_table("describe", ddl::describe_table("items"));
+    let mut nested = Batch::new();
+    nested.sub_batch_no_bind("sub", whole_read("main").build());
+    let mut looped = Batch::new();
+    looped.for_each(
+        "loop",
+        FilterValue::Array(vec![FilterValue::Int(1)]),
+        0,
+        whole_read("main").build(),
+    );
+    let mut call = Batch::new();
+    call.call("call", "no_such_function", [FilterValue::Int(1)]);
+    let mut subscribe = Batch::new();
+    let table = shamir_query_types::TableRef::with_repo("main", "items");
+    subscribe.subscribe("s", Subscribe::table(table).deliver_keys().build());
+
+    for mut batch in [
+        whole_read("main"),
+        changes,
+        schema,
+        describe,
+        nested,
+        looped,
+        call,
+        subscribe,
+    ] {
+        assert_fault(
+            send(&handler, &session, execute_request(&batch)).await,
+            WireFaultCode::DictionaryMismatch,
+        );
+        // Declaring the live dictionary gets past the fence.
+        batch.scopes([scope.clone()]);
+        let response = send(&handler, &session, execute_request(&batch)).await;
+        assert!(
+            !matches!(
+                response,
+                DbResponse::Error { ref fault } if fault.code == WireFaultCode::DictionaryMismatch
+            ),
+            "{response:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_repository_that_is_not_there_keeps_its_own_refusal() {
+    let handler = build_handler().await;
+    let response = send(
+        &handler,
+        &session(false),
+        execute_request(&whole_read("absent")),
+    )
+    .await;
+    assert!(
+        matches!(
+            response,
+            DbResponse::Error { ref fault } if fault.code != WireFaultCode::DictionaryMismatch
+        ),
+        "{response:?}"
+    );
+}
+
+#[test]
+fn a_read_without_its_dictionary_leaves_a_transaction_usable() {
+    on_big_stack(undeclared_tx_read_body);
+}
+
+async fn undeclared_tx_read_body() {
+    let handler = build_handler().await;
+    let session = session(false);
+    let handle = begin(&handler, &session).await;
+    let mut read = whole_read("main");
+    assert_fault(
+        handler
+            .tx_execute(
+                &session,
+                CURRENT_QUERY_LANG_VERSION,
+                "app",
+                handle,
+                read.build(),
+            )
+            .await,
+        WireFaultCode::DictionaryMismatch,
+    );
+    let (_, scope) = repo_scope(handler.db(), "main", &[]).await;
+    read.scopes([scope]);
+    let response = handler
+        .tx_execute(
+            &session,
+            CURRENT_QUERY_LANG_VERSION,
+            "app",
+            handle,
+            read.build(),
+        )
+        .await;
+    assert!(
+        matches!(response, DbResponse::TxBatch { .. }),
+        "{response:?}"
+    );
+}

@@ -44,20 +44,31 @@ impl WatchWork {
             .map_err(request_error)?;
         let deadline = Instant::now() + Duration::from_secs(u64::from(self.seconds));
         let mut changes = Vec::new();
+        let mut ended = None;
         while changes.len() < self.events as usize {
             let Ok(Some(push)) = tokio::time::timeout_at(deadline, subscription.next()).await
             else {
                 break;
             };
-            if let Some(NamedPushData::Change(change)) = push.map_err(request_error)?.data {
-                changes.push(change_value(&change)?);
+            match push.map_err(request_error)?.data {
+                Some(NamedPushData::Change(change)) => changes.push(change_value(&change)?),
+                // The server ends a watch with its reason, so a replaced
+                // repository is not mistaken for a quiet table.
+                Some(NamedPushData::ReactiveError(fault)) => {
+                    ended = Some(fault.code.label());
+                    break;
+                }
+                _ => {}
             }
         }
         let mut batch = Batch::new();
         batch.unsubscribe("unwatch", subscription.sub_id());
         let request = batch.try_build().map_err(|_| ShellError::Usage)?;
         sdk.execute(db, request).await.map_err(request_error)?;
-        Ok(json!({ "changes": changes }))
+        Ok(match ended {
+            Some(reason) => json!({ "changes": changes, "ended": reason }),
+            None => json!({ "changes": changes }),
+        })
     }
 }
 

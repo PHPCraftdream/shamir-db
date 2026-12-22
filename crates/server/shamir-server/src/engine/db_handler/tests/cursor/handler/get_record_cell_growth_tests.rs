@@ -77,8 +77,9 @@ fn table_cell_count(handler: &ShamirDbHandler) -> usize {
         .table_cell_count()
 }
 
-fn batch_read_req(table: &str) -> DbRequest {
+async fn batch_read_req(handler: &ShamirDbHandler, table: &str) -> DbRequest {
     let mut batch = Batch::new();
+    batch.scopes(live_scopes(handler, "main").await);
     batch
         .try_query("read", Query::with_repo("main", table))
         .expect("build batch read query");
@@ -186,7 +187,12 @@ async fn batch_reads_of_unknown_tables_do_not_grow_catalogue_cells() {
     let before = table_cell_count(&handler);
 
     for name in unknown_names() {
-        let resp = send(&handler, &session, batch_read_req(name.as_str())).await;
+        let resp = send(
+            &handler,
+            &session,
+            batch_read_req(&handler, name.as_str()).await,
+        )
+        .await;
         expect_batch_unknown_table_refusal(resp, name.as_str());
     }
 

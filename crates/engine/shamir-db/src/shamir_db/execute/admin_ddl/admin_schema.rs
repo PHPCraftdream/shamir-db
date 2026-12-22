@@ -985,6 +985,9 @@ impl ShamirAdminExecutor {
             .get(SCHEMA_VERSION_FIELD)
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
+        // The ids above came from the live repo: it must be the declared one.
+        self.pinned
+            .require_live(self.shamir.get_db(db).as_ref(), repo)?;
 
         admin_typed_result(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(
             SchemaGetReceipt {

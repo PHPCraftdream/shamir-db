@@ -16,6 +16,7 @@
  * PLATFORM-AGNOSTIC.
  */
 
+import { decode as msgpackDecode } from '@msgpack/msgpack';
 import type { DictionarySnapshot } from './dictionary-cache.js';
 
 /** Maximum registered spellings per snapshot (wire.rs dictionary_caps). */
@@ -120,6 +121,11 @@ function parseSnapshot(raw: unknown, index: number): DictionarySnapshot {
     names.add(name);
   }
   return { database, repo: repo as string, incarnation, watermark, complete, entries: list };
+}
+
+/** The snapshots a host's own transport was delivered, as msgpack. */
+export function decodeDictionarySnapshots(bytes: Uint8Array): DictionarySnapshot[] {
+  return parseAuthDictionaries(msgpackDecode(bytes, { useBigInt64: true }));
 }
 
 /**

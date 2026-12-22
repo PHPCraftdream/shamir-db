@@ -372,12 +372,12 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
 
     let mut rd_batch = shamir_query_builder::batch::Batch::new();
     rd_batch.id(3);
-    rd_batch.query(
-        "rd",
-        shamir_query_builder::Query::from("ws_items")
-            .build()
-            .expect("query build"),
-    );
+    rd_batch
+        .try_query(
+            "rd",
+            shamir_query_builder::Query::from("ws_items").with_scope(dict.clone()),
+        )
+        .expect("query build");
     let rd = rd_batch.build();
     let req_c = DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,

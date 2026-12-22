@@ -30,6 +30,7 @@ use shamir_query_builder::write::{insert, upsert};
 use shamir_query_types::read::{FieldId, ScopeTable};
 
 use crate::db_handler::config::NodeMode;
+use crate::db_handler::declare_live_scopes;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::tx_registry::InteractiveTx;
 use crate::version::CURRENT_QUERY_LANG_VERSION;
@@ -181,12 +182,14 @@ fn write_batch_insert(
     b.build()
 }
 
-/// A read-only batch: a single SELECT from `items`.
-fn read_batch_select() -> shamir_query_builder::BatchRequest {
+/// A read-only batch: a single SELECT from `items`, its dictionary declared.
+async fn read_batch_select(handler: &ShamirDbHandler) -> shamir_query_builder::BatchRequest {
     let mut b = Batch::new();
     b.try_query("r1", Query::from("items"))
         .expect("query registers");
-    b.build()
+    let mut batch = b.build();
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
+    batch
 }
 
 /// A mixed batch: a read (SELECT) followed by an insert.
@@ -275,7 +278,7 @@ async fn readonly_allows_read_batch() {
             &session,
             CURRENT_QUERY_LANG_VERSION,
             "app",
-            read_batch_select(),
+            read_batch_select(&handler).await,
             &conn,
         )
         .await;
@@ -356,7 +359,7 @@ fn rv_server_c73466a7_readonly_tx_execute_accepts_select() {
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 handle,
-                read_batch_select(),
+                read_batch_select(&handler).await,
             )
             .await;
 

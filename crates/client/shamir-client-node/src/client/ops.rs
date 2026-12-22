@@ -53,7 +53,9 @@ impl ShamirClient {
             let plans = value_plans(&request);
             let result: std::result::Result<core::BatchResponse, core::ClientError> =
                 run_request(&state, &mut shutdown, deadline, timeout, |client| {
-                    Box::pin(async move { client.execute(&db, request).await })
+                    // The caller lowered the names, so it declares the
+                    // dictionaries too.
+                    Box::pin(async move { client.execute_as_built(&db, request).await })
                 })
                 .await?;
             match result {

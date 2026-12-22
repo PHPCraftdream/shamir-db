@@ -255,28 +255,69 @@ impl RestSession {
     /// Run a stateless batch over REST. Field names are lowered to ids by the
     /// caller and the rows come back under ids, as for [`Client::execute`];
     /// [`Client::prepare_named`] and [`Client::name_response`] put names around
-    /// this call.
+    /// this call. Like `execute`, it declares the dictionaries of what the
+    /// batch reads and sends it once more after a `dictionary_mismatch`, a
+    /// dictionary being fetched over `client`.
     pub async fn execute(
+        &self,
+        client: &Client,
+        db: &str,
+        mut batch: BatchRequest,
+    ) -> Result<BatchResponse, ClientError> {
+        let op_count = batch.queries.len();
+        let declaration = client.declare_cached(db, &mut batch);
+        let mut request = execute_request(db, batch);
+        let mut reply = self.exchange_request(client, &request).await;
+        if declaration.refused(reply.as_ref()) {
+            if let DbRequest::Execute { batch, .. } = &mut request {
+                if client.redeclare(db, batch, &declaration).await? {
+                    reply = self.exchange_request(client, &request).await;
+                }
+            }
+        }
+        batch_of(reply?, op_count)
+    }
+
+    /// [`Self::execute`] that declares nothing on its own; see
+    /// [`Client::execute_as_built`].
+    pub async fn execute_as_built(
         &self,
         client: &Client,
         db: &str,
         batch: BatchRequest,
     ) -> Result<BatchResponse, ClientError> {
         let op_count = batch.queries.len();
-        let request = DbRequest::Execute {
-            query_version: CURRENT_QUERY_LANG_VERSION,
-            db: db.to_owned(),
-            batch,
-        };
-        let prepared = self.prepare(client, &request).await?;
+        let request = execute_request(db, batch);
+        batch_of(self.exchange_request(client, &request).await?, op_count)
+    }
+
+    /// One `Execute` request and its reply.
+    async fn exchange_request(
+        &self,
+        client: &Client,
+        request: &DbRequest,
+    ) -> Result<DbResponse, ClientError> {
+        let prepared = self.prepare(client, request).await?;
         let body = self.exchange_body(prepared).await?;
-        if let DbRequest::Execute { batch, .. } = &request {
+        if let DbRequest::Execute { batch, .. } = request {
             validate_records_for_ops(&body, batch)?;
         }
-        let DbResponse::Batch { response } = decode_reply(&body)? else {
-            return Err(ClientError::Protocol("expected Batch response".into()));
-        };
-        check_batch_reply_slots(&response, op_count)?;
-        Ok(response)
+        decode_reply(&body)
     }
+}
+
+fn execute_request(db: &str, batch: BatchRequest) -> DbRequest {
+    DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: db.to_owned(),
+        batch,
+    }
+}
+
+fn batch_of(reply: DbResponse, op_count: usize) -> Result<BatchResponse, ClientError> {
+    let DbResponse::Batch { response } = reply else {
+        return Err(ClientError::Protocol("expected Batch response".into()));
+    };
+    check_batch_reply_slots(&response, op_count)?;
+    Ok(response)
 }

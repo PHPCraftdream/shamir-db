@@ -17,8 +17,8 @@ use shamir_server::db_handler::DbResponse;
 
 use super::cancel_fixture::{acceptance, acceptance_multi_thread, Fixture};
 use super::common::{
-    execute, field_id, row_i64, tx_begin_req, tx_commit_req, tx_insert_req, tx_rollback_req, DB,
-    REPO, TABLE,
+    execute, execute_read, field_id, row_i64, tx_begin_req, tx_commit_req, tx_insert_req,
+    tx_rollback_req, DB, REPO, TABLE,
 };
 
 const STATUS_PACE: Duration = Duration::from_millis(20);
@@ -63,7 +63,8 @@ async fn read_values(fixture: &Fixture, session: &Session) -> Vec<i64> {
     let mut read = Batch::new();
     read.try_query("all", Query::with_repo(REPO, TABLE))
         .expect("read registers");
-    let response = fixture.send(session, &execute(read.build())).await;
+    let request = execute_read(fixture.handler.db(), &read).await;
+    let response = fixture.send(session, &request).await;
     let DbResponse::Batch { response } = response else {
         panic!("read rows: {response:?}");
     };
@@ -114,7 +115,8 @@ fn cancel_wakes_as_of_visibility_wait() {
                     Query::with_repo(REPO, TABLE).as_of_version(gap.version()),
                 )
                 .expect("read registers");
-            let mut pending = fixture.start(Arc::clone(&target), execute(batch.build()));
+            let request = execute_read(fixture.handler.db(), &batch).await;
+            let mut pending = fixture.start(Arc::clone(&target), request);
             let id = fixture
                 .waiting(
                     &mut pending,

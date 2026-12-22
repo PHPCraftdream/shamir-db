@@ -166,6 +166,7 @@ async fn step<'a>(
                 let naming = Arc::new(ReadNaming {
                     plan,
                     absent: Absent::default(),
+                    pinned: vec![(fence.repo.clone(), incarnation)],
                 });
                 let repo = fence.repo.clone();
                 let req = create_cursor(db.as_str(), *query, page_size, &repo, incarnation);

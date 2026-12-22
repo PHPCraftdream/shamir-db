@@ -15,6 +15,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::batch::{BatchLimits, BatchRequest};
 
+use crate::db_handler::declare_live_scopes;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::tx_registry::{InteractiveTx, TxRegistryError};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
@@ -81,8 +82,9 @@ async fn execute(
     handler: &ShamirDbHandler,
     session: &Session,
     handle: u64,
-    batch: BatchRequest,
+    mut batch: BatchRequest,
 ) -> DbResponse {
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     handler
         .tx_execute(session, CURRENT_QUERY_LANG_VERSION, "app", handle, batch)
         .await

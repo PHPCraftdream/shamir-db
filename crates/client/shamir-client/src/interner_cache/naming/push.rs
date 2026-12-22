@@ -12,6 +12,7 @@ use shamir_query_types::wire::WireFault;
 use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
 
+use super::namer::Pins;
 use super::plan::{Absent, SubscribePlan};
 use crate::client::subscription::SubscriptionHandle;
 use crate::error::{ClientError, CloseCause};
@@ -55,6 +56,8 @@ pub struct NamedSubscription<'a> {
     db: String,
     handle: SubscriptionHandle,
     plan: Arc<SubscribePlan>,
+    /// Incarnations the subscribe request declared: pushed ids belong to them.
+    pinned: Pins,
     /// Received and not yet returned: keeps [`Self::next`] cancel-safe.
     pending: Option<PushEnvelope>,
 }
@@ -65,12 +68,14 @@ impl<'a> NamedSubscription<'a> {
         db: String,
         sub_id: u64,
         plan: Arc<SubscribePlan>,
+        pinned: Pins,
     ) -> Self {
         Self {
             client,
             db,
             handle: client.subscribe_push(sub_id),
             plan,
+            pinned,
             pending: None,
         }
     }
@@ -138,9 +143,14 @@ impl<'a> NamedSubscription<'a> {
                     let repos: Vec<String> = repos.into_iter().collect();
                     let results = self
                         .client
-                        .name_with(&self.db, &repos, &[], &Absent::default(), |naming| {
-                            naming.results(plan, &response.results)
-                        })
+                        .name_with(
+                            &self.db,
+                            &repos,
+                            &[],
+                            &Absent::default(),
+                            &self.pinned,
+                            |naming| naming.results(plan, &response.results),
+                        )
                         .await?;
                     response.results = results;
                 }
@@ -173,12 +183,19 @@ impl<'a> NamedSubscription<'a> {
         let repos = [repo.clone()];
         let (key, value) = self
             .client
-            .name_with(&self.db, &repos, &[], &Absent::default(), |naming| {
-                Ok((
-                    naming.value(repo, key),
-                    value.map(|value| naming.value(repo, value)),
-                ))
-            })
+            .name_with(
+                &self.db,
+                &repos,
+                &[],
+                &Absent::default(),
+                &self.pinned,
+                |naming| {
+                    Ok((
+                        naming.value(repo, key),
+                        value.map(|value| naming.value(repo, value)),
+                    ))
+                },
+            )
             .await?;
         let unnamed = || ClientError::Protocol("subscription push could not be named".into());
         Ok((

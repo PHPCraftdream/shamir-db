@@ -241,6 +241,13 @@ impl ShamirClient {
                 transition_until_ns: BigInt::from(transition_until_ns),
             })
     }
+
+    /// The dictionaries the server delivered at authorization, as msgpack.
+    #[napi]
+    pub fn dictionary_snapshots(&self) -> Result<Buffer> {
+        let snapshots = self.with_client(core::Client::dictionary_snapshots)?;
+        encode_wire_buffer(&snapshots, "encode dictionaries")
+    }
 }
 
 impl ShamirClient {

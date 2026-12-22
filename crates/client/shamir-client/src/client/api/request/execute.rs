@@ -4,6 +4,7 @@
 //! expected typed record and refuse a reply that is not one.
 
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
+use shamir_query_types::read::ScopeTable;
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 
 use super::execute_slot_check::check_batch_reply_slots;
@@ -37,6 +38,17 @@ impl Client {
         db: &str,
         batch: BatchRequest,
     ) -> Result<(BatchResponse, Vec<CheckedSlot>), ClientError> {
+        let (response, grants, _) = self.execute_declared(db, batch).await?;
+        Ok((response, grants))
+    }
+
+    /// [`Self::execute_with_grants`], also returning the scope table that was
+    /// sent: the dictionaries the reply's ids belong to.
+    pub(crate) async fn execute_declared(
+        &self,
+        db: &str,
+        batch: BatchRequest,
+    ) -> Result<(BatchResponse, Vec<CheckedSlot>, Vec<ScopeTable>), ClientError> {
         // §B3: the ambient interner epoch-delta channel is TOMBSTONED on
         // the numeric wire (BatchRequest.11 `interner_epochs` and
         // BatchResponse.6 `interner_delta`): the client neither advertises
@@ -44,28 +56,56 @@ impl Client {
         // reach the cache only through the explicit dump/refresh/touch ops.
         let op_count = batch.queries.len();
         let retired = retired_dictionaries(db, &batch);
-        let req = DbRequest::Execute {
+        let mut req = DbRequest::Execute {
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: db.to_string(),
             batch,
         };
-        let reply = self.roundtrip_with_grants(&req).await;
+        let reply = self.roundtrip_declaring(&mut req).await;
         // Whatever the outcome, names of a dropped repo must not be reused.
         self.forget_retired(&retired);
         let (response, grants) = match reply? {
-            (shamir_query_types::wire::DbResponse::Batch { response }, grants) => {
-                (response, grants)
-            }
+            (DbResponse::Batch { response }, grants) => (response, grants),
             _ => return Err(ClientError::Protocol("expected Batch response".into())),
         };
 
         check_batch_reply_slots(&response, op_count)?;
 
-        Ok((response, grants))
+        let scopes = match req {
+            DbRequest::Execute { batch, .. } => batch.scopes,
+            _ => Vec::new(),
+        };
+        Ok((response, grants, scopes))
     }
 }
 
 impl Client {
+    /// [`Client::execute`] that declares nothing on its own: for a binding that
+    /// lowers field names and declares their dictionaries itself, and for the
+    /// dictionary control ops.
+    ///
+    /// cancel-safe: NO — a cancelled call may still have been applied.
+    pub async fn execute_as_built(
+        &self,
+        db: &str,
+        batch: BatchRequest,
+    ) -> Result<BatchResponse, ClientError> {
+        let op_count = batch.queries.len();
+        let retired = retired_dictionaries(db, &batch);
+        let request = DbRequest::Execute {
+            query_version: CURRENT_QUERY_LANG_VERSION,
+            db: db.to_string(),
+            batch,
+        };
+        let reply = self.roundtrip(&request).await;
+        self.forget_retired(&retired);
+        let DbResponse::Batch { response } = reply? else {
+            return Err(ClientError::Protocol("expected Batch response".into()));
+        };
+        check_batch_reply_slots(&response, op_count)?;
+        Ok(response)
+    }
+
     /// Send `request` as built and return its reply; a refusal is an error.
     /// For bindings that lower requests themselves. The caller signs what the
     /// server gates by HMAC, and does not use it for what changes this client's
@@ -92,13 +132,14 @@ impl Client {
         batch: BatchRequest,
     ) -> Result<BatchResponse, ClientError> {
         let op_count = batch.queries.len();
-        let request = DbRequest::TxExecute {
+        let mut request = DbRequest::TxExecute {
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: db.to_string(),
             tx_handle,
             batch,
         };
-        let DbResponse::TxBatch { response } = self.roundtrip(&request).await? else {
+        let (DbResponse::TxBatch { response }, _) = self.roundtrip_declaring(&mut request).await?
+        else {
             return Err(ClientError::Protocol("expected TxBatch response".into()));
         };
         check_batch_reply_slots(&response, op_count)?;

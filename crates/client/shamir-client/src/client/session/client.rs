@@ -184,6 +184,14 @@ impl Client {
         self.dictionary_cache.repo_dictionary(database, repo)
     }
 
+    /// The dictionaries delivered at authorization and fetched since, for a
+    /// binding that lowers field names itself.
+    pub fn dictionary_snapshots(
+        &self,
+    ) -> Vec<shamir_connect::common::wire::RepoDictionarySnapshot> {
+        self.dictionary_cache.snapshots()
+    }
+
     /// Internal accessor for the authorization-delivered dictionary cache
     /// (FK1-D §4) — used by `interner_cache::ops::Client::repo_scope`.
     pub(crate) fn dictionary_cache(&self) -> &Arc<DictionaryCache> {

@@ -27,6 +27,7 @@ use shamir_types::access::{ResourceMeta, ResourcePath};
 use tokio::sync::{oneshot, Notify};
 use tokio_util::task::AbortOnDropHandle;
 
+use crate::db_handler::declare_live_scopes;
 use crate::db_handler::handler::ShamirDbHandler;
 use crate::tx_registry::{InteractiveTx, TxAbortRelease};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
@@ -114,6 +115,12 @@ fn execute(batch: shamir_query_builder::BatchRequest) -> DbRequest {
         db: DB.into(),
         batch,
     }
+}
+/// A read request declaring the live dictionaries, as clients send it.
+async fn declared_read(db: &ShamirDb, batch: &Batch) -> DbRequest {
+    let mut request = batch.build();
+    declare_live_scopes(db, DB, &mut request).await;
+    execute(request)
 }
 fn commit_request(id: u64) -> DbRequest {
     DbRequest::TxCommit {
@@ -544,21 +551,15 @@ async fn pessimistic_writer_proceeds_after_owner_rollback() {
             DbResponse::TxRolledBack { .. }
         ));
         expect_waiter_proceeds(pending).await;
-        let rows = wire(
-            &handler,
-            &session(9, 9, true),
-            execute({
-                let mut batch = Batch::new();
-                batch.query(
-                    "read",
-                    shamir_query_builder::Query::from(TABLE)
-                        .build()
-                        .expect("read query"),
-                );
-                batch.build()
-            }),
-        )
-        .await;
+        let mut batch = Batch::new();
+        batch.query(
+            "read",
+            shamir_query_builder::Query::from(TABLE)
+                .build()
+                .expect("read query"),
+        );
+        let request = declared_read(db.as_ref(), &batch).await;
+        let rows = wire(&handler, &session(9, 9, true), request).await;
         let DbResponse::Batch { response } = rows else {
             panic!("read after second writer: {rows:?}")
         };
@@ -662,6 +663,8 @@ async fn begin_binds_the_repository_it_opened_on() {
                 .build()
                 .expect("read query"),
         );
+        let mut by_name = by_name.build();
+        declare_live_scopes(db.as_ref(), DB, &mut by_name).await;
         assert!(matches!(
             wire(
                 &handler,
@@ -670,7 +673,7 @@ async fn begin_binds_the_repository_it_opened_on() {
                     query_version: CURRENT_QUERY_LANG_VERSION,
                     db: DB.into(),
                     tx_handle,
-                    batch: by_name.build(),
+                    batch: by_name,
                 },
             )
             .await,
@@ -757,8 +760,8 @@ async fn refused_after_rename(recreate: bool, _expected: &str, label: &str) {
                 .build()
                 .expect("read query"),
         );
-        let DbResponse::Batch { response } = wire(&handler, &owner, execute(read.build())).await
-        else {
+        let request = declared_read(db.as_ref(), &read).await;
+        let DbResponse::Batch { response } = wire(&handler, &owner, request).await else {
             panic!("renamed read")
         };
         assert_eq!(
@@ -775,9 +778,8 @@ async fn refused_after_rename(recreate: bool, _expected: &str, label: &str) {
                     .build()
                     .expect("read query"),
             );
-            let DbResponse::Batch { response } =
-                wire(&handler, &owner, execute(read.build())).await
-            else {
+            let request = declared_read(db.as_ref(), &read).await;
+            let DbResponse::Batch { response } = wire(&handler, &owner, request).await else {
                 panic!("replacement read")
             };
             assert!(response.results[&shamir_query_types::read::OpSlot(0)]

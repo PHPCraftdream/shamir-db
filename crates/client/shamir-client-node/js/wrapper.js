@@ -353,12 +353,22 @@ function carrier(send) {
   };
 }
 
+/** What authorization delivered; nothing of a closed client. */
+function deliveredDictionaries(client) {
+  try {
+    return client.dictionarySnapshots?.();
+  } catch {
+    // The call that follows reports why the client cannot be used.
+    return undefined;
+  }
+}
+
 const executorFor = executorCache((client) => ({
   execute: carrier((db, bytes) =>
     native.ShamirClient.prototype.execute.call(client, db, toBuffer(bytes))),
   request: carrier((bytes) =>
     native.ShamirClient.prototype.request.call(client, toBuffer(bytes))),
-}));
+}), deliveredDictionaries);
 
 // A REST session carries stateless batches only.
 const restExecutorFor = executorCache((session) => ({
@@ -555,8 +565,8 @@ class ShamirClient extends native.ShamirClient {
 
   /**
    * Run a batch: pass a TS Batch builder's build() result, get rows keyed by
-   * alias with field names. Needs the peer `@shamir/client`; the first use of a
-   * repo's field names asks the server for its dictionary (extra round trips).
+   * alias with field names. Needs the peer `@shamir/client`; names the
+   * dictionaries delivered at authorization lack cost extra round trips.
    * Batch.execute(nodeClient, db) is unsupported; it requires executeWithTouch.
    * Safe decoded integers are Numbers, otherwise BigInts; unsafe integer input
    * must be BigInt within the int64/uint64 range. Throws ShamirDbError for DB errors.

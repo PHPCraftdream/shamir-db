@@ -395,8 +395,9 @@ impl ShamirDbHandler {
             );
         }
 
-        // Field ids without their scope are refused before any admission.
-        if let Some(refusal) = scope_fence::preflight(&self.db, db_name, &batch) {
+        // Missing scopes are refused before any admission.
+        let actor = super::handler::session_actor(session);
+        if let Some(refusal) = scope_fence::preflight(&self.db, db_name, &actor, &batch).await {
             return refusal;
         }
         let batch = scope_fence::with_control_fences(&batch, None).unwrap_or(batch);
@@ -512,7 +513,6 @@ impl ShamirDbHandler {
             None
         };
         let spawn_owned = slot.is_some();
-        let actor = super::handler::session_actor(session);
         let repo_observer = self
             .audit
             .as_ref()

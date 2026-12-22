@@ -4,6 +4,8 @@
  *
  * - `createNumericExecutor(transport)` — batches, transactions, cursors,
  *   point reads and subscription pushes with public names on both sides.
+ * - `DictionaryCache` / `decodeDictionarySnapshots` — seed the executor with
+ *   the dictionaries the host's authorization delivered.
  * - `decodeDbReply` — a numeric `DbResponse` that carries no names.
  * - `activityRequest` — the one request `@shamir/client` does not export.
  * - `encodeReplRequest` / `decodeReplResponse` — the replication pull frames,
@@ -15,6 +17,8 @@ export {
   type NumericExecutor,
   type NumericTransport,
 } from './core/support/dictionary/numeric/executor.js';
+export { DictionaryCache } from './core/support/dictionary/dictionary-cache.js';
+export { decodeDictionarySnapshots } from './core/support/dictionary/dictionary-snapshot.js';
 export { activityRequest } from './core/builders/admin/activity/wire.js';
 export { decodeDbReply } from './core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 export {

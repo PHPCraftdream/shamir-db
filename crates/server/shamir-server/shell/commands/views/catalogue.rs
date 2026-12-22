@@ -153,6 +153,13 @@ impl Catalogue {
         // Client-side validation failure is a local usage problem, not a
         // server outcome — never forged into a `ClientError`.
         let request = batch.try_build().map_err(|_| ShellError::Usage)?;
+        // A schema comes back under field ids. Their dictionary is fetched
+        // first, so the request declares the one that names them.
+        if let Catalogue::Describe { repo, .. } | Catalogue::Schema { repo, .. } = self {
+            // A failure shows when the names are needed, after the server's
+            // own refusal of the request.
+            let _ = client.dump_repo(db, repo).await;
+        }
         let response = client.execute(db, request).await.map_err(request_error)?;
         let projected = self.extract(client, response, handle.slot(), db).await?;
         client.check_catalogue_output(&projected)?;
@@ -716,7 +723,7 @@ async fn describe_table_map(
     repo: &str,
     receipt: &DescribeTableReceipt,
 ) -> Result<QueryValue, ShellError> {
-    client.dump_repo(db, repo).await?;
+    client.refresh_repo(db, repo).await?;
     let mut fields = shamir_collections::new_map();
     fields.insert(
         "describe_table".to_string(),
@@ -766,7 +773,7 @@ async fn get_schema_map(
     repo: &str,
     receipt: &SchemaGetReceipt,
 ) -> Result<QueryValue, ShellError> {
-    client.dump_repo(db, repo).await?;
+    client.refresh_repo(db, repo).await?;
     let mut fields = shamir_collections::new_map();
     fields.insert(
         "get_table_schema".to_string(),

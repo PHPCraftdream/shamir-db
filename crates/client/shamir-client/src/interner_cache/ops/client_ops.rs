@@ -13,6 +13,7 @@ use super::receipts::{
     validate_bijection,
 };
 use crate::error::{client_batch_error, ClientError};
+use crate::interner_cache::naming::RepoNames;
 use crate::Client;
 
 /// Outcome of a fenced dictionary request. `Moved` means the repository's
@@ -57,7 +58,7 @@ impl Client {
                 let handle: Handle = batch.op("_ic_dump", ddl::interner_dump().repo(&repo));
                 let slot = OpSlot(handle.slot());
                 let req = batch.try_build().map_err(client_batch_error)?;
-                let resp = self.execute(&db, req).await?;
+                let resp = self.execute_as_built(&db, req).await?;
                 let dump = expect_dump_receipt(
                     decode_dictionary_receipt(&resp, slot, "interner_dump")?,
                     "interner_dump",
@@ -117,7 +118,7 @@ impl Client {
         let handle: Handle = batch.op("_ic_refresh", op);
         let slot = OpSlot(handle.slot());
         let resp = self
-            .execute(db, batch.try_build().map_err(client_batch_error)?)
+            .execute_as_built(db, batch.try_build().map_err(client_batch_error)?)
             .await?;
         let dump = expect_dump_receipt(
             decode_dictionary_receipt(&resp, slot, "interner_refresh")?,
@@ -191,14 +192,17 @@ impl Client {
             )));
         };
         let resolved = || -> Vec<(String, u64)> {
+            let known = RepoNames::of(self, db, repo);
             names
                 .iter()
-                .filter_map(|n| fm.id_of(n).map(|id| (n.to_string(), id)))
+                .filter_map(|n| known.id_of(n).map(|id| (n.to_string(), id)))
                 .collect()
         };
         // Filter to unknown names — skip the roundtrip entirely if everything
         // is already cached.
-        let unknown: Vec<String> = fm.missing_names(names.iter().copied());
+        let known = RepoNames::of(self, db, repo);
+        let mut unknown: Vec<String> = fm.missing_names(names.iter().copied());
+        unknown.retain(|name| known.id_of(name).is_none());
         if unknown.is_empty() {
             return Ok(Fenced::Done(resolved()));
         }
@@ -211,7 +215,7 @@ impl Client {
         );
         let slot = OpSlot(handle.slot());
         let resp = self
-            .execute(db, batch.try_build().map_err(client_batch_error)?)
+            .execute_as_built(db, batch.try_build().map_err(client_batch_error)?)
             .await?;
         let receipt = decode_dictionary_receipt(&resp, slot, "interner_touch")?;
         let DictionaryReceipt::Touch(touch) = receipt else {
@@ -265,14 +269,15 @@ impl Client {
         Ok(Fenced::Done(resolved()))
     }
 
-    /// Resolve a field name to its interner id from the cache. `None` if the
-    /// name is not yet cached (call [`dump_repo`] / [`touch_fields`] first).
+    /// Resolve a field name to its interner id from the cache, the dictionary
+    /// delivered at authorization included. `None` if the name is not cached
+    /// (call [`dump_repo`] / [`touch_fields`] first).
     ///
     /// §9.4 guard: `name` is an opaque STRING. `"42"` resolves to the field
     /// whose name is "42"; it is NEVER parsed to the integer 42. Ids come only
     /// from server responses inserted via [`FieldMap::insert_entry`].
     pub fn resolve_field(&self, db: &str, repo: &str, name: &str) -> Option<u64> {
-        self.interner_cache().get_or_create(db, repo).id_of(name)
+        RepoNames::of(self, db, repo).id_of(name)
     }
 
     /// Build a builder-side [`RepoDictionaryScope`] for `(db, repo)` from
@@ -298,7 +303,7 @@ impl Client {
 
     /// Reverse lookup: interner id → field name, from the cache.
     pub fn field_name(&self, db: &str, repo: &str, id: u64) -> Option<String> {
-        self.interner_cache().get_or_create(db, repo).name_of(id)
+        RepoNames::of(self, db, repo).name_of(id)
     }
 
     /// Drop everything cached for `(db, repo)`; the next use dumps again.

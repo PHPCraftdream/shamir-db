@@ -221,6 +221,8 @@ export declare class ShamirClient {
   kdfUpgradeRequired(): boolean
   /** The identity rotation the server announced at authorization, if any. */
   rotationInProgress(): RotationHint | null
+  /** The dictionaries the server delivered at authorization, as msgpack. */
+  dictionarySnapshots(): Buffer
 }
 
 /**

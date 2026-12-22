@@ -94,8 +94,12 @@ export async function deinternRecords(
   return response;
 }
 
-/** Await ONE refresh round: each referenced repo at most once. */
+/**
+ * Await ONE refresh round: each referenced repo at most once. A refresh that
+ * brings another incarnation fails: the ids belong to the replaced dictionary.
+ */
 async function refreshOnce(
+  cache: DictionaryCache,
   db: string,
   repos: readonly string[],
   refresh: DictionaryRefresh,
@@ -104,7 +108,12 @@ async function refreshOnce(
   for (const repo of repos) {
     if (refreshed.has(repo)) continue;
     refreshed.add(repo);
+    const before = cache.incarnationOf(db, repo);
     await refresh(db, repo);
+    const after = cache.incarnationOf(db, repo);
+    if (before !== undefined && after !== undefined && before.some((byte, i) => byte !== after[i])) {
+      throw deinternError(`repo ${db}.${repo} was replaced; the reply belongs to the replaced dictionary`);
+    }
   }
 }
 
@@ -200,7 +209,7 @@ async function decodeIdKeyedMapFromBytes(
     if (name === undefined && refresh !== undefined) {
       // FK1-D §3: ONE refresh (op-60 dump per referenced repo), then the
       // resolution retries once. A second miss fails closed.
-      await refreshOnce(db, repos, refresh, refreshed);
+      await refreshOnce(cache, db, repos, refresh, refreshed);
       name = resolveId(cache, db, id, repos);
     }
     if (name === undefined) {

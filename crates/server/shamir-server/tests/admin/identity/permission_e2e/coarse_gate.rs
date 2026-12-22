@@ -81,6 +81,14 @@ async fn coarse_gate_describe_and_get_schema_follow_own_table_authz() {
         secret_table,
         resp
     );
+    let scope = main_scope(
+        db_name,
+        admin_sid,
+        &mut admin_rid,
+        &mut admin_w,
+        &mut admin_r,
+    )
+    .await;
 
     // Open the database + store ancestors (a *separate* pre-check from the
     // coarse admin gate under test: `execute_as` requires `Action::Read` on
@@ -171,7 +179,7 @@ async fn coarse_gate_describe_and_get_schema_follow_own_table_authz() {
     // (a) DescribeTable/GetTableSchema on the readable table: coarse gate
     // passes (allowlisted) AND the per-table Read check passes → allowed.
     let resp = roundtrip(
-        &describe_table_req(db_name, readable_table),
+        &declared(describe_table_req(db_name, readable_table), &scope),
         alice_sid,
         &mut alice_rid,
         &mut alice_w,
@@ -185,7 +193,7 @@ async fn coarse_gate_describe_and_get_schema_follow_own_table_authz() {
     );
 
     let resp = roundtrip(
-        &get_table_schema_req(db_name, readable_table),
+        &declared(get_table_schema_req(db_name, readable_table), &scope),
         alice_sid,
         &mut alice_rid,
         &mut alice_w,
@@ -204,7 +212,7 @@ async fn coarse_gate_describe_and_get_schema_follow_own_table_authz() {
     // an absent table, proving the coarse-gate relaxation does not itself
     // grant access.
     let resp = roundtrip(
-        &describe_table_req(db_name, secret_table),
+        &declared(describe_table_req(db_name, secret_table), &scope),
         alice_sid,
         &mut alice_rid,
         &mut alice_w,
@@ -226,7 +234,7 @@ async fn coarse_gate_describe_and_get_schema_follow_own_table_authz() {
     }
 
     let resp = roundtrip(
-        &get_table_schema_req(db_name, secret_table),
+        &declared(get_table_schema_req(db_name, secret_table), &scope),
         alice_sid,
         &mut alice_rid,
         &mut alice_w,

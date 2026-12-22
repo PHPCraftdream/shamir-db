@@ -238,6 +238,9 @@ impl ShamirAdminExecutor {
                 )))
             }
         };
+        // The journal is read by name: it must be the declared repo's.
+        self.pinned
+            .require_live(self.shamir.get_db(&self.db_name).as_ref(), &op.repo)?;
         let response = ChangesSinceResponse {
             changes_since: op.changes_since,
             events: jr.events.iter().map(changes_event_from_source).collect(),

@@ -11,15 +11,20 @@ import type { DictionaryCache } from '../dictionary-cache.js';
 import { dbFaultDetail, ShamirDbError } from '../../errors.js';
 import type { DictionaryTransport } from '../dictionary-execute.js';
 import { ReplyNamer } from './name-reply.js';
-import { planBatch, planRead, type AliasPlan, type BatchPlan } from './request-plan.js';
+import { keyedReplyRepos, planBatch, planRead, type AliasPlan, type BatchPlan } from './request-plan.js';
 
 type Rec = Record<string, unknown>;
 /** Repo -> spellings lowered as matching nothing. */
 export type AbsentNames = ReadonlyMap<string, ReadonlySet<string>>;
 type Send = (req: object, absent: AbsentNames) => Promise<Rec>;
 
-/** A repo of one request and the spellings it still has to learn. */
-type Pending = [repo: string, missing: string[]];
+/**
+ * A repo of one request and the spellings it still has to learn. An `optional`
+ * one is only declared: its dump failing leaves the refusal to the server.
+ */
+type Pending = [repo: string, missing: string[], optional: boolean];
+/** Repo -> dictionary incarnation a request declares. */
+type Pins = Map<string, Uint8Array>;
 
 function isRec(value: unknown): value is Rec {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -60,6 +65,18 @@ function isFenced(op: unknown): boolean {
 function fencedRepo(req: Rec): string | undefined {
   if (req['op'] === 'get_record') return String(req['repo']);
   return req['op'] === 'create_cursor' && isRec(req['query']) ? planRead(req['query']).repo : undefined;
+}
+
+/** Repos whose data a batch reads or subscribes to; none of a fenced request. */
+function keyedRepos(req: Rec): Set<string> {
+  const op = req['op'];
+  return op === 'execute' || op === 'tx_execute' ? keyedReplyRepos(planBatch(req['batch'])) : new Set();
+}
+
+/** The scope table the caller wrote itself, if any. */
+function callerScopes(req: Rec): unknown[] | undefined {
+  const scopes = isRec(req['batch']) ? req['batch']['scopes'] : req['scopes'];
+  return Array.isArray(scopes) ? scopes : undefined;
 }
 
 /** Repos of the `SELECT *` history reads of a plan, at any depth. */
@@ -123,10 +140,13 @@ export function wantedNames(req: object): ReadonlyMap<string, ReadonlySet<string
 }
 
 export class NumericSession {
-  /** Database and read plan of every open cursor, by cursor id. */
-  private readonly cursors = new Map<string, { db: string; plan: AliasPlan }>();
+  /** Database, read plan and declared dictionaries of every open cursor. */
+  private readonly cursors = new Map<string, { db: string; plan: AliasPlan; pins: Pins }>();
   /** Tail of the dictionary work of each (database, repo): one at a time. */
   private readonly flights = new Map<string, Promise<void>>();
+  /** When each (database, repo) was last dumped, on the `tick` clock. */
+  private readonly dumped = new Map<string, number>();
+  private tick = 0;
 
   constructor(
     private readonly cache: DictionaryCache,
@@ -145,11 +165,40 @@ export class NumericSession {
 
   private async dump(db: string, repo: string): Promise<void> {
     this.cache.applySnapshots([await this.control(() => this.transport.dump(db, repo))]);
+    this.dumped.set(`${db}\0${repo}`, ++this.tick);
   }
 
-  /** A namer of `db` whose refreshes queue with this session's dictionary work. */
-  namer(db: string): ReplyNamer {
-    return new ReplyNamer(db, this.cache, (repo) => this.serial(db, repo, () => this.dump(db, repo)));
+  /**
+   * A namer of `db` whose refreshes queue with this session's dictionary work;
+   * `pins` are the dictionaries the ids it names belong to.
+   */
+  namer(db: string, pins?: Pins): ReplyNamer {
+    return new ReplyNamer(db, this.cache, (repo) => this.serial(db, repo, () => this.dump(db, repo)), pins);
+  }
+
+  /** The cached incarnations of `repos`. */
+  pins(db: string, repos: Iterable<string>): Pins {
+    const pins: Pins = new Map();
+    for (const repo of repos) {
+      const incarnation = this.cache.incarnationOf(db, repo);
+      if (incarnation !== undefined) pins.set(repo, incarnation);
+    }
+    return pins;
+  }
+
+  /** What `req` declares when it is lowered now: its own scopes, else the cached ones. */
+  private declared(req: Rec, db: string): Pins {
+    const own = callerScopes(req);
+    if (own === undefined) {
+      const fenced = fencedRepo(req);
+      return this.pins(db, fenced === undefined ? keyedRepos(req) : [fenced]);
+    }
+    const pins: Pins = new Map();
+    for (const scope of own) {
+      if (Array.isArray(scope)) pins.set(scope[0] as string, scope[1] as Uint8Array);
+      else if (isRec(scope)) pins.set(scope['repo'] as string, scope['incarnation'] as Uint8Array);
+    }
+    return pins;
   }
 
   /** The control ops are the client's own: their refusal means the caller has no access to the names. */
@@ -179,39 +228,60 @@ export class NumericSession {
     return wanted;
   }
 
-  /** Repos to dump or touch before this request can be lowered. */
-  private pending(req: Rec): Pending[] {
+  /**
+   * Repos to dump or touch before this request can be lowered; `declare` adds
+   * every repo it reads, whose dictionary a refusal asked for.
+   */
+  private pending(req: Rec, declare: boolean): Pending[] {
     const db = req['db'] as string;
     const fenced = fencedRepo(req);
+    const wanted = this.wanted(req);
     const out: Pending[] = [];
-    for (const [repo, names] of this.wanted(req)) {
+    for (const [repo, names] of wanted) {
       if (names.size === 0 && repo !== fenced) continue;
       const map = this.cache.fieldMap(db, repo);
       const missing = [...names].filter((name) => map?.getId(name) === undefined).sort();
-      if (this.cache.incarnationOf(db, repo) === undefined || missing.length > 0) out.push([repo, missing]);
+      if (this.cache.incarnationOf(db, repo) === undefined || missing.length > 0) out.push([repo, missing, false]);
+    }
+    if (declare) {
+      for (const repo of keyedRepos(req)) {
+        if ((wanted.get(repo)?.size ?? 0) === 0 && this.cache.incarnationOf(db, repo) === undefined) {
+          out.push([repo, [], true]);
+        }
+      }
     }
     return out;
   }
 
-  /** Resolves to the spellings a read-only request has to treat as absent. */
-  private async learn(db: string, pending: Pending[], plan: BatchPlan): Promise<AbsentNames> {
+  /**
+   * Resolves to the spellings a read-only request has to treat as absent.
+   * `since` is the clock when the request started.
+   */
+  private async learn(db: string, pending: Pending[], plan: BatchPlan, since: number): Promise<AbsentNames> {
     const absent = new Map<string, ReadonlySet<string>>();
     const created = new Set(
       [...plan.values()].filter((alias) => alias.op === 'create_repo').map((alias) => alias.request['create_repo']),
     );
-    for (const [repo, names] of pending) {
+    for (const [repo, names, optional] of pending) {
       await this.serial(db, repo, async () => {
         if (this.cache.incarnationOf(db, repo) === undefined) {
           try {
             await this.dump(db, repo);
           } catch (error) {
+            if (optional && codeOf(error) !== undefined) return;
             if (!created.has(repo) || codeOf(error) === 'access_denied') throw error;
             throw new ShamirDbError('invalid_request', `repository "${repo}" is created by this batch, `
               + 'so its field names cannot be lowered yet: create it in an earlier batch');
           }
         }
+        const unknown = () => names.filter((name) => this.cache.fieldMap(db, repo)?.getId(name) === undefined);
+        // A read may not register: another writer may have done it since the
+        // dictionary was delivered, so one refresh comes first.
+        if (unknown().length > 0 && readsOnly(plan) && !((this.dumped.get(`${db}\0${repo}`) ?? 0) > since)) {
+          await this.dump(db, repo);
+        }
         const incarnation = this.cache.incarnationOf(db, repo);
-        const missing = names.filter((name) => this.cache.fieldMap(db, repo)?.getId(name) === undefined);
+        const missing = unknown();
         if (incarnation === undefined || missing.length === 0) return;
         let ids: bigint[];
         try {
@@ -233,12 +303,13 @@ export class NumericSession {
 
   /**
    * Stays synchronous up to `send` when nothing has to be learned. A request
-   * refused for a stale dictionary is re-lowered and sent once more.
+   * refused for a stale or undeclared dictionary is re-lowered and sent once
+   * more.
    */
   send(req: object, send: Send): Promise<Rec> {
-    return this.attempt(req as Rec, send).catch(async (error: unknown) => {
+    return this.attempt(req as Rec, send, false).catch(async (error: unknown) => {
       if (!(await this.stale(req as Rec, error))) throw error;
-      return this.attempt(req as Rec, send);
+      return this.attempt(req as Rec, send, true);
     });
   }
 
@@ -250,11 +321,18 @@ export class NumericSession {
     const code = codeOf(error);
     const fence = code === 'invalid_request' && isFenced(req['op']);
     if (code !== 'dictionary_mismatch' && !fence) return false;
+    // A scope table the caller wrote is not the client's to change.
+    if (!fence && callerScopes(req) !== undefined) return false;
     const db = req['db'] as string;
+    const keyed = keyedRepos(req);
     let moved = false;
-    for (const repo of this.wanted(req).keys()) {
+    for (const repo of new Set([...this.wanted(req).keys(), ...keyed])) {
       const before = this.cache.incarnationOf(db, repo);
-      if (before === undefined) continue;
+      if (before === undefined) {
+        // Nothing was declared for it: the retry learns it.
+        moved ||= keyed.has(repo);
+        continue;
+      }
       if (fence) {
         // A failed dump leaves the Inc as it was: the refusal is returned.
         await this.serial(db, repo, () => this.dump(db, repo)).catch(() => {});
@@ -268,8 +346,10 @@ export class NumericSession {
     return moved;
   }
 
-  private attempt(record: Rec, send: Send): Promise<Rec> {
+  private attempt(record: Rec, send: Send, declare: boolean): Promise<Rec> {
+    const since = this.tick;
     let db = record['db'] as string;
+    let pins: Pins | undefined;
     let pending: Pending[];
     let plan: BatchPlan | undefined;
     let cursor: AliasPlan | undefined;
@@ -290,19 +370,24 @@ export class NumericSession {
         point = { op: 'from', request: {}, repo: String(record['repo']) };
       } else if (record['op'] === 'fetch_next') {
         const open = this.cursors.get(String(record['cursor_id']));
-        if (open !== undefined) ({ db, plan: cursor } = open);
+        if (open !== undefined) ({ db, plan: cursor, pins } = open);
       }
-      pending = this.pending(record);
+      pending = this.pending(record, declare);
     } catch (err) {
       return Promise.reject(err);
     }
     if (record['op'] === 'cancel_cursor') this.cursors.delete(String(record['cursor_id']));
+    // `send` lowers synchronously: what is cached now is what it declares.
+    const dispatch = (absent: AbsentNames) => {
+      pins ??= this.declared(record, db);
+      return send(record, absent);
+    };
     const reply = pending.length === 0
-      ? send(record, new Map())
-      : this.learn(db, pending, plan ?? new Map()).then((absent) => send(record, absent));
+      ? dispatch(new Map())
+      : this.learn(db, pending, plan ?? new Map(), since).then(dispatch);
     if (plan === undefined && cursor === undefined && point === undefined) return reply;
     const named = reply.then(async (response) => {
-      const namer = this.namer(db);
+      const namer = this.namer(db, pins);
       if (point !== undefined && response['kind'] === 'record') {
         response['record'] = await namer.record(point, response['record']);
       }
@@ -317,7 +402,7 @@ export class NumericSession {
         if (isRec(page)) await namer.result(cursor, page);
         const key = String(response['cursor_id']);
         if (response['has_more'] === false) this.cursors.delete(key);
-        else this.cursors.set(key, { db, plan: cursor });
+        else this.cursors.set(key, { db, plan: cursor, pins: pins as Pins });
       }
       return response;
     });

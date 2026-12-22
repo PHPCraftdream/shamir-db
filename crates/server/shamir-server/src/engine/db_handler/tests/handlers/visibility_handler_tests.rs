@@ -18,6 +18,7 @@ use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 
 use crate::config::TransactionsConfig;
+use crate::db_handler::declare_live_scopes;
 use crate::db_handler::ShamirDbHandler;
 
 fn session(id: [u8; 16]) -> Session {
@@ -154,6 +155,8 @@ async fn configured_zero_as_of_budget_reaches_real_server_execution() {
     batch
         .try_query("read", Query::with_repo("main", "items").as_of_version(1))
         .expect("query registers");
+    let mut batch = batch.build();
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     // Execute's envelope is transport framing; the query itself is builder-produced.
     let response = send(
         &handler,
@@ -161,7 +164,7 @@ async fn configured_zero_as_of_budget_reaches_real_server_execution() {
         DbRequest::Execute {
             query_version: 5,
             db: "app".into(),
-            batch: batch.build(),
+            batch,
         },
     )
     .await;
@@ -222,14 +225,10 @@ async fn interactive_as_of_timeout_preserves_handle_and_structured_fields() {
     batch
         .try_query("read", Query::with_repo("main", "items").as_of_version(1))
         .expect("query registers");
+    let mut batch = batch.build();
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     let result = handler
-        .tx_execute(
-            &owner,
-            CURRENT_QUERY_LANG_VERSION,
-            "app",
-            handle,
-            batch.build(),
-        )
+        .tx_execute(&owner, CURRENT_QUERY_LANG_VERSION, "app", handle, batch)
         .await;
     assert!(matches!(
         result,
@@ -289,14 +288,11 @@ async fn configured_nonzero_budget_times_out_at_server_read_seam() {
     batch
         .try_query("read", Query::with_repo("main", "items").as_of_version(1))
         .expect("query registers");
+    let mut batch = batch.build();
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     let conn = ConnectionServices::without_push(0);
-    let mut execution = Box::pin(handler.execute(
-        &owner,
-        CURRENT_QUERY_LANG_VERSION,
-        "app",
-        batch.build(),
-        &conn,
-    ));
+    let mut execution =
+        Box::pin(handler.execute(&owner, CURRENT_QUERY_LANG_VERSION, "app", batch, &conn));
     poll_fn(|cx| {
         assert!(execution.as_mut().poll(cx).is_pending());
         Poll::Ready(())

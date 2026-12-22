@@ -26,8 +26,8 @@ use tokio::sync::Notify;
 
 use super::cancel_fixture::{acceptance, Fixture};
 use super::common::{
-    create_cursor_req, execute, field_id, insert_req, row_i64, row_record_id, tx_begin_req,
-    tx_commit_req, tx_insert_req, tx_rollback_req, DB, REPO, TABLE,
+    create_cursor_req, execute, execute_read, field_id, insert_req, row_i64, row_record_id,
+    tx_begin_req, tx_commit_req, tx_insert_req, tx_rollback_req, DB, REPO, TABLE,
 };
 
 /// Pessimistic BEGIN, so the interactive transaction's staged write keeps
@@ -60,7 +60,8 @@ async fn read_values(fixture: &Fixture, session: &Session) -> Vec<i64> {
     let mut read = Batch::new();
     read.try_query("all", Query::with_repo(REPO, TABLE))
         .expect("read registers");
-    let response = fixture.send(session, &execute(read.build())).await;
+    let request = execute_read(fixture.handler.db(), &read).await;
+    let response = fixture.send(session, &request).await;
     let DbResponse::Batch { response } = response else {
         panic!("read rows: {response:?}");
     };
@@ -274,7 +275,8 @@ fn cancel_releases_all_under_concurrency() {
             let mut read = Batch::new();
             read.try_query("all", Query::with_repo(REPO, TABLE))
                 .expect("read registers");
-            let response = fixture.send(&first, &execute(read.build())).await;
+            let request = execute_read(fixture.handler.db(), &read).await;
+            let response = fixture.send(&first, &request).await;
             let DbResponse::Batch { response } = response else {
                 panic!("read after rollback: {response:?}");
             };

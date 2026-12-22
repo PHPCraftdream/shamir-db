@@ -71,7 +71,7 @@ impl RestSession {
             let plans = value_plans(&request);
             let result: std::result::Result<core::BatchResponse, core::ClientError> =
                 run_request(&state, &mut closed, deadline, timeout, |client| {
-                    Box::pin(async move { session.execute(client, &db, request).await })
+                    Box::pin(async move { session.execute_as_built(client, &db, request).await })
                 })
                 .await?;
             match result {

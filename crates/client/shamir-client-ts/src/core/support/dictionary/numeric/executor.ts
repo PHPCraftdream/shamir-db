@@ -31,7 +31,7 @@ import { encodeDbRequest } from '../../wire-dict/root/request.js';
 import { DictionaryCache } from '../dictionary-cache.js';
 import { prepareDictionaryRequest, wireDictionaryTransport } from '../dictionary-execute.js';
 import type { BatchResponse, DdlOpStatus, IsolationLevel, TransactionInfo } from '../../../types/write/batch.js';
-import { planSubscribe } from './request-plan.js';
+import { keyedReplyRepos, planBatch, planSubscribe } from './request-plan.js';
 import { NumericSession, type AbsentNames } from './session.js';
 
 type Rec = Record<string, unknown>;
@@ -165,7 +165,10 @@ export function createNumericExecutor(
     ddlOpStatus: (db, repo, table, opId) => getDdlOpStatus(db, repo, table, opId, request),
     subscription(db, op) {
       const plan = planSubscribe(op);
-      return (data) => session.namer(db).push(decodeSubscriptionData(data), plan);
+      const reactive = plan.reactive === undefined ? [] : keyedReplyRepos(planBatch(plan.reactive));
+      // The pushes belong to the dictionaries of the time they were asked for.
+      const pins = session.pins(db, [...plan.repos, ...reactive]);
+      return (data) => session.namer(db, pins).push(decodeSubscriptionData(data), plan);
     },
   };
 }

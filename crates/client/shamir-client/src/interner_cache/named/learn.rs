@@ -2,7 +2,7 @@
 //! before lowering (ops 60/61).
 
 use shamir_collections::{TFxMap, TFxSet, TMap};
-use shamir_query_types::batch::{BatchOp, BatchRequest, QueryEntry};
+use shamir_query_types::batch::{keyed_reply_repos, BatchOp, BatchRequest, QueryEntry};
 use shamir_query_types::read::{OpSlot, ReadQuery, SelectItem, Temporal};
 use shamir_query_types::subscribe::DeliverMode;
 
@@ -23,7 +23,7 @@ pub(super) fn is_full_history(query: &ReadQuery) -> bool {
 }
 
 pub(super) struct Analysis {
-    /// Repositories of row-bearing ops: they need a scope table entry.
+    /// Repositories the batch reads or writes: they need a scope table entry.
     pub(super) row_repos: TFxSet<String>,
     /// Repositories this batch creates.
     pub(super) created: TFxSet<String>,
@@ -33,7 +33,10 @@ pub(super) struct Analysis {
 
 pub(super) fn analyze(request: &BatchRequest) -> Analysis {
     let mut analysis = Analysis {
-        row_repos: TFxSet::default(),
+        row_repos: keyed_reply_repos(&request.queries)
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         created: TFxSet::default(),
         history: TFxSet::default(),
         reads_only: true,
@@ -46,16 +49,12 @@ fn visit(queries: &TMap<OpSlot, QueryEntry>, analysis: &mut Analysis) {
     for entry in queries.values() {
         match &entry.op {
             BatchOp::Read(query) => {
-                analysis.row_repos.insert(query.from.repo.clone());
                 if is_full_history(query) {
                     analysis.history.insert(query.from.repo.clone());
                 }
             }
             BatchOp::Insert(_) | BatchOp::Update(_) | BatchOp::Set(_) | BatchOp::Delete(_) => {
                 analysis.reads_only = false;
-                if let Some(table) = entry.op.table_ref() {
-                    analysis.row_repos.insert(table.repo.clone());
-                }
             }
             BatchOp::Batch(sub) => visit(&sub.batch.queries, analysis),
             BatchOp::ForEach(for_each) => visit(&for_each.batch.queries, analysis),

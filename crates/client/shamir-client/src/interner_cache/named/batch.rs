@@ -5,7 +5,7 @@ use shamir_query_types::batch::{BatchRequest, BatchResponse};
 
 use crate::client::subscription::CheckedSlot;
 use crate::error::ClientError;
-use crate::interner_cache::naming::{Absent, NamePlan, NamedSubscription, SlotPlan};
+use crate::interner_cache::naming::{Absent, NamePlan, NamedSubscription, Pins, SlotPlan};
 use crate::Client;
 
 /// What the client keeps to name the reply of one batch.
@@ -17,6 +17,8 @@ pub(super) struct ReplyNames {
     /// Repositories in scope-table order (reflective keys name them by slot).
     pub(super) scope_repos: Vec<String>,
     pub(super) absent: Absent,
+    /// Incarnations the request declared: the reply's ids belong to them.
+    pub(super) pinned: Pins,
 }
 
 /// A batch lowered by name, ready to send; see
@@ -87,6 +89,7 @@ impl Client {
             reply.names.db.clone(),
             sub_id,
             plan,
+            reply.names.pinned.clone(),
         ))
     }
 }

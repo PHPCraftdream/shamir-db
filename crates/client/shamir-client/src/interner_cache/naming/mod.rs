@@ -8,7 +8,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use namer::ReadNaming;
+pub(crate) use namer::{pins_of, Pins, ReadNaming};
 pub(crate) use plan::{Absent, Declared, NamePlan, SlotPlan};
 pub use push::{NamedChange, NamedPush, NamedPushData, NamedSubscription};
 pub(crate) use repo_names::RepoNames;

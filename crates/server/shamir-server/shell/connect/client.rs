@@ -110,6 +110,19 @@ impl SessionClient {
         self.client.dump_repo(db, repo).await.map_err(request_error)
     }
 
+    /// Bring the cached dictionary up to date; refused when the repository was
+    /// replaced since it was fetched.
+    pub(in crate::shell) async fn refresh_repo(
+        &self,
+        db: &str,
+        repo: &str,
+    ) -> Result<(), ShellError> {
+        self.client
+            .refresh_repo(db, repo)
+            .await
+            .map_err(request_error)
+    }
+
     /// Resolve one interned field id to its spelling from the cached
     /// dictionary.
     pub(in crate::shell) fn field_name(&self, db: &str, repo: &str, id: u64) -> Option<String> {

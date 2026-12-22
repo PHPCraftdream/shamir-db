@@ -335,6 +335,10 @@ function collectReposDeep(
         }
       }
     }
+    const deliver = entry['deliver'];
+    if (isPlainRecord(deliver) && isPlainRecord(deliver['call'])) {
+      repos.add(extractRepoOf(deliver['call'] as Record<string, unknown>) ?? 'main');
+    }
     const repo = extractRepoOf(entry);
     if (repo !== undefined) repos.add(repo);
   }

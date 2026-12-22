@@ -454,9 +454,11 @@ export declare class ShamirClient {
    *
    * Needs the optional peer dependency `@shamir/client` (same version as this
    * package declares); without it the call rejects and says what to install.
-   * The first use of a repo's field names asks the server for its dictionary,
-   * so one call may take several round trips, each with its own
-   * `requestTimeoutMs`.
+   * The dictionaries delivered at authorization are used; a field name or a
+   * repo they do not hold asks the server again, so one call may take several
+   * round trips, each with its own `requestTimeoutMs`. Every read and
+   * subscription declares its repo's dictionary, and one the server no longer
+   * serves is fetched again and the batch sent once more.
    *
    * `Batch.execute(nodeClient, db)` is unsupported (no executeWithTouch);
    * DTO reexports and a full adapter are deferred.

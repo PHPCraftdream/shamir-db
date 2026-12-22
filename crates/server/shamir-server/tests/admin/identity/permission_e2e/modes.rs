@@ -63,6 +63,14 @@ async fn permission_deny_allow_by_mode() {
         "setup: {:?}",
         resp
     );
+    let scope = main_scope(
+        db_name,
+        admin_sid,
+        &mut admin_rid,
+        &mut admin_w,
+        &mut admin_r,
+    )
+    .await;
 
     // --- Admin: chmod table to 0o700 (owner-only rwx) ---
     let resp = roundtrip(
@@ -131,7 +139,7 @@ async fn permission_deny_allow_by_mode() {
 
     // --- Alice tries to read from secret table → DENIED ---
     let resp = roundtrip(
-        &read_req(db_name, table_name),
+        &declared(read_req(db_name, table_name), &scope),
         alice_sid,
         &mut alice_rid,
         &mut alice_w,
@@ -152,7 +160,7 @@ async fn permission_deny_allow_by_mode() {
 
     // --- Admin reads from the same table → ALLOWED ---
     let resp = roundtrip(
-        &read_req(db_name, table_name),
+        &declared(read_req(db_name, table_name), &scope),
         admin_sid,
         &mut admin_rid,
         &mut admin_w,
@@ -232,6 +240,14 @@ async fn permission_group_grant() {
         "setup: {:?}",
         resp
     );
+    let scope = main_scope(
+        db_name,
+        admin_sid,
+        &mut admin_rid,
+        &mut admin_w,
+        &mut admin_r,
+    )
+    .await;
 
     // G.4c: new objects default to enforced (0o700, owner=System since admin
     // is superuser). The group-grant test must let a group member traverse the
@@ -402,7 +418,7 @@ async fn permission_group_grant() {
         scram_login(server_addr, "bob", &bob_pw).await;
 
     let resp = roundtrip(
-        &read_req(db_name, table_name),
+        &declared(read_req(db_name, table_name), &scope),
         bob_sid,
         &mut bob_rid,
         &mut bob_w,
@@ -420,7 +436,7 @@ async fn permission_group_grant() {
         scram_login(server_addr, "carol", &carol_pw).await;
 
     let resp = roundtrip(
-        &read_req(db_name, table_name),
+        &declared(read_req(db_name, table_name), &scope),
         carol_sid,
         &mut carol_rid,
         &mut carol_w,
@@ -512,6 +528,14 @@ async fn permission_open_default_allows_any_user() {
         "setup: {:?}",
         resp
     );
+    let scope = main_scope(
+        db_name,
+        admin_sid,
+        &mut admin_rid,
+        &mut admin_w,
+        &mut admin_r,
+    )
+    .await;
 
     // Create a regular user
     let dave_pw = b"dave-password".to_vec();
@@ -564,7 +588,7 @@ async fn permission_open_default_allows_any_user() {
         scram_login(server_addr, "dave", &dave_pw).await;
 
     let resp = roundtrip(
-        &read_req(db_name, table_name),
+        &declared(read_req(db_name, table_name), &scope),
         dave_sid,
         &mut dave_rid,
         &mut dave_w,
@@ -601,7 +625,7 @@ async fn permission_open_default_allows_any_user() {
 
     // --- Dave reads again → ALLOWED (explicit OPEN path is unchanged) ---
     let resp = roundtrip(
-        &read_req(db_name, table_name),
+        &declared(read_req(db_name, table_name), &scope),
         dave_sid,
         &mut dave_rid,
         &mut dave_w,
