@@ -158,23 +158,6 @@ pub(crate) enum ObsoleteProfileField {
 }
 
 impl ObsoleteProfileField {
-    pub(super) const fn name(self) -> &'static str {
-        match self {
-            Self::CaPath => "ca_path",
-            Self::Token => "token",
-            Self::TokenPath => "token_path",
-            Self::TokenFile => "token_file",
-            Self::TokenEnv => "token_env",
-            Self::Ticket => "ticket",
-            Self::ResumeTicket => "resume_ticket",
-            Self::Password => "password",
-            Self::Secret => "secret",
-            Self::PrivateKey => "private_key",
-            Self::KeyHex => "key_hex",
-            Self::Seed => "seed",
-        }
-    }
-
     pub(super) const fn message(self) -> &'static str {
         match self {
             Self::CaPath => "the profile field `ca_path` is no longer supported; remove it",
