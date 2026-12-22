@@ -493,7 +493,11 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             return Ok((0, false));
         }
         Some(Subcmd::Restore { from, force }) => {
-            let report = shamir_server::restore::restore(&from, &config.data_dir, force)?;
+            let (report, unrecorded) =
+                shamir_server::restore::restore_with_record(&from, &config.data_dir, force)?;
+            if let Some(why) = unrecorded {
+                eprintln!("warning: the restore is not in the server audit log: {why}");
+            }
             access.finish()?;
             println!(
                 "restore ok: {} files, {} bytes restored → {}, {} user(s) had sessions invalidated",

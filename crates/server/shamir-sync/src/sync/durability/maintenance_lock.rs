@@ -1,6 +1,7 @@
 //! The data-directory maintenance lock. Never opened through a link, and never
 //! rewritten when the same file also has another name: offline commands may run
-//! with more rights than whoever controls the directory.
+//! with more rights than whoever controls the directory. Probes of lock files
+//! open them the same way.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -39,27 +40,48 @@ pub fn acquire_with<E: From<io::Error>>(
     Ok(file)
 }
 
-/// Opens or creates the entry itself, never what a link there points to;
-/// anything but a regular file is refused.
+/// Opens an existing lock file read-only, to see whether someone holds it.
+/// Fails like [`open_no_follow`] on anything but a regular file.
+pub fn open_to_probe(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    open_regular(path, options)
+}
+
+/// Opens or creates the entry itself.
 fn open_no_follow(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
+    open_regular(path, options)
+}
+
+/// The entry itself, never what a link there points to; anything but a
+/// regular file is refused.
+fn open_regular(path: &Path, mut options: OpenOptions) -> io::Result<File> {
+    let not_regular = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        )
+    };
     // Non-blocking: a planted FIFO must not hang the caller.
     #[cfg(unix)]
     options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     #[cfg(windows)]
     options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    let file = options.open(path)?;
+    let file = match options.open(path) {
+        Ok(file) => file,
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(not_regular()),
+        Err(e) => return Err(e),
+    };
     let meta = file.metadata()?;
     #[cfg(windows)]
     let link = meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
     #[cfg(not(windows))]
     let link = false;
     if link || !meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{} is not a regular file", path.display()),
-        ));
+        return Err(not_regular());
     }
     Ok(file)
 }

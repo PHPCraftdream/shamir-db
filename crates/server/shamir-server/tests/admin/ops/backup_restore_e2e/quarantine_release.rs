@@ -205,4 +205,5 @@ async fn restore_quarantine_refuses_login_until_offline_release() {
             .any(|entry| entry.event == "release_quarantine" && entry.user == "admin"),
         "release must be in the server audit log"
     );
+    assert!(entries.iter().any(|entry| entry.event == "restore"));
 }

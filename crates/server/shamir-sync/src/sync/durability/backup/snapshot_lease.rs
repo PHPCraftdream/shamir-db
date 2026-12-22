@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use fs4::fs_std::FileExt;
 
 use super::SNAPSHOT_LEASE_FILE_NAME;
+use crate::maintenance_lock::open_to_probe;
 
 /// The single canonical-source decision of [`resolve_source`]: `Missing` is
 /// a refusal (the caller must never fall back to the original pathname),
@@ -135,9 +136,10 @@ fn resolve_source_with_lookup(
 }
 
 /// Open an ALREADY-EXISTING, validated plain marker read-only (the caller
-/// ran `marker_exists`, which fails closed on a non-plain/non-file leaf).
+/// ran `marker_exists`, which fails closed on a non-plain/non-file leaf). The
+/// open checks again: the leaf may have been swapped since.
 fn open_existing_marker_read_only(marker: &Path) -> io::Result<File> {
-    OpenOptions::new().read(true).open(marker)
+    open_to_probe(marker)
 }
 
 fn open_or_create(root: &Path) -> io::Result<File> {

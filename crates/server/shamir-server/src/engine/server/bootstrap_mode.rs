@@ -162,7 +162,9 @@ pub enum Subcmd {
     /// not work again. `release-quarantine` gives each account a new password.
     /// Run as root, it works as whoever controls the parent of `data_dir`;
     /// where only root does, the restored data is given to the owner of the
-    /// data it replaces.
+    /// data it replaces. The restore is then chained into the restored
+    /// server audit log (`restore`); where that log cannot take it, the
+    /// restore stands and a warning says why.
     Restore {
         /// Snapshot directory to restore from (e.g. `<to>/YYYYMMDD_HHMMSS`
         /// from a prior `backup --to`).

@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 use crate::bootstrap::{password_verifier, BOOTSTRAP_TOKEN_FILE};
 use crate::config::KdfConfig;
 use crate::offline_access::{AuditRecordError, OfflineAudit};
-use crate::server_meta::{open_existing, ServerMetaStore};
+use crate::server_meta::ServerMetaStore;
 
 /// Arguments for one offline quarantine release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,7 +123,10 @@ pub fn run(
             // quarantined, never with a password the next boot replaces.
             forget_bootstrap_token(data_dir, &args.user, now_ns.0)?;
             // Verified before the release: a broken history refuses.
-            audit = open_audit(data_dir)?;
+            audit = OfflineAudit::open_in(data_dir)?;
+            if audit.is_none() {
+                tracing::warn!("release: no server metadata, no server audit entry");
+            }
             Ok(verifier)
         },
     )?;
@@ -135,18 +138,6 @@ pub fn run(
         user: args.user.clone(),
         released,
     })
-}
-
-/// The server's audit log; a data directory without server metadata has no
-/// key for one.
-fn open_audit(data_dir: &Path) -> Result<Option<OfflineAudit>, ReleaseError> {
-    let meta_dir = data_dir.join("server_meta");
-    if !meta_dir.exists() {
-        tracing::warn!("release: no server metadata, the server audit log is not written");
-        return Ok(None);
-    }
-    let meta = open_existing(meta_dir).map_err(AuditRecordError::from)?;
-    Ok(Some(OfflineAudit::open(data_dir, meta)?))
 }
 
 /// A snapshot taken before the first token login brings the unused token

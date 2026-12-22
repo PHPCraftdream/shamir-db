@@ -96,7 +96,7 @@ pub(in crate::shell) const EXPLAINED: &[Explainer] = &[
         manuals: &[&["restore", "--from", "SNAPSHOT"]],
         needs_config: true,
         os_rights: "OS ownership of the server data directory and of its parent directory; the server whose --config points at that data directory must be stopped; run as root, it works as the account that controls the parent directory, or, where only root does, hands the restored data to the previous owner",
-        destructive_effects: "destructive: after verifying the snapshot's manifest it swaps the live data directory — the current directory is renamed to a .pre_restore_backup_<timestamp> sibling (preserved, not deleted) and the snapshot takes its place; every outstanding resumption ticket in the restored user directory is invalidated",
+        destructive_effects: "destructive: after verifying the snapshot's manifest it swaps the live data directory — the current directory is renamed to a .pre_restore_backup_<timestamp> sibling (preserved, not deleted) and the snapshot takes its place; every outstanding resumption ticket in the restored user directory is invalidated; a restore entry is added to the restored server audit log, or a warning says why not",
         limits: "the liveness probe refuses while a server holds the data directory, and nothing here skips it",
         caveats: "take a fresh copy first, and restore only a snapshot this tool has verified",
     },

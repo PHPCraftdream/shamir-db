@@ -314,7 +314,7 @@ Audit-line (одна запись на строку, no inner whitespace в prod
 
 **Rotation:** `rotate_server_identity`, `rotate_server_secret`, `rotate_audit_chain_key`.
 
-**Офлайн-команды** (сервер остановлен, transport `offline`, записываются в `audit.log`): `recover_superuser`, `release_quarantine`.
+**Офлайн-команды** (сервер остановлен, transport `offline`, записываются в `audit.log`): `recover_superuser`, `release_quarantine`, `restore`.
 
 **Audit integrity:** `audit_chain_verify_failed` (startup truncation/tamper detection).
 

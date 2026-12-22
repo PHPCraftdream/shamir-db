@@ -9,7 +9,7 @@ use shamir_connect::server::audit_chain::{AuditChain, AuditChainWriter, AuditErr
 use zeroize::Zeroizing;
 
 use crate::audit_appender::AuditRecoveryError;
-use crate::server_meta::{MetaError, ServerMetaStore};
+use crate::server_meta::{open_existing, MetaError, ServerMetaStore};
 
 /// Why the server's audit log could not take an entry.
 #[derive(Debug, thiserror::Error)]
@@ -36,6 +36,16 @@ pub(crate) struct OfflineAudit {
 }
 
 impl OfflineAudit {
+    /// [`Self::open`] with the metadata of `data_dir`; `None` if it has none,
+    /// and so no chain key.
+    pub(crate) fn open_in(data_dir: &Path) -> Result<Option<Self>, AuditRecordError> {
+        let meta_dir = data_dir.join("server_meta");
+        if !meta_dir.exists() {
+            return Ok(None);
+        }
+        Self::open(data_dir, open_existing(meta_dir)?).map(Some)
+    }
+
     pub(crate) fn open(data_dir: &Path, meta: ServerMetaStore) -> Result<Self, AuditRecordError> {
         let key = Zeroizing::new(meta.audit_chain_key()?);
         let (appender, (next_seq, prev_hmac)) = meta.open_audit_recovered_strict(data_dir, &key)?;
