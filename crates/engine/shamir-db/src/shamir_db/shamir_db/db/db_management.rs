@@ -333,24 +333,12 @@ impl ShamirDb {
             .into());
         }
 
-        // ── (1) In-memory re-key ──────────────────────────────────────
-        // DbInstance has no internal `name` field (only `repos` + `scalars`),
-        // so a pure map move is sufficient — open handles travel with the
-        // Arc-cloned instance and their `path` fields are untouched.
-        let inst = self
-            .dbs
-            .remove(from)
-            .map(|(_, v)| v.retired())
-            .ok_or_else(|| DbError::NotFound(format!("Database '{}' not found", from)))?;
-        self.database_identities.remove(from);
-        self.database_identities.insert(to.to_string(), identity);
-        self.dbs.insert(to.to_string(), inst);
-
-        // ── (2) databases-registry re-key (write-before-remove) ───────
-        // Load the old row, clone it, rewrite "name" → to, persist under
-        // the new key preserving owner/group/mode via from_record, THEN
-        // remove the old row. A crash between the two writes leaves the
-        // new row resolvable; the old row is inert (no live registration).
+        // ── (1) databases-registry: the new row first ─────────────────
+        // Load the old row, clone it, rewrite "name" → to and persist it
+        // under the new key, preserving owner/group/mode via from_record,
+        // before `to` is live: a live name without a row is closed. A crash
+        // between this and the removal of the old row leaves the new row
+        // resolvable; the old row is inert (no live registration).
         let old_db_rec = self
             .system_store
             .load_database(from)
@@ -369,6 +357,19 @@ impl ShamirDb {
         self.system_store
             .save_database(to, &new_db_rec, &db_meta)
             .await?;
+
+        // ── (2) In-memory re-key ──────────────────────────────────────
+        // DbInstance has no internal `name` field (only `repos` + `scalars`),
+        // so a pure map move is sufficient — open handles travel with the
+        // Arc-cloned instance and their `path` fields are untouched.
+        let inst = self
+            .dbs
+            .remove(from)
+            .map(|(_, v)| v.retired())
+            .ok_or_else(|| DbError::NotFound(format!("Database '{}' not found", from)))?;
+        self.database_identities.remove(from);
+        self.database_identities.insert(to.to_string(), identity);
+        self.dbs.insert(to.to_string(), inst);
         self.system_store.remove_database(from).await?;
 
         // ── (3) Re-key all child catalogue rows carrying `db_name` ────
@@ -568,7 +569,7 @@ impl ShamirDb {
             .map(|t| (t.name.clone(), t.enable_indexes, t.store_id))
             .collect::<Vec<_>>();
 
-        // DbInstance recovers and certifies before registry insertion.
+        // Opened privately, registered once its rows are durable.
         // A `Some` override is resolved against the server-default policy
         // HERE (not at next boot) so the running repo immediately runs the
         // effective policy; an invalid override fails before any mutation.
@@ -577,7 +578,7 @@ impl ShamirDb {
             durability,
             effective_wal_segment_bytes(),
         )?;
-        db.add_repo_with_durability(config, policy).await?;
+        let repo = DbInstance::build_repo(config, policy).await?;
 
         let meta = ResourceMeta::owned_enforced(actor.clone());
 
@@ -661,7 +662,7 @@ impl ShamirDb {
                 return Err(e);
             }
         }
-
+        db.install_repo(repo);
         Ok(())
     }
 
@@ -798,16 +799,10 @@ impl ShamirDb {
         let existing_meta = ResourceMeta::from_record(&old_repo_record);
         let existing_durability = durability_from_record(&old_repo_record)?;
 
-        // 1. In-memory re-key (no per-table store copy).
-        let renamed = db.rename_repo(from, to);
-        debug_assert!(renamed, "rename_repo returned false despite has_repo guard");
-
-        // 2. Persist the new repo catalogue row FIRST so a crash between
-        //    the two writes leaves the new repo resolvable on reboot; a
-        //    stale (db, from) row resurrects nothing because the live
-        //    registration under `from` is already gone. Catalogue
-        //    persistence failures propagate (RV-DB-6540DC7B) —
-        //    write-new-before-remove-old stays.
+        // 1. Persist the new repo catalogue row before `to` is live: a live
+        //    name without a row is closed, and a failed save changes nothing.
+        //    Write-new-before-remove-old stays (RV-DB-6540DC7B), so a crash
+        //    in between leaves the new repo resolvable on reboot.
         self.system_store
             .save_repository(
                 db_name,
@@ -818,6 +813,9 @@ impl ShamirDb {
                 existing_durability.as_ref(),
             )
             .await?;
+        // 2. In-memory re-key (no per-table store copy).
+        let renamed = db.rename_repo(from, to);
+        debug_assert!(renamed, "rename_repo returned false despite has_repo guard");
         self.system_store.remove_repository(db_name, from).await?;
 
         // 3. Re-key every child table's catalogue row: load the old row,

@@ -105,12 +105,14 @@ impl ShamirAdminExecutor {
 
         // T3: apply per-table history retention at creation time.
         if let Some(ref dto) = op.retention {
+            let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.create_table);
             apply_table_retention(
                 &self.shamir,
                 &self.db_name,
                 &op.repo,
                 &op.create_table,
                 crate::engine::repo::to_mvcc_retention(dto),
+                &held,
             )
             .await?;
         }

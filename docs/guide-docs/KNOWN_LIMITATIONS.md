@@ -408,6 +408,9 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   freeze. This replaces write interception, not the remaining limitations:
   - **Only `dst_engine: "in_memory"` is supported.** Destination data does
     not survive restart; this is not a durability-preserving migration.
+  - **The destination is superuser-only.** It has no catalogue row, hence no
+    owner or mode: every other actor is refused, also after
+    `CommitMigration`.
   - **Limited restart recovery, not absent persisted state.** The coordinator
     uses `persist_state` / `load_state` in the source info store, whose
     durability depends on its backend. Commit retries recover persisted

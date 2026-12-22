@@ -11,6 +11,11 @@ use crate::{DbError, DbResult};
 
 use super::super::ShamirDb;
 
+/// The metadata of a live name whose catalogue row is missing.
+fn unpublished_meta() -> ResourceMeta {
+    ResourceMeta::owned_enforced(Actor::System)
+}
+
 /// Second-layer guard: decode `ResourceMeta` only from a `Map` record; a
 /// non-map row reaching this point (catalogue corruption that slipped past
 /// the read-level guards) is an Internal error, never default-open meta.
@@ -41,6 +46,39 @@ impl ShamirDb {
             })?;
         meta.inject_into(&mut record);
         self.system_store.save_table_meta(&record).await
+    }
+
+    /// Whether `table` is live without the catalogue row its creation writes:
+    /// between the two, or after a rename moved the row. Such a name is closed,
+    /// not open. Only the catalogue's creations mint a store id; a table
+    /// without one is closed only while a rename holds it frozen.
+    fn table_awaits_row(&self, db: &str, store: &str, table: &str) -> bool {
+        let Some(repo) = self.get_db(db).and_then(|db| db.get_repo(store)) else {
+            return false;
+        };
+        repo.table_config(table).is_some_and(|config| {
+            config.store_id.is_some()
+                || repo
+                    .core()
+                    .catalog()
+                    .initialized_table(table)
+                    .is_some_and(|open| open.needs_write_barrier())
+        })
+    }
+
+    /// The same for a repository being renamed or a migration destination. One
+    /// registered through the engine API (tables, none with a store id) never
+    /// had a row and stays open.
+    fn repo_awaits_row(&self, db: &str, store: &str) -> bool {
+        let Some(repo) = self.get_db(db).and_then(|db| db.get_repo(store)) else {
+            return false;
+        };
+        let tables = repo.list_table_names();
+        tables.is_empty()
+            || tables.iter().any(|table| {
+                repo.table_config(table)
+                    .is_some_and(|config| config.store_id.is_some())
+            })
     }
 
     // ========================================================================
@@ -99,6 +137,7 @@ impl ShamirDb {
             ResourcePathRef::Store { db, store } => {
                 match self.system_store.load_repository(db, store).await {
                     Ok(Some(r)) => checked_meta(&r, "repository"),
+                    Ok(None) if self.repo_awaits_row(db, store) => Ok(unpublished_meta()),
                     Ok(None) => Ok(ResourceMeta::default()), // genuinely absent — still open by design
                     Err(e) => {
                         log::warn!(
@@ -114,6 +153,7 @@ impl ShamirDb {
             ResourcePathRef::Table { db, store, table } => {
                 match self.system_store.load_table_record(db, store, table).await {
                     Ok(Some(r)) => checked_meta(&r, "table"),
+                    Ok(None) if self.table_awaits_row(db, store, table) => Ok(unpublished_meta()),
                     Ok(None) => Ok(ResourceMeta::default()), // genuinely absent — still open by design
                     Err(e) => {
                         log::warn!(

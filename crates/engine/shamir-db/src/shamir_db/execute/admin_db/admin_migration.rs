@@ -15,6 +15,7 @@ use shamir_types::mpack;
 
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::helpers::admin_result;
+use super::scope_pin::NameHeld;
 
 impl ShamirAdminExecutor {
     pub(super) async fn handle_start_migration(
@@ -62,6 +63,7 @@ impl ShamirAdminExecutor {
             ));
         }
 
+        let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.start_migration);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -135,18 +137,28 @@ impl ShamirAdminExecutor {
         let dst_repo = crate::engine::repo::RepoInstance::from_factory(
             dst_repo_name.clone(),
             dst_factory,
-            vec![TableConfig::new(table_name)],
+            // A store id marks the name as catalogue-managed: it has no row,
+            // so it is closed to all but a superuser.
+            vec![TableConfig::new(table_name).with_new_store_id()],
         )
         .await
         .map_err(|e| err(e.to_string()))?;
 
         // Both permits cover table initialization, snapshot/drain and publication.
+        let refused = |e: shamir_storage::error::DbError| {
+            err_code(e.code().unwrap_or("migration_start_error"), e.to_string())
+        };
+        let (src_permit, dst_permit) =
+            RepoWriteDomain::admit_pair(src_repo.write_domain(), dst_repo.write_domain())
+                .await
+                .map_err(|e| refused(shamir_storage::error::DbError::Internal(e.to_string())))?;
+        let src_table = src_repo
+            .get_table_admitted(table_name, &src_permit)
+            .await
+            .map_err(refused)?;
+        // Under the source permit the name cannot move any more.
+        held.require(Some(src_repo.clone()), table_name)?;
         let run = async {
-            let (src_permit, dst_permit) =
-                RepoWriteDomain::admit_pair(src_repo.write_domain(), dst_repo.write_domain())
-                    .await
-                    .map_err(|e| shamir_storage::error::DbError::Internal(e.to_string()))?;
-            let src_table = src_repo.get_table_admitted(table_name, &src_permit).await?;
             let dst_table = dst_repo.get_table_admitted(table_name, &dst_permit).await?;
 
             // F4 (Round 6) — master freeze ordering: the source is frozen
@@ -241,20 +253,12 @@ impl ShamirAdminExecutor {
             coord
                 .persist_state_admitted(&src_permit, &dst_permit)
                 .await?;
-            Ok::<_, shamir_storage::error::DbError>((coord, src_permit, dst_permit))
+            Ok::<_, shamir_storage::error::DbError>(coord)
         }
         .await;
 
-        let (coord, src_permit, dst_permit) = match run {
-            Ok(result) => result,
-            Err(e) => {
-                // The private destination is dropped on failure; it was never published.
-                return Err(err_code(
-                    e.code().unwrap_or("migration_start_error"),
-                    e.to_string(),
-                ));
-            }
-        };
+        // The private destination is dropped on failure; it was never published.
+        let coord = run.map_err(refused)?;
         db.publish_repo_admitted(dst_repo, &dst_permit)
             .map_err(|e| err(e.to_string()))?;
         drop(src_permit);

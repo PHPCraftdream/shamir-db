@@ -89,9 +89,12 @@ impl ShamirDb {
         let store_id = config.store_id;
         let actual_enable_indexes = config.enable_indexes;
 
-        db.create_table_checked_with_config(repo_name, config)
-            .await?;
-
+        // The row first: the name is registered only once its owner and mode
+        // are durable.
+        let permit =
+            repo.write_domain().admit().await.map_err(|e| {
+                DbError::Internal(format!("repository write admission failed: {e}"))
+            })?;
         // Propagation per RV-DB-6540DC7B.
         if let Err(error) = self
             .system_store
@@ -105,13 +108,23 @@ impl ShamirDb {
             )
             .await
         {
+            // A write that failed after its commit must not bring the table back.
             if newly_registered {
-                db.drop_table_checked(repo_name, table_name).await?;
+                if let Err(cleanup) = self
+                    .system_store
+                    .remove_table(db_name, repo_name, table_name)
+                    .await
+                {
+                    log::warn!(
+                        "create table '{db_name}/{repo_name}/{table_name}': removing the \
+                         catalogue row after '{error}' failed: {cleanup}"
+                    );
+                }
             }
             return Err(error);
         }
 
-        Ok(())
+        repo.add_table_admitted(config, &permit).await
     }
 
     /// Drop a table from a repo and remove it from the table catalogue.

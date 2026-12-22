@@ -8,6 +8,7 @@ use crate::storage::storage_membuffer::MemBufferConfig;
 
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::helpers::{admin_typed_result, apply_patch, dto_from_storage, storage_from_dto};
+use super::scope_pin::NameHeld;
 use shamir_query_types::read::receipts::{BufferConfigOpKind, BufferConfigReceipt, TypedReplyDto};
 
 /// Refuse a change that would have no effect on the records of `table`.
@@ -79,6 +80,7 @@ impl ShamirAdminExecutor {
         let err_access =
             |e: shamir_types::access::AccessError| err_code("access_denied", e.to_string());
 
+        let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.get_buffer_config);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -99,6 +101,7 @@ impl ShamirAdminExecutor {
             .get_table(&op.repo, &op.get_buffer_config)
             .await
             .map_err(|e| err(e.to_string()))?;
+        held.require(self.live_repo(&op.repo), &op.get_buffer_config)?;
         let cfg = table
             .get_buffer_config()
             .await
@@ -132,6 +135,7 @@ impl ShamirAdminExecutor {
         let err_access =
             |e: shamir_types::access::AccessError| err_code("access_denied", e.to_string());
 
+        let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.set_buffer_config);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -152,6 +156,7 @@ impl ShamirAdminExecutor {
             .get_table(&op.repo, &op.set_buffer_config)
             .await
             .map_err(|e| err(e.to_string()))?;
+        held.require(self.live_repo(&op.repo), &op.set_buffer_config)?;
         let storage_cfg = storage_from_dto(&op.config);
         refuse_ineffective_change(
             &table,
@@ -190,6 +195,11 @@ impl ShamirAdminExecutor {
         let err_access =
             |e: shamir_types::access::AccessError| err_code("access_denied", e.to_string());
 
+        let held = NameHeld::observe(
+            &self.actor,
+            self.live_repo(&op.repo),
+            &op.alter_buffer_config,
+        );
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -210,6 +220,7 @@ impl ShamirAdminExecutor {
             .get_table(&op.repo, &op.alter_buffer_config)
             .await
             .map_err(|e| err(e.to_string()))?;
+        held.require(self.live_repo(&op.repo), &op.alter_buffer_config)?;
         let patch = op.patch.clone();
         refuse_ineffective_change(&table, patch.flush_interval_ms, patch.flush_batch_size).await?;
         let updated = table

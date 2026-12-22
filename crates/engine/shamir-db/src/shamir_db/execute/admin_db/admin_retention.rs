@@ -11,6 +11,7 @@ use shamir_types::mpack;
 
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::helpers::{admin_result, apply_table_retention, resolve_table_mvcc};
+use super::scope_pin::NameHeld;
 
 impl ShamirAdminExecutor {
     // T3: change a live table's history-retention policy on the fly.
@@ -35,6 +36,7 @@ impl ShamirAdminExecutor {
         let err_access =
             |e: shamir_types::access::AccessError| err_code("access_denied", e.to_string());
 
+        let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.set_retention);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -55,6 +57,7 @@ impl ShamirAdminExecutor {
             &op.repo,
             &op.set_retention,
             policy,
+            &held,
         )
         .await?;
         Ok(admin_result(mpack!({
@@ -92,6 +95,7 @@ impl ShamirAdminExecutor {
         let err_access =
             |e: shamir_types::access::AccessError| err_code("access_denied", e.to_string());
 
+        let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.purge_history);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -106,6 +110,7 @@ impl ShamirAdminExecutor {
             .map_err(err_access)?;
         let mvcc =
             resolve_table_mvcc(&self.shamir, &self.db_name, &op.repo, &op.purge_history).await?;
+        held.require(self.live_repo(&op.repo), &op.purge_history)?;
 
         // D2 P1d-2b: drain the repo's inflight WAL tail into `history` BEFORE
         // purging. Post-cutover, freshly-committed versions live in the
