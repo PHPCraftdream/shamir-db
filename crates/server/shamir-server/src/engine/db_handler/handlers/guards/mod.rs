@@ -3,10 +3,12 @@
 
 pub(crate) mod auth_key_challenges;
 pub(crate) mod auth_keys;
-pub(crate) mod backup_handlers;
 pub(crate) mod identity_admin;
+pub(crate) mod operator;
 pub(crate) mod scope_fence;
-pub(crate) mod visibility_handlers;
+
+// Module-name re-exports keep `guards::backup_handlers` and friends resolving.
+pub(crate) use operator::{backup_handlers, visibility_handlers};
 
 #[cfg(test)]
 mod tests;

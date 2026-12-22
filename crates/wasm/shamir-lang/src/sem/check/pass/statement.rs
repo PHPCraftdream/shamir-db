@@ -484,7 +484,8 @@ fn check_assign(
         | Some(ExprKind::Unary { .. })
         | Some(ExprKind::Binary { .. })
         | Some(ExprKind::Conditional { .. })
-        | Some(ExprKind::Call { .. }) => {
+        | Some(ExprKind::Call { .. })
+        | Some(ExprKind::Qualified { .. }) => {
             report(
                 c,
                 "T006",

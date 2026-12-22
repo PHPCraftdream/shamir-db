@@ -1,6 +1,6 @@
 use crate::abi::{
     EXPORT_ALLOC, EXPORT_CALL, EXPORT_MEMORY, IMPORT_CALL_CHECKED, IMPORT_DB_DICTIONARY,
-    IMPORT_DB_REFRESH, IMPORT_DB_TOUCH_FIELDS,
+    IMPORT_DB_REFRESH, IMPORT_DB_TOUCH_FIELDS, IMPORT_SCALAR_CALL,
 };
 use crate::types::AdmissionError;
 use wasmparser::{ExternalKind, FuncType, ValType};
@@ -146,6 +146,21 @@ fn check_import_signature(
         });
     }
     Ok(())
+}
+
+/// Verifies the exact `scalar_call` host import ABI.
+pub(crate) fn check_scalar_call_import(
+    type_index: u32,
+    types: &[FuncType],
+) -> Result<(), AdmissionError> {
+    check_import_signature(
+        IMPORT_SCALAR_CALL,
+        type_index,
+        types,
+        &[ValType::I32; 4],
+        &[ValType::I64],
+        "(i32, i32, i32, i32) -> i64",
+    )
 }
 
 /// Verifies the exact memory-ABI signature of a dictionary import

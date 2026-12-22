@@ -219,6 +219,24 @@ pub(super) fn emit_inst(
             function.instruction(&Instruction::Call(projection));
             store_result(env, function, position)?;
         }
+        InstKind::ScalarCall { name, args, result } => {
+            let helper = env
+                .plan
+                .scalar_call_index
+                .ok_or(EmitError::Internal("missing scalar-call helper"))?;
+            let projection = env
+                .plan
+                .db_projection_indices
+                .iter()
+                .find(|(node, _)| node == result)
+                .map(|(_, index)| *index)
+                .ok_or(EmitError::Internal("missing scalar-call projection"))?;
+            function.instruction(&Instruction::LocalGet(env.local_of(*name)?));
+            function.instruction(&Instruction::LocalGet(env.local_of(*args)?));
+            function.instruction(&Instruction::Call(helper));
+            function.instruction(&Instruction::Call(projection));
+            store_result(env, function, position)?;
+        }
         InstKind::BatchAppend {
             batch,
             alias,

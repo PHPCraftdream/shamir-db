@@ -4,6 +4,7 @@ use crate::front::{ExprId, ExprKind, FunctionId, StatementId, StatementKind};
 use crate::sem::effects::builtin_by_name;
 use crate::sem::tables::{Callee, ResolvedCall, ResolvedTarget};
 
+use super::super::builtins;
 use super::entry::{expr_span, report, CallEdge, Checker};
 
 /// Resolves every name, call target and binding slot for all functions.
@@ -238,7 +239,8 @@ impl FnResolver {
             | ExprKind::String(_)
             | ExprKind::Bytes(_)
             | ExprKind::Boolean(_)
-            | ExprKind::Null => {}
+            | ExprKind::Null
+            | ExprKind::Qualified { .. } => {}
             ExprKind::Group(inner) => self.resolve_expression(c, inner, depth.saturating_add(1)),
             ExprKind::List(items) => {
                 for item in items {
@@ -325,6 +327,15 @@ impl FnResolver {
         target: ExprId,
         depth: u32,
     ) -> Callee {
+        let module = c.module;
+        if let Some(expr) = module.expression(target) {
+            if let ExprKind::Qualified { folder, name } = &expr.kind {
+                return match builtins::resolve_scalar(c, folder, name, expr.span) {
+                    Some(signature) => Callee::Scalar(signature),
+                    None => Callee::Error,
+                };
+            }
+        }
         let name = match c.module.expression(target) {
             Some(expr) => match &expr.kind {
                 ExprKind::Identifier(name) => Some(name.clone()),
@@ -342,7 +353,8 @@ impl FnResolver {
                 | ExprKind::Conditional { .. }
                 | ExprKind::Call { .. }
                 | ExprKind::Field { .. }
-                | ExprKind::Index { .. } => None,
+                | ExprKind::Index { .. }
+                | ExprKind::Qualified { .. } => None,
             },
             None => None,
         };

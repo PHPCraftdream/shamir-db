@@ -58,8 +58,9 @@ call_suffix        = "(", [ argument_list ], ")" ;
 field_suffix       = ".", identifier ;
 index_suffix       = "[", expression, "]" ;
 argument_list      = expression, { ",", expression }, [ "," ] ;
-primary            = identifier | integer | float | string | bytes | boolean
+primary            = identifier | qualified_name | integer | float | string | bytes | boolean
                    | "null" | "(", expression, ")" | list_literal | record_literal ;
+qualified_name     = ( identifier | "null" ), "::", identifier ;
 boolean            = "true" | "false" ;
 list_literal       = "[", [ argument_list ], "]" ;
 record_literal     = "{", [ field_value, { ",", field_value }, [ "," ] ], "}" ;
@@ -112,7 +113,7 @@ Integer syntax forbids leading zeroes except `0`; for floats this restriction ap
 | 8 | `||` | left, short-circuit |
 | 9 (lowest) | `?:` | right |
 
-Assignment is a statement, not an expression. Parentheses group. Calls are only direct named calls: parser requires the call target be an identifier, so functions are not values and `f()()`/`(f)(x)` are rejected.
+Assignment is a statement, not an expression. Parentheses group. Calls are only direct named calls: parser requires the call target be an identifier or a `folder::name` funclib builtin (section 4), so functions are not values and `f()()`/`(f)(x)` are rejected.
 
 Simple statements, including `return`, `break`, `continue`, `throw`, declarations, assignments, and expression statements, end in `;`. `if`/`else`, `while`, and `for` require blocks. `else` accepts only a block or another `if`; it cannot directly contain an unbraced statement. A block itself may be a statement. `for (i in start..end)` is a half-open integer range: evaluate `start`, then `end`, exactly once, left-to-right, before entering the loop. For `for (i in start..end)`, range variable `i` is immutable and the half-open loop performs zero iterations when `start >= end`. Range bounds have identical i32 or i64 type; the loop increments by one, and continue executes that increment. Before increment, if current equals end minus one, exit instead; this prevents signed overflow at the upper bound. A list continue advances to the next element; a while continue rechecks its condition. Break exits only the innermost loop. Every condition is bool; operands and conditions evaluate left-to-right, with short-circuit logical operators. `for (item in list)` evaluates the list once, takes a lexical immutable snapshot/view, iterates in index order, and binds a fresh immutable item in a per-iteration scope; nested shadowing is legal. Lists are fixed-size immutable values, so iteration cannot be invalidated.
 
@@ -217,6 +218,7 @@ The host imports are exactly the signatures registered in `crates/wasm/shamir-wa
 | `db_dictionary(i32,i32)->i64` | out window `(ptr,cap)` -> encoded `DictionarySnapshot` (`{1:BIN16 Inc, 2:watermark, 3:[[id,name]…]}`), async | guest field-name resolution |
 | `db_touch_fields(i32,i32,i32,i32)->i64` | names blob (MessagePack array of names) + out window -> updated snapshot payload, async | guest field-name minting |
 | `db_refresh(i64,i32,i32)->i64` | since watermark + out window -> snapshot delta payload, async | guest unknown-id refresh |
+| `scalar_call(i32,i32,i32,i32)->i64` | canonical `folder/name` + MessagePack argument array -> packed MessagePack scalar; async | qualified builtins only |
 | `raise_error(i32,i32,i32)->()` | kind, message pointer/length; terminal | generated wrapper/runtime only |
 | `http_fetch(i32,i32)->i64` | msgpack request -> packed `[ok,payload]`; async; headers are pair lists `[name,value]` to preserve duplicates | not exposed |
 
@@ -295,6 +297,35 @@ response_inserted(Response, string) -> [{...}]?  // same projection/context rule
 `Scalar` and `ScalarRecord` are metanotation from the preceding table and cannot be written as type names. Result descriptors for both response projections use the same contextual expected-type rule as direct DB builtins: the `Response` and alias are projected without remembering an operation kind; both use the same optional-list-of-record shape and an absent or invalid descriptor is `T010`. `request` passes the immutable typed plan through unchanged; alias uniqueness and the 50-operation cap are checked by the append helper. `db_execute` accepts only `Request`; it does not accept bytes, maps, BatchRequest-like records, or the Rust SDK builder value. Opaque types are never generic entry values or documents. Only read, insert, count-only update and count-only delete batch operations are supported (update/delete: PROC-2c stage 1, see `shamir-lang-call-refs-addendum.md` section 4). `query_ref_field` is a checker-supported intrinsic, not a source-declarable type signature; it yields a compile-time typed marker only in the annotated-const-record/direct-read-equality-or-insert subset in the preceding table. Its source form is illustrated in the source block above.
 
 The language DB bridge is compiler-owned typed-plan lowering, not construction of a Rust SDK builder value or arbitrary raw BatchRequest maps/bytes. Native SDK `Batch` methods are `.query(alias, Query)` (not `.read`) and `.insert(alias, Insert)`; the compiler plan retains query operations in insertion order, permits at most 50 operations, and validates each appended alias as a unique ASCII identifier of 1–64 bytes (invalid or duplicate aliases raise kind 2). `batch_id` sets the request ID from the initial `0` to the trailing ASCII decimal-digit value of the supplied string (a string with no trailing digits reads as 0). The WASM runtime serializes the lowered typed builder representation as numeric MessagePack wire (`BatchRequest`/`BatchResponse`/DTOs keyed by unsigned integers and op slots; DVal documents use canonical `K(F)` BIN keys; returned rows are converted to language-visible field names through the guest dictionary). The oracle is native Rust builder construction followed by `to_msgpack` (numeric wire); direct raw-JSON construction is not an example or oracle. The direct `db_query`/`db_get` bridge remains the intentional exception: scalar/equality predicates use `QueryValue` for this WASM bridge.
+
+### Qualified funclib builtins
+
+A funclib function is called as `folder::name(args)` (`strings::lower(s)`; `null` is accepted as a folder although it is a keyword). The qualified form is the only form: there are no bare aliases, `len` and the other language primitives are unchanged, and a qualified name is not a value and never a literal table name (`T012`). The call is pure, so every entry kind and helper may use it.
+
+The compiler's checked-in signature table (`SCALAR_SIGNATURES`, `sem/check/builtins/scalar/signature.rs`) is the whole callable set. The canonical registry name is the stable identity; no numeric builtin ids exist.
+
+| Call | Arguments | Result |
+|---|---|---|
+| `strings::byte_length(s)` | `string` | `i64`, the UTF-8 byte length |
+| `strings::contains(s, needle)` | `string`, `string` | `bool` |
+| `strings::lower(s)` | `string` | `string`, at most 1 MiB |
+| `strings::repeat(s, n)` | `string`, `i64` | `string`, at most 1 MiB; negative `n` is kind 2 |
+
+Arguments are non-optional and never converted: a `T?` value must be unwrapped first (`unwrap` raises kind 2 on null). No enabled function takes a `bool`; the kind exists in the ABI and both checkers.
+
+Diagnostics: unknown folder or name `N001`; a registered name that is not enabled `N003`, with the reason from the ledger; wrong argument count `T004`; wrong argument type `T001` or `T002`; a qualified name that is not called `T004`.
+
+**Ledger.** `SCALAR_LEDGER` (`sem/check/builtins/scalar/ledger.rs`) lists every other registry name as staged or excluded with a reason. A host test fails on a registry name in neither table, on a listed name the registry lacks, on an enabled entry whose arity or purity flags differ, and on an impure or nondeterministic function that is not excluded. Staged: the other non-regex `strings`, `math`, the civil-calendar part of `datetime`, `null`, `arrays`, `cast`, non-regex `validate`, `encode`, `object`, most of `text`. Excluded: regular expressions, `datetime::now`/`age`, `gen`, `crypto`, `value_nav`, the `text` similarity functions.
+
+**ABI.** `shamir_host.scalar_call(name_ptr, name_len, args_ptr, args_len) -> i64` is imported only by a module that calls a qualified builtin; admission checks that exact signature.
+
+* Name: the canonical UTF-8 `folder/name`, at most 64 bytes.
+* Arguments: one MessagePack array, at most 1 MiB, with exactly the declared count of `str`, integer (any width that fits `i64`) or `bool` values, and no trailing bytes. The guest encodes it in the shared argument buffer; a longer list is the encoder's kind-3 error.
+* Result: `(ptr << 32) | len` of one MessagePack `str`, integer or `bool` written through `shamir_alloc`; never zero. The guest decodes it and checks its type (kind 3 on a mismatch).
+* Errors: a refusal by the host or by the function is `guest invalid argument: <name>: <code>`, the kind-2 form, with a funclib code (`arity`, `type_mismatch`, `out_of_range`, `decode_failed`, `unknown_function`) or `null_argument`. A name outside the allowlist is reported as `scalar_call: unknown_function`. Pointers or lengths outside the limits are a compute error prefixed `scalar_call:`.
+* Fuel: the host takes `100 + args_len` before reading the arguments and the result bound before running the function (`byte_length` 9, `contains` 1, `lower` twice the input length, `repeat` its exact output length); not enough fuel is the ordinary fuel-exhaustion failure.
+
+The host (`shamir-wasm-host`, `builtin/scalar_call/`) keeps its own allowlist over `static_builtin()` and checks name, lengths, encoding, arity, argument types, registry purity and the result type itself; it trusts nothing the compiler checked.
 
 ### Typed builder plan semantics
 
@@ -461,7 +492,7 @@ crates/wasm/shamir-lang/
 
 Compiler hard limits and lowerable options are the named `CompileLimits` fields below; all are `usize` except `compile_fuel: u64`. Hard ceilings are: `max_source_bytes=1048576`, `max_tokens=200000`, `max_ast_nodes=200000`, `max_ast_depth=128`, `max_type_depth=128`, `max_functions=256`, `max_locals_per_function=1024`, `max_parameters=32`, `max_record_fields=128`, `max_single_literal_bytes=65536`, `max_total_literal_bytes=4194304`, `max_static_bytes=4194304`, `max_output_bytes=8388608`, `max_runtime_bytes=65536`, `max_function_body_bytes=1048576`, `max_ir_nodes_per_function=500000`, `max_ir_nodes=200000`, `max_call_chain=64`, `compile_fuel=20000000`. The per-function IR-node cap is compiler `B001`; emitted operator cap is a separate admission limit (default 500,000). Compiler self-admission failures return `CompileError::Admission` without a stable diagnostic code; the host compile adapter renders them as `B002`. Apply source limits to all declarations, including dead code. Options are clamped to hard ceilings and must be positive in production; test builds may exercise zero rejection cases. Diagnostics are fixed at 64 items and 1,024 bytes/message, not options.
 
-Generated-module hard constraints (separate from source limits): at most 384 defined functions including ABI functions, 512 types, 4,096 locals, params+results <=33, 6 imports, 3 exports (memory is not a function), 2 globals; no tables, elements, or start; one active data segment; block depth <=256. Guard before allocation/codegen and retain the function-body bound. Runtime-free admission still rejects unsupported Wasm reference-type features; this scalar read-reference subset does not use Wasm reference types.
+Generated-module hard constraints (separate from source limits): at most 384 defined functions including ABI functions, 512 types, 4,096 locals, params+results <=33, 10 imports (`raise_error`, three direct DB operations, `db_execute`, `call_checked`, `scalar_call`, three dictionary imports), 3 exports (memory is not a function), 2 globals; no tables, elements, or start; one active data segment; block depth <=256. Guard before allocation/codegen and retain the function-body bound. Runtime-free admission still rejects unsupported Wasm reference-type features; this scalar read-reference subset does not use Wasm reference types.
 
 Runtime fixed caps: input/output 8 MiB; string/bin 1 MiB each; cumulative map-key bytes 64 KiB; containers, list entries, and map entries each 100,000; total cells 1,000,000; depth 32 including envelope. Guest memory max 1,024 pages (64 MiB), including static data. Wire parameter type depth is <=30 containers: the standard facade envelope carries every positional value twice (numeric key and the redundant `args` list), so the deepest placement is envelope (1) + `args` list (1) + value (<=30) = 32; the cap of 32 is never raised to absorb it. Result type depth <=32 (the result root is the only container level it adds). Admission's observed default caps are separately authoritative:
 
@@ -492,7 +523,7 @@ Admission feature profile allows MVP, mutable globals, saturating float conversi
 | functions / locals / parameters | `max_functions` / `max_locals_per_function` / `max_parameters` | before append |
 | record fields | `max_record_fields` | before AST/type allocation |
 | generated functions / types / locals | 384 / 512 / 4,096 | before emission |
-| params+results / imports / exports / globals | 33 / 6 / 3 / 2 | source validation/emission |
+| params+results / imports / exports / globals | 33 / 10 / 3 / 2 | source validation/emission |
 | block depth / tables / elements / start | 256 / 0 / 0 / absent | before emission/admission |
 | literals: single / total | 65,536 / 4 MiB | before growth/append |
 | static data / output / runtime code / body | 4 MiB / 8 MiB / 64 KiB / 1 MiB | before layout/write/emission |
@@ -521,6 +552,7 @@ Cumulative heap allocations never reset/free. Exact base addresses and minimum p
 | `P003` | syntax | malformed statement/expression |
 | `N001` | unresolved name | unknown local/function/field |
 | `N002` | duplicate binding | same-scope declaration |
+| `N003` | builtin not enabled | registered funclib name outside the signature table |
 | `T001` | type mismatch | expression/argument/return |
 | `T002` | conversion | unsupported cast |
 | `T003` | operation | invalid operator/type |

@@ -387,6 +387,22 @@ fn check_inst_kinds(
             }
         }
 
+        InstKind::ScalarCall { name, args, result } => {
+            want(kind(*name), ValueKind::I32, String::from("name operand"))?;
+            want(
+                kind(*args),
+                ValueKind::I32,
+                String::from("arguments operand"),
+            )?;
+            if *result >= module.type_nodes.len() as u32 {
+                return Err(out_of_range(
+                    function_index,
+                    block_index,
+                    inst_id,
+                    String::from("scalar-call result type node"),
+                ));
+            }
+        }
         InstKind::DbCall { table, arg, .. } => {
             want(kind(*table), ValueKind::I32, String::from("table operand"))?;
             want(kind(*arg), ValueKind::I32, String::from("argument operand"))?;
@@ -576,7 +592,7 @@ pub(crate) fn verify_terminator(
             }
         }
         Terminator::Branch(_) => {}
-        Terminator::BranchIf { cond, .. } => {
+        Terminator::BranchIf { cond, .. } | Terminator::LoopTest { cond, .. } => {
             let observed = check_operand(*cond, "branch cond")?;
             if observed != ValueKind::I32 {
                 return Err(kind_error(

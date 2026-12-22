@@ -125,7 +125,8 @@ pub(crate) struct WrapperInputs<'a> {
 /// through their generated structural projection helper when the lowering
 /// produced type nodes (finding 15); hand-built IR without nodes keeps the
 /// old pass-through — the result is boxed back into the context scratch cell
-/// and encoded.
+/// and encoded. A cell argument reaches the entry as a heap copy: the decoder
+/// cell window it was decoded into is rewritten by every later host reply.
 ///
 /// Locals: 0/1 are the wrapper params, 2 `memory_bytes`, 3 scratch, 4
 /// context, 5 output pointer, then one i32 per entry parameter, then the
@@ -679,18 +680,24 @@ pub(crate) fn emit_scalar_wrapper(inputs: WrapperInputs) -> Result<Function, Emi
                 // structural deep projection against the static type node
                 // when the lowering produced one (finding 15); hand-built
                 // IR without nodes keeps the pass-through
-                match param_helper.get(slot).copied().flatten() {
-                    Some(helper) => {
-                        function.instruction(&Instruction::LocalGet(cell));
-                        function.instruction(&Instruction::Call(helper));
-                        function.instruction(&Instruction::LocalSet(cell));
-                        function.instruction(&Instruction::LocalGet(cell));
-                    }
-                    // string/bytes/list/record/DynamicMap pass-through
-                    None => {
-                        function.instruction(&Instruction::LocalGet(cell));
-                    }
+                if let Some(helper) = param_helper.get(slot).copied().flatten() {
+                    function.instruction(&Instruction::LocalGet(cell));
+                    function.instruction(&Instruction::Call(helper));
+                    function.instruction(&Instruction::LocalSet(cell));
                 }
+                // strings, bytes and optional scalars still point into the
+                // decoder window: hand the entry an owned 16-byte copy
+                // (`vcell` is dead after the envelope scan)
+                function.instruction(&Instruction::I32Const(16));
+                function.instruction(&Instruction::Call(alloc_index));
+                function.instruction(&Instruction::LocalTee(vcell));
+                function.instruction(&Instruction::LocalGet(cell));
+                function.instruction(&Instruction::I32Const(16));
+                function.instruction(&Instruction::MemoryCopy {
+                    src_mem: 0,
+                    dst_mem: 0,
+                });
+                function.instruction(&Instruction::LocalGet(vcell));
             }
             ParamProjection::I32 => {
                 // decoded MessagePack ints are I64-tagged

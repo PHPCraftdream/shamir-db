@@ -64,6 +64,11 @@ pub enum ExprKind {
         target: ExprId,
         arguments: Vec<ExprId>,
     },
+    /// `folder::name`, a funclib builtin; valid only as a call target.
+    Qualified {
+        folder: String,
+        name: String,
+    },
     Field {
         target: ExprId,
         name: String,

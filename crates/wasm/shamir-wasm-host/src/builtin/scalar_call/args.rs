@@ -1,0 +1,108 @@
+//! Strict reader of the argument array: scalars only, the exact count and
+//! kinds, no trailing bytes. Nothing is allocated from a declared length
+//! before the bytes behind it are present.
+
+use shamir_types::types::value::QueryValue;
+
+use super::allowlist::ScalarKind;
+
+/// Decodes the MessagePack argument array; the error is a stable code.
+pub(crate) fn decode_args(
+    bytes: &[u8],
+    params: &[ScalarKind],
+) -> Result<Vec<QueryValue>, &'static str> {
+    let mut reader = Reader { rest: bytes };
+    if reader.array_len()? != params.len() as u64 {
+        return Err("arity");
+    }
+    let mut args = Vec::with_capacity(params.len());
+    for &kind in params {
+        args.push(reader.value(kind)?);
+    }
+    if !reader.rest.is_empty() {
+        return Err("decode_failed");
+    }
+    Ok(args)
+}
+
+struct Reader<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, count: u64) -> Result<&'a [u8], &'static str> {
+        let count = usize::try_from(count).map_err(|_| "decode_failed")?;
+        if count > self.rest.len() {
+            return Err("decode_failed");
+        }
+        let (head, tail) = self.rest.split_at(count);
+        self.rest = tail;
+        Ok(head)
+    }
+
+    /// Big-endian unsigned integer of `width` bytes (at most 8).
+    fn uint(&mut self, width: u64) -> Result<u64, &'static str> {
+        Ok(self
+            .take(width)?
+            .iter()
+            .fold(0, |value, byte| (value << 8) | u64::from(*byte)))
+    }
+
+    fn marker(&mut self) -> Result<u8, &'static str> {
+        self.take(1)?.first().copied().ok_or("decode_failed")
+    }
+
+    fn array_len(&mut self) -> Result<u64, &'static str> {
+        match self.marker()? {
+            marker @ 0x90..=0x9f => Ok(u64::from(marker & 0x0f)),
+            0xdc => self.uint(2),
+            0xdd => self.uint(4),
+            _ => Err("decode_failed"),
+        }
+    }
+
+    fn value(&mut self, kind: ScalarKind) -> Result<QueryValue, &'static str> {
+        let marker = self.marker()?;
+        if marker == 0xc0 {
+            return Err("null_argument");
+        }
+        match kind {
+            ScalarKind::Str => self.string(marker),
+            ScalarKind::Int => self.integer(marker),
+            ScalarKind::Bool => match marker {
+                0xc2 => Ok(QueryValue::Bool(false)),
+                0xc3 => Ok(QueryValue::Bool(true)),
+                _ => Err("type_mismatch"),
+            },
+        }
+    }
+
+    fn string(&mut self, marker: u8) -> Result<QueryValue, &'static str> {
+        let length = match marker {
+            0xa0..=0xbf => u64::from(marker & 0x1f),
+            0xd9 => self.uint(1)?,
+            0xda => self.uint(2)?,
+            0xdb => self.uint(4)?,
+            _ => return Err("type_mismatch"),
+        };
+        let text = std::str::from_utf8(self.take(length)?).map_err(|_| "decode_failed")?;
+        Ok(QueryValue::Str(text.to_owned()))
+    }
+
+    fn integer(&mut self, marker: u8) -> Result<QueryValue, &'static str> {
+        let value = match marker {
+            0x00..=0x7f => i64::from(marker),
+            0xe0..=0xff => i64::from(marker as i8),
+            0xcc..=0xcf => {
+                let width = 1u64 << (marker - 0xcc);
+                i64::try_from(self.uint(width)?).map_err(|_| "out_of_range")?
+            }
+            0xd0 => i64::from(self.uint(1)? as u8 as i8),
+            0xd1 => i64::from(self.uint(2)? as u16 as i16),
+            0xd2 => i64::from(self.uint(4)? as u32 as i32),
+            0xd3 => self.uint(8)? as i64,
+            _ => return Err("type_mismatch"),
+        };
+        Ok(QueryValue::Int(value))
+    }
+}

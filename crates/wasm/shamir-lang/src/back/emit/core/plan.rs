@@ -69,6 +69,8 @@ pub(crate) struct EmissionPlan {
     /// Type index per user function, in IR order.
     pub user_type_indices: Vec<u32>,
     pub checked_call_index: Option<u32>,
+    /// Qualified-builtin helper (`None` when no builtin is called).
+    pub scalar_call_index: Option<u32>,
     /// Stage-2 database operation helpers.
     pub db_helpers: Vec<(DbOp, u32)>,
 
@@ -241,6 +243,7 @@ pub(crate) fn emit_runtime_module_with_key_mode(
         db_projection_functions: Vec::new(),
         db_call_functions: Vec::new(),
         checked_call_functions: Vec::new(),
+        scalar_call_functions: Vec::new(),
     };
     let (bytes, code_len) = assemble(&image)?;
     if code_len > CODE_BUDGET_BYTES {

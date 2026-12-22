@@ -7,7 +7,7 @@
 //!   friends) cannot traverse `WasmFunction::call`, which serializes
 //!   `Params` through `QueryValue::to_bytes`; only classes reachable from a
 //!   `QueryValue` encoding are executed here. The raw-byte vectors and the
-//!   second-call guard are executed against the guest in `raw/codec_tests.rs`
+//!   second-call guard are executed against the guest in `codec_tests.rs`
 //!   through the raw wasmtime harness; here they remain asserted as inventory.
 //! - Each `WasmFunction::call` runs on a FRESH Store, so the emitted
 //!   second-call `call_state` guard can never fire through this API; each
@@ -191,7 +191,7 @@ async fn shamir_lang_runtime_rejects_over_cap_values_via_params_encoding() {
 fn shamir_lang_rejection_vector_inventory_is_complete() {
     // Byte-level classes that `WasmFunction::call` cannot inject (see the
     // module doc) stay asserted as vector inventory here; they are executed
-    // against the guest in `raw/codec_tests.rs`.
+    // against the guest in `codec_tests.rs`.
     let vectors = codec_vectors();
     for vector in &vectors {
         match &vector.expectation {
@@ -239,7 +239,7 @@ fn shamir_lang_rejection_vector_inventory_is_complete() {
 async fn shamir_lang_runtime_each_call_runs_on_a_fresh_store_and_succeeds() {
     // Honest framing: `WasmFunction::call` builds a fresh Store per call, so
     // the emitted second-call `call_state` guard can never fire through this
-    // API — the guard itself is executed in `raw/codec_tests.rs`. Here each
+    // API — the guard itself is executed in `codec_tests.rs`. Here each
     // call on the same instance is a fresh instance store with the monotonic
     // allocator, so both succeed.
     let function = runtime_function().await;
