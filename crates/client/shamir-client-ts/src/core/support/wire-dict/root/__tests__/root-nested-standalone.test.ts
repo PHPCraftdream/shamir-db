@@ -181,8 +181,9 @@ const RETIRED_BARE_QUERY_RECORD_ROWS: ReadonlyArray<{ name: string; type: string
 /**
  * The session-envelope merge: the four positional session-envelope vectors
  * (`RequestEnvelope`/`ResponseEnvelope`/`ErrorEnvelope`/`PushEnvelope` —
- * none is a slice type) ride the positional session-envelope codec control
- * of `__tests__/session-envelope.test.ts` (the SAME bytes mirrored from
+ * none is a slice type) ride the positional session-frame codec control
+ * of `src/session-wire-tests/legacy-envelope.test.ts`
+ * (the SAME bytes mirrored from
  * `net/shamir-connect/test-vectors/numeric_session_envelopes.json`).
  * Explicit and count-checked exactly like the C4m inventory above.
  */
@@ -630,7 +631,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // rows), the family==type rows of the adapter-owned `DeliverMode`,
     // `ForEachOp` and `SubscribeOp`, the wn8 typed reply `QueryRecord` rows
     // (all through the vectors.test adapter control) and the positional
-    // `session-envelope` rows (through session-envelope.test.ts). No accept
+    // `session-envelope` rows (through the session-wire legacy-envelope
+    // test). No accept
     // vector has any other family (asserted in the sibling test above), so
     // the union below is exhaustive. The `replication` family (the exact three
     // `ReplicatedEvent` accepts) rides the standalone table directly.

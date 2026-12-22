@@ -2,12 +2,12 @@
  * Unit tests for `ShamirClient.connectLocal` — the local-IPC (Unix domain
  * socket / Windows Named Pipe, spec TRANSPORT_UNIX.md) connect path.
  *
- * No live server, no real crypto, no real `net.Socket` — drives a real
+ * No live server, no real `net.Socket` — drives a real
  * `ShamirClient.connectLocal` against a `FakePlatform` whose
- * `openIpcSocket` resolves to a `FakeSocket` (mirrors the deterministic
- * crypto harness in `protocol.test.ts`, duplicated here rather than
- * shared — matches this codebase's existing per-file FakeSocket
- * convention, see `client.test.ts`).
+ * `openIpcSocket` resolves to a `FakeSocket` with real SHA-256 / Ed25519
+ * crypto. The scripted peer completes the SCRAM handshake AND the mandatory
+ * activation exchange (challenge → confirm → grant), then answers one
+ * authenticated proof request frame so the test can pin its wire fields.
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
@@ -16,8 +16,21 @@ import { encode, decode } from '../../protocol/framing.js';
 import { serverChallenge } from '../../support/__tests__/challenge-fixtures.js';
 import { ShamirClient } from '../client.js';
 import type { ConnectLocalOptions } from '../../types/index.js';
-import { ARGON2_VERSION_13, TRANSPORT_KIND_UNIX, BINDING_MODE_NONE } from '../../protocol/scram.js';
+import { ARGON2_VERSION_13, TRANSPORT_KIND_UNIX, BINDING_MODE_NONE, SUPPORTED_VERSION } from '../../protocol/scram.js';
 import { buildAuthMessage } from '../../protocol/scram.js';
+import {
+  decodeActivationConfirmFrame,
+  encodeActivationChallengeFrame,
+  encodeActivationGrantFrame,
+} from '../../../session-wire/activation.js';
+import {
+  decodeProofRequestFrame,
+  SessionHandle,
+} from '../../../session-wire/proof.js';
+import { encodeSessionResponseFrame } from '../../../session-wire/session.js';
+import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
+import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
+import { waitFor } from '../../../session-wire-tests/session-peer.js';
 import { openIpcSocket } from '../../../platform/node.js';
 import * as ed from '@noble/ed25519';
 import { sha512 } from '@noble/hashes/sha512';
@@ -60,6 +73,8 @@ afterEach(async () => {
 
 class FakeSocket implements Socket {
   sent: Uint8Array[] = [];
+  /** Scripted-peer hook, called after recording each send. */
+  onSend: (body: Uint8Array) => void = () => undefined;
   private messageHandler: (_data: Uint8Array) => void = () => {};
   closeHandler: (_err?: Error) => void = () => {};
   private pending: Uint8Array[] = [];
@@ -69,6 +84,8 @@ class FakeSocket implements Socket {
   send(data: Uint8Array): void {
     if (this._closed) throw new Error('connection closed');
     this.sent.push(data);
+    const body = data.slice(4);
+    this.onSend(body);
   }
   onMessage(h: (data: Uint8Array) => void): void {
     this.messageHandler = h;
@@ -308,36 +325,89 @@ describe('ShamirClient.connectLocal', () => {
         // OK_DICTIONARIES_HINTED = 10): resumption_ticket?,
         // resumption_expires_at_ns?, server_query_version,
         // rotation_in_progress?, kdf_upgrade_required?, dictionaries.
-        // FK1-D §4: the numeric dictionary is delivered at EVERY
-        // authorization — the fixture delivers one complete 'main' snapshot.
         null,
         null,
         2,
         null,
         false,
-        [{
-          0: 'app_db',
-          1: 'main',
-          2: new Uint8Array([
-            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
-            0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-          ]),
-          3: 2,
-          4: true,
-          5: [[1, 'alpha'], [2, 'beta']],
-        }],
+        [],
       ]),
     );
+
+    // ── mandatory activation exchange ────────────────────────────────────
+    const ACTIVATION_CHALLENGE = new Uint8Array(32).fill(0x77);
+    const HANDLE_BYTES = new Uint8Array(32).fill(0x22);
+    const GENERATION_NONCE = new Uint8Array(32).fill(0x33);
+    const CONNECTION_NONCE = new Uint8Array(32).fill(0x44);
+    const grantHandle = SessionHandle.fromBytes(HANDLE_BYTES);
+    // The grant (re)delivers the per-repo dictionary snapshot the session
+    // cache is filled from (auth_ok no longer feeds the request session).
+    const grantDictionaries = [{
+      database: 'app_db',
+      repo: 'main',
+      incarnation: new Uint8Array([
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+      ]),
+      watermark: 2n,
+      complete: true,
+      entries: [[1n, 'alpha'], [2n, 'beta']] as [bigint, string][],
+    }];
+    socket.pushFrame(encodeActivationChallengeFrame({
+      challenge: {
+        challenge: ACTIVATION_CHALLENGE,
+        expiresAtNs: BigInt(Date.now()) * 1_000_000n + 3600n * 1_000_000_000n,
+      },
+      sessionIdentity: sessionId,
+    }));
+    let confirmSeen: unknown = undefined;
+    socket.onSend = (body: Uint8Array): void => {
+      // The only client frame after auth_ok is the activation confirm; the
+      // peer answers it with the signed-equivalent session grant. Requests
+      // (proof frames) arrive later and are inspected directly.
+      let confirm;
+      try {
+        confirm = decodeActivationConfirmFrame(body);
+      } catch {
+        return; // not a confirm frame (e.g. a proof request) — ignore
+      }
+      // Pin the confirm's echoed challenge and 32-byte MAC shape.
+      expect(confirm.challenge).toEqual(ACTIVATION_CHALLENGE);
+      expect(confirm.mac).toHaveLength(32);
+      confirmSeen = confirm;
+      // The next client frame after the grant will be a proof request.
+      socket.onSend = (): void => undefined;
+      socket.pushFrame(encodeActivationGrantFrame({
+        session: {
+          internalIdentity: sessionId,
+          handle: grantHandle,
+          generation: 0n,
+          generationNonce: GENERATION_NONCE,
+          connectionNonce: CONNECTION_NONCE,
+          expiresAtNs: BigInt(Date.now()) * 1_000_000n + 3600n * 1_000_000_000n,
+          serverQueryVersion: 2,
+          dictionaries: grantDictionaries,
+        },
+      }));
+    };
 
     const client = await ShamirClient.connectLocal(platform, opts);
     openedClients.push(client);
 
+    // The confirm frame was really produced and echoed the fixture challenge.
+    expect(confirmSeen).toBeDefined();
+
     expect(client.sessionId()).toEqual(sessionId);
     expect(client.serverPubKeyPin()).toEqual(serverPubKey);
+    // Internal identity (activation) vs opaque session handle distinction.
+    expect(client.sessionHandle().bytes()).toEqual(HANDLE_BYTES);
+    expect(client.sessionHandle().bytes()).not.toEqual(sessionId);
+    expect(client.generation()).toBe(0n);
+    expect(client.serverQueryVersion()).toBe(2);
 
-    // FK1-D §4: the delivered snapshot fills the session's dictionary cache
-    // (name ↔ id both directions, exact Inc) — the numeric insert path can
-    // lower 'alpha'/'beta' and auto-attach ['main', Inc].
+    // FK1-D §4: the GRANT-delivered snapshot fills the session's dictionary
+    // cache (name ↔ id both directions, exact Inc) — the numeric insert path
+    // can lower 'alpha'/'beta' and auto-attach ['main', Inc].
     expect(client.dictionaries.incarnationOf('app_db', 'main')).toEqual(
       new Uint8Array([
         0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
@@ -350,10 +420,34 @@ describe('ShamirClient.connectLocal', () => {
     expect(map?.getId('beta')).toBe(2n);
     expect(map?.getName(2n)).toBe('beta');
 
-    // The auth_init frame sent over the fake socket must carry
+    // The auth_init frame sent over the fake socket must be the POSITIONAL
+    // 4-array `[user, client_nonce, binding_mode, version]`, with
     // binding_mode = BINDING_MODE_NONE (0), not the WS default.
-    const initPayload = socket.sent[0].subarray(4);
-    const initDecoded = decode(initPayload) as { binding_mode: number };
-    expect(initDecoded.binding_mode).toBe(BINDING_MODE_NONE);
+    expect(socket.sent.length).toBeGreaterThanOrEqual(3);
+    const initDecoded = decode(socket.sent[0].subarray(4)) as unknown[];
+    expect(Array.isArray(initDecoded)).toBe(true);
+    expect(initDecoded).toHaveLength(4);
+    expect(initDecoded[0]).toBe(USERNAME.normalize('NFC'));
+    expect(initDecoded[1] as Uint8Array).toHaveLength(32);
+    expect(initDecoded[2]).toBe(BINDING_MODE_NONE);
+    expect(initDecoded[3]).toBe(SUPPORTED_VERSION);
+
+    // ── the first client request arrives as an authenticated proof frame ──
+    // Send order: auth_init, client proof, activation confirm, request.
+    const pending = client.ping();
+    await waitFor(() => socket.sent.length >= 4, 2000, 'proof request frame');
+    const proof = decodeProofRequestFrame(socket.sent[3].subarray(4));
+    expect(proof.envelope.handleDigest).toEqual(grantHandle.digest(platform));
+    expect(proof.envelope.generation).toBe(0n);
+    expect(proof.envelope.connectionNonce).toEqual(CONNECTION_NONCE);
+    expect(proof.envelope.generationNonce).toEqual(GENERATION_NONCE);
+    expect(proof.envelope.sequence).toBe(0n);
+    expect(proof.envelope.requestId).toBe(1);
+    expect(decodeDbRequest(proof.envelope.body)['op']).toBe('ping');
+    socket.pushFrame(encodeSessionResponseFrame({
+      requestId: proof.envelope.requestId,
+      res: encodeDbResponse({ kind: 'pong' }),
+    }));
+    await expect(pending).resolves.toEqual({ kind: 'pong' });
   });
 });

@@ -23,7 +23,7 @@ import * as path from 'node:path';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
 import type { ShamirClient } from '../../../index.js';
-import { connectLocal, ddl, write, Query, Batch } from '../../../index.js';
+import { connectLocal, reconnectLocal, ddl, write, Query, Batch } from '../../../index.js';
 import {
   SERVER_BIN,
   SERVER_AVAILABLE,
@@ -224,10 +224,6 @@ describe.skipIf(!SERVER_AVAILABLE)(
       expect(client!.serverPubKeyPin().some((b) => b !== 0)).toBe(true);
     });
 
-    it('server issues a resumption ticket over the unix transport', () => {
-      expect(client!.resumptionTicket()).toBeDefined();
-    });
-
     it('ping / create db / create table / write + read round-trip', async () => {
       const c = client!;
 
@@ -255,5 +251,29 @@ describe.skipIf(!SERVER_AVAILABLE)(
       expect(rd!.records[0].sku).toBe('X1');
       expect(rd!.records[0].qty).toBe(42);
     });
+
+    // LAST: the reconnect consumes `client`'s handle server-side, so no
+    // earlier test may run against the stale session afterwards.
+    it('reconnectLocal over the unix transport keeps the identity and bumps the generation', async () => {
+      const handle = client!.sessionHandle();
+      const holder = client!.holderSigner();
+      const generationBefore = client!.generation();
+      const identityBefore = client!.sessionId();
+
+      const reconnected = await reconnectLocal({
+        addr: server!.addr,
+        handle,
+        holder,
+      });
+      try {
+        expect(await reconnected.ping()).toBeDefined();
+        // Same activation identity, fresh handle, generation incremented.
+        expect(Buffer.from(reconnected.sessionId()).equals(Buffer.from(identityBefore))).toBe(true);
+        expect(reconnected.generation()).toBe(generationBefore + 1n);
+        expect(reconnected.sessionHandle().toWireString()).not.toBe(handle.toWireString());
+      } finally {
+        try { await reconnected.close(); } catch { /* ok */ }
+      }
+    }, 30_000);
   },
 );

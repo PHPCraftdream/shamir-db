@@ -59,7 +59,14 @@ interface AuthInit {
 /** Decode the first sent frame (length prefix stripped) as auth_init. */
 function readAuthInit(socket: FakeSocket): AuthInit {
   const frame = socket.sent[0];
-  return decode(frame.subarray(4)) as AuthInit;
+  // auth_init is a positional 4-element array: [user, nonce, binding_mode, version].
+  const arr = decode(frame.subarray(4)) as unknown[];
+  return {
+    user: arr[0] as string,
+    client_nonce: arr[1] as Uint8Array,
+    binding_mode: arr[2] as number,
+    version: arr[3] as number,
+  };
 }
 
 /** Run a handshake just far enough to capture auth_init, then abort it. */

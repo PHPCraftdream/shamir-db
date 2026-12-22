@@ -145,7 +145,7 @@ if (st.server_error === 'schema_migration_identity_mismatch') {
 
 A transport error, timeout or close **after an apply was sent** throws a
 typed error with `error.code === 'unknown_outcome'` and an `error.attempt`
-token. The client does **not** resend — no reconnect, resume or
+token. The client does **not** resend — no reconnect, retry or
 "retryable"-flag path can re-send an apply. Ask the server what happened:
 
 ```ts
@@ -154,7 +154,7 @@ try {
 } catch (e) {
   if (e instanceof MigrationError && e.code === 'unknown_outcome' && e.attempt) {
     // The old client may be closed. Obtain a fresh, authenticated client
-    // through the app's usual connect/resume path, build a new
+    // through the app's usual connect/reconnect path, build a new
     // ApplicationMigrationClient over the SAME target and SAME set, then
     // reconcile.
     const reconnectedClient = await app.connectOrResume();

@@ -18,25 +18,24 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { Socket, Platform } from '../../core/support/platform.js';
 import { encode } from '../../core/protocol/framing.js';
-import { WsFramer } from '../../core/protocol/framing.js';
-import { ShamirClient } from '../../core/client/client.js';
 import { StrictReader, type WireValue } from '../../core/support/wire-dict/primitives/reader.js';
 import { WireWriter } from '../../core/support/wire-dict/primitives/writer.js';
 import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 import { decodeDbResponse } from '../../core/support/wire-dict/root/response.js';
-import { decodeRequestEnvelope } from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import { decodeProofRequestFrame } from '../../session-wire/proof.js';
 import {
-  mockSessionEnvelope,
-  numericResponseEnvelope,
-} from '../../core/support/wire-dict/__tests__/numeric-envelope.js';
+  openFakeSessionClient,
+  waitFor,
+  type FakePeerSocket,
+} from '../../session-wire-tests/session-peer.js';
+import { numericResponseEnvelope } from '../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import { Batch } from '../../core/builders/write/batch.js';
 import { subscribe, unsubscribeOp } from '../../core/builders/stream/subscribe.js';
 import { Query } from '../../core/builders/read/query.js';
 import { filter } from '../../core/builders/read/filter.js';
 import { insert, update, upsert, del } from '../../core/builders/write/write.js';
-import { DictionaryCache, type DictionarySnapshot } from '../../core/support/dictionary/dictionary-cache.js';
+import { type DictionarySnapshot } from '../../core/support/dictionary/dictionary-cache.js';
 import { BATCH_OP_DISCRIMINATOR_KEYS, numericRequestForm } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant-dial.js';
 import { encodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 
@@ -107,114 +106,65 @@ function grantActive(sub: bigint): WireValue {
   return { entries: [{ key: 9, value: { entries: [{ key: 0, value: true }, { key: 1, value: 1n }, { key: 2, value: sub }] } }] };
 }
 
-// ─── native fake socket (public ShamirClient path) ───────────────────────────
+// ─── native fake session client (public ShamirClient reconnect path) ────────
 
-class FakeSocket implements Socket {
-  sent: Uint8Array[] = [];
-  messageHandler: ((data: Uint8Array) => void) = () => {};
-  closeHandler: ((err?: Error) => void) = () => {};
-  private _closed = false;
-  send(data: Uint8Array): void { if (this._closed) throw new Error('connection closed'); this.sent.push(data); }
-  onMessage(handler: (data: Uint8Array) => void): void { this.messageHandler = handler; }
-  onClose(handler: (err?: Error) => void): void { this.closeHandler = handler; }
-  close(): Promise<void> { this._closed = true; this.closeHandler(); return Promise.resolve(); }
-  pushFrame(body: Uint8Array): void {
-    const buf = new Uint8Array(4 + body.length);
-    const len = body.length >>> 0;
-    buf[0] = (len >>> 24) & 0xff; buf[1] = (len >>> 16) & 0xff;
-    buf[2] = (len >>> 8) & 0xff; buf[3] = len & 0xff;
-    buf.set(body, 4);
-    this.messageHandler(buf);
-  }
-}
-
-function fakePlatform(): Platform {
-  return {
-    hmacSha256: (_k, _d) => new Uint8Array(32),
-    sha256: (_d) => new Uint8Array(32),
-    randomBytes: (n) => new Uint8Array(n),
-    timingSafeEqual: (a, b) => {
-      if (a.length !== b.length) return false;
-      let diff = 0;
-      for (let i = 0; i < a.length; i++) diff |= (a[i] as number) ^ (b[i] as number);
-      return diff === 0;
-    },
-    argon2id: async () => new Uint8Array(32),
-    openSocket: async () => { throw new Error('not used'); },
-  };
-}
-
-type ClientCtor = new (
-  platform: Platform,
-  framer: WsFramer,
-  sessionId: Uint8Array,
-  serverPubKey: Uint8Array,
-  expiresAtNs: bigint,
-  resumptionTicket?: Uint8Array,
-  resumptionExpiresAtNs?: bigint,
-  serverQueryVersion?: number,
-  requestTimeoutMs?: number,
-  normalizedUser?: string,
-  channelBinding?: unknown,
-  trustedPin?: Uint8Array,
-  dictionaries?: DictionaryCache,
-) => ShamirClient;
-
-/** The delivered dictionary a real auth_ok would have carried for
+/** The delivered dictionaries a real grant would have carried for
  * ('app','main'): FK1-D §4 — INSERT rows lower to id-keyed msgpack through
- * it, so an INSERT fixture must seed it (a bare `new ShamirClient` has no
- * delivery channel). */
-function deliveredDictionaries(entries: readonly [bigint, string][]): DictionaryCache {
-  const cache = new DictionaryCache();
+ * them, so an INSERT fixture must seed the grant (a client bootstrapped
+ * without a delivery channel has none). */
+function deliveredDictionaries(entries: readonly [bigint, string][]): DictionarySnapshot[] {
   const snapshot: DictionarySnapshot = {
     database: 'app', repo: 'main',
     incarnation: new Uint8Array(16),
     watermark: BigInt(entries.length), complete: true,
     entries: [...entries],
   };
-  cache.applySnapshots([snapshot]);
-  return cache;
+  return [snapshot];
 }
 
-function buildClient(socket: FakeSocket, dictionaries?: DictionaryCache): ShamirClient {
-  const framer = new WsFramer(socket);
-  const Ctor = ShamirClient as unknown as ClientCtor;
-  return new Ctor(
-    fakePlatform(), framer, new Uint8Array(32), new Uint8Array(32), BigInt(0),
-    undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-    dictionaries,
+/** Boot a real client through the reconnect flow over the scripted peer.
+ * Request timeouts are disabled so slow claim→sign→send chains never flake. */
+function buildClient(dictionaries?: DictionarySnapshot[]) {
+  return openFakeSessionClient({
+    requestTimeoutMs: 0,
+    ...(dictionaries !== undefined ? { dictionaries } : {}),
+  });
+}
+
+/** The proof request frames sent AFTER the two reconnect handshake frames. */
+function requestFrames(socket: FakePeerSocket) {
+  return socket.bodySent.slice(2).map(decodeProofRequestFrame);
+}
+
+/** Wait until at least `n` request proof frames are on the wire (the claim→
+ * sign→send chain is asynchronous). */
+async function awaitRequests(socket: FakePeerSocket, n: number): Promise<void> {
+  await waitFor(
+    () => requestFrames(socket).length >= n,
+    2000,
+    `${n} request frame(s)`,
   );
 }
 
-/**
- * The last frame the client handed to `Socket.send` — EXACTLY as
- * production writes it (`WsFramer.send`, core/protocol/framing.ts:271-280):
- * a 4-byte big-endian length prefix + the msgpack envelope body
- * `{ sid, rid, req }`. Fails naming the frames seen when the client sent
- * nothing (sends are synchronous inside `execute`/`runLive`, so an empty
- * `sent` means the encode refused the request).
- */
-function sentFrame(socket: FakeSocket): Uint8Array {
-  const frame = socket.sent[socket.sent.length - 1];
+/** Split the LAST request proof frame and return `{rid, req}`. Fails naming
+ * the frames seen when the client sent nothing (an empty list means the
+ * encode refused the request before anything left the client). */
+function lastRequest(socket: FakePeerSocket): { rid: number; req: Uint8Array } {
+  const frames = requestFrames(socket);
+  const frame = frames[frames.length - 1];
   if (frame === undefined) {
     throw new Error(
-      `no frame was sent (frames seen: ${String(socket.sent.length)})`,
+      `no request frame was sent (request frames seen: ${String(frames.length)})`,
     );
   }
-  return frame;
-}
-
-/** Split the last sent frame as production wrote it and return `{rid, req}`. */
-function lastRequest(socket: FakeSocket): { rid: number; req: Uint8Array } {
-  const envelope = decodeRequestEnvelope(sentFrame(socket).subarray(4));
-  const rid = envelope.requestId;
+  const rid = frame.envelope.requestId;
   if (typeof rid !== 'number' || !Number.isSafeInteger(rid) || rid < 0) {
     throw new Error(`sent frame envelope carries no numeric rid: ${String(rid)}`);
   }
-  return { rid, req: envelope.req };
+  return { rid, req: frame.envelope.body };
 }
 
-function reply(socket: FakeSocket, rid: number, res: Uint8Array): void {
+function reply(socket: FakePeerSocket, rid: number, res: Uint8Array): void {
   socket.pushFrame(numericResponseEnvelope(rid, res));
 }
 
@@ -254,12 +204,11 @@ describe('native numeric-only client (public ShamirClient path)', () => {
   it('every_session_request_uses_the_numeric_root_adapters', async () => {
     // OLD behavior (guard): named bytes, generic named decode, handle from
     // the strict named grant reader.
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const db = client.db('app');
     const batch = liveBatch(db, 'a');
     const pending = db.runLive(batch);
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const { rid, req } = lastRequest(socket);
     const decoded = decodeDbRequest(req) as Record<string, unknown>;
     expect(decoded.op).toBe('execute');
@@ -270,10 +219,9 @@ describe('native numeric-only client (public ShamirClient path)', () => {
   });
 
   it('execute_uses_numeric_root_encoding_by_construction', async () => {
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const pending = client.execute('app', { id: 1, queries: { r: { from: 'users' } } });
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const { rid, req } = lastRequest(socket);
     // Numeric root adapters round-trip the SAME request value.
     const decoded = decodeDbRequest(req) as Record<string, unknown>;
@@ -291,11 +239,10 @@ describe('native numeric-only client (public ShamirClient path)', () => {
   });
 
   it('a_named_reply_to_a_numeric_request_is_refused_fail_closed: legacy named grant never negotiates', async () => {
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const db = client.db('app');
     const pending = db.runLive(liveBatch(db, 'a'));
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const { rid } = lastRequest(socket);
     // A default-off server answers with the legacy NAMED batch + named grant.
     reply(socket, rid, encode({
@@ -314,12 +261,11 @@ describe('native numeric-only client (public ShamirClient path)', () => {
   it('granted_and_cap_refused_in_one_reply: only the granted alias gets a handle', async () => {
     // OLD behavior: no numeric reply could be decoded at all (string `kind`
     // guard), so no handle could ever be claimed by the public path.
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const db = client.db('app');
     const batch = db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])).add('cap', subscribe([{ store: 'main', table: 'users' }]));
     const pending = db.runLive(batch);
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
       '0': resultSlot(vectorValue('subresultvalue-grant-active')),
@@ -344,15 +290,14 @@ describe('native numeric-only client (public ShamirClient path)', () => {
   it('exact_u64_ids_survive: sub above 2^53 and the u64::MAX unsubscribe echo', async () => {
     // OLD behavior: ids were read through the generic named decode and the
     // legacy grant reader with no width contract beyond safe numbers.
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const db = client.db('app');
     const big = 9007199254740993n; // 2^53 + 1
     const batch = db.batch()
       .add('big', subscribe([{ store: 'main', table: 'users' }]))
       .add('bye', unsubscribeOp(0xffff_ffff_ffff_ffffn));
     const pending = db.runLive(batch);
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
       '0': resultSlot(grantActive(big)),
@@ -373,14 +318,13 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     // The wire keys results by OpSlot now, so the lookalike rides a REAL
     // op slot (`x` is declared as a plain read) that carries NO grant
     // expectation — only subscribe slots are grant-checked.
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const db = client.db('app');
     const batch = db.batch()
       .add('a', subscribe([{ store: 'main', table: 'users' }]))
       .add('x', Query.from('users'));
     const pending = db.runLive(batch);
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
       '0': resultSlot(vectorValue('subresultvalue-grant-active')),
@@ -396,14 +340,13 @@ describe('native numeric-only client (public ShamirClient path)', () => {
   });
 
   it('a_nested_alias_inherits_nothing_from_the_top_level_expectations', async () => {
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const db = client.db('app');
     const batch = db.batch()
       .add('a', subscribe([{ store: 'main', table: 'users' }]))
       .add('n', { batch: { id: 2, queries: { inner: subscribe([{ store: 'main', table: 'users' }]) } } });
     const pending = db.runLive(batch);
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
       '0': resultSlot(vectorValue('subresultvalue-grant-active')),
@@ -420,19 +363,15 @@ describe('native numeric-only client (public ShamirClient path)', () => {
   });
 
   it('two_pending_rids_with_different_expectations_interleave: each rid is checked against its own request', async () => {
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     // `events` is SubscriptionSource member 2 — the Rust serializer writes
     // it on every source, so the raw literal must carry the builder default.
     const first = client.execute('app', { id: 1, queries: { a: { subscribe: [{ table: 'users', events: 'all' }] } } });
     const second = client.execute('app', { id: 2, queries: { u: { unsubscribe: 7 } } });
-    await Promise.resolve();
-    const frames = socket.sent.map((bytes) =>
-      // Strip the 4-byte length prefix `WsFramer.send` prepends.
-      decodeRequestEnvelope(bytes.subarray(4)),
-    );
-    const ridSubscribe = frames[0]?.requestId as number;
-    const ridUnsub = frames[1]?.requestId as number;
+    await awaitRequests(socket, 2);
+    const frames = requestFrames(socket);
+    const ridSubscribe = frames[0]?.envelope.requestId as number;
+    const ridUnsub = frames[1]?.envelope.requestId as number;
     expect(ridUnsub).not.toBe(ridSubscribe);
     // Reverse completion order: the unsubscribe echo FIRST.
     reply(socket, ridUnsub, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) }));
@@ -444,13 +383,12 @@ describe('native numeric-only client (public ShamirClient path)', () => {
   });
 
   it('a_sources_count_mismatch_refuses_the_whole_request', async () => {
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const db = client.db('app');
     // Two sources requested; the shared vector echoes ONE.
     const batch = db.batch().add('a', subscribe([{ store: 'main', table: 'users' }, { store: 'main', table: 'items' }]));
     const pending = db.runLive(batch);
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-grant-active')) }));
     await expect(pending).rejects.toThrow(/does not match the executed op|mismatch/i);
@@ -461,8 +399,7 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     // The dial rewrites TableRef serde forms (string / tuple) and tags
     // variants into its own request copy; the caller's batch — reused by a
     // named-mode retry or a second send — must come out byte-identical.
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const batch = {
       id: 1,
       queries: {
@@ -473,7 +410,7 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     };
     const before = structuredClone(batch) as Record<string, unknown>;
     const pending = client.execute('app', batch);
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-grant-active')) }));
     await pending;
@@ -520,13 +457,13 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
   });
 
   /** The numeric DbRequest decoded from the FIRST frame the client sent. */
-  function sentRequest(socket: FakeSocket): Record<string, unknown> {
+  function sentRequest(socket: FakePeerSocket): Record<string, unknown> {
     return decodeDbRequest(lastRequest(socket).req) as Record<string, unknown>;
   }
 
   /** Answer the first frame's rid with a granted numeric batch reply.
    * The harness only answers single-op bodies, so the grant rides slot 0. */
-  function replyGranted(socket: FakeSocket): void {
+  function replyGranted(socket: FakePeerSocket): void {
     reply(socket, lastRequest(socket).rid, numericBatchReply({
       '0': resultSlot({ entries: [{ key: 'x', value: 1 }] }),
     }));
@@ -557,10 +494,9 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     // the WHOLE request frame is pinned against the same production root
     // encoder fed the adapter named form directly (an independent numeric
     // byte oracle, not a structural check of an intermediate object).
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').limit(5).offset(10).build() } });
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const { rid, req } = lastRequest(socket);
     const expected = encodeDbRequest({
       op: 'execute',
@@ -586,10 +522,9 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
   });
 
   it('insert_discriminates_on_insert_into', async () => {
-    const socket = new FakeSocket();
-    const client = buildClient(socket, deliveredDictionaries([[1n, 'a']]));
+    const { client, socket } = await buildClient(deliveredDictionaries([[1n, 'a']]));
     const pending = client.execute('app', { id: 1, queries: { i: insert('users', [{ a: 1 }]) } });
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const op = decodedOp(sentRequest(socket), '0') as { variant?: unknown };
     expect(op.variant).toBe('insert_into');
     replyGranted(socket);
@@ -614,14 +549,13 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
   });
 
   it('set_without_update_discriminates_on_set: the upsert keeps its own variant', async () => {
-    const socket = new FakeSocket();
+    const { client, socket } = await buildClient(deliveredDictionaries([[1n, 'a']]));
     // FK1-D SS4 (dictionary-execute.ts prepareDictionaryRequest): the
     // write-slot DVal maps (`SetOp.key`/`value`, `ops/write/operand.rs`
     // serialize_write_dval) lower their spellings through the delivered
     // dictionary exactly like INSERT rows, so the fixture seeds it.
-    const client = buildClient(socket, deliveredDictionaries([[1n, 'a']]));
     const pending = client.execute('app', { id: 1, queries: { s: upsert('users', 1, { a: 1 }) } });
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const op = decodedOp(sentRequest(socket), '0') as { variant?: unknown };
     expect(op.variant).toBe('set');
     replyGranted(socket);
@@ -650,22 +584,20 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     // the dial FAILS CLOSED: nothing is sent, the request rejects with the
     // adapter's typed error. (A producible positive frame needs the
     // out-of-write-set resolver; pinned here until then.)
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').where(filter.eq('a', 1)).build() } });
     await expect(pending).rejects.toThrow(TypeError); // writeTarget's typed refusal
-    expect(socket.sent).toHaveLength(0); // NOTHING left the client
+    expect(requestFrames(socket)).toHaveLength(0); // NOTHING left the client
     await client.close();
   });
 
   it('nested_batch_entry_and_its_inner_queries_get_the_same_rule', async () => {
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const pending = client.execute('app', {
       id: 1,
       queries: { n: { batch: { id: 2, queries: { inner: Query.from('users').build() } } } },
     });
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const request = sentRequest(socket);
     const op = decodedOp(request, '0') as { variant?: unknown; batch?: Record<string, unknown> };
     expect(op.variant).toBe('batch');
@@ -678,23 +610,21 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
   });
 
   it('an_entry_with_two_competing_discriminators_is_untagged_and_refused_with_nothing_sent', async () => {
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const pending = client.execute('app', {
       id: 1,
       queries: { x: { from: 'users', insert_into: 'users' } },
     });
     await expect(pending).rejects.toThrow(TypeError); // the adapter's typed error, not a named fallback
-    expect(socket.sent).toHaveLength(0); // NOTHING left the client
+    expect(requestFrames(socket)).toHaveLength(0); // NOTHING left the client
     await client.close();
   });
 
   it('an_entry_with_no_discriminator_is_untagged_and_refused_with_nothing_sent', async () => {
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const pending = client.execute('app', { id: 1, queries: { x: { limit: 5 } } });
     await expect(pending).rejects.toThrow(TypeError);
-    expect(socket.sent).toHaveLength(0);
+    expect(requestFrames(socket)).toHaveLength(0);
     await client.close();
   });
 
@@ -709,13 +639,12 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     // asserted field by field — the byte-level goldens live in the
     // bridge-request insert cases (`insertop-records-idmsgpack`,
     // `insertop-returning-address`).
-    const socket = new FakeSocket();
-    const client = buildClient(socket, deliveredDictionaries([[1n, 'a'], [2n, 'entries']]));
+    const { client, socket } = await buildClient(deliveredDictionaries([[1n, 'a'], [2n, 'entries']]));
     const pending = client.execute('app', {
       id: 1,
       queries: { i: insert('users', [{ a: 1, entries: [1, 2] }]) },
     });
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const op = decodedOp(sentRequest(socket), '0') as Record<string, unknown>;
     expect(op.variant).toBe('insert_into');
     expect(op.insert_into).toEqual({ repo: 'main', table: 'users' });
@@ -745,10 +674,9 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     // DVal map keyed by the canonical K(F) FieldId bins, and the decoded
     // named form is the typed `{rowKind, value}` record — never a bare
     // user-fields map (the named row form has no numeric encoding).
-    const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const { client, socket } = await buildClient();
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').build() } });
-    await Promise.resolve();
+    await awaitRequests(socket, 1);
     const { rid } = lastRequest(socket);
     // One tag-22 full row: BIN member 0 = map {K(F)=1: 1, K(F)=2: 'x'}.
     const inner = new WireWriter();

@@ -300,3 +300,104 @@ export class ServerIdentityChangedError extends Error {
   }
 }
 
+
+/**
+ * Session-layer authentication failure (key login / reconnect / request
+ * proofs). Carries a stable string `code`; `detail` must never contain
+ * handle bytes, holder keys, nonces, or seeds.
+ */
+export class SessionAuthError extends Error {
+  readonly code: string;
+
+  constructor(code: string, detail?: string) {
+    super(detail === undefined ? `session auth failed: ${code}` : `session auth failed (${code}): ${detail}`);
+    this.name = 'SessionAuthError';
+    this.code = code;
+    Object.setPrototypeOf(this, SessionAuthError.prototype);
+  }
+}
+
+/**
+ * The session is unrecoverable on this connection and the primary login
+ * (full key login / SCRAM) must be run again before resuming.
+ */
+export class ReconnectRequiredError extends Error {
+  readonly code = 'reconnect_required';
+  readonly requiresPrimaryLogin = true;
+
+  constructor(detail: string) {
+    super(`primary login required: ${detail}`);
+    this.name = 'ReconnectRequiredError';
+    Object.setPrototypeOf(this, ReconnectRequiredError.prototype);
+  }
+}
+
+/**
+ * Invalid REST client/transport configuration (authority, audience, nonce,
+ * fetch availability). Mirrors `RestConfigError` from the HTTP transport
+ * (`crates/net/shamir-transport-http`). Not retryable.
+ */
+export class RestConfigError extends Error {
+  readonly code = 'invalid_rest_config';
+  readonly retryable = false;
+
+  constructor(detail: string) {
+    super(`invalid REST config: ${detail}`);
+    this.name = 'RestConfigError';
+    Object.setPrototypeOf(this, RestConfigError.prototype);
+  }
+}
+
+/**
+ * The caller supplied a REST request nonce this client instance has already
+ * used. REST nonces are strictly one-use (TRANSPORT_HTTP.md §10); the nonce
+ * bytes are never included in the message.
+ */
+export class RestNonceReuseError extends Error {
+  readonly code = 'rest_nonce_reused';
+  readonly retryable = false;
+
+  constructor() {
+    super('REST request nonce was already used by this client');
+    this.name = 'RestNonceReuseError';
+    Object.setPrototypeOf(this, RestNonceReuseError.prototype);
+  }
+}
+
+/**
+ * The REST endpoint answered with a non-200 status (or a network failure on
+ * `ping`, status `0` / code `network_error`). `retryable` is `true` only for
+ * `408`/`503`; the client itself never retries.
+ */
+export class RestHttpError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly retryable: boolean;
+
+  constructor(status: number, code: string) {
+    super(`REST request failed (${status} ${code})`);
+    this.name = 'RestHttpError';
+    this.status = status;
+    this.code = code;
+    this.retryable = status === 408 || status === 503;
+    Object.setPrototypeOf(this, RestHttpError.prototype);
+  }
+}
+
+/**
+ * The request was sent but the outcome could not be observed (fetch rejected
+ * after write, or the response body could not be read). The write may have
+ * been applied; the caller must NOT retry under any nonce. Body, nonce and
+ * handle bytes are never included in the message.
+ */
+export class RestUnknownOutcomeError extends Error {
+  readonly code = 'rest_unknown_outcome';
+  readonly unknownOutcome = true;
+  readonly retryable = false;
+
+  constructor(detail = 'response lost after request was sent; outcome is unknown') {
+    super(`REST outcome unknown: ${detail}`);
+    this.name = 'RestUnknownOutcomeError';
+    Object.setPrototypeOf(this, RestUnknownOutcomeError.prototype);
+  }
+}

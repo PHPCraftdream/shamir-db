@@ -1,7 +1,7 @@
 /**
  * End-to-end tests for the native Node session transports (T9-6, matrix rows
  * 1, 2, 6a, 6b for TS Node): TCP+TLS and native WebSocket (`wss://`) against
- * `tls_exporter` listeners, plus resume over both and the default browser
+ * `tls_exporter` listeners, plus reconnect over both and the default browser
  * transport.
  *
  * The whole file is skipped when no release server binary exists
@@ -15,7 +15,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
 import type { ShamirClient } from '../../../index.js';
-import { connect, resume, Query, Batch, filter, write } from '../../../index.js';
+import { connect, reconnect, ReconnectRequiredError, SessionHandle, Query, Batch, filter, write } from '../../../index.js';
 import {
   SERVER_AVAILABLE,
   HOST,
@@ -142,75 +142,6 @@ describe.skipIf(!SERVER_AVAILABLE)(
       }
     }, 30_000);
 
-    it('resume over TCP+TLS', async () => {
-      const ticket = admin!.resumptionTicket();
-      expect(ticket).toBeInstanceOf(Uint8Array);
-      expect(ticket!.length).toBeGreaterThan(0);
-
-      const resumed = await resume({
-        host: HOST,
-        port: server!.tcpPort,
-        ticket: ticket!,
-        serverPubKey: admin!.serverPubKeyPin(),
-        transport: 'tcp',
-        tls: { ca: server!.caPem },
-      });
-      try {
-        expect(await resumed.ping()).toBeDefined();
-        expect(resumed.sessionId().length).toBe(32);
-        expect(Buffer.from(resumed.sessionId()).equals(Buffer.from(admin!.sessionId()))).toBe(false);
-      } finally {
-        try { await resumed.close(); } catch { /* ok */ }
-      }
-    }, 30_000);
-
-    it('resume over native WebSocket', async () => {
-      const first = await connectNativeAs(
-        'ws-native',
-        HOST,
-        server!.wsNativePort,
-        server!.caPem,
-        ADMIN_USER,
-        ADMIN_PASSWORD,
-      );
-      try {
-        const ticket = first.resumptionTicket();
-        expect(ticket).toBeInstanceOf(Uint8Array);
-        expect(ticket!.length).toBeGreaterThan(0);
-
-        const resumed = await resume({
-          host: HOST,
-          port: server!.wsNativePort,
-          ticket: ticket!,
-          serverPubKey: first.serverPubKeyPin(),
-          transport: 'ws-native',
-          tls: { ca: server!.caPem },
-        });
-        try {
-          expect(await resumed.ping()).toBeDefined();
-        } finally {
-          try { await resumed.close(); } catch { /* ok */ }
-        }
-      } finally {
-        try { await first.close(); } catch { /* ok */ }
-      }
-    }, 30_000);
-
-    it('resume rejects a bogus ticket over TCP+TLS', async () => {
-      const ticket = new Uint8Array(100);
-      for (let i = 0; i < ticket.length; i += 1) ticket[i] = Math.floor(Math.random() * 256);
-      await expect(
-        resume({
-          host: HOST,
-          port: server!.tcpPort,
-          ticket,
-          serverPubKey: admin!.serverPubKeyPin(),
-          transport: 'tcp',
-          tls: { ca: server!.caPem },
-        }),
-      ).rejects.toThrow();
-    }, 30_000);
-
     it('changePassword over TCP+TLS uses the real exporter', async () => {
       const uname = `cpw_tcp_${process.pid}_${Date.now()}`;
       const oldPw = 'old correct horse battery staple';
@@ -295,6 +226,77 @@ describe.skipIf(!SERVER_AVAILABLE)(
       } finally {
         try { await client.close(); } catch { /* ok */ }
       }
+    }, 30_000);
+
+    // ─── reconnect (in-memory handle + holder; no tickets) ─────────────────
+
+    it('reconnect over TCP+TLS: ping works, identity preserved, generation incremented', async () => {
+      const first = await connectNativeAs(
+        'tcp', HOST, server!.tcpPort, server!.caPem, ADMIN_USER, ADMIN_PASSWORD,
+      );
+      const handle = first.sessionHandle();
+      const holder = first.holderSigner();
+      const generationBefore = first.generation();
+      const identityBefore = first.sessionId();
+      const reconnected = await reconnect({
+        host: HOST,
+        port: server!.tcpPort,
+        handle,
+        holder,
+        transport: 'tcp',
+        tls: { ca: server!.caPem },
+      });
+      try {
+        expect(await reconnected.ping()).toBeDefined();
+        expect(Buffer.from(reconnected.sessionId()).equals(Buffer.from(identityBefore))).toBe(true);
+        expect(reconnected.generation()).toBe(generationBefore + 1n);
+        expect(reconnected.sessionHandle().toWireString()).not.toBe(handle.toWireString());
+      } finally {
+        try { await reconnected.close(); } catch { /* ok */ }
+        try { await first.close(); } catch { /* ok */ }
+      }
+    }, 30_000);
+
+    it('reconnect over native WebSocket', async () => {
+      const first = await connectNativeAs(
+        'ws-native', HOST, server!.wsNativePort, server!.caPem, ADMIN_USER, ADMIN_PASSWORD,
+      );
+      const handle = first.sessionHandle();
+      const holder = first.holderSigner();
+      const generationBefore = first.generation();
+      const identityBefore = first.sessionId();
+      const reconnected = await reconnect({
+        host: HOST,
+        port: server!.wsNativePort,
+        handle,
+        holder,
+        transport: 'ws-native',
+        tls: { ca: server!.caPem },
+      });
+      try {
+        expect(await reconnected.ping()).toBeDefined();
+        expect(Buffer.from(reconnected.sessionId()).equals(Buffer.from(identityBefore))).toBe(true);
+        expect(reconnected.generation()).toBe(generationBefore + 1n);
+        expect(reconnected.sessionHandle().toWireString()).not.toBe(handle.toWireString());
+      } finally {
+        try { await reconnected.close(); } catch { /* ok */ }
+        try { await first.close(); } catch { /* ok */ }
+      }
+    }, 30_000);
+
+    it('reconnect rejects a bogus handle over TCP+TLS with ReconnectRequiredError', async () => {
+      const bogus = SessionHandle.fromBytes(new Uint8Array(32).fill(0xce));
+      const holder = admin!.holderSigner();
+      await expect(
+        reconnect({
+          host: HOST,
+          port: server!.tcpPort,
+          handle: bogus,
+          holder,
+          transport: 'tcp',
+          tls: { ca: server!.caPem },
+        }),
+      ).rejects.toBeInstanceOf(ReconnectRequiredError);
     }, 30_000);
   },
 );

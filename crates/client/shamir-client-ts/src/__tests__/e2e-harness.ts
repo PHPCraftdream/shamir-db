@@ -388,7 +388,7 @@ export interface MultiServerHandle {
  * `unixAddr` is the local-IPC endpoint (socket path / named pipe) for the
  * `kind: unix`, `profile: plain` listener appended alongside the TLS
  * listeners, plus a `kind: tcp`, `profile: plain` loopback listener (T9-8c:
- * session + resume over plain TCP and local IPC).
+ * session + reconnect over plain TCP and local IPC).
  */
 export function writeMultiListenerKtavConfig(
   dir: string,

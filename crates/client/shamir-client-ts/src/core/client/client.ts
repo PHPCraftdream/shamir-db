@@ -18,7 +18,7 @@ import { ActivityProtocolError } from '../builders/admin/activity/error.js';
 import type { ActivityPage, ListActivityRequest } from '../builders/admin/activity/model.js';
 import { activityRequest } from '../builders/admin/activity/wire.js';
 import type { Platform } from '../support/platform.js';
-import type { ConnectOptions as ScramConnectOptions, ConnectLocalOptions, ResumeOptions, ResumeLocalOptions } from '../types/connection.js';
+import type { ConnectOptions as ScramConnectOptions, ConnectLocalOptions } from '../types/connection.js';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../types/connection.js';
 import type { BatchResponse, TransactionInfo, IsolationLevel } from '../types/write/batch.js';
 import type { ReadQuery } from '../types/read/query.js';
@@ -34,15 +34,30 @@ import { WsFramer } from '../protocol/framing.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../protocol/scram.js';
 import { signCanonical } from '../protocol/hmac.js';
 import { type SubscriptionPush } from '../support/wire-dict/adapters/impl/c4k/subscription/push.js';
-import {
-  decodeSessionEnvelope,
-  encodeRequestEnvelope,
-  ROLE_ERROR,
-  ROLE_PUSH,
-  ROLE_REQUEST,
-  type SessionEnvelope,
-} from '../support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import { type PushEnvelope } from '../types/stream/subscribe.js';
+import {
+  openScramSession,
+  openLocalSession,
+  openKeyLoginConnect,
+  openReconnectConnect,
+  openReconnectLocal,
+  type SessionOpened,
+  type ChannelBinding,
+  type KeyLoginConnectOptions,
+  type ReconnectOptions,
+  type ReconnectLocalOptions,
+} from '../protocol/session/index.js';
+import {
+  SessionHandle,
+  SequenceClaimer,
+  signProofRequestFrame,
+  encodeProofRequestFrame,
+} from '../../session-wire/proof.js';
+import type { HolderSigner } from '../../session-wire/credential.js';
+import {
+  decodeServerSessionFrame,
+  type ServerSessionFrame,
+} from '../../session-wire/session.js';
 import { Db } from './db.js';
 import { encodeDbRequest } from '../support/wire-dict/root/request.js';
 import { deriveGrantExpectations, decodeDbReply, lowerDbRequest } from '../support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
@@ -56,8 +71,6 @@ import {
   type DictionaryTransport,
 } from '../support/dictionary/dictionary-execute.js';
 import { getDdlOpStatus } from './client-internals.js';
-import { openScramSession, openLocalSession, resumeSession, resumeLocalSession } from '../protocol/session/index.js';
-import type { SessionOpened, ChannelBinding } from '../protocol/session/index.js';
 import {
   createScramUser,
   setSuperuser,
@@ -117,19 +130,33 @@ function toPushEnvelope(push: SubscriptionPush): PushEnvelope {
 export class ShamirClient {
   private readonly platform: Platform;
   private readonly framer: WsFramer;
-  private readonly _sessionId: Uint8Array;
+  /**
+   * Internal identity (activation / family identity, `auth_ok.session_id`):
+   * keys the admin HMAC and `changePassword`. DISTINCT from the opaque
+   * session handle (a bearer secret kept only in memory).
+   */
+  private readonly _internalIdentity: Uint8Array;
+  /** Opaque session handle (bearer secret; in-memory only, redacted). */
+  private readonly _handle: SessionHandle;
+  private readonly _handleDigest: Uint8Array;
+  private readonly _generation: bigint;
+  private readonly _generationNonce: Uint8Array;
+  private readonly _connectionNonce: Uint8Array;
+  /** In-memory holder signer; never persisted/logged. */
+  private readonly _holder: HolderSigner;
+  private readonly _sequence = new SequenceClaimer();
+  /** Serializes claim → sign → encode → send so sequences keep write order. */
+  private _sendChain: Promise<void> = Promise.resolve();
   private readonly _serverPubKey: Uint8Array;
   private readonly _expiresAtNs: bigint;
-  private readonly _resumptionTicket: Uint8Array | undefined;
-  private readonly _resumptionExpiresAtNs: bigint | undefined;
   private readonly subscriptionRouter = new SubscriptionRouter();
   /** Per-`(db, repo)` dictionaries delivered at authorization (FK1-D §4). */
   private readonly _dictionaries: DictionaryCache;
   /** The op-60/61 control transport (dump and touch) over this session. */
   private readonly _dictionaryTransport: DictionaryTransport;
   /**
-   * Max query-language version advertised by the server in auth_ok / resume_ok.
-   * 0 = pre-v2 server (no id-keyed write path). Set once at connect/resume.
+   * Max query-language version advertised by the server in auth_ok / grant.
+   * 0 = pre-v2 server (no id-keyed write path). Set once at connect/reconnect.
    */
   private readonly _serverQueryVersion: number;
   /**
@@ -139,9 +166,10 @@ export class ShamirClient {
    */
   private readonly _requestTimeoutMs: number;
   /**
-   * NFC-normalized username from the original SCRAM handshake, needed by
-   * `changePassword` to build `auth_message_cp`. `undefined` on resumed
-   * sessions (which lack the username).
+   * NFC-normalized username from the primary login, needed by
+   * `changePassword` to build `auth_message_cp`. Reconnect keeps the stored
+   * in-memory username; `undefined` when the session came from
+   * `ReconnectOptions` without `normalizedUser`.
    */
   private readonly _normalizedUser: string | undefined;
   /** Channel binding this session was opened with (S1); may be `undefined`. */
@@ -151,7 +179,7 @@ export class ShamirClient {
   private nextRequestId = 1;
   /**
    * Terminal error recorded when the outer frame parse/shape check fails.
-   * Fatal protocol violations (malformed envelope, wrong role, arity or
+   * Fatal protocol violations (malformed frame, wrong role, arity or
    * element type) are `ShamirDbError`. Once set, the framer is closed and
    * every future `sendDbRequest` rejects immediately with this SAME error —
    * the client is unusable, regardless of `requestTimeoutMs`.
@@ -166,40 +194,30 @@ export class ShamirClient {
   private readonly pending = new Map<number, PendingRequest>();
 
   /**
-   * Optional hook called for decoded response/error envelopes that carry
+   * Optional hook called for decoded response/error frames that carry
    * neither a known `rid` nor a fatal (rid-less) error. By default such
    * frames are silently dropped.
    */
-  onUnroutedFrame?: (envelope: SessionEnvelope) => void;
+  onUnroutedFrame?: (frame: ServerSessionFrame) => void;
 
-  private constructor(
-    platform: Platform,
-    framer: WsFramer,
-    sessionId: Uint8Array,
-    serverPubKey: Uint8Array,
-    expiresAtNs: bigint,
-    resumptionTicket?: Uint8Array,
-    resumptionExpiresAtNs?: bigint,
-    serverQueryVersion?: number,
-    requestTimeoutMs?: number,
-    normalizedUser?: string,
-    channelBinding?: ChannelBinding,
-    trustedPin: Uint8Array = new Uint8Array(32),
-    dictionaries: DictionaryCache = new DictionaryCache(),
-  ) {
+  private constructor(platform: Platform, opened: SessionOpened, requestTimeoutMs?: number) {
     this.platform = platform;
-    this.framer = framer;
-    this._sessionId = sessionId;
-    this._serverPubKey = serverPubKey;
-    this._expiresAtNs = expiresAtNs;
-    this._resumptionTicket = resumptionTicket;
-    this._resumptionExpiresAtNs = resumptionExpiresAtNs;
-    this._serverQueryVersion = serverQueryVersion ?? 0;
+    this.framer = opened.framer;
+    this._internalIdentity = opened.internalIdentity;
+    this._handle = opened.handle;
+    this._handleDigest = opened.handle.digest(platform);
+    this._generation = opened.generation;
+    this._generationNonce = opened.generationNonce;
+    this._connectionNonce = opened.connectionNonce;
+    this._holder = opened.holder;
+    this._serverPubKey = opened.serverPubKey;
+    this._expiresAtNs = opened.expiresAtNs;
+    this._serverQueryVersion = opened.serverQueryVersion ?? 0;
     this._requestTimeoutMs = requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-    this._normalizedUser = normalizedUser;
-    this._channelBinding = channelBinding;
-    this._trustedPin = trustedPin;
-    this._dictionaries = dictionaries;
+    this._normalizedUser = opened.normalizedUser;
+    this._channelBinding = opened.binding;
+    this._trustedPin = opened.trustedPin;
+    this._dictionaries = opened.dictionaries;
     // The op-60/61 control transport rides this session's execute round-trip
     // (dump and touch — FK1-D §2); the lowering context it feeds is built per
     // request in `sendDbRequest` via `prepareDictionaryRequest`.
@@ -221,34 +239,36 @@ export class ShamirClient {
     return ShamirClient.fromOpened(platform, await openLocalSession(platform, opts), opts.requestTimeoutMs);
   }
 
-  /**
-   * Fast reconnection with a resumption ticket instead of full SCRAM.
-   * Throws (and closes the socket) if rejected or the response is malformed.
-   */
-  static async resume(platform: Platform, opts: ResumeOptions): Promise<ShamirClient> {
-    return ShamirClient.fromOpened(platform, await resumeSession(platform, opts), opts.requestTimeoutMs);
+  /** Primary login with an Ed25519 credential key (hello → challenge → proofs → grant). */
+  static async connectWithKey(platform: Platform, opts: KeyLoginConnectOptions): Promise<ShamirClient> {
+    return ShamirClient.fromOpened(platform, await openKeyLoginConnect(platform, opts), opts.requestTimeoutMs);
   }
 
   /**
-   * Fast reconnection over local IPC (Unix socket / Named Pipe) with a
-   * resumption ticket. Node-only, see `resumeLocalSession`; throws (and
-   * closes the socket) if rejected or the response is malformed.
+   * Reconnect with the in-memory session handle + holder (fresh
+   * challenge/proof exchange; no tickets). Throws `ReconnectRequiredError`
+   * (primary login required) when rejected — never a silent fallback.
    */
-  static async resumeLocal(platform: Platform, opts: ResumeLocalOptions): Promise<ShamirClient> {
-    return ShamirClient.fromOpened(platform, await resumeLocalSession(platform, opts), opts.requestTimeoutMs);
+  static async reconnect(platform: Platform, opts: ReconnectOptions): Promise<ShamirClient> {
+    return ShamirClient.fromOpened(platform, await openReconnectConnect(platform, opts), opts.requestTimeoutMs);
+  }
+
+  /** Reconnect over local IPC (Unix socket / Named Pipe); Node-only. */
+  static async reconnectLocal(platform: Platform, opts: ReconnectLocalOptions): Promise<ShamirClient> {
+    return ShamirClient.fromOpened(platform, await openReconnectLocal(platform, opts), opts.requestTimeoutMs);
   }
 
   private static fromOpened(platform: Platform, o: SessionOpened, requestTimeoutMs: number | undefined): ShamirClient {
-    return new ShamirClient(
-      platform, o.framer, o.sessionId, o.serverPubKey, o.expiresAtNs,
-      o.resumptionTicket, o.resumptionExpiresAtNs, o.serverQueryVersion,
-      requestTimeoutMs, o.normalizedUser, o.binding, o.trustedPin, o.dictionaries,
-    );
+    return new ShamirClient(platform, o, requestTimeoutMs);
   }
 
-  /** 32-byte session id assigned by the server. */
+  /**
+   * Internal identity (32 bytes) used for admin HMAC keying and
+   * `changePassword` — DISTINCT from the opaque session handle, which is
+   * never exposed as bytes.
+   */
   sessionId(): Uint8Array {
-    return this._sessionId;
+    return this._internalIdentity;
   }
 
   /** Raw 32-byte Ed25519 server public key from `auth_ok`. */
@@ -262,7 +282,7 @@ export class ShamirClient {
    * was supplied; on first contact (trust-on-first-use) this is the captured
    * pin. Persist it and pass it back as `trustedPin` on later connections
    * (recommended hardening). Companion to {@link serverPubKeyPin}, which
-   * returns the RAW 32-byte public key (what `resume` needs).
+   * returns the RAW 32-byte public key.
    */
   trustedPin(): Uint8Array {
     return this._trustedPin;
@@ -274,30 +294,35 @@ export class ShamirClient {
   }
 
   /**
-   * Resumption ticket issued by the server, if any. Present only when the
-   * server returned one (either at `connect()` or `resume()` time).
-   * Pass to {@link ShamirClient.resume} for fast reconnection.
+   * Opaque session handle for later `reconnect` calls, the holder signer,
+   * and the session generation. ALL are in-memory only — never persist or
+   * log them; if the handle or holder is lost (process restart etc.) the
+   * caller must do a primary login (`connect` / `connectWithKey`). A lost
+   * or rejected reconnect never silently falls back to primary login.
    */
-  resumptionTicket(): Uint8Array | undefined {
-    return this._resumptionTicket;
+  sessionHandle(): SessionHandle {
+    return this._handle;
+  }
+
+  /** In-memory holder signer for `reconnect`; redacted debug output. */
+  holderSigner(): HolderSigner {
+    return this._holder;
+  }
+
+  /** Session generation (incremented per reconnect grant). */
+  generation(): bigint {
+    return this._generation;
   }
 
   /**
-   * Absolute expiry of the resumption ticket (unix nanoseconds), or
-   * `undefined` if no ticket was issued.
-   */
-  resumptionExpiresAtNs(): bigint | undefined {
-    return this._resumptionExpiresAtNs;
-  }
-
-  /**
-   * Hex HMAC-SHA256 tag over `canonical`, keyed by this session's derived
-   * HMAC key (`SHA256("shamir-db hmac key v1\0" || session_id)`). The
+   * Hex HMAC-SHA256 tag over `canonical`, keyed by the internal identity
+   * (`SHA256("shamir-db hmac key v1\0" || internal_identity)`) — NEVER the
+   * opaque session handle. The
    * "did-you-mean-it" intent tag the server requires on destructive
    * `drop_*` / migration ops. Pair with the `hmac.canonical*` builders.
    */
   hmacTagHex(canonical: Uint8Array): string {
-    return signCanonical(this.platform, this._sessionId, canonical);
+    return signCanonical(this.platform, this._internalIdentity, canonical);
   }
 
   /**
@@ -328,12 +353,13 @@ export class ShamirClient {
         return;
       }
 
-      let envelope: SessionEnvelope;
+      let frame: ServerSessionFrame;
       try {
-        envelope = decodeSessionEnvelope(frameBytes);
+        frame = decodeServerSessionFrame(frameBytes);
       } catch (err) {
-        // Malformed envelope — fatal and TERMINAL. Shape, role, arity,
-        // element-type and trailing-byte refusals all land here; every
+        // Malformed frame — fatal and TERMINAL. Shape, role, arity,
+        // element-type and trailing-byte refusals all land here (old client
+        // request role 0 / proof role 4 inbound included); every
         // pending request rejects with a typed ShamirDbError and the loop
         // stops cleanly.
         const fatal = new ShamirDbError(
@@ -346,34 +372,23 @@ export class ShamirClient {
         return;
       }
 
-      if (envelope.role === ROLE_PUSH) {
-        this.subscriptionRouter.route(toPushEnvelope(envelope.push));
+      if (frame.kind === 'push') {
+        this.subscriptionRouter.route(toPushEnvelope(frame.push));
         continue;
       }
 
-      if (envelope.role === ROLE_REQUEST) {
-        const fatal = new ShamirDbError(
-          'protocol_violation',
-          'unexpected request envelope from server',
-        );
-        this._terminalError = fatal;
-        this.rejectAll(fatal);
-        void this.framer.close().catch(() => undefined);
-        return;
-      }
-
-      if (envelope.role === ROLE_ERROR) {
-        const rid = envelope.requestId;
+      if (frame.kind === 'error') {
+        const rid = frame.frame.requestId;
         if (rid !== undefined) {
           // Request-scoped protocol error — reject only this request.
           const waiter = this.takePending(rid);
           if (waiter) {
-            waiter.reject(new Error(`protocol error: ${envelope.error}`));
+            waiter.reject(new Error(`protocol error: ${frame.frame.error}`));
           }
           // If rid is unknown, the server sent an unsolicited error frame —
           // hand it to onUnroutedFrame so it isn't silently lost.
           else {
-            this.onUnroutedFrame?.(envelope);
+            this.onUnroutedFrame?.(frame);
           }
         } else {
           // Fatal protocol error — no rid to route to; tear down everything.
@@ -383,7 +398,7 @@ export class ShamirClient {
           // the same terminal error.
           const fatal = new ShamirDbError(
             'protocol_violation',
-            `protocol error: ${envelope.error}`,
+            `protocol error: ${frame.frame.error}`,
           );
           this._terminalError = fatal;
           this.rejectAll(fatal);
@@ -393,15 +408,15 @@ export class ShamirClient {
         continue;
       }
 
-      // Response envelope (role 1).
-      const rid = envelope.requestId;
+      // Response frame.
+      const rid = frame.frame.requestId;
       if (rid !== undefined) {
         const waiter = this.takePending(rid);
         if (waiter) {
           {
             let dbResponse: Record<string, unknown>;
             try {
-              dbResponse = decodeDbReply(envelope.res, waiter.expectedGrants);
+              dbResponse = decodeDbReply(frame.frame.res, waiter.expectedGrants);
             } catch (err) {
               // Activity-specific decode classification: a body whose ROOT
               // variant is `DbResponse::ActivityPage` but whose wire payload
@@ -411,7 +426,7 @@ export class ShamirClient {
               // `unexpected_response`.
               waiter.reject(
                 waiter.expectedResponse !== undefined
-                  ? isActivityPageWire(envelope.res)
+                  ? isActivityPageWire(frame.frame.res)
                     ? new ActivityProtocolError(
                         'shape_mismatch',
                         'activity page reply carries a malformed ActivityPage wire payload',
@@ -487,8 +502,8 @@ export class ShamirClient {
         // rid present but not in pending — unrouted (e.g. late/stale reply).
       }
 
-      // Unroutable response envelope (rid-less or unknown rid).
-      this.onUnroutedFrame?.(envelope);
+      // Unroutable response frame (rid-less or unknown rid).
+      this.onUnroutedFrame?.(frame);
     }
   }
 
@@ -558,7 +573,7 @@ export class ShamirClient {
         (slot.timer as { unref?: () => void }).unref?.();
       }
 
-      let envelope: Uint8Array;
+      let body: Uint8Array;
       try {
         // FK1-D §4: lower through the authorization-delivered dictionaries —
         // the `[repo, Inc]` scope table attaches from the cache and INSERT
@@ -568,24 +583,53 @@ export class ShamirClient {
           return typeof db === 'string' ? db : undefined;
         });
         const loweredRequest = lowerDbRequest(prepared.request as { op: string }, prepared.ctx);
-        envelope = encodeRequestEnvelope({
-          sessionId: this._sessionId,
-          requestId: rid,
-          req: encodeDbRequest(loweredRequest as never),
-        });
+        body = encodeDbRequest(loweredRequest as never);
       } catch (err) {
         this.takePending(rid);
         reject(err instanceof Error ? err : new Error(String(err)));
         return;
       }
 
-      try {
-        this.framer.send(envelope);
-      } catch (err) {
-        // Socket already closed — remove the slot and reject immediately.
-        this.takePending(rid);
+      // Serialize claim sequence → sign proof → encode → send through a
+      // single chain so BigInt sequence numbers stay in real write order even
+      // when the holder signer is async (WebCrypto / Ed25519).
+      let claimed = false;
+      const op = async (): Promise<void> => {
+        const sequence = this._sequence.claim();
+        claimed = true;
+        const frame = await signProofRequestFrame(
+          this.platform,
+          {
+            handleDigest: this._handleDigest,
+            generation: this._generation,
+            connectionNonce: this._connectionNonce,
+            generationNonce: this._generationNonce,
+            sequence,
+            requestId: rid,
+            body,
+          },
+          this._holder,
+        );
+        this.framer.send(encodeProofRequestFrame(frame.authenticatedBytes, frame.proof));
+      };
+      const run = this._sendChain.then(op, op); // never poison the chain
+      this._sendChain = run.then(() => undefined, () => undefined);
+      run.then(undefined, (err: unknown) => {
+        this.takePending(rid); // no-op if already timed out
+        // If the sequence was claimed, the server's sequence expectation is
+        // now broken: terminate the connection rather than send a later
+        // frame with a gap.
+        if (claimed && this._terminalError === undefined) {
+          const terminal = new ShamirDbError(
+            'protocol_violation',
+            'request signing or send failed',
+          );
+          this._terminalError = terminal;
+          this.rejectAll(terminal);
+          void this.framer.close().catch(() => undefined);
+        }
         reject(err instanceof Error ? err : new Error(String(err)));
-      }
+      });
     });
   }
 
@@ -628,9 +672,8 @@ export class ShamirClient {
 
   /**
    * The authorization-delivered dictionary cache (FK1-D §4): per-`(db, repo)`
-   * name ↔ id mirrors plus the exact `Inc` per repo. A resume session
-   * carries an EMPTY cache (no redelivery — §B.7); read-only via this
-   * accessor.
+   * name ↔ id mirrors plus the exact `Inc` per repo, wholesale-replaced at
+   * every fresh auth or reconnect grant. Read-only via this accessor.
    */
   get dictionaries(): DictionaryCache {
     return this._dictionaries;
@@ -822,14 +865,15 @@ export class ShamirClient {
    * proof-of-old-password + pre-derived new credentials). On success every
    * other live session for this user is killed server-side.
    *
-   * NOT available on resumed sessions — the client needs the normalized
-   * username from the original SCRAM handshake to build `auth_message_cp`.
+   * NOT available when the client lacks the normalized username (a session
+   * created from `ReconnectOptions` without `normalizedUser`); reconnect
+   * keeps the stored in-memory username when present.
    */
   async changePassword(
     oldPassword: string,
     newPassword: string,
   ): Promise<void> {
-    return changePassword(oldPassword, newPassword, this.platform, this._sessionId, this._normalizedUser, this._channelBinding, (req) => this.sendDbRequest(req));
+    return changePassword(oldPassword, newPassword, this.platform, this._internalIdentity, this._normalizedUser, this._channelBinding, (req) => this.sendDbRequest(req));
   }
 
   /**

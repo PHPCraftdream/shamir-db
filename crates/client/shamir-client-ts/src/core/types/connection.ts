@@ -22,45 +22,6 @@
 export type SessionTransport = 'ws-browser' | 'tcp' | 'tcp-plain' | 'ws-native';
 
 /**
- * Options for {@link ShamirClient.resume} — fast reconnection using a
- * resumption ticket obtained from a previous session.
- */
-export interface ResumeOptions {
-  host: string;
-  port: number;
-  /** Resumption ticket bytes obtained from a previous session. */
-  ticket: Uint8Array;
-  /** Server public key pinned from the first connection. */
-  serverPubKey: Uint8Array;
-  /** Transport; see {@link SessionTransport}. */
-  transport?: SessionTransport;
-  /**
-   * TLS options. `ca`: PEM CA certificate(s) trusted for the server
-   * certificate, used by 'tcp' and 'ws-native' only (setting it with the
-   * browser-profile or the 'tcp-plain' transport throws). Trust = `rejectUnauthorized`
-   * (default true) plus `ca`; on a tls_exporter resume the server additionally
-   * proves its Ed25519 identity before the ticket is sent.
-   */
-  tls?: { rejectUnauthorized?: boolean; ca?: string | Uint8Array };
-  /**
-   * Origin header sent on the WS upgrade. Defaults to `https://${host}`.
-   */
-  origin?: string;
-  /**
-   * Per-request deadline in ms (Finding 2.2). A pending request that gets no
-   * server response within this budget rejects with a {@link ShamirTimeoutError}
-   * instead of hanging forever. Defaults to {@link DEFAULT_REQUEST_TIMEOUT_MS}.
-   * Pass `0` to disable.
-   */
-  requestTimeoutMs?: number;
-  /**
-   * Deadline in ms for the initial connection attempt (Finding 2.2). Defaults
-   * to {@link DEFAULT_CONNECT_TIMEOUT_MS}. Pass `0` to disable.
-   */
-  connectTimeoutMs?: number;
-}
-
-/**
  * Connection parameters (mirrors the napi `ConnectOptions`).
  *
  * The server's Ed25519 identity is verified in every session handshake:
@@ -84,6 +45,12 @@ export interface ConnectOptions {
    * `ShamirClient.trustedPin()`.
    */
   trustedPin?: Uint8Array;
+  /**
+   * Session audience bound into the activation transcript. Defaults to
+   * `'shamir-db'` (SESSION_AUDIENCE); must match the server's
+   * `SessionSettings.audience`.
+   */
+  audience?: string;
   /**
    * Trust-on-first-use (default `true`): with no `trustedPin`, the first
    * server is accepted and its pin is exposed via `ShamirClient.trustedPin()`
@@ -142,39 +109,10 @@ export interface ConnectLocalOptions {
   password: string;
   /** Pinned `SHA256(server_pub_key)`; see {@link ConnectOptions.trustedPin}. */
   trustedPin?: Uint8Array;
+  /** Session audience; see {@link ConnectOptions.audience}. */
+  audience?: string;
   /** Trust-on-first-use; see {@link ConnectOptions.acceptNewHost}. */
   acceptNewHost?: boolean;
-  /**
-   * Per-request deadline in ms — see {@link ConnectOptions.requestTimeoutMs}.
-   */
-  requestTimeoutMs?: number;
-  /**
-   * Deadline in ms for the initial connection attempt — see
-   * {@link ConnectOptions.connectTimeoutMs}.
-   */
-  connectTimeoutMs?: number;
-}
-
-/**
- * Options for {@link ShamirClient.resumeLocal} — fast reconnection using a
- * resumption ticket over the local-IPC transport (Unix domain socket /
- * Windows Named Pipe, spec TRANSPORT_UNIX.md). The channel binding is
- * `BINDING_MODE_NONE` (0x00), so — unlike the tls_exporter resume — no
- * server identity proof is exchanged; the resume frame goes out right after
- * the dial, mirroring the Rust client's IPC resume. No `host`/`port`/`tls`/
- * `origin` — the OS-level access boundary (file permissions / DACL,
- * enforced server-side) replaces transport encryption. Node-only.
- */
-export interface ResumeLocalOptions {
-  /**
-   * Raw platform endpoint: an absolute Unix socket path or a `\\.\pipe\name`
-   * Windows pipe. Same addressing as {@link ConnectLocalOptions.addr}.
-   */
-  addr: string;
-  /** Resumption ticket bytes obtained from a previous session. */
-  ticket: Uint8Array;
-  /** Server public key pinned from the first connection. */
-  serverPubKey: Uint8Array;
   /**
    * Per-request deadline in ms — see {@link ConnectOptions.requestTimeoutMs}.
    */
