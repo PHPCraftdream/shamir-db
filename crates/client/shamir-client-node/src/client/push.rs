@@ -86,7 +86,11 @@ impl ShamirClient {
                 Some(push) => Ok(Some(frame(push))),
                 None => match handle.termination() {
                     None | Some(core::CloseCause::LocalClose) => Ok(None),
-                    Some(cause) => Err(infra_error(core::ClientError::ConnectionClosed(cause))),
+                    // Reading pushes changes nothing.
+                    Some(cause) => Err(infra_error(core::ClientError::ConnectionClosed(
+                        cause,
+                        core::LostOutcome::NothingApplied,
+                    ))),
                 },
             }
         })

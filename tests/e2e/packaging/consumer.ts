@@ -14,7 +14,11 @@ import {
   VisibilityError,
   ConnectionClosedError,
   RequestTimeoutError,
+  ShamirAbortError,
+  executeWithReceipts,
+  faultCodeClientAction,
   isRetryableCode,
+  reconcileReceipts,
   type CursorStream,
   type Subscription,
   type SubscriptionPush,
@@ -116,6 +120,23 @@ export async function checkPasswordAndIdentity(client: ShamirClient): Promise<vo
       console.log(e.code, e.retryable);
     }
   }
+}
+
+// The facade, signals and receipts: type-level only, never called.
+export async function checkFacade(client: ShamirClient): Promise<void> {
+  const signal = new AbortController().signal;
+  await client.ping({ signal });
+  await client.execute('db', {}, undefined, { signal });
+  const db = client.db('db');
+  const done = await db.tx(async (tx) => tx.rows(tx.query('items')));
+  const { subs } = await db.runLive(db.batch());
+  const rest = await client.openRestSession('localhost:8443');
+  await rest.request({ op: 'ping' });
+  const { receipts } = await executeWithReceipts(client, 'db', {});
+  await client.executeWithReceipts('db', {});
+  await reconcileReceipts(receipts, async () => ({ state: 'visible' }));
+  const error = new ShamirDbError();
+  console.log(done.value, subs, error.clientAction, faultCodeClientAction('not_found'), ShamirAbortError);
 }
 
 // The rest of the server surface: type-level only, never called.

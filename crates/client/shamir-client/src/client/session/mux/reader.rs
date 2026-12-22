@@ -12,6 +12,7 @@ use shamir_query_types::subscription_wire::{decode_push, PushKind as WirePushKin
 use shamir_transport_tcp::framing::{read_frame_into, FrameError, MAX_FRAME_SIZE_DEFAULT};
 
 use crate::error::{ClientError, CloseCause};
+use crate::LostOutcome;
 
 use super::lifecycle::{Lifecycle, LifecycleHooks, ShutdownGuard};
 
@@ -135,7 +136,7 @@ pub(crate) async fn await_pending_response(
             r = rx => r,
             cause = state.closed_wait() => {
                 state.pending.map.remove_sync(&rid);
-                return Err(ClientError::ConnectionClosed(cause));
+                return Err(ClientError::ConnectionClosed(cause, LostOutcome::Unknown));
             }
         },
         Some(d) => tokio::select! {
@@ -144,12 +145,12 @@ pub(crate) async fn await_pending_response(
                 Ok(res) => res,
                 Err(_elapsed) => {
                     state.pending.map.remove_sync(&rid);
-                    return Err(ClientError::RequestTimeout(d));
+                    return Err(ClientError::RequestTimeout(d, LostOutcome::Unknown));
                 }
             },
             cause = state.closed_wait() => {
                 state.pending.map.remove_sync(&rid);
-                return Err(ClientError::ConnectionClosed(cause));
+                return Err(ClientError::ConnectionClosed(cause, LostOutcome::Unknown));
             }
         },
     };
@@ -158,6 +159,7 @@ pub(crate) async fn await_pending_response(
         // oneshot sender was dropped — reader task died.
         Err(_) => Err(ClientError::ConnectionClosed(
             state.cause().unwrap_or(CloseCause::ReaderCancelled),
+            LostOutcome::Unknown,
         )),
     }
 }
@@ -218,7 +220,13 @@ pub(crate) async fn reader_task<R>(
 
         let (rid, outcome) = match result {
             DemuxResult::Response { rid, payload } => (rid, Ok(payload)),
-            DemuxResult::Error { rid, error } => (rid, Err(ClientError::Server { code: error })),
+            DemuxResult::Error { rid, error } => {
+                let refusal = ClientError::Server {
+                    code: error,
+                    outcome: LostOutcome::Unknown,
+                };
+                (rid, Err(refusal))
+            }
             DemuxResult::Push(_) => unreachable!(),
         };
 

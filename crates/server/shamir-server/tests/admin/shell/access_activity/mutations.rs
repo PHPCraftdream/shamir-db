@@ -698,7 +698,7 @@ async fn execute_code(client: &Client, request: shamir_query_types::batch::Batch
 /// the server message nor any handshake text is carried onward.
 fn client_error_code(error: &shamir_client::ClientError) -> String {
     match error {
-        Wire::Db { code, .. } | Wire::Server { code } => code.clone(),
+        Wire::Db { code, .. } | Wire::Server { code, .. } => code.clone(),
         Wire::Io(_) => String::from("io"),
         Wire::Tls { .. } => String::from("tls"),
         Wire::Transport { .. } => String::from("transport"),
@@ -720,9 +720,9 @@ fn client_error_code(error: &shamir_client::ClientError) -> String {
         Wire::Encode(_) => String::from("encode"),
         Wire::Decode(_) => String::from("decode"),
         Wire::InvalidUsername(_) => String::from("invalid_username"),
-        Wire::ConnectionClosed(_) => String::from("connection_closed"),
+        Wire::ConnectionClosed(_, _) => String::from("connection_closed"),
         Wire::ConnectTimeout(_) => String::from("connect_timeout"),
-        Wire::RequestTimeout(_) => String::from("request_timeout"),
+        Wire::RequestTimeout(_, _) => String::from("request_timeout"),
         Wire::HandshakeTimeout(..) => String::from("handshake_timeout"),
         Wire::PrimaryLoginRequired => String::from("primary_login_required"),
         Wire::InvalidCredential(_) => String::from("invalid_credential"),
@@ -730,5 +730,6 @@ fn client_error_code(error: &shamir_client::ClientError) -> String {
         Wire::UnknownServer { .. } => String::from("unknown_server"),
         Wire::RestStatus { .. } => String::from("rest_status"),
         Wire::RestOutcomeUnknown { .. } => String::from("rest_outcome_unknown"),
+        Wire::RestNotSent { .. } => String::from("rest_not_sent"),
     }
 }

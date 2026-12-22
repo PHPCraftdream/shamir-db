@@ -5,7 +5,8 @@
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
 use shamir_client::builder::dict::FieldResolver;
-use shamir_client::builder::write::{doc, insert};
+use shamir_client::builder::filter;
+use shamir_client::builder::write::{delete, doc, insert};
 use shamir_client::{Client, ClientError};
 use shamir_query_types::admin::FieldRuleDto;
 use shamir_query_types::batch::BatchOp;
@@ -254,6 +255,37 @@ async fn refusals_name_the_rule_and_the_field() {
     let tag = compute_tag_hex(&key, &canonical);
     let (code, error) = refused(run(&client, drop_parents(tag)).await);
     assert_eq!(code, "still_referenced", "{error}");
+
+    client.close().await;
+    matrix.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_filter_that_lost_its_scope_is_refused_before_the_send() {
+    let matrix = boot().await;
+    let client = Client::connect(options(matrix.tcp))
+        .await
+        .expect("admin login");
+    create_db_and_items(&client, DB).await;
+    let scope = repo_field_dict(&client, DB, "main", &["name"]).await;
+    let filter = filter::eq(scope.as_ref(), "name", "x").expect("lowers");
+
+    let mut lost = Batch::new();
+    lost.try_delete("d", delete("items").where_(filter.clone()))
+        .expect("registers");
+    let (code, error) = refused(client.execute(DB, lost.build()).await);
+    assert_eq!(code, "unknown_repo_scope", "{error}");
+    assert!(error.to_string().contains("not sent"), "{error}");
+    assert!(!error.is_outcome_unknown());
+
+    let mut declared = Batch::new();
+    declared
+        .try_delete("d", delete("items").where_(filter).scoped(scope))
+        .expect("registers");
+    client
+        .execute(DB, declared.build())
+        .await
+        .expect("a declared filter is sent");
 
     client.close().await;
     matrix.shutdown().await;

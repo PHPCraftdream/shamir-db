@@ -689,7 +689,7 @@ fn classify_raw(outcome: &Result<BatchResponse, ClientError>) -> RaceOutcome {
             );
             RaceOutcome::Refused
         }
-        Err(ClientError::Server { code }) => {
+        Err(ClientError::Server { code, .. }) => {
             assert_eq!(
                 code.as_str(),
                 "schema_migration_in_progress",

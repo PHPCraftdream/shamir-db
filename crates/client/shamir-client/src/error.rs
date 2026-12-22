@@ -7,6 +7,8 @@ use shamir_query_types::wire::preflight::ReplyDecodeError;
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use thiserror::Error;
 
+use crate::LostOutcome;
+
 /// Maximum scanner depth for generic peer protocols.
 const MAX_SCAN_DEPTH: usize = shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
 
@@ -629,7 +631,7 @@ pub enum ClientError {
     /// `session_invalidated`, `rate_limited`) — there is no separate
     /// message field to surface.
     #[error("server error [{code}]")]
-    Server { code: String },
+    Server { code: String, outcome: LostOutcome },
 
     /// Server returned a typed `DbResponse::Error`. `fault` is kept when it
     /// says more than the code; [`ClientError::field_faults`] reads it.
@@ -724,7 +726,7 @@ pub enum ClientError {
     /// drop, or reader-task cancellation) before the response arrived. The
     /// first cause observed by [`CloseCause`]-producing shutdown wins.
     #[error("connection closed ({0})")]
-    ConnectionClosed(CloseCause),
+    ConnectionClosed(CloseCause, LostOutcome),
 
     /// The TCP connection to the server did not complete within the
     /// configured `ConnectOptions::connect_timeout` budget.
@@ -734,7 +736,7 @@ pub enum ClientError {
     /// A request was sent but no response arrived within the configured
     /// `ConnectOptions::request_timeout` budget.
     #[error("request timed out after {0:?}")]
-    RequestTimeout(std::time::Duration),
+    RequestTimeout(std::time::Duration, LostOutcome),
 
     /// The handshake (or its DNS stage) did not complete within the
     /// configured `ConnectOptions::handshake_timeout` budget. The phase
@@ -746,12 +748,19 @@ pub enum ClientError {
     /// The REST listener refused a request with this HTTP status. A `500`
     /// does not prove that a write was not applied.
     #[error("rest request refused: HTTP {status}")]
-    RestStatus { status: u16 },
+    RestStatus { status: u16, outcome: LostOutcome },
 
     /// The REST request was sent and no usable reply arrived. A write may
-    /// have been applied: never resend it.
+    /// have been applied (`outcome`): never resend it.
     #[error("rest outcome unknown: {detail}")]
-    RestOutcomeUnknown { detail: String },
+    RestOutcomeUnknown {
+        detail: String,
+        outcome: LostOutcome,
+    },
+
+    /// The REST listener could not be reached: nothing was sent.
+    #[error("rest request not sent: {detail}")]
+    RestNotSent { detail: String },
 }
 
 impl ClientError {

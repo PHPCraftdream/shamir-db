@@ -93,7 +93,7 @@ pub use interner_cache::{
     NamedSubscription,
 };
 pub use receipts::{
-    extract_receipts, reconcile_receipts, AliasReceipt, ClientAction, RepoObservation,
+    extract_receipts, reconcile_receipts, AliasReceipt, ClientAction, LostOutcome, RepoObservation,
 };
 pub use schema_migration::{
     ApplicationMigrationSet, MigrationError, MigrationStatus, PrefixCoverage, UnknownApply,

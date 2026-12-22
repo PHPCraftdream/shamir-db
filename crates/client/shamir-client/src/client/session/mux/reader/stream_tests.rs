@@ -212,7 +212,7 @@ async fn invalid_push_closes_connection_without_residue() {
         assert!(
             matches!(
                 outcome,
-                Err(ClientError::ConnectionClosed(CloseCause::Protocol(_)))
+                Err(ClientError::ConnectionClosed(CloseCause::Protocol(_), _))
             ),
             "expected protocol close, got {outcome:?}"
         );

@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use crate::LostOutcome;
+
 /// One signed `POST /shamir/v1/request`. Its nonce works once, for at most
 /// 30 seconds, and the proof covers method, path, body and the other headers:
 /// send it unchanged to the session's authority.
@@ -18,6 +20,8 @@ pub struct RestPreparedRequest {
     pub body: Vec<u8>,
     /// Deadline of the exchange, decided from the request.
     pub(super) deadline: Option<Duration>,
+    /// What a lost reply of the request can leave on the server.
+    pub(super) outcome: LostOutcome,
 }
 
 impl core::fmt::Debug for RestPreparedRequest {

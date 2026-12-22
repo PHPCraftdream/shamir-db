@@ -52,7 +52,7 @@ async fn superseded_generation_cannot_reconnect_again() {
             err,
             ClientError::PrimaryLoginRequired
                 | ClientError::Transport { .. }
-                | ClientError::ConnectionClosed(_)
+                | ClientError::ConnectionClosed(_, _)
         ),
         "{err}"
     );
@@ -82,7 +82,7 @@ async fn plain_session_is_refused_over_native_tcp() {
             err,
             ClientError::PrimaryLoginRequired
                 | ClientError::Transport { .. }
-                | ClientError::ConnectionClosed(_)
+                | ClientError::ConnectionClosed(_, _)
         ),
         "{err}"
     );
@@ -115,7 +115,7 @@ async fn native_tcp_session_is_refused_over_plain_tcp() {
             err,
             ClientError::PrimaryLoginRequired
                 | ClientError::Transport { .. }
-                | ClientError::ConnectionClosed(_)
+                | ClientError::ConnectionClosed(_, _)
         ),
         "{err}"
     );

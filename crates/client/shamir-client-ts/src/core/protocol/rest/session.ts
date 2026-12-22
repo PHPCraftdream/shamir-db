@@ -11,11 +11,17 @@ import type { Platform } from '../../support/platform.js';
 import type { BatchResponse } from '../../types/write/batch.js';
 import type { HolderSigner } from '../../../session-wire/credential.js';
 import { SessionHandle } from '../../../session-wire/proof.js';
-import { RestConfigError, ShamirDbError } from '../../support/errors.js';
+import {
+  RestConfigError,
+  RestHttpError,
+  RestUnknownOutcomeError,
+  ShamirDbError,
+} from '../../support/errors.js';
 import { responseError } from '../../visibility/errors.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../scram.js';
 import { RestClient, type RestFetch } from './client.js';
 import { requestDeadline } from '../../client/api/deadline.js';
+import { isRepeatable } from '../../client/api/repeatable.js';
 import { REST_NONCE_BYTES, restAudienceForAuthority } from './proof.js';
 
 type Reply = Record<string, unknown>;
@@ -141,10 +147,11 @@ export class RestSession {
 
   /**
    * One `DbRequest` over `POST /shamir/v1/request`, with field names as on the
-   * connection. Never retried: a lost reply is a `RestUnknownOutcomeError`.
+   * connection. Never retried: a lost reply is a `RestUnknownOutcomeError`,
+   * whose `unknownOutcome` is `false` for a read.
    */
   async request(request: object): Promise<Reply> {
-    const reply = await this.#host.carry(request, async (body) => {
+    const carried = this.#host.carry(request, async (body) => {
       const issued = expectKind(
         await this.#host.control({ op: 'issue_rest_nonces', count: 1 }),
         'rest_nonces_issued',
@@ -157,6 +164,13 @@ export class RestSession {
         requestNonce: nonces.slice(0, REST_NONCE_BYTES),
         requestTimeoutMs: requestDeadline(this.#requestTimeoutMs, request),
       });
+    });
+    const reply = await carried.catch((error: unknown) => {
+      if ((error instanceof RestUnknownOutcomeError || error instanceof RestHttpError)
+        && isRepeatable(request as Reply)) {
+        error.unknownOutcome = false;
+      }
+      throw error;
     });
     if (reply['kind'] === 'error' || reply['kind'] === 'as_of_visibility_timeout') {
       throw responseError(reply);

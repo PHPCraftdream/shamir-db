@@ -3,8 +3,8 @@
 
 'use strict';
 
-const { typed } = require('./errors.js');
-const { publicNumbers, loadSdk } = require('./numeric.js');
+const { typed } = require('../errors.js');
+const { publicNumbers, loadSdk } = require('../numeric.js');
 
 const DONE = Object.freeze({ done: true, value: undefined });
 

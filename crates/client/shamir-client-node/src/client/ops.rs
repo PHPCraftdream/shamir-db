@@ -55,8 +55,9 @@ impl ShamirClient {
             let plans = value_plans(&request);
             let timeout = core::batch_deadline(configured, &request);
             let deadline = timeout.map(|d| started + d);
+            let lost = core::LostOutcome::of_batch(&request);
             let result: std::result::Result<core::BatchResponse, core::ClientError> =
-                run_request(&state, &mut shutdown, deadline, timeout, |client| {
+                run_request(&state, &mut shutdown, deadline, timeout, lost, |client| {
                     // The caller lowered the names, so it declares the
                     // dictionaries too.
                     Box::pin(async move { client.execute_as_built(&db, request).await })
@@ -89,7 +90,8 @@ impl ShamirClient {
             // acceptor — no named decode, no sniff fallback (FK1 §D).
             let request: ReplRequest = wire_decode(&req)
                 .map_err(|error| Error::from_reason(format!("invalid repl payload: {error}")))?;
-            let result = run_request(&state, &mut shutdown, deadline, timeout, |client| {
+            let lost = core::LostOutcome::NothingApplied;
+            let result = run_request(&state, &mut shutdown, deadline, timeout, lost, |client| {
                 Box::pin(async move { client.repl(request).await })
             })
             .await?;
@@ -117,7 +119,8 @@ impl ShamirClient {
         let state = Arc::clone(&self.inner);
         let mut shutdown = self.shutdown.subscribe();
         env.spawn_future(async move {
-            let result = run_request(&state, &mut shutdown, deadline, timeout, |client| {
+            let lost = core::LostOutcome::Unknown;
+            let result = run_request(&state, &mut shutdown, deadline, timeout, lost, |client| {
                 Box::pin(async move { client.create_scram_user(&name, password, roles).await })
             })
             .await?;
@@ -150,7 +153,8 @@ impl ShamirClient {
         let state = Arc::clone(&self.inner);
         let mut shutdown = self.shutdown.subscribe();
         env.spawn_future(async move {
-            let result = run_request(&state, &mut shutdown, deadline, timeout, |client| {
+            let lost = core::LostOutcome::Unknown;
+            let result = run_request(&state, &mut shutdown, deadline, timeout, lost, |client| {
                 Box::pin(async move { client.set_replicator(&user, on).await })
             })
             .await?;
@@ -191,7 +195,8 @@ impl ShamirClient {
         let state = Arc::clone(&self.inner);
         let mut shutdown = self.shutdown.subscribe();
         env.spawn_future(async move {
-            let result = run_request(&state, &mut shutdown, deadline, timeout, |client| {
+            let lost = core::LostOutcome::Unknown;
+            let result = run_request(&state, &mut shutdown, deadline, timeout, lost, |client| {
                 Box::pin(async move {
                     client
                         .change_password(old_password, new_password, active_keys)
@@ -237,7 +242,7 @@ impl ShamirClient {
                 Ok(Some(Ok(Some(count)))) => encode_sessions_ended(count),
                 Ok(Some(Ok(None))) => Err(Error::from_reason("client closed")),
                 Ok(Some(Err(error))) => error_reply(error),
-                Ok(None) => Err(request_timeout_error(timeout)),
+                Ok(None) => Err(request_timeout_error(timeout, core::LostOutcome::Unknown)),
                 Err(error) => Err(infra_error(error)),
             }
         })
@@ -258,7 +263,8 @@ impl ShamirClient {
             .transpose()?;
         let (state, mut shutdown, deadline, timeout) = self.request_parts();
         env.spawn_future(async move {
-            let result = run_request(&state, &mut shutdown, deadline, timeout, |client| {
+            let lost = core::LostOutcome::Unknown;
+            let result = run_request(&state, &mut shutdown, deadline, timeout, lost, |client| {
                 Box::pin(async move { client.kick_sessions(&user, session).await })
             })
             .await?;
@@ -305,7 +311,10 @@ impl ShamirClient {
             match core::bound_until(deadline, closing).await {
                 Ok(Some(Ok(()))) => Ok(()),
                 Ok(Some(Err(error))) => Err(infra_error(error)),
-                Ok(None) => Err(request_timeout_error(timeout)),
+                Ok(None) => Err(request_timeout_error(
+                    timeout,
+                    core::LostOutcome::NothingApplied,
+                )),
                 Err(error) => Err(infra_error(error)),
             }
         })

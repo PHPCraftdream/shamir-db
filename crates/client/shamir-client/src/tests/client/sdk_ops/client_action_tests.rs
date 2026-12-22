@@ -3,10 +3,13 @@
 
 use std::time::Duration;
 
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::ddl;
+use shamir_query_builder::query::Query;
 use shamir_query_types::batch::{TransactionInfo, TransactionStatus};
-use shamir_query_types::wire::{WireFault, WireFaultCode};
+use shamir_query_types::wire::{DbRequest, WireFault, WireFaultCode};
 
-use crate::{ClientError, CloseCause};
+use crate::{ClientError, CloseCause, LostOutcome};
 
 /// `RETRYABLE_ERROR_CODES` of TypeScript.
 const RETRYABLE: [&str; 13] = [
@@ -146,10 +149,15 @@ fn every_wire_code_follows_the_typescript_tables() {
 #[test]
 fn a_write_with_an_unknown_outcome_is_not_retryable() {
     let unknown = [
-        ClientError::RequestTimeout(Duration::from_secs(1)),
-        ClientError::ConnectionClosed(CloseCause::PeerEof),
+        ClientError::RequestTimeout(Duration::from_secs(1), LostOutcome::Unknown),
+        ClientError::ConnectionClosed(CloseCause::PeerEof, LostOutcome::Unknown),
         ClientError::Server {
             code: "internal_error".into(),
+            outcome: LostOutcome::Unknown,
+        },
+        ClientError::Server {
+            code: "application_error".into(),
+            outcome: LostOutcome::Unknown,
         },
         db("wal_outcome_unknown"),
         db("internal"),
@@ -170,6 +178,7 @@ fn a_refusal_is_a_known_outcome() {
         db("write_committed_visibility_pending"),
         ClientError::Server {
             code: "session_expired".into(),
+            outcome: LostOutcome::Unknown,
         },
         ClientError::ConnectTimeout(Duration::from_secs(1)),
     ];
@@ -205,4 +214,82 @@ fn a_version_conflict_and_a_lost_cursor_are_asked_by_name() {
     assert!(db("cursor_not_found").is_cursor_handle_lost());
     assert!(db("cursor_expired").is_cursor_handle_lost());
     assert!(!db("not_found").is_cursor_handle_lost());
+}
+
+fn execute(batch: &mut Batch) -> DbRequest {
+    DbRequest::Execute {
+        query_version: 1,
+        db: "app".into(),
+        batch: batch.try_build().expect("batch"),
+    }
+}
+
+#[test]
+fn a_read_that_lost_its_reply_leaves_nothing_unknown() {
+    let mut reads = Batch::new();
+    reads.query("r", Query::from("items").unwrap_build());
+    let mut writes = Batch::new();
+    writes.query("r", Query::from("items").unwrap_build());
+    writes.create_db("d", ddl::create_db("shop"));
+    let read = execute(&mut reads);
+    let write = execute(&mut writes);
+
+    let lost = || {
+        [
+            ClientError::RequestTimeout(Duration::from_secs(1), LostOutcome::Unknown),
+            ClientError::ConnectionClosed(CloseCause::PeerEof, LostOutcome::Unknown),
+            ClientError::Server {
+                code: "application_error".into(),
+                outcome: LostOutcome::Unknown,
+            },
+        ]
+    };
+    for error in lost() {
+        let error = error.of_request(&read);
+        assert!(!error.is_outcome_unknown(), "{error}");
+    }
+    for error in lost() {
+        let error = error.of_request(&write);
+        assert!(error.is_outcome_unknown(), "{error}");
+        assert!(!error.is_retryable(), "{error}");
+    }
+    // As in TypeScript, only the timeout of a read is retryable.
+    let [timeout, closed, envelope] = lost().map(|error| error.of_request(&DbRequest::Ping));
+    assert!(timeout.is_retryable());
+    assert!(!closed.is_retryable());
+    assert!(!envelope.is_retryable());
+}
+
+#[test]
+fn what_was_never_sent_has_a_known_outcome() {
+    let closed = ClientError::ConnectionClosed(CloseCause::PeerEof, LostOutcome::NothingApplied);
+    assert!(!closed.is_outcome_unknown());
+    let unreachable = ClientError::RestNotSent {
+        detail: "refused".into(),
+    };
+    assert!(!unreachable.is_outcome_unknown());
+    assert!(unreachable.is_retryable());
+}
+
+#[test]
+fn a_rest_status_answers_as_in_typescript() {
+    let refused = |status| ClientError::RestStatus {
+        status,
+        outcome: LostOutcome::NothingApplied,
+    };
+    for status in [408, 429, 503] {
+        assert!(refused(status).is_retryable(), "{status}");
+        assert!(!refused(status).is_outcome_unknown(), "{status}");
+    }
+    assert!(!refused(401).is_retryable());
+    assert!(ClientError::RestStatus {
+        status: 500,
+        outcome: LostOutcome::Unknown,
+    }
+    .is_outcome_unknown());
+    assert!(ClientError::Server {
+        code: "rate_limited".into(),
+        outcome: LostOutcome::Unknown,
+    }
+    .is_retryable());
 }

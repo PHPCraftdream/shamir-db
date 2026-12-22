@@ -23,6 +23,8 @@
 //      whose failures are `RestHttpError` / `RestUnknownOutcomeError`.
 //   8. **The rest of the server** (`operations.js`): transactions, cursors,
 //      subscriptions, point reads, operator calls, login keys and signing.
+//   9. **db(name)** (the facade of `@shamir/client`), receipts and
+//      `{ signal }` per call (`facade/`).
 //
 // **Why a JS-side wrapper (task #519):** napi-rs 3.x async `#[napi]` fns
 // hard-pin the error type to `napi::Error<Status>`, so a structured error
@@ -36,9 +38,12 @@
 
 const { decode } = require('@msgpack/msgpack');
 const native = require('../native/index.js');
-const { errorClasses, repeatable, typed } = require('./errors.js');
-const { snapshot, publicNumbers, executorCache } = require('./numeric.js');
+const { errorClasses, typed } = require('./errors.js');
+const { snapshot, publicNumbers, loadSdk, requireSdk, executorCache } = require('./numeric.js');
 const { operations } = require('./operations.js');
+const { abortable } = require('./facade/abort.js');
+const { faultCodeClientAction } = require('./facade/client-actions.js');
+const { liveRouter } = require('./facade/database.js');
 const {
   requireObject,
   optionalString,
@@ -255,7 +260,8 @@ function isRetryableCode(code) {
  * `createScramUser`, and for a batch `execute` refuses before sending.
  *
  * `message` keeps the human-readable `db error [code]: message` form for
- * logging continuity, but callers should branch on `.code` / `.retryable`.
+ * logging continuity, but callers should branch on `.code` / `.retryable` /
+ * `.clientAction`.
  */
 class ShamirDbError extends Error {
   constructor(code, detail, faults = []) {
@@ -264,6 +270,7 @@ class ShamirDbError extends Error {
     this.code = code;
     this.detail = detail;
     this.retryable = isRetryableCode(code);
+    this.clientAction = faultCodeClientAction(code);
     this.faults = faults;
   }
 }
@@ -419,17 +426,18 @@ const executorFor = executorCache((client) => ({
     native.ShamirClient.prototype.request.call(client, toBuffer(bytes))),
 }), deliveredDictionaries);
 
-// A REST session carries stateless batches only.
+// A REST session carries stateless requests only.
 const restExecutorFor = executorCache((session) => ({
   execute: carrier((db, bytes) => session.execute(db, toBuffer(bytes))),
+  request: carrier((bytes) => session.request(toBuffer(bytes))),
 }));
 
 /** A named batch in, named results out, through the executor of `owner`. */
-async function executeNamed(executorOf, owner, db, batchObj, visibilityWait) {
+async function executeNamed(executorOf, owner, db, batchObj, visibilityWait, signal) {
   const batch = snapshot(visibilityWait === undefined
     ? batchObj
     : { ...batchObj, visibility_wait: visibilityWait });
-  const executor = await executorOf(owner);
+  const executor = (await executorOf(owner)).withSignal(signal);
   try {
     return publicNumbers(await executor.execute(db, batch));
   } catch (error) {
@@ -440,6 +448,10 @@ async function executeNamed(executorOf, owner, db, batchObj, visibilityWait) {
 /** Errors raised by the lowering itself become this package's classes. */
 function ownError(error) {
   if (error instanceof ShamirDbError) return error;
+  if (error?.name === 'AbortError' && error.code === 'aborted'
+      && !(error instanceof errorClasses.ShamirAbortError)) {
+    return new errorClasses.ShamirAbortError(error.reason, error.unknownOutcome);
+  }
   if (error?.name !== 'ShamirDbError' && error?.name !== 'VisibilityError') return error;
   const own = error.name === 'VisibilityError'
     ? new VisibilityError(error.code, error.detail, error)
@@ -461,6 +473,16 @@ function rewrap(client) {
   return client;
 }
 
+/** A connected client; `db(name)` needs the SDK already loaded. */
+async function adopt(client) {
+  // Without the optional peer the calls that need it say what to install.
+  await loadSdk().catch(() => undefined);
+  return rewrap(client);
+}
+
+/** The subscription router of each client, for the facade's `runLive`. */
+const routers = new WeakMap();
+
 /** REST session over the native one, with object-level `execute`. */
 class RestSession {
   #native;
@@ -471,6 +493,20 @@ class RestSession {
 
   async ping() {
     await typed(this.#native.ping());
+  }
+
+  /**
+   * One `DbRequest` with field names, answered by its named reply; a refusal
+   * throws. Stateless requests only, never resent.
+   */
+  async request(request) {
+    const copy = snapshot(request);
+    const executor = await restExecutorFor(this.#native);
+    try {
+      return publicNumbers(await executor.request(copy));
+    } catch (error) {
+      throw ownError(error);
+    }
   }
 
   /**
@@ -487,52 +523,52 @@ class ShamirClient extends native.ShamirClient {
     if (options !== null && typeof options === 'object' && !Array.isArray(options)) {
       options = normaliseBytes(options, ['trustedPin']);
     }
-    return rewrap(await typed(super.connect(options)));
+    return adopt(await typed(super.connect(options)));
   }
 
   static async connectWs(options) {
     validateConnectTls(options);
-    return rewrap(await typed(super.connectWs(normaliseBytes(options, ['trustedPin']))));
+    return adopt(await typed(super.connectWs(normaliseBytes(options, ['trustedPin']))));
   }
 
   static async connectPlain(options) {
     validateConnect(options);
-    return rewrap(await typed(super.connectPlain(normaliseBytes(options, ['trustedPin']))));
+    return adopt(await typed(super.connectPlain(normaliseBytes(options, ['trustedPin']))));
   }
 
   static async connectLocal(options) {
     validateConnectLocal(options);
-    return rewrap(await typed(super.connectLocal(normaliseBytes(options, ['trustedPin']))));
+    return adopt(await typed(super.connectLocal(normaliseBytes(options, ['trustedPin']))));
   }
 
   static async connectWsBrowser(options) {
     validateConnectBrowser(options);
-    return rewrap(await typed(super.connectWsBrowser(normaliseBytes(options, ['trustedPin']))));
+    return adopt(await typed(super.connectWsBrowser(normaliseBytes(options, ['trustedPin']))));
   }
 
   static async connectKey(options) {
     validateConnectKey(options);
-    return rewrap(await typed(super.connectKey(normaliseBytes(options, KEY_BYTES))));
+    return adopt(await typed(super.connectKey(normaliseBytes(options, KEY_BYTES))));
   }
 
   static async connectKeyWs(options) {
     validateConnectKey(options);
-    return rewrap(await typed(super.connectKeyWs(normaliseBytes(options, KEY_BYTES))));
+    return adopt(await typed(super.connectKeyWs(normaliseBytes(options, KEY_BYTES))));
   }
 
   static async connectKeyPlain(options) {
     validateConnectKeyPlain(options);
-    return rewrap(await typed(super.connectKeyPlain(normaliseBytes(options, KEY_BYTES))));
+    return adopt(await typed(super.connectKeyPlain(normaliseBytes(options, KEY_BYTES))));
   }
 
   static async connectKeyLocal(options) {
     validateConnectKeyLocal(options);
-    return rewrap(await typed(super.connectKeyLocal(normaliseBytes(options, KEY_BYTES))));
+    return adopt(await typed(super.connectKeyLocal(normaliseBytes(options, KEY_BYTES))));
   }
 
   static async connectKeyWsBrowser(options) {
     validateConnectKeyBrowser(options);
-    return rewrap(await typed(super.connectKeyWsBrowser(normaliseBytes(options, KEY_BYTES))));
+    return adopt(await typed(super.connectKeyWsBrowser(normaliseBytes(options, KEY_BYTES))));
   }
 
   /**
@@ -541,31 +577,31 @@ class ShamirClient extends native.ShamirClient {
    */
   async reconnect(options) {
     validateReconnect(options);
-    return rewrap(await typed(super.reconnect(options)));
+    return adopt(await typed(super.reconnect(options)));
   }
 
   async reconnectWs(options) {
     validateReconnect(options);
-    return rewrap(await typed(super.reconnectWs(options)));
+    return adopt(await typed(super.reconnectWs(options)));
   }
 
   async reconnectPlain(options) {
     validateEndpoint(options);
-    return rewrap(await typed(super.reconnectPlain(options)));
+    return adopt(await typed(super.reconnectPlain(options)));
   }
 
   async reconnectLocal(options) {
     validateReconnectLocal(options);
-    return rewrap(await typed(super.reconnectLocal(options)));
+    return adopt(await typed(super.reconnectLocal(options)));
   }
 
   async reconnectWsBrowser(options) {
     validateReconnectBrowser(options);
-    return rewrap(await typed(super.reconnectWsBrowser(options)));
+    return adopt(await typed(super.reconnectWsBrowser(options)));
   }
 
-  async ping() {
-    await repeatable(super.ping());
+  async ping(options) {
+    await abortable(options, () => typed(super.ping()), { repeatable: true });
   }
 
   /**
@@ -587,9 +623,10 @@ class ShamirClient extends native.ShamirClient {
    * later calls throw PasswordChangedError; log in with the new password.
    * A wrong old password throws ShamirDbError ('access_denied').
    */
-  async changePassword(oldPassword, newPassword, activeKeys) {
+  async changePassword(oldPassword, newPassword, activeKeys, options) {
     validateChangePassword(oldPassword, newPassword, activeKeys);
-    const resp = await typed(super.changePassword(oldPassword, newPassword, activeKeys));
+    const resp = await abortable(options,
+      () => typed(super.changePassword(oldPassword, newPassword, activeKeys)));
     throwIfError(resp);
   }
 
@@ -599,9 +636,11 @@ class ShamirClient extends native.ShamirClient {
    * every other session of the account ends too. Resolves to the number of
    * sessions ended.
    */
-  async logout({ otherSessions = false } = {}) {
+  async logout({ otherSessions = false, signal } = {}) {
     if (typeof otherSessions !== 'boolean') throw new TypeError('otherSessions must be a boolean');
-    return sessionsEnded(await typed(super.logout(otherSessions)));
+    // As in TypeScript: nothing is sent, the client is closed all the same.
+    if (signal?.aborted) await this.disconnect();
+    return sessionsEnded(await abortable({ signal }, () => typed(super.logout(otherSessions))));
   }
 
   /**
@@ -609,22 +648,42 @@ class ShamirClient extends native.ShamirClient {
    * `session` the one `ListActivity` shows with that `session_handle`.
    * Resolves to the number of sessions ended.
    */
-  async kickSessions(user, session) {
+  async kickSessions(user, session, options) {
     if (typeof user !== 'string') throw new TypeError('user must be a string');
     const handle = session == null ? undefined : toU64(session, 'session');
-    return sessionsEnded(await typed(super.kickSessions(user, handle)));
+    return sessionsEnded(await abortable(options, () => typed(super.kickSessions(user, handle))));
   }
 
   /**
    * Run a batch: pass a TS Batch builder's build() result, get rows keyed by
    * alias with field names. Needs the peer `@shamir/client`; names the
    * dictionaries delivered at authorization lack cost extra round trips.
-   * Batch.execute(nodeClient, db) is unsupported; it requires executeWithTouch.
    * Safe decoded integers are Numbers, otherwise BigInts; unsafe integer input
    * must be BigInt within the int64/uint64 range. Throws ShamirDbError for DB errors.
    */
-  async execute(db, batchObj, visibilityWait) {
-    return executeNamed(executorFor, this, db, batchObj, visibilityWait);
+  async execute(db, batchObj, visibilityWait, options) {
+    return executeNamed(executorFor, this, db, batchObj, visibilityWait, options?.signal);
+  }
+
+  /** The entry of the builders' `.execute()`, as in `@shamir/client`. */
+  async executeWithTouch(db, batch, options) {
+    return this.execute(db, batch, undefined, options);
+  }
+
+  /** A batch that commits per alias, with the receipt of each write. */
+  async executeWithReceipts(db, batch, visibilityWait) {
+    return executeWithReceipts(this, db, batch, visibilityWait);
+  }
+
+  /** The router of the facade's subscriptions, as in `@shamir/client`. */
+  get subscriptions() {
+    let router = routers.get(this);
+    if (router === undefined) {
+      const { SubscriptionRouter } = requireSdk();
+      router = liveRouter({ SubscriptionRouter, native: native.ShamirClient.prototype, client: this });
+      routers.set(this, router);
+    }
+    return router;
   }
 
   /**
@@ -632,8 +691,8 @@ class ShamirClient extends native.ShamirClient {
    * `encodeReplRequest` / `decodeReplResponse` of `@shamir/client/numeric`.
    * Throws ShamirDbError on domain-level DB errors.
    */
-  async repl(req) {
-    const resp = await typed(super.repl(req));
+  async repl(req, options) {
+    const resp = await abortable(options, () => typed(super.repl(req)), { repeatable: true });
     throwIfError(resp);
     return resp;
   }
@@ -642,8 +701,8 @@ class ShamirClient extends native.ShamirClient {
    * Create a SCRAM user. Returns the 16-byte user_id Buffer.
    * Throws ShamirDbError on domain-level DB errors (e.g. "user_exists").
    */
-  async createScramUser(name, password, roles) {
-    const resp = await typed(super.createScramUser(name, password, roles));
+  async createScramUser(name, password, roles, options) {
+    const resp = await abortable(options, () => typed(super.createScramUser(name, password, roles)));
     // A successful user ID is exactly 16 raw bytes, not MessagePack.
     if (resp.length !== 16) throwIfError(resp);
     return resp;
@@ -657,12 +716,27 @@ class ShamirClient extends native.ShamirClient {
    * domain-level DB errors (e.g. "permission_denied", "hmac_required",
    * "not_found").
    */
-  async setReplicator(user, on) {
-    const resp = await typed(super.setReplicator(user, on));
+  async setReplicator(user, on, options) {
+    const resp = await abortable(options, () => typed(super.setReplicator(user, on)));
     throwIfError(resp);
     // Void op — no payload to return.
   }
 
+}
+
+/** `executeWithReceipts` of `@shamir/client`, over `client`. */
+async function executeWithReceipts(client, db, batch, visibilityWait) {
+  const sdk = await loadSdk();
+  return sdk.executeWithReceipts(client, db, batch, visibilityWait);
+}
+
+/**
+ * One visibility observation per repository with a pending receipt, through
+ * `observe(repo, version)`; no write is resent.
+ */
+async function reconcileReceipts(receipts, observe) {
+  const sdk = await loadSdk();
+  return sdk.reconcileReceipts(receipts, observe);
 }
 
 Object.assign(ShamirClient.prototype, operations({
@@ -685,4 +759,7 @@ module.exports = {
   isVersionConflict,
   isCursorHandleLost,
   RETRYABLE_ERROR_CODES,
+  faultCodeClientAction,
+  executeWithReceipts,
+  reconcileReceipts,
 };

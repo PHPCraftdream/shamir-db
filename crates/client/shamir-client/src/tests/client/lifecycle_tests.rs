@@ -153,12 +153,13 @@ async fn request_id_exhaustion_closes_without_reuse() {
     let err = client.ping().await.expect_err("exhaustion must close");
     assert!(matches!(
         err,
-        ClientError::ConnectionClosed(CloseCause::RequestIdExhausted)
+        ClientError::ConnectionClosed(CloseCause::RequestIdExhausted, _)
     ));
     assert!(matches!(
         first.await.unwrap(),
         Err(ClientError::ConnectionClosed(
-            CloseCause::RequestIdExhausted
+            CloseCause::RequestIdExhausted,
+            _
         ))
     ));
     let response_body = pong_payload();
@@ -170,14 +171,15 @@ async fn request_id_exhaustion_closes_without_reuse() {
     assert!(matches!(
         client.ping().await,
         Err(ClientError::ConnectionClosed(
-            CloseCause::RequestIdExhausted
+            CloseCause::RequestIdExhausted,
+            _
         ))
     ));
 }
 
 fn assert_closed(err: &ClientError, cause: &CloseCause) {
     assert!(
-        matches!(err, ClientError::ConnectionClosed(c)
+        matches!(err, ClientError::ConnectionClosed(c, _)
             if std::mem::discriminant(c) == std::mem::discriminant(cause)),
         "expected ConnectionClosed({cause}), got {err:?}"
     );

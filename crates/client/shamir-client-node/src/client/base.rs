@@ -352,7 +352,8 @@ impl ShamirClient {
         let closed = self.shutdown.subscribe();
         let configured = self.configured_timeout();
         env.spawn_future(async move {
-            let session = run_request(&state, &mut shutdown, deadline, timeout, |client| {
+            let lost = core::LostOutcome::NothingApplied;
+            let session = run_request(&state, &mut shutdown, deadline, timeout, lost, |client| {
                 Box::pin(async move { client.open_rest_session(&authority).await })
             })
             .await?
@@ -370,8 +371,9 @@ impl ShamirClient {
     pub fn ping<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
         let (state, mut shutdown, deadline, timeout) = self.request_parts();
         env.spawn_future(async move {
+            let lost = core::LostOutcome::NothingApplied;
             let result: std::result::Result<(), core::ClientError> =
-                run_request(&state, &mut shutdown, deadline, timeout, |client| {
+                run_request(&state, &mut shutdown, deadline, timeout, lost, |client| {
                     Box::pin(client.ping())
                 })
                 .await?;

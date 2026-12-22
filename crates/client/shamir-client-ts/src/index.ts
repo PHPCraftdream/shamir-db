@@ -165,7 +165,7 @@ export type { SubscriptionEvent } from './core/client/subscription-router.js';
 export { SubscriptionHandle } from './core/client/subscription-handle.js';
 export { CursorIterator } from './core/client/cursor-iterator.js';
 export type { ConnectLocalOptions };
-export type { Db, Tx } from './core/client/db.js';
+export { Db, Tx } from './core/client/db.js';
 export * from './core/builders/index.js';
 export * from './core/builders/admin/schema-migration/index.js';
 export * from './core/builders/admin/activity/index.js';

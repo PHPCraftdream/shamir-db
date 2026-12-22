@@ -35,9 +35,9 @@
 //! await client.close();
 //! ```
 //!
-//! `execute` takes the TS builder's `.build()` object.
-//! `Batch.execute(client, db)` is not supported by this Node client: it requires
-//! `executeWithTouch`. DTO reexports and a full adapter are deferred.
+//! `execute` takes the TS builder's `.build()` object; `client.db(name)` is the
+//! database facade of `@shamir/client` (`run`, `query`, `batch`, `tx`,
+//! `runLive`) over this client. DTO types are those of `@shamir/client`.
 //!
 //! All TLS / SCRAM / Argon2id / Ed25519 verification happens in the
 //! native binary via `shamir-client` — JS never touches crypto. Drift
@@ -77,6 +77,7 @@ async fn run_request<C, T, F>(
     shutdown: &mut watch::Receiver<bool>,
     deadline: Option<tokio::time::Instant>,
     timeout: Option<Duration>,
+    lost: core::LostOutcome,
     operation: F,
 ) -> Result<std::result::Result<T, core::ClientError>>
 where
@@ -85,15 +86,20 @@ where
 {
     match core::bound_until(deadline, request_state::request(state, shutdown, operation)).await {
         Ok(Some(Ok(result))) => Ok(result),
-        Ok(Some(Err(Closed))) => Err(Error::from_reason("client closed")),
-        Ok(None) => Err(request_timeout_error(timeout)),
+        Ok(Some(Err(Closed::BeforeStart))) => Err(Error::from_reason("client closed")),
+        Ok(Some(Err(Closed::InFlight))) => Err(infra_error(core::ClientError::ConnectionClosed(
+            core::CloseCause::LocalClose,
+            lost,
+        ))),
+        Ok(None) => Err(request_timeout_error(timeout, lost)),
         Err(error) => Err(infra_error(error)),
     }
 }
 
-fn request_timeout_error(timeout: Option<Duration>) -> Error {
+fn request_timeout_error(timeout: Option<Duration>, lost: core::LostOutcome) -> Error {
     infra_error(core::ClientError::RequestTimeout(
         timeout.unwrap_or_default(),
+        lost,
     ))
 }
 
@@ -233,15 +239,22 @@ fn infra_error(e: core::ClientError) -> Error {
         core::ClientError::UnknownServer { presented_pin } => {
             format!("unknown_server:{}", hex(&presented_pin))
         }
-        core::ClientError::ConnectionClosed(core::CloseCause::PasswordChanged) => {
+        core::ClientError::ConnectionClosed(core::CloseCause::PasswordChanged, _) => {
             String::from("password_changed")
         }
-        core::ClientError::RestStatus { status } => format!("rest_status:{status}"),
-        core::ClientError::RestOutcomeUnknown { detail } => {
-            format!("rest_unknown_outcome:{detail}")
+        core::ClientError::RestStatus { status, outcome } => {
+            format!("rest_status:{}:{status}", lost_word(outcome))
         }
-        core::ClientError::ConnectionClosed(cause) => format!("connection_closed:{cause}"),
-        core::ClientError::Server { code } => format!("server_error:{code}"),
+        core::ClientError::RestOutcomeUnknown { detail, outcome } => {
+            format!("rest_unknown_outcome:{}:{detail}", lost_word(outcome))
+        }
+        core::ClientError::RestNotSent { detail } => format!("rest_not_sent:{detail}"),
+        core::ClientError::ConnectionClosed(cause, outcome) => {
+            format!("connection_closed:{}:{cause}", lost_word(outcome))
+        }
+        core::ClientError::Server { code, outcome } => {
+            format!("server_error:{}:{code}", lost_word(outcome))
+        }
         core::ClientError::PrimaryLoginRequired => String::from("reconnect_required"),
         core::ClientError::ServerIdentityChanged(change) => {
             let reason = change.reason.as_str();
@@ -262,12 +275,22 @@ fn infra_error(e: core::ClientError) -> Error {
                 .unwrap_or_default();
             format!("server_identity_changed:{reason}:{presented}:{rotation}")
         }
-        timeout @ core::ClientError::RequestTimeout(_) => format!("request_timeout:{timeout}"),
+        ref timeout @ core::ClientError::RequestTimeout(_, outcome) => {
+            format!("request_timeout:{}:{timeout}", lost_word(outcome))
+        }
         timeout @ core::ClientError::ConnectTimeout(_) => format!("connect_timeout:{timeout}"),
         timeout @ core::ClientError::HandshakeTimeout(..) => format!("handshake_timeout:{timeout}"),
         other => other.to_string(),
     };
     Error::from_reason(reason)
+}
+
+/// How a reason spells what a lost reply can leave on the server.
+fn lost_word(outcome: core::LostOutcome) -> &'static str {
+    match outcome {
+        core::LostOutcome::NothingApplied => "none",
+        core::LostOutcome::Unknown => "unknown",
+    }
 }
 
 /// Lowercase hex of a server pin.

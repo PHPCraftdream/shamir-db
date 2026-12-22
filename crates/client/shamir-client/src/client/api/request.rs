@@ -22,6 +22,8 @@ use crate::client::subscription::{SubscriptionHandle, CLIENT_SUB_CHANNEL_CAP};
 use crate::client::transport::{await_pending_response, Lifecycle};
 use crate::client::{request_deadline, Client};
 use crate::error::{ClientError, CloseCause};
+use crate::interner_cache::ops::retired_by;
+use crate::LostOutcome;
 
 thread_local! {
     /// Card RV-TRANSPORT-TCP-79910BA5: the scratch holds the FRAMED,
@@ -448,7 +450,23 @@ impl Client {
     /// One request and its reply, with the CHECKED subscription grant slots
     /// (designated alias + exact unsigned ids) the reply passed. The ids come
     /// from the typed grant, never from the lossy named projection.
+    ///
+    /// The one path of every request: what its DDL retires is discarded, and a
+    /// lost reply says whether a write may be behind it.
     pub(crate) async fn send_with_grants(
+        &self,
+        req: &DbRequest,
+    ) -> Result<(DbResponse, Vec<crate::client::subscription::CheckedSlot>), ClientError> {
+        self.check_declared(req)?;
+        let retired = retired_by(req);
+        let reply = self.exchange_with_grants(req).await;
+        // Whatever the outcome, names of a dropped repo must not be reused.
+        self.forget_retired(&retired);
+        reply.map_err(|error| error.of_request(req))
+    }
+
+    /// The exchange of [`Self::send_with_grants`].
+    async fn exchange_with_grants(
         &self,
         req: &DbRequest,
     ) -> Result<(DbResponse, Vec<crate::client::subscription::CheckedSlot>), ClientError> {
@@ -462,6 +480,7 @@ impl Client {
         if self.state.closed_hint.load(Ordering::Acquire) {
             return Err(ClientError::ConnectionClosed(
                 self.state.cause().unwrap_or(CloseCause::ReaderCancelled),
+                LostOutcome::NothingApplied,
             ));
         }
         #[cfg(test)]
@@ -488,6 +507,7 @@ impl Client {
                     self.state.shutdown(CloseCause::RequestIdExhausted);
                     return Err(ClientError::ConnectionClosed(
                         self.state.cause().unwrap_or(CloseCause::RequestIdExhausted),
+                        LostOutcome::NothingApplied,
                     ));
                 }
             };
@@ -527,13 +547,17 @@ impl Client {
         let registration_guard = {
             let reg = &self.state.pending;
             if let Some(cause) = reg.closed.cause() {
-                return Err(ClientError::ConnectionClosed(cause));
+                return Err(ClientError::ConnectionClosed(
+                    cause,
+                    LostOutcome::NothingApplied,
+                ));
             }
             if reg.map.insert_sync(rid, tx).is_err() {
                 self.state
                     .shutdown(CloseCause::Protocol(Arc::from("request id collision")));
                 return Err(ClientError::ConnectionClosed(
                     self.state.cause().unwrap_or(CloseCause::ReaderCancelled),
+                    LostOutcome::NothingApplied,
                 ));
             }
             // Close-vs-register recheck: an insert that landed after
@@ -541,7 +565,10 @@ impl Client {
             // and fail with the published cause.
             if let Some(cause) = reg.closed.cause() {
                 reg.map.remove_sync(&rid);
-                return Err(ClientError::ConnectionClosed(cause));
+                return Err(ClientError::ConnectionClosed(
+                    cause,
+                    LostOutcome::NothingApplied,
+                ));
             }
             RegistrationGuard {
                 state: self.state.clone(),
@@ -560,13 +587,16 @@ impl Client {
             let mut write = tokio::select! {
                 w = self.write.lock() => w,
                 cause = self.state.closed_wait() => {
-                    return Err(ClientError::ConnectionClosed(cause));
+                    return Err(ClientError::ConnectionClosed(cause, LostOutcome::NothingApplied));
                 }
             };
             // Authoritative recheck AFTER acquiring the writer: the fast
             // path above is only a hint.
             if let Some(cause) = self.state.pending.closed.cause() {
-                return Err(ClientError::ConnectionClosed(cause));
+                return Err(ClientError::ConnectionClosed(
+                    cause,
+                    LostOutcome::NothingApplied,
+                ));
             }
             // Claim the next request-direction sequence number (spec
             // proof-envelope §): exhaustion is an unrecoverable protocol
@@ -577,6 +607,7 @@ impl Client {
                     self.state.shutdown(CloseCause::SequenceExhausted);
                     return Err(ClientError::ConnectionClosed(
                         self.state.cause().unwrap_or(CloseCause::SequenceExhausted),
+                        LostOutcome::NothingApplied,
                     ));
                 }
             };
@@ -647,7 +678,8 @@ impl Client {
                 cause = self.state.closed_wait() => {
                     cancel_guard.defuse();
                     drop(write);
-                    return Err(ClientError::ConnectionClosed(cause));
+                    // The frame may be partly out.
+                    return Err(ClientError::ConnectionClosed(cause, LostOutcome::Unknown));
                 }
                 r = write_frame_prereserved(&mut *write, framed) => {
                     // On Err the shared shutdown(Io) below runs with the real

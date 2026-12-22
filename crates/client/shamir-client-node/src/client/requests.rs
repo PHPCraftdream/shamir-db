@@ -61,7 +61,8 @@ impl ShamirClient {
             };
             let timeout = core::request_deadline(configured, &request);
             let deadline = timeout.map(|d| started + d);
-            let result = run_request(&state, &mut shutdown, deadline, timeout, |client| {
+            let lost = core::LostOutcome::of(&request);
+            let result = run_request(&state, &mut shutdown, deadline, timeout, lost, |client| {
                 Box::pin(async move { client.send_request(&request).await })
             })
             .await?;
@@ -88,7 +89,7 @@ impl ShamirClient {
         user: String,
         on: bool,
     ) -> Result<PromiseRaw<'env, Buffer>> {
-        self.reply(env, move |client| {
+        self.reply(env, core::LostOutcome::Unknown, move |client| {
             Box::pin(async move {
                 client.set_superuser(&user, on).await?;
                 Ok::<_, core::ClientError>(DbResponse::SuperuserSet { user, on })
@@ -149,7 +150,7 @@ impl ShamirClient {
         request_exec_id: BigInt,
     ) -> Result<PromiseRaw<'env, Buffer>> {
         let id = RequestExecId(u64_argument(request_exec_id, "requestExecId")?);
-        self.reply(env, move |client| {
+        self.reply(env, core::LostOutcome::NothingApplied, move |client| {
             Box::pin(async move {
                 let outcome = client.cancel_request(&db, id).await?;
                 Ok::<_, core::ClientError>(DbResponse::CancelOutcome { outcome })
@@ -166,7 +167,7 @@ impl ShamirClient {
         tx_handle: BigInt,
     ) -> Result<PromiseRaw<'env, Buffer>> {
         let tx_handle = u64_argument(tx_handle, "txHandle")?;
-        self.reply(env, move |client| {
+        self.reply(env, core::LostOutcome::NothingApplied, move |client| {
             Box::pin(async move {
                 let outcome = client.cancel_tx(&db, tx_handle).await?;
                 Ok::<_, core::ClientError>(DbResponse::CancelOutcome { outcome })
@@ -183,7 +184,7 @@ impl ShamirClient {
         cursor_id: BigInt,
     ) -> Result<PromiseRaw<'env, Buffer>> {
         let cursor_id = CursorId(u64_argument(cursor_id, "cursorId")?);
-        self.reply(env, move |client| {
+        self.reply(env, core::LostOutcome::NothingApplied, move |client| {
             Box::pin(async move {
                 let outcome = client.cancel_cursor_admin(&db, cursor_id).await?;
                 Ok::<_, core::ClientError>(DbResponse::CancelOutcome { outcome })
@@ -200,7 +201,7 @@ impl ShamirClient {
         repo: String,
         limit: Option<u32>,
     ) -> Result<PromiseRaw<'env, Buffer>> {
-        self.reply(env, move |client| {
+        self.reply(env, core::LostOutcome::NothingApplied, move |client| {
             Box::pin(async move {
                 let request = ListShapeStatsReq { repo, limit };
                 let page = client.list_shape_stats(&db, request).await?;
@@ -217,7 +218,7 @@ impl ShamirClient {
         db: String,
         repo: String,
     ) -> Result<PromiseRaw<'env, Buffer>> {
-        self.reply(env, move |client| {
+        self.reply(env, core::LostOutcome::Unknown, move |client| {
             Box::pin(async move {
                 let request = ResetShapeStatsReq { repo };
                 client.reset_shape_stats(&db, request).await?;
@@ -277,13 +278,18 @@ impl ShamirClient {
     }
 
     /// One core call answered with the numeric reply it stands for.
-    fn reply<'env, F>(&self, env: &'env Env, operation: F) -> Result<PromiseRaw<'env, Buffer>>
+    fn reply<'env, F>(
+        &self,
+        env: &'env Env,
+        lost: core::LostOutcome,
+        operation: F,
+    ) -> Result<PromiseRaw<'env, Buffer>>
     where
         F: for<'a> FnOnce(&'a core::Client) -> ClientFuture<'a, DbResponse> + Send + 'static,
     {
         let (state, mut shutdown, deadline, timeout) = self.request_parts();
         env.spawn_future(async move {
-            match run_request(&state, &mut shutdown, deadline, timeout, operation).await? {
+            match run_request(&state, &mut shutdown, deadline, timeout, lost, operation).await? {
                 Ok(response) => encode_wire_buffer(&response, "encode response"),
                 Err(error) => error_reply(error),
             }

@@ -4,11 +4,22 @@
 use shamir_collections::TMap;
 use shamir_query_types::batch::{BatchOp, BatchRequest, QueryEntry};
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::wire::DbRequest;
 
 use crate::Client;
 
 /// `(database, repository)`; `None` = every repository of the database.
 pub(crate) type RetiredDictionaries = Vec<(String, Option<String>)>;
+
+/// [`retired_dictionaries`] of the batch `request` carries, if any.
+pub(crate) fn retired_by(request: &DbRequest) -> RetiredDictionaries {
+    match request {
+        DbRequest::Execute { db, batch, .. } | DbRequest::TxExecute { db, batch, .. } => {
+            retired_dictionaries(db, batch)
+        }
+        _ => Vec::new(),
+    }
+}
 
 pub(crate) fn retired_dictionaries(db: &str, batch: &BatchRequest) -> RetiredDictionaries {
     let mut out = Vec::new();

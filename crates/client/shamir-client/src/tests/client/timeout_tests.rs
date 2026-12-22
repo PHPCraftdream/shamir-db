@@ -76,7 +76,7 @@ async fn an_unset_request_timeout_is_the_default_deadline() {
 
     let raced = tokio::time::timeout(Duration::from_secs(3600), client.ping()).await;
     match raced.expect("an unanswered request must not wait forever") {
-        Err(ClientError::RequestTimeout(d)) => assert_eq!(d, DEFAULT_REQUEST_TIMEOUT),
+        Err(ClientError::RequestTimeout(d, _)) => assert_eq!(d, DEFAULT_REQUEST_TIMEOUT),
         other => panic!("expected RequestTimeout, got {other:?}"),
     }
 }
@@ -118,7 +118,7 @@ async fn request_timeout_fires_and_cleans_pending() {
     let elapsed = start.elapsed();
 
     assert!(
-        matches!(res, Err(ClientError::RequestTimeout(d)) if d == budget),
+        matches!(res, Err(ClientError::RequestTimeout(d, _)) if d == budget),
         "expected RequestTimeout({budget:?}), got {res:?}"
     );
     assert!(

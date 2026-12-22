@@ -200,7 +200,7 @@ hashed and covered (no re-encoding). The one-use nonce is checked locally
 before sending (`RestNonceReuseError` on reuse). Any fetch failure/timeout or
 lost reply after the send is `RestUnknownOutcomeError` (`.retryable === false`)
 and is NEVER retried under the same or a fresh nonce. Non-200 maps to
-`RestHttpError` (`.retryable` only for 408/503). `ping()` is
+`RestHttpError` (`.retryable` only for 408/429/503). `ping()` is
 `GET /shamir/v1/ping`. `RestClient` takes caller-supplied
 `RestSessionMaterial` (handle/generation/generationNonce/audience/authority/
 holder) and a one-use `requestNonce` per request.

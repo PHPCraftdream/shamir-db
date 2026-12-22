@@ -149,6 +149,9 @@
 | Репликация (`repl`) | да | да: `repl` | да: `repl` |
 | Удержания журнала (superuser) | да: `list_journal_holds`, `cancel_journal_hold` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/admin/operator_calls.rs) | да: `listJournalHolds`, `cancelJournalHold` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `listJournalHolds`, `cancelJournalHold` |
 | Подсказки входа: ротация ключа сервера, обновление KDF, версия языка запросов | да | да: `rotationInProgress`, `kdfUpgradeRequired`, `serverQueryVersion` | да: `rotationInProgress`, `kdfUpgradeRequired`, `serverQueryVersion` |
+| Объект базы: `tx` с откатом, живые подписки | да: `transaction`, `named_subscription` | да: `db(name)` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `db(name)` |
+| Отмена вызова | да: уронить future | да: `{ signal }` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `{ signal }` |
+| Квитанции коммитов по алиасам | да: `execute_with_receipts`, `reconcile_receipts` | да: `executeWithReceipts`, `reconcileReceipts` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `executeWithReceipts`, `reconcileReceipts` |
 
 ## Дедлайны и исход `commit`
 
@@ -168,15 +171,25 @@ REST-сессия берёт дедлайн запроса своего соед
 
 ## Оставшиеся различия клиентов
 
-| Чего нет | Где | Почему и чем заменить |
-|---|---|---|
-| Объект базы `db(name)` с `tx` и `runLive` | Rust, Node | фасад билдеров есть только в TypeScript; Rust — `transaction` клиента, Node — `txBegin`/`txExecute`/`txCommit`, откат при ошибке пишет вызывающий |
-| `AbortSignal` на вызов | Rust, Node | в Rust достаточно уронить future; нативный вызов Node не отменяется — ограничьте дедлайном, выполнение на сервере останавливает `cancelRequest` |
-| Свои `executeWithReceipts`/`reconcileReceipts` | Node | функции `@shamir/client` принимают клиента Node как есть |
-| Свойство `clientAction` у ошибки | Node | `faultCodeClientAction(error.code)` из `@shamir/client` |
-| `request` у REST-сессии | Node | нативная REST-сессия передаёт только пакеты: `ping` и `execute` |
+Возможности у клиентов одни и те же; различается только то, что следует из языка.
 
-Вопросы об ошибке одни и те же: `is_outcome_unknown`, `is_retryable`, `is_version_conflict`, `is_cursor_handle_lost` у `ClientError` в Rust; `isOutcomeUnknown`, `isRetryableCode`, `isVersionConflict`, `isCursorHandleLost` в Node и TypeScript. Отличий два. Чтение, не дождавшееся ответа, TypeScript и Node помечают как безопасное (`isOutcomeUnknown` — `false`), а Rust не знает по ошибке вида запроса и отвечает «неизвестно». `retryable` у таймаута такого чтения ставит только TypeScript. У `ServerIdentityChanged` во всех трёх есть `reason`: `pin_mismatch` или `identity_sig_invalid`.
+| Что | Rust | Node и TypeScript |
+|---|---|---|
+| Отмена вызова | уронить future | `{ signal: AbortSignal }` у вызова |
+| Транзакция с откатом | `client.transaction(..)`: откат при `drop` | `client.db(name).tx(fn)`: откат при исключении |
+| Батч по именам и живые подписки | `execute_named` и `named_subscription`: имена переводятся по замыканию билдера | `client.db(name)`: `run`, `query`, `batch`, `runLive` (билдеры несут имена полей) |
+| Вопросы об ошибке | методы `ClientError`: `is_outcome_unknown`, `is_retryable`, `client_action` | `isOutcomeUnknown(error)`, свойства `retryable`, `clientAction` |
+
+Вопросы об ошибке и ответы на них общие: `is_outcome_unknown`, `is_retryable`, `is_version_conflict`, `is_cursor_handle_lost` у `ClientError` в Rust; `isOutcomeUnknown`, `isRetryableCode`, `isVersionConflict`, `isCursorHandleLost` в Node и TypeScript. У `ServerIdentityChanged` во всех трёх есть `reason`: `pin_mismatch` или `identity_sig_invalid`.
+
+Правило потерянного ответа тоже одно:
+
+- Исход неизвестен только у записи, которая ушла. Чтение, идемпотентное закрытие (отмена, `rollback` транзакции, закрытие курсора) и вызов, который не был отправлен, исход не оставляют неизвестным.
+- Таймаут такого чтения — `retryable`; таймаут записи — нет.
+- После потери соединения каждый следующий вызов называет потерянное соединение, ничего не отправляет и не считается неизвестным.
+- Отказ REST-слушателя со статусом `408`, `429` или `503` повторяем: он дан до исполнения. `500` не доказывает, что запись не применена.
+- DDL, снимающий репозиторий или базу, сбрасывает их словари, каким бы путём ни ушёл: `execute`, готовый запрос (`send_request`, `request` REST-сессии), транзакция.
+- Номера полей репозитория без его словаря не уходят: Rust-клиент отказывает до отправки (`unknown_repo_scope`), если словарь этого репозитория у него есть; иначе отказывает сервер. Node и TypeScript переводят имена сами и объявляют словарь всегда.
 
 ## REST
 
@@ -185,8 +198,8 @@ REST-сессия берёт дедлайн запроса своего соед
 | Клиент | Открыть | Отправить |
 |---|---|---|
 | Rust `shamir-client` | `open_rest_session(authority)` | `ping`, `request`, `execute` |
-| napi `shamir-client-node` | `openRestSession(authority, { caPem })` (тест: tests/e2e/tests/26-node-parity.test.js) | `ping`, `execute` |
+| napi `shamir-client-node` | `openRestSession(authority, { caPem })` (тест: tests/e2e/tests/26-node-parity.test.js) | `ping`, `request`, `execute` |
 | TS в Node и в браузере | `openRestSession(authority, options)` | `ping`, `request`, `execute` |
 | Оболочка `shamir-server shell` | на каждую команду | `rest ping`, `rest count` |
 
-Потерянный ответ на отправленный запрос — неизвестный исход: клиенты его не повторяют. CORS сервер не поддерживает, поэтому из браузера REST доступен только со страницы того же origin.
+Потерянный ответ на отправленный запрос клиенты не повторяют; исход неизвестен, если это запись. CORS сервер не поддерживает, поэтому из браузера REST доступен только со страницы того же origin.

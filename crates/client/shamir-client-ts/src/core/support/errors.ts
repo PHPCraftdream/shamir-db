@@ -707,22 +707,34 @@ export class RestNonceReuseError extends Error {
   }
 }
 
+/** The statuses the REST listener answers with before it dispatches anything. */
+const REFUSED_STATUSES: ReadonlySet<number> = new Set([
+  400, 401, 403, 404, 405, 408, 411, 413, 415, 429, 431, 503,
+]);
+
 /**
  * The REST endpoint answered with a non-200 status (or a network failure on
  * `ping`, status `0` / code `network_error`). `retryable` is `true` only for
- * `408`/`503`; the client itself never retries.
+ * `408`/`429`/`503`; the client itself never retries.
  */
 export class RestHttpError extends Error {
   readonly status: number;
   readonly code: string;
   readonly retryable: boolean;
+  /**
+   * The request may have been applied: a `500` does not prove it was not.
+   * `false` for a refusal before dispatch and for a request that changes
+   * nothing.
+   */
+  unknownOutcome: boolean;
 
   constructor(status: number, code: string) {
     super(`REST request failed (${status} ${code})`);
     this.name = 'RestHttpError';
     this.status = status;
     this.code = code;
-    this.retryable = status === 408 || status === 503;
+    this.retryable = status === 408 || status === 429 || status === 503;
+    this.unknownOutcome = status !== 0 && !REFUSED_STATUSES.has(status);
     Object.setPrototypeOf(this, RestHttpError.prototype);
   }
 }
@@ -747,7 +759,8 @@ export class RestNotSentError extends Error {
  */
 export class RestUnknownOutcomeError extends Error {
   readonly code = 'rest_unknown_outcome';
-  readonly unknownOutcome = true;
+  /** `false` where the request changes nothing. */
+  unknownOutcome = true;
   readonly retryable = false;
 
   constructor(detail = 'response lost after request was sent; outcome is unknown') {

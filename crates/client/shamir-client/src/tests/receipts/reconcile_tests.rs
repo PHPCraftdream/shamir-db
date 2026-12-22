@@ -9,7 +9,7 @@ use crate::builder::batch::Batch;
 use crate::builder::write::{doc, insert, Insert};
 use shamir_query_types::write::DVal;
 
-use crate::{extract_receipts, reconcile_receipts, AliasReceipt, ClientError};
+use crate::{extract_receipts, reconcile_receipts, AliasReceipt, ClientError, LostOutcome};
 
 fn pending_receipt(alias: &str, repo: Option<&str>, commit_version: u64) -> AliasReceipt {
     AliasReceipt {
@@ -129,12 +129,13 @@ async fn transport_failure_propagates_without_a_second_request() {
             *counter.lock().unwrap() += 1;
             Err::<VisibilityState, ClientError>(ClientError::RequestTimeout(
                 std::time::Duration::from_millis(50),
+                LostOutcome::Unknown,
             ))
         }
     })
     .await;
     assert!(
-        matches!(result, Err(ClientError::RequestTimeout(_))),
+        matches!(result, Err(ClientError::RequestTimeout(_, _))),
         "{result:?}"
     );
     // No retry loop, no resend: exactly one observation attempt.
