@@ -113,7 +113,7 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
 
   test('subscription: named pushes, then unsubscribe', async () => {
     const { admin, db } = await fixture();
-    const subscription = await admin.subscribe(db, subscribe({ table: 'items' }));
+    const subscription = await admin.subscribe(db, subscribe({ store: 'main', table: 'items' }));
     try {
       await insert(admin, db, 'items', { name: 'pushed' });
       let push;
@@ -144,7 +144,7 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
     assertDeepEq(found.results.r.records[0], row);
 
     assert(typeof (await admin.operatorStatus()) === 'object', 'status record');
-    assertEq(await admin.getDdlOpStatus(db, 'main', 'items', 'no-such-operation'), null);
+    assertEq(await admin.getDdlOpStatus(db, 'main', 'items', id), null);
   });
 
   test('superuser calls, signing and cancellation', async () => {
