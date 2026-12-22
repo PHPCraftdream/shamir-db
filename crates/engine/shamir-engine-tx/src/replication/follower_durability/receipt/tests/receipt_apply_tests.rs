@@ -54,6 +54,7 @@ fn event(leader_version: u64, id: u8) -> ReplicatedEvent {
                 op: ChangeOp::Put,
                 value: Some(InnerValue::Str(format!("row-{id}")).to_bytes().unwrap()),
             }],
+            table_incarnations: Vec::new(),
         },
         field_bindings: Vec::new(),
     }
@@ -73,6 +74,7 @@ fn delete_event(leader_version: u64, id: u8) -> ReplicatedEvent {
                 op: ChangeOp::Delete,
                 value: None,
             }],
+            table_incarnations: Vec::new(),
         },
         field_bindings: Vec::new(),
     }

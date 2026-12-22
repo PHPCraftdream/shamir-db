@@ -343,6 +343,22 @@ impl ReplSource for InProcessReplSource {
             }
         }
 
+        // Mirrors `handle_pull`: the events belong to this instance's dictionary.
+        let still_served = self
+            .leader
+            .get_db(db)
+            .and_then(|db| db.get_repo(repo))
+            .is_some_and(|live| Arc::ptr_eq(live.write_domain(), instance.write_domain()));
+        let dictionary = match instance.dictionary_incarnation().await {
+            Ok(dictionary) if still_served => Some(dictionary),
+            _ => {
+                return Ok(ReplResponse::Error {
+                    leader_epoch: self.epoch(),
+                    fault_code: WireFaultCode::Internal,
+                });
+            }
+        };
+
         let wire_events: Vec<WireReplicatedEvent> =
             jr.0.iter()
                 .map(|event| WireReplicatedEvent {
@@ -363,9 +379,11 @@ impl ReplSource for InProcessReplSource {
                                 shamir_db::engine::tx::ChangeOp::Delete => WireChangeOp::Delete,
                             },
                             value: change.value.as_ref().map(|value| value.to_vec()),
+                            incarnation: event.event.incarnation_of(&change.table),
                         })
                         .collect(),
                     field_bindings: event.field_bindings.clone(),
+                    dictionary,
                 })
                 .collect();
         let events_bytes = wire_encode(&wire_events)

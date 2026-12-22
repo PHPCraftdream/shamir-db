@@ -108,6 +108,7 @@ fn event(version: u64) -> ChangelogEvent {
         actor: Actor::System,
         timestamp_ns: 0,
         changes: Vec::new(),
+        table_incarnations: Vec::new(),
     }
 }
 

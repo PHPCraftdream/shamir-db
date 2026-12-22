@@ -54,6 +54,7 @@ fn event(leader_version: u64, id: u8) -> ReplicatedEvent {
                 op: ChangeOp::Put,
                 value: Some(InnerValue::Str(format!("row-{id}")).to_bytes().unwrap()),
             }],
+            table_incarnations: Vec::new(),
         },
         field_bindings: Vec::new(),
     }
@@ -73,6 +74,7 @@ fn delete_event(leader_version: u64, id: u8) -> ReplicatedEvent {
                 op: ChangeOp::Delete,
                 value: None,
             }],
+            table_incarnations: Vec::new(),
         },
         field_bindings: Vec::new(),
     }
@@ -265,6 +267,7 @@ async fn assert_converged(repo: &RepoInstance, scenario: &Scenario) {
             actor: event.event.actor.clone(),
             timestamp_ns: event.event.timestamp_ns,
             changes: event.event.changes.clone(),
+            table_incarnations: Vec::new(),
         };
         let expected_bytes = rmp_serde::to_vec(&expected)
             .unwrap_or_else(|error| panic!("expected journal encode v{version}: {error}"));

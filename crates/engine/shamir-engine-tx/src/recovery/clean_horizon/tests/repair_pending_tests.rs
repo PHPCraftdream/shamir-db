@@ -170,6 +170,7 @@ fn filler_event(version: u64) -> Arc<ChangelogEvent> {
         actor: Actor::System,
         timestamp_ns: 0,
         changes: vec![],
+        table_incarnations: Vec::new(),
     })
 }
 
@@ -581,6 +582,7 @@ async fn mismatching_event_is_loud_error() {
         actor: Actor::System,
         timestamp_ns: 7,
         changes: vec![],
+        table_incarnations: Vec::new(),
     });
     let encoded = encode_event(&alien).unwrap();
     let handle = repo.changefeed().await.unwrap();

@@ -265,8 +265,13 @@ impl RepoInstance {
         self.rename_table_stores_admitted(from, to, &permit).await
     }
 
-    /// Load or create the persistent repository identity.
+    /// Load or create the persistent repository identity. A stored one is
+    /// read without write admission or a flush.
     pub async fn repo_identity(&self) -> DbResult<RepoIdentity> {
+        let store = self.tx_info_store().await?;
+        if let Some(identity) = RepoIdentity::load_stored(&store).await? {
+            return Ok(identity);
+        }
         let permit = self
             .core
             .durability_handle()
@@ -288,6 +293,23 @@ impl RepoInstance {
             identity,
             incarnation,
         ))
+    }
+
+    /// The live dictionary incarnation. Write admission is taken only to mint
+    /// the first one.
+    pub async fn dictionary_incarnation(&self) -> DbResult<[u8; 16]> {
+        if let Some(incarnation) = self.write_domain().current_dictionary_incarnation() {
+            return Ok(incarnation);
+        }
+        let permit = self
+            .core
+            .durability_handle()
+            .write_domain
+            .admit()
+            .await
+            .map_err(|error| DbError::Internal(error.to_string()))?;
+        let fence = self.dictionary_incarnation_admitted(&permit).await?;
+        Ok(fence.incarnation)
     }
 
     /// Load or create the identity while holding repository write admission.

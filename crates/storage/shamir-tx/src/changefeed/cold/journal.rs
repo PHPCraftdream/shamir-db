@@ -71,7 +71,16 @@ pub async fn put_event_if_missing(store: &dyn Store, event: &ChangelogEvent) -> 
     match store.get(key.clone()).await {
         Ok(existing) => {
             let decoded = decode_event(existing.clone())?;
-            if decoded.commit_version != event.commit_version || existing != encoded {
+            // Journaled before incarnations were recorded: compare without them.
+            let expected =
+                if decoded.table_incarnations.is_empty() && !event.table_incarnations.is_empty() {
+                    let mut bare = event.clone();
+                    bare.table_incarnations.clear();
+                    encode_event(&bare)?
+                } else {
+                    encoded
+                };
+            if decoded.commit_version != event.commit_version || existing != expected {
                 return Err(DbError::Storage(format!(
                     "journal event mismatch at version {}",
                     event.commit_version

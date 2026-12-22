@@ -69,3 +69,21 @@ for reading as much as for writing.
   are closed. **Open subscriptions** end with one `Event` carrying
   `ReactiveError{dictionary_mismatch}` followed by `Closed`; no event of the
   replacement repository is delivered.
+
+## Replication events
+
+`ReplResponse::Pull.events` is one binary member holding an array of
+`ReplicatedEvent` maps (the replication pull of a `replicator` or superuser
+session). Two members tie an event to what it was written under; each is 16
+bytes, is omitted when unknown and is ignored by a peer that does not know it:
+
+* `ReplicatedEvent` member 7, `dictionary`: the dictionary incarnation of the
+  source repository that served the reply. The `value` of every change is keyed
+  by the field ids of that dictionary; name it by no other one (the same
+  incarnation a dictionary dump reports).
+* `ReplicatedRecordChange` member 4, `incarnation`: which table of the name in
+  `table` was written. A table dropped and created again, or renamed, has another
+  one. A follower must not apply one table's changes on top of another's.
+
+A source built before these members sends neither, and a receiver then works by
+name, as before.

@@ -84,6 +84,27 @@ impl RepoIdentity {
         Ok(identity)
     }
 
+    /// The stored identity, read without writing or flushing; `None` before
+    /// the first creation. Every change is a write of this record, so a
+    /// reader sees it.
+    pub async fn load_stored(store: &Arc<dyn Store>) -> DbResult<Option<Self>> {
+        let key = RecordKey::from_slice(MetaKey::RepoIdentity.as_record_id().as_bytes());
+        match store.get(key).await {
+            Ok(bytes) => Self::decode_record(&bytes).map(|(identity, _)| Some(identity)),
+            Err(DbError::NotFound(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    // One atomic store value: the incarnation plus the optional receipt of the
+    // operation that bumped it. The strict decode refuses any byte after the
+    // payload, so a torn or suffixed record is a typed refusal rather than a
+    // truncated read.
+    fn decode_record(bytes: &[u8]) -> DbResult<(Self, Option<[u8; 16]>)> {
+        record_blob::decode(bytes, MAX_IDENTITY_RECORD_BYTES)
+            .map_err(|error| record_blob::storage_error(IDENTITY_RECORD, error))
+    }
+
     pub async fn bump(store: &Arc<dyn Store>, operation: Option<[u8; 16]>) -> DbResult<Self> {
         let (mut identity, receipt) = Self::load_record(store).await?;
         if operation.is_some() && operation == receipt {
@@ -105,14 +126,7 @@ impl RepoIdentity {
     async fn load_record(store: &Arc<dyn Store>) -> DbResult<(Self, Option<[u8; 16]>)> {
         let key = RecordKey::from_slice(MetaKey::RepoIdentity.as_record_id().as_bytes());
         match store.get(key).await {
-            Ok(bytes) => {
-                // One atomic store value: the incarnation plus the optional
-                // receipt of the operation that bumped it. The strict decode
-                // refuses any byte after the payload, so a torn or suffixed
-                // record is a typed refusal rather than a truncated read.
-                record_blob::decode(&bytes, MAX_IDENTITY_RECORD_BYTES)
-                    .map_err(|error| record_blob::storage_error(IDENTITY_RECORD, error))
-            }
+            Ok(bytes) => Self::decode_record(&bytes),
             Err(DbError::NotFound(_)) => {
                 let identity = Self {
                     lineage_id: Self::new_lineage_id()?,

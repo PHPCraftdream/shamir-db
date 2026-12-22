@@ -74,6 +74,7 @@ fn event(version: u64) -> ChangelogEvent {
             op: ChangeOp::Put,
             value: Some(Bytes::from_static(b"payload")),
         }],
+        table_incarnations: Vec::new(),
     }
 }
 

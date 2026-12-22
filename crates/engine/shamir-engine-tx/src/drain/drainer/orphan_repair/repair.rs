@@ -73,7 +73,7 @@ pub async fn repair_event(repo: &RepoCore, entry: &WalEntryV2) -> DbResult<Outco
         let found = rmp_serde::from_slice::<shamir_tx::ChangelogEvent>(bytes)
             .map_err(|error| DbError::Codec(format!("orphan {version} event decode: {error}")))?;
         if found.commit_version == version {
-            if found == event {
+            if event.matches_stored(&found) {
                 return Ok(Outcome::Repaired);
             }
             return Err(DbError::Internal(format!(
@@ -114,7 +114,7 @@ pub async fn repair_event(repo: &RepoCore, entry: &WalEntryV2) -> DbResult<Outco
     if found.commit_version != version {
         return Ok(Outcome::Gap(GapReason::WriterGap));
     }
-    if found == *event {
+    if event.matches_stored(&found) {
         Ok(Outcome::Repaired)
     } else {
         Err(DbError::Internal(format!(

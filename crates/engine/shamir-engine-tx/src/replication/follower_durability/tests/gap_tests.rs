@@ -26,6 +26,7 @@ fn replicated(version: u64, id: u8) -> ReplicatedEvent {
                 op: ChangeOp::Put,
                 value: Some(InnerValue::Str(format!("row-{id}")).to_bytes().unwrap()),
             }],
+            table_incarnations: Vec::new(),
         },
         field_bindings: Vec::new(),
     }

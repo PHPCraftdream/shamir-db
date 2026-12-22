@@ -406,18 +406,36 @@ impl Client {
     }
 
     /// Name one id-keyed storage record of `(db, repo)`: the `value` bytes of
-    /// a `changes_since` event or a replication record. A repository replaced
-    /// since the client cached its dictionary is an error.
+    /// a `changes_since` event or a replication record.
+    ///
+    /// `dictionary` is the incarnation the record was written under: a
+    /// replication event's `dictionary`, or what
+    /// [`Client::changes_since_with_dictionary`] returned. The record is named
+    /// by that dictionary only, and a repository replaced since is an error.
+    /// `None` (a server that sends none) names it by the cached dictionary.
     pub async fn name_record(
         &self,
         db: &str,
         repo: &str,
+        dictionary: Option<[u8; 16]>,
         bytes: &[u8],
     ) -> Result<QueryValue, ClientError> {
         let repos = [repo.to_owned()];
         let absent = Absent::default();
+        let mut pinned = Pins::new();
+        if let Some(dictionary) = dictionary {
+            if self.dictionary_cache().incarnation_of(db, repo) != Some(dictionary) {
+                // Ours is older or newer than the record's: fetch the live one.
+                self.forget_dictionary(db, repo);
+                self.dump_repo(db, repo).await?;
+                if self.dictionary_cache().incarnation_of(db, repo) != Some(dictionary) {
+                    return Err(replaced(db, repo));
+                }
+            }
+            pinned.push((repo.to_owned(), dictionary));
+        }
         let named = self
-            .name_with(db, &repos, &[], &absent, &[], |naming| {
+            .name_with(db, &repos, &[], &absent, &pinned, |naming| {
                 naming.storage_row(repo, bytes)
             })
             .await?;

@@ -17,6 +17,7 @@ const ALL: &[MetaKey] = &[
     MetaKey::NextTxId,
     MetaKey::Validators,
     MetaKey::RepoIdentity,
+    MetaKey::ReplicationSources,
 ];
 
 #[test]

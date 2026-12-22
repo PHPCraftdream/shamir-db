@@ -280,7 +280,7 @@ while let Some(push) = subscription.next().await {
 }
 ```
 
-`client.name_record(db, repo, bytes)` называет поля в сырых записях (`value` событий `changes_since`, репликация).
+`client.name_record(db, repo, dictionary, bytes)` называет поля в сырых записях (`value` событий `changes_since`, репликация). `dictionary` — инкарнация словаря, под которым запись сделана: поле `dictionary` события репликации или значение, которое возвращает `client.changes_since_with_dictionary`. Запись называется только этим словарём; если репозиторий с тех пор заменён, это ошибка, а не чужие имена. `None` (старый сервер) называет запись по закэшированному словарю.
 
 ## Низкоуровневый путь
 

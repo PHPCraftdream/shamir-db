@@ -88,6 +88,7 @@ fn journal_event(repo: &str, commit_version: u64) -> ChangelogEvent {
             op: ChangeOp::Delete,
             value: None,
         }],
+        table_incarnations: Vec::new(),
     }
 }
 

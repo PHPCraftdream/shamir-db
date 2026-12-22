@@ -27,6 +27,7 @@ async fn close_discards_queued_feed_events_and_leaves_healthy_receiver() {
         actor: crate::access::Actor::System,
         timestamp_ns: 0,
         changes: Vec::new(),
+        table_incarnations: Vec::new(),
     });
     tx.send(event.clone()).unwrap();
     tx.send(event).unwrap();

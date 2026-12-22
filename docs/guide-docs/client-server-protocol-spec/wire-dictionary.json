@@ -15449,6 +15449,21 @@
      "type": "Vec<(u64, String)>",
      "serde": [],
      "note": "Interner-rule download channel: names bind numeric field ids only."
+    },
+    {
+     "name": "dictionary",
+     "wire": "dictionary",
+     "type": "Option<[u8; 16]>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
+     ],
+     "note": "Dictionary incarnation of the source repository the record values were written under."
     }
    ]
   },
@@ -15494,6 +15509,21 @@
        "value": "optional_bin"
       }
      ]
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "Option<[u8; 16]>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
+     ],
+     "note": "Which table of this name was written."
     }
    ]
   },

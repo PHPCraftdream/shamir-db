@@ -122,7 +122,11 @@ export type ReplResponse =
   | {
       variant: 'pull';
       leader_epoch: number | bigint;
-      /** MessagePack changelog events. */
+      /**
+       * MessagePack changelog events. Each names the `dictionary` its record
+       * values were written under and each change its table `incarnation`
+       * (older servers send neither).
+       */
       events: Uint8Array;
       current_version: number | bigint;
       [member: string]: unknown;

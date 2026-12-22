@@ -33,9 +33,11 @@ pub(crate) fn wire_events(events: &[ReplicatedEvent]) -> Vec<WireReplicatedEvent
                         shamir_db::engine::tx::ChangeOp::Delete => WireChangeOp::Delete,
                     },
                     value: change.value.as_ref().map(|value| value.to_vec()),
+                    incarnation: event.event.incarnation_of(&change.table),
                 })
                 .collect(),
             field_bindings: event.field_bindings.clone(),
+            dictionary: None,
         })
         .collect()
 }

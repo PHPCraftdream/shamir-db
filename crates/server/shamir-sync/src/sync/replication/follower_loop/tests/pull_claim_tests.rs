@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use shamir_db::access::Actor;
-use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig, RepoWriteReservation};
+use shamir_db::engine::meta::repo_identity::RepoIdentity;
+use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_types::wire::codec::wire_encode;
@@ -16,12 +17,11 @@ use crate::replication::error::ReplError;
 use crate::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
 use crate::replication::source::{PullClaim, ReplSource};
 
-/// Records the follower id of every pull. The first pull reserves the
-/// follower repository, so a later read of its identity would be refused.
+/// Records the follower id of every pull. The first pull rewrites the stored
+/// identity, so a later read of it would name another follower.
 struct ClaimRecorder {
     follower: Arc<ShamirDb>,
     ids: Mutex<Vec<String>>,
-    reservation: Mutex<Option<RepoWriteReservation>>,
 }
 
 #[async_trait]
@@ -53,14 +53,21 @@ impl ReplSource for ClaimRecorder {
         _wait_ms: Option<u32>,
         claim: PullClaim<'_>,
     ) -> Result<ReplResponse, ReplError> {
-        self.ids
-            .lock()
-            .expect("ids lock")
-            .push(claim.follower_id.to_owned());
-        let repo = self.follower.get_db("claims").unwrap().get_repo("main");
-        let mut reservation = self.reservation.lock().expect("reservation lock");
-        if reservation.is_none() {
-            *reservation = repo.unwrap().write_domain().try_place_reservation();
+        let first = {
+            let mut ids = self.ids.lock().expect("ids lock");
+            ids.push(claim.follower_id.to_owned());
+            ids.len() == 1
+        };
+        if first {
+            let repo = self.follower.get_db("claims").unwrap().get_repo("main");
+            let store = repo.unwrap().tx_info_store().await.expect("info store");
+            let other = RepoIdentity {
+                lineage_id: [9; 16],
+                history_epoch: 0,
+            };
+            RepoIdentity::save_record(&store, other, None)
+                .await
+                .expect("rewrite identity");
         }
         Ok(ReplResponse::Pull {
             schema_digest: None,
@@ -91,7 +98,6 @@ async fn the_follower_id_is_read_once_per_run() {
     let source = Arc::new(ClaimRecorder {
         follower: Arc::clone(&db),
         ids: Mutex::new(Vec::new()),
-        reservation: Mutex::new(None),
     });
 
     run_follower_loop(

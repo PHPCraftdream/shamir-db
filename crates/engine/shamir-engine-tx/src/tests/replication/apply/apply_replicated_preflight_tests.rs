@@ -36,6 +36,7 @@ fn event(tables: &[&str]) -> ChangelogEvent {
                 value: Some(InnerValue::Str("row".into()).to_bytes().unwrap()),
             })
             .collect(),
+        table_incarnations: Vec::new(),
     }
 }
 

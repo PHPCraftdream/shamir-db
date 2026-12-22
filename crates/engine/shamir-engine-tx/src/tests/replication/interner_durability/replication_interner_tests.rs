@@ -67,6 +67,7 @@ fn event(ids: &[u64]) -> ChangelogEvent {
                 value: Some(map(*id, InnerValue::Int(20)).to_bytes().unwrap()),
             })
             .collect(),
+        table_incarnations: Vec::new(),
     }
 }
 

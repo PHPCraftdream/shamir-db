@@ -308,8 +308,24 @@ VR-style epoch fencing protects against events from a stale leader, but
 * **DDL, schema and metadata are not replicated**, only transaction data
   writes. Create the same databases, repos and tables on the follower first;
   **do not create secondary indexes there**. A missing repo causes backoff
-  (`ReplError::UnknownFollowerRepo`), but an event for a missing table is
-  skipped with a warning and its bookmark still advances, losing those writes.
+  (`ReplError::UnknownFollowerRepo`); an event for a missing table stops the
+  loop with `ApplyRejected` before anything of it is applied.
+* **A replaced source table stops the follower.** Each pulled change carries the
+  incarnation of the table it was written to; the follower records which one its
+  table of that name follows. When the source table behind a name is dropped and
+  created again (or another one is renamed into the name) while the follower's
+  table stays, the follower applies what precedes the replacement, nothing of the
+  new table, and the subscription takes the state `table_replaced` (not
+  quarantined: reads stay available, `status_message` says which table). To go
+  on: drop and re-create that table on the follower, then
+  `ALTER SUBSCRIPTION ... RESUME`. If the source renamed a table into the name,
+  the rows it already had are not in the journal: rename the follower's table the
+  same way instead, or reseed ([guide 09](./09-seed-recovery.md)). Events from an
+  older source, and journal entries written before this, carry no incarnation and
+  are applied by table name, as before; an older follower ignores it. The first
+  incarnation a follower table sees is the one it follows: a replacement made
+  before that, with no change of the earlier table left to read, is not detected
+  (after upgrading the follower, or after a seed install).
 * **Journal holes can be silent.** Events are queued after version
   publication, outside the commit lock. Concurrent leader writes can journal
   11 before 10; once a follower applies 11, it never asks for 10. Persistence

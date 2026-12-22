@@ -4,6 +4,7 @@
 //! one attempt, and response decoding are identical to production).
 
 use std::future::Future;
+use std::sync::OnceLock;
 
 use shamir_query_types::admin::ChangesSinceResponse;
 use shamir_query_types::batch::{BatchRequest, BatchResponse, VisibilityState, VisibilityWait};
@@ -55,9 +56,30 @@ impl Client {
         cursor: u64,
         limit: Option<u64>,
     ) -> Result<ChangesSinceResponse, ClientError> {
-        changes_since_via(
+        self.changes_since_with_dictionary(db, repo, cursor, limit)
+            .await
+            .map(|(response, _)| response)
+    }
+
+    /// [`Client::changes_since`] with the dictionary incarnation the events'
+    /// values were written under, for [`Client::name_record`]. `None` when
+    /// the request declared none.
+    pub async fn changes_since_with_dictionary(
+        &self,
+        db: &str,
+        repo: &str,
+        cursor: u64,
+        limit: Option<u64>,
+    ) -> Result<(ChangesSinceResponse, Option<[u8; 16]>), ClientError> {
+        let declared = OnceLock::new();
+        let slot = &declared;
+        let response = changes_since_via(
             |mut req| async move {
                 let reply = self.roundtrip_declaring(&mut req).await;
+                if let Some(dictionary) = declared_dictionary(&req, repo) {
+                    // Set once: `send` runs once.
+                    let _ = slot.set(dictionary);
+                }
                 reply.map(|(response, _)| response)
             },
             db,
@@ -65,8 +87,19 @@ impl Client {
             cursor,
             limit,
         )
-        .await
+        .await?;
+        Ok((response, declared.into_inner()))
     }
+}
+
+/// The dictionary incarnation `request` declares for `repo`: the one the
+/// server accepted, or it would have refused the request.
+fn declared_dictionary(request: &DbRequest, repo: &str) -> Option<[u8; 16]> {
+    let DbRequest::Execute { batch, .. } = request else {
+        return None;
+    };
+    let scope = batch.scopes.iter().find(|scope| scope.repo == repo)?;
+    <[u8; 16]>::try_from(scope.incarnation.as_slice()).ok()
 }
 
 /// Production core for [`Client::execute_with_receipts`]: the WHOLE entry
