@@ -497,7 +497,6 @@ impl ShamirDbHandler {
                         policy: worker_policy,
                         repo_admin_observer: repo_observer,
                         cancel: Some(worker_cancel),
-                        admin_codec: shamir_db::AdminReplyCodec::Numeric,
                     };
                     let worker_in_flight = in_flight;
                     // Boot-replay registry (item 5): the lifecycle record
@@ -586,7 +585,6 @@ impl ShamirDbHandler {
                                 policy: self.execution_policy(),
                                 repo_admin_observer: repo_observer,
                                 cancel: Some(cancel.clone()),
-                                admin_codec: shamir_db::AdminReplyCodec::Numeric,
                             },
                         )
                     })

@@ -539,7 +539,6 @@ impl ShamirDbHandler {
                                     policy,
                                     deadline_cap: Some(it.remaining_lifetime()),
                                     repo_admin_observer: repo_observer,
-                                    admin_codec: shamir_db::AdminReplyCodec::Numeric,
                                 },
                             )
                         })

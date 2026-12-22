@@ -102,10 +102,9 @@ pub(crate) fn tx_read_quarantine_refusal_for_request(
 }
 
 /// Per-request interactive-tx execution options (S8): the server-owned
-/// resource policy, the exact caller-owned deadline cap, the optional
-/// per-execution admin observer and the immutable admin reply-codec
-/// selection travel as ONE small immutable value, so the network entry
-/// points stay within the argument budget.
+/// resource policy, the exact caller-owned deadline cap and the optional
+/// per-execution admin observer travel as ONE small immutable value, so the
+/// network entry points stay within the argument budget.
 pub struct TxExecOptions {
     /// The server-owned resource policy.
     pub policy: ExecPolicy,
@@ -113,10 +112,6 @@ pub struct TxExecOptions {
     pub deadline_cap: Option<Duration>,
     /// Per-execution admin observer (audit).
     pub repo_admin_observer: Option<Arc<dyn crate::RepoAdminObserver>>,
-    /// The immutable admin reply-codec selection (Named is the historical
-    /// behaviour; Numeric makes ONLY the authorized `replication_status`
-    /// arm emit the typed reply-record ID 8).
-    pub admin_codec: crate::AdminReplyCodec,
 }
 
 impl ShamirDb {
@@ -283,10 +278,8 @@ impl ShamirDb {
 
     /// Execute in an open transaction with a per-execution admin observer.
     ///
-    /// Public embedded default: the admin reply codec stays
-    /// [`crate::AdminReplyCodec::Named`]; the numeric selection rides the
-    /// options entry below. The `too_many_arguments` allow is PRE-EXISTING
-    /// on this signature (it is unchanged from the base).
+    /// The `too_many_arguments` allow is PRE-EXISTING on this signature (it
+    /// is unchanged from the base).
     #[allow(clippy::too_many_arguments)]
     pub async fn tx_execute_with_policy_and_budget_and_repo_observer(
         &self,
@@ -308,20 +301,14 @@ impl ShamirDb {
                     policy,
                     deadline_cap,
                     repo_admin_observer,
-                    admin_codec: crate::AdminReplyCodec::Named,
                 },
             )
         })
         .await
     }
 
-    /// Execute in an open transaction with the ADDITIVE admin reply-codec
-    /// selection (S8, network entry): the per-request [`TxExecOptions`]
-    /// carry the policy, the deadline cap, the observer and the immutable
-    /// [`crate::AdminReplyCodec`]; every transaction refusal and the
-    /// mixed-alias batch semantics are untouched — only the authorized
-    /// `replication_status` arm may emit the typed reply-record ID 8 under
-    /// `Numeric`.
+    /// Execute in an open transaction with per-request [`TxExecOptions`] (the
+    /// network entry).
     pub async fn tx_execute_with_options(
         &self,
         actor: Actor,
@@ -386,20 +373,7 @@ impl ShamirDb {
             db_name: db_name.to_string(),
             pinned,
         };
-        match options.admin_codec {
-            crate::AdminReplyCodec::Named => {
-                on_heap(|| execute_in_open_tx(auth, &resolver, Some(&admin), Some(&invoker), tx))
-                    .await
-            }
-            crate::AdminReplyCodec::Numeric => {
-                let wrapped = super::admin_replication::StatusCodecAdminExecutor::new(
-                    admin,
-                    options.admin_codec,
-                );
-                on_heap(|| execute_in_open_tx(auth, &resolver, Some(&wrapped), Some(&invoker), tx))
-                    .await
-            }
-        }
+        on_heap(|| execute_in_open_tx(auth, &resolver, Some(&admin), Some(&invoker), tx)).await
     }
 
     /// COMMIT: run the Phase-A commit pipeline on a parked interactive tx and

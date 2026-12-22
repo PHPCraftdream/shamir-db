@@ -23,7 +23,7 @@ use shamir_types::types::common::{new_map, new_set, TMap};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
-use crate::query::batch::query_value_serializer::to_query_value;
+use shamir_types::codecs::basic::to_query_value;
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 

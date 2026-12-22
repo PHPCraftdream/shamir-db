@@ -24,7 +24,7 @@ use shamir_types::types::value::QueryValue;
 use super::super::catalogue::rows;
 use super::validation::{hello, list_subscriptions_receipt, receipt, to_hex, MetadataCase};
 use crate::access::Actor;
-use crate::{AdminExecOptions, AdminReplyCodec, ResumeProbe, SeedRefusal, ShamirDb};
+use crate::{AdminExecOptions, ResumeProbe, SeedRefusal, ShamirDb};
 
 struct Probe(ReplResponse);
 #[async_trait]
@@ -311,9 +311,8 @@ async fn incomplete_install_refuses_creation_without_subscription_mutation() {
 
 // ── Replication status admin replies (#2072/#2073) ────────────────────
 //
-// Both codecs answer `replication_status` with the typed reply-record ID 8
-// (`TypedReplyDto::SeedRepositoryStatusLive`); the former named positional
-// payload refused the map-bearing `subscriptions` list and is migrated.
+// Every entry answers `replication_status` with the typed reply-record ID 8
+// (`TypedReplyDto::SeedRepositoryStatusLive`).
 // Storage-derived leaves
 // (fence identity, bookmark domain, consistent version, certified gap) are
 // spliced from INDEPENDENT reads of the same repository state
@@ -384,7 +383,7 @@ async fn status_leaves(repo: &shamir_engine::repo::RepoInstance) -> Vec<QueryVal
     ]
 }
 
-/// Status vs list on an EMPTY catalogue: both codecs answer the typed
+/// Status vs list on an EMPTY catalogue: status answers the typed
 /// reply-record ID 8 (the shared empty envelope bytes) and round-trip through
 /// the strict reader decoder, while the list family answers with its OWN typed
 /// id-11 receipt (also empty).
@@ -416,7 +415,7 @@ async fn status_named_bytes_empty_match_list_and_freeze_the_envelope() {
 }
 
 /// Status vs list side by side on a RESOLVED repository row (repository
-/// producer branch): both status codecs expand the catalogue record into
+/// producer branch): status expands the catalogue record into
 /// the typed repository row — receipt leaves pinned against independent
 /// reads — while the named list arm carries its OWN typed id-11 receipt.
 #[tokio::test]
@@ -460,30 +459,28 @@ async fn status_named_bytes_repository_row_side_by_side_with_list() {
     assert_eq!(subscriptions.len(), 1, "sub is listed");
     assert_eq!(subscriptions[0].name, "sub");
     assert_eq!(subscriptions[0].state, "paused");
-    let named = codec_record(
-        &home,
-        "status",
-        replication_status(),
-        AdminReplyCodec::Named,
-    )
-    .await
-    .expect("the named status arm carries the typed id-8 receipt");
-    let QueryRecord::TypedReply(reply) = named else {
-        panic!("the named status arm must emit the typed reply-record ID 8");
+    let mut batch = Batch::new();
+    batch.op("status", replication_status());
+    let embedded = home
+        .execute("app", &batch.try_build().expect("batch request encoding"))
+        .await
+        .expect("the embedded entry carries the typed id-8 receipt");
+    let QueryRecord::TypedReply(reply) = &embedded.results[&OpSlot(0)].records[0] else {
+        panic!("the embedded status arm must emit the typed reply-record ID 8");
     };
-    let TypedReplyDto::SeedRepositoryStatusLive(named_envelope) = reply.as_ref() else {
+    let TypedReplyDto::SeedRepositoryStatusLive(embedded_envelope) = reply.as_ref() else {
         panic!("the typed reply record must carry the seed-status envelope");
     };
     assert_eq!(
-        named_envelope, &envelope,
-        "named and numeric status carry the same id-8 envelope"
+        embedded_envelope, &envelope,
+        "the embedded and network entries carry the same id-8 envelope"
     );
 }
 
 /// FALLBACK branch (missing profile): the record carries the unmodelled
 /// `operator_note` key the typed projection explicitly refuses. The
 /// persisted catalogue record keeps every field verbatim (content and key
-/// order), while both status codecs refuse the row and the named list arm
+/// order), while status refuses the row and the list arm
 /// carries the typed id-11 receipt converting the modelled fields strictly
 /// (the unmodelled `operator_note` key is ignored by the converter).
 #[tokio::test]
@@ -536,14 +533,9 @@ async fn status_fallback_freezes_read_back_record_bytes() {
         ],
         "the catalogue record retains its declaration order"
     );
-    let error = codec_record(
-        &home,
-        "status",
-        replication_status(),
-        AdminReplyCodec::Numeric,
-    )
-    .await
-    .expect_err("an unmodelled fallback row is refused in the numeric form");
+    let error = admin_record(&home, "status", replication_status())
+        .await
+        .expect_err("an unmodelled fallback row is refused in the numeric form");
     assert!(
         error
             .to_string()
@@ -709,13 +701,12 @@ async fn status_bookmark_overflow_pins_big_decimal_and_nil_next() {
 // ── expected byte string below is the shared vector
 // ── `typed-reply-seed-status-empty-envelope` or a reader-side round trip.
 
-/// Run one builder op under the given admin reply codec (the real
-/// network-shaped dispatch path) and return the single result record.
-async fn codec_record(
+/// Run one builder op through the network-shaped dispatch path and return the
+/// single result record.
+async fn admin_record(
     home: &ShamirDb,
     alias: &str,
     op: BatchOp,
-    codec: AdminReplyCodec,
 ) -> Result<QueryRecord, crate::query::batch::BatchError> {
     let mut batch = Batch::new();
     batch.op(alias, op);
@@ -728,7 +719,6 @@ async fn codec_record(
                 policy: ExecPolicy::EMBEDDED,
                 repo_admin_observer: None,
                 cancel: None,
-                admin_codec: codec,
             },
         )
         .await?;
@@ -744,14 +734,9 @@ async fn codec_record(
 
 /// Decode the typed ID 8 slot record of a numeric status request.
 async fn numeric_status(home: &ShamirDb) -> SeedSubscriptionLiveStatus {
-    let record = codec_record(
-        home,
-        "status",
-        replication_status(),
-        AdminReplyCodec::Numeric,
-    )
-    .await
-    .expect("numeric status executes");
+    let record = admin_record(home, "status", replication_status())
+        .await
+        .expect("numeric status executes");
     let QueryRecord::TypedReply(reply) = record else {
         panic!("the numeric status arm must emit the typed reply-record ID 8");
     };
@@ -783,14 +768,9 @@ async fn numeric_status_emits_typed_id8_and_delegates_other_ops() {
     );
     let decoded: TypedReplyDto = wire_decode(&bytes).expect("strict reader decode");
     assert_eq!(decoded, dto, "producer bytes decode through the reader");
-    let list = codec_record(
-        &home,
-        "list",
-        list_subscriptions(),
-        AdminReplyCodec::Numeric,
-    )
-    .await
-    .expect("numeric list executes");
+    let list = admin_record(&home, "list", list_subscriptions())
+        .await
+        .expect("numeric list executes");
     let subscriptions = &list_subscriptions_receipt(&list).subscriptions;
     assert!(
         subscriptions.is_empty(),
@@ -921,19 +901,14 @@ async fn numeric_fallback_classifies_rows_and_refuses_unmodelled_records() {
     };
     assert_eq!(fallback.fields(), &make_record(false), "fields intact");
 
-    // Unmodelled record: an explicit refusal in both codecs.
+    // Unmodelled record: an explicit refusal on both entries.
     let home = self::home(false).await;
     super::super::catalogue::persist(&home, make_record(true))
         .await
         .unwrap();
-    let error = codec_record(
-        &home,
-        "status",
-        replication_status(),
-        AdminReplyCodec::Numeric,
-    )
-    .await
-    .expect_err("an unmodelled catalogue record is refused in the numeric form");
+    let error = admin_record(&home, "status", replication_status())
+        .await
+        .expect_err("an unmodelled catalogue record is refused in the numeric form");
     assert!(
         error
             .to_string()
@@ -953,6 +928,6 @@ async fn numeric_fallback_classifies_rows_and_refuses_unmodelled_records() {
         named_error
             .to_string()
             .contains("not representable in the numeric form"),
-        "the named status arm also serves the typed id-8 projection and refuses the unmodelled record, got: {named_error}"
+        "the embedded entry serves the same typed id-8 projection and refuses the unmodelled record, got: {named_error}"
     );
 }

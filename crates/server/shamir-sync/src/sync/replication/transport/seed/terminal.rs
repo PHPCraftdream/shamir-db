@@ -9,6 +9,7 @@ use shamir_db::repl_binding::SubscriptionBinding;
 use shamir_db::types::value::QueryValue;
 use shamir_db::{DbResult, SeedRefusal, ShamirDb};
 use shamir_query_types::read::OpSlot;
+use shamir_types::codecs::basic::from_query_value;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -544,11 +545,9 @@ impl crate::replication::supervisor::SubscriptionSupervisor {
     }
 }
 
-/// Reverse `to_qv(&Vec<ReplStream>)`: re-encode the `QueryValue` to msgpack
-/// and deserialise the typed streams back out.
+/// The typed streams of a stored replication profile row.
 pub(crate) fn decode_streams(v: &QueryValue) -> Result<Vec<ReplStream>, String> {
-    let bytes = rmp_serde::to_vec_named(v).map_err(|e| format!("encode streams: {e}"))?;
-    rmp_serde::from_slice::<Vec<ReplStream>>(&bytes).map_err(|e| format!("decode streams: {e}"))
+    from_query_value(v).map_err(|e| format!("decode streams: {e}"))
 }
 
 /// Read every record of a system-store table as owned `QueryValue`s.

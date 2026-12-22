@@ -75,8 +75,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   takes the reply alone. `BodyCodec`, `sniff_root`, the body-codec header
   parser, `validate_request_alias_caps` and the named variants of the decode
   errors are removed; `check_numeric_root` says why a root is refused.
-- `shamir_db::AdminReplyCodec::from_body_codec` is removed.
+- `shamir_db::AdminReplyCodec` and the `admin_codec` field of
+  `AdminExecOptions` and `TxExecOptions` are removed: both values built the
+  same replies.
 - The bytes on the wire do not change, the refusal of a named body included.
+- The Rust and TypeScript clients now say that a reply which is not numeric is
+  not keyed by field ids.
 
 ### The clients behave alike (breaking)
 - Request deadline: Rust, Node and TypeScript now default to 35 s, and `0`

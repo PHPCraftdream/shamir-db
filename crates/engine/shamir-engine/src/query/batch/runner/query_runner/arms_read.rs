@@ -207,11 +207,8 @@ impl<'a> QueryRunner<'a> {
         //   $query @sub[0].records[0].id  — NOT supported (records empty)
         //   $query @sub.alias_name[0].id  — walks value.alias_name[0].id
         //
-        // Direct conversion (F5): drive the existing `Serialize` impls of
-        // `TMap<OpSlot, QueryResult>` / `QueryRecord` / `InsertedRecord`
-        // into a `QueryValue` tree via `QueryValueSerializer` — same wire
-        // shape the old msgpack round-trip produced, without the encode +
-        // re-parse + re-allocate cost. See `query_value_serializer`.
+        // Direct conversion (F5): the typed child results are carried as they
+        // are, without an encode + re-parse.
         if self.scope.enforce_result_size() {
             self.scope.charge_bytes(
                 ResultSize::result(&QueryResult::default())
@@ -525,9 +522,8 @@ impl<'a> QueryRunner<'a> {
                 };
 
                 // Same per-iteration value shape a single sub-batch already
-                // produces (direct conversion via `QueryValueSerializer`,
-                // replacing the old msgpack round-trip — F5) — collected into
-                // a List, one entry per iteration (ADR Decision 2).
+                // produces — collected into a List, one entry per iteration
+                // (ADR Decision 2).
                 if self.scope.enforce_result_size() {
                     self.scope.charge_bytes(
                         ResultSize::ENTRY.saturating_add(ResultSize::assembled(&inner_results)),

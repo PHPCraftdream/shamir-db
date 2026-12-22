@@ -15,6 +15,7 @@ use shamir_query_types::read::receipts::{
 };
 use shamir_query_types::read::{NavStep, OpSlot};
 use shamir_query_types::write::DVal;
+use shamir_types::codecs::basic::to_query_value;
 use shamir_types::types::record_id::RecordId;
 
 /// Kind label and uniqueness of an index2-registry index (DESCRIBE / LIST).
@@ -176,21 +177,13 @@ pub(super) fn system_time_to_unix_millis(time: std::time::SystemTime) -> Result<
         })
 }
 
-/// Serialize any `serde::Serialize` value to `QueryValue` via msgpack round-trip.
-///
-/// Used at call sites where a typed struct (e.g. `BufferConfigDto`,
-/// `ChangelogEvent`, `ResourceRef`) must be embedded in an admin response
-/// `QueryValue` but has no direct `→ QueryValue` conversion. The msgpack
-/// codec is byte-identical to the wire, so this is lossless.
+/// Convert a typed struct (e.g. `BufferConfigDto`, `ChangelogEvent`,
+/// `ResourceRef`) into the `QueryValue` embedded in an admin response or a
+/// catalogue row.
 pub(super) fn to_qv<T: serde::Serialize>(v: &T) -> Result<QueryValue, BatchError> {
-    let bytes = rmp_serde::to_vec_named(v).map_err(|error| BatchError::QueryError {
+    to_query_value(v).map_err(|error| BatchError::QueryError {
         alias: String::new(),
         message: format!("failed to serialize admin response value: {error}"),
-        code: Some("internal_error".to_string()),
-    })?;
-    rmp_serde::from_slice::<QueryValue>(&bytes).map_err(|error| BatchError::QueryError {
-        alias: String::new(),
-        message: format!("failed to decode admin response value: {error}"),
         code: Some("internal_error".to_string()),
     })
 }

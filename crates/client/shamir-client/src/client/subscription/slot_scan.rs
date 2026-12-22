@@ -10,13 +10,9 @@
 //! allocated — only borrowed spans are returned.
 //!
 //! Byte shapes verified field by field against the frozen wire vectors:
-//! numeric `DbResponse` root `{3|16: {0: BatchResponse}}` (the one-field
-//! payload wrapper), numeric `BatchResponse` field ids
-//! `{0 id, 1 results, 2 plan, 4 time}`, numeric `QueryResult` field ids
-//! `{1 records, 4 value}`, named root `{"kind","response"}`, named
-//! `BatchResponse` `{"id","results","execution_plan",…}` and named
-//! `QueryResult` `{"records",…,"value"}`; dynamic map keys (the aliases)
-//! stay strings under both codecs.
+//! `DbResponse` root `{3|16: {0: BatchResponse}}` (the one-field payload
+//! wrapper), `BatchResponse` field ids `{0 id, 1 results, 2 plan, 4 time}` and
+//! `QueryResult` field ids `{1 records, 4 value}`.
 
 /// Physical MessagePack container depth bound for slot scanning.
 /// Mirrors the shared raw-wire depth bound; deliberately independent of
@@ -32,7 +28,7 @@ pub(crate) enum SlotScanError {
     Malformed,
 }
 
-/// The codec class of a raw root map's first key (marker-only sniff).
+/// Whether a raw root map's first key is numeric (marker-only check).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RootClass {
     /// Nonempty map whose first key marker is an unsigned integer.
@@ -50,8 +46,8 @@ pub(crate) enum MemberKey {
 
 /// Classify a raw frame root by its first key marker alone. Never decodes:
 /// a nonempty map with an unsigned first key is the numeric root family
-/// (push roots and numeric DB replies); everything else is the named
-/// family (checked named pushes, ordinary named responses and errors).
+/// (push roots and DB replies); everything else is left to the decoder to
+/// refuse.
 pub(crate) fn classify_root(buf: &[u8]) -> RootClass {
     let count_len = match buf.first() {
         Some(0x80..=0x8f) => 1,

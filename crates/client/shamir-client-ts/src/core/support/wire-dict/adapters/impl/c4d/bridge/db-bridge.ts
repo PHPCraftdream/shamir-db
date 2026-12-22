@@ -225,7 +225,7 @@ export function decodeDbReply(
   if (!isNumericReplyBody(bytes)) {
     throw new WireStrictError(
       'decode',
-      'named reply to a numeric request is refused (the numeric dial never negotiates a legacy named grant)',
+      'the reply is not keyed by numeric field ids; only numeric replies are accepted',
     );
   }
   const slots = expectations === undefined

@@ -7,6 +7,7 @@ use crate::types::value::QueryValue;
 use crate::{DbResult, ShamirDb};
 use shamir_engine::repo::{RepoInstance, SeedInstallState, SeedReceipt};
 use shamir_query_types::admin::{ReplDirection, ReplMode};
+use shamir_types::codecs::basic::from_query_value;
 
 use super::SeedRefusal;
 
@@ -44,8 +45,7 @@ pub(in crate::shamir_db::execute) async fn streams(
         .find(|row| row["name"].as_str() == Some(profile))
         .and_then(|row| row.get("streams"))
         .ok_or(SeedRefusal::WrongScope)?;
-    let bytes = rmp_serde::to_vec_named(value).map_err(|_| SeedRefusal::WrongScope)?;
-    rmp_serde::from_slice(&bytes).map_err(|_| SeedRefusal::WrongScope)
+    from_query_value(value).map_err(|_| SeedRefusal::WrongScope)
 }
 
 pub(super) fn matches_scope(streams: &[ReplStream], receipt: &SeedReceipt) -> bool {

@@ -1,17 +1,16 @@
 //! Producer → expected-slot reader for the registered admin reply families.
 //!
-//! Each test runs the REAL producer (the admin executor through the network-
-//! shaped `execute_with_admin_options` / `tx_execute_with_options` entries)
-//! and reads the answer with a mirror of the client's documented slot
-//! contract (`crates/client/shamir-client/src/client/api/replication_status_slot.rs`):
-//! a numeric request must be answered by exactly one typed record, a named
-//! request by exactly one positional result record whose declaration-order
-//! payload mirrors the envelope. Nothing here re-derives a slot from a key name.
+//! Each test runs the REAL producer (the admin executor through the network
+//! entries `execute_with_admin_options` / `tx_execute_with_options` and the
+//! embedded `execute`) and reads the answer with a mirror of the client's
+//! documented slot contract
+//! (`crates/client/shamir-client/src/client/api/replication_status_slot.rs`):
+//! exactly one typed record. Nothing here re-derives a slot from a key name.
 
 use crate::access::Actor;
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::TableConfig;
-use crate::{AdminExecOptions, AdminReplyCodec, ShamirDb, TxExecOptions};
+use crate::{AdminExecOptions, ShamirDb, TxExecOptions};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::{doc, insert, FieldResolver};
 use shamir_query_builder::{ddl, Query};
@@ -62,13 +61,7 @@ fn result_of(response: crate::query::batch::BatchResponse, slot: u64, alias: &st
         .unwrap_or_else(|| panic!("batch lost slot {slot} ({alias})"))
 }
 
-async fn execute_result(
-    home: &ShamirDb,
-    batch: &Batch,
-    slot: u64,
-    alias: &str,
-    codec: AdminReplyCodec,
-) -> QueryResult {
+async fn execute_result(home: &ShamirDb, batch: &Batch, slot: u64, alias: &str) -> QueryResult {
     let response = home
         .execute_with_admin_options(
             Actor::System,
@@ -78,7 +71,6 @@ async fn execute_result(
                 policy: ExecPolicy::EMBEDDED,
                 repo_admin_observer: None,
                 cancel: None,
-                admin_codec: codec,
             },
         )
         .await
@@ -86,13 +78,15 @@ async fn execute_result(
     result_of(response, slot, alias)
 }
 
-async fn tx_result(
-    home: &ShamirDb,
-    batch: &Batch,
-    slot: u64,
-    alias: &str,
-    codec: AdminReplyCodec,
-) -> QueryResult {
+async fn embedded_result(home: &ShamirDb, batch: &Batch, slot: u64, alias: &str) -> QueryResult {
+    let response = home
+        .execute("app", &request(batch))
+        .await
+        .expect("embedded execute");
+    result_of(response, slot, alias)
+}
+
+async fn tx_result(home: &ShamirDb, batch: &Batch, slot: u64, alias: &str) -> QueryResult {
     let (mut tx, _guard, _) = home
         .tx_begin("app", "main", "snapshot")
         .await
@@ -107,7 +101,6 @@ async fn tx_result(
                 policy: ExecPolicy::EMBEDDED,
                 deadline_cap: None,
                 repo_admin_observer: None,
-                admin_codec: codec,
             },
         )
         .await
@@ -115,17 +108,11 @@ async fn tx_result(
     result_of(response, slot, alias)
 }
 
-/// The client's expected-slot contract, mirrored: exactly one record; a
-/// numeric body must be the typed live-status envelope (any other typed id
-/// and any non-typed record are refused); a named body must be the single
-/// positional (declaration-order) payload of the same envelope —
-/// `[subscriptions]`. Returns the subscription count. Nothing here
-/// re-derives a slot from a key name.
-fn read_status_slot(
-    result: &QueryResult,
-    codec: AdminReplyCodec,
-    alias: &str,
-) -> Result<usize, String> {
+/// The client's expected-slot contract, mirrored: exactly one record, the
+/// typed live-status envelope (any other typed id and any non-typed record are
+/// refused). Returns the subscription count. Nothing here re-derives a slot
+/// from a key name.
+fn read_status_slot(result: &QueryResult, alias: &str) -> Result<usize, String> {
     let [record] = result.records.as_slice() else {
         return Err(format!(
             "{alias}: {} records, expected exactly one",
@@ -137,27 +124,12 @@ fn read_status_slot(
             TypedReplyDto::SeedRepositoryStatusLive(envelope) => Ok(envelope.subscriptions.len()),
             other => Err(format!("{alias}: unexpected typed reply {other:?}")),
         },
-        QueryRecord::Result(value, _) => {
-            if codec == AdminReplyCodec::Numeric {
-                return Err(format!(
-                    "{alias}: numeric reply carried a non-typed result record {value:?}"
-                ));
-            }
-            let shamir_query_types::write::DVal::Array(fields) = value else {
-                return Err(format!(
-                    "{alias}: positional payload is not an array: {value:?}"
-                ));
-            };
-            let [shamir_query_types::write::DVal::Array(subscriptions)] = fields.as_slice() else {
-                return Err(format!(
-                    "{alias}: envelope payload must be [subscriptions], got {fields:?}"
-                ));
-            };
-            Ok(subscriptions.len())
-        }
-        QueryRecord::Full(value, _) => Err(format!(
-            "{alias}: numeric reply carried a row record {value:?}"
+        QueryRecord::Result(value, _) => Err(format!(
+            "{alias}: reply carried a non-typed result record {value:?}"
         )),
+        QueryRecord::Full(value, _) => {
+            Err(format!("{alias}: reply carried a row record {value:?}"))
+        }
         other => Err(format!("{alias}: unsupported record {other:?}")),
     }
 }
@@ -175,16 +147,8 @@ fn status_batch(alias: &str) -> Batch {
 #[tokio::test]
 async fn numeric_status_execute_answers_the_typed_id8_slot() {
     let home = home().await;
-    let result = execute_result(
-        &home,
-        &status_batch("status"),
-        0,
-        "status",
-        AdminReplyCodec::Numeric,
-    )
-    .await;
-    let subscriptions =
-        read_status_slot(&result, AdminReplyCodec::Numeric, "status").expect("ID 8 slot");
+    let result = execute_result(&home, &status_batch("status"), 0, "status").await;
+    let subscriptions = read_status_slot(&result, "status").expect("ID 8 slot");
     assert_eq!(
         subscriptions, 0,
         "empty catalogue is legitimate, got {subscriptions} subscriptions"
@@ -208,23 +172,15 @@ async fn numeric_status_execute_answers_the_typed_id8_slot() {
 #[tokio::test]
 async fn numeric_status_tx_execute_answers_the_typed_id8_slot() {
     let home = home().await;
-    let result = tx_result(
-        &home,
-        &status_batch("status"),
-        0,
-        "status",
-        AdminReplyCodec::Numeric,
-    )
-    .await;
-    let subscriptions =
-        read_status_slot(&result, AdminReplyCodec::Numeric, "status").expect("ID 8 slot in a tx");
+    let result = tx_result(&home, &status_batch("status"), 0, "status").await;
+    let subscriptions = read_status_slot(&result, "status").expect("ID 8 slot in a tx");
     assert_eq!(subscriptions, 0);
 }
 
 /// Two aliases in one batch keep their own carriers: the status family is the
-/// typed ID 8 slot under the numeric codec, and the list family answers with
-/// ITS OWN typed record (id 11, `ListSubscriptionsReceipt`) in BOTH codecs —
-/// never the status slot 8, never the other family's id.
+/// typed ID 8 slot, and the list family answers with ITS OWN typed record (id
+/// 11, `ListSubscriptionsReceipt`) on both entries — never the status slot 8,
+/// never the other family's id.
 #[tokio::test]
 async fn multiple_aliases_keep_status_and_list_in_their_own_carriers() {
     let home = home().await;
@@ -233,70 +189,53 @@ async fn multiple_aliases_keep_status_and_list_in_their_own_carriers() {
     batch.op("status", ddl::replication_status());
     batch.op("list", ddl::list_subscriptions());
 
-    let numeric_status = execute_result(&home, &batch, 0, "status", AdminReplyCodec::Numeric).await;
-    let numeric_list = execute_result(&home, &batch, 1, "list", AdminReplyCodec::Numeric).await;
-    let named_list = execute_result(&home, &batch, 1, "list", AdminReplyCodec::Named).await;
+    let status = execute_result(&home, &batch, 0, "status").await;
+    let list = execute_result(&home, &batch, 1, "list").await;
+    let embedded_list = embedded_result(&home, &batch, 1, "list").await;
 
-    read_status_slot(&numeric_status, AdminReplyCodec::Numeric, "status")
-        .expect("the status alias keeps the ID 8 slot");
+    read_status_slot(&status, "status").expect("the status alias keeps the ID 8 slot");
     // The list reply is a typed record of its OWN family: reading it with the
     // status slot contract must fail on the family (not on the typed-ness).
-    let refusal = read_status_slot(&numeric_list, AdminReplyCodec::Numeric, "list")
+    let refusal = read_status_slot(&list, "list")
         .expect_err("the list alias must never answer the status slot");
     assert!(
         refusal.contains("unexpected typed reply"),
-        "the numeric list reply is a typed record of its OWN family, got: {refusal}"
+        "the list reply is a typed record of its OWN family, got: {refusal}"
     );
-    for (codec, result) in [
-        (AdminReplyCodec::Numeric, &numeric_list),
-        (AdminReplyCodec::Named, &named_list),
-    ] {
+    for (entry, result) in [("network", &list), ("embedded", &embedded_list)] {
         let [QueryRecord::TypedReply(dto)] = result.records.as_slice() else {
             panic!(
-                "the {codec:?} list reply is one typed record, got {:?}",
+                "the {entry} list reply is one typed record, got {:?}",
                 result.records
             );
         };
         let TypedReplyDto::ListSubscriptions(ListSubscriptionsReceipt { subscriptions }) = &**dto
         else {
-            panic!("the {codec:?} list reply carries the id-11 receipt, got {dto:?}");
+            panic!("the {entry} list reply carries the id-11 receipt, got {dto:?}");
         };
         assert!(
             subscriptions.is_empty(),
             "the empty catalogue is legitimate, got {subscriptions:?}"
         );
     }
-    // The named list arm is ALSO a typed reply now (no positional record).
-    assert!(
-        matches!(named_list.records.as_slice(), [QueryRecord::TypedReply(_)]),
-        "the named list carrier is typed like the numeric one"
-    );
 }
 
-/// The named status arm carries the same typed ID 8 slot record as the
-/// numeric arm (the former positional map-shaped payload is retired).
+/// The embedded entry answers the same typed ID 8 slot record as the network
+/// entry.
 #[tokio::test]
-async fn named_status_is_the_typed_id8_slot() {
+async fn embedded_status_is_the_typed_id8_slot() {
     let home = home().await;
-    let result = execute_result(
-        &home,
-        &status_batch("status"),
-        0,
-        "status",
-        AdminReplyCodec::Named,
-    )
-    .await;
-    let subscriptions =
-        read_status_slot(&result, AdminReplyCodec::Named, "status").expect("named ID 8 slot");
+    let result = embedded_result(&home, &status_batch("status"), 0, "status").await;
+    let subscriptions = read_status_slot(&result, "status").expect("embedded ID 8 slot");
     assert_eq!(subscriptions, 0);
     let [QueryRecord::TypedReply(dto)] = result.records.as_slice() else {
         panic!(
-            "the named status arm must emit one typed reply record, got {:?}",
+            "the embedded status arm must emit one typed reply record, got {:?}",
             result.records
         );
     };
     let TypedReplyDto::SeedRepositoryStatusLive(envelope) = &**dto else {
-        panic!("the named status reply must carry the seed-status envelope, got {dto:?}");
+        panic!("the embedded status reply must carry the seed-status envelope, got {dto:?}");
     };
     assert!(
         envelope.subscriptions.is_empty(),
@@ -336,10 +275,9 @@ async fn a_user_row_shaped_like_the_status_envelope_is_not_projected() {
     batch
         .try_query("rows", Query::from("rows"))
         .expect("rows query");
-    let result = execute_result(&home, &batch, 0, "rows", AdminReplyCodec::Numeric).await;
+    let result = execute_result(&home, &batch, 0, "rows").await;
 
-    let refusal = read_status_slot(&result, AdminReplyCodec::Numeric, "rows")
-        .expect_err("a user row is not a protocol slot");
+    let refusal = read_status_slot(&result, "rows").expect_err("a user row is not a protocol slot");
     assert!(
         refusal.contains("row record"),
         "the row must stay a row carrier, got: {refusal}"
@@ -379,7 +317,7 @@ async fn nested_status_lowers_to_the_payload_map_not_the_outer_slot() {
     outer.id(6);
     outer.sub_batch_no_bind("sub", inner.try_build().expect("inner request encoding"));
 
-    let result = execute_result(&home, &outer, 0, "sub", AdminReplyCodec::Numeric).await;
+    let result = execute_result(&home, &outer, 0, "sub").await;
     assert!(
         result.records.is_empty(),
         "a sub-batch reports its body in `value`, got {} records",
@@ -387,7 +325,7 @@ async fn nested_status_lowers_to_the_payload_map_not_the_outer_slot() {
     );
     let value = result.value.as_ref().expect("sub-batch value");
     let QueryResultValue::SubBatch(children) = value else {
-        panic!("numeric sub-batch value is a slot-keyed map, got {value:?}");
+        panic!("sub-batch value is a slot-keyed map, got {value:?}");
     };
     let inner_result = children
         .get(&OpSlot(0))
