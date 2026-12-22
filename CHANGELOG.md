@@ -16,6 +16,23 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### An answer no longer depends on an index
+- Fixed: a sorted index compared numbers by type: ranges, `ORDER BY`, keyset
+  pages, `min`/`max` and `count(*)` over `$in` now answer integers, floats and
+  large integers as a scan does.
+- Fixed: a page from a sorted index could drop rows that lack the field or hold
+  null, or order ties differently from a scan.
+- Fixed: a serializable range read missed a concurrent insert of a number of
+  the other type.
+- Fixed: `ORDER BY` a field that `select` omits did not sort.
+- Fixed: `DISTINCT` was ignored by a range read over a sorted index.
+- Changed: `min` and `max` ignore nulls and absent fields, also per group; the
+  answer is null only if no row has a value. It depended on the row order.
+- Fixed: an as-of keyset read without a usable sorted index returned the first
+  page instead of the page after the key.
+- After a restart, a descending `LIMIT` page uses the sorted index again: the
+  first one reads the table once to check that every row holds a value.
+
 ### What a closed connection or a refused migration step leaves behind
 - A kick, a logout or a closed connection stops a writing batch between its
   operations, interactive transactions included. The operation under way

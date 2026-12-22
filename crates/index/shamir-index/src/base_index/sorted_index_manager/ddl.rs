@@ -488,8 +488,8 @@ impl super::inner::SortedIndexManager {
             self.note_mutation_at_version(new_id, old_epoch.load(Ordering::Acquire));
         }
         // RENAME runs with writers drained, so the proof moves with the name.
-        if self.complete.remove_sync(&old_id).is_some() {
-            let _ = self.complete.insert_sync(new_id);
+        if let Some((_, proof)) = self.row_proofs.remove_sync(&old_id) {
+            self.set_row_proof(new_id, proof);
         }
         self.persist_defs().await
     }

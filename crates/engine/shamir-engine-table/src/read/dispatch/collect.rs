@@ -8,6 +8,7 @@ use crate::table_manager::TableManager;
 use bytes::Bytes;
 use shamir_engine_query::query::filter::eval::FilterNode;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
+use shamir_engine_query::query::read::order::{stored_order_items, stored_order_keys, StoredKeys};
 use shamir_engine_query::query::read::value_bytes::ValueBytes;
 use shamir_engine_query::query::read::{
     exec, CorruptRecordRef, QueryRecord, QueryResult, QueryStats, ReadQuery,
@@ -204,6 +205,9 @@ impl TableManager {
         // whether it survives the heap's eviction. Lets the bounded heap serve
         // `count_total` queries without falling back to the O(N) full sort.
         let mut topk_total: u64 = 0;
+        // Sort keys of the stored rows, for an ORDER BY on an unselected field.
+        let stored_order = stored_order_items(query);
+        let mut stored_acc: Vec<StoredKeys> = Vec::new();
 
         // F-10 (#800): rows that fail to decode are still skipped from the
         // result set (unchanged behaviour) but reported here instead of
@@ -254,7 +258,9 @@ impl TableManager {
                                 {
                                     meter.charge(ValueBytes::row_bytes(&qv))?;
                                 }
-                                heap.push(qv, keep_ids.then_some(id));
+                                let stored =
+                                    stored_order.map(|items| stored_order_keys(&view, items));
+                                heap.push_stored(qv, keep_ids.then_some(id), stored);
                             } else if needs_raw {
                                 // S4: push raw bytes; the aggregate pipeline
                                 // builds a RecordView per row. No InnerValue
@@ -284,6 +290,9 @@ impl TableManager {
                                     meter.charge_record(&row)?;
                                 }
                                 rec_acc.push(row);
+                                if let Some(items) = stored_order {
+                                    stored_acc.push(stored_order_keys(&view, items));
+                                }
                                 if keep_ids {
                                     id_acc.push(id);
                                 }
@@ -312,7 +321,9 @@ impl TableManager {
                                 {
                                     meter.charge(ValueBytes::row_bytes(&qv))?;
                                 }
-                                heap.push(qv, keep_ids.then_some(id));
+                                let stored =
+                                    stored_order.map(|items| stored_order_keys(&record, items));
+                                heap.push_stored(qv, keep_ids.then_some(id), stored);
                             } else if needs_raw {
                                 // S4: the Owned arm carries an already-decoded
                                 // InnerValue (e.g. from MVCC). Re-encode to
@@ -354,6 +365,9 @@ impl TableManager {
                                     meter.charge_record(&row)?;
                                 }
                                 rec_acc.push(row);
+                                if let Some(items) = stored_order {
+                                    stored_acc.push(stored_order_keys(&record, items));
+                                }
                                 if keep_ids {
                                     id_acc.push(id);
                                 }
@@ -419,7 +433,8 @@ impl TableManager {
             // Post-process directly on QueryValue — no legacy round-trip.
             // Both aggregate and non-aggregate paths now produce QueryValue
             // and go through the QV post-processors.
-            if query.select.distinct {
+            // Keys of stored rows sort before DISTINCT collapses the rows.
+            if query.select.distinct && stored_order.is_none() {
                 qv_result = exec::apply_distinct_qv(qv_result);
             }
             if let Some(ref order_by) = query.order_by {
@@ -428,7 +443,20 @@ impl TableManager {
                     interner,
                     ctx.interner_overlay_reverse(),
                 )?;
-                if keep_ids {
+                if stored_order.is_some() {
+                    shamir_engine_query::query::read::order::apply_order_by_qv_stored(
+                        &mut qv_result,
+                        keep_ids.then_some(&mut id_acc),
+                        &stored_acc,
+                        order_by,
+                        interner,
+                        ctx.interner_overlay_reverse(),
+                        &slot_keys,
+                    );
+                    if query.select.distinct {
+                        qv_result = exec::apply_distinct_qv(qv_result);
+                    }
+                } else if keep_ids {
                     // F-7 (#797): plain ORDER BY + with_version — sort the
                     // records AND the companion id_acc with the SAME
                     // permutation so the per-record versions array stays

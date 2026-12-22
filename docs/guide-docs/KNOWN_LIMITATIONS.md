@@ -483,24 +483,28 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `crates/index/shamir-index/src/model/meta/persistence.rs`.
 
 - **Some sorted-index shortcuts run only where the index gives a scan's rows.**
-  Rows without the field, and nulls, have no place in an index page. A page
-  with `NULLS LAST` (the ascending default) comes from the index while it fills
-  the limit; a short page is read by a scan. A `LIMIT` page with `NULLS FIRST`
-  (the descending default) comes from the index only while every row is known to
-  hold a value: the server knows that for an index created since it started, and
-  not after a restart until the index is created again. `min`/`max` use the
-  index when it holds one kind of value (numbers, texts or booleans) and no
-  null. Source:
+  Rows without the field, and nulls, have no place in an index page. A `LIMIT`
+  page with `NULLS FIRST` (the descending default), and a short page with
+  `NULLS LAST` (the ascending default), come from the index only when every row
+  is known to hold a value. For an index loaded at start the server checks this
+  once, on the first such page, by reading the table while writers wait. A table
+  with a row without a value is not checked again, and such pages scan it, until
+  the server restarts or the index is created again. A schema rule does not
+  replace the check. An as-of page uses the index this way only if the check
+  ran before anything was written after the pinned version. `min`/`max` use the
+  index when it holds one kind of value (numbers, texts or booleans) besides
+  nulls. Source:
   `crates/engine/shamir-engine-table/src/read/planning/read_ordered.rs`.
 - **Orders with no defined answer.** A scan treats a number against a text or a
   boolean, and arrays, objects and `NaN` against anything, as equal, so `ORDER
   BY`, `min` and `max` over such mixtures depend on row order, and an index may
-  order them differently. `min`/`max` over a field with nulls answers null when
-  a scan meets a null first and the extreme value otherwise.
-- **`ORDER BY` a field that `select` omits does not sort in a scan.** A scan
-  sorts the projected rows; a page from a sorted index is ordered by the field.
-- **An as-of keyset read without a usable sorted index ignores the key.** It
-  returns the first page. Server cursors detect this and continue by offset.
+  order them differently.
+- **`ORDER BY` a nested field of a grouped query does not sort.** A grouped row
+  holds the field under its last name only.
+- **Some as-of keyset reads still ignore the key.** With `DISTINCT`, `GROUP BY`,
+  aggregates or a key value that cannot be indexed (a decimal, a list or a
+  map), a read without a usable sorted index returns the first page. Server
+  cursors detect this and continue by offset.
 - **`unique` and `sorted` are mutually exclusive on the same index.**
   Creating an index with both `unique: true` and `sorted: true` is
   rejected. See

@@ -8,12 +8,15 @@ use rust_decimal::Decimal;
 use smallvec::SmallVec;
 
 use crate::query::filter::numeric_cmp::cmp_i64_f64;
-use crate::query::read::{NullsOrder, OrderBy, OrderByItem, OrderDirection};
-use shamir_query_types::read::{FieldTarget, IdPath};
-use shamir_types::core::interner::Interner;
+use crate::query::read::{
+    exec, NullsOrder, OrderBy, OrderByItem, OrderDirection, ReadQuery, Select,
+};
+use shamir_query_types::read::{FieldTarget, IdPath, SelectItem};
+use shamir_types::core::interner::{Interner, InternerKey};
+use shamir_types::record_view::{RecordRef, RecordView};
 use shamir_types::types::common::TMap;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
+use shamir_types::types::value::{InnerValue, QueryValue};
 
 pub const PREALLOC_CAP: usize = 1024;
 
@@ -49,8 +52,100 @@ pub fn apply_order_by_qv_with_overlay(
     overlay: Option<&shamir_collections::TFxMap<u64, String>>,
     slot_keys: &TMap<u64, String>,
 ) {
-    if let Some(idx) = qv_sort_permutation(records, order_by, interner, overlay, slot_keys) {
+    if let Some(idx) = qv_sort_permutation(records, order_by, interner, overlay, slot_keys, None) {
         apply_permutation(records, &idx);
+    }
+}
+
+/// ORDER BY keys read from the stored row; `None` where it has no value at
+/// the item's path, so the projected row answers.
+pub struct StoredKeys(SmallVec<[Option<QvSortKey>; 4]>);
+
+/// The items of `query`'s ORDER BY when a plain row's projection may not carry
+/// every source field they name.
+pub fn stored_order_items(query: &ReadQuery) -> Option<&[OrderByItem]> {
+    let order_by = query.order_by.as_ref()?;
+    if query.group_by.is_some() || exec::has_aggregates(&query.select) {
+        return None;
+    }
+    let omitted = |item: &OrderByItem| match &item.field {
+        FieldTarget::Source(path) => !selects_source(&query.select, path),
+        _ => false,
+    };
+    order_by
+        .items
+        .iter()
+        .any(omitted)
+        .then_some(order_by.items.as_slice())
+}
+
+/// Whether the projected row holds `path` under the path itself.
+fn selects_source(select: &Select, path: &IdPath) -> bool {
+    select.items.iter().any(|item| match item {
+        SelectItem::All => true,
+        SelectItem::Field {
+            path: FieldTarget::Source(selected),
+            ..
+        } => path.segments().len() == 1 && selected == path,
+        _ => false,
+    })
+}
+
+/// [`StoredKeys`] of one stored row.
+pub fn stored_order_keys(record: &(impl RecordRef + ?Sized), items: &[OrderByItem]) -> StoredKeys {
+    StoredKeys(
+        items
+            .iter()
+            .map(|item| match &item.field {
+                FieldTarget::Source(path) => {
+                    let keys: SmallVec<[InternerKey; 4]> = path
+                        .segments()
+                        .iter()
+                        .map(|id| InternerKey::new(id.get()))
+                        .collect();
+                    record.materialize_at(&keys).map(QvSortKey::from_inner)
+                }
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// [`stored_order_keys`] of a row still in its stored bytes.
+pub fn stored_order_keys_from_bytes(bytes: &[u8], items: &[OrderByItem]) -> StoredKeys {
+    match RecordView::new(bytes) {
+        Ok(view) => stored_order_keys(&view, items),
+        Err(_) => match InnerValue::from_bytes(bytes) {
+            Ok(record) => stored_order_keys(&record, items),
+            Err(_) => StoredKeys(SmallVec::new()),
+        },
+    }
+}
+
+/// Sort projected rows by keys taken from their stored rows: `stored[i]`
+/// belongs to `records[i]`, and `ids`, when given, moves with them.
+pub fn apply_order_by_qv_stored(
+    records: &mut Vec<QueryValue>,
+    ids: Option<&mut Vec<RecordId>>,
+    stored: &[StoredKeys],
+    order_by: &OrderBy,
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    slot_keys: &TMap<u64, String>,
+) {
+    debug_assert_eq!(records.len(), stored.len());
+    if let Some(idx) = qv_sort_permutation(
+        records,
+        order_by,
+        interner,
+        overlay,
+        slot_keys,
+        Some(stored),
+    ) {
+        apply_permutation(records, &idx);
+        if let Some(ids) = ids {
+            apply_permutation(ids, &idx);
+        }
     }
 }
 
@@ -93,7 +188,7 @@ pub fn apply_order_by_qv_with_ids_with_overlay(
         ids.len(),
         "apply_order_by_qv_with_ids: records and ids must have the same length (caller invariant)"
     );
-    if let Some(idx) = qv_sort_permutation(records, order_by, interner, overlay, slot_keys) {
+    if let Some(idx) = qv_sort_permutation(records, order_by, interner, overlay, slot_keys, None) {
         apply_permutation(records, &idx);
         apply_permutation(ids, &idx);
     }
@@ -112,6 +207,7 @@ fn qv_sort_permutation(
     interner: &Interner,
     overlay: Option<&shamir_collections::TFxMap<u64, String>>,
     slot_keys: &TMap<u64, String>,
+    stored: Option<&[StoredKeys]>,
 ) -> Option<Vec<usize>> {
     if order_by.items.is_empty() || records.len() <= 1 {
         return None;
@@ -140,7 +236,11 @@ fn qv_sort_permutation(
     // Phase 1: pre-resolve canonical sort keys per record.
     let keys: Vec<QvPreResolvedKeys> = records
         .iter()
-        .map(|r| resolve_qv_order_keys(r, &order_by.items, interner, overlay, slot_keys))
+        .enumerate()
+        .map(|(at, r)| {
+            let row = stored.and_then(|stored| stored.get(at));
+            resolve_qv_order_keys(r, &order_by.items, interner, overlay, slot_keys, row)
+        })
         .collect();
 
     // Phase 2: sort index array by pre-resolved keys.
@@ -360,12 +460,24 @@ impl<'ob> TopKHeap<'ob> {
     /// construction; callers that did not enable it pass `None`.
     #[inline]
     pub fn push(&mut self, value: QueryValue, id: Option<RecordId>) {
+        self.push_stored(value, id, None);
+    }
+
+    /// [`push`](Self::push) with the sort keys of the stored row.
+    #[inline]
+    pub fn push_stored(
+        &mut self,
+        value: QueryValue,
+        id: Option<RecordId>,
+        stored: Option<StoredKeys>,
+    ) {
         let keys = resolve_qv_order_keys(
             &value,
             self.items,
             self.interner,
             self.overlay,
             self.slot_keys,
+            stored.as_ref(),
         );
         let idx = self.next_idx;
         self.next_idx += 1;
@@ -515,6 +627,21 @@ impl QvSortKey {
         }
     }
 
+    fn from_inner(v: InnerValue) -> Self {
+        match v {
+            InnerValue::Null => QvSortKey::Null,
+            InnerValue::Bool(b) => QvSortKey::Bool(b),
+            InnerValue::Int(i) => QvSortKey::I64(i),
+            InnerValue::F64(f) => QvSortKey::F64(f),
+            InnerValue::Str(s) => QvSortKey::Str(s),
+            InnerValue::Dec(d) => QvSortKey::Dec(d),
+            InnerValue::Big(b) => QvSortKey::Big(b),
+            InnerValue::Bin(_) | InnerValue::Set(_) | InnerValue::List(_) | InnerValue::Map(_) => {
+                QvSortKey::Other
+            }
+        }
+    }
+
     #[inline]
     fn is_null(&self) -> bool {
         matches!(self, QvSortKey::Null)
@@ -596,10 +723,15 @@ fn resolve_qv_order_keys(
     interner: &Interner,
     overlay: Option<&shamir_collections::TFxMap<u64, String>>,
     slot_keys: &TMap<u64, String>,
+    stored: Option<&StoredKeys>,
 ) -> QvPreResolvedKeys {
     items
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(at, item)| {
+            if let Some(Some(key)) = stored.map(|keys| keys.0.get(at).and_then(Option::as_ref)) {
+                return key.clone();
+            }
             let field = resolve_order_target(record, &item.field, interner, overlay, slot_keys);
             match field {
                 Some(v) => QvSortKey::from_query_value(v),

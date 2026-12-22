@@ -57,10 +57,6 @@ impl TableManager {
         if self.sorted_indexes().holds_bytes(index_name).await? {
             return Ok(None);
         }
-        let (ids, _cursor) = self
-            .sorted_indexes()
-            .lookup_page_in_scan_order(index_name, None, None, None, want, forward)
-            .await?;
         // The index has no nulls to give: rows without a value come first
         // under NULLS FIRST, and after the last value otherwise.
         let nulls_first = query
@@ -68,6 +64,21 @@ impl TableManager {
             .as_ref()
             .and_then(|order| order.items.first())
             .is_some_and(nulls_come_first);
+        if nulls_first && !self.prove_sorted_index_rows(index_name).await? {
+            return Ok(None);
+        }
+        let walk = || {
+            self.sorted_indexes()
+                .lookup_page_in_scan_order(index_name, None, None, None, want, forward)
+        };
+        let (mut ids, _cursor) = walk().await?;
+        if !nulls_first && ids.len() < want && !self.sorted_indexes().holds_every_row(index_name) {
+            if !self.prove_sorted_index_rows(index_name).await? {
+                return Ok(None);
+            }
+            // The first walk may predate what the count saw.
+            ids = walk().await?.0;
+        }
         if (nulls_first || ids.len() < want) && !self.sorted_indexes().holds_every_row(index_name) {
             return Ok(None);
         }
@@ -186,6 +197,11 @@ impl TableManager {
 
         let mut matched: Vec<(RecordId, Bytes)> = Vec::with_capacity(limit.min(PREALLOC_CAP));
         let mut after_key: Option<Bytes> = None;
+        let nulls_first = query
+            .order_by
+            .as_ref()
+            .and_then(|order| order.items.first())
+            .is_some_and(nulls_come_first);
 
         loop {
             let need = (limit - matched.len()).min(PREALLOC_CAP);
@@ -237,22 +253,21 @@ impl TableManager {
             // exhausted (no resume cursor) — a genuine short last page.
             match cursor {
                 Some(c) if matched.len() < limit => after_key = Some(c),
+                // Under NULLS FIRST the nulls are behind any value; otherwise a
+                // short page may be followed by rows the index does not give.
+                _ if matched.len() < limit
+                    && !nulls_first
+                    && !self.sorted_indexes().holds_every_row(index_name) =>
+                {
+                    if !self.prove_sorted_index_rows(index_name).await? {
+                        return Ok(None);
+                    }
+                    // Walk again: the first walk may predate what the count saw.
+                    matched.clear();
+                    after_key = None;
+                }
                 _ => break,
             }
-        }
-
-        // Under NULLS FIRST the nulls are behind any value; otherwise a short
-        // page may be followed by rows the index does not give.
-        let nulls_first = query
-            .order_by
-            .as_ref()
-            .and_then(|order| order.items.first())
-            .is_some_and(nulls_come_first);
-        if matched.len() < limit
-            && !nulls_first
-            && !self.sorted_indexes().holds_every_row(index_name)
-        {
-            return Ok(None);
         }
 
         // Project to QueryValue in value order — no sort, no exclusion

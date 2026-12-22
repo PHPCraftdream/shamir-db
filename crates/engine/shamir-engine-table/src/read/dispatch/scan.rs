@@ -402,7 +402,8 @@ impl TableManager {
         )
         .with_pagination(pagination)
         .with_versions(collect_versions(
-            query.with_version,
+            // An as-of read reports no versions.
+            query.with_version && as_of.is_none(),
             self.mvcc_store_ref(),
             &ids,
         ))

@@ -224,6 +224,16 @@ impl TableManager {
             return scan().await.map(Some);
         }
 
+        let nulls_first = query
+            .order_by
+            .as_ref()
+            .and_then(|order| order.items.first())
+            .is_some_and(nulls_come_first);
+        // A short page needs the proof; count before the walk, not after it.
+        if !nulls_first && self.sorted_indexes().row_proof_open(index_name) {
+            self.prove_sorted_index_rows(index_name).await?;
+        }
+
         // F-58 (#884): test seam — park AFTER the entry gate passed (the
         // caller already checked `last_mutation_version() <= pinned`) but
         // BEFORE the loop starts reading postings. This is the TOCTOU window
@@ -344,14 +354,11 @@ impl TableManager {
             return Ok(None);
         }
 
-        let nulls_first = query
-            .order_by
-            .as_ref()
-            .and_then(|order| order.items.first())
-            .is_some_and(nulls_come_first);
         if matched.len() < limit
             && !nulls_first
-            && !self.sorted_indexes().holds_every_row(index_name)
+            && !self
+                .sorted_indexes()
+                .holds_every_row_since(index_name, pinned_version)
         {
             return scan().await.map(Some);
         }

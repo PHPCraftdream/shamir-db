@@ -568,7 +568,8 @@ impl TableManager {
         // lookup in this file.
         let def = mgr.find_by_field_ready(&field_path)?;
         // Rows without a value have no posting to come first with.
-        if nulls_come_first(item) && !mgr.holds_every_row(def.name_interned) {
+        // A loaded index not yet counted is planned: the read counts it.
+        if nulls_come_first(item) && !mgr.may_hold_every_row(def.name_interned) {
             return None;
         }
 

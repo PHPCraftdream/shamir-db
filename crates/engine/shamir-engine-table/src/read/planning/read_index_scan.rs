@@ -424,14 +424,8 @@ impl TableManager {
                 &mut corrupt,
             )?;
             let keep_ids = contract.is_numeric() && !query.select.distinct;
-            let (paged_qv, paged_ids, pagination) = finalize_qvs(
-                result_qv,
-                matched.iter().map(|(id, _)| *id),
-                keep_ids,
-                query,
-                interner,
-                ctx,
-            )?;
+            let (paged_qv, paged_ids, pagination) =
+                finalize_qvs(result_qv, &matched, keep_ids, query, interner, ctx)?;
             let paged: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
                 paged_qv,
                 contract,
@@ -678,7 +672,7 @@ impl TableManager {
             }
 
             let keep_ids = !query.select.distinct;
-            let mut result_qv = apply_select_value_bytes(
+            let result_qv = apply_select_value_bytes(
                 &matched,
                 &query.select,
                 interner,
@@ -686,17 +680,8 @@ impl TableManager {
                 self.name(),
                 &mut corrupt,
             )?;
-            if query.select.distinct {
-                result_qv = exec::apply_distinct_qv(result_qv);
-            }
-            let (records_qv, row_ids, pagination) = finalize_qvs(
-                result_qv,
-                matched.iter().map(|(id, _)| *id),
-                keep_ids,
-                query,
-                interner,
-                ctx,
-            )?;
+            let (records_qv, row_ids, pagination) =
+                finalize_qvs(result_qv, &matched, keep_ids, query, interner, ctx)?;
 
             let elapsed = start.elapsed();
             let records_returned = records_qv.len() as u64;

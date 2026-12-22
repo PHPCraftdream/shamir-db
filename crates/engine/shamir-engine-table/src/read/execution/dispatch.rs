@@ -853,13 +853,12 @@ impl TableManager {
 
 impl TableManager {
     /// The row a scan's `min` (`forward`) or `max` picks, when the index can
-    /// tell: it holds values of one family, so no null or other family can
+    /// tell: its non-null values are of one family, so no other family can
     /// have been met first by a scan.
     async fn sorted_extreme(&self, index_name: u64, forward: bool) -> DbResult<Option<RecordId>> {
-        let [null, boolean, number, text, bytes] =
-            self.sorted_indexes().families(index_name).await?;
+        let [_, boolean, number, text, bytes] = self.sorted_indexes().families(index_name).await?;
         let comparable = [boolean, number, text];
-        if null || bytes || comparable.iter().filter(|held| **held).count() != 1 {
+        if bytes || comparable.iter().filter(|held| **held).count() != 1 {
             return Ok(None);
         }
         let (ids, _cursor) = self

@@ -7,9 +7,12 @@ use std::time::Instant;
 
 use futures::StreamExt;
 
+use super::read_planner::encode_dval_for_sort;
+use crate::read::dispatch::scan::KeysetSource;
 use bytes::Bytes;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::filter::{compile_filter_with_context, eval::FilterNode};
+use shamir_engine_query::query::read::order::{stored_order_items, stored_order_keys_from_bytes};
 use shamir_engine_query::query::read::{
     exec, At, OrderDirection, QueryRecord, QueryResult, QueryStats, ReadQuery,
 };
@@ -205,11 +208,43 @@ impl TableManager {
             }
         }
 
-        if query.pagination.keyset().is_some() && query.r#where.is_some() {
-            return Err(DbError::Validation(
-                "Pagination::After (keyset pagination) with WHERE is not supported on the AsOf full-scan read path"
-                    .to_string(),
-            ));
+        if let Some((key, _)) = query.pagination.keyset() {
+            if query.r#where.is_some() {
+                return Err(DbError::Validation(
+                    "Pagination::After (keyset pagination) with WHERE is not supported on the AsOf full-scan read path"
+                        .to_string(),
+                ));
+            }
+            // The scan takes a complete scalar key over plain rows. An empty
+            // key starts from the top, and the other shapes are a cursor's to
+            // fall back from: the full scan below answers them.
+            let seekable = query
+                .order_by
+                .as_ref()
+                .is_some_and(|order| order.items.len() == key.len())
+                && !key.is_empty()
+                && key
+                    .iter()
+                    .all(|value| encode_dval_for_sort(value).is_some())
+                && query.group_by.is_none()
+                && !query.select.distinct
+                && !exec::has_aggregates(&query.select);
+            if seekable {
+                let mut result = self
+                    .read_keyset_scan(
+                        query,
+                        ctx,
+                        interner,
+                        KeysetSource::AsOf(version),
+                        contract,
+                        start,
+                    )
+                    .await?;
+                if let Some(stats) = result.stats.as_mut() {
+                    stats.index_used = Some("temporal_asof".to_string());
+                }
+                return Ok(result);
+            }
         }
 
         // ── 2. Compile the WHERE filter (will be applied to AS-OF values). ──
@@ -314,6 +349,7 @@ impl TableManager {
         } else {
             None
         };
+        let stored_order = stored_order_items(query);
         let mut topk_total: u64 = 0;
         // Declared up here (not after the loop, as pre-F-53a) so the inline
         // top-K projection can report corrupt rows during the scan.
@@ -397,7 +433,9 @@ impl TableManager {
                                 }
                             },
                         };
-                        heap.push(qv, keep_ids.then_some(id));
+                        let stored =
+                            stored_order.map(|items| stored_order_keys_from_bytes(&bytes, items));
+                        heap.push_stored(qv, keep_ids.then_some(id), stored);
                     } else {
                         matched.push((id, bytes));
                     }
@@ -468,7 +506,7 @@ impl TableManager {
             .with_corrupt_records(corrupt));
         }
 
-        let mut result_qv = if has_group_by {
+        let result_qv = if has_group_by {
             exec::validate_aggregate_select(&query.select)?;
             #[expect(
                 clippy::unwrap_used,
@@ -490,17 +528,8 @@ impl TableManager {
             )?
         };
 
-        if query.select.distinct {
-            result_qv = exec::apply_distinct_qv(result_qv);
-        }
-        let (records_qv, row_ids, pagination) = finalize_qvs(
-            result_qv,
-            matched.iter().map(|(id, _)| *id),
-            keep_ids,
-            query,
-            interner,
-            ctx,
-        )?;
+        let (records_qv, row_ids, pagination) =
+            finalize_qvs(result_qv, &matched, keep_ids, query, interner, ctx)?;
 
         let records_returned = records_qv.len() as u64;
         let records: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(

@@ -127,6 +127,12 @@ impl AggAccum {
     #[inline]
     pub(in crate::query::read) fn step<R: RecordRef + ?Sized>(&mut self, record: &R) {
         let scalar = self.resolve_scalar(record);
+        // Nulls, like absent fields, are no candidates for an extreme.
+        if matches!(scalar, Some(ScalarRef::Null))
+            && matches!(self.state, AggState::Min { .. } | AggState::Max { .. })
+        {
+            return;
+        }
         match &mut self.state {
             AggState::Count { count } => {
                 // Count(field): count rows where the field is PRESENT (any
@@ -589,8 +595,7 @@ pub(in crate::query::read::aggregation) fn aggregate_field_keys(
 /// Expression NULL results are skipped by all aggregates, including COUNT.
 /// Empty SUM/COUNT return 0; empty AVG/MIN/MAX return NULL. Literal NULL
 /// SUM is finalized as NULL by build_aggregate_object. Legacy field
-/// behaviour is unchanged: COUNT(field) counts present NULLs, and MIN/MAX
-/// can retain a NULL extreme. Expression SUM/AVG require numeric values;
+/// behaviour: COUNT(field) counts present NULLs; MIN/MAX skip them. Expression SUM/AVG require numeric values;
 /// MIN/MAX require comparable values (including comparable numeric families).
 pub(in crate::query::read::aggregation) fn step_aggregate_input(
     acc: &mut AggAccum,

@@ -34,7 +34,7 @@ fn big(value: u64) -> InnerValue {
 }
 
 /// Values distinct under the equality rule, so a unique index takes them all.
-fn numbers() -> Vec<(&'static str, InnerValue)> {
+pub(super) fn numbers() -> Vec<(&'static str, InnerValue)> {
     vec![
         ("i-5", InnerValue::Int(-5)),
         ("i0", InnerValue::Int(0)),
@@ -57,9 +57,19 @@ fn mixed() -> Vec<(&'static str, InnerValue)> {
     rows
 }
 
-async fn table(index: &str, rows: &[(&str, InnerValue)], absent: bool) -> TableManager {
+pub(super) async fn table(index: &str, rows: &[(&str, InnerValue)], absent: bool) -> TableManager {
     let data: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let info: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    table_over(data, info, index, rows, absent).await
+}
+
+pub(super) async fn table_over(
+    data: Arc<dyn Store>,
+    info: Arc<dyn Store>,
+    index: &str,
+    rows: &[(&str, InnerValue)],
+    absent: bool,
+) -> TableManager {
     let tbl = TableManager::create("data".into(), data, info)
         .await
         .unwrap();
@@ -87,7 +97,7 @@ async fn table(index: &str, rows: &[(&str, InnerValue)], absent: bool) -> TableM
     tbl
 }
 
-async fn scope(tbl: &TableManager) -> Rc<dyn FieldResolver> {
+pub(super) async fn scope(tbl: &TableManager) -> Rc<dyn FieldResolver> {
     let interner = tbl.interner().get().await.unwrap();
     let pairs: Vec<(&str, FieldId)> = ["k", "n"]
         .iter()
@@ -99,13 +109,13 @@ async fn scope(tbl: &TableManager) -> Rc<dyn FieldResolver> {
     Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
 }
 
-async fn read(tbl: &TableManager, query: &ReadQuery) -> QueryResult {
+pub(super) async fn read(tbl: &TableManager, query: &ReadQuery) -> QueryResult {
     let refs = new_map();
     let ctx = FilterContext::new(tbl.interner().get().await.unwrap(), &refs);
     tbl.read(query, &ctx).await.unwrap()
 }
 
-fn names(result: &QueryResult) -> Vec<String> {
+pub(super) fn names(result: &QueryResult) -> Vec<String> {
     result
         .records
         .iter()
@@ -113,7 +123,7 @@ fn names(result: &QueryResult) -> Vec<String> {
         .collect()
 }
 
-fn index_used(result: &QueryResult) -> Option<&str> {
+pub(super) fn index_used(result: &QueryResult) -> Option<&str> {
     result.stats.as_ref()?.index_used.as_deref()
 }
 
@@ -258,7 +268,7 @@ async fn min_and_max_do_not_depend_on_an_index() {
         ("i1", InnerValue::Int(1)),
         ("f99.5", InnerValue::F64(99.5)),
     ];
-    // A scan keeps a null it meets first, and skips one it meets later.
+    // Nulls are no candidates, wherever a scan meets them.
     let mut null_first = vec![("null", InnerValue::Null)];
     null_first.extend(numbers());
     let mut null_last = numbers();
@@ -282,11 +292,11 @@ async fn min_and_max_do_not_depend_on_an_index() {
     }
 }
 
-async fn ordered(tbl: &TableManager, desc: bool, pagination: Pagination) -> Vec<String> {
+pub(super) async fn ordered(tbl: &TableManager, desc: bool, pagination: Pagination) -> Vec<String> {
     ordered_with(tbl, desc, None, pagination).await
 }
 
-async fn ordered_with(
+pub(super) async fn ordered_with(
     tbl: &TableManager,
     desc: bool,
     nulls: Option<NullsOrder>,
