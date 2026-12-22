@@ -1,5 +1,5 @@
 //! Duplex request-loop tests: body fidelity, strict sequencing, envelope
-//! binding, mid-session revocation and disconnect cleanup.
+//! binding, mid-session revocation, logout/kick and disconnect cleanup.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,9 +10,13 @@ use shamir_connect::common::crypto::Ed25519Keypair;
 use shamir_connect::common::envelope::RequestEnvelope;
 use shamir_connect::common::proof_envelope::{AuthenticatedRequestEnvelope, ProofRequestFrame};
 use shamir_connect::frames::session::SessionFrame;
+use shamir_connect::server::conn_services::ConnectionServices;
+use shamir_connect::server::dispatch::{HandlerFuture, RequestHandler};
+use shamir_connect::server::Session;
+use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
-use super::super::request::RequestSequence;
+use super::super::request::{row_has_live_family, RequestSequence};
 use super::support::{
     duplex, enroll_key, expect_close, expect_response, recv_frame, request_frame, scram_login,
     EchoHandler, FixtureCores, PeerHandle, CREDENTIAL_SEED,
@@ -355,4 +359,93 @@ async fn disconnect_cleanup_cancels_work_and_releases_admission() {
         "the legacy session row must be removed on disconnect"
     );
     assert!(peer.is_closed(), "the server must shut down its write side");
+}
+
+/// Echoes a request once the test releases it.
+struct GatedHandler {
+    started: Arc<AtomicBool>,
+    gate: Arc<Semaphore>,
+}
+
+impl RequestHandler for GatedHandler {
+    fn handle<'a>(
+        &'a self,
+        _session: &'a Session,
+        req: &'a [u8],
+        _conn: &'a ConnectionServices,
+    ) -> HandlerFuture<'a> {
+        let body = req.to_vec();
+        Box::pin(async move {
+            self.started.store(true, Ordering::Release);
+            let _released = self.gate.acquire().await.map_err(|_| "closed".to_owned())?;
+            Ok::<_, String>(body)
+        })
+    }
+}
+
+#[tokio::test]
+async fn ended_family_closes_an_idle_connection() {
+    let (cores, _derived) = FixtureCores::open_with_stored_key();
+    let (mut peer, grant, seen) = login_with_echo(&cores).await;
+    peer.send_frame(request_frame(&grant.grant, &grant.holder, 0, 1, &[0x0a]))
+        .await;
+    let _ = expect_response(&mut peer).await;
+
+    assert!(cores
+        .family_store
+        .end_family(&grant.grant.internal_identity));
+
+    let frames = expect_close(&mut peer).await;
+    assert!(frames.is_empty(), "nothing is sent to an ended session");
+    assert_eq!(seen.lock().expect("seen lock").len(), 1);
+}
+
+#[tokio::test]
+async fn ended_family_answers_the_admitted_request_before_closing() {
+    let (cores, _derived) = FixtureCores::open_with_stored_key();
+    let started = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new(Semaphore::new(0));
+    let ctx = cores.connection(Arc::new(GatedHandler {
+        started: Arc::clone(&started),
+        gate: Arc::clone(&gate),
+    }));
+    let (framer, mut peer) = duplex();
+    let _join = FixtureCores::spawn(ctx, framer);
+    let grant = scram_login(&mut peer, super::support::FIXTURE_PASSWORD.as_bytes()).await;
+    peer.send_frame(request_frame(&grant.grant, &grant.holder, 0, 9, &[0x0a]))
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !started.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("handler must start");
+
+    assert!(cores
+        .family_store
+        .end_family(&grant.grant.internal_identity));
+    gate.add_permits(1);
+
+    match expect_response(&mut peer).await {
+        SessionFrame::Response(response) => assert_eq!(response.request_id, Some(9)),
+        other => panic!("expected the admitted request's response, got {other:?}"),
+    }
+    assert!(expect_close(&mut peer).await.is_empty());
+}
+
+#[tokio::test]
+async fn session_row_of_an_ended_family_is_removed() {
+    let (cores, _derived) = FixtureCores::open_with_stored_key();
+    let (_peer, grant, _seen) = login_with_echo(&cores).await;
+    let ctx = cores.connection(Arc::new(EchoHandler::new(Arc::new(Mutex::new(Vec::new())))));
+    let identity = grant.grant.internal_identity;
+    let handle = grant.grant.handle;
+    assert!(row_has_live_family(&ctx, &handle, &identity));
+    assert!(cores.session_store.peek(identity.as_bytes()).is_some());
+
+    cores.family_store.revoke_family(&identity);
+
+    assert!(!row_has_live_family(&ctx, &handle, &identity));
+    assert!(cores.session_store.peek(identity.as_bytes()).is_none());
 }

@@ -72,8 +72,8 @@ mod read;
 pub use batch::visibility;
 pub use read::{cursor, filter, query, select, val};
 pub use wire::admin::{
-    cancel_cursor_admin, cancel_request, cancel_tx, list_activity, list_shape_stats,
-    reset_shape_stats,
+    cancel_cursor_admin, cancel_request, cancel_tx, kick_sessions, list_activity, list_shape_stats,
+    logout, reset_shape_stats, KickSessions,
 };
 pub use wire::auth_key;
 pub use wire::response;

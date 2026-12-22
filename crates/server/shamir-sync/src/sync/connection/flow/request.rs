@@ -70,6 +70,26 @@ pub(crate) fn drop_evicted(
     all
 }
 
+/// A logout or kick may end a family while its login or reconnect is still
+/// storing the session row. Call right after the row is stored: `false` means
+/// the family is gone and the row has been removed again.
+pub(crate) fn row_has_live_family(
+    ctx: &ConnectionContext,
+    handle: &SessionHandle,
+    identity: &SessionIdentity,
+) -> bool {
+    if ctx
+        .session
+        .family_store
+        .snapshot_for_handle(handle)
+        .is_some()
+    {
+        return true;
+    }
+    ctx.session_store.remove(identity.as_bytes());
+    false
+}
+
 /// Audit the outcome of a login that has no password step. `method` is the
 /// audit result label; transport and decode errors are not login attempts.
 /// `user` names the account a failed attempt claimed.

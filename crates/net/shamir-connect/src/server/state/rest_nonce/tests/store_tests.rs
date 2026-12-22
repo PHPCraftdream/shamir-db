@@ -217,6 +217,22 @@ fn revoked_family_rejects_consume_and_cancel_drains() {
 }
 
 #[test]
+fn ended_family_rejects_an_outstanding_nonce() {
+    let holder = ed_signer();
+    let (families, nonces, opened) = open_store(&holder, AUDIENCE);
+    let nonce = nonces
+        .issue(&families, &opened.handle, AUDIENCE, NOW)
+        .unwrap();
+    assert!(families.end_family(&opened.internal_identity));
+    assert!(matches!(
+        nonces.consume(&families, &opened.handle, &nonce, AUDIENCE, NOW),
+        Err(RestNonceError::Family(
+            FamilyError::Revoked | FamilyError::UnknownHandle,
+        ))
+    ));
+}
+
+#[test]
 fn rotation_stales_issued_nonces() {
     let holder = ed_signer();
     let (families, nonces, opened) = open_store(&holder, AUDIENCE);

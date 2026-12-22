@@ -408,6 +408,21 @@ export class PasswordChangedError extends Error {
 }
 
 /**
+ * This client logged out: the session is over and its secrets are erased.
+ * Log in again for a new session.
+ */
+export class LoggedOutError extends Error {
+  readonly code = 'logged_out';
+  readonly retryable = false;
+
+  constructor() {
+    super('logged out: this session has ended; log in again');
+    this.name = 'LoggedOutError';
+    Object.setPrototypeOf(this, LoggedOutError.prototype);
+  }
+}
+
+/**
  * Session-layer authentication failure (key login / reconnect / request
  * proofs). Carries a stable string `code`; `detail` must never contain
  * handle bytes, holder keys, nonces, or seeds.

@@ -35,6 +35,8 @@ import type {
   RevokeRoleOp,
   SetSuperuserOp,
   SetReplicatorOp,
+  LogoutOp,
+  KickSessionsOp,
 } from '../../types/access/admin.js';
 
 import type { Filter } from '../../types/read/filter.js';
@@ -308,6 +310,25 @@ export function setReplicator(
   return { op: 'set_replicator', user, on, hmac: signer.hmacTagHex(canonical) };
 }
 
+/** End the caller's own session, with `otherSessions` every other one of the user too. */
+export function logout(otherSessions = false): LogoutOp {
+  return { op: 'logout', other_sessions: otherSessions };
+}
+
+/**
+ * End the sessions of `user` (superuser only; `DbRequest::KickSessions`).
+ * `session` picks the one `ListActivity` shows with that `session_handle`.
+ * The HMAC tag is unconditional, as for `setSuperuser`.
+ */
+export function kickSessions(
+  signer: HmacSigner,
+  user: string,
+  session?: number | bigint,
+): KickSessionsOp {
+  const fields = { op: 'kick_sessions' as const, user, session: session ?? null };
+  return { ...fields, hmac: signer.hmacTagHex(canonicalDbRequest(fields)) };
+}
+
 /**
  * Grant a role to a user (HMAC-gated) — the single most dangerous op in
  * the system (e.g. granting `superuser` to an attacker-controlled account).
@@ -356,6 +377,8 @@ export const admin = {
   dropUser,
   setSuperuser,
   setReplicator,
+  logout,
+  kickSessions,
   grantRole,
   revokeRole,
   listAuthKeys,

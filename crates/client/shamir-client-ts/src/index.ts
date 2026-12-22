@@ -126,6 +126,7 @@ export {
   ServerIdentityChangedError,
   UnknownServerError,
   PasswordChangedError,
+  LoggedOutError,
   ChallengeLayoutError,
   HandshakeVersionMismatchError,
   SessionAuthError,
@@ -146,6 +147,7 @@ export type {
   ScramUserCreated,
   SuperuserSet,
   ReplicatorSet,
+  LogoutOptions,
 } from './core/client/client.js';
 export { SubscriptionRouter } from './core/client/subscription-router.js';
 export type { SubscriptionEvent } from './core/client/subscription-router.js';

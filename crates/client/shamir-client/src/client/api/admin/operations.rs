@@ -204,6 +204,53 @@ fn backup_receipt_kind(receipt: &BackupReceiptDto) -> &'static str {
     }
 }
 
+impl Client {
+    /// End this session on the server, then drop everything this client holds
+    /// about it (handle, holder key, session secrets) and close the
+    /// connection. With `other_sessions` every other session of the same user
+    /// ends too. Returns how many sessions the server ended. The local
+    /// material is dropped even when the request fails: an error means the
+    /// server did not confirm the logout.
+    pub async fn logout(self, other_sessions: bool) -> Result<u32, ClientError> {
+        let req = shamir_query_builder::wire::admin::logout(other_sessions);
+        let reply = self.roundtrip(&req).await;
+        self.close().await;
+        sessions_ended(reply?)
+    }
+
+    /// End the sessions of `user`: all of them, or with `session` only the one
+    /// that `ListActivity` shows with that `session_handle`. Requires a
+    /// superuser session; the confirmation tag is computed from the session
+    /// key. A session that lost its connection is not listed and is ended by
+    /// the all-sessions form.
+    pub async fn kick_sessions(
+        &self,
+        user: &str,
+        session: Option<u64>,
+    ) -> Result<u32, ClientError> {
+        let mut builder = shamir_query_builder::wire::admin::kick_sessions(user);
+        if let Some(handle) = session {
+            builder = builder.session(handle);
+        }
+        let mut req = builder.build();
+        let tag = self.request_tag(&req)?;
+        if let DbRequest::KickSessions { hmac, .. } = &mut req {
+            *hmac = Some(tag);
+        }
+        sessions_ended(self.roundtrip(&req).await?)
+    }
+}
+
+/// The count out of a `SessionsEnded` reply.
+fn sessions_ended(response: DbResponse) -> Result<u32, ClientError> {
+    match response {
+        DbResponse::SessionsEnded(ended) => Ok(ended.count),
+        other => Err(ClientError::Protocol(format!(
+            "expected SessionsEnded, got {other:?}"
+        ))),
+    }
+}
+
 /// Enrollment challenge returned by [`Client::begin_auth_key_enrollment`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyEnrollmentChallenge {

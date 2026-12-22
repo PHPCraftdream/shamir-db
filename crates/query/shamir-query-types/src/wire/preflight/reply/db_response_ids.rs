@@ -68,3 +68,5 @@ pub(crate) const AUTH_KEY_ENROLLMENT_CHALLENGE: u64 = 29;
 pub(crate) const AUTH_KEY_ADDED: u64 = 30;
 /// Authentication key revoked.
 pub(crate) const AUTH_KEY_REVOKED: u64 = 31;
+/// Logout / kick reply.
+pub(crate) const SESSIONS_ENDED: u64 = 32;

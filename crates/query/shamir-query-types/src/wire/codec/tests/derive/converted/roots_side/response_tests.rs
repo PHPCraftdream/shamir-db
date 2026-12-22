@@ -16,8 +16,8 @@ use crate::read::{DdlOpKind, DdlOpState, DdlOpStatus, FieldId, QueryRecord, Quer
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::wire::{
-    CursorId, DbResponse, OperatorStatus, ReplResponse, StatusReplication, StatusRepository,
-    StatusRole, StatusStampOutcome, StatusWal,
+    CursorId, DbResponse, OperatorStatus, ReplResponse, SessionsEnded, StatusReplication,
+    StatusRepository, StatusRole, StatusStampOutcome, StatusWal,
 };
 use crate::write::DVal;
 use shamir_collections::TMap;
@@ -138,6 +138,7 @@ fn variant_name(response: &DbResponse) -> &'static str {
         DbResponse::AuthKeyEnrollmentChallenge { .. } => "AuthKeyEnrollmentChallenge",
         DbResponse::AuthKeyAdded { .. } => "AuthKeyAdded",
         DbResponse::AuthKeyRevoked { .. } => "AuthKeyRevoked",
+        DbResponse::SessionsEnded(_) => "SessionsEnded",
     }
 }
 
@@ -358,6 +359,11 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
             31,
             DbResponse::AuthKeyRevoked { kid: "k-1".into() },
         ),
+        (
+            "SessionsEnded",
+            32,
+            DbResponse::SessionsEnded(SessionsEnded { count: 2 }),
+        ),
     ]
 }
 
@@ -379,7 +385,7 @@ const BLOCKED: &[&str] = &[];
 // ---------------------------------------------------------------------------
 
 #[test]
-fn db_response_numeric_oracle_exhaustive_all_28_variants() {
+fn db_response_numeric_oracle_exhaustive_all_29_variants() {
     assert_eq!(
         BLOCKED.len(),
         0,
@@ -387,7 +393,7 @@ fn db_response_numeric_oracle_exhaustive_all_28_variants() {
     );
 
     let table = samples();
-    assert_eq!(table.len(), 28, "DbResponse must keep 28 variants");
+    assert_eq!(table.len(), 29, "DbResponse must keep 29 variants");
 
     let mut failures: Vec<String> = Vec::new();
 

@@ -44,7 +44,7 @@ use crate::connection::wire;
 use crate::connection::ConnectionContext;
 use crate::framer::Framer;
 
-use super::request::{audit_evicted, drop_evicted, ConnectionSession};
+use super::request::{audit_evicted, drop_evicted, row_has_live_family, ConnectionSession};
 
 fn now_unix_nanos(
     ctx: &ConnectionContext,
@@ -567,6 +567,9 @@ pub(crate) async fn run<F: Framer>(
                 return Err(HandshakeError::Admission);
             }
         };
+        if !row_has_live_family(ctx, &opened.handle, &opened.internal_identity) {
+            return Err(HandshakeError::Admission);
+        }
 
         // Success-only effects start HERE — behind admission — so a rejected
         // login neither resets the lockout counter nor consumes bootstrap

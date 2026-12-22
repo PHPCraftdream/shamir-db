@@ -238,7 +238,8 @@ const client = new ShamirClient({
 await client.connect();
 await client.auth({ user: 'alice', password: '...' });
 const result = await client.query({ ... });
-await client.close(); // закрывает только соединение; запроса logout пока нет (AUTH_PROTOCOL.md §12.4)
+await client.logout(); // завершает сессию на сервере и стирает её секреты; ключи входа в IndexedDB остаются.
+                      // close() закрывает только соединение (AUTH_PROTOCOL.md §12.4)
 ```
 
 SDK responsibilities: Worker для Argon2id, lifecycle, переподключение в той же вкладке, error mapping, zeroize на `beforeunload`.

@@ -184,16 +184,20 @@ pub(super) fn spawn_detached_audit(job: DetachedAuditJob<'_>) -> Option<JoinHand
     Some(handle)
 }
 
-pub(in crate::engine::db_handler) fn enqueue_shape_reset_audit(
+/// Encode `details` and queue one `Security` event of `operation`.
+fn enqueue_security_audit(
     queue: &Arc<super::CancelRefusalAudit>,
     audit: &Arc<AuditChainWriter>,
     session: &Session,
-    repo: &str,
+    operation: &'static str,
+    details: &impl serde::Serialize,
+    dropped_message: &'static str,
+    rejected_message: &'static str,
 ) -> Option<JoinHandle<()>> {
-    let details = match rmp_serde::to_vec_named(&ShapeResetAuditDetails { repo }) {
+    let details = match rmp_serde::to_vec_named(details) {
         Ok(details) => details,
         Err(error) => {
-            tracing::error!(%error, "audit append skipped: shape reset encoding failed");
+            tracing::error!(%error, operation, "audit append skipped: encoding failed");
             return None;
         }
     };
@@ -201,11 +205,62 @@ pub(in crate::engine::db_handler) fn enqueue_shape_reset_audit(
         queue,
         audit,
         session,
-        operation: "reset_shape_stats",
+        operation,
         details,
         class: super::AuditEventClass::Security,
-        dropped_message: "shape reset audit job dropped before append completed",
-        rejected_message: "audit append rejected shape reset",
+        dropped_message,
+        rejected_message,
         result: "ok".to_owned(),
     })
+}
+
+pub(in crate::engine::db_handler) fn enqueue_shape_reset_audit(
+    queue: &Arc<super::CancelRefusalAudit>,
+    audit: &Arc<AuditChainWriter>,
+    session: &Session,
+    repo: &str,
+) -> Option<JoinHandle<()>> {
+    enqueue_security_audit(
+        queue,
+        audit,
+        session,
+        "reset_shape_stats",
+        &ShapeResetAuditDetails { repo },
+        "shape reset audit job dropped before append completed",
+        "audit append rejected shape reset",
+    )
+}
+
+/// Payload of a `logout` or `kick_sessions` event: names, the chosen activity
+/// handle and a count; never a session identity or handle secret.
+#[derive(serde::Serialize)]
+struct SessionEndAuditDetails<'a> {
+    user: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<u64>,
+    ended: u32,
+}
+
+pub(in crate::engine::db_handler) fn enqueue_session_end_audit(
+    queue: &Arc<super::CancelRefusalAudit>,
+    audit: &Arc<AuditChainWriter>,
+    session: &Session,
+    operation: &'static str,
+    user: &str,
+    target: Option<u64>,
+    ended: u32,
+) -> Option<JoinHandle<()>> {
+    enqueue_security_audit(
+        queue,
+        audit,
+        session,
+        operation,
+        &SessionEndAuditDetails {
+            user,
+            session: target,
+            ended,
+        },
+        "session end audit job dropped before append completed",
+        "audit append rejected session end",
+    )
 }

@@ -1,14 +1,12 @@
-//! AUTH-KEY-IMPL — key-administration dispatch and session-end helpers.
+//! AUTH-KEY-IMPL — key-administration dispatch.
 
 use std::sync::Arc;
 
-use shamir_connect::server::admin::UserDirectory as _;
-use shamir_connect::server::family::store::SessionFamilyStore;
 use shamir_connect::server::rotation::ServerIdentityState;
-use shamir_connect::server::session::{Session, SessionStore};
+use shamir_connect::server::session::Session;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
-use super::auth_keys::{
+use super::super::auth_keys::{
     add_auth_key, begin_enrollment, list_auth_keys, revoke_auth_key, KeyAdminContext,
 };
 use crate::engine::db_handler::handler::ShamirDbHandler;
@@ -29,54 +27,6 @@ impl ShamirDbHandler {
     /// Every clone of the handler sees it.
     pub(crate) fn bind_server_identity(&self, identity: Arc<ServerIdentityState>) {
         self.auth_key_challenges.bind_server_identity(identity);
-    }
-}
-
-/// End every live session and session family of one user id.
-pub(in crate::engine::db_handler) fn end_user_sessions(
-    handler: &ShamirDbHandler,
-    user_id: &[u8; 16],
-) {
-    end_sessions_of(
-        handler.family_store.as_deref(),
-        handler.session_store.as_deref(),
-        user_id,
-    );
-}
-
-/// [`end_user_sessions`] over the stores themselves, for blocking jobs.
-pub(super) fn end_sessions_of(
-    family_store: Option<&SessionFamilyStore>,
-    session_store: Option<&SessionStore>,
-    user_id: &[u8; 16],
-) {
-    if let Some(family_store) = family_store {
-        family_store.revoke_by_user(user_id);
-    }
-    if let Some(session_store) = session_store {
-        for sid in session_store.snapshot_by_user(user_id) {
-            let _ = session_store.remove(&sid);
-        }
-    }
-}
-
-/// End the target user's sessions when an admin op changed the account epoch.
-pub(in crate::engine::db_handler) fn end_sessions_if_epoch_changed(
-    handler: &ShamirDbHandler,
-    username: &str,
-    response: &DbResponse,
-) {
-    match response {
-        DbResponse::SuperuserSet { .. } | DbResponse::ReplicatorSet { .. } => {
-            if let Some(id) = handler
-                .admin
-                .as_ref()
-                .and_then(|a| a.user_dir.user_id(username))
-            {
-                end_user_sessions(handler, &id);
-            }
-        }
-        _ => {}
     }
 }
 

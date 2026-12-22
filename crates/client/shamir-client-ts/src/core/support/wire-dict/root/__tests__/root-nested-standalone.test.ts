@@ -619,8 +619,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // Shared-vector counts (recomputed from the shared Rust JSON): the tree
     // has grown through rounds C4a/C4c/C4d/C4f/C4gh/C4hi/C4j/C4j2/C4k, the
     // wn8/SW6a/replication merges and the round-373 InsertOp closure to the
-    // CURRENT totals asserted below (1008 vectors = 576 accept / 432 reject,
-    // 60 root accepts / 50 root rejects; the standalone table is 325 rows).
+    // CURRENT totals asserted below (1014 vectors = 581 accept / 433 reject,
+    // 65 root accepts / 51 root rejects; the standalone table is 325 rows).
     const accepts = vectors.filter((vector) => vector.kind === 'accept');
     const acceptVectorNames = accepts.map((vector) => vector.name);
     // The exact accept partition: every accept vector is either a standalone
@@ -644,10 +644,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         .map((vector) => vector.name),
     ];
     expect([...new Set(expectedAcceptNames)].sort()).toEqual([...acceptVectorNames].sort());
-    expect(accepts.length).toBe(576); // 1008 vectors = 576 accept / 432 reject, recomputed from the shared Rust JSON.
+    expect(accepts.length).toBe(581); // 1014 vectors = 581 accept / 433 reject, recomputed from the shared Rust JSON.
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
-    expect(rootRejects.length).toBe(50); // recomputed from the shared Rust JSON
-    expect(vectors.length).toBe(1008);
+    expect(rootRejects.length).toBe(51); // recomputed from the shared Rust JSON
+    expect(vectors.length).toBe(1014);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

@@ -5340,5 +5340,11 @@
   {"name":"dbrequest-reject-revoke-auth-key-missing-kid","family":"root","type":"DbRequest","kind":"reject","error":"decode","hex":"811f8100c0"},
   {"name":"dbrequest-reject-begin-auth-key-enrollment-unknown-algorithm","family":"root","type":"DbRequest","kind":"reject","error":"decode","hex":"811d8400c0010502c4200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2003a36c6162"},
   {"name":"dbresponse-reject-auth-key-added-nil-key","family":"root","type":"DbResponse","kind":"reject","error":"decode","hex":"811e8100c0"},
-  {"name":"dbresponse-reject-auth-key-revoked-wrong-kid-type","family":"root","type":"DbResponse","kind":"reject","error":"decode","hex":"811f810005"}
+  {"name":"dbresponse-reject-auth-key-revoked-wrong-kid-type","family":"root","type":"DbResponse","kind":"reject","error":"decode","hex":"811f810005"},
+  {"name":"dbrequest-logout-own","family":"root","type":"DbRequest","kind":"accept","variant":"logout","hex":"81208100c2"},
+  {"name":"dbrequest-logout-all","family":"root","type":"DbRequest","kind":"accept","variant":"logout","hex":"81208100c3"},
+  {"name":"dbrequest-kick-sessions-all","family":"root","type":"DbRequest","kind":"accept","variant":"kick_sessions","hex":"81218300a3626f6201c002c0"},
+  {"name":"dbrequest-kick-sessions-one","family":"root","type":"DbRequest","kind":"accept","variant":"kick_sessions","hex":"81218300a5616c696365010702a23030"},
+  {"name":"dbresponse-sessions-ended","family":"root","type":"DbResponse","kind":"accept","variant":"sessions_ended","hex":"8120810002"},
+  {"name":"dbrequest-reject-logout-nil-choice","family":"root","type":"DbRequest","kind":"reject","error":"decode","hex":"81208100c0"}
 ]

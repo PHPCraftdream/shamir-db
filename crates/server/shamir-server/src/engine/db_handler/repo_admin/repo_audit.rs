@@ -789,6 +789,7 @@ pub(super) fn enqueue_cancel_refusal_audit(
 
 #[path = "support/detached_audit.rs"]
 mod detached_audit;
+pub(in crate::engine::db_handler) use detached_audit::enqueue_session_end_audit;
 pub(in crate::engine::db_handler) use detached_audit::enqueue_shape_reset_audit;
 use detached_audit::{spawn_detached_audit, DetachedAuditJob};
 

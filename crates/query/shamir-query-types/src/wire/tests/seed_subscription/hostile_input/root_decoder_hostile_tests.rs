@@ -70,6 +70,8 @@ fn request_variant_name(request: &DbRequest) -> &'static str {
         DbRequest::BeginAuthKeyEnrollment { .. } => "begin_auth_key_enrollment",
         DbRequest::AddAuthKey { .. } => "add_auth_key",
         DbRequest::RevokeAuthKey { .. } => "revoke_auth_key",
+        DbRequest::Logout { .. } => "logout",
+        DbRequest::KickSessions { .. } => "kick_sessions",
     }
 }
 
@@ -103,6 +105,7 @@ fn response_variant_name(response: &DbResponse) -> &'static str {
         DbResponse::AuthKeyEnrollmentChallenge { .. } => "auth_key_enrollment_challenge",
         DbResponse::AuthKeyAdded { .. } => "auth_key_added",
         DbResponse::AuthKeyRevoked { .. } => "auth_key_revoked",
+        DbResponse::SessionsEnded(_) => "sessions_ended",
     }
 }
 

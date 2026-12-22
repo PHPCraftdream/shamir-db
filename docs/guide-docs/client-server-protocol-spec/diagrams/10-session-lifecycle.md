@@ -39,6 +39,7 @@ stateDiagram-v2
     ActiveSession --> [*]: idle_ttl_expired (15 min)
     ActiveSession --> [*]: max_age_expired (8h)
     ActiveSession --> [*]: смена пароля, отзыв ключа, смена флагов
+    ActiveSession --> [*]: Logout / KickSessions
     ActiveSession --> [*]: updateUser (если this user) → §7.5 kicks
     ActiveSession --> [*]: identity_rotation (если client refuses pin update)
     ActiveSession --> [*]: server shutdown

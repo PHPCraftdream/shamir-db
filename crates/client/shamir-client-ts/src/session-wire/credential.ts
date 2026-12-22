@@ -125,6 +125,8 @@ export interface Ed25519KeyHandle {
   /** Whether `sign` resolves synchronously. */
   readonly synchronous?: boolean;
   sign(message: Uint8Array): Uint8Array | Promise<Uint8Array>;
+  /** Erase the private material this handle holds, when it can. */
+  destroy?(): void;
 }
 
 /** Ed25519 keypair holding a private seed copy; seed is never exposed. */
@@ -159,6 +161,11 @@ export class Ed25519Keypair implements Ed25519KeyHandle {
     return ed25519Sign(message, this.#seed);
   }
 
+  /** Zero the seed; the keypair cannot sign any more. */
+  destroy(): void {
+    this.#seed.fill(0);
+  }
+
   toString(): string {
     return 'Ed25519Keypair(<REDACTED>)';
   }
@@ -173,6 +180,8 @@ export interface HolderSigner {
   readonly kind: HolderKind;
   readonly synchronous: boolean;
   prove(transcript: Uint8Array): Uint8Array | Promise<Uint8Array>;
+  /** Erase the session key, when the signer can (logout). */
+  destroy?(): void;
 }
 
 /** Redacted debug strings shared by signer implementations. */
@@ -203,6 +212,10 @@ export class MacHolderSigner implements HolderSigner {
       throw new Error('platform hmacSha256 must return 32 bytes');
     }
     return tag;
+  }
+
+  destroy(): void {
+    this.#key.fill(0);
   }
 
   toString(): string {
@@ -236,6 +249,11 @@ export class Ed25519HolderSigner implements HolderSigner {
     const result = this.#key.sign(transcript);
     if (result instanceof Promise) return result.then(validate);
     return validate(result);
+  }
+
+  /** Destroys the session key handle; a login key is never wrapped here. */
+  destroy(): void {
+    this.#key.destroy?.();
   }
 
   toString(): string {

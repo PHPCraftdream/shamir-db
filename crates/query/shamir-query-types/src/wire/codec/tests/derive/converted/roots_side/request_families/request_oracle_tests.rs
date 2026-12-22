@@ -49,6 +49,8 @@ fn variant_name(req: &DbRequest) -> &'static str {
         DbRequest::BeginAuthKeyEnrollment { .. } => "BeginAuthKeyEnrollment",
         DbRequest::AddAuthKey { .. } => "AddAuthKey",
         DbRequest::RevokeAuthKey { .. } => "RevokeAuthKey",
+        DbRequest::Logout { .. } => "Logout",
+        DbRequest::KickSessions { .. } => "KickSessions",
     }
 }
 
@@ -254,6 +256,22 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
                 kid: "k-1".into(),
             },
         ),
+        (
+            "Logout",
+            32,
+            DbRequest::Logout {
+                other_sessions: true,
+            },
+        ),
+        (
+            "KickSessions",
+            33,
+            DbRequest::KickSessions {
+                user: "alice".into(),
+                session: Some(7),
+                hmac: Some("00".into()),
+            },
+        ),
     ]
 }
 
@@ -274,7 +292,7 @@ const BLOCKED: &[&str] = &[];
 // ---------------------------------------------------------------------------
 
 #[test]
-fn db_request_numeric_oracle_exhaustive_all_23_variants() {
+fn db_request_numeric_oracle_exhaustive_all_25_variants() {
     assert_eq!(
         BLOCKED.len(),
         0,
@@ -282,7 +300,7 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
     );
 
     let table = samples();
-    assert_eq!(table.len(), 23, "DbRequest must keep 23 variants");
+    assert_eq!(table.len(), 25, "DbRequest must keep 25 variants");
 
     let mut failures: Vec<String> = Vec::new();
 

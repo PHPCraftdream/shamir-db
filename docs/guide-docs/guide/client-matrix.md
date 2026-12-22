@@ -66,6 +66,8 @@
 | Незнакомый сервер: отказ с предъявленным пином | `ClientError::UnknownServer { presented_pin }` | `UnknownServerError.presentedPin` | `UnknownServerError.presentedPin` | stderr `server presented pin: …` |
 | Имя учётной записи сохраняется после reconnect | да | да (ядро Rust) | да (`reconnectState()`) | не требуется: оболочка не переподключает |
 | Регистрация ключа входа | да | нет | да | да: `key enroll` |
+| Выход: `logout`, с выбором «все сессии пользователя» | да: `logout` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session_end.rs) | да: `logout` (тест: tests/e2e/tests/25-logout.test.js) | да: `logout` (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-logout.test.ts) | да: `logout [--others]` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
+| Завершение чужих сессий (superuser) | да: `kick_sessions` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session_end.rs) | да: `kickSessions` (тест: tests/e2e/tests/25-logout.test.js) | да: `kickSessions` (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-logout.test.ts) | да: `kick` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
 
 Использование из Node: [`node-client.md`](./node-client.md), из Rust: [`rust-client.md`](./rust-client.md).
 

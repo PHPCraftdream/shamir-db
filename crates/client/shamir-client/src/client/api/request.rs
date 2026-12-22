@@ -949,9 +949,9 @@ impl Client {
 
     /// Close the TLS write half cleanly and abort the reader task.
     ///
-    /// Closes this connection only; the server ends the session by its own
-    /// rules (password change, key revocation, restart, idle and absolute
-    /// limits). There is no logout request.
+    /// Closes this connection only: the session stays reconnectable until the
+    /// server ends it by its own rules (idle and absolute limits, password
+    /// change, key revocation, restart). [`Client::logout`] ends it now.
     pub async fn close(mut self) {
         if !self.abandoned.is_empty() {
             // Bounded: an unanswered rollback must not keep `close` waiting.

@@ -13,6 +13,8 @@ import { canonicalDbRequest } from '../protocol/hmac.js';
 import {
   setSuperuser as buildSetSuperuserOp,
   setReplicator as buildSetReplicatorOp,
+  logout as buildLogoutOp,
+  kickSessions as buildKickSessionsOp,
 } from '../builders/admin/index.js';
 import { listUsers } from '../builders/ddl/index.js';
 import type { DdlOpStatus } from '../types/write/batch.js';
@@ -444,3 +446,36 @@ export async function resolvePrincipal(
   return BigInt(entry.principal64);
 }
 
+
+/** Options of {@link ShamirClient.logout}. */
+export interface LogoutOptions {
+  /** Also end every other session of this user. */
+  otherSessions?: boolean;
+}
+
+/** The count of a `DbResponse::SessionsEnded` reply. */
+function sessionsEnded(r: Record<string, unknown>): number {
+  if (r.kind !== 'sessions_ended' || typeof r.count !== 'number') {
+    throw new Error(`unexpected DbResponse kind for a session request: ${String(r.kind)}`);
+  }
+  return r.count;
+}
+
+/** `logout`: resolves to the number of sessions the server ended. */
+export async function logoutSession(
+  options: LogoutOptions,
+  sendDbRequest: (req: object) => Promise<Record<string, unknown>>,
+): Promise<number> {
+  return sessionsEnded(await sendDbRequest(buildLogoutOp(options.otherSessions)));
+}
+
+/** `kickSessions`: the signed wire op is built by the `kickSessions` admin builder. */
+export async function kickSessions(
+  user: string,
+  session: number | bigint | undefined,
+  sendDbRequest: (req: object) => Promise<Record<string, unknown>>,
+  hmacTagHex: (canonical: Uint8Array) => string,
+): Promise<number> {
+  const request = buildKickSessionsOp({ hmacTagHex } as HmacSigner, user, session);
+  return sessionsEnded(await sendDbRequest(request));
+}

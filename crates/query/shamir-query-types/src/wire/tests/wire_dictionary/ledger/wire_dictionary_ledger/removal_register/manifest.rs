@@ -433,6 +433,7 @@ fn db_response_id(name: &str) -> Result<u64, String> {
         "AuthKeyEnrollmentChallenge" => Ok(response_ids::AUTH_KEY_ENROLLMENT_CHALLENGE),
         "AuthKeyAdded" => Ok(response_ids::AUTH_KEY_ADDED),
         "AuthKeyRevoked" => Ok(response_ids::AUTH_KEY_REVOKED),
+        "SessionsEnded" => Ok(response_ids::SESSIONS_ENDED),
         other => Err(format!(
             "DbResponse variant `{other}` has no explicit response id"
         )),

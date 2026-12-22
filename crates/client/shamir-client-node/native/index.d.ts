@@ -111,6 +111,20 @@ export declare class ShamirClient {
    */
   changePassword(oldPassword: string, newPassword: string, activeKeys: string): Promise<Buffer>
   /**
+   * End this session on the server (with `otherSessions` every other
+   * session of the account too), then forget it: the native client with
+   * its holder key and session secrets is dropped, even when the server
+   * does not confirm. The connection is closed. Resolves to the numeric
+   * `SessionsEnded` reply.
+   */
+  logout(otherSessions: boolean): Promise<Buffer>
+  /**
+   * End the sessions of `user`: all of them, or with `session` the one that
+   * `ListActivity` shows with that `session_handle`. Requires a superuser
+   * session. Resolves to the numeric `SessionsEnded` reply.
+   */
+  kickSessions(user: string, session?: bigint | undefined | null): Promise<Buffer>
+  /**
    * Close the TLS write half cleanly. Idempotent — second call is
    * a no-op.
    */

@@ -8,7 +8,7 @@ use tokio::sync::{watch, RwLock};
 use shamir_client as core;
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::repl::ReplRequest;
-use shamir_query_types::wire::DbResponse;
+use shamir_query_types::wire::{DbResponse, SessionsEnded};
 
 use crate::connect_variants::{
     self, ConnectKeyLocalOptions, ConnectKeyOptions, ConnectKeyPlainOptions, ConnectLocalOptions,
@@ -501,6 +501,68 @@ impl ShamirClient {
         })
     }
 
+    /// End this session on the server (with `otherSessions` every other
+    /// session of the account too), then forget it: the native client with
+    /// its holder key and session secrets is dropped, even when the server
+    /// does not confirm. The connection is closed. Resolves to the numeric
+    /// `SessionsEnded` reply.
+    #[napi]
+    pub fn logout<'env>(
+        &mut self,
+        env: &'env Env,
+        other_sessions: bool,
+    ) -> Result<PromiseRaw<'env, Buffer>> {
+        let deadline = self.request_deadline();
+        self.shutdown.send_replace(true);
+        self.session_id.clear();
+        let timeout = self.request_timeout;
+        let state = Arc::clone(&self.inner);
+        env.spawn_future(async move {
+            let ending = async move {
+                let client = { state.write().await.take() };
+                match client {
+                    Some(client) => client.logout(other_sessions).await.map(Some),
+                    None => Ok(None),
+                }
+            };
+            match core::bound_until(deadline, ending).await {
+                Ok(Some(Ok(Some(count)))) => encode_sessions_ended(count),
+                Ok(Some(Ok(None))) => Err(Error::from_reason("client closed")),
+                Ok(Some(Err(core::ClientError::Db { code, message }))) => {
+                    encode_db_error(code, message)
+                }
+                Ok(Some(Err(error))) => Err(infra_error(error)),
+                Ok(None) => Err(request_timeout_error(timeout)),
+                Err(error) => Err(infra_error(error)),
+            }
+        })
+    }
+
+    /// End the sessions of `user`: all of them, or with `session` the one that
+    /// `ListActivity` shows with that `session_handle`. Requires a superuser
+    /// session. Resolves to the numeric `SessionsEnded` reply.
+    #[napi]
+    pub fn kick_sessions<'env>(
+        &self,
+        env: &'env Env,
+        user: String,
+        session: Option<BigInt>,
+    ) -> Result<PromiseRaw<'env, Buffer>> {
+        let session = session.map(session_handle).transpose()?;
+        let (state, mut shutdown, deadline, timeout) = self.request_parts();
+        env.spawn_future(async move {
+            let result = run_request(&state, &mut shutdown, deadline, timeout, |client| {
+                Box::pin(async move { client.kick_sessions(&user, session).await })
+            })
+            .await?;
+            match result {
+                Ok(count) => encode_sessions_ended(count),
+                Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
+                Err(error) => Err(infra_error(error)),
+            }
+        })
+    }
+
     /// Close the TLS write half cleanly. Idempotent — second call is
     /// a no-op.
     #[napi(ts_return_type = "Promise<void>")]
@@ -526,6 +588,23 @@ impl ShamirClient {
             }
         })
     }
+}
+
+/// The session handle of `kickSessions`, refused unless it is a u64.
+fn session_handle(value: BigInt) -> Result<u64> {
+    match value.get_u64() {
+        (_, handle, true) => Ok(handle),
+        _ => Err(Error::from_reason(
+            "session must be an unsigned 64-bit integer",
+        )),
+    }
+}
+
+fn encode_sessions_ended(count: u32) -> Result<Buffer> {
+    encode_wire_buffer(
+        &DbResponse::SessionsEnded(SessionsEnded { count }),
+        "encode sessions_ended response",
+    )
 }
 
 impl ShamirClient {

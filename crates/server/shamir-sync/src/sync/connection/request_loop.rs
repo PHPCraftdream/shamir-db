@@ -22,6 +22,9 @@
 //!   must correlate by `request_id` (rid). `max_in_flight = 1` gives
 //!   lock-step ordering identical to the old sequential loop.
 //!
+//! A logout or kick of the session stops the reading; requests already
+//! admitted get up to `ENDED_WORK_TIMEOUT` to answer before the teardown.
+//!
 //! Teardown on any exit path (client EOF/error, writer death, panic in
 //! dispatch, or post-auth idle timeout — task #616 pt.3):
 //!   - `join_set.abort_all()` cancels in-flight dispatch tasks.
@@ -45,6 +48,7 @@ use shamir_connect::common::proof_envelope::ProofRequestView;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::{dispatch_request_view, DispatchOutcome};
+use shamir_connect::server::family::cell::Detach;
 
 use super::flow::request::{
     check_family_admission, validate_request_frame, ConnectionSession, RequestSequence,
@@ -61,6 +65,8 @@ use crate::framer::{CloseIntent, FrameReader, FrameWriter};
 use crate::subscriptions::SubscriptionRegistry;
 
 const WRITER_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long admitted requests of a logged-out or kicked session may still run.
+const ENDED_WORK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Serialize a positional numeric envelope directly into a length-prefixed buffer,
 /// avoiding the extra memcpy that `write_frame_into` does to prepend the
@@ -156,7 +162,7 @@ impl Drop for CloseSubscriptionsOnDrop {
 /// # Teardown
 ///
 /// Any exit cause (client EOF, writer death, panic in dispatch, a reconnect
-/// that moved the session to another connection) triggers:
+/// that moved the session to another connection, a logout or kick) triggers:
 /// 1. `join_set.abort_all()` — cancel in-flight tasks.
 /// 2. Drop `tx` — signal writer task that no more messages are coming.
 /// 3. `writer_handle.await` — wait for the writer to flush and shut down.
@@ -265,18 +271,25 @@ async fn run_request_loop<R, W>(
     let drain = scope.drain().clone().cancelled_owned();
     tokio::pin!(drain);
     // A reconnect detaches this connection: its subscriptions and in-flight
-    // requests are cancelled by the teardown below.
+    // requests are cancelled by the teardown below. A logout or kick also
+    // detaches it, but lets the admitted requests answer first.
     let superseded = CancellationToken::new();
-    let signal = superseded.clone();
+    let ended = CancellationToken::new();
+    let (on_superseded, on_ended) = (superseded.clone(), ended.clone());
     if !ctx
         .session
         .family_store
-        .bind_connection(&session.handle, move || signal.cancel())
+        .bind_connection(&session.handle, move |detach| match detach {
+            Detach::Superseded => on_superseded.cancel(),
+            Detach::Ended => on_ended.cancel(),
+        })
     {
         superseded.cancel();
     }
     let superseded = superseded.cancelled_owned();
     tokio::pin!(superseded);
+    let ended_signal = ended.clone().cancelled_owned();
+    tokio::pin!(ended_signal);
 
     'conn: loop {
         // Non-blocking drain of completed dispatch tasks: releases permits
@@ -306,6 +319,7 @@ async fn run_request_loop<R, W>(
             biased;
             _ = &mut drain => break,
             _ = &mut superseded => break,
+            _ = &mut ended_signal => break,
             result = semaphore.clone().acquire_owned() => match result {
                 Ok(permit) => permit,
                 Err(_) => break,
@@ -357,6 +371,10 @@ async fn run_request_loop<R, W>(
                 break;
             }
             _ = &mut superseded => {
+                drop(permit);
+                break;
+            }
+            _ = &mut ended_signal => {
                 drop(permit);
                 break;
             }
@@ -414,6 +432,9 @@ async fn run_request_loop<R, W>(
         let tx_clone = tx.clone();
         let close_flag = Arc::clone(&close_requested);
         let conn_clone = Arc::clone(&conn);
+        // A refusal after a logout or kick must not close ahead of the
+        // replies still being produced: the loop closes by itself.
+        let ending = ended.clone();
         let dispatch = async move {
             let _guard = InFlightGuard::new();
             let _permit = permit;
@@ -440,10 +461,19 @@ async fn run_request_loop<R, W>(
                 Err(_) => {
                     let rid = header.request_id;
                     let err = ErrorEnvelope::new(rid, "session_invalidated");
+                    let close = !ending.is_cancelled();
                     let ok = encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str()))
                         .ok()
-                        .map(|b| WriterMsg::ReplyAndClose(b, None));
-                    close_flag.store(true, Ordering::Relaxed);
+                        .map(|b| {
+                            if close {
+                                WriterMsg::ReplyAndClose(b, None)
+                            } else {
+                                WriterMsg::Reply(b, None)
+                            }
+                        });
+                    if close {
+                        close_flag.store(true, Ordering::Relaxed);
+                    }
                     if let Some(msg) = ok {
                         let _ = tx_clone.send(msg).await;
                     }
@@ -541,8 +571,8 @@ async fn run_request_loop<R, W>(
                     }
                 }
                 Ok(DispatchOutcome::Error(err)) => {
-                    let close =
-                        err.error == "session_invalidated" || err.error == "session_expired";
+                    let close = !ending.is_cancelled()
+                        && (err.error == "session_invalidated" || err.error == "session_expired");
                     match encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str())) {
                         Ok(b) => {
                             if close {
@@ -580,6 +610,10 @@ async fn run_request_loop<R, W>(
     // Arc<MpscPushSink> clones — must happen before dropping conn/tx).
     registry.close_all();
     drop(_close_subscriptions_on_drop);
+    if ended.is_cancelled() {
+        let answered = async { while join_set.join_next().await.is_some() {} };
+        let _ = tokio::time::timeout(ENDED_WORK_TIMEOUT, answered).await;
+    }
     // Cancel all in-flight dispatch tasks (they hold Arc<conn> + tx clones).
     join_set.abort_all();
     // Drain the JoinSet so aborted tasks drop their Arc<conn>/tx clones

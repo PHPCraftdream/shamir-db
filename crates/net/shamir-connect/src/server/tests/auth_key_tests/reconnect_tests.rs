@@ -10,6 +10,7 @@ use crate::common::crypto::Ed25519Keypair;
 use crate::common::handle::SessionHandle;
 use crate::common::transcript::SessionBindingProfile;
 use crate::common::types::{BindingMode, TransportKind};
+use crate::server::family::cell::Detach;
 use crate::server::family::error::FamilyError;
 use crate::server::family::reconnect::{
     build_reconnect_challenge_transcript, build_reconnect_proof_transcript,
@@ -378,7 +379,8 @@ fn reconnect_challenge_signs_the_server_identity_and_version() {
 fn counting_binding(store: &SessionFamilyStore, handle: &SessionHandle) -> Arc<AtomicUsize> {
     let fired = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&fired);
-    assert!(store.bind_connection(handle, move || {
+    assert!(store.bind_connection(handle, move |detach| {
+        assert_eq!(detach, Detach::Superseded);
         counter.fetch_add(1, Ordering::SeqCst);
     }));
     fired
@@ -400,7 +402,7 @@ fn reconnect_supersedes_the_previous_connection_exactly_once() {
         .unwrap();
     assert_eq!(first.load(Ordering::SeqCst), 1);
     assert!(
-        !store.bind_connection(&rotated.handle, || {}),
+        !store.bind_connection(&rotated.handle, |_| {}),
         "a retired handle binds nothing"
     );
 
@@ -412,4 +414,60 @@ fn reconnect_supersedes_the_previous_connection_exactly_once() {
         .unwrap();
     assert_eq!(second.load(Ordering::SeqCst), 1);
     assert_eq!(first.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_ended_family_refuses_the_reconnect_already_running() {
+    let (store, handle, holder_signer, identity) = open_ed_family();
+    let fired = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&fired);
+    assert!(store.bind_connection(&handle, move |detach| {
+        assert_eq!(detach, Detach::Ended);
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    let challenge = begin_challenge(&store, &handle, &identity, NOW + 1);
+    let proof = holder_proof_for(&challenge, &holder_signer);
+    let family = store.family_ids_of_user(&[0x01; 16]);
+    assert_eq!(family.len(), 1);
+
+    assert!(store.end_family(&family[0]));
+    assert_eq!(fired.load(Ordering::SeqCst), 1);
+    assert!(store
+        .complete_reconnect(&challenge, &proof, NOW + 2)
+        .is_err());
+    assert!(store
+        .begin_reconnect(
+            &reconnect_request(&handle),
+            &identity,
+            IDENTITY_VERSION,
+            NOW + 3
+        )
+        .is_err());
+    assert!(!store.bind_connection(&handle, |_| {}));
+
+    assert!(!store.end_family(&family[0]), "ending twice is a no-op");
+    assert_eq!(fired.load(Ordering::SeqCst), 1);
+    assert_eq!(store.family_count(), 0);
+}
+
+#[test]
+fn a_reconnected_family_ends_the_new_connection_only() {
+    let (store, handle, holder_signer, identity) = open_ed_family();
+    let old = counting_binding(&store, &handle);
+    let challenge = begin_challenge(&store, &handle, &identity, NOW + 1);
+    let proof = holder_proof_for(&challenge, &holder_signer);
+    let outcome = store
+        .complete_reconnect(&challenge, &proof, NOW + 2)
+        .unwrap();
+    assert_eq!(old.load(Ordering::SeqCst), 1);
+    let ended = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&ended);
+    assert!(store.bind_connection(&outcome.handle, move |detach| {
+        assert_eq!(detach, Detach::Ended);
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    assert!(store.end_family(&outcome.internal_identity));
+    assert_eq!(ended.load(Ordering::SeqCst), 1);
+    assert_eq!(old.load(Ordering::SeqCst), 1);
 }

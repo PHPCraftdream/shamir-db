@@ -14,7 +14,7 @@ const PREFIX: &[u8] = b"shamir-db hmac canonical v2\0";
 
 /// The surviving administrative requests still canonicalize with their
 /// existing tags (SetSuperuser 0x0017, SetReplicator 0x0018, CreateScramUser
-/// 0x0019) and never with a reserved tag 0x0020-0x0023.
+/// 0x0019, KickSessions 0x0024) and never with a reserved tag 0x0020-0x0023.
 #[test]
 fn surviving_admin_requests_use_their_own_tags_never_reserved() {
     let requests = [
@@ -40,6 +40,14 @@ fn surviving_admin_requests_use_their_own_tags_never_reserved() {
                 name: "scram-user".into(),
                 password: SecretString::from("excluded".to_owned()),
                 roles: vec![],
+                hmac: None,
+            },
+        ),
+        (
+            0x0024,
+            DbRequest::KickSessions {
+                user: "alice".into(),
+                session: None,
                 hmac: None,
             },
         ),

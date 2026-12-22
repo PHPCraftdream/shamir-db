@@ -20,7 +20,7 @@ async fn operator(matrix: &Matrix) -> Client {
 
 fn assert_refused<T: std::fmt::Debug>(result: Result<T, ClientError>) {
     assert!(
-        matches!(&result, Err(ClientError::Db { code, .. }) if code == "access_denied"),
+        matches!(&result, Err(ClientError::Db { code, .. }) if code == "permission_denied"),
         "{result:?}"
     );
 }

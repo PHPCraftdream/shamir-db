@@ -277,6 +277,25 @@ export interface SetReplicatorOp {
   hmac?: string;
 }
 
+/** `DbRequest::Logout`: end the caller's own session. */
+export interface LogoutOp {
+  op: 'logout';
+  /** Also end every other session of the caller's user. */
+  other_sessions: boolean;
+}
+
+/**
+ * `DbRequest::KickSessions`: a superuser ends a user's sessions, all of them
+ * or the one `ListActivity` shows with `session` as `session_handle`. HMAC
+ * confirmation is unconditional.
+ */
+export interface KickSessionsOp {
+  op: 'kick_sessions';
+  user: string;
+  session: number | bigint | null;
+  hmac?: string;
+}
+
 // ── Union ───────────────────────────────────────────────────────────
 
 /** Union of all ACL + RBAC admin operations. */

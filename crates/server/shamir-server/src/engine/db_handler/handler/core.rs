@@ -106,7 +106,7 @@ use super::super::config::{
 use super::super::cursor_handlers::error_response;
 use super::super::cursor_support::{authorize_cursor_read, resolve_repo};
 use super::super::handlers::guards::auth_key_challenges::AuthKeyEnrollmentChallenges;
-use super::super::handlers::guards::key_admin_dispatch;
+use super::super::handlers::guards::identity_admin;
 use super::super::operator_state::table_unavailable_response;
 use super::super::repo_audit::CancelRefusalAudit;
 use super::OperatorBootContext;
@@ -682,7 +682,7 @@ impl ShamirDbHandler {
                 )
                 .await;
                 // The epoch changed: end the target's live sessions.
-                key_admin_dispatch::end_sessions_if_epoch_changed(self, &user_clone, &response);
+                identity_admin::end_sessions_if_epoch_changed(self, &user_clone, &response);
                 response
             }
             DbRequest::SetReplicator { user, on, hmac } => {
@@ -698,8 +698,11 @@ impl ShamirDbHandler {
                 )
                 .await;
                 // The epoch changed: end the target's live sessions.
-                key_admin_dispatch::end_sessions_if_epoch_changed(self, &user_clone, &response);
+                identity_admin::end_sessions_if_epoch_changed(self, &user_clone, &response);
                 response
+            }
+            request @ (DbRequest::Logout { .. } | DbRequest::KickSessions { .. }) => {
+                identity_admin::dispatch_session_end(self, session, request, top_level_canonical)
             }
             // --- Phase B: interactive (multi-call) transactions ---
             DbRequest::TxBegin {
@@ -775,7 +778,7 @@ impl ShamirDbHandler {
             | DbRequest::BeginAuthKeyEnrollment { .. }
             | DbRequest::AddAuthKey { .. }
             | DbRequest::RevokeAuthKey { .. }) => {
-                key_admin_dispatch::dispatch_key_admin(self, session, request).await
+                identity_admin::dispatch_key_admin(self, session, request).await
             }
             // --- FG-5b: server-side result cursors ---
             // See `crate::cursor_registry` and `db_handler::cursor_handlers`

@@ -4,8 +4,8 @@
 //! and cursors: TLS, WebSocket (native and browser-profile), plain-loopback
 //! and local (Unix socket / named pipe) password connects, Ed25519 key login
 //! and session reconnect over TLS, native WebSocket, plain loopback TCP and
-//! local IPC, batch execution, replication, SCRAM user administration and
-//! password change.
+//! local IPC, batch execution, replication, SCRAM user administration,
+//! password change, logout and kick.
 //! JavaScript sees:
 //!
 //! ```js

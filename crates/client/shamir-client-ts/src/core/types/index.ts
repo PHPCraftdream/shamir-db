@@ -140,6 +140,8 @@ export type {
   RevokeRoleOp,
   SetSuperuserOp,
   SetReplicatorOp,
+  LogoutOp,
+  KickSessionsOp,
   AdminOp,
 } from './access/admin.js';
 

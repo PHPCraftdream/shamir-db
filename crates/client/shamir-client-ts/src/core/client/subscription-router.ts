@@ -20,6 +20,7 @@
  */
 
 import type { PushEnvelope, SubId } from '../types/stream/subscribe.js';
+import type { SubscriptionPush } from '../support/wire-dict/adapters/impl/c4k/subscription/push.js';
 import { normalizeSubId, subIdsEqual } from '../support/wire-dict/adapters/impl/c4k/subscription/ids.js';
 
 /** Decoded subscription event delivered to handlers. */
@@ -170,3 +171,14 @@ export class SubscriptionRouter {
 }
 
 export { subIdsEqual };
+
+/** Map the typed numeric push root onto the public named envelope shape. */
+export function toPushEnvelope(push: SubscriptionPush): PushEnvelope {
+  return {
+    push: push.kind,
+    sub: push.sub,
+    seq: push.seq,
+    ...(push.data !== undefined ? { data: push.data } : {}),
+    ...(push.gapAt !== undefined ? { gap_at: push.gapAt } : {}),
+  };
+}

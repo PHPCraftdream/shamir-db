@@ -29,6 +29,8 @@ mod seed_wasm;
 // but stays anchored at `harness.rs`, which owned it before the move.
 #[path = "secure/key_login.rs"]
 mod key_login;
+#[path = "secure/logout.rs"]
+mod logout;
 #[path = "secure/password_change.rs"]
 mod password_change;
 #[path = "secure/refusals.rs"]

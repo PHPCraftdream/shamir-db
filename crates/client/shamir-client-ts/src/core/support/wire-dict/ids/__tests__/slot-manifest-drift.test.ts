@@ -166,13 +166,14 @@ function assertFrozen(rows: readonly SlotRow[]): void {
       .sort((left, right) => left - right);
     // The authorized id set per root (`manifest.rs::validate_closure`):
     // the DB roots keep their pinned tombstone holes and the key-admin
-    // ids 28-31 (DbResponse is a full contiguous slab again); ReplyRecord
+    // ids 28-31 and the session-end ids (requests 32-33, response 32);
+    // DbResponse is a full contiguous slab again; ReplyRecord
     // is the sparse exception; every other root is the contiguous slab
     // 0..=max.
     const expected = root === 'DbRequest'
-      ? [...range(0, 22), 28, 29, 30, 31]
+      ? [...range(0, 22), ...range(28, 33)]
       : root === 'DbResponse'
-        ? range(0, 31)
+        ? range(0, 32)
         : root === 'ReplyRecord'
           ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26, 27]
           : ids.map((_id, index) => index);
@@ -248,14 +249,14 @@ const rows = parseManifest(manifestText);
 describe('frozen slot/role manifest', () => {
   it('manifest_shape_is_the_pinned_slot_set_per_root', () => {
     assertFrozen(rows);
-    expect(rows.length, 'frozen manifest size').toBe(126);
+    expect(rows.length, 'frozen manifest size').toBe(129);
   });
 
   it('db_roots_agree_with_the_generated_id_tables', () => {
     assertDbRoot('DbRequest', DB_REQUEST_IDS, DB_REQUEST_COUNT, rows);
     assertDbRoot('DbResponse', DB_RESPONSE_IDS, DB_RESPONSE_COUNT, rows);
-    expect(DB_REQUEST_COUNT, 'request root size').toBe(23);
-    expect(DB_RESPONSE_COUNT, 'response root size').toBe(28);
+    expect(DB_REQUEST_COUNT, 'request root size').toBe(25);
+    expect(DB_RESPONSE_COUNT, 'response root size').toBe(29);
     expect(reservedIds(rows, 'DbRequest'), 'request tombstones').toEqual([13, 14, 15, 16]);
     expect(reservedIds(rows, 'DbResponse'), 'response tombstones').toEqual([7, 8, 9, 10]);
   });

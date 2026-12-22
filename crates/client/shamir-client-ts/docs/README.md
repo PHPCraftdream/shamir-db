@@ -342,8 +342,20 @@ try {
 
 ### Ending a session
 
+```ts
+await client.logout();                           // this session
+await client.logout({ otherSessions: true });    // this one and every other session of the user
+await admin.kickSessions('bob');                 // every session of bob; superuser only
+await admin.kickSessions('bob', sessionHandle);  // one, by its `session_handle` in listActivity
+```
+
+`logout()` ends the session on the server, erases the handle, holder key and
+identity held in memory, and closes the client; later requests reject with
+`LoggedOutError`. The secrets are erased even when the server does not confirm.
+Login keys enrolled in the browser (IndexedDB) are not deleted.
+
 `close()` only closes the connection: the session stays resumable through
-`reconnect`. There is no logout or `kickSession` request yet. A session ends
+`reconnect`. A session also ends
 with a password change, a revoked authentication key (every session of that
 user), a change of the user's superuser or replicator flag, a server restart,
 15 minutes without requests, or 8 hours after the primary login.
