@@ -203,3 +203,25 @@ describe('changePassword key choice', () => {
     },
   );
 });
+
+describe('changePassword new password policy', () => {
+  it.each(['short', ' '.repeat(12), 'a'.repeat(12), 'ab'.repeat(513)])(
+    'rejects %j before anything is sent',
+    async (newPassword) => {
+      const { requests, send } = makeSend();
+      await expect(
+        changePassword(
+          OLD_PW,
+          newPassword,
+          'keep_active',
+          makePlatform(),
+          SESSION_ID,
+          USER,
+          browserWsBinding(),
+          send,
+        ),
+      ).rejects.toThrow(/new password refused/);
+      expect(requests).toHaveLength(0);
+    },
+  );
+});

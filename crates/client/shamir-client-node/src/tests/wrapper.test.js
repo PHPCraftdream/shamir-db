@@ -11,9 +11,14 @@ let decodedInputs = [];
 let response;
 let requestBytes;
 let nativeCalls = [];
+let nativeFailure;
 class NativeClient {
   static async connectWs(o) { nativeCalls.push(['connectWs', o]); return new NativeClient(); }
-  static async connectPlain(o) { nativeCalls.push(['connectPlain', o]); return new NativeClient(); }
+  static async connectPlain(o) {
+    nativeCalls.push(['connectPlain', o]);
+    if (nativeFailure) throw new Error(nativeFailure);
+    return new NativeClient();
+  }
   static async connectLocal(o) { nativeCalls.push(['connectLocal', o]); return new NativeClient(); }
   static async connectWsBrowser(o) { nativeCalls.push(['connectWsBrowser', o]); return new NativeClient(); }
   static async connectKey(o) { nativeCalls.push(['connectKey', o]); return new NativeClient(); }
@@ -28,6 +33,8 @@ class NativeClient {
   async repl() { return response; }
   async setReplicator() { return response; }
   async execute(db, bytes) { requestBytes = bytes; return response; }
+  async ping() { if (nativeFailure) throw new Error(nativeFailure); }
+  async changePassword(...args) { nativeCalls.push(['changePassword', args]); return response; }
 }
 
 const load = Module._load;
@@ -292,4 +299,53 @@ test('the ticket API is gone', () => {
 test('exports are the wrapped classes and functions', () => {
   assert.ok(wrapper.ShamirClient.prototype instanceof NativeClient);
   assert.notEqual(wrapper.ShamirClient, NativeClient);
+});
+
+test('changePassword sends nothing without an explicit key choice', async () => {
+  const client = new wrapper.ShamirClient();
+  for (const args of [
+    [SECRET, SECRET], [SECRET, SECRET, undefined], [SECRET, SECRET, 'keep'],
+    [SECRET, SECRET, 'KEEP_ACTIVE'], [5, SECRET, 'keep_active'], [SECRET, 5, 'revoke_all'],
+  ]) {
+    nativeCalls = [];
+    await assert.rejects(() => client.changePassword(...args), error => {
+      assert.ok(error instanceof TypeError);
+      assert.ok(!error.message.includes(SECRET));
+      return true;
+    });
+    assert.equal(nativeCalls.length, 0);
+  }
+  await assert.rejects(() => client.changePassword('o', 'n'), /keep_active.*revoke_all/);
+});
+
+test('changePassword forwards the choice and throws the server refusal', async () => {
+  const client = new wrapper.ShamirClient();
+  for (const choice of ['keep_active', 'revoke_all']) {
+    nativeCalls = [];
+    response = Buffer.from([0x15]);
+    assert.equal(await client.changePassword('old', 'new', choice), undefined);
+    assert.deepEqual(nativeCalls, [['changePassword', ['old', 'new', choice]]]);
+  }
+  response = errorBuf(3);
+  await assert.rejects(() => client.changePassword('old', 'new', 'keep_active'), error =>
+    error instanceof wrapper.ShamirDbError && error.code === 'access_denied');
+});
+
+test('unknown server and changed password are typed errors', async () => {
+  const pin = Buffer.alloc(32, 0xab);
+  const options = { host: '127.0.0.1', port: 1, username: 'u', password: SECRET };
+  try {
+    nativeFailure = `unknown_server:${pin.toString('hex')}`;
+    await assert.rejects(() => wrapper.ShamirClient.connectPlain(options), error =>
+      error instanceof wrapper.UnknownServerError && error.code === 'unknown_server' &&
+      error.presentedPin.equals(pin));
+    nativeFailure = 'password_changed';
+    await assert.rejects(() => new wrapper.ShamirClient().ping(), error =>
+      error instanceof wrapper.PasswordChangedError && error.code === 'password_changed');
+    nativeFailure = 'connection refused';
+    await assert.rejects(() => new wrapper.ShamirClient().ping(), error =>
+      error.constructor === Error && error.message === 'connection refused');
+  } finally {
+    nativeFailure = undefined;
+  }
 });

@@ -49,9 +49,20 @@
 Примечания:
 - Открытый пробел один: переподключение napi-клиента в браузерном профиле (6c). Остальные ячейки закрыты тестами или помечены «невозможно».
 - Ячейка меняет статус на **да** только в PR, где лежит e2e, который её доказывает.
-- Во всех сессиях TS-клиент проверяет личность сервера: подпись `identity_sig` (Ed25519) и пин `SHA256(pub_key)`. Передайте `trustedPin` — пин из доверенного источника или с прошлого соединения (`client.trustedPin()`). Несовпадение — типизированная ошибка `ServerIdentityChangedError`, в том числе при подписанной ротации ключа сервера (Rust- и Node-клиенты сообщают о ней ошибкой `server identity rotation pending`; сама собой она не принимается). Незнакомый сервер по умолчанию не принимается ни одним клиентом: вход по паролю без пина требует явного `acceptNewHost: true` (trust-on-first-use), вход по ключу и переподключение требуют пин всегда. TS-клиент отклоняет незнакомый сервер ошибкой `UnknownServerError`, в которой есть предъявленный пин (`presentedPin`). Транспортное доверие (`rejectUnauthorized` по умолчанию true и опция `tls.ca`) остаётся без изменений.
+- Во всех сессиях TS-клиент проверяет личность сервера: подпись `identity_sig` (Ed25519) и пин `SHA256(pub_key)`. Передайте `trustedPin` — пин из доверенного источника или с прошлого соединения (`client.trustedPin()`). Несовпадение — типизированная ошибка `ServerIdentityChangedError`, в том числе при подписанной ротации ключа сервера (Rust- и Node-клиенты сообщают о ней ошибкой `server identity rotation pending`; сама собой она не принимается). Незнакомый сервер по умолчанию не принимается ни одним клиентом: вход по паролю без пина требует явного `acceptNewHost: true` (trust-on-first-use), вход по ключу и переподключение требуют пин всегда. Отказ называет предъявленный пин — см. таблицу ниже. Транспортное доверие (`rejectUnauthorized` по умолчанию true и опция `tls.ca`) остаётся без изменений.
 
-Использование napi-клиента из Node: [`node-client.md`](./node-client.md).
+## Пароль и личность сервера
+
+| Возможность | Rust `shamir-client` | napi `shamir-client-node` | TS в Node и в браузере | Оболочка `shamir-server shell` |
+|---|---|---|---|---|
+| Смена пароля; выбор `keep_active`/`revoke_all` обязателен | да: `change_password` (тест: crates/server/shamir-server/tests/admin/identity/change_password_keys_e2e.rs) | да: `changePassword` (тест: tests/e2e/tests/24-password-change.test.js) | да: `changePassword` (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-change-password.test.ts) | да: `password change` (тест: crates/server/shamir-server/tests/admin/shell/secure/password_change.rs) |
+| Сообщение о завершённых сессиях после смены | `CloseCause::PasswordChanged` | `PasswordChangedError` | `PasswordChangedError` | `sessions_ended`, затем `primary_login_required` |
+| Пин сервера — отпечаток `SHA256(pub_key)`, годный для следующего соединения | `server_pub_key_pin()` | `serverPubKeyPin()` | `serverPubKeyPin()`, `trustedPin()` | поле `pin` профиля |
+| Незнакомый сервер: отказ с предъявленным пином | `ClientError::UnknownServer { presented_pin }` | `UnknownServerError.presentedPin` | `UnknownServerError.presentedPin` | stderr `server presented pin: …` |
+| Имя учётной записи сохраняется после reconnect | да | да (ядро Rust) | да (`reconnectState()`) | не требуется: оболочка не переподключает |
+| Регистрация ключа входа | да | нет | да | да: `key enroll` |
+
+Использование из Node: [`node-client.md`](./node-client.md), из Rust: [`rust-client.md`](./rust-client.md).
 
 ## REST
 

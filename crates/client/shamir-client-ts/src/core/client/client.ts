@@ -27,7 +27,7 @@ import type {
   FetchNextRequest,
   CancelCursorRequest,
 } from '../types/read/cursor.js';
-import { ShamirTimeoutError, ShamirDbError } from '../support/errors.js';
+import { ShamirTimeoutError, ShamirDbError, PasswordChangedError } from '../support/errors.js';
 import { CursorIterator } from './cursor-iterator.js';
 import type { QueryBuildable } from './cursor-iterator.js';
 import { WsFramer } from '../protocol/framing.js';
@@ -275,17 +275,16 @@ export class ShamirClient {
     return this._internalIdentity;
   }
 
-  /** Raw 32-byte Ed25519 server public key from `auth_ok`. */
+  /** Same as {@link trustedPin}, under the name the Rust SDK and the Node package use. */
   serverPubKeyPin(): Uint8Array {
-    return this._serverPubKey;
+    return this._trustedPin;
   }
 
   /**
    * `SHA256(server_pub_key)` (32 bytes) — the pin of the server identity this
    * session is bound to. Verified against `ConnectOptions.trustedPin` when one
    * was supplied; with `acceptNewHost` this is the captured pin. Persist it
-   * and pass it back as `trustedPin` on later connections. Companion to
-   * {@link serverPubKeyPin}, which returns the RAW 32-byte public key.
+   * and pass it back as `trustedPin` on later connections.
    */
   trustedPin(): Uint8Array {
     return this._trustedPin;
@@ -317,7 +316,7 @@ export class ShamirClient {
    * handle, holder signer, server pin and identity. Never persist or log it.
    */
   reconnectState(): ReconnectState {
-    return { handle: this._handle, holder: this._holder, trustedPin: this._trustedPin, internalIdentity: this._internalIdentity };
+    return { handle: this._handle, holder: this._holder, trustedPin: this._trustedPin, internalIdentity: this._internalIdentity, normalizedUser: this._normalizedUser };
   }
 
   /** Session generation (incremented per reconnect grant). */
@@ -884,18 +883,18 @@ export class ShamirClient {
    * challenge, then SCRAM proof-of-old-password + pre-derived new
    * credentials. `activeKeys` is mandatory: `'keep_active'` keeps the login
    * keys, `'revoke_all'` revokes every one. On success every session of this
-   * user ends, this one included.
-   *
-   * NOT available when the client lacks the normalized username (a session
-   * created from `ReconnectOptions` without `normalizedUser`); reconnect
-   * keeps the stored in-memory username when present.
+   * user ends, this one included: the client closes, later requests reject
+   * with {@link PasswordChangedError}; log in with the new password.
+   * A reconnect from `reconnectState()` keeps the username it needs.
    */
   async changePassword(
     oldPassword: string,
     newPassword: string,
     activeKeys: ActiveKeysChoice,
   ): Promise<void> {
-    return changePassword(oldPassword, newPassword, activeKeys, this.platform, this._internalIdentity, this._normalizedUser, this._channelBinding, (req) => this.sendDbRequest(req));
+    await changePassword(oldPassword, newPassword, activeKeys, this.platform, this._internalIdentity, this._normalizedUser, this._channelBinding, (req) => this.sendDbRequest(req));
+    this._terminalError ??= new PasswordChangedError();
+    void this.framer.close().catch(() => undefined);
   }
 
   /**

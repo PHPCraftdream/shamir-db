@@ -324,6 +324,21 @@ export class UnknownServerError extends Error {
 }
 
 /**
+ * This client changed its password, so the server ended every session of the
+ * account, this one included. Log in again with the new password.
+ */
+export class PasswordChangedError extends Error {
+  readonly code = 'password_changed';
+  readonly retryable = false;
+
+  constructor() {
+    super('password changed: the server ended every session of this account; log in with the new password');
+    this.name = 'PasswordChangedError';
+    Object.setPrototypeOf(this, PasswordChangedError.prototype);
+  }
+}
+
+/**
  * Session-layer authentication failure (key login / reconnect / request
  * proofs). Carries a stable string `code`; `detail` must never contain
  * handle bytes, holder keys, nonces, or seeds.

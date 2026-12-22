@@ -239,12 +239,13 @@ class ShamirClient {
   static reconnect(platform, opts: ReconnectOptions): Promise<ShamirClient>;      // Node IPC: reconnectLocal
   execute(db: string, batch: object): Promise<object>;
   sessionId(): Uint8Array;          // internal identity (admin HMAC, changePassword)
-  reconnectState(): ReconnectState; // { handle, holder, trustedPin } for reconnect
+  reconnectState(): ReconnectState; // { handle, holder, trustedPin, internalIdentity, normalizedUser }
   sessionHandle(): SessionHandle;   // in-memory only, redacted debug output
   holderSigner(): HolderSigner;     // in-memory only
   generation(): bigint;             // +1 per reconnect grant
   trustedPin(): Uint8Array;         // SHA256(server_pub_key)
-  serverPubKeyPin(): Uint8Array;    // raw server public key
+  serverPubKeyPin(): Uint8Array;    // same fingerprint as trustedPin()
+  changePassword(oldPassword, newPassword, activeKeys): Promise<void>; // closes the client
   close(): Promise<void>;
 }
 ```

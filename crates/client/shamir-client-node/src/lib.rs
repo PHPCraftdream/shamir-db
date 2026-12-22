@@ -4,7 +4,8 @@
 //! and cursors: TLS, WebSocket (native and browser-profile), plain-loopback
 //! and local (Unix socket / named pipe) password connects, Ed25519 key login
 //! and session reconnect over TLS, native WebSocket, plain loopback TCP and
-//! local IPC, batch execution, replication and SCRAM user administration.
+//! local IPC, batch execution, replication, SCRAM user administration and
+//! password change.
 //! JavaScript sees:
 //!
 //! ```js
@@ -41,6 +42,7 @@
 
 #![deny(clippy::all)]
 
+use std::fmt::Write as _;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
@@ -195,8 +197,26 @@ fn encode_wire_buffer<T: serde::Serialize>(value: &T, context: &str) -> Result<B
 /// route `ClientError::Db` through [`encode_db_error`] instead — this
 /// function is only reached for non-Db variants or from `connect` / `ping`
 /// where no structured-error surface is possible.
+///
+/// Two outcomes are typed in JavaScript: `js/wrapper.js` recognises the exact
+/// reasons `unknown_server:<pin hex>` and `password_changed`.
 fn infra_error(e: core::ClientError) -> Error {
-    Error::from_reason(e.to_string())
+    match e {
+        core::ClientError::UnknownServer { presented_pin } => {
+            let reason =
+                presented_pin
+                    .iter()
+                    .fold(String::from("unknown_server:"), |mut reason, byte| {
+                        let _ = write!(reason, "{byte:02x}");
+                        reason
+                    });
+            Error::from_reason(reason)
+        }
+        core::ClientError::ConnectionClosed(core::CloseCause::PasswordChanged) => {
+            Error::from_reason("password_changed")
+        }
+        other => Error::from_reason(other.to_string()),
+    }
 }
 
 /// Stable FK1 fault-code spellings, as rendered by the core's local fault

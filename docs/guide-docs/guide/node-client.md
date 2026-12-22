@@ -101,6 +101,37 @@ const client = await ShamirClient.connectKey({
 
 Есть варианты `connectKeyWs` (те же параметры), `connectKeyPlain` (только loopback, без `serverName`) и `connectKeyLocal` (`addr` вместо `host` и `port`; `authority` по умолчанию равен `addr`).
 
+## Незнакомый сервер
+
+Без `trustedPin` и без `acceptNewHost: true` вход по паролю заканчивается ошибкой `UnknownServerError` до отправки чего-либо, производного от пароля. В `presentedPin` — отпечаток `SHA256(server_pub_key)`, который предъявил сервер: сверьте его по доверенному каналу и повторите вход с `trustedPin`.
+
+```js
+const { ShamirClient, UnknownServerError } = require('shamir-client');
+
+const options = { host: 'db.example.com', port: 7331, serverName: 'db.example.com', username: 'alice', password };
+let client;
+try {
+  client = await ShamirClient.connect(options);
+} catch (error) {
+  if (!(error instanceof UnknownServerError)) throw error;
+  await confirmWithUser(error.presentedPin.toString('hex')); // ваша проверка
+  client = await ShamirClient.connect({ ...options, trustedPin: error.presentedPin });
+}
+const pin = client.serverPubKeyPin(); // тот же отпечаток: сохраните его
+```
+
+## Смена пароля
+
+```js
+await client.changePassword(oldPassword, newPassword, 'keep_active'); // или 'revoke_all'
+```
+
+- Третий аргумент обязателен, значения по умолчанию нет: `keep_active` оставляет ключи входа действующими, `revoke_all` отзывает все. Отсутствующее или другое значение — `TypeError`, ничего не отправляется.
+- Новый пароль: от 12 до 1024 символов, не одни пробелы и не один повторённый символ.
+- Неверный старый пароль — `ShamirDbError` с `code: 'access_denied'`.
+- После успеха сервер завершает все сессии учётной записи, эту тоже: следующие вызовы бросают `PasswordChangedError`. Закройте клиента и войдите заново с новым паролем.
+- Привязка канала сессии используется автоматически, на всех транспортах.
+
 ## Переподключение без пароля
 
 Подключённый клиент может продолжить ту же сессию на новом соединении. Пароль и ключ входа не нужны: сессию доказывает её собственный ключ, который живёт только в памяти клиента.
@@ -122,6 +153,6 @@ await next.ping();
 
 ## Ошибки и секреты
 
-- Ошибки уровня базы приходят как `ShamirDbError` с полем `.code`; ошибки транспорта и входа — обычный `Error`.
+- Ошибки уровня базы приходят как `ShamirDbError` с полем `.code`; ошибки транспорта и входа — обычный `Error`. Типизированы ещё две: `UnknownServerError` (незнакомый сервер) и `PasswordChangedError` (пароль сменён этим клиентом).
 - Тексты ошибок не содержат пароль, билет и пин.
 - **Строку или `Buffer` в JavaScript нельзя гарантированно затереть**: пароль и билет остаются в памяти процесса, пока их не соберёт сборщик мусора, и могут попасть в дамп. Держите их как можно короче и не логируйте. Это ограничение среды JavaScript, а не биндинга.

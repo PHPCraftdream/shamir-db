@@ -191,6 +191,15 @@ fn read_stdin_secret() -> Result<Zeroizing<Vec<u8>>, ShellError> {
     read_line_bounded(read_stdin_byte)
 }
 
+/// Hidden-TTY read of one password of a password change, under its own label.
+pub(crate) fn read_password_prompt_with_writer(
+    terminal: &dyn Terminal,
+    stderr: &mut dyn Write,
+    label: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, ShellError> {
+    prompt_secret_labeled(terminal, stderr, label)
+}
+
 /// Hidden-TTY read for a private key (same orchestration as the password
 /// prompt).
 pub(crate) fn read_key_prompt_with_writer(

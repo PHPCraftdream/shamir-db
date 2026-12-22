@@ -99,7 +99,8 @@ pub use shamir_query_types::read::receipts::{
     ValidatorBindingRow, ValidatorDirectoryEntry,
 };
 pub use shamir_query_types::wire::{
-    AuthKeyAlgorithm, AuthKeyView, DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION,
+    ActiveKeysChoice, AuthKeyAlgorithm, AuthKeyView, DbRequest, DbResponse,
+    CURRENT_QUERY_LANG_VERSION,
 };
 pub use shamir_query_types::write::DVal;
 pub use shamir_types::types::value::QueryValue;

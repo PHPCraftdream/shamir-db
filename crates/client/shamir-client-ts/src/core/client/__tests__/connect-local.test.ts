@@ -402,7 +402,7 @@ describe('ShamirClient.connectLocal', () => {
     expect(confirmSeen).toBeDefined();
 
     expect(client.sessionId()).toEqual(familyIdentity);
-    expect(client.serverPubKeyPin()).toEqual(serverPubKey);
+    expect(client.serverPubKeyPin()).toEqual(sha256(serverPubKey));
     // Internal identity (activation) vs opaque session handle distinction.
     expect(client.sessionHandle().bytes()).toEqual(HANDLE_BYTES);
     expect(client.sessionHandle().bytes()).not.toEqual(familyIdentity);

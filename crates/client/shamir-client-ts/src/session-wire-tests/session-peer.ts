@@ -202,6 +202,7 @@ export interface FakeClientOptions {
   requestTimeoutMs?: number;
   transport?: 'ws-browser' | 'ipc';
   platformOverrides?: Partial<Platform>;
+  normalizedUser?: string;
 }
 
 export interface FakeClientSession {
@@ -304,6 +305,7 @@ export async function openFakeSessionClient(opts: FakeClientOptions = {}): Promi
     trustedPin: platform.sha256(ed25519PublicKeyFromSeed(serverSeed)),
     internalIdentity,
     requestTimeoutMs: opts.requestTimeoutMs ?? 250,
+    ...(opts.normalizedUser === undefined ? {} : { normalizedUser: opts.normalizedUser }),
   };
   const client = transport === 'ipc'
     ? await ShamirClient.reconnectLocal(platform, { ...common, addr: '\\\\.\\pipe\\shamir-test' })

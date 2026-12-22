@@ -52,6 +52,8 @@ enum ChallengeCase {
     SubstituteMemory,
     SubstituteNonce,
     SubstitutePublicKey,
+    /// A genuine server, but no pin and no `accept_new_host`.
+    UnknownServer,
 }
 
 async fn run_negative_case(case: ChallengeCase) {
@@ -153,7 +155,8 @@ async fn run_negative_case(case: ChallengeCase) {
             ScramRequest {
                 username: NormalizedUsername::from_raw("scram-pin-negative").unwrap(),
                 binding,
-                trusted_pin: Some(sha256(&Ed25519Keypair::from_seed(&[9; 32]).public_bytes())),
+                trusted_pin: (!matches!(case, ChallengeCase::UnknownServer))
+                    .then(|| sha256(&Ed25519Keypair::from_seed(&[9; 32]).public_bytes())),
                 protocol_version: ProtocolVersion(2),
                 accept_new_host: false,
                 password: PASSWORD,
@@ -178,6 +181,14 @@ async fn run_negative_case(case: ChallengeCase) {
         "no application payload may follow the rejected challenge"
     );
     match result {
+        Err(ClientError::UnknownServer { presented_pin })
+            if matches!(case, ChallengeCase::UnknownServer) =>
+        {
+            assert_eq!(
+                presented_pin,
+                sha256(&Ed25519Keypair::from_seed(&[9; 32]).public_bytes())
+            );
+        }
         Err(ClientError::Handshake {
             source: Some(source),
             ..
@@ -211,6 +222,11 @@ async fn run_negative_case(case: ChallengeCase) {
         3,
         "challenge rejection must remain in PHASE_SCRAM before PHASE_KDF"
     );
+}
+
+#[tokio::test]
+async fn scram_unknown_server_is_reported_with_its_pin_and_sends_no_proof() {
+    run_negative_case(ChallengeCase::UnknownServer).await;
 }
 
 #[tokio::test]

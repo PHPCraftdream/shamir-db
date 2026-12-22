@@ -565,6 +565,8 @@ export interface ReconnectState {
   trustedPin: Uint8Array;
   /** Identity of the session being resumed; the grant must name the same one. */
   internalIdentity: Uint8Array;
+  /** Normalized username of the original login, carried over a reconnect. */
+  normalizedUser?: string;
 }
 
 /** Reconnect over an already-open link. */
@@ -579,8 +581,6 @@ export interface ReconnectSessionOptions extends ReconnectState {
   expectedServerIdentityVersion?: bigint;
   /** Override the wall-clock now (ns) used for expiry checks. */
   nowNs?: bigint;
-  /** Normalized username carried over from the original session, when known. */
-  normalizedUser?: string;
 }
 
 /** Dial + reconnect options (see {@link ReconnectSessionOptions}). */

@@ -405,7 +405,7 @@ typed server error.
 - (b) `~/.shamir/known_hosts` запись от предыдущего подключения (TOFU, native клиенты)
 - (c) **Embedded constant в JS bundle** (только browser-клиент — см. CLIENT_BROWSER §4.2; известные limitations browser path docs там же + SECURITY_MODEL §4.9)
 
-Для (a) и (b): если ни тот, ни другой not set И `--accept-new-host` не задан → клиент refuses подключение.
+Для (a) и (b): если ни тот, ни другой not set И `--accept-new-host` не задан → клиент refuses подключение. Отказ происходит после проверки подписи challenge и до отправки чего-либо, производного от пароля, и называет предъявленный `SHA256(server_pub_key)` (`ClientError::UnknownServer`, `UnknownServerError`; административная оболочка печатает его в stderr), чтобы его можно было сверить и указать как pin.
 
 `known_hosts` сопровождается integrity tag — см. IMPLEMENTATION_GUIDE §7.
 
@@ -812,6 +812,8 @@ Self-service password change uses `ChangePasswordChallenge` / `ChangePasswordVer
 On the numeric wire it is member `4` of the `ChangePasswordVerify` payload (`DbRequest` id `10`), after the four byte members. A request without it, or with another value, is refused as malformed (`invalid_request`) and changes nothing.
 
 The new password, the key choice and its audit record are one atomic write: a failure leaves the old password and the keys as they were. With either value every session of the user ends, the one that asked included, whether it logged in with the password or with a key. The key audit records the choice and, for `revoke_all`, the number of keys revoked.
+
+Every client sends this choice as a mandatory argument: `change_password` (Rust SDK), `changePassword` (TypeScript and Node), `password change --active-keys` (admin shell). After `ChangePasswordOk` each of them reports that the session has ended.
 
 Advice: after a suspected break-in choose `revoke_all`, because a key that was added with a stolen session would otherwise survive the new password. For a routine change choose `keep_active` and look at the key list (`ListAuthKeys`, `key list` in the admin shell) for keys you do not recognise.
 

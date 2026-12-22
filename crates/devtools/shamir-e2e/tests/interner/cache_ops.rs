@@ -147,7 +147,7 @@ async fn rv_client_2d0142dd_denied_tofu_rejects_unpinned_connect() {
     };
     let handle = launcher.launch().await.expect("launcher boot");
     let addr = handle.first_tls_exporter_addr().expect("bound");
-    let result = Client::connect(ConnectOptions {
+    let options = ConnectOptions {
         addr,
         server_name: "localhost".into(),
         username: "admin".into(),
@@ -157,18 +157,25 @@ async fn rv_client_2d0142dd_denied_tofu_rejects_unpinned_connect() {
         connect_timeout: None,
         handshake_timeout: None,
         request_timeout: None,
+    };
+    let Err(shamir_client::ClientError::UnknownServer { presented_pin }) =
+        Client::connect(options.clone()).await
+    else {
+        panic!("an unpinned connect without accept_new_host must be rejected");
+    };
+    // The presented pin is the one to retry with.
+    let client = Client::connect(ConnectOptions {
+        trusted_pin: Some(presented_pin),
+        ..options
     })
-    .await;
-    assert!(
-        matches!(
-            result,
-            Err(shamir_client::ClientError::Handshake { ref source, .. })
-                if source.as_ref().is_some_and(|err| {
-                    err.to_string().contains("no pinned_hash AND --accept-new-host not set")
-                })
-        ),
-        "an unpinned connect without accept_new_host must be rejected"
-    );
+    .await
+    .expect("the presented pin is accepted");
+    assert_eq!(client.server_pub_key_pin(), presented_pin);
+    client
+        .ping()
+        .await
+        .expect("a request over the pinned session");
+    client.close().await;
     handle.shutdown().await;
 }
 

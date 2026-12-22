@@ -138,6 +138,14 @@ pub(crate) enum ShellError {
     /// A private key is accepted only from --key-file or the no-echo
     /// prompt; any other secret source is refused.
     KeySourceRequired,
+    /// `password change` without a valid `--active-keys`.
+    ActiveKeysRequired,
+    /// `password change` with no prompt or stdin to read the passwords from.
+    PasswordSource,
+    /// The new password was not repeated identically at the prompt.
+    PasswordMismatch,
+    /// The new password does not meet the password policy.
+    PasswordPolicy,
 }
 
 /// Obsolete profile field recognised by name; no value is ever echoed.
@@ -198,6 +206,10 @@ impl ShellError {
             ShellError::PrimaryLoginRequired => "primary_login_required",
             ShellError::InvalidCredential => "invalid_credential",
             ShellError::KeySourceRequired => "key_source_required",
+            ShellError::ActiveKeysRequired => "active_keys_required",
+            ShellError::PasswordSource => "password_source_required",
+            ShellError::PasswordMismatch => "password_mismatch",
+            ShellError::PasswordPolicy => "password_policy",
             ShellError::OutputVersion => "unsupported_output_version",
             ShellError::MissingTty => "interactive_mode_unavailable",
             ShellError::Connection => "connection_failed",
@@ -265,6 +277,19 @@ impl ShellError {
             ShellError::KeySourceRequired => {
                 "a private key is read only from --key-file or the no-echo prompt; an argument \
                  or other secret source is refused"
+            }
+            ShellError::ActiveKeysRequired => {
+                "password change needs --active-keys keep_active (the login keys stay usable) or \
+                 --active-keys revoke_all (every login key is revoked); there is no default"
+            }
+            ShellError::PasswordSource => {
+                "password change reads the current and the new password only from the no-echo \
+                 prompt (--secret-prompt) or --secret-stdin"
+            }
+            ShellError::PasswordMismatch => "the repeated new password does not match",
+            ShellError::PasswordPolicy => {
+                "the new password is refused: it needs 12 to 1024 characters, not only \
+                 whitespace and not one repeated character"
             }
             ShellError::OutputVersion => "unsupported --output-version value; only 1 is supported",
             ShellError::MissingTty => {
@@ -435,7 +460,11 @@ impl ShellError {
             | ShellError::ConfirmationRequired
             | ShellError::ObsoleteProfileField(_)
             | ShellError::InvalidCredential
-            | ShellError::KeySourceRequired => 6,
+            | ShellError::KeySourceRequired
+            | ShellError::ActiveKeysRequired
+            | ShellError::PasswordSource
+            | ShellError::PasswordMismatch
+            | ShellError::PasswordPolicy => 6,
             #[cfg(windows)]
             ShellError::SecretFdWindows => 6,
             ShellError::Timeout | ShellError::HeadWallTime => 7,

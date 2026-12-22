@@ -403,13 +403,19 @@ export async function computeClientProof(
   validateKdfParams(kdfParams);
   const enc = new TextEncoder();
   const passwordBytes = enc.encode(password);
-  const saltedPassword = await platform.argon2id(passwordBytes, salt, {
-    memoryKb: kdfParams.memoryKb,
-    time: kdfParams.time,
-    parallelism: kdfParams.parallelism,
-  });
+  let saltedPassword: Uint8Array;
+  try {
+    saltedPassword = await platform.argon2id(passwordBytes, salt, {
+      memoryKb: kdfParams.memoryKb,
+      time: kdfParams.time,
+      parallelism: kdfParams.parallelism,
+    });
+  } finally {
+    passwordBytes.fill(0);
+  }
   const clientKey = platform.hmacSha256(saltedPassword, enc.encode('Client Key'));
   const serverKey = platform.hmacSha256(saltedPassword, enc.encode('Server Key'));
+  saltedPassword.fill(0);
   const storedKey = platform.sha256(clientKey);
   const clientSignature = platform.hmacSha256(storedKey, authMessage);
   const clientProof = xor(clientKey, clientSignature);

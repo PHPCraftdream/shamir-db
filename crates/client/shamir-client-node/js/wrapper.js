@@ -16,6 +16,8 @@
 //   4. **connectWs / connectPlain / connectLocal / connectWsBrowser,
 //      connectKey* and reconnect*** — extra transports, key login and
 //      session reconnect, validated in JS before native.
+//   5. **changePassword**, and the typed `UnknownServerError` /
+//      `PasswordChangedError`.
 //
 // **Why a JS-side wrapper (task #519):** napi-rs 3.x async `#[napi]` fns
 // hard-pin the error type to `napi::Error<Status>`, so a structured error
@@ -183,6 +185,55 @@ class ShamirDbError extends Error {
     this.code = code;
     this.detail = detail;
     this.retryable = isRetryableCode(code);
+  }
+}
+
+/**
+ * A SCRAM login met a server with no `trustedPin` and without `acceptNewHost`:
+ * it stopped before any password-derived byte was sent. Show `presentedPin`
+ * (`SHA256(server_pub_key)`, 32 bytes) to the user, then retry with it as
+ * `trustedPin`. Mirrors the TS SDK's `UnknownServerError`.
+ */
+class UnknownServerError extends Error {
+  constructor(presentedPin) {
+    super('unknown server: no trustedPin and acceptNewHost is not set');
+    this.name = 'UnknownServerError';
+    this.code = 'unknown_server';
+    this.retryable = false;
+    this.presentedPin = presentedPin;
+  }
+}
+
+/**
+ * The client's password change succeeded, so the server ended every session of
+ * the account. Log in again with the new password.
+ */
+class PasswordChangedError extends Error {
+  constructor() {
+    super(
+      'password changed: the server ended every session of this account; log in with the new password',
+    );
+    this.name = 'PasswordChangedError';
+    this.code = 'password_changed';
+    this.retryable = false;
+  }
+}
+
+// The exact reasons `infra_error` in `src/lib.rs` produces for typed errors.
+const UNKNOWN_SERVER_REASON = /^unknown_server:([0-9a-f]{64})$/;
+
+function typedError(error) {
+  if (!(error instanceof Error)) return error;
+  if (error.message === 'password_changed') return new PasswordChangedError();
+  const unknown = UNKNOWN_SERVER_REASON.exec(error.message);
+  return unknown === null ? error : new UnknownServerError(Buffer.from(unknown[1], 'hex'));
+}
+
+async function typed(pending) {
+  try {
+    return await pending;
+  } catch (error) {
+    throw typedError(error);
   }
 }
 
@@ -368,6 +419,18 @@ function validateConnectBrowser(options) {
   optionalString(options, 'caPem');
 }
 
+// Refused before native: nothing is sent without an explicit key choice.
+function validateChangePassword(oldPassword, newPassword, activeKeys) {
+  if (typeof oldPassword !== 'string') throw new TypeError('oldPassword must be a string');
+  if (typeof newPassword !== 'string') throw new TypeError('newPassword must be a string');
+  if (activeKeys !== 'keep_active' && activeKeys !== 'revoke_all') {
+    throw new TypeError(
+      "changePassword requires activeKeys: 'keep_active' (the login keys stay usable) " +
+        "or 'revoke_all' (every login key is revoked); there is no default",
+    );
+  }
+}
+
 const KEY_BYTES = ['privateKey', 'trustedPin'];
 
 function rewrap(client) {
@@ -380,27 +443,27 @@ class ShamirClient extends native.ShamirClient {
     if (options !== null && typeof options === 'object' && !Array.isArray(options)) {
       options = normaliseBytes(options, ['trustedPin']);
     }
-    return rewrap(await super.connect(options));
+    return rewrap(await typed(super.connect(options)));
   }
 
   static async connectWs(options) {
     validateConnectTls(options);
-    return rewrap(await super.connectWs(normaliseBytes(options, ['trustedPin'])));
+    return rewrap(await typed(super.connectWs(normaliseBytes(options, ['trustedPin']))));
   }
 
   static async connectPlain(options) {
     validateConnect(options);
-    return rewrap(await super.connectPlain(normaliseBytes(options, ['trustedPin'])));
+    return rewrap(await typed(super.connectPlain(normaliseBytes(options, ['trustedPin']))));
   }
 
   static async connectLocal(options) {
     validateConnectLocal(options);
-    return rewrap(await super.connectLocal(normaliseBytes(options, ['trustedPin'])));
+    return rewrap(await typed(super.connectLocal(normaliseBytes(options, ['trustedPin']))));
   }
 
   static async connectWsBrowser(options) {
     validateConnectBrowser(options);
-    return rewrap(await super.connectWsBrowser(normaliseBytes(options, ['trustedPin'])));
+    return rewrap(await typed(super.connectWsBrowser(normaliseBytes(options, ['trustedPin']))));
   }
 
   static async connectKey(options) {
@@ -447,6 +510,23 @@ class ShamirClient extends native.ShamirClient {
     return rewrap(await super.reconnectLocal(options));
   }
 
+  async ping() {
+    await typed(super.ping());
+  }
+
+  /**
+   * Change the password of this session's account. `activeKeys` is mandatory:
+   * 'keep_active' keeps the login keys usable, 'revoke_all' revokes every one.
+   * On success every session of the account has ended, this one included:
+   * later calls throw PasswordChangedError; log in with the new password.
+   * A wrong old password throws ShamirDbError ('access_denied').
+   */
+  async changePassword(oldPassword, newPassword, activeKeys) {
+    validateChangePassword(oldPassword, newPassword, activeKeys);
+    const resp = await typed(super.changePassword(oldPassword, newPassword, activeKeys));
+    throwIfError(resp);
+  }
+
   /**
    * Low-level object FFI: pass a TS Batch builder's build() result.
    * Batch.execute(nodeClient, db) is unsupported; it requires executeWithTouch.
@@ -455,7 +535,7 @@ class ShamirClient extends native.ShamirClient {
    */
   async execute(db, batchObj) {
     const buf = Buffer.from(encode(mapIntegers(batchObj, true), { useBigInt64: true }));
-    const resp = await super.execute(db, buf);
+    const resp = await typed(super.execute(db, buf));
     return decodeOrThrow(resp);
   }
 
@@ -465,7 +545,7 @@ class ShamirClient extends native.ShamirClient {
    * errors.
    */
   async repl(req) {
-    const resp = await super.repl(req);
+    const resp = await typed(super.repl(req));
     throwIfError(resp);
     return resp;
   }
@@ -475,7 +555,7 @@ class ShamirClient extends native.ShamirClient {
    * Throws ShamirDbError on domain-level DB errors (e.g. "user_exists").
    */
   async createScramUser(name, password, roles) {
-    const resp = await super.createScramUser(name, password, roles);
+    const resp = await typed(super.createScramUser(name, password, roles));
     // A successful user ID is exactly 16 raw bytes, not MessagePack.
     if (resp.length !== 16) throwIfError(resp);
     return resp;
@@ -490,7 +570,7 @@ class ShamirClient extends native.ShamirClient {
    * "not_found").
    */
   async setReplicator(user, on) {
-    const resp = await super.setReplicator(user, on);
+    const resp = await typed(super.setReplicator(user, on));
     throwIfError(resp);
     // Void op — no payload to return.
   }
@@ -501,6 +581,8 @@ module.exports = {
   ...native,
   ShamirClient,
   ShamirDbError,
+  UnknownServerError,
+  PasswordChangedError,
   isRetryableCode,
   RETRYABLE_ERROR_CODES,
 };

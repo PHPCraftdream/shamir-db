@@ -31,6 +31,8 @@ pub struct ConnectOptions {
     /// `ServerIdentityChanged`). When `None`, requires
     /// `accept_new_host = true` and captures the pin during handshake;
     /// retrieve it via [`Client::server_pub_key_pin`] for persistence.
+    /// Without either, the login fails with [`ClientError::UnknownServer`],
+    /// which carries the presented pin.
     pub trusted_pin: Option<[u8; 32]>,
     /// Deadline for establishing the underlying TCP connection
     /// ([`TcpStream::connect`]). `Some(d)` bounds the connect attempt and

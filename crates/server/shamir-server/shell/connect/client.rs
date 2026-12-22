@@ -1,11 +1,14 @@
 //! Shell session client handle over one verified authenticated connection.
 
-use shamir_client::{AuthKeyView, Client, ClientError, CredentialKey, KeyEnrollmentChallenge};
+use shamir_client::{
+    ActiveKeysChoice, AuthKeyView, Client, ClientError, CredentialKey, KeyEnrollmentChallenge,
+};
 use shamir_query_types::admin::activity::{
     ActivityPage, CancelOutcome, ListActivityReq, RequestExecId,
 };
 use shamir_query_types::admin::ResourceRef;
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
+use zeroize::Zeroizing;
 
 use super::scram::request_error;
 use crate::shell::output::ShellError;
@@ -180,6 +183,20 @@ impl SessionClient {
     ) -> Result<shamir_client::ChgrpAckReceipt, ShellError> {
         self.client
             .chgrp(db, resource, group)
+            .await
+            .map_err(request_error)
+    }
+
+    /// Change the password of the logged-in account; the server then ends
+    /// this session too. cancel-safe: NO.
+    pub(in crate::shell) async fn change_password(
+        &self,
+        old_password: Zeroizing<Vec<u8>>,
+        new_password: Zeroizing<Vec<u8>>,
+        active_keys: ActiveKeysChoice,
+    ) -> Result<(), ShellError> {
+        self.client
+            .change_password(old_password, new_password, active_keys)
             .await
             .map_err(request_error)
     }

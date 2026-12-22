@@ -125,6 +125,7 @@ export {
   ShamirTimeoutError,
   ServerIdentityChangedError,
   UnknownServerError,
+  PasswordChangedError,
   ChallengeLayoutError,
   HandshakeVersionMismatchError,
   SessionAuthError,

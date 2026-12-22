@@ -18,6 +18,15 @@ use crate::shell::output::ShellError;
 use crate::shell::terminal::secret::Terminal;
 use crate::shell::terminal::{self, SecretSource};
 
+/// Where `password change` reads its two passwords.
+#[derive(Clone, Copy)]
+pub(super) enum PasswordInput {
+    /// The no-echo prompt; the new password is typed twice.
+    Prompt,
+    /// Two further lines of standard input.
+    Stdin,
+}
+
 /// An attempted session without a live client stays dead until explicit connect.
 pub(super) struct Session {
     pub(super) auth: AuthKind,
@@ -129,7 +138,8 @@ pub(super) fn establish_profile(
     }
     let client = match auth {
         AuthKind::Scram => {
-            let connection = connect::prepare(&profile)?;
+            let connection = connect::prepare(&profile)
+                .map_err(|refusal| show_presented_pin(refusal, &profile, runtime, ctx))?;
             let secret = read_secret(shell, mode, auth, ctx)?;
             runtime.block_on(interruptible(async move {
                 connection
@@ -140,7 +150,8 @@ pub(super) fn establish_profile(
             }))?
         }
         AuthKind::Key => {
-            let connection = connect::prepare_key(&profile)?;
+            let connection = connect::prepare_key(&profile)
+                .map_err(|refusal| show_presented_pin(refusal, &profile, runtime, ctx))?;
             let credential = read_credential(shell, mode, ctx)?;
             runtime.block_on(interruptible(async move {
                 connection
@@ -154,6 +165,78 @@ pub(super) fn establish_profile(
         AuthKind::Resume => return Err(ShellError::Resume),
     };
     Ok((profile, client))
+}
+
+/// A profile without a pin is refused either way. Before that, show the pin
+/// the server presents and how to accept it; no secret is read or sent.
+fn show_presented_pin(
+    refusal: ShellError,
+    profile: &Profile,
+    runtime: &tokio::runtime::Runtime,
+    ctx: &mut Ctx<'_>,
+) -> ShellError {
+    if refusal != ShellError::MissingPin {
+        return refusal;
+    }
+    let Ok(probe) = connect::prepare_unpinned(profile) else {
+        return refusal;
+    };
+    match runtime.block_on(interruptible(probe.presented_pin())) {
+        Ok(pin) => {
+            let pin = hex::encode(pin);
+            ctx.write_fixed(&format!(
+                "server presented pin: {pin}\nverify it over a trusted channel, then add \
+                 `pin: {pin}` to the profile\n"
+            ));
+            refusal
+        }
+        Err(ShellError::Interrupted) => ShellError::Interrupted,
+        // Unreachable or no SCRAM challenge: the missing pin stands alone.
+        Err(_) => refusal,
+    }
+}
+
+/// The input of `password change`: the no-echo prompt, or standard input in
+/// batch mode. Never argv, a descriptor or the environment.
+pub(super) fn password_input(shell: &ShellArgs, mode: Mode) -> Result<PasswordInput, ShellError> {
+    check_secret_conflict(shell)?;
+    if mode == Mode::Interactive || shell.secret_prompt {
+        Ok(PasswordInput::Prompt)
+    } else if shell.secret_stdin {
+        Ok(PasswordInput::Stdin)
+    } else {
+        Err(ShellError::PasswordSource)
+    }
+}
+
+/// The current and the new password.
+pub(super) fn read_password_change(
+    input: PasswordInput,
+    ctx: &mut Ctx<'_>,
+) -> Result<(Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>), ShellError> {
+    match input {
+        PasswordInput::Stdin => {
+            let mut line = || {
+                terminal::secret::read_secret_with_writer(
+                    SecretSource::Stdin,
+                    ctx.terminal,
+                    ctx.stderr,
+                )
+            };
+            Ok((line()?, line()?))
+        }
+        PasswordInput::Prompt => {
+            let mut prompt = |label: &[u8]| {
+                terminal::secret::read_password_prompt_with_writer(ctx.terminal, ctx.stderr, label)
+            };
+            let current = prompt(b"current password: ")?;
+            let new = prompt(b"new password: ")?;
+            if *prompt(b"repeat new password: ")? != *new {
+                return Err(ShellError::PasswordMismatch);
+            }
+            Ok((current, new))
+        }
+    }
 }
 
 /// Reads the login private key (key auth): `--key-file PATH` or the hidden

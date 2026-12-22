@@ -128,10 +128,15 @@ impl Client {
         Ok(Self::assemble(
             dialed.read,
             dialed.write,
-            session_meta(outcome, opts.request_timeout, origin.map(str::to_owned)),
+            session_meta(
+                outcome,
+                dialed.binding,
+                account,
+                opts.request_timeout,
+                origin.map(str::to_owned),
+            ),
             LifecycleHooks::default(),
-        )
-        .with_account(account))
+        ))
     }
 
     /// Run the full TCP→TLS→WebSocket upgrade→key-login handshake against a
