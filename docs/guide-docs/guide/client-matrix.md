@@ -67,8 +67,8 @@
 | Имя учётной записи сохраняется после reconnect | да | да (ядро Rust) | да (`reconnectState()`) | не требуется: оболочка не переподключает |
 | Регистрация ключа входа | да | нет | да | да: `key enroll` |
 | Подсказки входа по паролю: смена ключа сервера и обновление KDF | да: `rotation_in_progress()`, `kdf_upgrade_required()` | нет | да: `rotationInProgress()`, `kdfUpgradeRequired()` (тест: crates/client/shamir-client-ts/src/core/protocol/session/__tests__/identity.test.ts) | нет |
-| Выход: `logout`, с выбором «все сессии пользователя» | да: `logout` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session_end.rs) | да: `logout` (тест: tests/e2e/tests/25-logout.test.js) | да: `logout` (тест: crates/client/shamir-client-ts/src/__tests__/auth/session/e2e-logout.test.ts) | да: `logout [--others]` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
-| Завершение чужих сессий (superuser) | да: `kick_sessions` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session_end.rs) | да: `kickSessions` (тест: tests/e2e/tests/25-logout.test.js) | да: `kickSessions` (тест: crates/client/shamir-client-ts/src/__tests__/auth/session/e2e-logout.test.ts) | да: `kick` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
+| Выход: `logout`, с выбором «все сессии пользователя» | да: `logout` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session/session_end.rs) | да: `logout` (тест: tests/e2e/tests/25-logout.test.js) | да: `logout` (тест: crates/client/shamir-client-ts/src/__tests__/auth/session/e2e-logout.test.ts) | да: `logout [--others]` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
+| Завершение чужих сессий (superuser) | да: `kick_sessions` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session/session_end.rs) | да: `kickSessions` (тест: tests/e2e/tests/25-logout.test.js) | да: `kickSessions` (тест: crates/client/shamir-client-ts/src/__tests__/auth/session/e2e-logout.test.ts) | да: `kick` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
 
 ## Операции сервера и настройки вызова в TS-клиенте
 
