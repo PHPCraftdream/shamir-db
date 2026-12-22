@@ -223,6 +223,44 @@ fn journal_form(event: WireEvent) -> ChangelogEvent {
     }
 }
 
+/// The two pages are equal. A failure names the first difference by version: the
+/// pages hold megabytes, and printing them stops the CI runner.
+fn assert_same_page(actual: &[ChangelogEvent], expected: &[ChangelogEvent], what: &str) {
+    if actual == expected {
+        return;
+    }
+    let at = actual
+        .iter()
+        .zip(expected)
+        .position(|(left, right)| left != right)
+        .unwrap_or(actual.len().min(expected.len()));
+    let shape = |events: &[ChangelogEvent]| {
+        events.get(at).map(|event| {
+            let changes: Vec<_> = event
+                .changes
+                .iter()
+                .map(|change| {
+                    (
+                        &change.table,
+                        change.value.as_ref().map(|value| value.len()),
+                    )
+                })
+                .collect();
+            format!(
+                "version {} of {}, changes {changes:?}, incarnations {:?}",
+                event.commit_version, event.repo, event.table_incarnations
+            )
+        })
+    };
+    panic!(
+        "{what}: {} events against {}, first difference at {at}: {:?} against {:?}",
+        actual.len(),
+        expected.len(),
+        shape(actual),
+        shape(expected)
+    );
+}
+
 // Budget compact journal entries, not the named response or transport bytes.
 fn journal_bytes(events: &[ChangelogEvent]) -> usize {
     events
@@ -248,13 +286,17 @@ async fn wire_oversized_event_limit_returns_ordered_cap_and_resumes() {
         cap,
         "ready small events must fill the capped page",
     );
-    assert_eq!(first, expected[..cap], "inclusive start and ordered prefix");
+    assert_same_page(
+        &first,
+        &expected[..cap],
+        "inclusive start and ordered prefix",
+    );
     let resume = first.last().expect("nonempty page").commit_version + 1;
     let second = wire_pull(&handler, &session, resume, current).await;
-    assert_eq!(
-        second,
-        expected[cap..],
-        "resume without loss or duplication"
+    assert_same_page(
+        &second,
+        &expected[cap..],
+        "resume without loss or duplication",
     );
 }
 
@@ -273,7 +315,11 @@ async fn wire_byte_budget_returns_nonempty_prefix_and_resumes() {
     );
     let used = journal_bytes(&first);
     assert!(used < BYTE_BUDGET, "journal bytes {used} exceed budget");
-    assert_eq!(first, committed[..first.len()], "ordered resumable prefix");
+    assert_same_page(
+        &first,
+        &committed[..first.len()],
+        "ordered resumable prefix",
+    );
     assert!(
         used + journal_bytes(&committed[first.len()..first.len() + 1]) > BYTE_BUDGET,
         "prefix must stop at the first entry that would exceed the budget",
@@ -281,9 +327,9 @@ async fn wire_byte_budget_returns_nonempty_prefix_and_resumes() {
     let resume = first.last().expect("nonempty page").commit_version + 1;
     let second = wire_pull(&handler, &session, resume, current).await;
     assert!(journal_bytes(&second) <= BYTE_BUDGET);
-    assert_eq!(
-        second,
-        committed[first.len()..],
+    assert_same_page(
+        &second,
+        &committed[first.len()..],
         "resume without loss or duplication",
     );
 }
