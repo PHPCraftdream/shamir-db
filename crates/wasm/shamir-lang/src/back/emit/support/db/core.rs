@@ -692,7 +692,9 @@ pub(crate) fn emit_db_execute_helper(
     lg(&mut function, buffer);
     function.instruction(&Instruction::I32Store(mem32(CONTEXT_OUTPUT_PTR_OFFSET)));
     store_i32(&mut function, ctx, CONTEXT_OUTPUT_LEN_OFFSET, 0);
-    copy_cell_to_address(&mut function, bases.scratch, 0);
+    // the plan root is the first cell of the Batch region; the Batch cell itself
+    // is not encodable
+    copy_cell_to_address(&mut function, bases.scratch, region);
     // the request keeps the insertion order of its dynamic maps (`queries`)
     store_i32(&mut function, ctx, CONTEXT_KEEP_ORDER_OFFSET, 1);
     store_i32(
