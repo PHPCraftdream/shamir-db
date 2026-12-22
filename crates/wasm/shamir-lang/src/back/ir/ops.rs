@@ -61,6 +61,9 @@ pub mod cell_tag {
     pub const BYTES: u32 = 7;
     pub const LIST: u32 = 8;
     pub const RECORD: u32 = 9;
+    /// In-memory batch cell: payload low32 points at a 32-byte region of two
+    /// inline cells (plan root dynamic map, alias registry LIST).
+    pub const BATCH: u32 = 11;
     pub const DYNAMIC_MAP: u32 = 14;
 }
 
@@ -217,6 +220,39 @@ pub enum InstKind {
         alias: InstId,
         entry: InstId,
     },
+    /// Resolves a field-name STRING cell to its published FieldId through the
+    /// guest dictionary (db_dictionary/db_touch_fields) -> I64.
+    FieldIdOf {
+        name: InstId,
+    },
+    /// Looks up an alias STRING cell in an in-memory Batch cell's alias list
+    /// and returns its 0-based operation slot -> I64 (alias failure kind 2).
+    QuerySlot {
+        batch: InstId,
+        alias: InstId,
+    },
+    /// Copies a Batch cell plan with request id parsed from a decimal string
+    /// cell (trailing ASCII digits; no digits => 0) -> new Batch cell I32.
+    BatchId {
+        batch: InstId,
+        id: InstId,
+    },
+    /// Converts a language value/record cell into a DVal-shaped cell tree:
+    /// dynamic maps keyed by canonical K(F) BYTES key cells, lists recur, and
+    /// executable FilterValue marker maps are pre-encoded as tag-10 cells -> I32.
+    NormalizeDocument {
+        value: InstId,
+    },
+    /// Encodes a language document cell into one BIN records payload (DVal
+    /// MessagePack bytes) -> BYTES cell I32.
+    EncodeDocument {
+        value: InstId,
+    },
+    /// Wraps a language value cell as a numeric FilterValue cell -> I32
+    /// (prebuilt DynamicMap markers pass through; scalars/lists are tagged).
+    ToFilterValue {
+        value: InstId,
+    },
     ResponseAffected {
         response: InstId,
         alias: InstId,
@@ -294,14 +330,20 @@ pub(crate) fn inst_result_kind(
         | InstKind::DbCall { .. }
         | InstKind::CallChecked { .. }
         | InstKind::BatchAppend { .. }
+        | InstKind::BatchId { .. }
+        | InstKind::NormalizeDocument { .. }
+        | InstKind::EncodeDocument { .. }
+        | InstKind::ToFilterValue { .. }
         | InstKind::ResponseAffected { .. }
         | InstKind::DbExecute { .. }
         | InstKind::ResponseGet { .. }
         | InstKind::Compare { .. } => Some(ValueKind::I32),
         // SExtend64 emits I64ExtendI32S, so it produces an I64.
-        InstKind::ConstI64(_) | InstKind::CellLoadPayload(_) | InstKind::SExtend64(_) => {
-            Some(ValueKind::I64)
-        }
+        InstKind::ConstI64(_)
+        | InstKind::CellLoadPayload(_)
+        | InstKind::SExtend64(_)
+        | InstKind::FieldIdOf { .. }
+        | InstKind::QuerySlot { .. } => Some(ValueKind::I64),
         InstKind::ConstF64(_) | InstKind::FloatNeg(_) | InstKind::F64FromBits(_) => {
             Some(ValueKind::F64)
         }
@@ -404,6 +446,14 @@ pub(crate) fn inst_operands(kind: &InstKind, out: &mut Vec<InstId>) {
             out.push(*alias);
             out.push(*entry);
         }
+        InstKind::FieldIdOf { name } => out.push(*name),
+        InstKind::QuerySlot { batch, alias } | InstKind::BatchId { batch, id: alias } => {
+            out.push(*batch);
+            out.push(*alias);
+        }
+        InstKind::NormalizeDocument { value }
+        | InstKind::EncodeDocument { value }
+        | InstKind::ToFilterValue { value } => out.push(*value),
         InstKind::DbExecute { request } => out.push(*request),
         InstKind::ResponseAffected { response, alias } => {
             out.push(*response);

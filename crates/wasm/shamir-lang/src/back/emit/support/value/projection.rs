@@ -110,47 +110,13 @@ pub(crate) fn append_message_block(
 pub(crate) fn append_builder_messages(
     image: &mut Vec<u8>,
     append: bool,
-    response_rows: bool,
-    response_affected: bool,
     limit: u64,
-) -> Result<(u32, u32, u32, u32, u32), EmitError> {
-    let mut messages: Vec<&[u8]> = Vec::new();
-    if append || response_rows {
-        messages.extend([&b"alias"[..], &b"results"[..], &b"records"[..]]);
+) -> Result<u32, EmitError> {
+    if !append {
+        return Ok(0);
     }
-    if response_affected {
-        if !append && !response_rows {
-            messages.push(&b"results"[..]);
-        }
-        messages.extend([&b"stats"[..], &b"records_scanned"[..]]);
-    }
-    let addresses = append_message_block(image, &messages, limit)?;
-    let address = |index: usize| addresses.get(index).copied().unwrap_or(0);
-    let results = if append || response_rows {
-        address(1)
-    } else {
-        address(0)
-    };
-    let affected_base = if append || response_rows { 3 } else { 1 };
-    Ok((
-        if append { address(0) } else { 0 },
-        results,
-        if append || response_rows {
-            address(2)
-        } else {
-            0
-        },
-        if response_affected {
-            address(affected_base)
-        } else {
-            0
-        },
-        if response_affected {
-            address(affected_base + 1)
-        } else {
-            0
-        },
-    ))
+    let addresses = append_message_block(image, &[&b"alias"[..]], limit)?;
+    Ok(addresses[0])
 }
 
 /// Appends raw bytes to the static image under `limit`; returns the bytes'
