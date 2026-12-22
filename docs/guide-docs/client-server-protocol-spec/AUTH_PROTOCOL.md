@@ -86,8 +86,8 @@ bytes; the server sends no typed error.
     "identity_sig": bytes(64),           // см. §6 — signed by current Ed25519 priv
     "session_id": bytes(32),             // CSPRNG
     "expires_at_ns": u64,                // unix nanos (унифицировано с tickets_invalid_before_ns)
-    "resumption_ticket": Optional<bytes>,    // см. SESSION_RESUMPTION.md
-    "resumption_expires_at_ns": Optional<u64>,
+    "resumption_ticket": bytes(0),           // всегда пусто: билеты не выдаются
+    "resumption_expires_at_ns": 0,
     "kdf_upgrade_required": Optional<bool>,  // см. §13
     "rotation_in_progress": Optional<{       // Только когда server identity в overlap window
        "previous_pub": bytes(32),            // старый Ed25519 pub
@@ -437,7 +437,9 @@ planned key change through an independent trusted channel.
 
 ## 7. Session
 
-7.1. `session_id = random(32)` выдаётся при `auth_ok`.
+7.1. `session_id = random(32)` выдаётся при `auth_ok` и действует только для
+обязательной активации (SESSION_RESUMPTION.md §2). Рабочая сессия открывается
+кадром activation grant; ключ строки сессии — её `internal_identity`.
 
 7.2. Server in-memory state:
 ```
@@ -449,7 +451,7 @@ struct Session {
     last_activity: AtomicU64,
     transport_kind: u8,                     // tcp=0x01, ws=0x02
     binding_mode: u8,                       // см. §4.2
-    channel_binding_at_auth: bytes(32),     // снят с auth — для resumption check
+    channel_binding_at_auth: bytes(32),     // снят с auth
 }
 ```
 
@@ -463,19 +465,19 @@ struct SessionPermissions {
     // имплементация может добавлять precomputed bitmasks
 }
 ```
-Изменение ролей админом (`updateUser`, §12.5) автоматически invalidates все existing sessions И tickets для затронутого юзера.
+Изменение ролей админом (`updateUser`, §12.5) автоматически invalidates все existing sessions затронутого юзера.
 
 7.4. Лимиты:
 | Параметр | Значение |
 |---|---|
-| `SESSION_MAX_AGE` | 24 часа |
-| `SESSION_IDLE_TTL` | 30 минут |
+| Абсолютный срок сессии | 8 часов |
+| Простой | 15 минут |
 | `MAX_SESSIONS_PER_USER` | 16 |
 | `PER_SESSION_MEM` | 64 MB |
 
 **Overflow behavior** для `MAX_SESSIONS_PER_USER`:
 - При попытке 17-й сессии: oldest idle session evicted (LRU по `last_activity`).
-- Если **все 16 active** (last_activity < 1 минуты назад) → reject новый login с `authentication_failed` (generic, anti-enumeration).
+- Если **все 16 active** (last_activity < 1 минуты назад) → reject: соединение закрывается без activation grant, сессия не открывается. Проверка идёт после подтверждённого пароля и активации.
 - Audit event `session_evicted{reason="max_sessions_lru"}` или `auth_failed{reason="max_sessions"}` (только во внутренний log, наружу generic).
 
 7.5. **Per-request session validity check** [NORMATIVE]:
@@ -489,18 +491,17 @@ if session.created_at_ns <= user.tickets_invalid_before_ns:
     return
 ```
 
-Это закрывает race между `updateUser`/`kickSession` и in-flight requests/resumes:
-- Resume создаёт новую Session с `created_at_ns = now_ns`
+Это закрывает race между `updateUser`/`kickSession` и in-flight requests. Переподключение сохраняет `created_at_ns` первичного входа, поэтому отозванную сессию оно не оживляет:
 - Если updateUser обновил `tickets_invalid_before_ns = now_ns_later` после создания этой сессии — следующий request от неё detected как invalid → kicked
 - Без этой проверки сессия escape'нула updateUser snapshot и жила до idle TTL
 
 Cost: один `u64 <=` compare per request — тривиально.
 
-7.6. После auth_ok все запросы несут `session_id` (transport-specific framing — см. TRANSPORT_*.md).
+7.6. После активации каждый запрос подписан держательским ключом сессии и несёт порядковый номер (SESSION_RESUMPTION.md §4).
 
-7.7. Session не персистентна. Restart сервера → re-auth (или resume через ticket).
+7.7. Session не персистентна. Restart сервера → re-auth.
 
-7.8. Disconnect transport → session evict через 5 секунд (window для transport switch via resumption).
+7.8. После disconnect сессию можно продолжить переподключением, пока не истёк простой или абсолютный срок (SESSION_RESUMPTION.md §5).
 
 ---
 
@@ -751,7 +752,7 @@ where signed_by_old = Ed25519::sign(old_priv,
 
 **Emergency rotation (без grace окна):** server config `--identity-revoked` flag (см. IMPLEMENTATION_GUIDE §5.2). Active sessions terminate, new sessions reject пока operator не выполнит rotation properly.
 
-**Resumption во время rotation окна:** см. SESSION_RESUMPTION §5.
+**Переподключение:** challenge подписан текущим ключом сервера. Если он не совпадает с pin сессии, клиент отказывается и нужен обычный вход.
 
 ### 12.3. `unlockUser`
 
@@ -797,8 +798,8 @@ Response: { "ok": { "changes_applied": bool } }
 ```
 
 **Race protection — двухуровневая:**
-- (a) **In-flight resumption:** новый resume after step 2 fails check `original_auth_at_ns > tickets_invalid_before_ns` (SESSION_RESUMPTION §5.4 step 9, strict `>`)
-- (b) **Sessions созданные между step 2 и step 4** (resume concurrent): покрываются **per-request session validity check** (§7.5) — на следующем request session detected as invalidated и kicked
+- (a) **Переподключение** перечитывает пользователя из каталога и сохраняет время первичного входа, поэтому после step 2 сессия отвергается
+- (b) **Sessions созданные между step 2 и step 4** (concurrent login): покрываются **per-request session validity check** (§7.5) — на следующем request session detected as invalidated и kicked
 - Step 4 = best-effort eager eviction для immediate kill TCP connection. Без §7.5 step 4 был бы insufficient race window.
 
 Self-service password change uses `ChangePasswordChallenge` / `ChangePasswordVerify` arms. The client derives keys from the old and new passwords; the server checks the old proof and stores the new keys. Details: §13.4.
@@ -1054,7 +1055,7 @@ v1 transcript vectors are not an active handshake compatibility path.
 
 - **SECURITY_MODEL.md** — adversary model, threat coverage, non-guarantees, recovery overview
 - **IMPLEMENTATION_GUIDE.md** — operational details (storage, observability, audit log, log redaction, dependencies, recovery runbooks, admin command schemas)
-- **SESSION_RESUMPTION.md** — fast reconnect через ticket
+- **SESSION_RESUMPTION.md** — активация, вход по ключу, подписанные запросы, переподключение
 - **TRANSPORT_TCP.md, TRANSPORT_WS.md** — конкретные transport bindings
 - **ADMIN_UI_HOSTING.md** — removal notice (no HTTP admin UI)
 - **CLIENT_BROWSER.md** — browser SDK guidelines

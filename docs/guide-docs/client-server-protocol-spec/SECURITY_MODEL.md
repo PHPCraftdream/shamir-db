@@ -51,10 +51,10 @@ retain their own meanings.
 | Bootstrap CAS race | A2, A10 | Mutex + CAS. Invariant `bootstrap_token_hash NULL ⇔ superuser_ever_existed` |
 | Silent re-bootstrap при corrupted backup | A6 | `superuser_ever_existed` flag персистентен |
 | TOFU bypass via known_hosts deletion | A6 | known_hosts integrity tag (см. IMPLEMENTATION_GUIDE) |
-| Session theft via file read | A6 | Session не persist'ится; ticket в memory only (browser) |
-| Cross-transport resumption downgrade | A2, A6 | binding_strength monotonicity rule |
-| Resumption ticket replay | A6 | Monotonic counter с synchronous persist |
-| Stale resumption после revoke ролей | A5 (mitigated) | `tickets_invalid_before` инвалидирует tickets, обновляется через kickSession/updateUser |
+| Session theft via file read | A6 | Session не persist'ится; держательский ключ только в memory |
+| Reconnect downgrade | A2, A6 | `binding_mode` и Origin сессии неизменны |
+| Replay запроса или переподключения | A2, A6 | Подпись держательским ключом, строгий sequence, одноразовое поколение |
+| Старая сессия после revoke ролей | A5 (mitigated) | Каталог перечитывается на каждом запросе и переподключении |
 | Identity rotation event replay | A2 | Per-recipient `session_id` (32 байта) в подписи |
 | Identity rotation chain attack (stale pin) | A2 | `SHA256(old_pub)` в подписи |
 | KCI (Key Compromise Impersonation) | A3 | Ed25519 priv независим от пароля |
@@ -65,7 +65,6 @@ retain their own meanings.
 | Restart-replay window | A2 | Warmup rate limit `/4` первые 60s |
 | Audit log truncation | A3 | Periodic `last_audit_hmac` checkpoint в server_meta + startup verify |
 | **Browser TLS MITM → session hijack** | A2, A12 | TLS exporter недоступен в browser → relay attack возможен. SCRAM защищает password, но `session_id` может быть hijacked. См. §4.9 + recommend native client для admin operations. |
-| Backup restore counter rollback → ticket replay | A6, A2 | Mandatory `revokeAllTickets` при любом restore (см. IMPLEMENTATION_GUIDE §5.7) |
 
 ---
 
@@ -128,8 +127,7 @@ Detailed runbooks — IMPLEMENTATION_GUIDE.md §5.
 | Client password | User access | User меняет пароль |
 | Client `known_hosts` | TOFU bypass attempt | Integrity MAC спасает; иначе re-pin |
 | Bootstrap token (в TTL) | Создание admin (если ещё не использован) | TTL спасает; alert на bootstrap_used event |
-| `ticket_key` | Forge tickets для всех юзеров | `revokeAllTickets` |
-| Browser session ticket (XSS) | One resume-then-counter-blocked | `kickSession` + `revokeUserTickets` |
+| Состояние браузерной сессии (XSS) | Запросы от имени пользователя до отзыва | `kickSession` |
 
 ---
 
@@ -169,11 +167,11 @@ ShamirDB Auth Protocol v2 НЕ гарантирует:
 
 **Mitigation для admin operations: использовать native client с out-of-band Ed25519 pin.** Browser-клиент приемлем для read-only / low-stakes operations.
 
-Resumption tickets из browser path **не могут upgrade** в native session при `allow_browser_ticket_upgrade=false` (server config).
+Браузерную сессию нельзя перевести в native: `binding_mode` при переподключении не меняется.
 
 4.10. **Password length confidentiality.** SCRAM does not transmit or store the password length.
 
-4.11. **Resumption replay через graceful crash window — устранено** (synchronous fsync). Но: если SystemStore сам corrupt (disk failure), counter может откатиться → ticket replay в окне до восстановления. Mitigation: `revokeAllTickets` после disaster recovery.
+4.11. **Сессии только в памяти.** Перезапуск и восстановление из backup завершают все сессии; откатываемых счётчиков возобновления нет.
 
 4.12. **Lockout state warmup window.** Первые 60 секунд после restart применяется reduced rate limit (`/4`) пока in-memory state warmup'ится. Без этого distributed attacker мог бы получить burst attempts.
 
@@ -201,7 +199,6 @@ Resumption tickets из browser path **не могут upgrade** в native sessi
 | RFC 5869 (HKDF) | Compliant | HKDF-SHA256 для anti-enumeration fake values |
 | RFC 8032 (Ed25519) | Compliant | `verify_strict`: reject non-canonical S, small-order pub, mixed-cofactor |
 | Project-specific TLS exporter channel binding | ShamirDB §4.2 | Label `EXPORTER-ShamirDB-AUTH-v1`, ctx empty, L=32; not RFC 9266 `tls-exporter` |
-| RFC 5077 (Session Tickets) | Inspired | Self-contained AES-256-GCM encrypted ticket с AAD binding |
 | RFC 8265 (PRECIS) | Compliant | UsernameCaseMapped profile (NFC + casefold + ban control/format) |
 | NIST SP 800-63B | Mostly compliant | Min 12 chars (>NIST 8); salt 128 bits (>32). Argon2id не в NIST allow-list (FIPS profile в ROADMAP) |
 | OWASP ASVS 4.0 V2.4/V2.7/V3.3/V9 | Compliant | Argon2id 128 MB > OWASP min 19 MiB; OOB pin; session timeouts; TLS |
@@ -212,5 +209,5 @@ Resumption tickets из browser path **не могут upgrade** в native sessi
 
 - **AUTH_PROTOCOL.md** — нормативный протокол
 - **IMPLEMENTATION_GUIDE.md** — operational details + audit chain HMAC
-- **SESSION_RESUMPTION.md** — ticket protocol
+- **SESSION_RESUMPTION.md** — активация, подписанные запросы, переподключение
 - **../roadmap/ROADMAP.md** — v1.1+ roadmap

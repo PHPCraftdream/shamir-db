@@ -187,13 +187,11 @@ Embedded pin защищает **только** от: server identity (Ed25519 pr
 
 Документировано как known limitation в SECURITY_MODEL §4.9 + §2 threat coverage table.
 
-### 4.3. Anti-downgrade в resumption
+### 4.3. Переподключение
 
-Browser sessions создают tickets с `binding_mode_at_auth = 0x02`. По SESSION_RESUMPTION §6.1:
-- Browser ticket → native endpoint = upgrade ALLOWED
-- Native (TLS exporter) ticket → browser endpoint = downgrade BLOCKED
-
-То есть украденный browser ticket НЕ может быть escalated в native session.
+Браузерная сессия (`binding_mode = 0x02`) продолжается только на браузерном
+endpoint и только с тем же Origin (SESSION_RESUMPTION §5). Перейти на native
+endpoint или обратно нельзя: нужен обычный вход.
 
 ---
 
@@ -206,14 +204,12 @@ Strict CSP без `unsafe-inline`, БЕЗ `wasm-unsafe-eval`. WASM грузит�
 ### 5.2. JS Storage
 
 **НИКОГДА не использовать:**
-- `localStorage` / `sessionStorage` — для **любых** secrets (session_id, ticket, password, ключи)
-- `IndexedDB` без encryption (too complex для v1)
+- `localStorage` / `sessionStorage` — для **любых** secrets (держательский ключ, handle, password)
+- `IndexedDB` — для сырых секретов; допустим только неизвлекаемый `CryptoKey` пользователя
 
 **Использовать:**
 - Memory-only state в JS variable closure-scope админ приложения
-- Resumption ticket — **только в memory** (см. SESSION_RESUMPTION §11). Tab close = re-auth (~2с Argon2id, acceptable).
-
-⚠️ **Изменение от предыдущей версии spec:** ticket НЕ хранится в sessionStorage. XSS = leak ticket = takeover был неприемлемый trade-off. Теперь tab close = full re-auth.
+- Состояние сессии (держательский ключ, handle, nonce) — **только в memory**. Tab close = re-auth.
 
 ### 5.3. Bundle integrity
 
@@ -245,7 +241,7 @@ const result = await client.query({ ... });
 await client.logout();
 ```
 
-SDK responsibilities: Worker для Argon2id, lifecycle, auto-resume в той же вкладке (ticket в memory), error mapping, zeroize на `beforeunload`.
+SDK responsibilities: Worker для Argon2id, lifecycle, переподключение в той же вкладке, error mapping, zeroize на `beforeunload`.
 
 Браузерный клиент использует только сессионный WSS `/shamir/v1/browser` (SCRAM-PIN v2, `binding_mode = 0x02`); database REST data routes удалены. Browser API не предоставляет TLS-настроек Node или пользовательского Origin.
 
@@ -270,7 +266,7 @@ SDK responsibilities: Worker для Argon2id, lifecycle, auto-resume в той �
 
 8.1. **Battery / CPU:** Argon2id 2 секунды на mobile = заметно, но acceptable. **Один global default**, не adaptive (см. §3.3 — anti-fingerprinting trade-off).
 
-8.2. **NAT rebinding:** мобильные сессии могут менять IP. Resumption tickets решают это **в пределах одной вкладки** (memory-only).
+8.2. **NAT rebinding:** мобильные сессии могут менять IP. Переподключение решает это **в пределах одной вкладки**.
 
 8.3. **WebView (in-app browsers):** ограничения. WASM работает, performance variable.
 
@@ -282,17 +278,17 @@ SDK responsibilities: Worker для Argon2id, lifecycle, auto-resume в той �
 
 - Headless browser (Playwright) полный auth round-trip
 - Argon2id в Web Worker без UI freeze
-- WS reconnect через resumption ticket в same tab
-- New tab = full re-auth (ticket не persist)
+- WS reconnect в same tab
+- New tab = full re-auth
 - TOFU first-connect saves pin, mismatch fails
 - CSP violations blocked (inline script, eval, external resource)
 - SRI verification на bundle
 - WASM via instantiateStreaming (без wasm-unsafe-eval)
 - XSS attempt в username display (sanitization works)
 - Ed25519 strict verify rejects malleable signatures (test vector)
-- Resumption: browser→browser ok; browser→native (upgrade) ok; native→browser (downgrade) blocked
+- Переподключение: browser→browser ok; browser↔native blocked; другой Origin blocked
 - Audit log content (если admin watches metrics) показывает `transport: "ws"` для browser
-- `beforeunload` zeroize ticket + session_id
+- `beforeunload` zeroize состояния сессии
 - Сессионный браузерный WSS `/shamir/v1/browser`: несовпадение Origin/Host отклоняется, damaged-кадры и истечение pre-auth окна закрываются типизированно.
 
 ---

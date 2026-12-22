@@ -52,7 +52,7 @@ flowchart TB
     
     subgraph "Session Layer"
         Sessions["sessions: DashMap<sid, Session><br/>per-request validity check (§7.5)"]
-        Resume["Resume Handler<br/>(per-family counter +<br/>anti-downgrade)"]
+        Resume["Reconnect Handler<br/>(одно поколение —<br/>одно переподключение)"]
         AdminCmds["Admin Commands<br/>updateUser / kickSession /<br/>rotateServerIdentity / etc"]
     end
     
@@ -71,7 +71,7 @@ flowchart TB
     
     subgraph "SystemStore (persistent)"
         Users["__system__/users/{id}"]
-        Meta["__system__/server_meta<br/>(secrets + ed25519 keys +<br/>ticket_key + audit_chain_key)"]
+        Meta["__system__/server_meta<br/>(secrets + ed25519 keys +<br/>audit_chain_key)"]
         AuditDB["__system__/audit_log"]
     end
     
@@ -113,7 +113,7 @@ flowchart LR
     end
     
     subgraph "Trusted: Server Process"
-        SecretsRAM["RAM secrets<br/>server_secret, lockout_secret,<br/>ed25519_priv, ticket_key,<br/>audit_chain_key"]
+        SecretsRAM["RAM secrets<br/>server_secret, lockout_secret,<br/>ed25519_priv,<br/>audit_chain_key"]
         AuthLogic["Auth + Session logic"]
     end
     
@@ -126,7 +126,7 @@ flowchart LR
         Backup["Backup secure storage"]
     end
     
-    InetClients -- "passwords / tickets / proofs" --> TLS
+    InetClients -- "passwords / proofs" --> TLS
     TLS -- "verified channel" --> AuthLogic
     AuthLogic -- "stored_keys / server_keys / etc" --> DB
     AuthLogic -.lives in.- SecretsRAM

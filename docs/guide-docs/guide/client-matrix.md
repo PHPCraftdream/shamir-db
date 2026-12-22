@@ -9,7 +9,7 @@
 ## Две оси
 
 **Рукопожатия**
-- **Сессия** — SCRAM + Argon2id, подпись сервера Ed25519, привязка к TLS. Быстрый вариант: **resume** по билету, без пароля.
+- **Сессия** — SCRAM + Argon2id, подпись сервера Ed25519, привязка к TLS. Вместо пароля можно войти по ключу Ed25519. Живую сессию продолжает **reconnect** на новом соединении, без пароля.
 
 **Транспорты:** TCP+TLS, TCP без TLS (только loopback), WebSocket (native и браузерный профиль), локальный IPC (Unix socket на Linux/macOS, Named Pipe на Windows). Database REST data routes удалены. QUIC и mTLS в коде отсутствуют.
 
@@ -17,11 +17,11 @@
 
 | Слушатель | binding_mode | Рукопожатие |
 |---|---|---|
-| `tcp`, `profile: tls_exporter` | 0x01 | сессия, resume |
-| `tcp`, `profile: plain` (только loopback) | 0x00 | сессия, resume |
-| `ws`, `profile: tls_exporter`, путь `/shamir/v1` | 0x01 | сессия, resume |
-| `ws`, `profile: tls_no_export`, путь `/shamir/v1/browser`, Origin обязателен | 0x02 | сессия, resume |
-| `unix`, `profile: plain` | 0x00 | сессия, resume |
+| `tcp`, `profile: tls_exporter` | 0x01 | сессия, reconnect |
+| `tcp`, `profile: plain` (только loopback) | 0x00 | сессия, reconnect |
+| `ws`, `profile: tls_exporter`, путь `/shamir/v1` | 0x01 | сессия, reconnect |
+| `ws`, `profile: tls_no_export`, путь `/shamir/v1/browser`, Origin обязателен | 0x02 | сессия, reconnect |
+| `unix`, `profile: plain` | 0x00 | сессия, reconnect |
 
 Профиль принадлежит слушателю: клиент обязан прислать `binding_mode` своего слушателя.
 
@@ -38,16 +38,16 @@
 | 2 | сессия × WS native (`tls_exporter`) | да (тест: crates/devtools/shamir-e2e/tests/matrix/session/ws_session.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-native-transports.test.ts) | невозможно: нет exporter |
 | 3 | сессия × WS, браузерный профиль (`tls_no_export`) | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_session.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да | да |
 | 4 | сессия × IPC | да | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (смена пароля по IPC: исправление S4) | невозможно |
-| 6a | resume × TCP+TLS | да | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-native-transports.test.ts) | невозможно |
-| 6b | resume × WS native | да (тест: crates/devtools/shamir-e2e/tests/matrix/session/ws_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-native-transports.test.ts) | невозможно |
-| 6c | resume × WS, браузерный профиль | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (без resume_proof) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-browser-resume.test.ts) |
-| 6d | resume × TCP без TLS | да (тест: crates/devtools/shamir-e2e/tests/matrix/session/plain_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-plain-ipc.test.ts) | невозможно |
-| 6e | resume × IPC | да (тест: crates/devtools/shamir-e2e/tests/smoke_local.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-plain-ipc.test.ts) | невозможно |
+| 6a | reconnect × TCP+TLS | да | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-native-transports.test.ts) | невозможно |
+| 6b | reconnect × WS native | да (тест: crates/devtools/shamir-e2e/tests/matrix/session/ws_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-native-transports.test.ts) | невозможно |
+| 6c | reconnect × WS, браузерный профиль | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_resume.rs) | нет | да | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-browser-resume.test.ts) |
+| 6d | reconnect × TCP без TLS | да (тест: crates/devtools/shamir-e2e/tests/matrix/session/plain_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-plain-ipc.test.ts) | невозможно |
+| 6e | reconnect × IPC | да (тест: crates/devtools/shamir-e2e/tests/smoke_local.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-plain-ipc.test.ts) | невозможно |
 
 Строки 7–10 (токен × REST, токен × WS native, токен × WS браузерный, вход по паролю → токен) удалены вместе с API-токенами.
 
 Примечания:
-- Все ячейки таблицы закрыты тестами или помечены «не требуется» / «невозможно»; открытых пробелов T9-8 не осталось.
+- Открытый пробел один: переподключение napi-клиента в браузерном профиле (6c). Остальные ячейки закрыты тестами или помечены «невозможно».
 - Ячейка меняет статус на **да** только в PR, где лежит e2e, который её доказывает.
 - Во всех сессиях TS-клиент проверяет личность сервера: подпись `identity_sig` (Ed25519) и пин `SHA256(pub_key)`. Передайте `trustedPin` — пин с прошлого соединения (`client.trustedPin()`); это рекомендованное укрепление. Несовпадение — типизированная ошибка `ServerIdentityChangedError`. Без пина первый сервер принимается (trust-on-first-use, `acceptNewHost`, по умолчанию включён), а его пин возвращается клиентом для хранения. Транспортное доверие (`rejectUnauthorized` по умолчанию true и опция `tls.ca`) остаётся без изменений.
 

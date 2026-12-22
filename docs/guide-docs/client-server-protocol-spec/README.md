@@ -31,7 +31,7 @@
 
 ### Core (нормативные)
 - **[AUTH_PROTOCOL.md](AUTH_PROTOCOL.md)** — handshake, key derivation, errors. Transport-agnostic.
-- **[SESSION_RESUMPTION.md](SESSION_RESUMPTION.md)** — fast reconnect, anti-downgrade rules.
+- **[SESSION_RESUMPTION.md](SESSION_RESUMPTION.md)** — активация сессии, вход по ключу, подписанные запросы, переподключение.
 - **[SUBSCRIPTIONS.md](SUBSCRIPTIONS.md)** — live subscriptions v1.1: SubscribeOp/UnsubscribeOp, PushEnvelope, grant rejection codes, filter contract, early-buffer rule.
 - **[CURSORS.md](CURSORS.md)** — server-side result cursors v1: CreateCursor/FetchNext/CancelCursor, CursorPage/CursorClosed, error codes. Backed by real MVCC-snapshot-pinned engine/session state (not wire-only scaffolding).
 - **[WIRE_BODY_CODEC.md](WIRE_BODY_CODEC.md)** — numeric (declaration-index) DB request/reply wire: the single `DbRequest`/`DbResponse` grammar, refusal of named bodies, and the boundary with non-database interfaces. Numeric value semantics (integer widths) are in [NUMERIC_WIRE_SEMANTICS.md](NUMERIC_WIRE_SEMANTICS.md).

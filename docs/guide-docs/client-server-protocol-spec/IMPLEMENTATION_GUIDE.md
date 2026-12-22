@@ -29,7 +29,7 @@ Operational details для имплементаторов сервера и кл
   server_ed25519_pub_previous: Option<bytes(32)>,
   server_ed25519_rotation_until_ns: Option<u64>,      // overlap window end (HIGH-5: блокирует повторный rotateServerIdentity)
   
-  // Resumption
+  // Ключ прежних билетов: хранится ради формата, билеты не выдаются и не принимаются
   ticket_key: bytes(32),
   ticket_key_previous: Option<bytes(32)>,
   ticket_key_rotated_at_ns: u64,
@@ -107,19 +107,6 @@ struct HandshakeState {
 ```
 GC каждые 5s: drop без proof в течение `HANDSHAKE_TIMEOUT` (typically 15-20s, см. AUTH §8 table). **NOT** hardcoded 10s — раньше было misaligned с handshake timeout, что dropping legitimate slow mobile клиентов до прихода proof.
 
-#### `consumed_counters: DashMap<(user_id, ticket_family_id), u64>` [NORMATIVE]
-last_consumed `family_counter` per ticket lineage (см. SESSION_RESUMPTION §6.2).
-
-**SYNCHRONOUS DURABLE persist** перед `resume_ok` reply — **не** batched. "Durable" =:
-- POSIX `fsync` после write
-- SQLite backend: `PRAGMA synchronous=FULL` + WAL + checkpoint OR `PRAGMA synchronous=EXTRA`
-- sled/redb/fjall: equivalent flush-and-sync
-- ext4: mount option `barrier=1` (default modern, проверять)
-- xfs/btrfs: equivalent write barriers
-- **Power-fail testing required** для valid implementation (release blocker per IMPLEMENTATION_GUIDE §11)
-
-См. SESSION_RESUMPTION §10.2 для motivation. **Not batched** потому что batched flush откатывает counter при crash → ticket replay window.
-
 #### `bootstrap_token_files: DashMap<path, expires_at_ns>`
 Tracking outstanding bootstrap token files для GC (см. §1.4).
 
@@ -179,7 +166,6 @@ parallelism = 1
 
 # Strict mode hardening (defaults для backward compat, для prod рекомендуется true)
 [strict]
-allow_browser_ticket_upgrade = true     # false = browser ticket НЕ может быть resumed в native
 disable_tofu_in_production = false      # true = клиенты MUST использовать out-of-band pin
 
 # Memory budgets [NORMATIVE]
@@ -187,12 +173,6 @@ disable_tofu_in_production = false      # true = клиенты MUST испол�
 per_session_mem_mb = 64
 max_total_session_mem_per_subnet_mb = 256
 max_connections_per_ip = 100
-
-# Resumption behavior
-[resumption]
-disable_plain_ticket_upgrade = false    # true = plain ticket НЕ может resume в TLS transport
-                                         # (мнемоника: plain → stronger transport blocked)
-                                         # false (default) = embedded handoff OK
 
 # Listeners — каждый со своим binding_mode policy
 [[listener]]
@@ -331,13 +311,11 @@ Audit-line (одна запись на строку, no inner whitespace в prod
 
 **Sessions:** `kick_session`, `session_evicted{reason}`.
 
-**Resumption:** `resumption_used` (sampled), `resumption_replay_detected` (always), `resumption_downgrade_blocked` (always).
+**Вход и переподключение:** `auth_success` и `auth_failed`; для входа по ключу и переподключения результат равен `key_login` и `reconnect`.
 
-**Rotation:** `rotate_server_identity`, `rotate_server_secret`, `rotate_ticket_key`, `rotate_audit_chain_key`.
+**Rotation:** `rotate_server_identity`, `rotate_server_secret`, `rotate_audit_chain_key`.
 
 **Audit integrity:** `audit_chain_verify_failed` (startup truncation/tamper detection).
-
-**Revocation:** `revoke_user_tickets`, `revoke_all_tickets`.
 
 ### 3.3. HMAC chaining + truncation defence (NORMATIVE v1)
 
@@ -440,7 +418,7 @@ Out-of-band binary `shamir-audit-verify` читает `__system__/server_meta` (
 - `client_proof`, `server_signature`, `identity_sig`
 - `client_nonce`, `server_nonce`
 - `bootstrap_token`
-- `ticket` plain или wire format
+- держательский ключ и handle сессии
 
 ### 4.2. Allow-list
 
@@ -499,7 +477,7 @@ Trade-off: атакующий получает clean slate (50 attempts зано
 
 ### 5.4. DB users snapshot leaked
 
-1. Force re-auth всем: `revokeAllUserSessions` + `revokeAllTickets` (закрывает existing sessions, форсит SCRAM на всех)
+1. Force re-auth всем: `revokeAllUserSessions` (закрывает existing sessions, форсит SCRAM на всех)
 2. Out-of-band notification всем: смените пароль (через self-service §12.5 AUTH)
 3. Audit для potential data exfil
 4. Rate-limit increased temporarily
@@ -526,18 +504,11 @@ Trade-off: атакующий получает clean slate (50 attempts зано
 4. Restart → operator делает re-bootstrap для нового admin
 5. Operator manually удаляет старого locked-out admin (если есть)
 
-### 5.7. Backup restore (counter rollback prevention) — MANDATORY
+### 5.7. Backup restore
 
-При restore SystemStore из backup `consumed_counters` могут откатываться → ticket replay window. **Mandatory recovery step:**
-
-1. Restore SystemStore из backup
-2. **Перед** start сервера: `shamir-server --revoke-all-tickets-on-start` flag
-3. Server при старте инвалидирует `ticket_key` (rotates без overlap, `ticket_key_previous = NULL`)
-4. Audit event `revoke_all_tickets{reason="backup_restore"}` записан
-5. Все клиенты делают full re-auth (~2с Argon2id, acceptable для recovery scenario)
-6. После — нормальная работа
-
-Документировать в operations runbook: **"Любой backup restore SystemStore = mandatory revokeAllTickets"**.
+Сессии живут только в памяти, поэтому восстановление завершает их все и
+отдельного отзыва не требует. Учётные данные из backup попадают в карантин: до
+явного снятия (`docs/guide-docs/guide/07-operations.md`) вход по ним закрыт.
 
 Аналогично — при disk corruption suspected, replication failover, OS reinstall с restored data dir.
 
@@ -555,8 +526,6 @@ Prometheus-style. Фактически отдаётся observability-listener-�
 - `shamir_bootstrap_attempts_total{result}`
 - `shamir_session_created_total{transport}`
 - `shamir_session_evicted_total{reason, transport}` (logout|idle|max_age|kicked|max_sessions_lru|disconnect)
-  - **Note:** `disconnect` reason — после 5s grace окна без resumption (AUTH §7.7)
-- `shamir_resumption_used_total{result}` (ok|expired|invalid|downgrade_blocked|replay)
 - `shamir_frame_oversized_total{transport}`
 - `shamir_admin_command_total{command, result}`
 - `shamir_audit_chain_verify_failures_total`
@@ -566,7 +535,6 @@ Prometheus-style. Фактически отдаётся observability-listener-�
 
 - `shamir_auth_duration_seconds{transport}`
 - `shamir_handshake_state_lifetime_seconds`
-- `shamir_resumption_fsync_latency_seconds` — alert если p99 > 100ms (recommend NVMe или WAL group-commit)
 - `shamir_audit_log_append_latency_seconds`
 
 ### 6.3. Gauges
@@ -582,9 +550,7 @@ Prometheus-style. Фактически отдаётся observability-listener-�
 - Argon2 creation-gate refusals: `increase(shamir_argon2_busy_refusals_total[5m]) > 0` (user-creation derivations refused by the admission cap, permit-wait deadline, clock read failure or deadline-calculation failure; **ordinary login (proof verification) takes no Argon2 permit at all** — it runs no server-side password KDF; only the first bootstrap-token login rotates the credential (`handshake.rs:580-589`), and that rotation is ungated. Post-auth per-session in-flight-slot `server_busy` is not counted)
 - Identity rotation: `increase(shamir_admin_command_total{command="rotateServerIdentity"}[1h]) > 0`
 - Bootstrap usage anomaly: `shamir_bootstrap_attempts_total > 1`
-- Resumption downgrade: `rate(shamir_resumption_used_total{result="downgrade_blocked"}[5m]) > 0`
 - Audit chain corruption: `shamir_audit_chain_verify_failures_total > 0`
-- Resumption fsync slow: `histogram_quantile(0.99, shamir_resumption_fsync_latency_seconds) > 0.1` — рекомендация мигрировать на NVMe или включить WAL group-commit
 - TOFU consent usage in production: `rate(shamir_admin_command_total{command="accept_new_host"}[1h]) > 0` — если `disable_tofu_in_production = true`, должно быть 0
 - Clock skew: `abs(time() - shamir_last_observed_time) > 5` — manual `revokeAllTickets` recommended
 
@@ -707,10 +673,10 @@ run of the real crypto code, not hand-computed.
 integration suites (`tests/` dirs). The list below is the intended coverage;
 individual entries exist as dedicated integration tests where applicable:
 - Full TCP+TLS auth round-trip
-- Full WS native auth + resume
-- Browser path (binding_mode=0x02) auth + resume в same tier
-- Cross-transport same-tier resumption (TCP↔WS)
-- Anti-downgrade resumption rejection
+- Full WS native auth + reconnect
+- Browser path (binding_mode=0x02) auth + reconnect
+- Reconnect между TCP+TLS и native WS
+- Отказ в reconnect при другом `binding_mode` или Origin
 - Bootstrap: **✅ DONE** for `file:<path>` mode — token TTL (24h boot-time
   sweep) and file/record cleanup on first successful login are covered by
   `crates/server/shamir-server/tests/bootstrap_token_lifecycle_e2e.rs` (e2e) plus
@@ -741,7 +707,7 @@ NOT yet implemented in `shamir-connect`/`shamir-server` — `proptest` is curren
 a dev-dependency only of `shamir-tx`. Adding them is bounded scope (each is one
 proptest strategy) but out of scope for the test-vector task that produced this
 status update. Tracked as follow-up.
-- Anti-downgrade invariants: random ticket params + random session params, assert downgrade always rejected
+- Anti-downgrade invariants: random session bindings, assert смена `binding_mode` always rejected
 - Family isolation: random multi-device scenarios, assert no cross-family interference
 - AAD tampering: random byte mutations always rejected by GCM
 
@@ -764,7 +730,6 @@ Coverage that DOES exist today: RFC test vectors for the primitives
 handshake flows (§11.2).
 
 11.8. **Power-fail testing** для durability — 🔵 **ROADMAP.**
-- Resume → kill -9 server во время fsync → restart → assert ticket cannot replay
 - Test на target storage backend (SQLite/sled/redb/fjall)
 
 **Why deferred:** this requires a subprocess-kill harness (spawn a real server
@@ -875,7 +840,7 @@ Schemas очевидны из имени; semantic см. в AUTH_PROTOCOL §12, 
 
 - **AUTH_PROTOCOL.md** — нормативный протокол
 - **SECURITY_MODEL.md** — adversary model + threat coverage
-- **SESSION_RESUMPTION.md** — ticket protocol
+- **SESSION_RESUMPTION.md** — активация, подписанные запросы, переподключение
 - **TRANSPORT_TCP.md / TRANSPORT_WS.md** — transport bindings
 - **ADMIN_UI_HOSTING.md** — removal notice: no HTTP admin UI (observability listener and native clients instead)
 - **CLIENT_BROWSER.md** — browser SDK

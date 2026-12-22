@@ -126,5 +126,5 @@ The server sends a Ping with an opaque 8-byte payload every 30 seconds. A Pong c
 - Origin missing на browser endpoint → 400 (browsers всегда шлют Origin)
 - Origin mismatch → 403
 - Heartbeat dead detection
-- Resumption: tcp↔ws same-tier works; ws_browser → ws_native cannot resume (this is not a downgrade); tls_exporter → browser endpoint cannot resume (downgrade is blocked)
+- Reconnect: tcp+tls ↔ native ws works; browser ↔ native is refused; another Origin is refused
 - Audit event содержит `transport: "ws"`
