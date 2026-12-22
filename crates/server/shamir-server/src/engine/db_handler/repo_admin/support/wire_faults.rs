@@ -72,7 +72,9 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "cursor_with_version_not_supported"
         | "unsupported_field"
         | "experimental_feature_disabled"
-        | "online_export_unsupported" => WireFaultCode::UnsupportedOperation,
+        | "online_export_unsupported"
+        | "nested_path_transform_not_supported"
+        | "self_referential_cascade_not_supported" => WireFaultCode::UnsupportedOperation,
         "cursor_temporal_not_supported" => WireFaultCode::CursorTemporalNotSupported,
         "internal"
         | "internal_error"
@@ -153,9 +155,9 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         "unknown_repo" => WireFaultCode::UnknownRepo,
         "unknown_table" | "table_not_found" => WireFaultCode::UnknownTable,
         "cursor_not_found" => WireFaultCode::CursorNotFound,
-        "not_found" => WireFaultCode::NotFound,
+        "not_found" | "index_not_found" => WireFaultCode::NotFound,
         "exists" | "already_exists" => WireFaultCode::AlreadyExists,
-        "still_referenced" => WireFaultCode::StillReferenced,
+        "still_referenced" | "drop_refused_bound" => WireFaultCode::StillReferenced,
         // Schema rule refusals and the DDL refusals an index resolves.
         "missing_required" => WireFaultCode::MissingRequired,
         "type_mismatch" => WireFaultCode::TypeMismatch,

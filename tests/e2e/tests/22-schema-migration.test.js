@@ -339,8 +339,9 @@ module.exports = async function (ctx) {
     assertEq(BigInt(flight.ordinal), 1n, 'in-flight ordinal');
     assertEq(flight.status, 'in_doubt', 'in-flight status');
     assertEq(BigInt(flight.operationIndex), 0n, 'in-flight operation index');
-    assert(String(flight.inDoubtReason).includes('postcondition'),
-      `evidence names the failed postcondition: ${flight.inDoubtReason}`);
+    // The evidence text stays in the server's journal: the wire carries a
+    // fault code (the postcondition failure is the refusal code above).
+    assertEq(flight.inDoubtReason, 'internal', 'the recorded evidence is reported');
     assert(Array.isArray(indoubtSt.applied) && indoubtSt.applied.length === 0,
       'nothing was applied');
 

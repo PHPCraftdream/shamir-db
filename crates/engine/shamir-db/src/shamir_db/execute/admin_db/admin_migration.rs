@@ -109,10 +109,13 @@ impl ShamirAdminExecutor {
         let dst_factory = match op.dst_engine.as_str() {
             "in_memory" => BoxRepoFactory::in_memory(),
             engine => {
-                return Err(err(format!(
-                    "Migration dst_engine '{}' not yet supported. Supported: in_memory",
-                    engine
-                )))
+                return Err(err_code(
+                    "unsupported_operation",
+                    format!(
+                        "Migration dst_engine '{}' not yet supported. Supported: in_memory",
+                        engine
+                    ),
+                ))
             }
         };
         // Resolve the registered source and reject a destination name collision

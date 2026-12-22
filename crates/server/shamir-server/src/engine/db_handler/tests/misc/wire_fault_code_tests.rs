@@ -331,6 +331,16 @@ const ALIASES: &[(&str, WireFaultCode)] = &[
     ),
     // M1.2 legacy labels that fold onto existing codes (never InvalidRequest).
     ("already_exists", WireFaultCode::AlreadyExists),
+    ("index_not_found", WireFaultCode::NotFound),
+    ("drop_refused_bound", WireFaultCode::StillReferenced),
+    (
+        "nested_path_transform_not_supported",
+        WireFaultCode::UnsupportedOperation,
+    ),
+    (
+        "self_referential_cascade_not_supported",
+        WireFaultCode::UnsupportedOperation,
+    ),
     ("table_not_found", WireFaultCode::UnknownTable),
     ("export_scope_denied", WireFaultCode::AccessDenied),
     ("online_export_invalid_scope", WireFaultCode::Validation),

@@ -91,6 +91,13 @@ async fn prevalidate_subscriptions(
             "access denied",
         )));
     }
+    // As for every other op: an absent database is not an absent table.
+    if db.get_db(db_name).is_none() {
+        return Some(Box::new(crate::db_handler::db_error_response(
+            "unknown_db",
+            "database not found",
+        )));
+    }
     if BatchTreeVisitor::new(&batch.queries)
         .any(|visit| visit.depth > 0 && matches!(&visit.entry.op, BatchOp::Subscribe(_)))
     {

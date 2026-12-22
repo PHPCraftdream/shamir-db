@@ -59,11 +59,11 @@ What it does:
 1. Creates a tempdir + a minimal `server.ktav` config (TCP+TLS, fast Argon2id).
 2. Spawns `shamir-server` with `--bootstrap-password admin` against the tempdir.
 3. Waits for the listener to bind (parses tracing log line).
-4. Connects via `ShamirClient.connect(...)` — full SCRAM handshake,
-   TOFU pin capture.
-5. Exercises: `ping` → `create_db` → `create_repo` + `create_table` →
-   `set` + `from` (single batch).
-6. Closes the client, kills the server, cleans the tempdir.
+4. Runs every `tests/*.test.js` in its own process, each with its own
+   `ShamirClient.connect(...)` — full SCRAM handshake, TOFU pin capture.
+   A file that ends its process or hangs counts as a failure; the files
+   after it still run and the summary is printed.
+5. Kills the server, cleans the tempdir.
 
 ## What this proves
 

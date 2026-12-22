@@ -1,7 +1,8 @@
 /**
  * Public shape of engine-generated admin results. A map payload arrives as a
  * nameless array in declaration order (`admin_payload_record`, execute/core/
- * helpers.rs); typed replies arrive as `{typedReply: id, ...}`.
+ * helpers.rs); typed replies arrive as `{typedReply: id, ...}`. Both are named
+ * as the server's records spell them.
  *
  * PLATFORM-AGNOSTIC.
  */
@@ -110,17 +111,31 @@ function dictionaryRecord(record: Rec, request: Rec): Rec {
   };
 }
 
+/** Ops whose reply names its table after the op; a receipt calls it `table`. */
+const TABLE_OPS = [
+  'describe_table', 'get_table_schema', 'set_table_schema', 'add_schema_rule', 'remove_schema_rule',
+  'set_buffer_config', 'alter_buffer_config',
+] as const;
+
+function underOpName(body: Rec, request: Rec): Rec {
+  const op = TABLE_OPS.find((name) => request[name] !== undefined);
+  if (op === undefined) return body;
+  const { table, ...rest } = body;
+  return { [op]: table ?? request[op], ...rest };
+}
+
 /** The named form of a typed reply; ids with their own consumer stay typed. */
 export function typedRecord(record: Rec, request: Rec): Rec {
   const { typedReply: id, ...body } = record;
   switch (id) {
     case 11:
     case 12:
-    case 25:
     case 27:
       return body;
+    case 25:
+      return underOpName(body, request);
     case 13:
-      return { indexes: body['indexes'] };
+      return { indexes: body['indexes'], table: request['table'], repo: request['repo'] ?? 'main' };
     case 15:
       return body['payload'] as Rec;
     case 16:
@@ -133,11 +148,12 @@ export function typedRecord(record: Rec, request: Rec): Rec {
       return body['payload'] as Rec;
     case 18: {
       const { schemaTag: _tag, ...rest } = body;
-      return Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== null));
+      const present = Object.entries(rest).filter(([, value]) => value !== null);
+      return underOpName(Object.fromEntries(present), request);
     }
     case 20: {
       const { op_kind: _kind, ...rest } = body;
-      return rest;
+      return underOpName(rest, request);
     }
     case 21:
       return dictionaryRecord(record, request);
