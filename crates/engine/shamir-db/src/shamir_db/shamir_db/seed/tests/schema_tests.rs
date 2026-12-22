@@ -131,10 +131,11 @@ async fn repeated_schema_preparation_keeps_one_binding() {
     drop(writer);
 
     let second = image(&backing);
-    SeedImageWriter::resume(second.clone(), receipt, tables)
+    let resumed = SeedImageWriter::resume(second.clone(), receipt, tables)
         .await
         .unwrap()
         .expect("resumable");
+    drop(resumed);
     ShamirDb::init_memory()
         .await
         .unwrap()
