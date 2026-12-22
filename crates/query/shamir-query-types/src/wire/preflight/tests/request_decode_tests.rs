@@ -113,6 +113,8 @@ fn variant_name(req: &DbRequest) -> &'static str {
         DbRequest::RevokeAuthKey { .. } => "RevokeAuthKey",
         DbRequest::Logout { .. } => "Logout",
         DbRequest::KickSessions { .. } => "KickSessions",
+        DbRequest::OpenRestSession { .. } => "OpenRestSession",
+        DbRequest::IssueRestNonces { .. } => "IssueRestNonces",
     }
 }
 
@@ -342,6 +344,18 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
                 hmac: Some("00".into()),
             },
         ),
+        (
+            "OpenRestSession",
+            34,
+            DbRequest::OpenRestSession {
+                authority: "db.example.com:8443".into(),
+            },
+        ),
+        (
+            "IssueRestNonces",
+            35,
+            DbRequest::IssueRestNonces { count: 4 },
+        ),
     ]
 }
 
@@ -350,9 +364,9 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn decode_db_request_parity_all_25_variants_named_and_numeric() {
+fn decode_db_request_parity_all_27_variants_named_and_numeric() {
     let table = samples();
-    assert_eq!(table.len(), 25, "DbRequest must keep 25 variants");
+    assert_eq!(table.len(), 27, "DbRequest must keep 27 variants");
 
     let mut failures: Vec<String> = Vec::new();
 

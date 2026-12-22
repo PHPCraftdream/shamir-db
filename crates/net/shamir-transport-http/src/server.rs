@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::RestServerConfig;
 use crate::dispatch::{
-    RestDispatchError, RestDispatcher, RestRequestPresentation, RestSessionVerifier,
-    RestVerifyError,
+    RestConnectionGate, RestDispatchError, RestDispatcher, RestHeld, RestRequestHead,
+    RestSessionVerifier, RestVerifyError,
 };
 use crate::framing::{read_body, read_head, BodyReadError, HeadReadError, RequestHead};
 use crate::route::{resolve_route, Route, RouteError};
@@ -79,6 +79,8 @@ pub(crate) enum RestStatus {
     PayloadTooLarge,
     /// `415 Unsupported Media Type`.
     UnsupportedMediaType,
+    /// `429 Too Many Requests`.
+    TooManyRequests,
     /// `431 Request Header Fields Too Large`.
     RequestHeaderFieldsTooLarge,
     /// `500 Internal Server Error`.
@@ -101,6 +103,7 @@ impl RestStatus {
             Self::LengthRequired => 411,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
+            Self::TooManyRequests => 429,
             Self::RequestHeaderFieldsTooLarge => 431,
             Self::InternalServerError => 500,
             Self::ServiceUnavailable => 503,
@@ -120,6 +123,7 @@ impl RestStatus {
             Self::LengthRequired => "Length Required",
             Self::PayloadTooLarge => "Payload Too Large",
             Self::UnsupportedMediaType => "Unsupported Media Type",
+            Self::TooManyRequests => "Too Many Requests",
             Self::RequestHeaderFieldsTooLarge => "Request Header Fields Too Large",
             Self::InternalServerError => "Internal Server Error",
             Self::ServiceUnavailable => "Service Unavailable",
@@ -132,6 +136,8 @@ struct RestResponse {
     status: RestStatus,
     allow: Option<&'static str>,
     body: Vec<u8>,
+    /// Released after the response is written.
+    retain: Vec<RestHeld>,
 }
 
 impl RestResponse {
@@ -141,20 +147,24 @@ impl RestResponse {
             status,
             allow: None,
             body: Vec::new(),
+            retain: Vec::new(),
         }
     }
 }
 
 /// Accept TLS connections and serve REST requests until `shutdown` fires.
 ///
-/// Connections accepted before shutdown are drained (up to the configured
-/// connection drain timeout) before returning.
+/// Every connection passes `gate` before its TLS handshake. On shutdown,
+/// connections still receiving a request are closed; requests already
+/// dispatched are drained (up to the configured connection drain timeout).
+/// Every connection task is joined before this returns.
 pub async fn serve(
     listener: TcpListener,
     base_tls_config: Arc<rustls::ServerConfig>,
     config: Arc<RestServerConfig>,
     verifier: Arc<dyn RestSessionVerifier>,
     dispatcher: Arc<dyn RestDispatcher>,
+    gate: Arc<dyn RestConnectionGate>,
     shutdown: CancellationToken,
 ) -> Result<(), RestServeError> {
     let tls_config = tls13_http_config(&base_tls_config)?;
@@ -170,26 +180,37 @@ pub async fn serve(
             }
             accepted = listener.accept() => {
                 match accepted {
-                    Ok((tcp, _)) => {
+                    Ok((tcp, peer)) => {
                         backoff = Duration::from_millis(10);
+                        // A refused socket is closed before any TLS work.
+                        let Some(slot) = gate.admit(peer.ip()) else {
+                            continue;
+                        };
                         let acceptor = acceptor.clone();
                         let config = Arc::clone(&config);
                         let verifier = Arc::clone(&verifier);
                         let dispatcher = Arc::clone(&dispatcher);
                         let shutdown = shutdown.clone();
                         tasks.spawn(async move {
-                            let handshake = tokio::time::timeout(
-                                config.limits().tls_handshake_timeout,
-                                acceptor.accept(tcp),
-                            )
-                            .await;
+                            let _slot = slot;
+                            let handshake = tokio::select! {
+                                _ = shutdown.cancelled() => return,
+                                handshake = tokio::time::timeout(
+                                    config.limits().tls_handshake_timeout,
+                                    acceptor.accept(tcp),
+                                ) => handshake,
+                            };
                             let Ok(Ok(stream)) = handshake else {
                                 return;
                             };
-                            tokio::select! {
-                                _ = shutdown.cancelled() => {}
-                                _ = handle_connection(stream, &config, verifier.as_ref(), dispatcher.as_ref()) => {}
-                            }
+                            handle_connection(
+                                stream,
+                                &config,
+                                verifier.as_ref(),
+                                dispatcher.as_ref(),
+                                &shutdown,
+                            )
+                            .await;
                         });
                     }
                     Err(error) => {
@@ -252,34 +273,40 @@ async fn handle_connection<S>(
     config: &RestServerConfig,
     verifier: &dyn RestSessionVerifier,
     dispatcher: &dyn RestDispatcher,
+    shutdown: &CancellationToken,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    if let Some(response) = process_request(&mut stream, config, verifier, dispatcher).await {
+    if let Some(response) =
+        process_request(&mut stream, config, verifier, dispatcher, shutdown).await
+    {
         write_response(&mut stream, config, response).await;
     }
 }
 
 /// Read, route and dispatch a single request; `None` means no response is
-/// sent (e.g. I/O failure).
+/// sent (I/O failure, or shutdown before the request was complete).
 async fn process_request<S>(
     stream: &mut S,
     config: &RestServerConfig,
     verifier: &dyn RestSessionVerifier,
     dispatcher: &dyn RestDispatcher,
+    shutdown: &CancellationToken,
 ) -> Option<RestResponse>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let limits = config.limits();
-    let head = match read_head(
-        stream,
-        limits.max_head_bytes,
-        limits.max_headers,
-        limits.head_timeout,
-    )
-    .await
-    {
+    let read = tokio::select! {
+        _ = shutdown.cancelled() => return None,
+        read = read_head(
+            stream,
+            limits.max_head_bytes,
+            limits.max_headers,
+            limits.head_timeout,
+        ) => read,
+    };
+    let head = match read {
         Ok(read) => read,
         Err(HeadReadError::Io) => return None,
         Err(HeadReadError::Timeout) => {
@@ -322,7 +349,8 @@ where
             Some(RestResponse::empty(RestStatus::Ok))
         }
         Route::Request => {
-            handle_request(stream, config, verifier, dispatcher, head, leftover).await
+            let request = (head, leftover);
+            handle_request(stream, config, verifier, dispatcher, shutdown, request).await
         }
     }
 }
@@ -333,8 +361,8 @@ async fn handle_request<S>(
     config: &RestServerConfig,
     verifier: &dyn RestSessionVerifier,
     dispatcher: &dyn RestDispatcher,
-    head: RequestHead,
-    leftover: Vec<u8>,
+    shutdown: &CancellationToken,
+    (head, leftover): (RequestHead, Vec<u8>),
 ) -> Option<RestResponse>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -396,15 +424,38 @@ where
         Err(_) => return bad_request(),
     };
 
-    let body = match read_body(
-        stream,
-        leftover,
+    let now_ns = match UnixNanos::try_now() {
+        Ok(now) => now.as_u64(),
+        Err(_) => return Some(RestResponse::empty(RestStatus::InternalServerError)),
+    };
+    let request = RestRequestHead {
+        handle,
+        nonce,
+        proof,
+        request_id,
+        method: head.method().to_owned(),
+        path: head.target().to_owned(),
+        authority: config.authority().to_owned(),
+        audience: config.audience().to_owned(),
+        content_type: REST_CONTENT_TYPE.to_owned(),
         body_len,
-        limits.max_body_bytes,
-        limits.body_timeout,
-    )
-    .await
-    {
+    };
+    let pending = match verifier.admit(request, now_ns) {
+        Ok(pending) => pending,
+        Err(error) => return Some(refusal(error)),
+    };
+
+    let read = tokio::select! {
+        _ = shutdown.cancelled() => return None,
+        read = read_body(
+            stream,
+            leftover,
+            body_len,
+            limits.max_body_bytes,
+            limits.body_timeout,
+        ) => read,
+    };
+    let body = match read {
         Ok(body) => body,
         Err(BodyReadError::Io) => return None,
         Err(BodyReadError::Incomplete) => return bad_request(),
@@ -420,42 +471,34 @@ where
         Ok(now) => now.as_u64(),
         Err(_) => return Some(RestResponse::empty(RestStatus::InternalServerError)),
     };
-
-    let presentation = RestRequestPresentation {
-        handle,
-        nonce,
-        proof,
-        request_id,
-        method: head.method().to_owned(),
-        path: head.target().to_owned(),
-        authority: config.authority().to_owned(),
-        audience: config.audience().to_owned(),
-        content_type: REST_CONTENT_TYPE.to_owned(),
-        body_sha256: sha256(&body),
-        body_len: body.len(),
-    };
-
-    let session = match verifier.verify(presentation, now_ns).await {
+    let session = match pending.verify(sha256(&body), now_ns) {
         Ok(session) => session,
-        Err(RestVerifyError::Unauthorized) => {
-            return Some(RestResponse::empty(RestStatus::Unauthorized));
-        }
-        Err(RestVerifyError::Capacity | RestVerifyError::Unavailable) => {
-            return Some(RestResponse::empty(RestStatus::ServiceUnavailable));
-        }
+        Err(error) => return Some(refusal(error)),
     };
 
-    let response = match dispatcher.dispatch(&session, request_id, &body).await {
+    let mut response = match dispatcher.dispatch(&session, request_id, &body).await {
         Ok(reply) => RestResponse {
             status: RestStatus::Ok,
             allow: None,
-            body: reply,
+            body: reply.body,
+            retain: reply.retain.into_iter().collect(),
         },
         Err(RestDispatchError::Unsupported(_)) => RestResponse::empty(RestStatus::Forbidden),
         Err(RestDispatchError::InvalidRequest) => RestResponse::empty(RestStatus::BadRequest),
         Err(RestDispatchError::Internal) => RestResponse::empty(RestStatus::InternalServerError),
     };
+    // The in-flight slot is the request's until the response is written.
+    response.retain.push(Box::new(session));
     Some(response)
+}
+
+/// The response of a refused verification.
+fn refusal(error: RestVerifyError) -> RestResponse {
+    RestResponse::empty(match error {
+        RestVerifyError::Unauthorized => RestStatus::Unauthorized,
+        RestVerifyError::RateLimited => RestStatus::TooManyRequests,
+        RestVerifyError::Capacity | RestVerifyError::Unavailable => RestStatus::ServiceUnavailable,
+    })
 }
 
 /// Fetch a header as UTF-8; missing yields 401, malformed yields 400.
@@ -480,9 +523,15 @@ async fn write_response<S: AsyncRead + AsyncWrite + Unpin>(
     config: &RestServerConfig,
     response: RestResponse,
 ) {
-    let code = response.status.code();
-    let reason = response.status.reason();
-    let len = response.body.len();
+    let RestResponse {
+        status,
+        allow,
+        body,
+        retain,
+    } = response;
+    let code = status.code();
+    let reason = status.reason();
+    let len = body.len();
     let mut bytes = Vec::with_capacity(256 + len);
     bytes.extend_from_slice(format!("HTTP/1.1 {code} {reason}\r\n").as_bytes());
     bytes.extend_from_slice(b"Content-Type: application/msgpack\r\n");
@@ -491,21 +540,20 @@ async fn write_response<S: AsyncRead + AsyncWrite + Unpin>(
     bytes.extend_from_slice(b"X-Content-Type-Options: nosniff\r\n");
     bytes.extend_from_slice(b"Strict-Transport-Security: max-age=31536000\r\n");
     bytes.extend_from_slice(b"Connection: close\r\n");
-    if let Some(allow) = response.allow {
+    if let Some(allow) = allow {
         bytes.extend_from_slice(format!("Allow: {allow}\r\n").as_bytes());
     }
     bytes.extend_from_slice(b"\r\n");
-    bytes.extend_from_slice(&response.body);
+    bytes.extend_from_slice(&body);
 
     let write = async {
         stream.write_all(&bytes).await?;
         stream.flush().await?;
         stream.shutdown().await
     };
-    if !matches!(
-        tokio::time::timeout(config.limits().write_timeout, write).await,
-        Ok(Ok(()))
-    ) {
+    let written = tokio::time::timeout(config.limits().write_timeout, write).await;
+    drop(retain);
+    if !matches!(written, Ok(Ok(()))) {
         return;
     }
     let _ = tokio::time::timeout(LINGER_TIMEOUT, drain_bounded(stream, LINGER_DISCARD_LIMIT)).await;

@@ -406,6 +406,8 @@ from the opaque session handle.
 - `RestConfigError` — invalid REST client/transport configuration; not
   retryable.
 - `RestNonceReuseError` — a one-use REST request nonce was reused.
+- `RestNotSentError` — the request never left (for example, the listener's
+  certificate is not the pinned one); nothing can have been applied.
 - `RestHttpError` — non-200 REST status; `.status`, `.code`, and `.retryable`
   which is `true` **only for 408/503**.
 - `RestUnknownOutcomeError` — the request was sent but the outcome could not be
@@ -441,11 +443,32 @@ audience.
   `rest:<authority>`, non-32-byte generation nonce, missing fetch) throw
   `RestConfigError`.
 
-The current client takes **caller-supplied `RestSessionMaterial`**
+### `openRestSession` (the usual way)
+
+A server with `security.rest_listener` enabled opens a REST session over an
+authenticated connection:
+
+```ts
+const rest = await client.openRestSession('db.example.com:7443');
+await rest.ping();
+const reply = await rest.execute('my_app', batch.build()); // as client.execute
+```
+
+- Every request takes a one-use nonce over `client`, so the session lives as
+  long as that connection.
+- In Node the listener's certificate is pinned to the one the server names over
+  the connection; `options.fetch` replaces that (a TLS-terminating proxy). The
+  browser entry uses `globalThis.fetch`; the server sends no CORS headers, so it
+  works only from a page whose origin is the REST authority.
+- Transactions, cursors, subscriptions, replication and credential
+  administration are refused (`RestHttpError`, status 403).
+
+### `RestClient` (caller-supplied material)
+
+`RestClient` takes **caller-supplied `RestSessionMaterial`**
 (`handle`, `generation`, `generationNonce`, `audience`, `authority`, `holder`)
 and a **one-use `requestNonce` per request** (raw 32 bytes or canonical
-base64url string). Server-side control-channel nonce issuance is **not** part
-of this package.
+base64url string) issued by the server over the connection.
 
 ```ts
 import { RestClient } from '@shamir/client';

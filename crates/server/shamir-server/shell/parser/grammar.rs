@@ -175,6 +175,11 @@ pub(super) enum Command {
         #[command(subcommand)]
         action: RightsCommand,
     },
+    /// The HTTPS REST session of this login.
+    Rest {
+        #[command(subcommand)]
+        action: RestCli,
+    },
     /// Authentication-key administration (list, enroll, revoke).
     Key {
         #[command(subcommand)]
@@ -430,6 +435,25 @@ pub(super) enum KeyCli {
     },
 }
 
+/// `rest` grammar: every command opens a REST session for `--authority`, the
+/// `host[:port]` of the server's REST listener.
+#[derive(clap::Subcommand)]
+pub(super) enum RestCli {
+    /// Ping the REST listener.
+    Ping {
+        #[arg(long, value_name = "HOST:PORT")]
+        authority: String,
+    },
+    /// Count the rows of a table with one stateless REST request.
+    Count {
+        database: String,
+        repo: String,
+        table: String,
+        #[arg(long, value_name = "HOST:PORT")]
+        authority: String,
+    },
+}
+
 /// `password` grammar.
 #[derive(clap::Subcommand)]
 pub(super) enum PasswordCli {
@@ -542,6 +566,10 @@ pub(super) fn command_id(command: &Command) -> &'static str {
         Command::Password {
             action: PasswordCli::Change { .. },
         } => "password change",
+        Command::Rest { action } => match action {
+            RestCli::Ping { .. } => "rest ping",
+            RestCli::Count { .. } => "rest count",
+        },
         Command::Key { action } => match action {
             KeyCli::List { .. } => "key list",
             KeyCli::Enroll { .. } => "key enroll",

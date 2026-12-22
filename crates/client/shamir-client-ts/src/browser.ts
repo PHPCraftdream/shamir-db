@@ -105,6 +105,7 @@ export {
   RestConfigError,
   RestNonceReuseError,
   RestHttpError,
+  RestNotSentError,
   RestUnknownOutcomeError,
   isRetryableCode,
   isVersionConflict,

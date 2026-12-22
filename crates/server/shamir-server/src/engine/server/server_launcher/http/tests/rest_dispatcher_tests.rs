@@ -3,10 +3,17 @@
 use std::sync::Arc;
 
 use shamir_collections::TMap;
-use shamir_connect::common::handle::SessionIdentity;
+use shamir_connect::common::credential::HolderSigner;
+use shamir_connect::common::crypto::Ed25519Keypair;
+use shamir_connect::common::transcript::SessionBindingProfile;
+use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::{HandlerFuture, RequestHandler};
-use shamir_connect::server::session::Session;
+use shamir_connect::server::family::snapshot::NewFamily;
+use shamir_connect::server::family::store::SessionFamilyStore;
+use shamir_connect::server::session::{Session, SessionPermissions};
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::ddl::auth::{create_user, grant_role};
 use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource};
@@ -18,8 +25,6 @@ use shamir_transport_http::{
 };
 
 use super::super::RestDispatcherImpl;
-
-const AUDIENCE: &str = "rest:localhost:8443";
 
 /// Handler stub: any dispatched request yields the fixed reply.
 struct StubHandler;
@@ -38,55 +43,45 @@ impl RequestHandler for StubHandler {
 struct Fixture {
     dispatcher: RestDispatcherImpl,
     session: VerifiedRestSession,
-    _dir: tempfile::TempDir,
 }
 
 fn build() -> Fixture {
-    let dir = tempfile::TempDir::new().expect("tempdir");
-    let user_dir = Arc::new(
-        crate::user_directory::FjallUserDirectory::open(dir.path().join("users"))
-            .expect("open user dir"),
-    );
-    user_dir
-        .insert_with_scope("alice".to_string(), test_user_record(), None)
-        .expect("insert user");
-    let mut state = None;
-    for (_, candidate) in user_dir.list_all().expect("list users") {
-        if candidate.username == "alice" {
-            state = Some(candidate);
-        }
-    }
-    let state = state.expect("alice in directory");
+    let families = SessionFamilyStore::new();
+    let holder = HolderSigner::Ed25519(Ed25519Keypair::from_seed(&[0x41; 32]));
+    let opened = families
+        .open_family(
+            NewFamily {
+                user_id: [0x02; 16],
+                credential_id: String::new(),
+                credential_epoch: 1,
+                audience: "shamir-db".to_owned(),
+                origin: None,
+                binding: SessionBindingProfile::new(
+                    "tcp".to_owned(),
+                    TransportKind::Tcp,
+                    BindingMode::TlsExporter,
+                    [0; 32],
+                ),
+                holder: holder.verifying(),
+            },
+            1,
+        )
+        .expect("open family");
     let session = VerifiedRestSession {
-        internal_identity: SessionIdentity::from_bytes([1u8; 32]),
-        user_id: state.user_id,
-        credential_id: String::new(),
-        audience: AUDIENCE.to_owned(),
+        session: Arc::new(Session::new(
+            [0x02; 16],
+            "alice".to_owned(),
+            SessionPermissions::new(false, false, Vec::new()),
+            TransportKind::Tcp,
+            BindingMode::TlsExporter,
+            [0; 32],
+            1,
+        )),
+        admission: families.admit(&opened.handle, 1).expect("admit"),
     };
-    let dispatcher = RestDispatcherImpl::new(Arc::new(StubHandler), Arc::clone(&user_dir));
     Fixture {
-        dispatcher,
+        dispatcher: RestDispatcherImpl::new(Arc::new(StubHandler)),
         session,
-        _dir: dir,
-    }
-}
-
-fn test_user_record() -> shamir_connect::server::user_record::UserRecord {
-    let kdf = shamir_connect::common::kdf_params::KdfParams {
-        memory_kb: 19_456,
-        time: 2,
-        parallelism: 1,
-        argon2_version: 0x13,
-    };
-    let derived =
-        shamir_connect::common::scram::DerivedKeys::derive(b"correct horse", &[0x42u8; 16], &kdf)
-            .expect("derive scram keys");
-    shamir_connect::server::user_record::UserRecord {
-        salt: [0x42u8; 16],
-        stored_key: derived.stored_key,
-        server_key: derived.server_key,
-        kdf_params: kdf,
-        tickets_invalid_before_ns: 0,
     }
 }
 
@@ -105,10 +100,23 @@ fn dispatch(fixture: &Fixture, body: &[u8]) -> Result<Vec<u8>, RestDispatchError
         7,
         body,
     ))
+    .map(|reply| reply.body)
 }
 
 fn encode(request: &DbRequest) -> Vec<u8> {
     wire_encode(request).expect("encode request")
+}
+
+fn execute(batch: BatchRequest) -> Vec<u8> {
+    encode(&DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: "default".into(),
+        batch,
+    })
+}
+
+fn refused(operation: RestUnsupportedOperation) -> Result<Vec<u8>, RestDispatchError> {
+    Err(RestDispatchError::Unsupported(operation))
 }
 
 fn subscribe_batch() -> BatchRequest {
@@ -153,6 +161,17 @@ fn subscribe_batch() -> BatchRequest {
     }
 }
 
+/// `op` two containers deep.
+fn nested(op: BatchOp) -> BatchRequest {
+    let mut inner = Batch::new();
+    inner.op("inner", op);
+    let mut middle = Batch::new();
+    middle.sub_batch_no_bind("middle", inner.try_build().expect("inner"));
+    let mut outer = Batch::new();
+    outer.sub_batch_no_bind("outer", middle.try_build().expect("middle"));
+    outer.try_build().expect("outer")
+}
+
 #[test]
 fn ping_dispatches_to_the_handler() {
     let fixture = build();
@@ -163,29 +182,52 @@ fn ping_dispatches_to_the_handler() {
 }
 
 #[test]
-fn auth_key_administration_is_unsupported() {
+fn credential_and_session_administration_is_unsupported() {
     let fixture = build();
-    assert_eq!(
-        dispatch(
-            &fixture,
-            &encode(&DbRequest::ListAuthKeys { for_user: None })
-        ),
-        Err(RestDispatchError::Unsupported(
-            RestUnsupportedOperation::CredentialAdministration
-        ))
-    );
-    assert_eq!(
-        dispatch(
-            &fixture,
-            &encode(&DbRequest::RevokeAuthKey {
-                for_user: None,
-                kid: "k".into(),
-            })
-        ),
-        Err(RestDispatchError::Unsupported(
-            RestUnsupportedOperation::CredentialAdministration
-        ))
-    );
+    for request in [
+        DbRequest::ListAuthKeys { for_user: None },
+        DbRequest::RevokeAuthKey {
+            for_user: None,
+            kid: "k".into(),
+        },
+        DbRequest::OpenRestSession {
+            authority: "localhost:8443".into(),
+        },
+        DbRequest::IssueRestNonces { count: 1 },
+        DbRequest::Logout {
+            other_sessions: false,
+        },
+        DbRequest::KickSessions {
+            user: "bob".into(),
+            session: None,
+            hmac: Some("00".into()),
+        },
+    ] {
+        assert_eq!(
+            dispatch(&fixture, &encode(&request)),
+            refused(RestUnsupportedOperation::CredentialAdministration),
+            "{request:?}"
+        );
+    }
+}
+
+#[test]
+fn user_administration_nested_in_a_batch_is_unsupported() {
+    let fixture = build();
+    let create = create_user("bob", "correct horse battery staple")
+        .hmac("00")
+        .build()
+        .expect("create_user");
+    let grant = grant_role("admin", "bob")
+        .hmac("00")
+        .build()
+        .expect("grant_role");
+    for op in [create, grant] {
+        assert_eq!(
+            dispatch(&fixture, &execute(nested(op))),
+            refused(RestUnsupportedOperation::CredentialAdministration)
+        );
+    }
 }
 
 #[test]
@@ -201,9 +243,7 @@ fn transactions_are_unsupported() {
                 isolation: None,
             })
         ),
-        Err(RestDispatchError::Unsupported(
-            RestUnsupportedOperation::Transaction
-        ))
+        refused(RestUnsupportedOperation::Transaction)
     );
 }
 
@@ -220,34 +260,7 @@ fn garbage_body_is_invalid_request() {
 fn batch_with_subscribe_op_is_unsupported() {
     let fixture = build();
     assert_eq!(
-        dispatch(
-            &fixture,
-            &encode(&DbRequest::Execute {
-                query_version: CURRENT_QUERY_LANG_VERSION,
-                db: "default".into(),
-                batch: subscribe_batch(),
-            })
-        ),
-        Err(RestDispatchError::Unsupported(
-            RestUnsupportedOperation::Subscription
-        ))
+        dispatch(&fixture, &execute(subscribe_batch())),
+        refused(RestUnsupportedOperation::Subscription)
     );
-}
-
-#[test]
-fn missing_directory_user_is_internal() {
-    let fixture = build();
-    let stranger = VerifiedRestSession {
-        internal_identity: SessionIdentity::from_bytes([2u8; 32]),
-        user_id: [0x99; 16],
-        credential_id: String::new(),
-        audience: AUDIENCE.to_owned(),
-    };
-    let result = block_on(RestDispatcher::dispatch(
-        &fixture.dispatcher,
-        &stranger,
-        7,
-        &encode(&DbRequest::Ping),
-    ));
-    assert_eq!(result, Err(RestDispatchError::Internal));
 }

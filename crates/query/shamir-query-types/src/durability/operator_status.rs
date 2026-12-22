@@ -1,4 +1,5 @@
-//! Operator status snapshot carried by [`DbResponse::Status`](crate::wire::DbResponse::Status).
+//! The operator state snapshot ([`crate::wire::DbResponse::Status`]):
+//! boot stamp, replication role and per-repository durability / WAL state.
 
 use serde::{Deserialize, Serialize};
 
@@ -116,7 +117,7 @@ pub struct StatusRepository {
     pub wal: StatusWal,
 }
 
-/// Operator state snapshot ([`DbResponse::Status`](crate::wire::DbResponse::Status)). Built from the
+/// Operator state snapshot ([`crate::wire::DbResponse::Status`]). Built from the
 /// launcher's boot capture (server version, on-disk format epoch, boot
 /// stamp outcome, configured node id, configured role), the replication
 /// owner's process-global observations, each open repository's live

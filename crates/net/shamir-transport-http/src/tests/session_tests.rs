@@ -3,12 +3,17 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Notify;
 
 use shamir_connect::common::credential::{HolderProof, HolderSigner};
 use shamir_connect::common::crypto::{sha256, Ed25519Keypair};
 use shamir_connect::common::handle::{SessionHandle, SessionIdentity};
 use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::{BindingMode, TransportKind};
+use shamir_connect::server::family::cell::AdmissionPermit;
 use shamir_connect::server::family::snapshot::{NewFamily, OpenedFamily};
 use shamir_connect::server::family::store::SessionFamilyStore;
 use shamir_connect::server::rest_nonce::layout::{
@@ -16,16 +21,20 @@ use shamir_connect::server::rest_nonce::layout::{
     REST_CONTENT_TYPE, REST_NONCE_TTL_NS, REST_PING_PATH, REST_REQUEST_PATH,
 };
 use shamir_connect::server::rest_nonce::nonce::RestNonce;
-use shamir_connect::server::rest_nonce::store::{RestNonceError, RestNonceStore};
+use shamir_connect::server::rest_nonce::store::{NonceClaim, RestNonceError, RestNonceStore};
 use shamir_connect::server::rest_nonce::transcript::{
     build_rest_request_proof_transcript, RestRequestProofFields,
 };
+use shamir_connect::server::session::{Session, SessionPermissions};
 
 use crate::config::{RestLimits, RestServerConfig};
-use crate::dispatch::{RestDispatcher, RestSessionVerifier, RestVerifyError};
+use crate::dispatch::{
+    RestConnectionGate, RestDispatcher, RestHeld, RestPendingRequest, RestRequestHead,
+    RestSessionVerifier, RestVerifyError, VerifiedRestSession,
+};
 use crate::tests::support::{
-    header, http_request, parse_response, send, send_and_read, spawn_server, RecordingDispatcher,
-    TestServer,
+    header, http_request, parse_response, send, send_and_read, spawn_gated_server, spawn_server,
+    RecordingDispatcher, TestServer,
 };
 
 const AUTHORITY: &str = "api.example:8443";
@@ -39,62 +48,96 @@ struct RestTestVerifier {
     nonces: Arc<RestNonceStore>,
     expected_audience: String,
     clock: Arc<AtomicU64>,
+    /// Signalled after each admission.
+    admitted: Arc<Notify>,
+}
+
+/// An admitted request: the family slot and the claimed nonce.
+struct RestTestPending {
+    families: Arc<SessionFamilyStore>,
+    clock: Arc<AtomicU64>,
+    head: RestRequestHead,
+    permit: AdmissionPermit,
+    claim: NonceClaim,
 }
 
 impl RestSessionVerifier for RestTestVerifier {
-    fn verify(
+    fn admit(
         &self,
-        request: crate::dispatch::RestRequestPresentation,
+        head: RestRequestHead,
         _now_ns: u64,
-    ) -> crate::dispatch::RestVerifyFuture<'_> {
-        Box::pin(async move {
-            let now = self.clock.load(Ordering::Acquire);
-            if request.audience != self.expected_audience {
-                return Err(RestVerifyError::Unauthorized);
-            }
-            let permit = self
-                .families
-                .admit(&request.handle, now)
-                .map_err(|_| RestVerifyError::Unauthorized)?;
-            let snapshot = permit.snapshot().clone();
-            drop(permit);
-            if snapshot.audience != request.audience {
-                return Err(RestVerifyError::Unauthorized);
-            }
-            let fields = RestRequestProofFields {
-                handle_digest: snapshot.handle_digest,
-                generation: snapshot.generation.as_u64(),
-                generation_nonce: *snapshot.generation_nonce.as_bytes(),
-                request_nonce: *request.nonce.as_bytes(),
-                audience: request.audience.clone(),
-                authority: request.authority.clone(),
-                method: request.method.clone(),
-                path: request.path.clone(),
-                content_type: request.content_type.clone(),
-                request_id: request.request_id,
-                body_sha256: request.body_sha256,
-            };
-            let transcript = build_rest_request_proof_transcript(&fields);
-            if !snapshot.holder.verify(&transcript, &request.proof) {
-                return Err(RestVerifyError::Unauthorized);
-            }
-            let live = self
-                .nonces
-                .consume(
-                    &self.families,
-                    &request.handle,
-                    &request.nonce,
-                    &request.audience,
-                    now,
-                )
-                .map_err(|_| RestVerifyError::Unauthorized)?;
-            let live_snapshot = live.snapshot();
-            Ok(crate::dispatch::VerifiedRestSession {
-                internal_identity: live_snapshot.internal_identity,
-                user_id: live_snapshot.user_id,
-                credential_id: live_snapshot.credential_id.clone(),
-                audience: live_snapshot.audience.clone(),
-            })
+    ) -> Result<Box<dyn RestPendingRequest>, RestVerifyError> {
+        let now = self.clock.load(Ordering::Acquire);
+        if head.audience != self.expected_audience {
+            return Err(RestVerifyError::Unauthorized);
+        }
+        let permit = self
+            .families
+            .admit(&head.handle, now)
+            .map_err(|_| RestVerifyError::Unauthorized)?;
+        if permit.snapshot().audience != head.audience {
+            return Err(RestVerifyError::Unauthorized);
+        }
+        let claim = self
+            .nonces
+            .claim(&permit, &head.nonce, &head.audience, now)
+            .map_err(|_| RestVerifyError::Unauthorized)?;
+        self.admitted.notify_one();
+        Ok(Box::new(RestTestPending {
+            families: Arc::clone(&self.families),
+            clock: Arc::clone(&self.clock),
+            head,
+            permit,
+            claim,
+        }))
+    }
+}
+
+impl RestPendingRequest for RestTestPending {
+    fn verify(
+        self: Box<Self>,
+        body_sha256: [u8; 32],
+        _now_ns: u64,
+    ) -> Result<VerifiedRestSession, RestVerifyError> {
+        let now = self.clock.load(Ordering::Acquire);
+        let this = *self;
+        let head = this.head;
+        let snapshot = this.permit.snapshot();
+        let fields = RestRequestProofFields {
+            handle_digest: snapshot.handle_digest,
+            generation: snapshot.generation.as_u64(),
+            generation_nonce: *snapshot.generation_nonce.as_bytes(),
+            request_nonce: *head.nonce.as_bytes(),
+            audience: head.audience.clone(),
+            authority: head.authority.clone(),
+            method: head.method.clone(),
+            path: head.path.clone(),
+            content_type: head.content_type.clone(),
+            request_id: head.request_id,
+            body_sha256,
+        };
+        let transcript = build_rest_request_proof_transcript(&fields);
+        if !snapshot.holder.verify(&transcript, &head.proof) {
+            return Err(RestVerifyError::Unauthorized);
+        }
+        this.claim
+            .consume(now)
+            .map_err(|_| RestVerifyError::Unauthorized)?;
+        if !this.families.is_live(&this.permit, now) {
+            return Err(RestVerifyError::Unauthorized);
+        }
+        let session = Arc::new(Session::new(
+            snapshot.user_id,
+            "rest".to_owned(),
+            SessionPermissions::new(false, false, Vec::new()),
+            TransportKind::Tcp,
+            BindingMode::TlsExporter,
+            [0; 32],
+            snapshot.created_at_ns,
+        ));
+        Ok(VerifiedRestSession {
+            session,
+            admission: this.permit,
         })
     }
 }
@@ -134,6 +177,7 @@ struct RestEnv {
     dispatcher: Arc<RecordingDispatcher>,
     audience: String,
     authority: String,
+    admitted: Arc<Notify>,
 }
 
 impl RestEnv {
@@ -147,11 +191,13 @@ impl RestEnv {
         let config = RestServerConfig::new(AUTHORITY)
             .unwrap()
             .with_limits(limits);
+        let admitted = Arc::new(Notify::new());
         let verifier = RestTestVerifier {
             families: Arc::clone(&families),
             nonces: Arc::clone(&nonces),
             expected_audience: config.audience().to_owned(),
             clock: Arc::clone(&clock),
+            admitted: Arc::clone(&admitted),
         };
         let dispatcher = Arc::new(RecordingDispatcher::replying(REPLY.to_vec()));
         let verifier_dyn: Arc<dyn RestSessionVerifier> = Arc::new(verifier);
@@ -168,6 +214,7 @@ impl RestEnv {
             dispatcher,
             audience: audience.to_owned(),
             authority: authority.to_owned(),
+            admitted,
         }
     }
 
@@ -500,4 +547,87 @@ async fn nonce_cap_is_32_per_family() {
     assert_eq!(over.unwrap_err(), RestNonceError::CapReached);
     assert_eq!(env.nonces.outstanding_for_family(&env.identity), 32);
     env.stop().await;
+}
+
+/// A request refused at admission is answered without waiting for its body,
+/// and an outstanding nonce is what admits one.
+#[tokio::test]
+async fn refused_admission_answers_before_any_body_arrives() {
+    let env = RestEnv::start(AUDIENCE, AUTHORITY, RestLimits::default()).await;
+    let unknown = RestNonce::from_bytes([0x33; 32]);
+    let body = vec![0xab; 1024];
+    let fields = base_fields(&env, &env.handle, &unknown, 7, &body);
+    let proof = prove(&fields, &env.signer);
+    let headers = signed_headers(&env.handle, &unknown, &proof, 7, &body);
+    // Head only: the declared body never arrives.
+    let head = http_request("POST", REST_REQUEST_PATH, &headers, b"");
+    let response = send(&env.server, &head).await;
+    assert_eq!(response.status, 401);
+    assert!(env.dispatcher.seen().is_empty());
+    env.stop().await;
+}
+
+/// Shutdown closes a connection whose body is still arriving, without a reply,
+/// and the server task ends.
+#[tokio::test]
+async fn shutdown_closes_a_request_whose_body_is_still_arriving() {
+    let env = RestEnv::start(AUDIENCE, AUTHORITY, RestLimits::default()).await;
+    let body = vec![0xab; 1024];
+    let nonce = env.issue();
+    let fields = base_fields(&env, &env.handle, &nonce, 7, &body);
+    let proof = prove(&fields, &env.signer);
+    let headers = signed_headers(&env.handle, &nonce, &proof, 7, &body);
+    let mut raw = http_request("POST", REST_REQUEST_PATH, &headers, b"");
+    raw.extend_from_slice(&body[..16]);
+    let mut stream = env.server.connect().await;
+    stream.write_all(&raw).await.unwrap();
+    stream.flush().await.unwrap();
+    env.admitted.notified().await;
+    let RestEnv {
+        server, dispatcher, ..
+    } = env;
+    server.stop().await;
+    let mut response = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
+        .await
+        .expect("connection stayed open after shutdown");
+    assert!(response.is_empty());
+    assert!(dispatcher.seen().is_empty());
+}
+
+/// Gate refusing every connection.
+struct ShutGate;
+
+impl RestConnectionGate for ShutGate {
+    fn admit(&self, _peer: std::net::IpAddr) -> Option<RestHeld> {
+        None
+    }
+}
+
+/// A connection the gate refuses is closed before any TLS byte.
+#[tokio::test]
+async fn refused_connection_is_closed_before_tls() {
+    let families = Arc::new(SessionFamilyStore::new());
+    let verifier = RestTestVerifier {
+        families,
+        nonces: Arc::new(RestNonceStore::new()),
+        expected_audience: AUDIENCE.to_owned(),
+        clock: Arc::new(AtomicU64::new(NOW)),
+        admitted: Arc::new(Notify::new()),
+    };
+    let server = spawn_gated_server(
+        RestServerConfig::new(AUTHORITY).unwrap(),
+        Arc::new(verifier),
+        Arc::new(RecordingDispatcher::replying(REPLY.to_vec())),
+        Arc::new(ShutGate),
+    )
+    .await;
+    let mut tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let mut response = Vec::new();
+    // EOF or reset, never bytes.
+    let _ = tokio::time::timeout(Duration::from_secs(5), tcp.read_to_end(&mut response))
+        .await
+        .expect("refused connection stayed open");
+    assert!(response.is_empty());
+    server.stop().await;
 }

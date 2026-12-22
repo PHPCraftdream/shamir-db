@@ -1,41 +1,35 @@
-//! REST dispatch of numeric requests over the shared `RequestHandler`,
-//! with the TCP-only operation surface refused before execution.
+//! REST dispatch of numeric requests over the shared `RequestHandler`, with
+//! the operations REST excludes refused before execution.
 
 use std::sync::Arc;
 
-use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
-use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_query_types::batch::{BatchOp, BatchTreeVisitor};
 use shamir_query_types::wire::DbRequest;
 use shamir_transport_http::{
-    RestDispatchError, RestDispatchFuture, RestDispatcher, RestUnsupportedOperation,
-    VerifiedRestSession,
+    RestDispatchError, RestDispatchFuture, RestDispatcher, RestHeld, RestReply,
+    RestUnsupportedOperation, VerifiedRestSession,
 };
-
-use crate::user_directory::FjallUserDirectory;
 
 /// Dispatches authenticated numeric request bodies to the wire handler.
 pub(in crate::engine::server::server_launcher) struct RestDispatcherImpl {
     handler: Arc<dyn RequestHandler>,
-    user_dir: Arc<FjallUserDirectory>,
 }
 
 impl RestDispatcherImpl {
-    /// Build a dispatcher over the shared wire handler and user directory.
+    /// Build a dispatcher over the shared wire handler.
     pub(in crate::engine::server::server_launcher) fn new(
         handler: Arc<dyn RequestHandler>,
-        user_dir: Arc<FjallUserDirectory>,
     ) -> Self {
-        Self { handler, user_dir }
+        Self { handler }
     }
 }
 
-/// The TCP-only operation (if any) requested by `request`.
+/// The excluded operation (if any) requested by `request`.
 ///
-/// Batch payloads are walked so nested subscribe/replication/tx/cursor ops
-/// are refused before the batch reaches the engine.
+/// Batch payloads are walked, nested batches included, so an excluded op is
+/// refused before the batch reaches the engine.
 fn unsupported_operation(request: &DbRequest) -> Option<RestUnsupportedOperation> {
     match request {
         DbRequest::TxBegin { .. }
@@ -56,35 +50,42 @@ fn unsupported_operation(request: &DbRequest) -> Option<RestUnsupportedOperation
         | DbRequest::ChangePasswordChallenge { .. }
         | DbRequest::ChangePasswordVerify(_)
         | DbRequest::Logout { .. }
-        | DbRequest::KickSessions { .. } => {
+        | DbRequest::KickSessions { .. }
+        | DbRequest::OpenRestSession { .. }
+        | DbRequest::IssueRestNonces { .. } => {
             Some(RestUnsupportedOperation::CredentialAdministration)
         }
-        DbRequest::Execute { batch, .. } => {
-            for visit in BatchTreeVisitor::new(&batch.queries) {
-                let unsupported = match visit.entry.op {
-                    BatchOp::Subscribe(_) | BatchOp::Unsubscribe(_) => {
-                        Some(RestUnsupportedOperation::Subscription)
-                    }
-                    BatchOp::CreateReplicationProfile(_)
-                    | BatchOp::DropReplicationProfile(_)
-                    | BatchOp::CreatePublication(_)
-                    | BatchOp::DropPublication(_)
-                    | BatchOp::CreateSubscription(_)
-                    | BatchOp::DropSubscription(_)
-                    | BatchOp::AlterSubscription(_)
-                    | BatchOp::ListPublications(_)
-                    | BatchOp::ListSubscriptions(_)
-                    | BatchOp::ReplicationStatus(_) => Some(RestUnsupportedOperation::Replication),
-                    BatchOp::CancelTx(_) => Some(RestUnsupportedOperation::Transaction),
-                    BatchOp::CancelCursorAdmin(_) => Some(RestUnsupportedOperation::Cursor),
-                    _ => None,
-                };
-                if unsupported.is_some() {
-                    return unsupported;
-                }
-            }
-            None
+        DbRequest::Execute { batch, .. } => BatchTreeVisitor::new(&batch.queries)
+            .find_map(|visit| unsupported_batch_op(&visit.entry.op)),
+        DbRequest::Ping
+        | DbRequest::WaitForVisibility { .. }
+        | DbRequest::GetDdlOpStatus { .. }
+        | DbRequest::Status
+        | DbRequest::GetRecord { .. } => None,
+    }
+}
+
+fn unsupported_batch_op(op: &BatchOp) -> Option<RestUnsupportedOperation> {
+    match op {
+        BatchOp::Subscribe(_) | BatchOp::Unsubscribe(_) => {
+            Some(RestUnsupportedOperation::Subscription)
         }
+        BatchOp::CreateReplicationProfile(_)
+        | BatchOp::DropReplicationProfile(_)
+        | BatchOp::CreatePublication(_)
+        | BatchOp::DropPublication(_)
+        | BatchOp::CreateSubscription(_)
+        | BatchOp::DropSubscription(_)
+        | BatchOp::AlterSubscription(_)
+        | BatchOp::ListPublications(_)
+        | BatchOp::ListSubscriptions(_)
+        | BatchOp::ReplicationStatus(_) => Some(RestUnsupportedOperation::Replication),
+        BatchOp::CancelTx(_) => Some(RestUnsupportedOperation::Transaction),
+        BatchOp::CancelCursorAdmin(_) => Some(RestUnsupportedOperation::Cursor),
+        BatchOp::CreateUser(_)
+        | BatchOp::DropUser(_)
+        | BatchOp::GrantRole(_)
+        | BatchOp::RevokeRole(_) => Some(RestUnsupportedOperation::CredentialAdministration),
         _ => None,
     }
 }
@@ -102,37 +103,21 @@ impl RestDispatcher for RestDispatcherImpl {
             if let Some(unsupported) = unsupported_operation(&decoded.request) {
                 return Err(RestDispatchError::Unsupported(unsupported));
             }
-            let state = self
-                .user_dir
-                .state_by_user_id(&session.user_id)
-                .ok_or(RestDispatchError::Internal)?;
-            if state.disabled || state.credentials_quarantined {
-                return Err(RestDispatchError::Internal);
-            }
-            let now_ns = shamir_connect::common::time::UnixNanos::try_now()
-                .map_err(|_| RestDispatchError::Internal)?
-                .0;
-            let permissions =
-                SessionPermissions::new(state.superuser, state.replicator, state.roles);
-            let mut sess = Session::new(
-                session.user_id,
-                state.username.clone(),
-                permissions,
-                TransportKind::Tcp,
-                BindingMode::TlsExporter,
-                [0u8; 32],
-                now_ns,
-            );
-            sess.session_id = *session.internal_identity.as_bytes();
             let conn = ConnectionServices::without_push(0);
-            match self
-                .handler
-                .handle_with_request_id(&sess, body, &conn, Some(request_id))
-                .await
-            {
-                Ok(bytes) => Ok(bytes),
-                Err(_) => Err(RestDispatchError::Internal),
-            }
+            // The response-byte reservation lives until the reply is written.
+            let (result, budget) =
+                crate::byte_budget::run_with_handoff(self.handler.handle_with_request_id(
+                    &session.session,
+                    body,
+                    &conn,
+                    Some(request_id),
+                ))
+                .await;
+            let body = result.map_err(|_| RestDispatchError::Internal)?;
+            Ok(RestReply {
+                body,
+                retain: budget.map(|budget| Box::new(budget) as RestHeld),
+            })
         })
     }
 }

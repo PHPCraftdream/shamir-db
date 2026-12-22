@@ -216,7 +216,19 @@ identity запрещает даже первый контакт; отключе
 
 Authentication is session-only: SCRAM-PIN v2 over TCP/TCP+TLS, native WSS, local IPC and the browser WSS profile `/shamir/v1/browser` (a `kind: ws` listener). Obsolete token, `kind: http` listener and `admin_ui` configuration is rejected at startup; old persisted `api_tokens` keyspaces and `server_meta.token_key` rows are ignored silently.
 
-The signed REST listener (`security.rest_listener`) is not available yet: no request nonces or REST sessions are issued, and a server with `enabled: true` refuses to start with a configuration error.
+The optional HTTPS REST listener serves stateless requests of a session that is already logged in. It is off by default:
+
+```ktav
+security: {
+    rest_listener: {
+        enabled: true
+        addr: 0.0.0.0:7443
+        authority: db.example.com:7443
+    }
+}
+```
+
+`authority` is the canonical lowercase `host[:port]` clients dial; a port of `0` stands for the bound port. It serves the `tls` certificate over TLS 1.3, and `nonce_ttl_ms` (1..=30000, default 30000) shortens the life of a one-use request nonce. A client opens a REST session over its authenticated connection and keeps that connection open; closing it, or reconnecting, ends the REST session. REST shares the connection caps, the session's rate and in-flight limits and its login time. Transactions, cursors, subscriptions, replication and credential administration are refused there. Wire contract: [TRANSPORT_HTTP.md](../client-server-protocol-spec/TRANSPORT_HTTP.md). The shell checks it with `rest ping --authority db.example.com:7443` and `rest count <db> <repo> <table> --authority db.example.com:7443`.
 
 Key login signs the authority the client dialled, the canonical lowercase `host:port` (IPv6 in brackets), and the listener accepts it only if it answers to it. A listener's `authority` is then the only accepted value. Unset, a loopback listener accepts its bound address and `localhost` with the same port, and local IPC its endpoint; on any other address, `0.0.0.0` included, key login is refused and the server warns at start. Set `authority` to the `host:port` clients dial:
 

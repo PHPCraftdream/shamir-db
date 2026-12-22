@@ -18,6 +18,7 @@ import {
 } from '../builders/admin/index.js';
 import { listUsers } from '../builders/ddl/index.js';
 import type { DdlOpStatus } from '../types/write/batch.js';
+import type { GrantExpectation } from '../support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
 import type { DictionaryCache } from '../support/dictionary/dictionary-cache.js';
 import {
   decodeResultDvalMap,
@@ -66,6 +67,20 @@ export async function getDdlOpStatus(
     throw new ShamirDbError(code, dbFaultDetail(code));
   }
   throw new Error(`unexpected DbResponse kind for getDdlOpStatus: ${r.kind as string}`);
+}
+
+/** Pending request slot awaiting a server response. */
+export interface PendingRequest {
+  resolve: (v: Record<string, unknown>) => void;
+  reject: (e: Error) => void;
+  expectedResponse?: 'activity_page';
+  expectedGrants?: ReadonlyMap<string, GrantExpectation>;
+  /**
+   * Per-request timeout handle (Finding 2.2). Cleared when the response
+   * arrives / the request is rejected. `undefined` when timeouts are disabled
+   * (`requestTimeoutMs === 0`).
+   */
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 /** Result of {@link ShamirClient.txBegin} (`DbResponse::TxOpened`). */

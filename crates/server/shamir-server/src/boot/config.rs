@@ -271,8 +271,16 @@ pub struct RestListenerConfig {
     pub addr: String,
     /// Canonical lowercase external authority (`host[:port]`) bound into
     /// the REST session audience `rest:<authority>`; required when `enabled`.
+    /// A port of `0` stands for the bound port.
     #[serde(default)]
     pub authority: String,
+    /// Lifetime of a one-use REST nonce, `1..=30000` ms. Default `30000`.
+    #[serde(default = "default_rest_nonce_ttl_ms")]
+    pub nonce_ttl_ms: u32,
+}
+
+fn default_rest_nonce_ttl_ms() -> u32 {
+    30_000
 }
 
 impl Default for SecurityConfig {
@@ -479,9 +487,8 @@ impl Config {
         ktav::from_file::<Self, _>(path).map_err(|e| ConfigError::Parse(e.to_string()))
     }
 
-    /// [`Self::validate`] plus what only a server start refuses: an enabled
-    /// REST listener and the launch-time filesystem preflight of the
-    /// backup destination (privacy and lexical disjointness from `data_dir`,
+    /// [`Self::validate`] plus what only a server start refuses: the
+    /// launch-time filesystem preflight of the backup destination (privacy and lexical disjointness from `data_dir`,
     /// [`BackupScheduleConfig::check_launch`]). Only the server launch calls
     /// it, before it creates any directory, so an invalid schedule refuses the
     /// launch with the same error as before the preflight moved out of
@@ -491,19 +498,6 @@ impl Config {
             backup.check_launch(&self.data_dir)?;
         }
         self.validate()?;
-        // Nothing issues request nonces or REST-audience sessions yet.
-        if self
-            .security
-            .rest_listener
-            .as_ref()
-            .is_some_and(|rest| rest.enabled)
-        {
-            return Err(ConfigError::Validation(
-                "security.rest_listener.enabled: the REST listener is not available yet, \
-                 it cannot authenticate any request; set `enabled: false`"
-                    .into(),
-            ));
-        }
         Ok(())
     }
 
@@ -790,6 +784,12 @@ fn validate_rest_listener(rest: &RestListenerConfig) -> Result<(), ConfigError> 
             "security.rest_listener.authority must be a canonical lowercase authority (no uppercase, no scheme or path)"
                 .into(),
         ));
+    }
+    if !(1..=30_000).contains(&rest.nonce_ttl_ms) {
+        return Err(ConfigError::Validation(format!(
+            "security.rest_listener.nonce_ttl_ms must be in 1..=30000 (got {})",
+            rest.nonce_ttl_ms
+        )));
     }
     Ok(())
 }

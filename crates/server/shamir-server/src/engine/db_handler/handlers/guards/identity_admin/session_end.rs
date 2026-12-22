@@ -10,16 +10,20 @@ use shamir_query_types::wire::DbResponse;
 use crate::engine::db_handler::handler::ShamirDbHandler;
 
 /// End one session for a logout or a kick. Its connection stops reading, its
-/// subscriptions die with the row, its cursors and open transaction are
-/// dropped; a transaction already committing finishes. Returns whether there
+/// subscriptions die with the row, its REST nonces, cursors and open
+/// transaction are dropped; a transaction already committing finishes. Returns whether there
 /// was anything to end.
 pub(super) fn end_session(handler: &ShamirDbHandler, identity: &SessionIdentity) -> bool {
     // The family goes first: a login or reconnect that stores a row afterwards
-    // finds the family gone and takes the row back.
+    // finds the family gone and takes the row back. Its REST session goes
+    // with it.
     let family = handler
         .family_store
         .as_deref()
         .is_some_and(|store| store.end_family(identity));
+    if let Some(rest) = handler.rest_control.get() {
+        rest.cancel_nonces(identity);
+    }
     let sid = identity.as_bytes();
     let row = handler
         .session_store

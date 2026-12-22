@@ -7,4 +7,3 @@ pub use encode::{
     BODY_CODEC_HEADER,
 };
 pub(crate) mod db_response_ids;
-pub(crate) mod operator_status;

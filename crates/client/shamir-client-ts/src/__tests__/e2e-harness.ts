@@ -139,6 +139,8 @@ export interface ServerHandle {
   stop: () => Promise<void>;
   logs: () => string;
   port: number;
+  /** Port of the REST listener, with `startServer({ rest: true })`. */
+  restPort?: number;
 }
 
 // ─── config / cert ───────────────────────────────────────────────────────────
@@ -159,6 +161,8 @@ export function writeKtavConfig(
      * shipped `deploy/*.ktav` profile.
      */
     enableExperimentalMigrationApi?: boolean;
+    /** Enable the HTTPS REST listener; its authority is `127.0.0.1:<bound port>`. */
+    rest?: boolean;
   },
 ): string {
   const certPath = path.join(dir, 'cert.pem').replace(/\\/g, '/');
@@ -168,6 +172,14 @@ export function writeKtavConfig(
     cursors: {
         max_cursors_per_session: ${opts.cursors.maxCursorsPerSession ?? 16}
         idle_timeout_secs:       ${opts.cursors.idleTimeoutSecs ?? 60}
+    }`
+    : '';
+  const restBlock = opts.rest
+    ? `
+    rest_listener: {
+        enabled: true
+        addr: 127.0.0.1:0
+        authority: 127.0.0.1:0
     }`
     : '';
   const cfg = `
@@ -224,7 +236,7 @@ security: {
         max_result_size_bytes:    10485760
         max_execution_time_secs:  30
         max_queries_per_batch:    32
-    }${cursorsBlock}${opts.enableExperimentalMigrationApi ? '\n    enable_experimental_migration_api: true' : ''}
+    }${cursorsBlock}${opts.enableExperimentalMigrationApi ? '\n    enable_experimental_migration_api: true' : ''}${restBlock}
 }
 
 audit: {
@@ -265,6 +277,7 @@ export async function startServer(opts?: {
   port?: number;
   cursors?: { maxCursorsPerSession?: number; idleTimeoutSecs?: number };
   enableExperimentalMigrationApi?: boolean;
+  rest?: boolean;
 }): Promise<ServerHandle> {
   assertServerBinaryFresh();
   // Port 0 unless pinned: the server binds an OS-assigned port itself and
@@ -285,6 +298,7 @@ export async function startServer(opts?: {
     origin: ORIGIN,
     cursors: opts?.cursors,
     enableExperimentalMigrationApi: opts?.enableExperimentalMigrationApi,
+    rest: opts?.rest,
   });
   const child = spawn(
     SERVER_BIN,
@@ -334,8 +348,11 @@ export async function startServer(opts?: {
     });
   });
 
+  // The REST line is logged before the stream listeners bind.
+  const rest = /REST endpoint ready.*local_addr=\S*:(\d+)/.exec(logBuf.replace(/\x1b\[[0-9;]*m/g, ''));
   return {
     port,
+    ...(rest !== null ? { restPort: Number(rest[1]) } : {}),
     stop: async () => {
       if (!child.killed) {
         child.kill(process.platform === 'win32' ? 'SIGKILL' : 'SIGTERM');

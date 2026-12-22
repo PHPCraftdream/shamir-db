@@ -348,7 +348,7 @@ impl StateCommand {
 /// Extract the one-op batch result as an owned, unprojected
 /// [`QueryResult`]. A missing or skipped op slot is a protocol mismatch,
 /// reported as `Server` without echoing peer-supplied detail.
-fn take_result(response: BatchResponse, slot: u64) -> Result<QueryResult, ShellError> {
+pub(super) fn take_result(response: BatchResponse, slot: u64) -> Result<QueryResult, ShellError> {
     let mut results = response.results;
     let result = results.get_mut(&OpSlot(slot)).ok_or(ShellError::Server)?;
     if result.skipped {

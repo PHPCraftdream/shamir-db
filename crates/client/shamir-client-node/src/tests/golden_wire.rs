@@ -2,7 +2,7 @@
 //! TypeScript lowering writes decode here, and the replies the fake native
 //! replays are exactly what this side encodes.
 
-#[path = "../batch_reply.rs"]
+#[path = "../execute/batch_reply.rs"]
 mod batch_reply;
 
 use std::collections::BTreeMap;

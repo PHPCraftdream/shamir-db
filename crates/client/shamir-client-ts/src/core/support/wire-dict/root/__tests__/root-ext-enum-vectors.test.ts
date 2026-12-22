@@ -200,7 +200,7 @@ describe('round C4a: exhaustiveness control', () => {
         'get_ddl_op_status', 'get_record', 'add_auth_key', 'begin_auth_key_enrollment', 'list_auth_keys',
         'revoke_auth_key', 'set_replicator', 'set_superuser', 'tx_begin', 'tx_commit', 'tx_execute', 'tx_rollback',
         'wait_for_visibility', 'change_password_challenge', 'change_password_verify', 'repl',
-        'logout', 'kick_sessions'].sort(),
+        'logout', 'kick_sessions', 'open_rest_session', 'issue_rest_nonces'].sort(),
     );
     // Round C4c-2 item 2 adds the seeded adapter-riding `get_record`; round
     // C4d adds the seeded `repl` frame over the `ReplRequest` ext enum; the
@@ -209,8 +209,9 @@ describe('round C4a: exhaustiveness control', () => {
     // `DB_REQUEST_PAYLOAD_FIELDS`); round C4m admits `execute` and
     // `tx_execute` over the adapter-owned `BatchRequest` = 21; the key-admin
     // lanes replace the four retired api-token variants (now JSON rejects
-    // over tombstoned manifest slots) with the four `auth_key` variants.
-    expect(SLICE_PAYLOAD_VARIANTS.DbRequest.size).toBe(23);
+    // over tombstoned manifest slots) with the four `auth_key` variants; the
+    // session-end and REST session lanes add two requests each.
+    expect(SLICE_PAYLOAD_VARIANTS.DbRequest.size).toBe(25);
     // Round C4c-2 item 4 adds the seeded adapter-riding `tx_committed`;
     // round C4f item 2 adds the slice-backed `activity_page` (over the
     // seeded `ActivityPage`) and the slice-backed `ddl_op_status` (over the
@@ -220,14 +221,16 @@ describe('round C4a: exhaustiveness control', () => {
     expect([...SLICE_PAYLOAD_VARIANTS.DbResponse].sort()).toEqual(
       ['activity_page', 'as_of_visibility_timeout',
         'auth_keys_listed', 'auth_key_enrollment_challenge', 'auth_key_added', 'auth_key_revoked',
+        'rest_session_opened', 'rest_nonces_issued',
         'cancel_outcome', 'change_password_challenge', 'cursor_closed', 'ddl_op_status', 'error', 'replicator_set',
         'shape_stats_page', 'status', 'superuser_set', 'tx_committed', 'tx_opened', 'tx_rolled_back', 'user_created',
         'visibility_observed', 'cursor_page', 'record', 'batch', 'tx_batch', 'repl', 'sessions_ended'].sort(),
     );
     // The api-token lane retires three variants (JSON rejects) and gains the
     // four key-admin responses plus `shape_stats_reset` = 25; the session-end
-    // operations add `logout`/`kick_sessions` requests and `sessions_ended`.
-    expect(SLICE_PAYLOAD_VARIANTS.DbResponse.size).toBe(26);
+    // operations add `logout`/`kick_sessions` requests and `sessions_ended`, REST
+    // adds two requests and two responses.
+    expect(SLICE_PAYLOAD_VARIANTS.DbResponse.size).toBe(28);
   });
 
   it('every root accept vector is handled — the outside list is empty after the C4m execute admission', () => {
@@ -255,10 +258,10 @@ describe('round C4a: exhaustiveness control', () => {
     });
     expect(outside.map((vector) => vector.name)).toEqual([]);
     expect(failures).toEqual([]);
-    // The shared fixture now carries 69 in-slice root accept vectors: the
+    // The shared fixture now carries 73 in-slice root accept vectors: the
     // retired api-token lane vectors are JSON rejects (tombstoned manifest
     // slots), and every remaining payload variant has a generated table.
-    expect(rootAccepts.length - outside.length).toBe(69);
+    expect(rootAccepts.length - outside.length).toBe(73);
   });
 
   it('every new root reject vector keeps its named class through the root codec', () => {

@@ -2,15 +2,15 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
-import { LoggedOutError, type ShamirClient } from '../../index.js';
+import { LoggedOutError, type ShamirClient } from '../../../index.js';
 import {
   SERVER_AVAILABLE,
   HOST,
   startServer,
   connectAdmin,
   connectAs,
-} from '../e2e-harness.js';
-import type { ServerHandle } from '../e2e-harness.js';
+} from '../../e2e-harness.js';
+import type { ServerHandle } from '../../e2e-harness.js';
 
 describe.skipIf(!SERVER_AVAILABLE)('e2e logout and kick (requires release binary)', () => {
   let server: ServerHandle | null = null;

@@ -6,15 +6,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::batch::options::deserialize_optional_field;
 use crate::wire::codec::WireCodec;
-pub use crate::wire::preflight::reply::operator_status::{
-    OperatorStatus, StatusReplication, StatusRepository, StatusRole, StatusStampOutcome, StatusWal,
-};
 
 use crate::admin::{ActivityPage, CancelOutcome, ShapeStatsPage};
 use crate::auth::auth_key::{AuthKeyAlgorithm, AuthKeyView};
 
 use crate::batch::{
     BatchRequest, BatchResponse, IsolationLevel, TransactionInfo, VisibilityState, VisibilityWait,
+};
+pub use crate::durability::{
+    OperatorStatus, StatusReplication, StatusRepository, StatusRole, StatusStampOutcome, StatusWal,
 };
 use crate::read::{QueryRecord, QueryResult, ReadQuery, ScopeTable};
 use crate::wire::repl::{ReplRequest, ReplResponse};
@@ -48,7 +48,8 @@ use shamir_types::types::record_id::RecordId;
 /// `18` TxRolledBack, `19` Repl, `20` ChangePasswordChallenge, `21`
 /// ChangePasswordOk, `22` CursorPage, `23` CursorClosed, `24` DdlOpStatus, `25`
 /// CancelOutcome, `26` Status, `27` Record, `28`–`31` auth keys, `32`
-/// SessionsEnded; `Error` is flat `{14: <WireFault>}`.
+/// SessionsEnded, `33` RestSessionOpened, `34` RestNoncesIssued; `Error` is
+/// flat `{14: <WireFault>}`.
 pub const CURRENT_QUERY_LANG_VERSION: u32 = 5;
 
 fn deserialize_tx_isolation<'de, D>(deserializer: D) -> Result<Option<IsolationLevel>, D::Error>
@@ -414,6 +415,17 @@ pub enum DbRequest {
         /// Hex-encoded HMAC-SHA256 tag over the canonical form, always required.
         hmac: Option<String>,
     },
+    /// Open the REST session of this connection's session family; replies
+    /// [`DbResponse::RestSessionOpened`]. Refused over REST itself.
+    #[wire_codec(id = 34)] OpenRestSession {
+        /// The HTTPS authority (`host[:port]`) the client will dial; it must
+        /// be the configured one.
+        authority: String },
+    /// Issue one-use nonces for that REST session; replies
+    /// [`DbResponse::RestNoncesIssued`]. Refused over REST itself.
+    #[wire_codec(id = 35)] IssueRestNonces {
+        /// Nonces wanted, 1..=32; fewer are issued when fewer slots are free.
+        count: u32 },
 }
 
 /// Fixed 16-byte msgpack `bin` codec for [`RecordId`] on the wire.
@@ -851,6 +863,27 @@ pub enum DbResponse {
     },
     /// Reply to [`DbRequest::Logout`] and [`DbRequest::KickSessions`].
     SessionsEnded(SessionsEnded),
+    /// Reply to [`DbRequest::OpenRestSession`]. The handle works only on the
+    /// REST listener and only for the current session generation.
+    RestSessionOpened {
+        /// REST session handle (32 bytes).
+        handle: Vec<u8>,
+        /// Session generation bound into every request proof.
+        generation: u64,
+        /// Generation nonce bound into every request proof (32 bytes).
+        generation_nonce: Vec<u8>,
+        /// SHA-256 of the DER certificate the REST listener serves.
+        certificate_sha256: Vec<u8>,
+        /// Absolute end of the session, ns since the Unix epoch.
+        expires_at_ns: u64,
+    },
+    /// Reply to [`DbRequest::IssueRestNonces`].
+    RestNoncesIssued {
+        /// The nonces, 32 bytes each, concatenated.
+        nonces: Vec<u8>,
+        /// Lifetime of each nonce in milliseconds.
+        ttl_ms: u32,
+    },
 }
 
 /// How many sessions a logout or a kick ended.
@@ -866,6 +899,8 @@ pub struct SessionsEnded {
 // `db_message.rs`. No visibility or behavior change.
 #[path = "preflight/reply/db_response_codec.rs"]
 mod db_response_codec;
+#[path = "preflight/reply/db_response_payloads.rs"]
+mod db_response_payloads;
 
 // Named-mode codec for `DbResponse` (manual `serde(remote)`-equivalent,
 // tag = "kind", snake_case): reachable only when wire mode is OFF.

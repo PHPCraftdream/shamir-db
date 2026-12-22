@@ -602,6 +602,16 @@ pub enum ClientError {
     /// elapsed (`dns`, `tcp`, `tls`, `scram`, `kdf`) — never guessed.
     #[error("handshake timed out after {0:?} (phase: {1})")]
     HandshakeTimeout(std::time::Duration, std::sync::Arc<str>),
+
+    /// The REST listener refused a request with this HTTP status. A `500`
+    /// does not prove that a write was not applied.
+    #[error("rest request refused: HTTP {status}")]
+    RestStatus { status: u16 },
+
+    /// The REST request was sent and no usable reply arrived. A write may
+    /// have been applied: never resend it.
+    #[error("rest outcome unknown: {detail}")]
+    RestOutcomeUnknown { detail: String },
 }
 
 impl ClientError {

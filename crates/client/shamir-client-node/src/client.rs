@@ -10,12 +10,13 @@ use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::repl::ReplRequest;
 use shamir_query_types::wire::{DbResponse, SessionsEnded};
 
-use crate::batch_reply::{encode_batch_reply, value_plans};
 use crate::connect_variants::{
     self, ConnectKeyLocalOptions, ConnectKeyOptions, ConnectKeyPlainOptions, ConnectLocalOptions,
     ConnectPlainOptions, ConnectWsBrowserOptions, ReconnectLocalOptions, ReconnectOptions,
     ReconnectPlainOptions,
 };
+use crate::execute::batch_reply::{encode_batch_reply, value_plans};
+use crate::execute::rest_session::RestSession;
 use crate::request_state::State;
 use crate::secrets::{self, Snapshot};
 use crate::{
@@ -312,6 +313,36 @@ impl ShamirClient {
     #[napi]
     pub fn expires_at_ns(&self) -> BigInt {
         BigInt::from(self.expires_at_ns)
+    }
+
+    /// Open the REST session for `authority`, the `host[:port]` of the
+    /// server's REST listener. Its certificate is the one this connection
+    /// names; `caPem` trusts that CA instead, for a proxy in front.
+    #[napi]
+    pub fn open_rest_session<'env>(
+        &self,
+        env: &'env Env,
+        authority: String,
+        ca_pem: Option<String>,
+    ) -> Result<PromiseRaw<'env, RestSession>> {
+        let trust = ca_pem
+            .map(|pem| core::WssTrust::pem(pem.as_bytes()))
+            .transpose()
+            .map_err(infra_error)?;
+        let (state, mut shutdown, deadline, timeout) = self.request_parts();
+        let closed = self.shutdown.subscribe();
+        env.spawn_future(async move {
+            let session = run_request(&state, &mut shutdown, deadline, timeout, |client| {
+                Box::pin(async move { client.open_rest_session(&authority).await })
+            })
+            .await?
+            .map_err(infra_error)?;
+            let session = match trust {
+                Some(trust) => session.with_trust(&trust).map_err(infra_error)?,
+                None => session,
+            };
+            Ok(RestSession::new(session, state, closed, timeout))
+        })
     }
 
     /// Health check.

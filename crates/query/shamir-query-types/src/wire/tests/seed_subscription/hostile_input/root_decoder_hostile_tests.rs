@@ -72,6 +72,8 @@ fn request_variant_name(request: &DbRequest) -> &'static str {
         DbRequest::RevokeAuthKey { .. } => "revoke_auth_key",
         DbRequest::Logout { .. } => "logout",
         DbRequest::KickSessions { .. } => "kick_sessions",
+        DbRequest::OpenRestSession { .. } => "open_rest_session",
+        DbRequest::IssueRestNonces { .. } => "issue_rest_nonces",
     }
 }
 
@@ -106,6 +108,8 @@ fn response_variant_name(response: &DbResponse) -> &'static str {
         DbResponse::AuthKeyAdded { .. } => "auth_key_added",
         DbResponse::AuthKeyRevoked { .. } => "auth_key_revoked",
         DbResponse::SessionsEnded(_) => "sessions_ended",
+        DbResponse::RestSessionOpened { .. } => "rest_session_opened",
+        DbResponse::RestNoncesIssued { .. } => "rest_nonces_issued",
     }
 }
 
