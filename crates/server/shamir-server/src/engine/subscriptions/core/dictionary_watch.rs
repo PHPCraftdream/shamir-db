@@ -90,10 +90,10 @@ impl DictionaryWatch {
         self.gone
             || self.repos.iter().any(|watched| {
                 watched.replaced.has_changed().unwrap_or(true)
-                    || !watched
+                    || watched
                         .domain
                         .current_dictionary_incarnation()
-                        .is_some_and(|live| live.as_slice() == watched.incarnation.as_slice())
+                        .is_none_or(|live| live.as_slice() != watched.incarnation.as_slice())
             })
     }
 
