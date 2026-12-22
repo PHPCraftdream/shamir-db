@@ -493,6 +493,8 @@ if session.created_at_ns <= user.tickets_invalid_before_ns:
     return
 ```
 
+Если отзыв уже успел удалить сессию, опоздавший запрос получает `session_expired`; для клиента оба кода значат одно: войти заново.
+
 Это закрывает race между `updateUser` и in-flight requests. Переподключение сохраняет `created_at_ns` первичного входа, поэтому отозванную сессию оно не оживляет:
 - Если updateUser обновил `tickets_invalid_before_ns = now_ns_later` после создания этой сессии — следующий request от неё detected как invalid → kicked
 - Без этой проверки сессия escape'нула updateUser snapshot и жила до idle TTL
