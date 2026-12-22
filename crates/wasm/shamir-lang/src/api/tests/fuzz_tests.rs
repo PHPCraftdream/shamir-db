@@ -42,10 +42,18 @@ const LITERALS: &str = r#"@entry scalar s(x: i64) -> string {
     return "";
 }"#;
 
-const CORPUS: [&str; 5] = [SCALAR, VALIDATOR, PROCEDURE, BUILDER, LITERALS];
+const STRINGS: &str = r#"@entry scalar s(x: string, y: bytes, i: i32) -> string {
+    let t = x + "é\u{301}" + slice(x, i, 2) + x[i];
+    let parts = strings::split(t, ",");
+    for (part in parts) { t = t + strings::concat(part, strings::upper(part)); }
+    if (len(y + y) > len(t) && validate::is_uuid(t)) { return parts[i]; }
+    return strings::pad_left(t, to_i64(i), "🦀");
+}"#;
+
+const CORPUS: [&str; 6] = [SCALAR, VALIDATOR, PROCEDURE, BUILDER, LITERALS, STRINGS];
 
 /// Fragments that steer mutations toward the grammar's sharp edges.
-const SPLICES: [&str; 32] = [
+const SPLICES: [&str; 36] = [
     "{",
     "}",
     "(",
@@ -78,6 +86,10 @@ const SPLICES: [&str; 32] = [
     "\u{0}",
     "-",
     "!",
+    " + ",
+    "[0]",
+    "::",
+    "slice(",
 ];
 
 /// xorshift64*: a fixed seed gives the same mutation sequence on every run.

@@ -64,8 +64,51 @@ fn mixed_numeric_addition_reports_t003() {
 }
 
 #[test]
-fn string_concatenation_reports_t003() {
-    assert_eq!(expect_codes(&entry("return \"a\" + \"b\";")), vec!["T003"]);
+fn strings_and_bytes_concatenate_within_one_family() {
+    expect_clean("@entry scalar probe(a: string) -> string { return a + \"b\" + a; }");
+    expect_clean("@entry scalar probe(a: bytes) -> bytes { return a + b\"b\"; }");
+    for body in [
+        "@entry scalar probe(a: string, b: bytes) -> string { return a + b; }",
+        "@entry scalar probe(a: bytes, b: string) -> bytes { return a + b; }",
+        "@entry scalar probe(a: string) -> string { return a + 1; }",
+        "@entry scalar probe(a: i64, b: string) -> i64 { return a + b; }",
+        "@entry scalar probe(a: string, b: string?) -> string { return a + b; }",
+        "@entry scalar probe(a: string?, b: string) -> string { return a + b; }",
+        "@entry scalar probe(a: [i64], b: [i64]) -> [i64] { return a + b; }",
+        "@entry scalar probe(a: string) -> string { return a - a; }",
+    ] {
+        assert_eq!(expect_codes(body), vec!["T003"], "{body}");
+    }
+}
+
+#[test]
+fn string_indexing_and_slice_are_typed() {
+    expect_clean("@entry scalar probe(s: string) -> string { return s[0] + slice(s, 1, 2); }");
+    assert_eq!(
+        expect_codes("@entry scalar probe(s: string) -> string { return s[\"a\"]; }"),
+        vec!["T001"]
+    );
+    assert_eq!(
+        expect_codes("@entry scalar probe(b: bytes) -> bytes { return b[0]; }"),
+        vec!["T003"]
+    );
+    assert_eq!(
+        expect_codes("@entry scalar probe(s: string) -> string { return slice(s, 1); }"),
+        vec!["T004"]
+    );
+    assert_eq!(
+        expect_codes("@entry scalar probe(b: bytes) -> string { return slice(b, 0, 1); }"),
+        vec!["T001"]
+    );
+    assert_eq!(
+        expect_codes("@entry scalar probe(s: string, n: i64) -> string { return slice(s, 0, n); }"),
+        vec!["T002"]
+    );
+    // `slice` is a builtin name now
+    assert_eq!(
+        expect_codes("@entry scalar probe(s: string) -> string { let slice = s; return s; }").len(),
+        1
+    );
 }
 
 #[test]

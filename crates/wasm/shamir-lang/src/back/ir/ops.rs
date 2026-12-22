@@ -184,6 +184,27 @@ pub enum InstKind {
     },
     /// -> I32 (aux of string/bytes/list cell).
     CellLen(InstId),
+    /// -> I32 code points of a string cell.
+    CharLen(InstId),
+    /// `left + right` over two string or two bytes cells -> I32 cell pointer
+    /// (kind 2 above the string cap).
+    Concat {
+        left: InstId,
+        right: InstId,
+    },
+    /// `slice(string, start, len)` in code points -> I32 cell pointer (kind 2
+    /// on a negative `start` or `len`).
+    Slice {
+        value: InstId,
+        start: InstId,
+        len: InstId,
+    },
+    /// `string[index]`: the code point at `index` as a string cell -> I32
+    /// (kind 2 out of range).
+    CharAt {
+        value: InstId,
+        index: InstId,
+    },
     /// -> I32 (-1/0/1) over string/bytes payloads, generated helper.
     BytesCompare {
         left: InstId,
@@ -342,6 +363,10 @@ pub(crate) fn inst_result_kind(
         | InstKind::CellElemPtr { .. }
         | InstKind::CellSlot { .. }
         | InstKind::CellLen(_)
+        | InstKind::CharLen(_)
+        | InstKind::Concat { .. }
+        | InstKind::Slice { .. }
+        | InstKind::CharAt { .. }
         | InstKind::BytesCompare { .. }
         | InstKind::StructEq { .. }
         | InstKind::BoolNot(_)
@@ -421,7 +446,21 @@ macro_rules! for_each_operand {
             | InstKind::CellPass(value)
             | InstKind::CellUnwrap(value)
             | InstKind::CellLen(value)
+            | InstKind::CharLen(value)
             | InstKind::Drop(value) => $visit(value),
+            InstKind::Concat { left, right } => {
+                $visit(left);
+                $visit(right);
+            }
+            InstKind::Slice { value, start, len } => {
+                $visit(value);
+                $visit(start);
+                $visit(len);
+            }
+            InstKind::CharAt { value, index } => {
+                $visit(value);
+                $visit(index);
+            }
             InstKind::CellStoreAux { cell, value } | InstKind::CellStorePayload { cell, value } => {
                 $visit(cell);
                 $visit(value);

@@ -16,6 +16,18 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Strings in the `shamir` language (breaking)
+- `len(string)` now counts Unicode code points; before, it returned UTF-8
+  bytes. A stored source that sized bytes with it must use
+  `strings::byte_length` and be compiled again. `len(bytes)` is unchanged.
+- `slice` is a reserved builtin name: a source that declares it no longer
+  compiles (`N002`).
+- New: `+` joins two strings or two byte strings (at most 1 MiB), `s[i]` is the
+  code point at `i`, `slice(s, start, len)` takes code points.
+- New qualified builtins: the non-regex `strings` functions and
+  `validate::is_email`, `is_url`, `is_uuid`, `is_ipv4`, `is_phone`. See
+  [the functions guide](docs/guide-docs/guide/05-functions.md).
+
 ### Client gaps: REST by name, keepalive, session places, refusal codes (breaking)
 - `close()` of the Rust, TypeScript and Node clients now ends the session, so
   its place (16 per account) is free at once. A client that reconnected, or

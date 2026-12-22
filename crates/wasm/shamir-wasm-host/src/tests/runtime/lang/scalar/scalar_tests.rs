@@ -455,7 +455,8 @@ async fn unwrap_of_null_raises_unwrap_marker() {
 // 6. Strings and bytes
 // ---------------------------------------------------------------------------
 
-/// String equality and ordering follow UTF-8 byte order; len counts bytes.
+/// String equality and ordering follow UTF-8 byte order; len counts code
+/// points.
 #[tokio::test]
 async fn strings_equality_ordering_and_len() {
     let eq =
@@ -505,7 +506,7 @@ async fn strings_equality_ordering_and_len() {
         call_once(&len, &params_from(&[("s", str_value("héllo"))]))
             .await
             .expect("len succeeds"),
-        int(6)
+        int(5)
     );
 }
 

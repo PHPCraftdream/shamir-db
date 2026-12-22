@@ -167,8 +167,8 @@ impl IrModule {
     }
 }
 
-/// Which typed-builder helpers a module needs; all false for modules without
-/// builder intrinsics, so their emission stays unchanged.
+/// Which typed-builder and string helpers a module needs; all false for modules
+/// without those operations, so their emission stays unchanged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BatchUses {
     pub append: bool,
@@ -185,6 +185,10 @@ pub(crate) struct BatchUses {
     pub normalize_doc: bool,
     pub encode_doc: bool,
     pub filter_value: bool,
+    pub concat: bool,
+    pub char_len: bool,
+    pub slice: bool,
+    pub char_at: bool,
 }
 
 impl BatchUses {
@@ -213,6 +217,10 @@ impl IrModule {
                     InstKind::NormalizeDocument { .. } => uses.normalize_doc = true,
                     InstKind::EncodeDocument { .. } => uses.encode_doc = true,
                     InstKind::ToFilterValue { .. } => uses.filter_value = true,
+                    InstKind::Concat { .. } => uses.concat = true,
+                    InstKind::CharLen(_) => uses.char_len = true,
+                    InstKind::Slice { .. } => uses.slice = true,
+                    InstKind::CharAt { .. } => uses.char_at = true,
                     _ => {}
                 }
             }

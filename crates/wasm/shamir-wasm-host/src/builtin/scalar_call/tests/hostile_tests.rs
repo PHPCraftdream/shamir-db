@@ -1,6 +1,7 @@
 //! A guest that calls the import directly with bad pointers, lengths, names,
 //! encodings, types or sizes is refused; nothing panics.
 
+use shamir_lang::sem::{ScalarType, SCALAR_SIGNATURES};
 use shamir_types::types::value::QueryValue;
 
 use super::support::{data, guest, module, run, ARGS_AT, NAME_AT};
@@ -32,7 +33,7 @@ async fn names_outside_the_allowlist_are_refused() {
     let names: [(&str, &[u8]); 9] = [
         ("unknown", b"strings/nope"),
         ("source spelling", b"strings::lower"),
-        ("staged", b"strings/upper"),
+        ("staged", b"math/abs"),
         ("regex", b"strings/is_reg_match"),
         ("generator", b"gen/uuid_v4"),
         ("clock", b"datetime/now"),
@@ -184,9 +185,25 @@ fn a_wrong_import_signature_does_not_load() {
 
 #[test]
 fn mutated_argument_blobs_never_panic() {
-    let seeds: [(&[u8], &[u8]); 2] = [
+    let seeds: [(&[u8], &[u8]); 6] = [
         (LOWER, &[0x91, 0xd9, 0x03, b'A', b'b', b'C']),
         (REPEAT, &[0x92, 0xa2, b'a', b'b', 0xcd, 0x00, 0x09]),
+        (
+            b"strings/concat",
+            &[0x93, 0xa1, b'a', 0xa0, 0xa2, b'b', b'c'],
+        ),
+        (
+            b"strings/replace",
+            &[0x93, 0xa3, b'a', b'b', b'a', 0xa1, b'a', 0xa2, b'x', b'y'],
+        ),
+        (
+            b"strings/split",
+            &[0x92, 0xa3, b'a', b',', b'b', 0xa1, b','],
+        ),
+        (
+            b"strings/pad_left",
+            &[0x93, 0xa1, b'a', 0xcd, 0x00, 0x09, 0xa1, b'-'],
+        ),
     ];
     let mut state = 0x5eed_9876_u64;
     for (name, seed) in seeds {
@@ -202,6 +219,38 @@ fn mutated_argument_blobs_never_panic() {
             blob.truncate(1 + (state >> 40) as usize % blob.len());
             // any outcome is fine as long as it is returned
             let _ = prepare_scalar(name, &blob).and_then(|call| call.run());
+        }
+    }
+}
+
+/// A nil argument is the kind-2 refusal in every position of every builtin.
+#[test]
+fn a_null_argument_is_refused_everywhere() {
+    for signature in SCALAR_SIGNATURES {
+        let good: Vec<QueryValue> = signature
+            .params
+            .iter()
+            .map(|kind| match kind {
+                ScalarType::I64 => QueryValue::Int(1),
+                _ => QueryValue::Str("a".to_string()),
+            })
+            .collect();
+        // a variadic builtin also gets a repeated argument
+        let extra = usize::from(signature.variadic);
+        for position in 0..good.len() + extra {
+            let mut args = good.clone();
+            if position == args.len() {
+                args.push(QueryValue::Null);
+            } else {
+                args[position] = QueryValue::Null;
+            }
+            let args = QueryValue::List(args).to_bytes().expect("arguments encode");
+            let error = match prepare_scalar(signature.name.as_bytes(), &args) {
+                Ok(_) => panic!("{}: nil accepted", signature.name),
+                Err(error) => error.to_string(),
+            };
+            let marker = format!("guest invalid argument: {}: null_argument", signature.name);
+            assert!(error.contains(&marker), "{error}");
         }
     }
 }

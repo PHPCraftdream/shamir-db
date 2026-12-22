@@ -45,27 +45,6 @@ const fn excluded(
 /// Every registered name that is not in `SCALAR_SIGNATURES`. The host's
 /// ledger test fails on a registry name listed in neither table.
 pub const SCALAR_LEDGER: &[ScalarLedgerGroup] = &[
-    staged(
-        "strings",
-        "the string wave is not enabled yet",
-        &[
-            "upper",
-            "trim",
-            "ltrim",
-            "rtrim",
-            "length",
-            "substring",
-            "concat",
-            "replace",
-            "split",
-            "starts_with",
-            "ends_with",
-            "index_of",
-            "reverse",
-            "pad_left",
-            "pad_right",
-        ],
-    ),
     excluded(
         "strings",
         "regular expressions are not available",
@@ -163,12 +142,7 @@ pub const SCALAR_LEDGER: &[ScalarLedgerGroup] = &[
         "validate",
         "bounded work of each format needs review",
         &[
-            "is_email",
-            "is_url",
-            "is_uuid",
-            "is_ipv4",
             "is_ipv6",
-            "is_phone",
             "luhn",
             "in_range",
             "is_json",
