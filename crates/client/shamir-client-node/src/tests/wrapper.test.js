@@ -104,7 +104,7 @@ const errorBuf = (code, extra = {}) => {
 };
 test('a nesting refusal keeps its limit and is not retryable', async () => {
   response = errorBuf(85, { 9: 64 });
-  await assert.rejects(() => new wrapper.ShamirClient().execute('db', {}), error =>
+  await assert.rejects(() => new wrapper.ShamirClient().repl(Buffer.alloc(0)), error =>
     error instanceof wrapper.ShamirDbError && error.code === 'nesting_too_deep' &&
     error.retryable === false && error.detail.includes('limit=64'));
 });
