@@ -1,6 +1,7 @@
 //! In-memory route validation for staged WAL, before any store is opened.
 
 use shamir_collections::{TFxMap, TFxSet};
+use shamir_types::types::record_id::RecordId;
 use shamir_wal::{WalEntryV2, WalOpV2};
 
 use crate::table::{table_store_names, table_token_for, TableConfig};
@@ -15,6 +16,19 @@ use crate::tx::recovery::is_supported_posting_key;
 #[derive(Debug)]
 pub struct ReplayScope {
     configs: Vec<TableConfig>,
+    dropped: Vec<DroppedTable>,
+}
+
+/// A table dropped from the repository whose journal entries may remain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedTable {
+    pub name: String,
+    /// Store id of the last dropped table of this name.
+    pub store_id: Option<RecordId>,
+    /// Highest version that table may have written.
+    pub upto: u64,
+    /// The same bound for the tables of the name dropped before it.
+    pub earlier_upto: u64,
 }
 
 /// A replay route could not be established without opening a store.
@@ -48,7 +62,43 @@ pub enum ReplayScopeError {
 impl ReplayScope {
     /// Carry the caller's normal-boot catalogue configurations without changing them.
     pub fn new(configs: Vec<TableConfig>) -> Self {
-        Self { configs }
+        Self {
+            configs,
+            dropped: Vec::new(),
+        }
+    }
+
+    /// Tables the catalogue records as dropped: their operations are not replayed.
+    pub fn with_dropped(mut self, dropped: Vec<DroppedTable>) -> Self {
+        self.dropped = dropped;
+        self
+    }
+
+    /// Remove what dropped tables left in the journal: without a row it has no
+    /// route, and a table created again under the name must not receive it.
+    /// Versions above the recorded bound stay, so any other loss still refuses.
+    pub(super) fn discard_dropped(&self, entries: &mut [WalEntryV2]) {
+        if self.dropped.is_empty() {
+            return;
+        }
+        let mut bounds = TFxMap::default();
+        for dropped in &self.dropped {
+            let current = self.configs.iter().find(|c| c.name == dropped.name);
+            let upto = match current {
+                // The catalogue still names that table: its drop did not happen.
+                Some(config) if config.store_id == dropped.store_id => dropped.earlier_upto,
+                _ => dropped.upto,
+            };
+            bounds.insert(table_token_for(&dropped.name), upto);
+        }
+        for entry in entries {
+            let version = entry.commit_version;
+            entry.ops.retain(|op| {
+                op_token(op)
+                    .and_then(|token| bounds.get(&token))
+                    .is_none_or(|&upto| version > upto)
+            });
+        }
     }
 
     /// Validate the catalogue routes and every staged operation without I/O.
@@ -100,6 +150,27 @@ impl ReplayScope {
     /// Hand off the original configs after scope validation, for offline open.
     pub(super) fn into_configs(self) -> Vec<TableConfig> {
         self.configs
+    }
+}
+
+fn op_token(op: &WalOpV2) -> Option<u64> {
+    match *op {
+        WalOpV2::Put {
+            table_id_interned, ..
+        }
+        | WalOpV2::Delete {
+            table_id_interned, ..
+        }
+        | WalOpV2::CounterDelta {
+            table_id_interned, ..
+        }
+        | WalOpV2::IndexPut {
+            table_id_interned, ..
+        }
+        | WalOpV2::IndexDel {
+            table_id_interned, ..
+        } => Some(table_id_interned),
+        WalOpV2::InternerOverlayMerge { .. } => None,
     }
 }
 

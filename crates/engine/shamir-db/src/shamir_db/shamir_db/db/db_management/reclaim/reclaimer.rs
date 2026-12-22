@@ -2,17 +2,22 @@
 //! catalogue forgets the data, so a removal cut short finishes at the next start.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use dashmap::DashMap;
 use shamir_types::types::common::THasher;
+use shamir_types::types::record_id::RecordId;
 use tokio::sync::{Mutex, OwnedRwLockReadGuard, RwLock};
+use tokio::time::Instant;
 
 use crate::engine::db_instance::db_instance::DbInstance;
 use crate::engine::repo::ReleaseProbe;
 use crate::engine::table::table_store_names;
-use crate::shamir_db::system_store::table_config_from_catalogue_record;
+use crate::shamir_db::system_store::{
+    table_config_from_catalogue_record, DROPPED_ROWS, PENDING_REMOVALS,
+};
 use crate::shamir_db::SystemStore;
 use crate::types::value::QueryValue;
 use crate::{DbError, DbResult};
@@ -35,6 +40,10 @@ pub(in crate::shamir_db) struct Reclaimer {
     pending: Mutex<Vec<PendingRemoval>>,
     // Backups share it; a removal takes it only when it is free.
     backups: Arc<RwLock<()>>,
+    // Held shared by a removal and by a creation that may leave data to remove;
+    // shutdown takes it exclusively once `stopped` refuses new removals.
+    working: Arc<RwLock<()>>,
+    stopped: AtomicBool,
 }
 
 /// Recorded removals, started when this is dropped.
@@ -44,6 +53,10 @@ pub(in crate::shamir_db) struct Release {
 }
 
 impl Release {
+    pub(super) fn reclaimer(&self) -> &Arc<Reclaimer> {
+        &self.reclaimer
+    }
+
     /// Nothing was recorded: the data is not kept on disk.
     pub(in crate::shamir_db) fn records_nothing(&self) -> bool {
         self.jobs.is_empty()
@@ -83,6 +96,8 @@ impl Reclaimer {
             system_dir,
             pending: Mutex::new(Vec::new()),
             backups: Arc::new(RwLock::new(())),
+            working: Arc::new(RwLock::new(())),
+            stopped: AtomicBool::new(false),
         })
     }
 
@@ -139,8 +154,103 @@ impl Reclaimer {
 
     async fn save(&self, items: &[PendingRemoval]) -> DbResult<()> {
         let root = self.data_root.as_deref();
-        let value = QueryValue::List(items.iter().map(|item| item.encode(root)).collect());
-        self.system_store.save_pending_removals(&value).await
+        let items = items.iter().map(|item| item.encode(root)).collect();
+        self.system_store
+            .save_drop_list(PENDING_REMOVALS, items)
+            .await
+    }
+
+    /// Remember a dropped table for restores of its repository's journal.
+    pub(super) async fn note_dropped_table(
+        &self,
+        route: (&str, &str),
+        name: &str,
+        store_id: Option<RecordId>,
+        upto: u64,
+    ) -> DbResult<()> {
+        let _ordered = self.pending.lock().await;
+        self.system_store
+            .record_dropped_table(route, name, store_id, upto)
+            .await
+    }
+
+    /// Repositories `(db, repo)` whose table rows are still to be removed.
+    pub(in crate::shamir_db) async fn dropped_rows(&self) -> DbResult<Vec<(String, String)>> {
+        Ok(self
+            .system_store
+            .load_drop_list(DROPPED_ROWS)
+            .await?
+            .iter()
+            .filter_map(|item| match item.as_array()?.as_slice() {
+                [db, repo] => Some((db.as_str()?.to_string(), repo.as_str()?.to_string())),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// Recorded before the repository's row goes, so start-up can finish.
+    pub(in crate::shamir_db) async fn note_dropped_rows(
+        &self,
+        repos: &[(String, String)],
+    ) -> DbResult<()> {
+        if repos.is_empty() {
+            return Ok(());
+        }
+        let _ordered = self.pending.lock().await;
+        let mut rows = self.dropped_rows().await?;
+        rows.extend(repos.iter().cloned());
+        rows.sort();
+        rows.dedup();
+        self.save_dropped_rows(&rows).await
+    }
+
+    /// A list left behind by a failed save only repeats a finished removal.
+    pub(in crate::shamir_db) async fn forget_dropped_rows(&self, repos: &[(String, String)]) {
+        if repos.is_empty() {
+            return;
+        }
+        let _ordered = self.pending.lock().await;
+        let result = match self.dropped_rows().await {
+            Ok(mut rows) => {
+                rows.retain(|row| !repos.contains(row));
+                self.save_dropped_rows(&rows).await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            log::warn!("dropped data: saving the list of dropped rows failed: {error}");
+        }
+    }
+
+    async fn save_dropped_rows(&self, rows: &[(String, String)]) -> DbResult<()> {
+        let items = rows
+            .iter()
+            .map(|(db, repo)| {
+                QueryValue::List(vec![
+                    QueryValue::Str(db.clone()),
+                    QueryValue::Str(repo.clone()),
+                ])
+            })
+            .collect();
+        self.system_store.save_drop_list(DROPPED_ROWS, items).await
+    }
+
+    /// Held while something that may remove data, or leave it, is running.
+    pub(in crate::shamir_db) async fn working(&self) -> OwnedRwLockReadGuard<()> {
+        Arc::clone(&self.working).read_owned().await
+    }
+
+    /// Start no new removal and wait until `deadline` for the running ones.
+    /// `false`: one is still running. What is left finishes at the next start.
+    pub(in crate::shamir_db) async fn stop(&self, deadline: Instant) -> bool {
+        self.stopped.store(true, Ordering::SeqCst);
+        tokio::time::timeout_at(deadline, self.working.write())
+            .await
+            .is_ok()
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
     }
 
     /// Held by a backup while it copies the data directory.
@@ -166,6 +276,9 @@ impl Reclaimer {
                 let Some(reclaimer) = weak.upgrade() else {
                     return;
                 };
+                if reclaimer.is_stopped() {
+                    return;
+                }
                 let mut left = Vec::new();
                 for (item, waits) in jobs {
                     let used = waits.iter().any(|probe| probe.strong_count() > 0);
@@ -193,6 +306,13 @@ impl Reclaimer {
 
     /// `Ok(true)`: nothing is left to do for this entry.
     async fn attempt(&self, item: &PendingRemoval) -> DbResult<bool> {
+        // Taken before the check, so `stop` either waits for this or refuses it.
+        let Ok(_working) = self.working.try_read() else {
+            return Ok(false);
+        };
+        if self.is_stopped() {
+            return Ok(false);
+        }
         let Ok(_no_backup) = self.backups.try_write() else {
             return Ok(false);
         };
@@ -236,7 +356,8 @@ impl Reclaimer {
             }
         }
         self.remove_empty_database_dir(dir).await;
-        Ok(())
+        let _ordered = self.pending.lock().await;
+        self.system_store.forget_dropped_tables(dir).await
     }
 
     async fn remove_empty_database_dir(&self, dir: &Path) {
@@ -319,22 +440,20 @@ impl Reclaimer {
 
     /// Finish what an earlier run recorded, then report what nothing owns.
     pub(in crate::shamir_db) async fn finish_at_boot(self: &Arc<Self>) {
-        let items: Vec<PendingRemoval> = match self.system_store.load_pending_removals().await {
-            Ok(value) => {
-                let root = self.data_root.as_deref();
-                value
-                    .as_ref()
-                    .and_then(QueryValue::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|item| PendingRemoval::decode(item, root))
-                    .collect()
-            }
-            Err(error) => {
-                log::warn!("dropped data: the pending list is unreadable: {error}");
-                Vec::new()
-            }
-        };
+        let items: Vec<PendingRemoval> =
+            match self.system_store.load_drop_list(PENDING_REMOVALS).await {
+                Ok(value) => {
+                    let root = self.data_root.as_deref();
+                    value
+                        .iter()
+                        .filter_map(|item| PendingRemoval::decode(item, root))
+                        .collect()
+                }
+                Err(error) => {
+                    log::warn!("dropped data: the pending list is unreadable: {error}");
+                    Vec::new()
+                }
+            };
         *self.pending.lock().await = items.clone();
         let mut retry = Vec::new();
         for item in items {

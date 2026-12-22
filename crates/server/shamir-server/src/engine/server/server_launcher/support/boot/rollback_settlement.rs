@@ -31,7 +31,7 @@ use crate::db_handler::{CancelRefusalAudit, MutationTasks, ShamirDbHandler};
 use crate::scheduler::Scheduler;
 use crate::server::boot_error::BootError;
 use crate::server::server_handle::{
-    report_store_release_outcome, DataDirLock, MetaSnapshotTask, Settlement,
+    report_store_release_outcome, settle_removals, DataDirLock, MetaSnapshotTask, Settlement,
 };
 use crate::server::server_handle::{ProducerSettlement, ProducerStatus};
 use crate::server::server_launcher::audit_teardown::{teardown_audit, AuditTeardown};
@@ -242,6 +242,14 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) -> RollbackTa
             ShutdownWaitStage::BackgroundJobsDrain,
         ));
     }
+    let removals = settle_removals(
+        &r.drops.shamir,
+        jobs_deadline,
+        ROLLBACK_WORKER_DRAIN,
+        &mut r.cleanup,
+    )
+    .await;
+    settlement = settlement.worst(removals);
     settlement = settlement.worst(join_cursor_reaper(r.cursor_reaper.take(), &mut r.cleanup).await);
     let RollbackSettlement {
         stage,

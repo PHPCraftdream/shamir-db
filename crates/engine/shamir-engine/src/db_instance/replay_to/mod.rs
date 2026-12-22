@@ -6,7 +6,7 @@ mod scope;
 mod staging;
 
 pub use api::{replay_to, ReplayReport, ReplayToError, ReplayToOpCounters};
-pub use scope::{ReplayScope, ReplayScopeError};
+pub use scope::{DroppedTable, ReplayScope, ReplayScopeError};
 
 #[cfg(test)]
 mod tests;

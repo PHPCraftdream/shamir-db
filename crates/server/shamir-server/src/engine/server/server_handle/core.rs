@@ -22,7 +22,8 @@ use super::release_source_stop::{
 };
 use super::shutdown_owner::{
     drain_listener_tasks, early_stage_bound, record_expired_owner_wait, settle_background_jobs,
-    stage_bound, DataDirLock, ShutdownOwner, CONN_DRAIN_TIMEOUT, REPO_FLUSH_BUDGET,
+    settle_removals, stage_bound, DataDirLock, ShutdownOwner, CONN_DRAIN_TIMEOUT,
+    REPO_FLUSH_BUDGET,
 };
 use super::{HttpListenerOutcome, Settlement};
 
@@ -706,6 +707,8 @@ impl ServerHandle {
         let jobs = &owner.background_jobs;
         settlement = settlement
             .worst(settle_background_jobs(jobs, jobs_deadline, jobs_budget, report).await);
+        settlement = settlement
+            .worst(settle_removals(&self.shamir, jobs_deadline, jobs_budget, report).await);
         // 4. Flush all repo MemBuffers to durable backing so buffered
         //    commits in the last ~500 ms window are not lost on graceful
         //    stop. Must happen AFTER accept loops have stopped (no new

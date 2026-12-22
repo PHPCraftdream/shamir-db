@@ -166,10 +166,11 @@ pub async fn replay_to(
         return Err(ReplayToError::StoreDirMissing(store_dir.to_path_buf()));
     }
 
-    let entries = Box::pin(staging::stage_wal(wal_dir, v_star)).await?;
-    scope.validate(&entries).map_err(ReplayToError::Scope)?;
+    let mut entries = Box::pin(staging::stage_wal(wal_dir, v_star)).await?;
     let entries_staged = entries.len() as u64;
     let counters = ReplayToOpCounters::from_entries(&entries);
+    scope.discard_dropped(&mut entries);
+    scope.validate(&entries).map_err(ReplayToError::Scope)?;
     let entries_applied = Box::pin(open::replay(
         name.to_string_lossy().into_owned(),
         store_dir,

@@ -29,6 +29,7 @@ pub(crate) use shutdown_owner::http_listener_settlement;
 pub(in crate::engine::server) use shutdown_owner::report_store_release_outcome;
 #[cfg(test)]
 pub(crate) use shutdown_owner::set_drain_backup_join_bound_for_test;
+pub(in crate::engine::server) use shutdown_owner::settle_removals;
 pub(crate) use shutdown_owner::unsettled as record_expired_owner_wait;
 pub(in crate::engine::server) use shutdown_owner::DataDirLock;
 pub(crate) use shutdown_owner::{HttpListenerOutcome, Settlement};

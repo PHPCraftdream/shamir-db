@@ -156,6 +156,15 @@ impl ShamirDb {
             .ok_or_else(|| DbError::NotFound(format!("Repository '{}' not found", repo_name)))?;
         repo.check_table_rename_fence(table_name)?;
 
+        // The table is recorded for journal replay before the drop, and again
+        // after it: writes admitted meanwhile raise the bound.
+        let route = (db_name, repo_name);
+        let store_id = repo.table_config(table_name).map(|config| config.store_id);
+        if let Some(store_id) = store_id {
+            self.note_dropped_table(route, &repo, table_name, store_id)
+                .await?;
+        }
+
         // The stores are recorded before the drop and removed once nothing uses them.
         let stores = repo.table_stores(table_name);
         let mut release = self
@@ -174,6 +183,14 @@ impl ShamirDb {
             release.wait_for(&released.probes);
         }
         let removed = released.is_some();
+        if let (true, Some(store_id)) = (removed, store_id) {
+            if let Err(error) = self
+                .note_dropped_table(route, &repo, table_name, store_id)
+                .await
+            {
+                log::warn!("drop table '{db_name}/{repo_name}/{table_name}': {error}");
+            }
+        }
 
         // Always clear the catalogue entry (idempotent), even if the
         // in-memory table was already gone, so a stale record can't
@@ -236,6 +253,12 @@ impl ShamirDb {
     /// copying the data directory.
     pub async fn hold_dropped_data(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
         self.reclaimer.hold().await
+    }
+
+    /// Start no new removal of dropped data and wait until `deadline` for the
+    /// running ones. `false`: one is still running; keep the data directory lock.
+    pub async fn stop_removals(&self, deadline: tokio::time::Instant) -> bool {
+        self.reclaimer.stop(deadline).await
     }
 
     /// `preferred`, or a numbered sibling while that one holds other data: a new

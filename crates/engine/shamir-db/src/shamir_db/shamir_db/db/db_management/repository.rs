@@ -253,7 +253,9 @@ impl ShamirDb {
             let _release = self
                 .release_repo_dirs(db_name, &[(repo_name.to_string(), dir)])
                 .await?;
-            self.forget_tables(db_name, Some(repo_name)).await?;
+            let rows = [(db_name.to_string(), repo_name.to_string())];
+            self.reclaimer.note_dropped_rows(&rows).await?;
+            // Unregistered first, then the repository row, then its tables' rows.
             let removed = db.remove_repo(repo_name).await;
             if removed {
                 // RV-DB-6540DC7B: a failed catalogue removal must surface —
@@ -261,6 +263,8 @@ impl ShamirDb {
                 self.system_store
                     .remove_repository(db_name, repo_name)
                     .await?;
+                self.forget_tables(db_name, Some(repo_name)).await?;
+                self.reclaimer.forget_dropped_rows(&rows).await;
             }
             Ok(removed)
         } else {

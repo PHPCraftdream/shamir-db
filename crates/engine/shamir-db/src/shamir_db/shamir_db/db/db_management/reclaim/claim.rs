@@ -1,5 +1,6 @@
 //! A new repository directory, removed again unless its creation finishes.
 
+use tokio::sync::OwnedRwLockReadGuard;
 use tokio::task::JoinHandle;
 
 use crate::engine::db_instance::db_instance::DbInstance;
@@ -13,6 +14,8 @@ use super::reclaimer::Release;
 pub(in crate::shamir_db) struct RepoClaim {
     release: Option<Release>,
     opening: Option<JoinHandle<DbResult<RepoInstance>>>,
+    // Shutdown waits for a creation, abandoned or not.
+    working: Option<OwnedRwLockReadGuard<()>>,
 }
 
 impl RepoClaim {
@@ -20,6 +23,7 @@ impl RepoClaim {
         Self {
             release: Some(release),
             opening: None,
+            working: None,
         }
     }
 
@@ -31,6 +35,9 @@ impl RepoClaim {
         config: RepoConfig,
         policy: DurabilityPolicy,
     ) -> DbResult<RepoInstance> {
+        if let Some(release) = self.release.as_ref() {
+            self.working = Some(release.reclaimer().working().await);
+        }
         let opening = self
             .opening
             .insert(tokio::spawn(Box::pin(DbInstance::build_repo(
@@ -62,9 +69,11 @@ impl Drop for RepoClaim {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        let working = self.working.take();
         runtime.spawn(async move {
             drop(opening.await);
             drop(release);
+            drop(working);
         });
     }
 }
