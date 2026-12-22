@@ -29,12 +29,13 @@ ALPHA = "0.1.0-alpha.1"
 class Fake:
     """Answers the helper's commands; records every argv and environment."""
 
-    def __init__(self, *, tags="", merge_base=BASE, versions=None, baseline=None, exits=None):
+    def __init__(self, *, tags="", merge_base=BASE, versions=None, baseline=None, exits=None, errors=""):
         self.tags = tags
         self.merge_base = merge_base
         self.versions = versions or {"shamir-client": ALPHA, "shamir-sdk": ALPHA}
         self.baseline = self.versions if baseline is None else baseline
         self.exits = exits or {}
+        self.errors = errors
         self.calls = []
 
     def __call__(self, argv, **kwargs):
@@ -54,7 +55,7 @@ class Fake:
             name = argv[argv.index("-p") + 1]
             code = self.exits.get(name, 0)
             out = "--- failure function_missing in %s ---" % name if code else ""
-        return SimpleNamespace(returncode=code, stdout=out, stderr="")
+        return SimpleNamespace(returncode=code, stdout=out, stderr=self.errors if code else "")
 
     def checks(self):
         return [(argv, env) for argv, env in self.calls if argv[:2] == ["cargo", "semver-checks"]]
@@ -104,6 +105,17 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("**tool error**", out)
                 self.assertEqual(len(fake.checks()), 2)
+
+    def test_unresolvable_dependency_passes_for_alpha_and_fails_for_a_release(self):
+        stderr = 'error: failed to select a version for the requirement `saa = "^5.6"`'
+        code, out = run(Fake(exits={"shamir-client": 101}, errors=stderr))
+        self.assertEqual(code, 0)
+        self.assertIn("`shamir-client` 0.1.0-alpha.1 (report only): **not compared**", out)
+        self.assertIn("`shamir-sdk` 0.1.0-alpha.1 (report only): no breaking changes", out)
+        released = {"shamir-client": "0.1.0", "shamir-sdk": "0.1.0"}
+        code, out = run(Fake(versions=released, exits={"shamir-client": 101}, errors=stderr))
+        self.assertEqual(code, 1)
+        self.assertIn("**tool error**", out)
 
     def test_tool_resolves_offline_after_locked_fetch_of_both_trees(self):
         fake = Fake()

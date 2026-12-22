@@ -14,7 +14,11 @@ Policy, per crate, from its current version:
 * no pre-release suffix: the tool derives the allowed bump from the versions
   and a violation fails the job.
 
-A tool error (any exit status other than 0 and 100) always fails.
+A tool error (any exit status other than 0 and 100) fails. One case is not
+the change's fault: the tool resolves dependencies without the lockfile, so a
+locked version that the registry has since yanked cannot be selected. For a
+pre-release version the crate is then reported as not compared and the job
+passes; for a release version it fails.
 
 The tool re-resolves dependencies with ``cargo update``. It runs offline after
 ``cargo fetch --locked`` of both trees, so it cannot pull a version that no
@@ -49,6 +53,8 @@ PUBLIC_API_CRATES = (
 )
 # Exit status of cargo-semver-checks for "completed, found violations".
 VIOLATIONS_EXIT_CODE = 100
+# cargo's message when the registry cannot satisfy a locked requirement.
+UNRESOLVABLE_MARKER = "failed to select a version for the requirement"
 # Keeps the whole summary below GitHub's 1 MiB step limit.
 MAX_FINDINGS_CHARS = 60_000
 TAG_RE = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?")
@@ -148,9 +154,11 @@ def check_crates(names: list[str], baseline_tree: str, run: Runner) -> tuple[int
             continue
         print("== %s" % label, flush=True)
         completed = run(check_command(name, version, baseline_tree),
-                        stdout=subprocess.PIPE, text=True, env=env, check=False)
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, check=False)
         findings = completed.stdout.strip()
+        errors = completed.stderr.strip()
         print(findings, flush=True)
+        print(errors, file=sys.stderr, flush=True)
         if completed.returncode == 0:
             lines.append("- %s: no breaking changes" % label)
             continue
@@ -160,6 +168,9 @@ def check_crates(names: list[str], baseline_tree: str, run: Runner) -> tuple[int
                 status = 1
             else:
                 print("::warning::breaking public API changes in %s (allowed for a pre-release)" % name)
+        elif UNRESOLVABLE_MARKER in errors and not is_strict(version):
+            lines.append("- %s: **not compared**, a locked dependency no longer resolves (yanked?), see the job log" % label)
+            print("::warning::public API of %s was not compared: dependency resolution failed" % name)
         else:
             lines.append("- %s: **tool error** (exit %d), see the job log" % (label, completed.returncode))
             status = 1
