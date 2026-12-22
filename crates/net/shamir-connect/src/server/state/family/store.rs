@@ -14,7 +14,7 @@ use crate::common::handle::{
     ConnectionNonce, Generation, GenerationNonce, HandleDigest, SessionHandle, SessionIdentity,
 };
 
-use super::cell::{AdmissionPermit, SessionFamilyCell, UserFamilies};
+use super::cell::{AdmissionPermit, ConnectionOwner, SessionFamilyCell, UserFamilies};
 use super::error::FamilyError;
 use super::reconnect::{
     build_reconnect_challenge_transcript, build_reconnect_proof_transcript, ReconnectChallenge,
@@ -125,18 +125,15 @@ impl SessionFamilyStore {
         Some(snapshot)
     }
 
-    /// Free one per-user slot (spec §7.4): drop revoked and expired families,
-    /// then, if the user is still at the cap, the least recently active one
-    /// that has been idle for `ACTIVE_WINDOW_NS`. Returns the idle victim.
-    fn make_room(&self, user_id: &[u8; 16], now_ns: u64) -> Vec<SessionIdentity> {
+    /// Drop the revoked and expired families of a user who is at the cap.
+    fn prune_dead(&self, user_id: &[u8; 16], now_ns: u64) {
         if self.user_family_count(user_id) < self.limits.max_per_user {
-            return Vec::new();
+            return;
         }
         let ids: Vec<SessionIdentity> = self
             .by_user
             .read_sync(user_id, |_, slot| slot.ids.iter().copied().collect())
             .unwrap_or_default();
-        let mut idle = None;
         for identity in ids {
             let Some(cell) = self
                 .families
@@ -146,29 +143,52 @@ impl SessionFamilyStore {
             };
             if cell.is_revoked() || cell.is_expired(&cell.load_snapshot(), now_ns, &self.limits) {
                 self.revoke_family(&identity);
-                continue;
-            }
-            let last = cell.last_activity_ns();
-            if cell.active_admissions() == 0
-                && now_ns.saturating_sub(last) >= ACTIVE_WINDOW_NS
-                && idle.is_none_or(|(oldest, _)| last < oldest)
-            {
-                idle = Some((last, identity));
             }
         }
-        if self.user_family_count(user_id) < self.limits.max_per_user {
-            return Vec::new();
-        }
-        idle.filter(|(_, identity)| self.revoke_family(identity))
+    }
+
+    /// The least recently active family of `ids` that has been idle for
+    /// `ACTIVE_WINDOW_NS` (spec §7.4).
+    fn idle_victim(&self, ids: &[SessionIdentity], now_ns: u64) -> Option<SessionIdentity> {
+        ids.iter()
+            .filter_map(|identity| {
+                let cell = self
+                    .families
+                    .read_sync(identity, |_, cell| Arc::clone(cell))?;
+                let last = cell.last_activity_ns();
+                (cell.active_admissions() == 0 && now_ns.saturating_sub(last) >= ACTIVE_WINDOW_NS)
+                    .then_some((last, *identity))
+            })
+            .min_by_key(|(last, _)| *last)
             .map(|(_, identity)| identity)
-            .into_iter()
-            .collect()
+    }
+
+    fn index_family(
+        &self,
+        identity: SessionIdentity,
+        digest: HandleDigest,
+        cell: &Arc<SessionFamilyCell>,
+    ) -> Result<(), FamilyError> {
+        if self
+            .families
+            .insert_sync(identity, Arc::clone(cell))
+            .is_err()
+        {
+            return Err(FamilyError::Duplicate);
+        }
+        if self.by_handle.insert_sync(digest, identity).is_err() {
+            self.families.remove_sync(&identity);
+            return Err(FamilyError::Duplicate);
+        }
+        Ok(())
     }
 
     /// Open a brand-new session family with `Generation::INITIAL`.
     ///
     /// At the per-user cap an idle family is evicted; with every family
     /// active the login is refused with [`FamilyError::UserLimitReached`].
+    /// An eviction happens only when the new family is in place, so a
+    /// refused login evicts nothing and every evicted id is returned.
     pub fn open_family(&self, new: NewFamily, now_ns: u64) -> Result<OpenedFamily, FamilyError> {
         let identity = SessionIdentity::from_bytes(random_nonzero::<32>()?);
         let handle = SessionHandle::from_bytes(random_nonzero::<32>()?);
@@ -193,61 +213,82 @@ impl SessionFamilyStore {
             created_at_ns: now_ns,
         };
         let cell = Arc::new(SessionFamilyCell::new(snapshot, now_ns));
-        let evicted = self.make_room(&new.user_id, now_ns);
-        let reservation = self.reserve_node()?;
+        self.prune_dead(&new.user_id, now_ns);
 
+        let mut evicted = Vec::new();
         match self.by_user.entry_sync(new.user_id) {
             Entry::Occupied(mut occupied) => {
-                if occupied.get().ids.len() >= self.limits.max_per_user {
-                    return Err(FamilyError::UserLimitReached);
-                }
-                if self
-                    .families
-                    .insert_sync(identity, Arc::clone(&cell))
-                    .is_err()
-                {
-                    return Err(FamilyError::Duplicate);
-                }
-                if self.by_handle.insert_sync(handle_digest, identity).is_err() {
-                    self.families.remove_sync(&identity);
-                    return Err(FamilyError::Duplicate);
+                let victim = if occupied.get().ids.len() >= self.limits.max_per_user {
+                    let ids = &occupied.get().ids;
+                    Some(
+                        self.idle_victim(ids, now_ns)
+                            .ok_or(FamilyError::UserLimitReached)?,
+                    )
+                } else {
+                    None
+                };
+                // A victim hands its node slot to the new family.
+                let reservation = match victim {
+                    Some(_) => None,
+                    None => Some(self.reserve_node()?),
+                };
+                self.index_family(identity, handle_digest, &cell)?;
+                if let Some(victim) = victim {
+                    // Unindexed under the user's entry, which `revoke_family`
+                    // takes first: nothing else can remove it meanwhile.
+                    if let Some((_, gone)) = self.families.remove_sync(&victim) {
+                        gone.revoke();
+                        let digest = gone.load_snapshot().handle_digest;
+                        self.by_handle.remove_if_sync(&digest, |id| *id == victim);
+                    }
+                    occupied.get_mut().ids.retain(|id| *id != victim);
+                    evicted.push(victim);
                 }
                 occupied.get_mut().ids.push(identity);
-                reservation.commit();
-                Ok(OpenedFamily {
-                    evicted,
-                    internal_identity: identity,
-                    handle,
-                    generation: Generation::INITIAL,
-                    generation_nonce,
-                })
+                if let Some(reservation) = reservation {
+                    reservation.commit();
+                }
             }
             Entry::Vacant(vacant) => {
                 if self.limits.max_per_user == 0 {
                     return Err(FamilyError::UserLimitReached);
                 }
-                if self
-                    .families
-                    .insert_sync(identity, Arc::clone(&cell))
-                    .is_err()
-                {
-                    return Err(FamilyError::Duplicate);
-                }
-                if self.by_handle.insert_sync(handle_digest, identity).is_err() {
-                    self.families.remove_sync(&identity);
-                    return Err(FamilyError::Duplicate);
-                }
+                let reservation = self.reserve_node()?;
+                self.index_family(identity, handle_digest, &cell)?;
                 vacant.insert_entry(UserFamilies::new(identity));
                 reservation.commit();
-                Ok(OpenedFamily {
-                    evicted,
-                    internal_identity: identity,
-                    handle,
-                    generation: Generation::INITIAL,
-                    generation_nonce,
-                })
             }
         }
+        Ok(OpenedFamily {
+            evicted,
+            internal_identity: identity,
+            handle,
+            generation: Generation::INITIAL,
+            generation_nonce,
+        })
+    }
+
+    /// Register the connection serving `handle`. `on_superseded` runs once a
+    /// reconnect has moved the family to another connection. `false` when
+    /// `handle` is no longer live.
+    pub fn bind_connection(
+        &self,
+        handle: &SessionHandle,
+        on_superseded: impl Fn() + Send + Sync + 'static,
+    ) -> bool {
+        let Ok((_, cell, bound)) = self.lookup_generation(handle) else {
+            return false;
+        };
+        cell.set_owner(Arc::new(ConnectionOwner {
+            generation: bound.generation.as_u64(),
+            on_superseded: Box::new(on_superseded),
+        }));
+        // A reconnect may have published between the lookup and the store.
+        let live = cell.load_snapshot();
+        if live.connection_nonce != bound.connection_nonce {
+            cell.supersede_owners_before(live.generation.as_u64());
+        }
+        true
     }
 
     /// Admit one concurrent request against the live generation of `handle`.
@@ -393,11 +434,14 @@ impl SessionFamilyStore {
     /// Issue a reconnect challenge bound to the live generation of `request.handle`.
     ///
     /// Requires the same audience and the same binding mode as the live
-    /// generation; new exporters/listeners/origins are allowed.
+    /// generation; new exporters/listeners/origins are allowed. The signed
+    /// identity version is the server's `identity_version`, never the
+    /// client's claim.
     pub fn begin_reconnect(
         &self,
         request: &ReconnectRequest,
         identity: &Ed25519Keypair,
+        identity_version: u64,
         now_ns: u64,
     ) -> Result<ReconnectChallenge, FamilyError> {
         if request.client_nonce.iter().all(|&b| b == 0) {
@@ -434,7 +478,7 @@ impl SessionFamilyStore {
             origin: request.origin.clone(),
             binding: request.binding.clone(),
             server_identity_key: identity.public_bytes(),
-            server_identity_version: request.server_identity_version,
+            server_identity_version: identity_version,
             expires_at_ns,
             challenge_sig: [0u8; 64],
         };
@@ -507,6 +551,7 @@ impl SessionFamilyStore {
             origin: challenge.origin.clone(),
         }));
         self.publish_generation(identity, &cell, &snapshot, new_digest, new_snapshot)?;
+        cell.supersede_owners_before(next.as_u64());
         Ok(ReconnectOutcome {
             internal_identity: identity,
             handle: new_handle,

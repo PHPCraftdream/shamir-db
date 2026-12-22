@@ -203,7 +203,7 @@ test('new statics return wrapped instances and forward options', async () => {
     connectWsBrowser: { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', username: 'u', password: SECRET },
     connectKey: { ...KEY, host: 'h', port: 1, serverName: 's', authority: 'h:1' },
     connectKeyWs: { ...KEY, host: 'h', port: 1, serverName: 's', authority: 'h:1' },
-    connectKeyPlain: { ...KEY, host: '127.0.0.1', port: 1, authority: 'h:1' },
+    connectKeyPlain: { ...KEY, host: '127.0.0.1', port: 1 },
     connectKeyLocal: { ...KEY, addr: '/tmp/s' },
   };
   for (const [name, o] of Object.entries(opts)) {
@@ -220,7 +220,7 @@ test('validation rejects with TypeError, leaks no secret, skips native', async (
     ['connectKey', { ...KEY, privateKey: SECRET_BYTES, host: 'h', port: 1, serverName: 's', authority: 'h:1' }],
     ['connectKey', { ...KEY, privateKey: SECRET, host: 'h', port: 1, serverName: 's', authority: 'h:1' }],
     ['connectKey', { ...KEY, trustedPin: undefined, host: 'h', port: 1, serverName: 's', authority: 'h:1' }],
-    ['connectKeyWs', { ...KEY, host: 'h', port: 1, serverName: 's' }],
+    ['connectKeyWs', { ...KEY, host: 'h', port: 1, serverName: 's', authority: 5 }],
     ['connectKeyWs', { ...KEY, host: 'h', port: 1, authority: 'h:1' }],
     ['connectKeyPlain', { ...KEY, kid: 5, host: 'h', port: 1, authority: 'h:1' }],
     ['connectKeyLocal', { ...KEY, addr: 5 }],

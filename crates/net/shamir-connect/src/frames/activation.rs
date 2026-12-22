@@ -47,11 +47,11 @@ impl ActivationChallengeFrame {
         expect_tag(&fields, ACTIVATION_CHALLENGE_TAG, "activation challenge")?;
         Ok(Self {
             challenge: ActivationChallenge {
-                challenge: field_bin_exact::<32>(&fields[1], "activation challenge", "challenge")?,
-                expires_at_ns: field_u64(&fields[2], "activation challenge", "expires_at_ns")?,
+                challenge: field_bin_exact::<32>(fields[1], "activation challenge", "challenge")?,
+                expires_at_ns: field_u64(fields[2], "activation challenge", "expires_at_ns")?,
             },
             session_identity: crate::common::handle::SessionIdentity::from_bytes(
-                field_bin_exact::<32>(&fields[3], "activation challenge", "session_identity")?,
+                field_bin_exact::<32>(fields[3], "activation challenge", "session_identity")?,
             ),
         })
     }
@@ -81,8 +81,8 @@ impl ActivationConfirmFrame {
         let fields = decode_fields(buf, "activation confirm", CONFIRM_LEN)?;
         expect_tag(&fields, ACTIVATION_CONFIRM_TAG, "activation confirm")?;
         Ok(Self {
-            challenge: field_bin_exact::<32>(&fields[1], "activation confirm", "challenge")?,
-            mac: field_bin_exact::<32>(&fields[2], "activation confirm", "mac")?,
+            challenge: field_bin_exact::<32>(fields[1], "activation confirm", "challenge")?,
+            mac: field_bin_exact::<32>(fields[2], "activation confirm", "mac")?,
         })
     }
 }

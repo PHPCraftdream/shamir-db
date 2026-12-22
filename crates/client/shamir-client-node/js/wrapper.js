@@ -338,7 +338,7 @@ function validateEndpoint(options) {
 function validateConnectKeyPlain(options) {
   validateKey(options);
   validateEndpoint(options);
-  requireString(options, 'authority');
+  optionalString(options, 'authority');
 }
 
 function validateConnectKey(options) {

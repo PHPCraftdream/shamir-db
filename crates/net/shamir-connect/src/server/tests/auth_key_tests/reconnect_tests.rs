@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::sync::Barrier;
 use std::thread;
@@ -18,6 +19,7 @@ use crate::server::family::snapshot::{FamilyLimits, NewFamily, ReconnectOutcome}
 use crate::server::family::store::SessionFamilyStore;
 
 const NOW: u64 = 1_000_000;
+const IDENTITY_VERSION: u64 = 7;
 
 fn profile_with_exporter(exporter_byte: u8) -> SessionBindingProfile {
     SessionBindingProfile::new(
@@ -77,7 +79,9 @@ fn begin_challenge(
     now_ns: u64,
 ) -> ReconnectChallenge {
     let request = reconnect_request(handle);
-    store.begin_reconnect(&request, identity, now_ns).unwrap()
+    store
+        .begin_reconnect(&request, identity, IDENTITY_VERSION, now_ns)
+        .unwrap()
 }
 
 fn holder_proof_for(challenge: &ReconnectChallenge, holder_signer: &HolderSigner) -> HolderProof {
@@ -231,14 +235,14 @@ fn reconnect_binds_audience_origin_and_binding_mode() {
     let mut wrong_audience = reconnect_request(&handle);
     wrong_audience.audience = "other-audience".to_owned();
     assert!(matches!(
-        store.begin_reconnect(&wrong_audience, &identity, NOW),
+        store.begin_reconnect(&wrong_audience, &identity, IDENTITY_VERSION, NOW),
         Err(FamilyError::ProofRejected)
     ));
 
     let mut downgraded = reconnect_request(&handle);
     downgraded.binding.binding_mode = BindingMode::None;
     assert!(matches!(
-        store.begin_reconnect(&downgraded, &identity, NOW),
+        store.begin_reconnect(&downgraded, &identity, IDENTITY_VERSION, NOW),
         Err(FamilyError::ProofRejected)
     ));
 
@@ -263,7 +267,7 @@ fn reconnect_binds_audience_origin_and_binding_mode() {
         let mut other_origin = reconnect_request(&handle);
         other_origin.origin = origin;
         assert!(matches!(
-            store.begin_reconnect(&other_origin, &identity, NOW),
+            store.begin_reconnect(&other_origin, &identity, IDENTITY_VERSION, NOW),
             Err(FamilyError::ProofRejected)
         ));
     }
@@ -272,7 +276,7 @@ fn reconnect_binds_audience_origin_and_binding_mode() {
     let mut fresh_exporter = reconnect_request(&handle);
     fresh_exporter.binding = profile_with_exporter(0x9b);
     assert!(store
-        .begin_reconnect(&fresh_exporter, &identity, NOW)
+        .begin_reconnect(&fresh_exporter, &identity, IDENTITY_VERSION, NOW)
         .is_ok());
 }
 
@@ -326,7 +330,7 @@ fn begin_reconnect_rejects_revoked_and_expired_families() {
     assert!(store.revoke_by_handle(&handle));
     let request = reconnect_request(&handle);
     assert!(matches!(
-        store.begin_reconnect(&request, &identity, NOW),
+        store.begin_reconnect(&request, &identity, IDENTITY_VERSION, NOW),
         Err(FamilyError::Revoked) | Err(FamilyError::UnknownHandle)
     ));
 
@@ -341,7 +345,71 @@ fn begin_reconnect_rejects_revoked_and_expired_families() {
         .unwrap();
     let request = reconnect_request(&opened.handle);
     assert!(matches!(
-        store.begin_reconnect(&request, &identity, NOW + 101),
+        store.begin_reconnect(&request, &identity, IDENTITY_VERSION, NOW + 101),
         Err(FamilyError::Expired)
     ));
+}
+
+#[test]
+fn reconnect_challenge_signs_the_server_identity_and_version() {
+    let (store, handle, _holder_signer, identity) = open_ed_family();
+    let mut request = reconnect_request(&handle);
+    request.server_identity_version = 99;
+    let challenge = store
+        .begin_reconnect(&request, &identity, IDENTITY_VERSION, NOW)
+        .unwrap();
+    assert_eq!(
+        challenge.server_identity_version, IDENTITY_VERSION,
+        "the server states its own version, not the client's claim"
+    );
+
+    let mut other_version = challenge.clone();
+    other_version.server_identity_version = IDENTITY_VERSION + 1;
+    assert!(!verify_reconnect_challenge(&other_version));
+
+    let mut other_key = challenge.clone();
+    other_key.server_identity_key = Ed25519Keypair::from_seed(&[0x62; 32]).public_bytes();
+    assert_ne!(
+        build_reconnect_challenge_transcript(&other_key),
+        build_reconnect_challenge_transcript(&challenge)
+    );
+}
+
+fn counting_binding(store: &SessionFamilyStore, handle: &SessionHandle) -> Arc<AtomicUsize> {
+    let fired = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&fired);
+    assert!(store.bind_connection(handle, move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    fired
+}
+
+#[test]
+fn reconnect_supersedes_the_previous_connection_exactly_once() {
+    let (store, handle, holder_signer, identity) = open_ed_family();
+    let first = counting_binding(&store, &handle);
+
+    // A rotation keeps the connection: nothing is superseded.
+    let rotated = store.rotate(&handle, NOW + 1).unwrap();
+    assert_eq!(first.load(Ordering::SeqCst), 0);
+
+    let challenge = begin_challenge(&store, &rotated.handle, &identity, NOW + 2);
+    let proof = holder_proof_for(&challenge, &holder_signer);
+    let outcome = store
+        .complete_reconnect(&challenge, &proof, NOW + 3)
+        .unwrap();
+    assert_eq!(first.load(Ordering::SeqCst), 1);
+    assert!(
+        !store.bind_connection(&rotated.handle, || {}),
+        "a retired handle binds nothing"
+    );
+
+    let second = counting_binding(&store, &outcome.handle);
+    let challenge = begin_challenge(&store, &outcome.handle, &identity, NOW + 4);
+    let proof = holder_proof_for(&challenge, &holder_signer);
+    store
+        .complete_reconnect(&challenge, &proof, NOW + 5)
+        .unwrap();
+    assert_eq!(second.load(Ordering::SeqCst), 1);
+    assert_eq!(first.load(Ordering::SeqCst), 1);
 }

@@ -98,7 +98,12 @@ async fn exchange<F: Framer>(
     let challenge = ctx
         .session
         .family_store
-        .begin_reconnect(&request, &snapshot.current_signer, now_ns)
+        .begin_reconnect(
+            &request,
+            &snapshot.current_signer,
+            snapshot.key_version,
+            now_ns,
+        )
         .map_err(|e| match e {
             FamilyError::Entropy => HandshakeError::Io,
             _ => HandshakeError::BadProof { backoff_ms: 0 },
@@ -142,11 +147,13 @@ async fn exchange<F: Framer>(
         let proof_frame =
             ReconnectProofFrame::decode(&proof_buf).map_err(|_| HandshakeError::Decode)?;
 
-        // Step: verify the proof and rotate to the next generation.
+        // Step: verify the proof and rotate to the next generation. Expiry is
+        // judged by the clock at the answer, not before the challenge left.
+        let answered_ns = ctx.meta.now_unix_nanos().map_err(|_| HandshakeError::Io)?;
         let outcome = ctx
             .session
             .family_store
-            .complete_reconnect(&challenge, &proof_frame.proof, now_ns)
+            .complete_reconnect(&challenge, &proof_frame.proof, answered_ns)
             .map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?;
         let family_snapshot = ctx
             .session

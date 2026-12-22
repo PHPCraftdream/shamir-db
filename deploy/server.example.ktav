@@ -69,17 +69,22 @@ listeners: [
     {
         kind: tcp
         addr: 0.0.0.0:7331
+        ## Key login signs the name clients dial; without it key login is
+        ## refused on this address.
+        ## authority: db.example.com:7331
         profile: tls_exporter
     }
     {
         kind: ws
         addr: 0.0.0.0:7332
+        ## authority: db.example.com:7332
         profile: tls_exporter
         path: /shamir/v1
     }
     {
         kind: ws
         addr: 0.0.0.0:7333
+        ## authority: db.example.com:7333
         profile: tls_no_export
         path: /shamir/v1/browser
         ## Browser endpoints MUST list the allowed Origin headers.

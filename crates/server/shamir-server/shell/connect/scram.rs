@@ -34,6 +34,7 @@ use shamir_client::{
     Client, ClientError, ConnectLocalOptions, ConnectOptions, CredentialKey, KeyConnectOptions,
     KeyLocalOptions,
 };
+use shamir_connect::common::key_login::canonical_authority;
 use shamir_connect::Error as ConnectError;
 use shamir_transport_ipc::validate_endpoint;
 use shamir_transport_tcp::framing::FrameError;
@@ -82,8 +83,8 @@ pub(in crate::shell) struct Connection {
     /// IPC only: raw platform endpoint, already `validate_endpoint`-checked.
     endpoint: String,
     username: String,
-    /// Canonical authority bound into the challenge transcript: `host:port`
-    /// for TLS/WSS, the platform endpoint for IPC.
+    /// Canonical authority bound into the challenge transcript: the profile's
+    /// `host:port` for TLS/WSS, the platform endpoint for IPC.
     authority: String,
     /// Verified `SHA256(server_pub_key)` pin from the profile; `prepare`
     /// refuses with [`ShellError::MissingPin`] when absent.
@@ -119,7 +120,7 @@ impl Connection {
                     Some(sni) if !sni.trim().is_empty() => sni.trim().to_string(),
                     _ => host.clone(),
                 };
-                let authority = format!("{host}:{port}");
+                let authority = canonical_authority(&host, port);
                 Ok(Connection {
                     transport,
                     host,

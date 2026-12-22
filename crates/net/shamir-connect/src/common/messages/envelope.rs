@@ -16,6 +16,7 @@
 //! Role tags are pinned in A1: request=0, response=1, error=2, push=3.
 
 use crate::common::error::{Error, Result};
+use crate::common::msgpack_reader::MsgpackReader;
 use crate::common::primitives::msgpack_extent;
 use crate::common::types::limits;
 use serde::{Deserialize, Serialize};
@@ -75,32 +76,22 @@ impl RequestEnvelope {
     /// Strictly refuses maps, invalid lengths, invalid roles, and trailing bytes.
     pub fn from_msgpack(buf: &[u8]) -> Result<Self> {
         require_single_value_msgpack("envelope decode", buf)?;
-        let value: rmpv::Value = rmp_serde::from_slice(buf)
-            .map_err(|e| Error::Encoding(format!("envelope decode: {e}")))?;
-        let fields = value
-            .as_array()
-            .filter(|fields| fields.len() == 4)
-            .ok_or_else(|| Error::Encoding("envelope decode: invalid array".to_owned()))?;
-        if fields[0].as_u64() != Some(u64::from(ROLE_REQUEST)) {
+        let mut fields = MsgpackReader::new(buf);
+        if fields.array_len() != Some(4) {
+            return Err(Error::Encoding("envelope decode: invalid array".to_owned()));
+        }
+        if fields.uint() != Some(u64::from(ROLE_REQUEST)) {
             return Err(Error::Encoding("envelope decode: wrong role".to_owned()));
         }
-        let session_id = match &fields[1] {
-            rmpv::Value::Binary(bytes) => bytes.clone(),
-            _ => {
-                return Err(Error::Encoding(
-                    "envelope decode: sid must be bin".to_owned(),
-                ))
-            }
-        };
-        let request_id = decode_rid_value(&fields[2])?;
-        let req = match &fields[3] {
-            rmpv::Value::Binary(bytes) => bytes.clone(),
-            _ => {
-                return Err(Error::Encoding(
-                    "envelope decode: req must be bin".to_owned(),
-                ))
-            }
-        };
+        let session_id = fields
+            .bin()
+            .ok_or_else(|| Error::Encoding("envelope decode: sid must be bin".to_owned()))?
+            .to_vec();
+        let request_id = decode_rid(&mut fields)?;
+        let req = fields
+            .bin()
+            .ok_or_else(|| Error::Encoding("envelope decode: req must be bin".to_owned()))?
+            .to_vec();
         Ok(Self {
             session_id,
             request_id,
@@ -172,16 +163,15 @@ pub struct RequestEnvelopeView {
     pub req: Vec<u8>,
 }
 
-fn decode_rid_value(value: &rmpv::Value) -> Result<Option<u32>> {
-    match value {
-        rmpv::Value::Nil => Ok(None),
-        rmpv::Value::Integer(number) => number
-            .as_u64()
-            .and_then(|rid| u32::try_from(rid).ok())
-            .map(Some)
-            .ok_or_else(|| Error::Encoding("envelope decode: invalid rid".to_owned())),
-        _ => Err(Error::Encoding("envelope decode: invalid rid".to_owned())),
+fn decode_rid(fields: &mut MsgpackReader<'_>) -> Result<Option<u32>> {
+    if fields.nil() {
+        return Ok(None);
     }
+    fields
+        .uint()
+        .and_then(|rid| u32::try_from(rid).ok())
+        .map(Some)
+        .ok_or_else(|| Error::Encoding("envelope decode: invalid rid".to_owned()))
 }
 
 /// Strict positional decoders require one complete MessagePack value.
@@ -256,24 +246,18 @@ impl ResponseEnvelope {
     /// Decode one strict positional response envelope.
     pub fn from_msgpack(buf: &[u8]) -> Result<Self> {
         require_single_value_msgpack("response decode", buf)?;
-        let value: rmpv::Value = rmp_serde::from_slice(buf)
-            .map_err(|e| Error::Encoding(format!("response decode: {e}")))?;
-        let fields = value
-            .as_array()
-            .filter(|fields| fields.len() == 3)
-            .ok_or_else(|| Error::Encoding("response decode: invalid array".to_owned()))?;
-        if fields[0].as_u64() != Some(u64::from(ROLE_RESPONSE)) {
+        let mut fields = MsgpackReader::new(buf);
+        if fields.array_len() != Some(3) {
+            return Err(Error::Encoding("response decode: invalid array".to_owned()));
+        }
+        if fields.uint() != Some(u64::from(ROLE_RESPONSE)) {
             return Err(Error::Encoding("response decode: wrong role".to_owned()));
         }
-        let request_id = decode_rid_value(&fields[1])?;
-        let res = match &fields[2] {
-            rmpv::Value::Binary(bytes) => bytes.clone(),
-            _ => {
-                return Err(Error::Encoding(
-                    "response decode: res must be bin".to_owned(),
-                ))
-            }
-        };
+        let request_id = decode_rid(&mut fields)?;
+        let res = fields
+            .bin()
+            .ok_or_else(|| Error::Encoding("response decode: res must be bin".to_owned()))?
+            .to_vec();
         Ok(Self { request_id, res })
     }
 }
@@ -306,18 +290,16 @@ impl ErrorEnvelope {
     /// Decode one strict positional error envelope.
     pub fn from_msgpack(buf: &[u8]) -> Result<Self> {
         require_single_value_msgpack("error decode", buf)?;
-        let value: rmpv::Value = rmp_serde::from_slice(buf)
-            .map_err(|e| Error::Encoding(format!("error decode: {e}")))?;
-        let fields = value
-            .as_array()
-            .filter(|fields| fields.len() == 3)
-            .ok_or_else(|| Error::Encoding("error decode: invalid array".to_owned()))?;
-        if fields[0].as_u64() != Some(u64::from(ROLE_ERROR)) {
+        let mut fields = MsgpackReader::new(buf);
+        if fields.array_len() != Some(3) {
+            return Err(Error::Encoding("error decode: invalid array".to_owned()));
+        }
+        if fields.uint() != Some(u64::from(ROLE_ERROR)) {
             return Err(Error::Encoding("error decode: wrong role".to_owned()));
         }
-        let request_id = decode_rid_value(&fields[1])?;
-        let error = fields[2]
-            .as_str()
+        let request_id = decode_rid(&mut fields)?;
+        let error = fields
+            .str()
             .ok_or_else(|| Error::Encoding("error decode: error must be string".to_owned()))?
             .to_owned();
         Ok(Self { request_id, error })

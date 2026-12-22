@@ -508,6 +508,71 @@ async fn reconnect_with_a_wrong_pin_refuses_before_any_proof() {
 }
 
 #[tokio::test]
+async fn reconnect_with_a_changed_identity_version_refuses_before_any_proof() {
+    let server_key = Ed25519Keypair::from_seed(&[0x51; 32]);
+    let client_pin = sha256(&server_key.public_bytes());
+    let now = now_ns();
+
+    let (old_c2s_client, _old_c2s_server, old_s2c_client, _old_s2c_server) = old_pipes();
+    let client = Client::for_test_with_pin(
+        old_s2c_client,
+        old_c2s_client,
+        LifecycleHooks::default(),
+        client_pin,
+        SERVER_VERSION,
+        None,
+    );
+    let (c2s_client, c2s_server) = duplex(64 * 1024);
+    let (s2c_client, s2c_server) = duplex(64 * 1024);
+
+    let client_fut = async {
+        let mut reader = s2c_client;
+        let mut writer = c2s_client;
+        client
+            .reconnect_exchange(&mut reader, &mut writer, ChannelBinding::tcp_plain(), None)
+            .await
+    };
+
+    let server = async {
+        let mut server_r = c2s_server;
+        let mut server_w = s2c_server;
+        let bytes = read_frame(&mut server_r, MAX_PRE_AUTH_FRAME)
+            .await
+            .expect("request");
+        let request = read_request(&bytes);
+        let mut challenge = build_challenge(
+            &server_key,
+            request.client_nonce,
+            TEST_GENERATION,
+            now + 60 * 1_000_000_000,
+        );
+        // Correctly signed by the pinned key, but for another version.
+        challenge.server_identity_version = SERVER_VERSION + 1;
+        challenge.challenge_sig =
+            server_key.sign(&build_reconnect_challenge_transcript(&challenge));
+        let bytes = challenge_frame(&challenge)
+            .encode()
+            .expect("challenge encode");
+        write_frame(&mut server_w, &bytes)
+            .await
+            .expect("write challenge");
+        expect_no_proof(&mut server_r).await;
+    };
+
+    let (result, ()) = tokio::join!(client_fut, server);
+    let Err(error) = result else {
+        panic!("a changed identity version must fail the reconnect");
+    };
+    assert!(
+        matches!(
+            handshake_cause(&error),
+            Some(shamir_connect::Error::ServerIdentityChanged)
+        ),
+        "expected ServerIdentityChanged, got {error:?}"
+    );
+}
+
+#[tokio::test]
 async fn reconnect_with_a_bad_challenge_signature_refuses_before_any_proof() {
     let server_key = Ed25519Keypair::from_seed(&[0x51; 32]);
     let signer = Ed25519Keypair::from_seed(&[0x53; 32]);

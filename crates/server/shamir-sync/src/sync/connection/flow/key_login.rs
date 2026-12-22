@@ -7,6 +7,7 @@
 //! user directory around the challenge window, opens a fresh session family,
 //! admits the legacy session row and emits the grant frame.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use shamir_connect::common::credential::{HolderVerifier, UserPublicKey};
@@ -41,9 +42,9 @@ use super::request::{
     audit_evicted, audit_login, binding_profile, drop_evicted, ConnectionSession,
 };
 
-/// Absolute wall-clock budget for the post-hello challenge → proof exchange
-/// (spec §8: the key-login challenge TTL is 15 s, so the whole flow fits
-/// inside one 15 s window).
+/// Absolute wall-clock budget for the post-hello challenge → proof → grant
+/// exchange (spec §8: the key-login challenge TTL is 15 s, so the whole flow
+/// fits inside one 15 s window).
 const KEY_LOGIN_FLOW_BUDGET: Duration = Duration::from_secs(15);
 
 /// Run the key-login handshake for an already-classified hello frame.
@@ -91,6 +92,10 @@ async fn exchange<F: Framer>(
     if hello.audience != ctx.session.audience {
         return Err(HandshakeError::Policy);
     }
+    let Some(canonical_authority) = ctx.session.canonical_authority.clone() else {
+        tracing::debug!("key login refused: the listener has no authority");
+        return Err(HandshakeError::Policy);
+    };
 
     let now_ns = ctx.meta.now_unix_nanos().map_err(|_| HandshakeError::Io)?;
     let snapshot = ctx.identity.snapshot_at(now_ns);
@@ -103,7 +108,7 @@ async fn exchange<F: Framer>(
         server_identity_key: snapshot.current_signer.public_bytes(),
         server_identity_version: snapshot.key_version,
         connection_nonce,
-        canonical_authority: ctx.session.canonical_authority.clone(),
+        canonical_authority,
         origin: ctx.session.origin.clone(),
         binding: profile.clone(),
     };
@@ -113,9 +118,9 @@ async fn exchange<F: Framer>(
         .begin(hello.clone(), &context, &snapshot.current_signer, now_ns)
         .map_err(|_| HandshakeError::Policy)?;
 
-    // The remaining exchange is bounded: a client that stalls past the
-    // challenge TTL holds a connection task for nothing.
-    let (grant, user_id, state) = tokio::time::timeout(KEY_LOGIN_FLOW_BUDGET, async {
+    // Everything after the hello, the grant write included, is bounded: a
+    // client that stalls holds a connection task for nothing.
+    tokio::time::timeout(KEY_LOGIN_FLOW_BUDGET, async {
         // Step: send the signed challenge.
         let frame = KeyLoginChallengeFrame::new(connection_nonce, challenge);
         let bytes = frame.encode().map_err(|_| HandshakeError::Io)?;
@@ -131,6 +136,8 @@ async fn exchange<F: Framer>(
             .await
             .map_err(HandshakeError::Framer)?;
         let proofs = KeyLoginProofsFrame::decode(&proof_buf).map_err(|_| HandshakeError::Decode)?;
+        // Expiry is judged by the clock at the answer.
+        let answered_ns = ctx.meta.now_unix_nanos().map_err(|_| HandshakeError::Io)?;
 
         // The client must echo the server identity key it received.
         if proofs.proofs.server_identity_key != snapshot.current_signer.public_bytes() {
@@ -169,7 +176,7 @@ async fn exchange<F: Framer>(
                 &credential_key,
                 &proofs.proofs.credential_proof,
                 &proofs.proofs.session_key_proof,
-                now_ns,
+                answered_ns,
             )
             .map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?;
 
@@ -205,107 +212,110 @@ async fn exchange<F: Framer>(
             _ => return Err(HandshakeError::BadProof { backoff_ms: 0 }),
         }
 
-        let _ = ctx
-            .user_dir
-            .record_auth_key_use(&user_id, &hello.kid, now_ns);
+        // The usage stamp is flushed to disk: keep it off the async workers.
+        let user_dir = Arc::clone(&ctx.user_dir);
+        let kid = hello.kid.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            user_dir.record_auth_key_use(&user_id, &kid, answered_ns)
+        })
+        .await;
 
-        Ok((grant, user_id, state))
+        // Open a fresh session family bound to the verified holder key.
+        let new_family = NewFamily {
+            user_id,
+            credential_id: hello.kid.clone(),
+            credential_epoch: state.credential_epoch,
+            audience: hello.audience.clone(),
+            origin: ctx.session.origin.clone(),
+            binding: profile.clone(),
+            holder: HolderVerifier::Ed25519(hello.session_signing_key),
+        };
+        let opened = ctx
+            .session
+            .family_store
+            .open_family(new_family, now_ns)
+            .map_err(|_| HandshakeError::Admission)?;
+        let family_snapshot = ctx
+            .session
+            .family_store
+            .snapshot_for_handle(&opened.handle)
+            .ok_or(HandshakeError::Admission)?;
+
+        // Admit the legacy session row with freshly-read permissions.
+        let permissions = SessionPermissions::new(state.superuser, state.replicator, state.roles);
+        let session = Session::new(
+            user_id,
+            normalized.as_str().to_string(),
+            permissions,
+            ctx.transport_kind,
+            ctx.binding_mode,
+            exporter,
+            now_ns,
+        );
+        match ctx.session_store.admit(
+            *opened.internal_identity.as_bytes(),
+            session,
+            now_ns,
+            MAX_SESSIONS_PER_USER,
+        ) {
+            Admission::Admitted { evicted, .. } => {
+                let evicted = drop_evicted(ctx, &opened.evicted, &evicted);
+                audit_evicted(ctx, subnet, normalized.as_str(), &evicted);
+            }
+            Admission::Rejected(_) => {
+                drop_evicted(ctx, &opened.evicted, &[]);
+                ctx.session
+                    .family_store
+                    .revoke_family(&opened.internal_identity);
+                return Err(HandshakeError::Admission);
+            }
+        }
+
+        let actor = if state.superuser {
+            Actor::Admin(principal64(user_id))
+        } else {
+            Actor::User(principal64(user_id))
+        };
+        let dictionaries = auth_ok_dictionaries(ctx, &actor).await;
+
+        // Sign the login receipt over the family identity.
+        let receipt_sig = sign_key_login_receipt(
+            &snapshot.current_signer,
+            &grant,
+            &opened.handle,
+            &opened.internal_identity,
+            opened.generation.as_u64(),
+            opened.generation_nonce.as_bytes(),
+        );
+
+        let grant_session = SessionGrant {
+            internal_identity: opened.internal_identity,
+            handle: opened.handle,
+            generation: opened.generation,
+            generation_nonce: opened.generation_nonce,
+            connection_nonce: family_snapshot.connection_nonce,
+            expires_at_ns: family_snapshot
+                .created_at_ns
+                .saturating_add(SESSION_ABSOLUTE_TTL_NS),
+            server_query_version: checked_query_version(CURRENT_QUERY_LANG_VERSION)
+                .map_err(|_| HandshakeError::Io)?,
+            dictionaries,
+        };
+        let frame = KeyLoginGrantFrame::from_grant(&grant, receipt_sig, grant_session);
+        let bytes = frame.encode().map_err(|_| HandshakeError::Io)?;
+        framer
+            .write_frame_into(&bytes, write_scratch)
+            .await
+            .map_err(|_| HandshakeError::Io)?;
+
+        Ok(ConnectionSession {
+            handle: opened.handle,
+            connection_nonce: *family_snapshot.connection_nonce.as_bytes(),
+        })
     })
     .await
     .unwrap_or_else(|_elapsed| {
         tracing::info!("key login flow budget exceeded");
         Err(HandshakeError::Io)
-    })?;
-
-    // Open a fresh session family bound to the verified holder key.
-    let new_family = NewFamily {
-        user_id,
-        credential_id: hello.kid.clone(),
-        credential_epoch: state.credential_epoch,
-        audience: hello.audience.clone(),
-        origin: ctx.session.origin.clone(),
-        binding: profile.clone(),
-        holder: HolderVerifier::Ed25519(hello.session_signing_key),
-    };
-    let opened = ctx
-        .session
-        .family_store
-        .open_family(new_family, now_ns)
-        .map_err(|_| HandshakeError::Admission)?;
-    let family_snapshot = ctx
-        .session
-        .family_store
-        .snapshot_for_handle(&opened.handle)
-        .ok_or(HandshakeError::Admission)?;
-
-    // Admit the legacy session row with freshly-read permissions.
-    let permissions = SessionPermissions::new(state.superuser, state.replicator, state.roles);
-    let session = Session::new(
-        user_id,
-        normalized.as_str().to_string(),
-        permissions,
-        ctx.transport_kind,
-        ctx.binding_mode,
-        exporter,
-        now_ns,
-    );
-    match ctx.session_store.admit(
-        *opened.internal_identity.as_bytes(),
-        session,
-        now_ns,
-        MAX_SESSIONS_PER_USER,
-    ) {
-        Admission::Admitted { evicted, .. } => {
-            let evicted = drop_evicted(ctx, &opened.evicted, &evicted);
-            audit_evicted(ctx, subnet, normalized.as_str(), &evicted);
-        }
-        Admission::Rejected(_) => {
-            ctx.session
-                .family_store
-                .revoke_family(&opened.internal_identity);
-            return Err(HandshakeError::Admission);
-        }
-    }
-
-    let actor = if state.superuser {
-        Actor::Admin(principal64(user_id))
-    } else {
-        Actor::User(principal64(user_id))
-    };
-    let dictionaries = auth_ok_dictionaries(ctx, &actor).await;
-
-    // Sign the login receipt over the family identity.
-    let receipt_sig = sign_key_login_receipt(
-        &snapshot.current_signer,
-        &grant,
-        &opened.handle,
-        &opened.internal_identity,
-        opened.generation.as_u64(),
-        opened.generation_nonce.as_bytes(),
-    );
-
-    let grant_session = SessionGrant {
-        internal_identity: opened.internal_identity,
-        handle: opened.handle,
-        generation: opened.generation,
-        generation_nonce: opened.generation_nonce,
-        connection_nonce: family_snapshot.connection_nonce,
-        expires_at_ns: family_snapshot
-            .created_at_ns
-            .saturating_add(SESSION_ABSOLUTE_TTL_NS),
-        server_query_version: checked_query_version(CURRENT_QUERY_LANG_VERSION)
-            .map_err(|_| HandshakeError::Io)?,
-        dictionaries,
-    };
-    let frame = KeyLoginGrantFrame::from_grant(&grant, receipt_sig, grant_session);
-    let bytes = frame.encode().map_err(|_| HandshakeError::Io)?;
-    framer
-        .write_frame_into(&bytes, write_scratch)
-        .await
-        .map_err(|_| HandshakeError::Io)?;
-
-    Ok(ConnectionSession {
-        handle: opened.handle,
-        connection_nonce: *family_snapshot.connection_nonce.as_bytes(),
     })
 }

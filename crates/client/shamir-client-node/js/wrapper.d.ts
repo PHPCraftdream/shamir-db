@@ -103,8 +103,8 @@ export interface ConnectKeyOptions {
   privateKey: Buffer;
   /** Required server public-key pin (32 bytes). */
   trustedPin: Buffer;
-  /** Listener address exactly as the server configures it (`host:port`). */
-  authority: string;
+  /** Listener authority the server configures; defaults to `host:port` as dialled. */
+  authority?: string;
   connectTimeoutMs?: number;
   /** Deadline (ms) for the whole login, DNS included. */
   handshakeTimeoutMs?: number;

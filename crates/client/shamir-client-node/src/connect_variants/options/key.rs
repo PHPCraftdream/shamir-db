@@ -23,9 +23,9 @@ pub struct ConnectKeyOptions {
     pub private_key: Buffer,
     /// Required pin of the server identity, exactly 32 bytes.
     pub trusted_pin: Buffer,
-    /// Listener address exactly as the server configures it (`host:port`);
-    /// it is part of the signed challenge.
-    pub authority: String,
+    /// Listener authority as the server configures it; it is part of the
+    /// signed challenge. Defaults to `host:port` as dialled.
+    pub authority: Option<String>,
     /// Deadline (ms) for the TCP connect attempt.
     pub connect_timeout_ms: Option<u32>,
     /// Deadline (ms) for the whole login, DNS included.
@@ -53,9 +53,9 @@ pub struct ConnectKeyPlainOptions {
     pub private_key: Buffer,
     /// Required pin of the server identity, exactly 32 bytes.
     pub trusted_pin: Buffer,
-    /// Listener address exactly as the server configures it (`host:port`);
-    /// it is part of the signed challenge.
-    pub authority: String,
+    /// Listener authority as the server configures it; it is part of the
+    /// signed challenge. Defaults to `host:port` as dialled.
+    pub authority: Option<String>,
     /// Deadline (ms) for the TCP connect attempt.
     pub connect_timeout_ms: Option<u32>,
     /// Deadline (ms) for the whole login, DNS included.

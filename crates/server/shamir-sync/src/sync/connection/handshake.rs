@@ -11,9 +11,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use shamir_connect::common::latency::{target_constant_time_ms, LatencyPadGuard};
+use shamir_connect::common::msgpack_reader::MsgpackReader;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::limits::MAX_PRE_AUTH_FRAME;
 use shamir_connect::common::types::TransportKind;
+use shamir_connect::frames::key_login::KEY_LOGIN_HELLO_TAG;
+use shamir_connect::frames::reconnect::RECONNECT_REQUEST_TAG;
 use shamir_connect::server::lockout::subnet_of;
 use shamir_connect::server::rate_limit::RateDecision;
 
@@ -157,27 +160,19 @@ fn classify_first_frame(buf: &[u8]) -> Option<FirstFrameKind> {
     if len != buf.len() {
         return None;
     }
-    let value: rmpv::Value = rmp_serde::from_slice(buf).ok()?;
-    let fields = match value {
-        rmpv::Value::Array(fields) => fields,
-        _ => return None,
-    };
-    let first = fields.first()?;
-    if first.as_u64()
-        == Some(u64::from(
-            shamir_connect::frames::key_login::KEY_LOGIN_HELLO_TAG,
-        ))
-    {
+    let mut fields = MsgpackReader::new(buf);
+    let count = fields.array_len()?;
+    if count == 0 {
+        return None;
+    }
+    let tag = fields.uint();
+    if tag == Some(u64::from(KEY_LOGIN_HELLO_TAG)) {
         return Some(FirstFrameKind::KeyLogin);
     }
-    if first.as_u64()
-        == Some(u64::from(
-            shamir_connect::frames::reconnect::RECONNECT_REQUEST_TAG,
-        ))
-    {
+    if tag == Some(u64::from(RECONNECT_REQUEST_TAG)) {
         return Some(FirstFrameKind::Reconnect);
     }
-    if first.as_str().is_some() && fields.len() == 4 {
+    if count == 4 && fields.str().is_some() {
         return Some(FirstFrameKind::Scram);
     }
     None

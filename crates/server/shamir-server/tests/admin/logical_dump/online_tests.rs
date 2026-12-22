@@ -153,6 +153,7 @@ fn make_config(temp: &TempDir, export_root: PathBuf) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: temp.path().join("data").join("cert.pem"),

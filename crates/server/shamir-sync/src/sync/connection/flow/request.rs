@@ -1,7 +1,7 @@
 //! Connection session state, directory rechecks and strict sequence gate.
 
 use shamir_connect::common::handle::{SessionHandle, SessionIdentity};
-use shamir_connect::common::proof_envelope::ProofRequestFrame;
+use shamir_connect::common::proof_envelope::ProofRequestView;
 use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::server::family::snapshot::FamilyGenerationSnapshot;
 use shamir_connect::server::lockout::Subnet;
@@ -211,9 +211,9 @@ impl RequestSequence {
 pub(crate) fn validate_request_frame(
     session: &ConnectionSession,
     snapshot: &FamilyGenerationSnapshot,
-    frame: &ProofRequestFrame,
+    frame: &ProofRequestView<'_>,
 ) -> Result<(), ()> {
-    let envelope = frame.envelope();
+    let envelope = frame.header();
     if envelope.connection_nonce != session.connection_nonce {
         return Err(());
     }

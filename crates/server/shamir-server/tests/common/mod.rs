@@ -154,6 +154,7 @@ pub fn make_test_config(temp: &TempDir, addr: &str) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -205,6 +206,7 @@ pub fn make_ipc_test_config(temp: &TempDir, addr: &str) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         ..make_test_config(temp, "127.0.0.1:0")
     }
@@ -253,6 +255,7 @@ pub fn make_plain_test_config(temp: &TempDir, addr: &str) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         ..make_test_config(temp, addr)
     }

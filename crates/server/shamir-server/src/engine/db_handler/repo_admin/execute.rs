@@ -657,7 +657,7 @@ impl ShamirDbHandler {
                             let liveness = self.session_store.as_ref().map(|store| {
                                 crate::subscriptions::bridge::BridgeLiveness::new(
                                     Arc::clone(store),
-                                    ctx.session.session_id,
+                                    ctx.session,
                                 )
                             });
                             // Boxed: keeps the (large) activation future off the

@@ -425,6 +425,23 @@ describe('reconnect successor checks and lost peer', () => {
   });
 });
 
+describe('reconnect identity version', () => {
+  it('a server-stated version is accepted when the client knows none', async () => {
+    const socket = reconnectFixture({
+      challenge: (request) => reconnectChallenge(request, { serverIdentityVersion: 7n }),
+      onProof: () => {
+        void socket.close();
+      },
+    });
+    await expect(
+      ShamirClient.reconnect(testPlatform(socket), reconnectOpts()),
+    ).rejects.toBeInstanceOf(ReconnectRequiredError);
+    // The proof left: the version alone did not refuse the challenge.
+    expect(socket.bodySent.length).toBe(2);
+    expect(() => decodeReconnectProofFrame(socket.bodySent[1]!)).not.toThrow();
+  });
+});
+
 // Local handle aliases for the successor checks.
 const HANDLE_OLD = SessionHandle.fromBytes(hex32(0x62));
 const HANDLE_ROTATED = SessionHandle.fromBytes(hex32(0x66));

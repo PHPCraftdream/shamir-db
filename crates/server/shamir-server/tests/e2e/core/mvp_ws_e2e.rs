@@ -105,6 +105,7 @@ fn make_test_config(temp: &TempDir) -> Config {
             path: Some("/shamir/v1".to_string()),
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),

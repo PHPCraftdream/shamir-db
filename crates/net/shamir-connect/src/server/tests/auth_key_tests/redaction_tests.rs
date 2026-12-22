@@ -92,7 +92,7 @@ fn reconnect_types_redact_secrets() {
     let request_debug = format!("{:?}", request);
     assert_redacted(&request_debug, &opened.handle, None);
 
-    let challenge = store.begin_reconnect(&request, &identity, NOW).unwrap();
+    let challenge = store.begin_reconnect(&request, &identity, 7, NOW).unwrap();
     let proof = {
         let challenge_transcript = build_reconnect_challenge_transcript(&challenge);
         let proof_transcript = build_reconnect_proof_transcript(&challenge_transcript);

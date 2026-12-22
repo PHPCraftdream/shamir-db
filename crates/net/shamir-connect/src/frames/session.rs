@@ -7,6 +7,7 @@ use crate::common::handle::{
     ConnectionNonce, Generation, GenerationNonce, SessionHandle, SessionIdentity,
 };
 use crate::common::msgpack_extent;
+use crate::common::msgpack_reader::MsgpackReader;
 pub use crate::common::proof_envelope::ProofRequestFrame;
 use crate::common::proof_envelope::PROOF_ROLE_REQUEST;
 use crate::common::types::TransportKind;
@@ -80,7 +81,7 @@ impl SessionGrant {
     }
 
     /// Decode the eight grant payload values starting at `start`.
-    pub(super) fn from_values(fields: &[Value], start: usize, context: &str) -> Result<Self> {
+    pub(super) fn from_values(fields: &[&[u8]], start: usize, context: &str) -> Result<Self> {
         if fields.len() < start + 8 {
             return Err(Error::Encoding(format!(
                 "{context}: expected at least {} elements, found {}",
@@ -89,33 +90,29 @@ impl SessionGrant {
             )));
         }
         let internal_identity = SessionIdentity::from_bytes(field_bin_exact::<32>(
-            &fields[start],
+            fields[start],
             context,
             "internal_identity",
         )?);
-        let handle = SessionHandle::from_bytes(field_bin_exact::<32>(
-            &fields[start + 1],
-            context,
-            "handle",
-        )?);
-        let generation =
-            Generation::from_u64(field_u64(&fields[start + 2], context, "generation")?);
+        let handle =
+            SessionHandle::from_bytes(field_bin_exact::<32>(fields[start + 1], context, "handle")?);
+        let generation = Generation::from_u64(field_u64(fields[start + 2], context, "generation")?);
         let generation_nonce = GenerationNonce::from_bytes(field_bin_exact::<32>(
-            &fields[start + 3],
+            fields[start + 3],
             context,
             "generation_nonce",
         )?);
         let connection_nonce = ConnectionNonce::from_bytes(field_bin_exact::<32>(
-            &fields[start + 4],
+            fields[start + 4],
             context,
             "connection_nonce",
         )?);
-        let expires_at_ns = field_u64(&fields[start + 5], context, "expires_at_ns")?;
-        let server_query_version = field_u64(&fields[start + 6], context, "server_query_version")?;
+        let expires_at_ns = field_u64(fields[start + 5], context, "expires_at_ns")?;
+        let server_query_version = field_u64(fields[start + 6], context, "server_query_version")?;
         let server_query_version = u8::try_from(server_query_version).map_err(|_| {
             Error::Encoding(format!("{context}: server_query_version out of range"))
         })?;
-        let dictionaries = parse_dictionaries(&fields[start + 7], context)?;
+        let dictionaries = parse_dictionaries(fields[start + 7], context)?;
         Ok(Self {
             internal_identity,
             handle,
@@ -168,12 +165,11 @@ impl SessionFrame {
                 ))
             }
         }
-        let value: Value = rmp_serde::from_slice(buf)
-            .map_err(|e| Error::Encoding(format!("session frame: {e}")))?;
-        let role = value
-            .as_array()
-            .and_then(|fields| fields.first())
-            .and_then(Value::as_u64)
+        let mut fields = MsgpackReader::new(buf);
+        let role = fields
+            .array_len()
+            .filter(|len| *len > 0)
+            .and_then(|_| fields.uint())
             .ok_or_else(|| {
                 Error::Encoding("session frame: expected positional array".to_owned())
             })?;

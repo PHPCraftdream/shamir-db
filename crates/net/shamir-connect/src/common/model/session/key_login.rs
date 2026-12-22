@@ -18,6 +18,22 @@ pub const KEY_LOGIN_CHALLENGE_TTL_NS: u64 = 15 * ns::SECOND;
 /// Length of a key-login challenge identifier in bytes.
 pub const KEY_LOGIN_CHALLENGE_ID_BYTES: usize = 16;
 
+/// Canonical `host:port` a client signs for the endpoint it dialled:
+/// lowercase host, IPv6 literals bracketed. The TS client's
+/// `canonicalAuthorityFor` is the same rule.
+pub fn canonical_authority(host: &str, port: u16) -> String {
+    let host = host.to_ascii_lowercase();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(&host);
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 /// Client's key-login hello payload.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct KeyLoginHello {

@@ -839,9 +839,6 @@ export async function openReconnectSession(
     if (!platform.timingSafeEqual(challenge.tlsExporterOrZeros, profile.tlsExporterOrZeros)) {
       throw mismatch('reconnect challenge tls exporter mismatch');
     }
-    if (challenge.serverIdentityVersion !== serverIdentityVersion) {
-      throw mismatch('reconnect challenge server identity version mismatch');
-    }
     if (options.origin !== undefined && challenge.origin !== options.origin) {
       throw mismatch('reconnect challenge origin mismatch');
     }

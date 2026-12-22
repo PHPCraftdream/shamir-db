@@ -64,6 +64,7 @@ fn boot_config(data_dir: PathBuf) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: Vec::new(),
+            authority: None,
         }],
         tls,
         security: Default::default(),

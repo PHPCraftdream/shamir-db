@@ -1,3 +1,6 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Barrier;
+
 use zeroize::Zeroizing;
 
 use crate::common::admit::ACTIVE_WINDOW_NS;
@@ -312,4 +315,57 @@ fn family_constants_are_pinned() {
     assert_eq!(MAX_ADMISSIONS_PER_FAMILY, 64);
     assert_eq!(SESSION_IDLE_TTL_NS, 15 * ns::MINUTE);
     assert_eq!(SESSION_ABSOLUTE_TTL_NS, 8 * ns::HOUR);
+}
+
+#[test]
+fn a_full_node_still_replaces_the_users_own_idle_family() {
+    let store = SessionFamilyStore::with_limits(FamilyLimits {
+        max_per_user: 1,
+        max_per_node: 1,
+        ..FamilyLimits::default()
+    });
+    let first = store.open_family(new_family(0x07), NOW).unwrap();
+    let second = store
+        .open_family(new_family(0x07), NOW + ACTIVE_WINDOW_NS + 1)
+        .unwrap();
+    assert_eq!(second.evicted, vec![first.internal_identity]);
+    assert_eq!(store.family_count(), 1);
+    assert!(store.snapshot_for_handle(&first.handle).is_none());
+}
+
+/// A login that fails must have evicted nothing: its evicted ids would be
+/// lost. Another user keeps asking for the only node slot meanwhile.
+#[test]
+fn a_refused_login_never_loses_an_evicted_family() {
+    for round in 0..500 {
+        let store = SessionFamilyStore::with_limits(FamilyLimits {
+            max_per_user: 1,
+            max_per_node: 1,
+            ..FamilyLimits::default()
+        });
+        let old = store.open_family(new_family(0x07), NOW).unwrap();
+        let done = AtomicBool::new(false);
+        let barrier = Barrier::new(2);
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                while !done.load(Ordering::Acquire) {
+                    if store.open_family(new_family(0x08), NOW).is_ok() {
+                        break;
+                    }
+                }
+            });
+            barrier.wait();
+            let result = store.open_family(new_family(0x07), NOW + ACTIVE_WINDOW_NS + 1);
+            done.store(true, Ordering::Release);
+            result
+        });
+        match result {
+            Ok(opened) => assert_eq!(opened.evicted, vec![old.internal_identity]),
+            Err(error) => assert!(
+                store.snapshot_for_handle(&old.handle).is_some(),
+                "round {round}: {error} after the idle family was evicted"
+            ),
+        }
+    }
 }

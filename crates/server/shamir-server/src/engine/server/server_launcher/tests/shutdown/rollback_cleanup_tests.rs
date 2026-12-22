@@ -289,6 +289,7 @@ fn rollback_boot_config(data_dir: PathBuf, port: u16) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: Vec::new(),
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),

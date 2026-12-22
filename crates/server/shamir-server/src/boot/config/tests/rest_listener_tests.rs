@@ -1,9 +1,10 @@
 //! Strict schema for the optional `security.rest_listener` block: absent
 //! and disabled sections keep parsing, an enabled section needs a valid
-//! socket `addr` and a canonical lowercase `authority`, and unknown keys
-//! are refused naming the key.
+//! socket `addr` and a canonical lowercase `authority`, unknown keys are
+//! refused naming the key, and a server start refuses an enabled listener.
+//! Also the per-listener `authority` of key login.
 
-use crate::config::{Config, ConfigError};
+use crate::config::{Config, ConfigError, ListenerConfig, ListenerKind};
 
 fn base_config() -> String {
     concat!(
@@ -131,4 +132,71 @@ fn unknown_key_inside_rest_listener_is_refused_naming_the_key() {
         .expect_err("unknown key inside rest_listener must be refused");
     let rendered = err.to_string();
     assert!(rendered.contains("tls"), "error: {rendered}");
+}
+
+#[test]
+fn enabled_rest_listener_is_refused_at_server_start() {
+    let source = rest_config(
+        "        enabled: true\n        addr: 127.0.0.1:0\n        authority: localhost:8443\n",
+    );
+    let cfg: Config = ktav::from_str(&source).expect("enabled rest_listener must parse");
+    match cfg.validate_for_launch() {
+        Err(ConfigError::Validation(msg)) => {
+            assert!(msg.contains("rest_listener"), "message: {msg}");
+            assert!(msg.contains("not available"), "message: {msg}");
+        }
+        other => panic!("expected the launch to refuse REST, got {other:?}"),
+    }
+
+    let disabled: Config = ktav::from_str(&rest_config("        enabled: false\n"))
+        .expect("disabled rest_listener must parse");
+    disabled
+        .validate_for_launch()
+        .expect("a disabled section starts");
+}
+
+fn listener(addr: &str) -> ListenerConfig {
+    let mut cfg: Config = ktav::from_str(&base_config()).expect("base config must parse");
+    let mut listener = cfg.listeners.remove(0);
+    listener.addr = addr.to_owned();
+    listener
+}
+
+#[test]
+fn key_login_authority_defaults_to_addr_only_on_loopback() {
+    for addr in ["127.0.0.1:7340", "[::1]:7340"] {
+        assert_eq!(listener(addr).key_login_authority().as_deref(), Some(addr));
+    }
+    for addr in ["0.0.0.0:7340", "[::]:7340", "192.0.2.10:7340"] {
+        assert_eq!(listener(addr).key_login_authority(), None, "{addr}");
+    }
+
+    let mut public = listener("0.0.0.0:7340");
+    public.authority = Some("db.example.com:7340".to_owned());
+    assert_eq!(
+        public.key_login_authority().as_deref(),
+        Some("db.example.com:7340")
+    );
+
+    let mut ipc = listener("/run/shamir-db.sock");
+    ipc.kind = ListenerKind::Unix;
+    assert_eq!(
+        ipc.key_login_authority().as_deref(),
+        Some("/run/shamir-db.sock")
+    );
+}
+
+#[test]
+fn listener_authority_must_be_canonical() {
+    let mut cfg: Config = ktav::from_str(&base_config()).expect("base config must parse");
+    cfg.listeners[0].authority = Some("db.example.com:7340".to_owned());
+    cfg.validate().expect("canonical authority");
+
+    cfg.listeners[0].authority = Some("https://DB.example.com".to_owned());
+    match cfg.validate() {
+        Err(ConfigError::Validation(msg)) => {
+            assert!(msg.contains("listeners[0].authority"), "message: {msg}");
+        }
+        other => panic!("expected Validation error, got {other:?}"),
+    }
 }

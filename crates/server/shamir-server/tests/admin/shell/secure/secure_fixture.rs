@@ -106,6 +106,7 @@ fn boot_secure_with(
                     path: Some("/shamir/v1".into()),
                     kdf_override: None,
                     browser_origin_allowlist: vec![],
+                    authority: None,
                 },
                 ListenerConfig {
                     kind: ListenerKind::Ws,
@@ -114,6 +115,7 @@ fn boot_secure_with(
                     path: Some("/decoy/v1".into()),
                     kdf_override: None,
                     browser_origin_allowlist: vec![],
+                    authority: None,
                 },
             ]);
         },

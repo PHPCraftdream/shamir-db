@@ -877,6 +877,7 @@ fn listener_config(addr: String) -> ListenerConfig {
         path: None,
         kdf_override: None,
         browser_origin_allowlist: Vec::new(),
+        authority: None,
     }
 }
 

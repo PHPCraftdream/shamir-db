@@ -324,6 +324,12 @@ impl SessionStore {
         })
     }
 
+    /// The stored session, without counting as activity: for probes that are
+    /// not requests.
+    pub fn peek(&self, sid: &[u8; limits::SESSION_ID_BYTES]) -> Option<Arc<Session>> {
+        self.by_sid.get(sid).map(|r| r.clone())
+    }
+
     /// Remove a session by id. Returns the previous session if any.
     ///
     /// Takes the `by_sid` guard FIRST and drops it, then updates the

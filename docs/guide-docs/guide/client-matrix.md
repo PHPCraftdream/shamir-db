@@ -56,3 +56,5 @@
 ## REST
 
 Database REST data routes удалены. Интерактивные транзакции, курсоры и подписки идут только через сессионный WebSocket/TCP/IPC.
+
+Подписанный REST (`security.rest_listener`) пока недоступен: сервер с `enabled: true` не стартует с ошибкой конфигурации.

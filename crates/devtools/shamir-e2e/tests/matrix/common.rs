@@ -78,6 +78,7 @@ fn listener(kind: ListenerKind, profile: ProfileKind, path: Option<String>) -> L
         path,
         kdf_override: None,
         browser_origin_allowlist: vec![],
+        authority: None,
     }
 }
 
@@ -111,6 +112,7 @@ fn ipc_listener(path: String) -> ListenerConfig {
         path: None,
         kdf_override: None,
         browser_origin_allowlist: vec![],
+        authority: None,
     }
 }
 
@@ -125,6 +127,7 @@ fn browser_listener(path: String) -> ListenerConfig {
             BROWSER_ORIGIN.to_string(),
             SECOND_BROWSER_ORIGIN.to_string(),
         ],
+        authority: None,
     }
 }
 

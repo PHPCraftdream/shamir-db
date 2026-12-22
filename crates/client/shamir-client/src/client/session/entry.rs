@@ -383,6 +383,7 @@ impl Client {
             Some(phase.as_ref()),
         )
         .await?;
+        let canonical_authority = opts.authority_to_sign();
         Self::key_and_assemble(
             dialed,
             KeyLoginInputs {
@@ -390,7 +391,7 @@ impl Client {
                 kid: opts.kid,
                 credential: opts.credential,
                 trusted_pin: opts.trusted_pin,
-                canonical_authority: opts.canonical_authority,
+                canonical_authority,
                 origin: opts.origin,
                 request_timeout: opts.request_timeout,
             },
@@ -431,6 +432,7 @@ impl Client {
         phase: Arc<AtomicU8>,
     ) -> Result<Self, ClientError> {
         let dialed = dial_tcp_plain(opts.addr, opts.connect_timeout).await?;
+        let canonical_authority = opts.authority_to_sign();
         Self::key_and_assemble(
             dialed,
             KeyLoginInputs {
@@ -438,7 +440,7 @@ impl Client {
                 kid: opts.kid,
                 credential: opts.credential,
                 trusted_pin: opts.trusted_pin,
-                canonical_authority: opts.canonical_authority,
+                canonical_authority,
                 origin: opts.origin,
                 request_timeout: opts.request_timeout,
             },
@@ -453,6 +455,12 @@ impl Client {
         let username = NormalizedUsername::from_raw(&opts.username)
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
         let dialed = dial_ipc(&opts.addr, opts.connect_timeout).await?;
+        // The server's default authority of a local listener is its endpoint.
+        let canonical_authority = if opts.canonical_authority.is_empty() {
+            opts.addr.clone()
+        } else {
+            opts.canonical_authority
+        };
         Self::key_and_assemble(
             dialed,
             KeyLoginInputs {
@@ -460,7 +468,7 @@ impl Client {
                 kid: opts.kid,
                 credential: opts.credential,
                 trusted_pin: opts.trusted_pin,
-                canonical_authority: opts.canonical_authority,
+                canonical_authority,
                 origin: opts.origin,
                 request_timeout: opts.request_timeout,
             },
@@ -556,6 +564,15 @@ impl Client {
                 shamir_connect::Error::ServerIdentityChanged,
             ));
         }
+        // A login that reported the identity version pins it too (0: unknown).
+        if self.server_identity_version != 0
+            && challenge.server_identity_version != self.server_identity_version
+        {
+            return Err(ClientError::handshake_with(
+                "reconnect server identity version changed",
+                shamir_connect::Error::ServerIdentityChanged,
+            ));
+        }
         // 3. Live clock for the expiry check.
         let now_ns = UnixNanos::try_now()
             .map_err(|e| {
@@ -644,7 +661,7 @@ impl Client {
             rotation_in_progress: self.rotation_in_progress.clone(),
             kdf_upgrade_required: self.kdf_upgrade_required,
             dictionaries: grant.dictionaries,
-            server_identity_version: self.server_identity_version,
+            server_identity_version: challenge.server_identity_version,
             origin: self.origin.clone(),
         })
     }

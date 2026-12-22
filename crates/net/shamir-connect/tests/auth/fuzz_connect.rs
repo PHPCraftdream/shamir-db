@@ -17,11 +17,18 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use serde_bytes::ByteArray;
+use shamir_connect::common::credential::HolderSigner;
 use shamir_connect::common::envelope::{
     ErrorEnvelope, RequestEnvelope, RequestEnvelopeView, ResponseEnvelope,
 };
+use shamir_connect::common::handle::HandleDigest;
+use shamir_connect::common::proof_envelope::{
+    AuthenticatedRequestEnvelope, ProofRequestFrame, ProofRequestView,
+};
 use shamir_connect::common::types::limits::SESSION_ID_BYTES;
+use shamir_connect::frames::reconnect::ReconnectGrantFrame;
 use shamir_connect::server::ticket::{decrypt_ticket, encrypt_ticket, TicketPlain, TicketWire};
+use zeroize::Zeroizing;
 
 const HANG_LIMIT: Duration = Duration::from_secs(2);
 const DIAG_HEX_MAX: usize = 128;
@@ -480,4 +487,109 @@ fn xorshift_random_inputs_are_typed_errors_or_values() {
         let which = (case % 5) as u8;
         decode_case(&format!("xorshift_{case}"), 0, 0, &input, which, false);
     }
+}
+
+/// An array of `NILS` nils: one wire byte per element.
+fn nil_array() -> Vec<u8> {
+    const NILS: u32 = 1 << 20;
+    let mut out = vec![0xdd];
+    out.extend_from_slice(&NILS.to_be_bytes());
+    out.resize(out.len() + NILS as usize, 0xc0);
+    out
+}
+
+fn bin(bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xc6];
+    out.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
+fn array(elements: &[&[u8]]) -> Vec<u8> {
+    let mut out = vec![0x90 | u8::try_from(elements.len()).unwrap()];
+    for element in elements {
+        out.extend_from_slice(element);
+    }
+    out
+}
+
+/// Decoding costs no memory beyond `ALLOC_BASE`, whatever the frame size:
+/// the case passes no input, so the size factor of the bound is zero.
+fn flat_case(name: &str, frame: Vec<u8>, decode: fn(&[u8]) -> bool, accepted: bool) {
+    sync_case(name, 0, 0, &[], move |_| {
+        assert_eq!(decode(&frame), accepted);
+    });
+}
+
+fn signed_frame(body: Vec<u8>) -> ProofRequestFrame {
+    let envelope = AuthenticatedRequestEnvelope {
+        handle_digest: HandleDigest::from_bytes([1; 32]),
+        generation: 1,
+        connection_nonce: [2; 32],
+        generation_nonce: [3; 32],
+        sequence: 0,
+        request_id: None,
+        body,
+    };
+    ProofRequestFrame::sign(envelope, &HolderSigner::Mac(Zeroizing::new([4; 32])))
+        .expect("sign request frame")
+}
+
+#[test]
+fn hostile_element_counts_do_not_expand_in_memory() {
+    let nils = nil_array();
+    let digest = bin(&[1; 32]);
+    let proof = bin(&signed_frame(Vec::new()).proof().encode());
+    let body_of_nils = array(&[&digest, &[1], &digest, &digest, &[0], &[0xc0], &nils]);
+
+    flat_case(
+        "proof_frame_nils",
+        array(&[&[4], &nils, &proof]),
+        |buf| ProofRequestView::from_msgpack(buf).is_ok(),
+        false,
+    );
+    flat_case(
+        "proof_envelope_nils",
+        array(&[&[4], &bin(&body_of_nils), &proof]),
+        |buf| ProofRequestView::from_msgpack(buf).is_ok(),
+        false,
+    );
+    flat_case(
+        "request_envelope_nils",
+        array(&[&[0], &nils, &[0xc0], &[0xc0]]),
+        |buf| RequestEnvelope::from_msgpack(buf).is_ok(),
+        false,
+    );
+    flat_case(
+        "response_envelope_nils",
+        array(&[&[1], &[0xc0], &nils]),
+        |buf| ResponseEnvelope::from_msgpack(buf).is_ok(),
+        false,
+    );
+    // [tag, identity, handle, generation, nonce, nonce, expiry, version, dicts]
+    flat_case(
+        "grant_dictionaries_nils",
+        array(&[
+            &[0x33],
+            &digest,
+            &digest,
+            &[1],
+            &digest,
+            &digest,
+            &[1],
+            &[1],
+            &nils,
+        ]),
+        |buf| ReconnectGrantFrame::decode(buf).is_ok(),
+        false,
+    );
+    // A large well-formed request is decoded in place.
+    flat_case(
+        "proof_frame_large_body",
+        signed_frame(vec![0x5a; 1 << 20])
+            .to_msgpack()
+            .expect("encode request frame"),
+        |buf| ProofRequestView::from_msgpack(buf).is_ok(),
+        true,
+    );
 }

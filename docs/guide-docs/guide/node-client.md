@@ -94,9 +94,10 @@ const client = await ShamirClient.connectKey({
   kid,                          // идентификатор ключа, выданный при добавлении
   privateKey,                   // Buffer, 32 байта (seed Ed25519)
   trustedPin,                   // Buffer, 32 байта
-  authority: '127.0.0.1:7331',  // адрес слушателя ровно как в конфигурации сервера
 });
 ```
+
+`authority` — необязательный параметр: по умолчанию клиент подписывает набранные `host:port`. Сервер должен ждать то же самое: настройка слушателя `authority`, а без неё (только loopback) — его `addr`. Задайте параметр, если они различаются.
 
 Есть варианты `connectKeyWs` (те же параметры), `connectKeyPlain` (только loopback, без `serverName`) и `connectKeyLocal` (`addr` вместо `host` и `port`; `authority` по умолчанию равен `addr`).
 

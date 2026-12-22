@@ -163,10 +163,10 @@ export interface ConnectKeyOptions {
   /** Required pin of the server identity, exactly 32 bytes. */
   trustedPin: Buffer
   /**
-   * Listener address exactly as the server configures it (`host:port`);
-   * it is part of the signed challenge.
+   * Listener authority as the server configures it; it is part of the
+   * signed challenge. Defaults to `host:port` as dialled.
    */
-  authority: string
+  authority?: string
   /** Deadline (ms) for the TCP connect attempt. */
   connectTimeoutMs?: number
   /** Deadline (ms) for the whole login, DNS included. */
@@ -196,10 +196,10 @@ export interface ConnectKeyPlainOptions {
   /** Required pin of the server identity, exactly 32 bytes. */
   trustedPin: Buffer
   /**
-   * Listener address exactly as the server configures it (`host:port`);
-   * it is part of the signed challenge.
+   * Listener authority as the server configures it; it is part of the
+   * signed challenge. Defaults to `host:port` as dialled.
    */
-  authority: string
+  authority?: string
   /** Deadline (ms) for the TCP connect attempt. */
   connectTimeoutMs?: number
   /** Deadline (ms) for the whole login, DNS included. */

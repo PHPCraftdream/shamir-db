@@ -3,8 +3,8 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use arc_swap::AsRaw as _;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use smallvec::SmallVec;
 
 use crate::common::handle::{
@@ -90,8 +90,15 @@ impl UserFamilies {
     }
 }
 
+/// The connection serving one generation of a family.
+pub(crate) struct ConnectionOwner {
+    pub generation: u64,
+    pub on_superseded: Box<dyn Fn() + Send + Sync>,
+}
+
 /// Lock-free state cell for one session family.
 pub(crate) struct SessionFamilyCell {
+    owner: ArcSwapOption<ConnectionOwner>,
     snapshot: ArcSwap<FamilyGenerationSnapshot>,
     revoked: AtomicBool,
     active_admissions: Arc<AtomicUsize>,
@@ -101,10 +108,31 @@ pub(crate) struct SessionFamilyCell {
 impl SessionFamilyCell {
     pub(crate) fn new(snapshot: FamilyGenerationSnapshot, now_ns: u64) -> Self {
         Self {
+            owner: ArcSwapOption::const_empty(),
             snapshot: ArcSwap::from_pointee(snapshot),
             revoked: AtomicBool::new(false),
             active_admissions: Arc::new(AtomicUsize::new(0)),
             last_activity_ns: AtomicU64::new(now_ns),
+        }
+    }
+
+    /// Record the serving connection; a newer generation's owner stays.
+    pub(crate) fn set_owner(&self, owner: Arc<ConnectionOwner>) {
+        self.owner.rcu(|current| match current {
+            Some(newer) if newer.generation > owner.generation => Some(Arc::clone(newer)),
+            _ => Some(Arc::clone(&owner)),
+        });
+    }
+
+    /// Tell the owner of any generation before `generation`, once, that
+    /// its connection is superseded.
+    pub(crate) fn supersede_owners_before(&self, generation: u64) {
+        let previous = self.owner.rcu(|current| match current {
+            Some(owner) if owner.generation >= generation => Some(Arc::clone(owner)),
+            _ => None,
+        });
+        if let Some(owner) = previous.as_ref().filter(|o| o.generation < generation) {
+            (owner.on_superseded)();
         }
     }
 

@@ -7,7 +7,7 @@ use arc_swap::ArcSwapOption;
 use shamir_collections::TFxMap;
 use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::server::conn_services::PushSink;
-use shamir_connect::server::session::SessionStore;
+use shamir_connect::server::session::{Session, SessionStore};
 use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::engine::table::InternerReadView;
 use shamir_db::shamir_db::ChangelogDeliveryGate;
@@ -133,26 +133,35 @@ impl RequestActivationGate {
 }
 
 /// Session-liveness probe the bridge checks before every push: once the
-/// session row is gone from the SessionStore the subscription ends.
+/// session generation that subscribed is removed or replaced (a reconnect)
+/// the subscription ends. Probing does not count as session activity.
 #[derive(Clone)]
 pub(crate) struct BridgeLiveness {
     session_store: Arc<SessionStore>,
-    session_id: [u8; 32],
+    /// `None` when it was already gone when the subscription was created.
+    session: Option<Arc<Session>>,
 }
 
 /// Poll interval of the session-liveness probe that ends a bridge.
 const LIVENESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 impl BridgeLiveness {
-    pub(crate) fn new(session_store: Arc<SessionStore>, session_id: [u8; 32]) -> Self {
+    pub(crate) fn new(session_store: Arc<SessionStore>, subscriber: &Session) -> Self {
+        let session = session_store
+            .peek(&subscriber.session_id)
+            .filter(|stored| std::ptr::eq(Arc::as_ptr(stored), subscriber));
         Self {
             session_store,
-            session_id,
+            session,
         }
     }
 
     pub(crate) fn is_live(&self) -> bool {
-        self.session_store.lookup(&self.session_id).is_some()
+        self.session.as_ref().is_some_and(|mine| {
+            self.session_store
+                .peek(&mine.session_id)
+                .is_some_and(|stored| Arc::ptr_eq(&stored, mine))
+        })
     }
 }
 

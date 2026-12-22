@@ -5,6 +5,8 @@
 //! direction, sequence, and optional request id via a holder proof
 //! (Ed25519 or HMAC).
 
+use std::io::Write;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::common::credential::{HolderProof, HolderSigner, HolderVerifier};
@@ -13,6 +15,7 @@ use crate::common::domain_tags::SESSION_REQUEST_V1;
 use crate::common::error::{Error, Result};
 use crate::common::handle::HandleDigest;
 use crate::common::msgpack_extent;
+use crate::common::msgpack_reader::MsgpackReader;
 use crate::common::transcript::Transcript;
 
 /// Role byte of a proof-carrying request frame (distinct from old roles).
@@ -73,16 +76,9 @@ impl AuthenticatedRequestEnvelope {
     /// `[bin32(handle_digest), generation, bin32(connection_nonce),
     /// bin32(generation_nonce), sequence, nil|u32(request_id), bin(body)]`.
     pub fn to_msgpack(&self) -> Result<Vec<u8>> {
-        rmp_serde::to_vec(&(
-            serde_bytes::Bytes::new(self.handle_digest.as_bytes()),
-            self.generation,
-            serde_bytes::Bytes::new(&self.connection_nonce),
-            serde_bytes::Bytes::new(&self.generation_nonce),
-            self.sequence,
-            self.request_id,
-            serde_bytes::Bytes::new(&self.body),
-        ))
-        .map_err(|e| Error::Encoding(format!("proof envelope encode: {e}")))
+        let mut out = Vec::new();
+        write_envelope(&mut out, &self.header(), &self.body)?;
+        Ok(out)
     }
 
     /// Decode one strict canonical 7-element positional envelope.
@@ -90,40 +86,124 @@ impl AuthenticatedRequestEnvelope {
     /// Rejects trailing bytes, malformed input, wrong field count or
     /// types, wrong binary lengths, and negative/out-of-range integers.
     pub fn from_msgpack(buf: &[u8]) -> Result<Self> {
-        require_single_value("proof envelope decode", buf)?;
-        let value: rmpv::Value = rmp_serde::from_slice(buf)
-            .map_err(|e| Error::Encoding(format!("proof envelope decode: {e}")))?;
-        let fields = value
-            .as_array()
-            .filter(|fields| fields.len() == 7)
-            .ok_or_else(|| Error::Encoding("proof envelope decode: invalid array".to_owned()))?;
-
-        let handle_digest =
-            HandleDigest::from_bytes(envelope_fixed_32(&fields[0], "handle_digest")?);
-        let generation = envelope_u64(&fields[1], "generation")?;
-        let connection_nonce = envelope_fixed_32(&fields[2], "connection_nonce")?;
-        let generation_nonce = envelope_fixed_32(&fields[3], "generation_nonce")?;
-        let sequence = envelope_u64(&fields[4], "sequence")?;
-        let request_id = envelope_optional_u32(&fields[5], "request_id")?;
-        let body = match &fields[6] {
-            rmpv::Value::Binary(bytes) => bytes.clone(),
-            _ => {
-                return Err(Error::Encoding(
-                    "proof envelope decode: body must be bin".to_owned(),
-                ))
-            }
-        };
-
-        Ok(Self {
-            handle_digest,
-            generation,
-            connection_nonce,
-            generation_nonce,
-            sequence,
-            request_id,
-            body,
-        })
+        let (header, body) = decode_envelope(buf)?;
+        Ok(Self::from_parts(header, body))
     }
+
+    /// The fields preceding the body.
+    pub fn header(&self) -> RequestHeader {
+        RequestHeader {
+            handle_digest: self.handle_digest,
+            generation: self.generation,
+            connection_nonce: self.connection_nonce,
+            generation_nonce: self.generation_nonce,
+            sequence: self.sequence,
+            request_id: self.request_id,
+        }
+    }
+
+    fn from_parts(header: RequestHeader, body: &[u8]) -> Self {
+        Self {
+            handle_digest: header.handle_digest,
+            generation: header.generation,
+            connection_nonce: header.connection_nonce,
+            generation_nonce: header.generation_nonce,
+            sequence: header.sequence,
+            request_id: header.request_id,
+            body: body.to_vec(),
+        }
+    }
+}
+
+/// The envelope fields preceding the body; all fixed-size.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RequestHeader {
+    /// Domain-separated digests of the session handle.
+    pub handle_digest: HandleDigest,
+    /// Session generation.
+    pub generation: u64,
+    /// Connection nonce.
+    pub connection_nonce: [u8; 32],
+    /// Generation nonce.
+    pub generation_nonce: [u8; 32],
+    /// Per-direction sequence number.
+    pub sequence: u64,
+    /// Optional request id.
+    pub request_id: Option<u32>,
+}
+
+impl core::fmt::Debug for RequestHeader {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RequestHeader")
+            .field("generation", &self.generation)
+            .field("sequence", &self.sequence)
+            .field("request_id", &self.request_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Write the canonical envelope encoding.
+fn write_envelope<W: Write>(out: &mut W, header: &RequestHeader, body: &[u8]) -> Result<()> {
+    rmp_serde::encode::write(
+        out,
+        &(
+            serde_bytes::Bytes::new(header.handle_digest.as_bytes()),
+            header.generation,
+            serde_bytes::Bytes::new(&header.connection_nonce),
+            serde_bytes::Bytes::new(&header.generation_nonce),
+            header.sequence,
+            header.request_id,
+            serde_bytes::Bytes::new(body),
+        ),
+    )
+    .map_err(|e| Error::Encoding(format!("proof envelope encode: {e}")))
+}
+
+/// Accepts only the bytes it already holds, in order: an encoding written
+/// into it equals them exactly when every write succeeds and none are left.
+struct Expected<'a>(&'a [u8]);
+
+impl Write for Expected<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .strip_prefix(data)
+            .ok_or(std::io::ErrorKind::InvalidData)?;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Strict envelope decode borrowing the body from `buf`.
+fn decode_envelope(buf: &[u8]) -> Result<(RequestHeader, &[u8])> {
+    require_single_value("proof envelope decode", buf)?;
+    let mut fields = MsgpackReader::new(buf);
+    if fields.array_len() != Some(7) {
+        return Err(Error::Encoding(
+            "proof envelope decode: invalid array".to_owned(),
+        ));
+    }
+    let handle_digest = HandleDigest::from_bytes(envelope_fixed_32(&mut fields, "handle_digest")?);
+    let generation = envelope_u64(&mut fields, "generation")?;
+    let connection_nonce = envelope_fixed_32(&mut fields, "connection_nonce")?;
+    let generation_nonce = envelope_fixed_32(&mut fields, "generation_nonce")?;
+    let sequence = envelope_u64(&mut fields, "sequence")?;
+    let request_id = envelope_optional_u32(&mut fields, "request_id")?;
+    let body = fields
+        .bin()
+        .ok_or_else(|| Error::Encoding("proof envelope decode: body must be bin".to_owned()))?;
+    let header = RequestHeader {
+        handle_digest,
+        generation,
+        connection_nonce,
+        generation_nonce,
+        sequence,
+        request_id,
+    };
+    Ok((header, body))
 }
 
 /// Build the request proof transcript.
@@ -137,15 +217,23 @@ pub fn build_request_proof_transcript(
     envelope: &AuthenticatedRequestEnvelope,
     authenticated_envelope_bytes: &[u8],
 ) -> Vec<u8> {
+    request_transcript(direction, &envelope.header(), authenticated_envelope_bytes)
+}
+
+fn request_transcript(
+    direction: SessionDirection,
+    header: &RequestHeader,
+    authenticated_envelope_bytes: &[u8],
+) -> Vec<u8> {
     let envelope_hash = sha256(authenticated_envelope_bytes);
     let mut t = Transcript::new(SESSION_REQUEST_V1);
-    t.bytes(envelope.handle_digest.as_bytes())
-        .u64(envelope.generation)
-        .bytes(&envelope.connection_nonce)
-        .bytes(&envelope.generation_nonce)
+    t.bytes(header.handle_digest.as_bytes())
+        .u64(header.generation)
+        .bytes(&header.connection_nonce)
+        .bytes(&header.generation_nonce)
         .u8(direction.as_u8())
-        .u64(envelope.sequence)
-        .optional_u32(envelope.request_id)
+        .u64(header.sequence)
+        .optional_u32(header.request_id)
         .bytes(&envelope_hash);
     t.finish()
 }
@@ -242,45 +330,88 @@ impl ProofRequestFrame {
     /// shapes, non-binary fields, invalid proofs, and non-canonical inner
     /// envelope bytes.
     pub fn from_msgpack(buf: &[u8]) -> Result<Self> {
+        let view = ProofRequestView::from_msgpack(buf)?;
+        Ok(Self {
+            envelope: AuthenticatedRequestEnvelope::from_parts(view.header, view.body),
+            authenticated_bytes: view.authenticated_bytes.to_vec(),
+            proof: view.proof,
+        })
+    }
+}
+
+/// One decoded request frame borrowing the received bytes: nothing is copied
+/// out of the frame before the caller has verified the proof.
+pub struct ProofRequestView<'a> {
+    header: RequestHeader,
+    body: &'a [u8],
+    body_range: Range<usize>,
+    authenticated_bytes: &'a [u8],
+    proof: HolderProof,
+}
+
+impl<'a> ProofRequestView<'a> {
+    /// Decode with the strictness of [`ProofRequestFrame::from_msgpack`].
+    pub fn from_msgpack(buf: &'a [u8]) -> Result<Self> {
         require_single_value("proof frame decode", buf)?;
-        let value: rmpv::Value = rmp_serde::from_slice(buf)
-            .map_err(|e| Error::Encoding(format!("proof frame decode: {e}")))?;
-        let fields = value
-            .as_array()
-            .filter(|fields| fields.len() == 3)
-            .ok_or_else(|| Error::Encoding("proof frame decode: invalid array".to_owned()))?;
-        if fields[0].as_u64() != Some(u64::from(PROOF_ROLE_REQUEST)) {
+        let mut fields = MsgpackReader::new(buf);
+        if fields.array_len() != Some(3) {
+            return Err(Error::Encoding(
+                "proof frame decode: invalid array".to_owned(),
+            ));
+        }
+        if fields.uint() != Some(u64::from(PROOF_ROLE_REQUEST)) {
             return Err(Error::Encoding("proof frame decode: wrong role".to_owned()));
         }
-        let authenticated_bytes = match &fields[1] {
-            rmpv::Value::Binary(bytes) => bytes.clone(),
-            _ => {
-                return Err(Error::Encoding(
-                    "proof frame decode: authenticated bytes must be bin".to_owned(),
-                ))
-            }
-        };
-        let proof_bytes = match &fields[2] {
-            rmpv::Value::Binary(bytes) => bytes.clone(),
-            _ => {
-                return Err(Error::Encoding(
-                    "proof frame decode: proof must be bin".to_owned(),
-                ))
-            }
-        };
-        let proof = HolderProof::decode(&proof_bytes)
+        let authenticated_bytes = fields.bin().ok_or_else(|| {
+            Error::Encoding("proof frame decode: authenticated bytes must be bin".to_owned())
+        })?;
+        let proof_bytes = fields
+            .bin()
+            .ok_or_else(|| Error::Encoding("proof frame decode: proof must be bin".to_owned()))?;
+        let proof = HolderProof::decode(proof_bytes)
             .map_err(|_| Error::Encoding("proof frame decode: invalid proof".to_owned()))?;
-        let envelope = AuthenticatedRequestEnvelope::from_msgpack(&authenticated_bytes)?;
-        if envelope.to_msgpack()? != authenticated_bytes {
+        let (header, body) = decode_envelope(authenticated_bytes)?;
+        let mut expected = Expected(authenticated_bytes);
+        if write_envelope(&mut expected, &header, body).is_err() || !expected.0.is_empty() {
             return Err(Error::Encoding(
                 "proof frame decode: non-canonical envelope bytes".to_owned(),
             ));
         }
+        // `body` is a sub-slice of `buf`.
+        let start = body.as_ptr() as usize - buf.as_ptr() as usize;
         Ok(Self {
-            envelope,
+            header,
+            body,
+            body_range: start..start + body.len(),
             authenticated_bytes,
             proof,
         })
+    }
+
+    /// The envelope fields preceding the body.
+    pub fn header(&self) -> &RequestHeader {
+        &self.header
+    }
+
+    /// Request body bytes.
+    pub fn body(&self) -> &'a [u8] {
+        self.body
+    }
+
+    /// Where the body lies in the decoded frame, so the owner of the buffer
+    /// can keep it without a second allocation.
+    pub fn body_range(&self) -> Range<usize> {
+        self.body_range.clone()
+    }
+
+    /// Verify the proof in the client→server direction.
+    pub fn verify(&self, verifier: &HolderVerifier) -> bool {
+        let transcript = request_transcript(
+            SessionDirection::ClientToServer,
+            &self.header,
+            self.authenticated_bytes,
+        );
+        verifier.verify(&transcript, &self.proof)
     }
 }
 
@@ -388,45 +519,30 @@ fn require_single_value(context: &str, buf: &[u8]) -> Result<()> {
     }
 }
 
-fn envelope_bin(value: &rmpv::Value, field: &str) -> Result<Vec<u8>> {
-    match value {
-        rmpv::Value::Binary(bytes) => Ok(bytes.clone()),
-        _ => Err(Error::Encoding(format!(
-            "proof envelope decode: {field} must be bin"
-        ))),
-    }
-}
-
-fn envelope_fixed_32(value: &rmpv::Value, field: &str) -> Result<[u8; 32]> {
-    let bytes = envelope_bin(value, field)?;
+fn envelope_fixed_32(fields: &mut MsgpackReader<'_>, field: &str) -> Result<[u8; 32]> {
+    let bytes = fields
+        .bin()
+        .ok_or_else(|| Error::Encoding(format!("proof envelope decode: {field} must be bin")))?;
     bytes
         .try_into()
         .map_err(|_| Error::Encoding(format!("proof envelope decode: {field} must be 32 bytes")))
 }
 
-fn envelope_u64(value: &rmpv::Value, field: &str) -> Result<u64> {
-    match value {
-        rmpv::Value::Integer(number) => number
-            .as_u64()
-            .ok_or_else(|| Error::Encoding(format!("proof envelope decode: {field} must be u64"))),
-        _ => Err(Error::Encoding(format!(
-            "proof envelope decode: {field} must be u64"
-        ))),
-    }
+fn envelope_u64(fields: &mut MsgpackReader<'_>, field: &str) -> Result<u64> {
+    fields
+        .uint()
+        .ok_or_else(|| Error::Encoding(format!("proof envelope decode: {field} must be u64")))
 }
 
-fn envelope_optional_u32(value: &rmpv::Value, field: &str) -> Result<Option<u32>> {
-    match value {
-        rmpv::Value::Nil => Ok(None),
-        rmpv::Value::Integer(number) => number
-            .as_u64()
-            .and_then(|number| u32::try_from(number).ok())
-            .map(Some)
-            .ok_or_else(|| {
-                Error::Encoding(format!("proof envelope decode: {field} must be nil or u32"))
-            }),
-        _ => Err(Error::Encoding(format!(
-            "proof envelope decode: {field} must be nil or u32"
-        ))),
+fn envelope_optional_u32(fields: &mut MsgpackReader<'_>, field: &str) -> Result<Option<u32>> {
+    if fields.nil() {
+        return Ok(None);
     }
+    fields
+        .uint()
+        .and_then(|number| u32::try_from(number).ok())
+        .map(Some)
+        .ok_or_else(|| {
+            Error::Encoding(format!("proof envelope decode: {field} must be nil or u32"))
+        })
 }

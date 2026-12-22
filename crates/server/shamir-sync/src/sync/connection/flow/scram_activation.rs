@@ -25,7 +25,9 @@ use shamir_connect::server::family::snapshot::{NewFamily, SESSION_ABSOLUTE_TTL_N
 use shamir_connect::server::handshake::{
     AuthInitView, AuthOkView, ProofOutcome, ServerHandshake, SESSION_MAX_AGE_NS,
 };
-use shamir_connect::server::lockout::{username_hash, FailureOutcome, PairKey, BACKOFF_CAP_MS};
+use shamir_connect::server::lockout::{
+    username_hash, FailureOutcome, PairKey, Subnet, BACKOFF_CAP_MS,
+};
 use shamir_connect::server::session::{Session, SessionPermissions, MAX_SESSIONS_PER_USER};
 use shamir_connect::server::user_record::UserRecord;
 
@@ -56,6 +58,37 @@ fn note_pre_challenge_close(rule: &'static str) {
     tracing::debug!(rule, "connection closed before challenge");
 }
 
+/// A wrong password proof or activation MAC: register the failure and audit
+/// it.
+///
+/// The per-pair exponential backoff (spec §5.2.5 NORMATIVE, NEW-2) is plumbed
+/// out via `HandshakeError::BadProof` and folded into the negative-path
+/// latency pad as `max(constant_time_floor, backoff_ms)` by
+/// `handle_connection`.
+///
+/// No user-existence oracle: `register_failure` is keyed by
+/// `(subnet, username_hash)`, and a real user with a wrong password and an
+/// unknown user (verified against an internally-derived FakeBlob) both get
+/// here.
+fn reject_proof(
+    ctx: &ConnectionContext,
+    pair: PairKey,
+    now_ns: u64,
+    username: &str,
+    subnet: Subnet,
+) -> HandshakeError {
+    let backoff_ms = match ctx.lockout.register_failure(pair, now_ns) {
+        FailureOutcome::Backoff { delay_ms } => delay_ms,
+        // Threshold crossed → pair is now locked out. Treat this final
+        // response as the maximum backoff.
+        FailureOutcome::LockedOut => BACKOFF_CAP_MS,
+    };
+    // Audit C3: see the comment on the `locked_out` arm in `run`.
+    tracing::info!(user_hash = %hex::encode(pair.1), "auth_failed: bad proof");
+    audit_emit(ctx, "auth_failed", username, subnet, None, "bad_proof");
+    HandshakeError::BadProof { backoff_ms }
+}
+
 /// Run the full SCRAM-Argon2id handshake with the mandatory activation
 /// exchange and session-family admission.
 ///
@@ -66,7 +99,7 @@ pub(crate) async fn run<F: Framer>(
     framer: &mut F,
     first_frame: &[u8],
     write_scratch: &mut Vec<u8>,
-    subnet: shamir_connect::server::lockout::Subnet,
+    subnet: Subnet,
     exporter: [u8; 32],
 ) -> Result<ConnectionSession, HandshakeError> {
     // 1. Decode auth_init from the already-read first frame.
@@ -283,34 +316,7 @@ pub(crate) async fn run<F: Framer>(
                 *ok
             }
             ProofOutcome::Rejected => {
-                // Register the failure and APPLY the resulting per-pair
-                // exponential backoff (spec §5.2.5 NORMATIVE, NEW-2). The
-                // returned delay is plumbed out via `HandshakeError::BadProof`
-                // and folded into the negative-path latency pad as
-                // `max(constant_time_floor, backoff_ms)` by `handle_connection`.
-                //
-                // Safety (no user-existence oracle): `register_failure` is keyed
-                // by `(subnet, username_hash)` and `ProofOutcome::Rejected` is
-                // reached identically for a real user with a wrong password and
-                // for a non-existent user (shamir-connect verifies against an
-                // internally-derived FakeBlob).
-                let backoff_ms = match ctx.lockout.register_failure(pair, now_ns) {
-                    FailureOutcome::Backoff { delay_ms } => delay_ms,
-                    // Threshold crossed → pair is now locked out. Treat this
-                    // final response as the maximum backoff.
-                    FailureOutcome::LockedOut => BACKOFF_CAP_MS,
-                };
-                // Audit C3: see the comment on the `locked_out` arm above.
-                tracing::info!(user_hash = %hex::encode(uhash), "auth_failed: bad proof");
-                audit_emit(
-                    ctx,
-                    "auth_failed",
-                    username.as_str(),
-                    subnet,
-                    None,
-                    "bad_proof",
-                );
-                return Err(HandshakeError::BadProof { backoff_ms });
+                return Err(reject_proof(ctx, pair, now_ns, username.as_str(), subnet));
             }
         };
 
@@ -480,9 +486,13 @@ pub(crate) async fn run<F: Framer>(
             .map_err(HandshakeError::Framer)?;
         let confirm =
             ActivationConfirmFrame::decode(&confirm_buf).map_err(|_| HandshakeError::Decode)?;
+        // Expiry is judged by the clock at the answer; `now_ns` stays the
+        // login time, so a credential change meanwhile still ends the session.
+        let answered_ns =
+            now_unix_nanos(ctx).map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?;
         let holder = activation
-            .confirm(&confirm.challenge, &confirm.mac, now_ns)
-            .map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?;
+            .confirm(&confirm.challenge, &confirm.mac, answered_ns)
+            .map_err(|_| reject_proof(ctx, pair, answered_ns, username.as_str(), subnet))?;
 
         // Open the session family (password family => empty credential_id).
         let credential_epoch = user_state.credential_epoch;
@@ -534,6 +544,7 @@ pub(crate) async fn run<F: Framer>(
                 // sid conflict) => reject. Roll the family back; internal
                 // audit reason only; no `auth_success`. NOT a
                 // wrong-password event: no `register_failure`, no reset.
+                drop_evicted(ctx, &opened.evicted, &[]);
                 ctx.session
                     .family_store
                     .revoke_family(&opened.internal_identity);

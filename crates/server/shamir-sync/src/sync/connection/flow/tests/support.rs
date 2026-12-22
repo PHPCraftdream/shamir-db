@@ -7,7 +7,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
@@ -19,6 +19,7 @@ use shamir_connect::common::credential::{
     CredentialAlgorithm, HolderProof, HolderSigner, UserPublicKey, UserSignature,
 };
 use shamir_connect::common::crypto::{sha256, Ed25519Keypair, StoredKey};
+use shamir_connect::common::error::EnvironmentError;
 use shamir_connect::common::handle::SessionIdentity;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::key_login::{
@@ -288,10 +289,17 @@ impl AuditAppender for RecordingAppender {
     }
 }
 
-/// Bootstrap-meta stub: no outstanding bootstrap token, real clock.
-struct NoBootstrapMeta;
+/// Bootstrap-meta stub: no outstanding bootstrap token; the real clock plus
+/// a skew the test moves.
+struct NoBootstrapMeta {
+    skew_ns: Arc<AtomicU64>,
+}
 
 impl BootstrapMeta for NoBootstrapMeta {
+    fn now_unix_nanos(&self) -> Result<u64, EnvironmentError> {
+        UnixNanos::try_now().map(|now| now.as_u64() + self.skew_ns.load(Ordering::Acquire))
+    }
+
     fn read_bootstrap_token_state(
         &self,
         _now_ns: u64,
@@ -427,6 +435,8 @@ pub(crate) struct FixtureCores {
     pub(crate) secrets: Arc<ServerSecrets>,
     pub(crate) audit: Arc<AuditChainWriter>,
     pub(crate) appender: Arc<RecordingAppender>,
+    /// Added to the server clock of connections opened from these cores.
+    pub(crate) clock_skew_ns: Arc<AtomicU64>,
 }
 
 fn alice_record(stored_key: StoredKey) -> UserRecord {
@@ -487,6 +497,7 @@ impl FixtureCores {
             }),
             audit,
             appender,
+            clock_skew_ns: Arc::new(AtomicU64::new(0)),
             _dir: dir,
         }
     }
@@ -507,7 +518,7 @@ impl FixtureCores {
             SessionSettings {
                 family_store: Arc::clone(&self.family_store),
                 audience: AUDIENCE.to_owned(),
-                canonical_authority: AUTHORITY.to_owned(),
+                canonical_authority: Some(AUTHORITY.to_owned()),
                 origin: None,
                 listener_profile: listener_profile_name(TransportKind::Tcp).to_owned(),
             },
@@ -518,7 +529,9 @@ impl FixtureCores {
             Duration::from_secs(5),
             Duration::from_secs(30),
             4,
-            Arc::new(NoBootstrapMeta),
+            Arc::new(NoBootstrapMeta {
+                skew_ns: Arc::clone(&self.clock_skew_ns),
+            }),
             None,
             0,
             ConnTasks::new(tokio_util::sync::CancellationToken::new()),

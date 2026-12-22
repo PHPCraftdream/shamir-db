@@ -420,6 +420,7 @@ fn fixture_config(data_dir: &TempDir) -> Config {
         path: None,
         kdf_override: None,
         browser_origin_allowlist: vec![],
+        authority: None,
     });
     config
 }

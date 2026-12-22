@@ -33,7 +33,7 @@ use shamir_connect::server::key_login::{sign_key_login_receipt, KeyLoginServer};
 use shamir_transport_tcp::framing::{read_frame, write_frame, FrameError};
 
 use crate::client::transport::ChannelBinding;
-use crate::client::{run_key_login, CredentialKey, KeyLoginRequest};
+use crate::client::{run_key_login, CredentialKey, KeyConnectOptions, KeyLoginRequest};
 use crate::error::ClientError;
 
 const CONNECTION_NONCE: [u8; 32] = [0x51; 32];
@@ -614,4 +614,29 @@ fn credential_hex_errors_are_typed() {
     }
     let key = CredentialKey::from_hex(&"11".repeat(32)).expect("valid hex");
     assert_eq!(key.fingerprint_hex().len(), 64);
+}
+
+#[test]
+fn an_unset_authority_signs_the_dialled_endpoint() {
+    let mut options = KeyConnectOptions {
+        addr: "192.0.2.10:7331".parse().expect("addr"),
+        server_name: "DB.Example.com".to_owned(),
+        username: "alice".to_owned(),
+        kid: "kid-1".to_owned(),
+        credential: CredentialKey::from_seed([0x22; 32]),
+        trusted_pin: [0x47; 32],
+        canonical_authority: String::new(),
+        origin: None,
+        connect_timeout: None,
+        handshake_timeout: None,
+        request_timeout: None,
+    };
+    assert_eq!(options.authority_to_sign(), "db.example.com:7331");
+
+    // Loopback listeners default to their address, whatever the TLS name.
+    options.addr = "127.0.0.1:7331".parse().expect("addr");
+    assert_eq!(options.authority_to_sign(), "127.0.0.1:7331");
+
+    options.canonical_authority = CANONICAL_AUTHORITY.to_owned();
+    assert_eq!(options.authority_to_sign(), CANONICAL_AUTHORITY);
 }

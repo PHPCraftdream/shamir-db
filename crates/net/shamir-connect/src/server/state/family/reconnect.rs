@@ -22,7 +22,7 @@ pub struct ReconnectRequest {
     pub origin: Option<String>,
     /// Channel binding profile.
     pub binding: SessionBindingProfile,
-    /// Server identity key version the client expects.
+    /// Server identity key version the client claims; never signed.
     pub server_identity_version: u64,
 }
 
@@ -98,7 +98,8 @@ impl core::fmt::Debug for ReconnectChallenge {
 /// `bytes(new_connection_nonce)`, `bytes(audience)`,
 /// `optional_bytes(origin)`, `bytes(binding.listener_profile)`,
 /// `u8(binding.transport_kind)`, `u8(binding.binding_mode)`,
-/// `bytes(binding.tls_exporter_or_zeros)`, `u64(expires_at_ns)`.
+/// `bytes(binding.tls_exporter_or_zeros)`, `bytes(server_identity_key)`,
+/// `u64(server_identity_version)`, `u64(expires_at_ns)`.
 /// The `challenge_sig` field is NOT part of the transcript.
 pub fn build_reconnect_challenge_transcript(challenge: &ReconnectChallenge) -> Vec<u8> {
     let mut t = Transcript::new(SESSION_RECONNECT_CHALLENGE_V1);
@@ -114,7 +115,9 @@ pub fn build_reconnect_challenge_transcript(challenge: &ReconnectChallenge) -> V
         .u8(challenge.binding.transport_kind.as_u8())
         .u8(challenge.binding.binding_mode.as_u8())
         .bytes(&challenge.binding.tls_exporter_or_zeros);
-    t.u64(challenge.expires_at_ns);
+    t.bytes(&challenge.server_identity_key)
+        .u64(challenge.server_identity_version)
+        .u64(challenge.expires_at_ns);
     t.finish()
 }
 

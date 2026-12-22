@@ -116,6 +116,13 @@ fn window_load_bytes() -> usize {
     WINDOW_BYTES.with(Cell::get)
 }
 
+/// Run `operation` and count the bytes it allocates on this thread.
+pub(crate) fn allocated_bytes<T>(operation: impl FnOnce() -> T) -> (T, usize) {
+    window_reset();
+    let value = operation();
+    (value, window_load_bytes())
+}
+
 /// ALLOCATION-FREE peer-side frame read for the measured window: the 4-byte
 /// prefix goes into a STACK buffer and the body into a Vec PRE-RESERVED in
 /// setup (the allocating `read_frame` is banned inside the window). Returns

@@ -1,5 +1,6 @@
-//! Unit tests of [`request_error`] in `connect/scram.rs` — the exact fixed
-//! local SDK error values for the R5-2b misclassification fixes.
+//! Unit tests of `connect/scram.rs`: [`request_error`] — the exact fixed
+//! local SDK error values for the R5-2b misclassification fixes — and the
+//! authority a key login signs.
 
 use shamir_client::ClientError;
 use shamir_connect::Error as ConnectError;
@@ -7,7 +8,8 @@ use shamir_transport_tcp::framing::FrameError;
 use tokio_tungstenite::tungstenite::http::Response;
 use tokio_tungstenite::tungstenite::Error as WsError;
 
-use super::{request_error, server_code};
+use super::{request_error, server_code, Connection};
+use crate::shell::connect::Profile;
 use crate::shell::output::{ObsoleteProfileField, ShellError};
 
 /// Native WSS upgrade rejected before SCRAM (404 from a listener on
@@ -267,4 +269,22 @@ fn obsolete_profile_field_refusal_names_field_without_values() {
         assert_eq!(err.exit(), 6);
         assert!(err.message().contains(name));
     }
+}
+
+#[test]
+fn key_login_authority_is_the_canonical_profile_address() {
+    let authority = |address: &str| {
+        let profile = Profile {
+            address: address.to_string(),
+            transport: "tls-tcp".to_string(),
+            username: Some("alice".to_string()),
+            kid: None,
+            pin: Some("ab".repeat(32)),
+            sni: None,
+            database: None,
+        };
+        Connection::prepare(&profile).expect("profile").authority
+    };
+    assert_eq!(authority("[::1]:7331"), "[::1]:7331");
+    assert_eq!(authority("DB.Example.com:7331"), "db.example.com:7331");
 }

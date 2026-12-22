@@ -78,6 +78,9 @@ pub use visibility::{
 pub use shamir_query_types::admin::{BufferConfigDto, BufferConfigPatch};
 pub use shamir_query_types::batch::{BatchRequest, BatchResponse};
 pub use shamir_query_types::durability::DurabilityOverride;
+// The authority rule of key login, for callers that know the dialled host.
+pub use shamir_connect::common::key_login::canonical_authority;
+
 // Typed service reply projections (reply ids 11, 12, 15, 16, 17, 20, 26, 27)
 // re-exported so callers can name every parameter and result without a
 // direct `shamir-query-types` dependency.

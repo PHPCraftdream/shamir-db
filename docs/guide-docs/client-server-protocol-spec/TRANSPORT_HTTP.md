@@ -5,6 +5,11 @@ This transport serves exactly two fixed HTTP/1.1 routes over TLS 1.3 and is
 **transport-only**: session verification and operation dispatch are injected
 via the `RestSessionVerifier` and `RestDispatcher` traits, wired by the server.
 
+**Not available in the server yet:** nothing issues request nonces or
+REST-audience sessions, so a server with `security.rest_listener.enabled: true`
+refuses to start with a configuration error. The acquisition steps below describe
+the target contract.
+
 ## 1. Scope
 
 | Route | Method | Auth | Result |

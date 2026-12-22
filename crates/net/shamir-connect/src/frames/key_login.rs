@@ -1,7 +1,7 @@
 //! Numeric positional frames for the key-login handshake.
 
 use crate::common::credential::{CredentialAlgorithm, HolderProof, UserPublicKey, UserSignature};
-use crate::common::error::{Error, Result};
+use crate::common::error::Result;
 use crate::common::key_login::{
     KeyLoginChallenge, KeyLoginClientProofs, KeyLoginGrant, KeyLoginHello,
     KEY_LOGIN_CHALLENGE_ID_BYTES,
@@ -10,8 +10,8 @@ use crate::common::wire::ChallengeRotationWire;
 use rmpv::Value;
 
 use super::codec::{
-    decode_fields, encode_fields, expect_tag, field_bin, field_bin_exact, field_str, field_u64,
-    field_u8,
+    decode_fields, encode_fields, expect_tag, field_bin, field_bin_exact, field_opt_bin, field_str,
+    field_u64, field_u8,
 };
 use super::session::SessionGrant;
 
@@ -93,17 +93,17 @@ impl KeyLoginHelloFrame {
         let fields = decode_fields(buf, "key login hello", HELLO_LEN)?;
         expect_tag(&fields, KEY_LOGIN_HELLO_TAG, "key login hello")?;
         Ok(Self {
-            username: field_str(&fields[1], "key login hello", "username")?,
-            kid: field_str(&fields[2], "key login hello", "kid")?,
+            username: field_str(fields[1], "key login hello", "username")?,
+            kid: field_str(fields[2], "key login hello", "kid")?,
             algorithm: CredentialAlgorithm::from_u8(field_u8(
-                &fields[3],
+                fields[3],
                 "key login hello",
                 "algorithm",
             )?)?,
-            client_nonce: field_bin_exact::<32>(&fields[4], "key login hello", "client_nonce")?,
-            audience: field_str(&fields[5], "key login hello", "audience")?,
+            client_nonce: field_bin_exact::<32>(fields[4], "key login hello", "client_nonce")?,
+            audience: field_str(fields[5], "key login hello", "audience")?,
             session_signing_key: UserPublicKey::from_bytes(field_bin_exact::<32>(
-                &fields[6],
+                fields[6],
                 "key login hello",
                 "session_signing_key",
             )?),
@@ -160,49 +160,42 @@ impl KeyLoginChallengeFrame {
     pub fn decode(buf: &[u8]) -> Result<Self> {
         let fields = decode_fields(buf, "key login challenge", CHALLENGE_LEN)?;
         expect_tag(&fields, KEY_LOGIN_CHALLENGE_TAG, "key login challenge")?;
-        let challenge_rotation = match &fields[7] {
-            Value::Nil => None,
-            Value::Binary(inner) => {
-                let wire = ChallengeRotationWire::decode(inner)?;
-                Some(wire.into_payload()?)
-            }
-            _ => {
-                return Err(Error::Encoding(
-                    "key login challenge: rotation must be nil or bin".to_owned(),
-                ))
-            }
+        let challenge_rotation = match field_opt_bin(fields[7], "key login challenge", "rotation")?
+        {
+            None => None,
+            Some(inner) => Some(ChallengeRotationWire::decode(inner)?.into_payload()?),
         };
         Ok(Self {
             connection_nonce: field_bin_exact::<32>(
-                &fields[1],
+                fields[1],
                 "key login challenge",
                 "connection_nonce",
             )?,
             challenge: KeyLoginChallenge {
                 server_nonce: field_bin_exact::<32>(
-                    &fields[2],
+                    fields[2],
                     "key login challenge",
                     "server_nonce",
                 )?,
                 challenge_id: field_bin_exact::<16>(
-                    &fields[3],
+                    fields[3],
                     "key login challenge",
                     "challenge_id",
                 )?,
-                expires_at_ns: field_u64(&fields[4], "key login challenge", "expires_at_ns")?,
+                expires_at_ns: field_u64(fields[4], "key login challenge", "expires_at_ns")?,
                 server_identity_key: field_bin_exact::<32>(
-                    &fields[5],
+                    fields[5],
                     "key login challenge",
                     "server_identity_key",
                 )?,
                 server_identity_version: field_u64(
-                    &fields[6],
+                    fields[6],
                     "key login challenge",
                     "server_identity_version",
                 )?,
                 challenge_rotation,
                 challenge_sig: field_bin_exact::<64>(
-                    &fields[8],
+                    fields[8],
                     "key login challenge",
                     "challenge_sig",
                 )?,
@@ -239,26 +232,26 @@ impl KeyLoginProofsFrame {
         let fields = decode_fields(buf, "key login proofs", PROOFS_LEN)?;
         expect_tag(&fields, KEY_LOGIN_PROOFS_TAG, "key login proofs")?;
         let session_key_proof = HolderProof::decode(&field_bin(
-            &fields[3],
+            fields[3],
             "key login proofs",
             "session_key_proof",
         )?)?;
         Ok(Self {
-            challenge_id: field_bin_exact::<16>(&fields[1], "key login proofs", "challenge_id")?,
+            challenge_id: field_bin_exact::<16>(fields[1], "key login proofs", "challenge_id")?,
             proofs: KeyLoginClientProofs {
                 credential_proof: UserSignature::from_bytes(field_bin_exact::<64>(
-                    &fields[2],
+                    fields[2],
                     "key login proofs",
                     "credential_proof",
                 )?),
                 session_key_proof,
                 server_identity_key: field_bin_exact::<32>(
-                    &fields[4],
+                    fields[4],
                     "key login proofs",
                     "server_identity_key",
                 )?,
                 challenge_transcript_hash: field_bin_exact::<32>(
-                    &fields[5],
+                    fields[5],
                     "key login proofs",
                     "challenge_transcript_hash",
                 )?,
@@ -341,30 +334,30 @@ impl KeyLoginGrantFrame {
         let fields = decode_fields(buf, "key login grant", GRANT_LEN)?;
         expect_tag(&fields, KEY_LOGIN_GRANT_TAG, "key login grant")?;
         Ok(Self {
-            username: field_str(&fields[1], "key login grant", "username")?,
-            kid: field_str(&fields[2], "key login grant", "kid")?,
+            username: field_str(fields[1], "key login grant", "username")?,
+            kid: field_str(fields[2], "key login grant", "kid")?,
             session_signing_key: UserPublicKey::from_bytes(field_bin_exact::<32>(
-                &fields[3],
+                fields[3],
                 "key login grant",
                 "session_signing_key",
             )?),
-            audience: field_str(&fields[4], "key login grant", "audience")?,
+            audience: field_str(fields[4], "key login grant", "audience")?,
             server_identity_key: field_bin_exact::<32>(
-                &fields[5],
+                fields[5],
                 "key login grant",
                 "server_identity_key",
             )?,
             server_identity_version: field_u64(
-                &fields[6],
+                fields[6],
                 "key login grant",
                 "server_identity_version",
             )?,
             challenge_transcript_hash: field_bin_exact::<32>(
-                &fields[7],
+                fields[7],
                 "key login grant",
                 "challenge_transcript_hash",
             )?,
-            receipt_sig: field_bin_exact::<64>(&fields[8], "key login grant", "receipt_sig")?,
+            receipt_sig: field_bin_exact::<64>(fields[8], "key login grant", "receipt_sig")?,
             session: SessionGrant::from_values(&fields, 9, "key login grant")?,
         })
     }

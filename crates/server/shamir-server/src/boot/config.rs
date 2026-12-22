@@ -377,6 +377,28 @@ pub struct ListenerConfig {
     /// `tls_no_export`); ignored otherwise.
     #[serde(default)]
     pub browser_origin_allowlist: Vec<String>,
+    /// Canonical lowercase `host:port` that clients dial, bound into key
+    /// login. Unset: `addr` on loopback and local IPC; elsewhere key login is
+    /// refused.
+    #[serde(default)]
+    pub authority: Option<String>,
+}
+
+impl ListenerConfig {
+    /// The authority key login signs on this listener, if it has one.
+    pub fn key_login_authority(&self) -> Option<String> {
+        if let Some(authority) = &self.authority {
+            return Some(authority.clone());
+        }
+        if self.kind == ListenerKind::Unix {
+            return Some(self.addr.clone());
+        }
+        let addr: SocketAddr = self.addr.parse().ok()?;
+        addr.ip()
+            .to_canonical()
+            .is_loopback()
+            .then(|| addr.to_string())
+    }
 }
 
 /// Listener wire protocol.
@@ -454,7 +476,8 @@ impl Config {
         ktav::from_file::<Self, _>(path).map_err(|e| ConfigError::Parse(e.to_string()))
     }
 
-    /// [`Self::validate`] plus the launch-time filesystem preflight of the
+    /// [`Self::validate`] plus what only a server start refuses: an enabled
+    /// REST listener and the launch-time filesystem preflight of the
     /// backup destination (privacy and lexical disjointness from `data_dir`,
     /// [`BackupScheduleConfig::check_launch`]). Only the server launch calls
     /// it, before it creates any directory, so an invalid schedule refuses the
@@ -464,7 +487,21 @@ impl Config {
         if let Some(backup) = &self.backup {
             backup.check_launch(&self.data_dir)?;
         }
-        self.validate()
+        self.validate()?;
+        // Nothing issues request nonces or REST-audience sessions yet.
+        if self
+            .security
+            .rest_listener
+            .as_ref()
+            .is_some_and(|rest| rest.enabled)
+        {
+            return Err(ConfigError::Validation(
+                "security.rest_listener.enabled: the REST listener is not available yet, \
+                 it cannot authenticate any request; set `enabled: false`"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Sanity-check a parsed [`Config`]. Returns
@@ -641,6 +678,14 @@ impl Config {
 
 /// Validate a single [`ListenerConfig`] against its listener-kind invariants.
 fn validate_listener(idx: usize, l: &ListenerConfig) -> Result<(), ConfigError> {
+    // The same canonical form as the REST listener's authority.
+    if let Some(authority) = &l.authority {
+        if shamir_transport_http::RestServerConfig::new(authority.clone()).is_err() {
+            return Err(ConfigError::Validation(format!(
+                "listeners[{idx}].authority must be a canonical lowercase authority (no uppercase, no scheme or path)"
+            )));
+        }
+    }
     if l.kind == ListenerKind::Unix {
         if l.addr.trim().is_empty() {
             return Err(ConfigError::Validation(format!(

@@ -142,6 +142,7 @@ impl Client {
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let handshake_timeout = opts.handshake_timeout;
+        let canonical_authority = opts.authority_to_sign();
         let fut = async {
             let dialed = dial_ws_native(
                 opts.addr,
@@ -157,7 +158,7 @@ impl Client {
                     kid: opts.kid,
                     credential: opts.credential,
                     trusted_pin: opts.trusted_pin,
-                    canonical_authority: opts.canonical_authority,
+                    canonical_authority,
                     origin: opts.origin,
                     request_timeout: opts.request_timeout,
                 },

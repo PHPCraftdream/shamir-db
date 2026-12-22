@@ -3,6 +3,7 @@
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
+use shamir_connect::common::key_login::canonical_authority;
 use zeroize::Zeroizing;
 
 use crate::client::handshake::CredentialKey;
@@ -196,7 +197,8 @@ pub struct KeyConnectOptions {
     /// Pre-pinned `SHA256(server_ed25519_pub_key)` — the key login REQUIRES a
     /// pin; there is no accept-on-first-use path.
     pub trusted_pin: [u8; 32],
-    /// Canonical authority string bound into the challenge transcript.
+    /// Canonical authority bound into the challenge transcript. Empty: the
+    /// address when it is loopback, else `server_name` and the port.
     pub canonical_authority: String,
     /// `Origin` header value (browser profile) — `None` on native transports.
     pub origin: Option<String>,
@@ -226,6 +228,21 @@ impl fmt::Debug for KeyConnectOptions {
     }
 }
 
+impl KeyConnectOptions {
+    /// The authority to sign: `canonical_authority`, or for an empty one the
+    /// endpoint a server without a configured `authority` (loopback) or a
+    /// normal deployment (the dialled name) expects.
+    pub(crate) fn authority_to_sign(&self) -> String {
+        if !self.canonical_authority.is_empty() {
+            self.canonical_authority.clone()
+        } else if self.addr.ip().to_canonical().is_loopback() {
+            self.addr.to_string()
+        } else {
+            canonical_authority(&self.server_name, self.addr.port())
+        }
+    }
+}
+
 /// Connection parameters for a key-based login over local IPC (Unix domain
 /// socket / Windows Named Pipe, binding mode 0x00) — see
 /// [`ConnectLocalOptions`] for the transport contract.
@@ -241,7 +258,7 @@ pub struct KeyLocalOptions {
     pub credential: CredentialKey,
     /// Pre-pinned `SHA256(server_ed25519_pub_key)` — always required.
     pub trusted_pin: [u8; 32],
-    /// Canonical authority string bound into the challenge transcript.
+    /// Canonical authority bound into the challenge transcript. Empty: `addr`.
     pub canonical_authority: String,
     /// `Origin` header value — `None` on local IPC.
     pub origin: Option<String>,

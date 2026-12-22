@@ -103,10 +103,18 @@ impl ListenerEnv<'_> {
         // Connection-level security knobs from config (slow-loris timeout, etc.)
         let auth_init_timeout =
             Duration::from_millis(self.config.security.connection.auth_init_timeout_ms);
+        let canonical_authority = l.key_login_authority();
+        if canonical_authority.is_none() {
+            tracing::warn!(
+                addr = %l.addr,
+                "key login is refused on this listener: set its `authority` to the \
+                 host:port clients dial"
+            );
+        }
         let session = crate::connection::SessionSettings {
             family_store: Arc::clone(self.family_store),
             audience: STREAM_AUDIENCE.to_owned(),
-            canonical_authority: l.addr.clone(),
+            canonical_authority,
             // The browser accept loop sets the origin of each connection.
             origin: None,
             listener_profile: shamir_connect::frames::session::listener_profile_name(

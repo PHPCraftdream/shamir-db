@@ -85,6 +85,18 @@ connection_nonce bin32, expires_at_ns u64, server_query_version u8, dictionaries
 `kid` — от 1 до 64 символов: ASCII-буквы, цифры, `-`, `_`. Отдельной активации
 нет: доказательство держательского ключа входит в шаг 3.
 
+Подписанный транскрипт включает **authority** слушателя — канонический
+`host:port` (нижний регистр, IPv6 в квадратных скобках). Его задаёт настройка
+слушателя `authority`. Без неё слушатель на loopback берёт свой `addr`, IPC —
+путь или имя канала; на любом другом адресе вход по ключу отклоняется, а сервер
+предупреждает об этом при старте. Клиент по умолчанию подписывает то, что набрал
+пользователь: TypeScript, Node и shell — `host:port`; Rust SDK с пустым
+`canonical_authority` — адрес, если он loopback, иначе `server_name:port`. Для
+IPC — сам endpoint. Если клиенты набирают другое имя (например `localhost` при
+`addr: 127.0.0.1:7331`), задайте `authority`.
+
+Срок ответа на вызов сверяется с часами сервера в момент получения ответа.
+
 ## 4. Подписанный запрос
 
 Кадр: `[4, bin(envelope), bin(proof)]`. `envelope` — массив из семи полей:
@@ -114,7 +126,12 @@ generation_nonce, direction (`0` — клиент → сервер), sequence, r
    origin|nil, listener_profile, transport_kind, binding_mode,
    tls_exporter_or_zeros bin32, server_identity_key bin32,
    server_identity_version, expires_at_ns, challenge_sig bin64]`.
-   Срок — 15 секунд.
+   Срок — 15 секунд. `server_identity_version` — версия ключа самого сервера;
+   присланная клиентом не повторяется и не подписывается. `challenge_sig` —
+   подпись ключом сервера над `SHAMIR-SESSION-RECONNECT-CHALLENGE-v1`,
+   handle_digest, generation, generation_nonce, client_nonce, server_nonce,
+   new_connection_nonce, audience, Origin, binding profile,
+   server_identity_key, server_identity_version, expires_at_ns.
 3. Клиент проверяет подпись, pin, срок, свой nonce, поколение и привязку к
    каналу. При любом расхождении доказательство не отправляется.
 4. `[0x32, proof bin]` — подпись держательским ключом над
@@ -125,6 +142,8 @@ generation_nonce, direction (`0` — клиент → сервер), sequence, r
 
 - **Одно поколение — одно переподключение.** Из параллельных попыток выигрывает
   одна; старый handle сразу перестаёт действовать.
+- **Старое соединение закрывается:** его подписки прекращаются, а
+  выполняющиеся запросы отменяются, не дожидаясь следующего кадра от клиента.
 - **`binding_mode` не меняется** ни в сторону усиления, ни в сторону ослабления.
   TCP+TLS и native WSS (оба `0x01`) взаимозаменяемы, plain TCP и IPC (оба
   `0x00`) — тоже.

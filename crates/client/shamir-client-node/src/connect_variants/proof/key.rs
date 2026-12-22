@@ -66,6 +66,10 @@ fn login(
     let budget = millis(opts.handshake_timeout_ms);
     let req_timeout = millis(opts.request_timeout_ms);
     let host = opts.host;
+    // Default: the host and port the caller dials.
+    let authority = opts
+        .authority
+        .unwrap_or_else(|| core::canonical_authority(&host, port));
     let mut core_opts = core::KeyConnectOptions {
         addr: unresolved_addr(),
         server_name: opts.server_name,
@@ -73,7 +77,7 @@ fn login(
         kid: opts.kid,
         credential: core::CredentialKey::from_seed(*seed),
         trusted_pin,
-        canonical_authority: opts.authority,
+        canonical_authority: authority,
         origin: None,
         connect_timeout: millis(opts.connect_timeout_ms),
         handshake_timeout: None,

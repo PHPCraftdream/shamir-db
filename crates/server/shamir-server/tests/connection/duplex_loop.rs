@@ -263,7 +263,7 @@ fn make_ctx_with_session_and_idle_timeout(
         SessionSettings {
             family_store,
             audience: "shamir-db".to_owned(),
-            canonical_authority: "127.0.0.1:0".to_owned(),
+            canonical_authority: Some("127.0.0.1:0".to_owned()),
             origin: None,
             listener_profile: "tcp".to_owned(),
         },

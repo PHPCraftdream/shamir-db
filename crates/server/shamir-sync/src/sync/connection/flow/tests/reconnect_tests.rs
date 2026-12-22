@@ -64,6 +64,7 @@ fn concurrent_reconnect_single_winner_and_predecessor_exclusion() {
         .begin_reconnect(
             &request,
             &identity.snapshot_at(now_ns()).current_signer,
+            identity.current_version(),
             now_ns(),
         )
         .expect("begin reconnect a");
@@ -71,6 +72,7 @@ fn concurrent_reconnect_single_winner_and_predecessor_exclusion() {
         .begin_reconnect(
             &request,
             &identity.snapshot_at(now_ns()).current_signer,
+            identity.current_version(),
             now_ns(),
         )
         .expect("begin reconnect b");
@@ -245,16 +247,13 @@ async fn reconnect_flow_rotates_and_serves_requests() {
         "the predecessor handle must be gone after rotation"
     );
 
-    // The old connection's handle is retired: its next request closes it
-    // without ever reaching the handler.
-    first
-        .send_frame(request_frame(&grant1.grant, &grant1.holder, 0, 22, &[0x0e]))
-        .await;
+    // The reconnect detaches the old connection: it closes by itself,
+    // without a request from its client.
     let frames = expect_close(&mut first).await;
     assert!(frames.is_empty(), "the old connection must close silently");
     assert!(
         seen_first.lock().expect("seen lock").is_empty(),
-        "the retired handle must not dispatch"
+        "the retired connection must not dispatch"
     );
     assert_eq!(seen_second.lock().expect("seen lock").len(), 1);
     assert_eq!(

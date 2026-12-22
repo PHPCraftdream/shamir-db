@@ -36,11 +36,12 @@ use std::time::Duration;
 use serde::Serialize;
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
 use shamir_connect::common::envelope::{
     ErrorEnvelope, RequestEnvelopeView, ROLE_ERROR, ROLE_RESPONSE,
 };
-use shamir_connect::common::proof_envelope::ProofRequestFrame;
+use shamir_connect::common::proof_envelope::ProofRequestView;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::{dispatch_request_view, DispatchOutcome};
@@ -138,7 +139,7 @@ impl Drop for CloseSubscriptionsOnDrop {
 ///   `ReplyAndClose` writes the final frame and shuts down.
 ///
 /// * **Dispatch tasks** (one per request, in `JoinSet`): each owns the
-///   decoded `ProofRequestFrame`, a re-admission permit from the session
+///   verified request header and body, a re-admission permit from the session
 ///   family store, an `Arc<ConnectionContext>`, an `OwnedSemaphorePermit`
 ///   (released on task completion), and a clone of the `mpsc::Sender`. Each
 ///   task validates the frame against the family snapshot, runs
@@ -154,7 +155,8 @@ impl Drop for CloseSubscriptionsOnDrop {
 ///
 /// # Teardown
 ///
-/// Any exit cause (client EOF, writer death, panic in dispatch) triggers:
+/// Any exit cause (client EOF, writer death, panic in dispatch, a reconnect
+/// that moved the session to another connection) triggers:
 /// 1. `join_set.abort_all()` — cancel in-flight tasks.
 /// 2. Drop `tx` — signal writer task that no more messages are coming.
 /// 3. `writer_handle.await` — wait for the writer to flush and shut down.
@@ -262,6 +264,19 @@ async fn run_request_loop<R, W>(
     let mut idle_timer = Box::pin(tokio::time::sleep(ctx.idle_timeout));
     let drain = scope.drain().clone().cancelled_owned();
     tokio::pin!(drain);
+    // A reconnect detaches this connection: its subscriptions and in-flight
+    // requests are cancelled by the teardown below.
+    let superseded = CancellationToken::new();
+    let signal = superseded.clone();
+    if !ctx
+        .session
+        .family_store
+        .bind_connection(&session.handle, move || signal.cancel())
+    {
+        superseded.cancel();
+    }
+    let superseded = superseded.cancelled_owned();
+    tokio::pin!(superseded);
 
     'conn: loop {
         // Non-blocking drain of completed dispatch tasks: releases permits
@@ -290,6 +305,7 @@ async fn run_request_loop<R, W>(
         let permit = tokio::select! {
             biased;
             _ = &mut drain => break,
+            _ = &mut superseded => break,
             result = semaphore.clone().acquire_owned() => match result {
                 Ok(permit) => permit,
                 Err(_) => break,
@@ -340,6 +356,10 @@ async fn run_request_loop<R, W>(
                 drop(permit);
                 break;
             }
+            _ = &mut superseded => {
+                drop(permit);
+                break;
+            }
         }
 
         // Reset the application-idle deadline only for an application frame.
@@ -349,7 +369,8 @@ async fn run_request_loop<R, W>(
 
         // Strict decode as a request frame; any non-conforming frame is a
         // protocol violation — drop the permit and close the connection.
-        let frame = match ProofRequestFrame::from_msgpack(&frame_buf) {
+        // The view borrows `frame_buf`: nothing is copied before the proof.
+        let frame = match ProofRequestView::from_msgpack(&frame_buf) {
             Ok(frame) => frame,
             Err(_) => {
                 drop(permit);
@@ -369,15 +390,20 @@ async fn run_request_loop<R, W>(
             break;
         }
         if sequence
-            .accept(&session.connection_nonce, frame.envelope().sequence)
+            .accept(&session.connection_nonce, frame.header().sequence)
             .is_err()
         {
             drop(permit);
             break;
         }
+        // Proof verified: the body takes over the frame buffer.
+        let header = *frame.header();
+        let body = frame.body_range();
+        frame_buf.truncate(body.end);
+        frame_buf.drain(..body.start);
 
         // Spawn a per-request dispatch task. Each task owns:
-        //   - `frame`: decoded request frame
+        //   - `header`, `frame_buf`: verified envelope fields and body
         //   - `session_clone`: Arc — per-connection session state
         //   - `ctx_clone`: Arc — cheap clone, shared read-only state
         //   - `permit`: OwnedSemaphorePermit — released when task ends
@@ -412,7 +438,7 @@ async fn run_request_loop<R, W>(
             {
                 Ok(p) => p,
                 Err(_) => {
-                    let rid = frame.envelope().request_id;
+                    let rid = header.request_id;
                     let err = ErrorEnvelope::new(rid, "session_invalidated");
                     let ok = encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str()))
                         .ok()
@@ -427,11 +453,11 @@ async fn run_request_loop<R, W>(
 
             // The live generation must still match what the client bound
             // into the frame (generation, generation nonce and handle).
-            if admission.generation().as_u64() != frame.envelope().generation
-                || admission.generation_nonce().as_bytes() != &frame.envelope().generation_nonce
+            if admission.generation().as_u64() != header.generation
+                || admission.generation_nonce().as_bytes() != &header.generation_nonce
                 || admission.handle() != session_clone.handle
             {
-                let rid = frame.envelope().request_id;
+                let rid = header.request_id;
                 let err = ErrorEnvelope::new(rid, "session_invalidated");
                 let ok = encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str()))
                     .ok()
@@ -453,7 +479,7 @@ async fn run_request_loop<R, W>(
                 let _ = ctx_clone
                     .session_store
                     .remove(admission.internal_identity().as_bytes());
-                let rid = frame.envelope().request_id;
+                let rid = header.request_id;
                 let err = ErrorEnvelope::new(rid, "session_invalidated");
                 let ok = encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str()))
                     .ok()
@@ -466,11 +492,11 @@ async fn run_request_loop<R, W>(
             }
 
             let internal_identity = admission.internal_identity();
-            let request_id = frame.envelope().request_id;
+            let request_id = header.request_id;
             let view = RequestEnvelopeView {
                 session_id: internal_identity.as_bytes().to_vec(),
                 request_id,
-                req: frame.envelope().body.clone(),
+                req: frame_buf,
             };
             let lookup_tib = |uid: &[u8; 16]| -> u64 {
                 ctx_clone.user_dir.tickets_invalid_before_ns_by_user_id(uid)

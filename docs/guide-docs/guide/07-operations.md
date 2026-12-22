@@ -216,6 +216,21 @@ identity запрещает даже первый контакт; отключе
 
 Authentication is session-only: SCRAM-PIN v2 over TCP/TCP+TLS, native WSS, local IPC and the browser WSS profile `/shamir/v1/browser` (a `kind: ws` listener). Obsolete token, `kind: http` listener and `admin_ui` configuration is rejected at startup; old persisted `api_tokens` keyspaces and `server_meta.token_key` rows are ignored silently.
 
+The signed REST listener (`security.rest_listener`) is not available yet: no request nonces or REST sessions are issued, and a server with `enabled: true` refuses to start with a configuration error.
+
+Key login signs the listener's `authority`, the canonical lowercase `host:port` clients dial (IPv6 in brackets). Unset, a loopback listener uses its `addr` and local IPC its endpoint; on any other address, `0.0.0.0` included, key login is refused and the server warns at start:
+
+```ktav
+listeners: [
+    {
+        kind: tcp
+        addr: 0.0.0.0:7331
+        profile: tls_exporter
+        authority: db.example.com:7331
+    }
+]
+```
+
 ## 2. Конфиг: `.ktav`
 
 Конфиг — файл в формате Ktav ≥ 0.6: без кавычек и запятых, комментарии —

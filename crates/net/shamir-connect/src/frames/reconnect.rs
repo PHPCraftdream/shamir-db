@@ -84,31 +84,31 @@ impl ReconnectRequestFrame {
         expect_tag(&fields, RECONNECT_REQUEST_TAG, "reconnect request")?;
         Ok(Self {
             handle: SessionHandle::from_bytes(field_bin_exact::<32>(
-                &fields[1],
+                fields[1],
                 "reconnect request",
                 "handle",
             )?),
-            client_nonce: field_bin_exact::<32>(&fields[2], "reconnect request", "client_nonce")?,
-            audience: field_str(&fields[3], "reconnect request", "audience")?,
-            origin: field_opt_str(&fields[4], "reconnect request", "origin")?,
-            listener_profile: field_str(&fields[5], "reconnect request", "listener_profile")?,
+            client_nonce: field_bin_exact::<32>(fields[2], "reconnect request", "client_nonce")?,
+            audience: field_str(fields[3], "reconnect request", "audience")?,
+            origin: field_opt_str(fields[4], "reconnect request", "origin")?,
+            listener_profile: field_str(fields[5], "reconnect request", "listener_profile")?,
             transport_kind: TransportKind::from_u8(field_u8(
-                &fields[6],
+                fields[6],
                 "reconnect request",
                 "transport_kind",
             )?)?,
             binding_mode: BindingMode::from_u8(field_u8(
-                &fields[7],
+                fields[7],
                 "reconnect request",
                 "binding_mode",
             )?)?,
             tls_exporter_or_zeros: field_bin_exact::<32>(
-                &fields[8],
+                fields[8],
                 "reconnect request",
                 "tls_exporter_or_zeros",
             )?,
             server_identity_version: field_u64(
-                &fields[9],
+                fields[9],
                 "reconnect request",
                 "server_identity_version",
             )?,
@@ -187,54 +187,54 @@ impl ReconnectChallengeFrame {
         expect_tag(&fields, RECONNECT_CHALLENGE_TAG, "reconnect challenge")?;
         Ok(Self {
             handle_digest: HandleDigest::from_bytes(field_bin_exact::<32>(
-                &fields[1],
+                fields[1],
                 "reconnect challenge",
                 "handle_digest",
             )?),
-            generation: field_u64(&fields[2], "reconnect challenge", "generation")?,
+            generation: field_u64(fields[2], "reconnect challenge", "generation")?,
             generation_nonce: field_bin_exact::<32>(
-                &fields[3],
+                fields[3],
                 "reconnect challenge",
                 "generation_nonce",
             )?,
-            client_nonce: field_bin_exact::<32>(&fields[4], "reconnect challenge", "client_nonce")?,
-            server_nonce: field_bin_exact::<32>(&fields[5], "reconnect challenge", "server_nonce")?,
+            client_nonce: field_bin_exact::<32>(fields[4], "reconnect challenge", "client_nonce")?,
+            server_nonce: field_bin_exact::<32>(fields[5], "reconnect challenge", "server_nonce")?,
             new_connection_nonce: field_bin_exact::<32>(
-                &fields[6],
+                fields[6],
                 "reconnect challenge",
                 "new_connection_nonce",
             )?,
-            audience: field_str(&fields[7], "reconnect challenge", "audience")?,
-            origin: field_opt_str(&fields[8], "reconnect challenge", "origin")?,
-            listener_profile: field_str(&fields[9], "reconnect challenge", "listener_profile")?,
+            audience: field_str(fields[7], "reconnect challenge", "audience")?,
+            origin: field_opt_str(fields[8], "reconnect challenge", "origin")?,
+            listener_profile: field_str(fields[9], "reconnect challenge", "listener_profile")?,
             transport_kind: TransportKind::from_u8(field_u8(
-                &fields[10],
+                fields[10],
                 "reconnect challenge",
                 "transport_kind",
             )?)?,
             binding_mode: BindingMode::from_u8(field_u8(
-                &fields[11],
+                fields[11],
                 "reconnect challenge",
                 "binding_mode",
             )?)?,
             tls_exporter_or_zeros: field_bin_exact::<32>(
-                &fields[12],
+                fields[12],
                 "reconnect challenge",
                 "tls_exporter_or_zeros",
             )?,
             server_identity_key: field_bin_exact::<32>(
-                &fields[13],
+                fields[13],
                 "reconnect challenge",
                 "server_identity_key",
             )?,
             server_identity_version: field_u64(
-                &fields[14],
+                fields[14],
                 "reconnect challenge",
                 "server_identity_version",
             )?,
-            expires_at_ns: field_u64(&fields[15], "reconnect challenge", "expires_at_ns")?,
+            expires_at_ns: field_u64(fields[15], "reconnect challenge", "expires_at_ns")?,
             challenge_sig: field_bin_exact::<64>(
-                &fields[16],
+                fields[16],
                 "reconnect challenge",
                 "challenge_sig",
             )?,
@@ -262,7 +262,7 @@ impl ReconnectProofFrame {
     pub fn decode(buf: &[u8]) -> Result<Self> {
         let fields = decode_fields(buf, "reconnect proof", PROOF_LEN)?;
         expect_tag(&fields, RECONNECT_PROOF_TAG, "reconnect proof")?;
-        let proof = HolderProof::decode(&field_bin(&fields[1], "reconnect proof", "proof")?)?;
+        let proof = HolderProof::decode(&field_bin(fields[1], "reconnect proof", "proof")?)?;
         Ok(Self { proof })
     }
 }

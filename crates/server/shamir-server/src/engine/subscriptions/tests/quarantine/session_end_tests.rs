@@ -2,8 +2,10 @@
 //!
 //! `BridgeLiveness` probes the `SessionStore` before every push: a bridge
 //! whose session row is absent (revoked, kicked or ended by an account-epoch
-//! change) stops delivering events and exits, releasing its registry slot.
+//! change) or replaced (a reconnect) stops delivering events and exits,
+//! releasing its registry slot. The probe is not session activity.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,13 +56,45 @@ impl PushSink for Sink {
 async fn liveness_tracks_session_row() {
     let store = Arc::new(SessionStore::new());
     let sid = [9u8; 32];
-    store.insert(sid, fresh_session([1; 16], sid));
+    let row = store.insert(sid, fresh_session([1; 16], sid));
 
-    let liveness = BridgeLiveness::new(Arc::clone(&store), sid);
+    let liveness = BridgeLiveness::new(Arc::clone(&store), &row);
     assert!(liveness.is_live(), "row present: session must be live");
 
     assert!(store.remove(&sid).is_some(), "remove must find the row");
     assert!(!liveness.is_live(), "row removed: session must be dead");
+}
+
+/// A reconnect re-admits the same session id as a new generation: the old
+/// connection's probe ends, the new one's lives.
+#[tokio::test]
+async fn liveness_ends_when_the_session_generation_is_replaced() {
+    let store = Arc::new(SessionStore::new());
+    let sid = [11u8; 32];
+    let first = store.insert(sid, fresh_session([1; 16], sid));
+    let old = BridgeLiveness::new(Arc::clone(&store), &first);
+
+    let second = store.insert(sid, fresh_session([1; 16], sid));
+    let new = BridgeLiveness::new(Arc::clone(&store), &second);
+
+    assert!(!old.is_live(), "the replaced generation must be dead");
+    assert!(new.is_live(), "the new generation must be live");
+    assert!(
+        !BridgeLiveness::new(Arc::clone(&store), &first).is_live(),
+        "a probe created after the replacement must start dead"
+    );
+}
+
+/// Probing is not a request: it must not keep an idle session alive.
+#[tokio::test]
+async fn liveness_probe_does_not_count_as_activity() {
+    let store = Arc::new(SessionStore::new());
+    let sid = [12u8; 32];
+    let row = store.insert(sid, fresh_session([1; 16], sid));
+    let liveness = BridgeLiveness::new(Arc::clone(&store), &row);
+
+    assert!(liveness.is_live());
+    assert_eq!(row.last_activity_ns.load(Ordering::Relaxed), 1_000);
 }
 
 /// Bridge test: with a dead session from the start (no `SessionStore` row),
@@ -72,7 +106,7 @@ async fn bridge_with_dead_session_stops_delivery_and_exits() {
 
     let store = Arc::new(SessionStore::new());
     let sid = [7u8; 32];
-    let liveness = BridgeLiveness::new(Arc::clone(&store), sid);
+    let liveness = BridgeLiveness::new(Arc::clone(&store), &fresh_session([1; 16], sid));
 
     let registry = Arc::new(SubscriptionRegistry::new());
     registry.try_reserve().unwrap();
@@ -135,7 +169,7 @@ async fn bridge_stops_after_session_removal() {
 
     let store = Arc::new(SessionStore::new());
     let sid = [8u8; 32];
-    store.insert(sid, fresh_session([2; 16], sid));
+    let row = store.insert(sid, fresh_session([2; 16], sid));
 
     let registry = Arc::new(SubscriptionRegistry::new());
     registry.try_reserve().unwrap();
@@ -158,7 +192,7 @@ async fn bridge_stops_after_session_removal() {
             initial: false,
             query_limits: BatchLimits::default(),
             registry: registry.clone(),
-            liveness: Some(BridgeLiveness::new(Arc::clone(&store), sid)),
+            liveness: Some(BridgeLiveness::new(Arc::clone(&store), &row)),
         },
         gate,
     ));

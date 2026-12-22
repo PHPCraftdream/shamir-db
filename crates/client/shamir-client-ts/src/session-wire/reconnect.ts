@@ -287,7 +287,11 @@ export function buildReconnectChallengeTranscript(challenge: ReconnectChallenge)
     bindingMode: challenge.bindingMode,
     tlsExporterOrZeros: challenge.tlsExporterOrZeros,
   });
-  return t.u64(challenge.expiresAtNs).finish();
+  return t
+    .bytes(challenge.serverIdentityKey)
+    .u64(challenge.serverIdentityVersion)
+    .u64(challenge.expiresAtNs)
+    .finish();
 }
 
 /** Proof transcript over the hashed challenge transcript. */
