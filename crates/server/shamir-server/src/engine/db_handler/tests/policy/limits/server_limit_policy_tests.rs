@@ -19,6 +19,7 @@ use shamir_query_types::wire::WireFaultCode;
 use crate::config::QueryLimitsConfig;
 use crate::db_handler::config::QueryLimitsCap;
 use crate::db_handler::declare_live_scopes;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
@@ -124,12 +125,11 @@ async fn run(handler: &ShamirDbHandler, mut request: BatchRequest, tx: bool) -> 
         response
     } else {
         handler
-            .execute(
-                &session,
+            .execute_with_rid(
+                &ExecuteCtx::new(&session, &ConnectionServices::without_push(0), None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 request,
-                &ConnectionServices::without_push(0),
             )
             .await
     }

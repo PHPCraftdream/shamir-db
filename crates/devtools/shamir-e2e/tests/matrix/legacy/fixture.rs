@@ -14,7 +14,7 @@
 //!
 //! The crate does not depend on `rmp_serde`, so the loader compares the
 //! blob with the matrix's hand-pinned `NAMED_PING` literal (the same
-//! bytes, confirmed there against the sniff-test sample in
+//! bytes, confirmed there against the root-admission test sample in
 //! `shamir-query-types`): the blob is the frozen captured body, and any
 //! drift of either copy fails right here.
 //! Recount (1): 1 + 3 + 5 = 9 bytes. Recount (2): map header 1, key

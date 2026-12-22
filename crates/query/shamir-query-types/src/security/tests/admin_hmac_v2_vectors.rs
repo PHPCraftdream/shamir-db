@@ -18,7 +18,7 @@ use crate::hmac::{
 };
 use crate::wire::codec::wire_encode;
 use crate::wire::db_message::CURRENT_QUERY_LANG_VERSION;
-use crate::wire::preflight::{decode_db_request, BodyCodec, DecodedRequest, RequestDecodeError};
+use crate::wire::preflight::{decode_db_request, RequestDecodeError, RootRefusal};
 use crate::wire::DbRequest;
 
 #[derive(Deserialize)]
@@ -540,9 +540,8 @@ fn single_op_request(db: &str, op: BatchOp) -> DbRequest {
     }
 }
 
-fn decoded_drop_table(decoded: DecodedRequest, expected: BodyCodec) -> (String, BatchOp) {
-    assert_eq!(decoded.codec, expected, "sniffed codec");
-    match decoded.request {
+fn decoded_drop_table(request: DbRequest) -> (String, BatchOp) {
+    match request {
         DbRequest::Execute { db, batch, .. } => {
             assert_eq!(batch.queries.len(), 1, "exactly one signed op");
             for (_alias, entry) in batch.queries {
@@ -577,16 +576,14 @@ fn named_surface_refused_numeric_execute_decodes_to_the_signed_canonical() {
     assert!(
         matches!(
             decode_db_request(&named),
-            Err(RequestDecodeError::NamedDecode(
-                rmp_serde::decode::Error::Syntax(ref message)
-            )) if message.as_str() == "numeric request required"
+            Err(RequestDecodeError::Root(RootRefusal::TextKeys))
         ),
         "a named request body must be refused before any op is decoded"
     );
 
     let numeric = wire_encode(&request).expect("numeric encode");
     let numeric_decoded = decode_db_request(&numeric).expect("numeric DB decode");
-    let (db, op) = decoded_drop_table(numeric_decoded, BodyCodec::Numeric);
+    let (db, op) = decoded_drop_table(numeric_decoded);
 
     let canonical = canonical_batch_op(&db, &op)
         .map_err(|error| format!("canonical encoding failed: {error:?}"))

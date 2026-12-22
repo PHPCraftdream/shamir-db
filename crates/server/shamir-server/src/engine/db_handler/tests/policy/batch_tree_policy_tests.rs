@@ -27,6 +27,7 @@ use shamir_query_types::read::ScopeTable;
 
 use crate::db_handler::config::NodeMode;
 use crate::db_handler::declare_live_scopes;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
@@ -164,12 +165,11 @@ async fn execute(
 ) -> DbResponse {
     declare_live_scopes(handler.db(), "app", &mut batch).await;
     handler
-        .execute(
-            session,
+        .execute_with_rid(
+            &ExecuteCtx::new(session, &ConnectionServices::without_push(0), None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             batch,
-            &ConnectionServices::without_push(0),
         )
         .await
 }

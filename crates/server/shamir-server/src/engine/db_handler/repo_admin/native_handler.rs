@@ -1,6 +1,6 @@
+use shamir_query_types::wire::preflight::decode_db_request;
 use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
-use shamir_query_types::wire::preflight::{decode_db_request, BodyCodec, DecodedRequest};
-use shamir_query_types::wire::NESTING_LIMIT_MARKER;
+use shamir_query_types::wire::{DbRequest, NESTING_LIMIT_MARKER};
 
 /// Why a request body was refused before dispatch: the refusal label and a
 /// server-owned message.
@@ -22,8 +22,7 @@ impl RefusedBody {
 /// validation or decoding.
 pub(in crate::engine::db_handler) fn decode_request_gated(
     req: &[u8],
-) -> Result<DecodedRequest, RefusedBody> {
-    let codec = BodyCodec::Numeric;
+) -> Result<DbRequest, RefusedBody> {
     if shamir_connect::common::msgpack_extent::depth_exceeds(
         req,
         shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
@@ -31,16 +30,11 @@ pub(in crate::engine::db_handler) fn decode_request_gated(
     ) {
         return Err(RefusedBody::too_deep(MAX_RAW_WIRE_DEPTH as u64));
     }
-    decode_db_request(req)
-        .map(|decoded| DecodedRequest {
-            request: decoded.request,
-            codec,
-        })
-        .map_err(|e| match e.nesting_limit() {
-            Some(limit) => RefusedBody::too_deep(limit),
-            None => RefusedBody {
-                label: "invalid_request",
-                message: e.to_string(),
-            },
-        })
+    decode_db_request(req).map_err(|e| match e.nesting_limit() {
+        Some(limit) => RefusedBody::too_deep(limit),
+        None => RefusedBody {
+            label: "invalid_request",
+            message: e.to_string(),
+        },
+    })
 }

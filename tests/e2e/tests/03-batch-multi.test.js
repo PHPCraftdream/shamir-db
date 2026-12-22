@@ -90,9 +90,8 @@ module.exports = async function ({ client, fixtures, test, assert, assertEq, ass
   });
 
   // Grant-only subscription leg through the REAL addon boundary — no push
-  // iterator, no stream consumption. The addon has no numeric dial and no
-  // JS push support; this pins only the named grant/unsubscribe round trip
-  // of `client.execute(db, Batch …build())`.
+  // iterator, no stream consumption: the grant/unsubscribe round trip of
+  // `client.execute(db, Batch …build())`.
   test('grant-only subscription leg: named grant by alias, no fabricated records', async () => {
     let subId;
     try {

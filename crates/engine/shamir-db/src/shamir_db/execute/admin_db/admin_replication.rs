@@ -26,32 +26,19 @@ use super::helpers::{
 };
 use super::reply_carrier::{reply_carrier, AdminReplyCarrier};
 
-/// The reply-side admin codec selection, carried TO the producer by the
-/// network entry points (no ambient flag across an await, no shape
-/// guessing): `Named` keeps the byte-frozen Direct record on every admin
-/// arm, `Numeric` builds the typed reply-record slot ONLY in the
-/// authorized `replication_status` arm (reply ID 8) and delegates
-/// everything else to the unchanged executor. This is an immutable
-/// per-request selection value, never a global.
+/// The reply-side admin selection, carried TO the producer by the entry
+/// points (no ambient flag across an await, no shape guessing): `Numeric`
+/// routes the authorized `replication_status` arm through the wrapper that
+/// builds the typed reply-record ID 8; `Named`, the embedded default, hands
+/// every arm to the executor, which builds the same record. This is an
+/// immutable per-request selection value, never a global.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AdminReplyCodec {
-    /// String-keyed records: the historical embedded/named behaviour.
+    /// The embedded entry points.
     #[default]
     Named,
-    /// Numeric (dictionary-ID) replies: `replication_status` emits the
-    /// typed reply-record ID 8.
+    /// The network entry points.
     Numeric,
-}
-
-impl AdminReplyCodec {
-    /// Map the transport's sniffed body codec onto the producer selection.
-    /// The public embedded default stays `Named`.
-    pub fn from_body_codec(codec: shamir_query_types::wire::preflight::BodyCodec) -> Self {
-        match codec {
-            shamir_query_types::wire::preflight::BodyCodec::Named => Self::Named,
-            shamir_query_types::wire::preflight::BodyCodec::Numeric => Self::Numeric,
-        }
-    }
 }
 
 /// The uncoded [`BatchError`] mapper shared by this file's handlers.

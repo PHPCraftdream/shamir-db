@@ -1,7 +1,7 @@
 //! Hostile-input tests for the untrusted-bytes numeric request entrance
 //! `decode_db_request` (task #2166, brief 302). Every mutation is
 //! asserted against a PRECISE expected error class (numeric raw-depth,
-//! numeric cap, strict typed decode, or sniff), with declared-count
+//! numeric cap, strict typed decode, or root refusal), with declared-count
 //! truncation distinguished from actual over-cap collections; a documented `Ok`
 //! whose decoded value is verified is asserted for acceptances.
 
@@ -16,7 +16,7 @@ use shamir_types::types::value::QueryValue;
 use super::preflight_harness::{
     compact_seed, compact_seed_with_bin, decode_typed, decoded_execute_matches, diag,
     dup_queries_wire, find_numeric_collection, find_numeric_value_pos, full_seed,
-    inflate_collection, inflate_numeric_string_len, is_cap_refusal, nested_dup_queries_wire,
+    inflate_collection, inflate_numeric_string_len, nested_dup_queries_wire,
     over_cap_return_only_wire, reencode_matches, request_seed, seed_cases, stable_under_reencode,
     strbin_header_at, watched, StrBinKind, Xorshift, CAP,
 };
@@ -97,27 +97,6 @@ fn assert_sweep_refusal_class(case: &str, err: &RequestDecodeError, bytes: &[u8]
             "MAX_RAW_WIRE_DEPTH is unreachable in this sweep: {}",
             diag(case, None, None, bytes)
         ),
-        // The named path can legitimately be selected for random data: the
-        // root sniff classifies ANY map whose FIRST key marker is a fixstr
-        // (0xa0..=0xbf) or str8/16/32 (root_sniff.rs) as Named, and a random
-        // tiny body frequently starts with such bytes. Permit the named
-        // non-cap classes, but NEVER a named cap error (checked by the
-        // dedicated `is_cap_refusal` predicate on the nested Rmp error) and
-        // never a named DepthExceeded (same <256-byte invariant).
-        RequestDecodeError::NamedDepth(
-            crate::wire::preflight::raw_cursor::RawCursorError::DepthExceeded,
-        ) => unreachable!(
-            "MAX_RAW_WIRE_DEPTH is unreachable in this sweep: {}",
-            diag(case, None, None, bytes)
-        ),
-        RequestDecodeError::NamedDepth(_) => {}
-        RequestDecodeError::NamedPreflight(error) | RequestDecodeError::NamedDecode(error) => {
-            assert!(
-                !is_cap_refusal(error),
-                "cap refusal impossible for this sweep: {err:?}: {}",
-                diag(case, None, None, bytes)
-            );
-        }
         // NumericCaps carries BOTH the cap class and raw structural classes
         // the walk classifies before typed decode (Malformed/Truncated, e.g.
         // a mutated root header declaring a second root entry). Only the cap
@@ -129,7 +108,9 @@ fn assert_sweep_refusal_class(case: &str, err: &RequestDecodeError, bytes: &[u8]
             )
         }
         RequestDecodeError::NumericCaps(_) => {}
-        RequestDecodeError::Sniff(_) | RequestDecodeError::NumericDecode(_) => {}
+        // Random data is often refused at its root (a text first key among
+        // others).
+        RequestDecodeError::Root(_) | RequestDecodeError::NumericDecode(_) => {}
     }
 }
 
@@ -266,11 +247,9 @@ fn q302_empty_input_typed_refusal_and_repeatable_no_state() {
     assert!(
         matches!(
             err,
-            RequestDecodeError::Sniff(
-                crate::wire::preflight::root_sniff::RootSniffError::EmptyBody,
-            )
+            RequestDecodeError::Root(crate::wire::preflight::RootRefusal::EmptyBody)
         ),
-        "empty input must be classified by the root sniff, got {err:?}"
+        "empty input must be refused at the root, got {err:?}"
     );
     // State oracle: `decode_db_request` is a pure byte function;
     // there is no externally observable state (nothing published, no
@@ -318,17 +297,17 @@ fn q302_every_proper_prefix_terminates_typed() {
                     diag(&case, None, None, prefix)
                 ),
                 Err(err) => match &err {
-                    // An incomplete root header is rejected by sniff; once
-                    // sniff can classify the root, the raw walk catches EOF.
-                    RequestDecodeError::Sniff(
-                        crate::wire::preflight::root_sniff::RootSniffError::EmptyBody
-                        | crate::wire::preflight::root_sniff::RootSniffError::TruncatedHeader,
+                    // An incomplete root header is refused at the root; once
+                    // the root is admitted, the raw walk catches EOF.
+                    RequestDecodeError::Root(
+                        crate::wire::preflight::RootRefusal::EmptyBody
+                        | crate::wire::preflight::RootRefusal::TruncatedHeader,
                     )
                     | RequestDecodeError::NumericDepth(
                         crate::wire::preflight::raw_cursor::RawCursorError::Truncated,
                     ) => {}
                     other => panic!(
-                        "proper prefix must be refused by sniff or raw truncation, \
+                        "proper prefix must be refused at the root or as raw truncation, \
                          got {other:?}: {}",
                         diag(&case, None, None, prefix)
                     ),

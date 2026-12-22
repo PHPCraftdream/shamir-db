@@ -355,7 +355,7 @@ pub const NUM_PONG: &[u8] = &[0x00];
 /// 70 69 6e 67). Recount (1): 1 + (1+2) + (1+4) = 9 bytes. Recount (2):
 /// map header 1, key `op` = 1 marker + 2 chars = 3, value `ping` = 1
 /// marker + 4 chars = 5; 1 + 3 + 5 = 9. Also confirmed against the
-/// sniff-test sample in `shamir-query-types`.
+/// root-admission test sample in `shamir-query-types`.
 pub const NAMED_PING: &[u8] = &[0x81, 0xa2, 0x6f, 0x70, 0xa4, 0x70, 0x69, 0x6e, 0x67];
 /// Named `Pong`, the retired named reply form:
 /// `{"kind":"pong"}`: fixmap1(0x81), "kind"(0xa4 6b 69 6e 64), "pong"
@@ -369,9 +369,8 @@ pub const NAMED_PONG: &[u8] = &[
 /// id 99. Recount (1): 3 bytes. Recount (2): 1 (map) + 1 (key) + 1
 /// (value) = 3.
 pub const INVALID_NUMERIC: &[u8] = &[0x81, 0x63, 0xc0];
-/// Unclassifiable body: the empty fixmap (0x80) — the sniff has no
-/// first key to classify on, so the reply is written named. Recount
-/// (1): 1 byte. Recount (2): 1 byte.
+/// Unclassifiable body: the empty fixmap (0x80) — it has no first key, so
+/// the root check refuses it. Recount (1): 1 byte. Recount (2): 1 byte.
 pub const UNCLASSIFIABLE: &[u8] = &[0x80];
 
 /// `DbResponse::Error { code: "invalid_request", message:

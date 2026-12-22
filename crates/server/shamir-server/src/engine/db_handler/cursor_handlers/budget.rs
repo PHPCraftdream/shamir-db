@@ -155,7 +155,6 @@ pub(super) async fn enforce_page_budget(
     handler: &ShamirDbHandler,
     response: &DbResponse,
     upfront_guard: Option<ByteBudgetGuard>,
-    codec: shamir_query_types::wire::preflight::BodyCodec,
 ) -> Result<Option<Vec<u8>>, BatchError> {
     // Only serialize when at least one of the two gates is actually active —
     // an unbounded budget AND an effectively-unlimited size cap (the UNIT
@@ -167,7 +166,7 @@ pub(super) async fn enforce_page_budget(
         return Ok(None);
     }
 
-    let Ok(bytes) = shamir_query_types::wire::preflight::encode_reply(response, codec) else {
+    let Ok(bytes) = shamir_query_types::wire::preflight::encode_reply(response) else {
         // Mirrors `execute()`: a serialization failure here is swallowed
         // (the `if let Ok(...)` in `execute()` silently skips the acquire
         // on `Err`) rather than treated as a hard error — the response

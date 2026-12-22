@@ -4,7 +4,7 @@
 //! ROUTING (by declared family/type and codec, never cross-routed, no
 //! retry): `DbRequest` frames — fixture vectors (`type == "DbRequest"`) and
 //! encoder seeds — go through the production request entrypoint
-//! `wire::preflight::request_decode::decode_db_request` (root sniff + depth
+//! `wire::preflight::request_decode::decode_db_request` (root admission + depth
 //! walk + alias caps + strict numeric decode); numeric `DbResponse` frames go
 //! through the numeric `wire_decode`; named response frames are explicit
 //! refusal probes.
@@ -27,10 +27,7 @@
 use crate::batch::BatchLimits;
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
-use crate::wire::preflight::request_decode::{
-    decode_db_request, DecodedRequest, RequestDecodeError,
-};
-use crate::wire::preflight::root_sniff::BodyCodec;
+use crate::wire::preflight::request_decode::{decode_db_request, RequestDecodeError};
 use crate::wire::{DbRequest, DbResponse};
 
 use super::cases::{
@@ -113,25 +110,21 @@ fn response_variant_name(response: &DbResponse) -> &'static str {
     }
 }
 
-fn accept(request: &DbRequest, codec: BodyCodec) -> Outcome {
-    let canonical = match codec {
-        BodyCodec::Named => rmp_serde::to_vec_named(request).expect("accepted request re-encodes"),
-        BodyCodec::Numeric => wire_encode(request).expect("accepted request re-encodes"),
-    };
+fn accept(request: &DbRequest) -> Outcome {
     Outcome::Accepted {
         variant: request_variant_name(request),
-        canonical,
+        canonical: wire_encode(request).expect("accepted request re-encodes"),
         json: serde_json::to_value(request).ok(),
     }
 }
 
-/// The production request entrypoint: sniff + depth + caps + strict/named
-/// decode. Handles BOTH forms; the sniff picks the codec. The exact typed
+/// The production request entrypoint: root admission + depth + caps + strict
+/// decode. The exact typed
 /// failure taxonomy is preserved in the detail prefix (an exact-variant
 /// match maps to a dedicated kind string).
 fn decode_request(bytes: &[u8]) -> Outcome {
     match decode_db_request(bytes) {
-        Ok(DecodedRequest { request, codec }) => accept(&request, codec),
+        Ok(request) => accept(&request),
         Err(error) => Outcome::Rejected {
             detail: format!("{}: {error}", request_error_kind(&error)),
         },
@@ -143,10 +136,7 @@ fn decode_request(bytes: &[u8]) -> Outcome {
 /// so tests can match it without a substring heuristic.
 fn request_error_kind(error: &RequestDecodeError) -> &'static str {
     match error {
-        RequestDecodeError::Sniff(_) => "sniff",
-        RequestDecodeError::NamedDepth(_) => "named_depth",
-        RequestDecodeError::NamedPreflight(_) => "named_preflight",
-        RequestDecodeError::NamedDecode(_) => "named_decode",
+        RequestDecodeError::Root(_) => "root",
         RequestDecodeError::NumericDepth(_) => "numeric_depth",
         RequestDecodeError::NumericCaps(NumericPreflightError::AliasCapExceeded(
             AliasCollection::Queries,
@@ -598,7 +588,7 @@ fn deep_nesting_is_bounded_by_documented_depth_cap() {
         };
         if depth > cap {
             if case.name.starts_with("deep/bare/") {
-                // A bare array is refused by the root sniff before the depth walk.
+                // A bare array is refused at the root before the depth walk.
                 assert!(
                     matches!(outcome, Outcome::Rejected { .. }),
                     "`{}`: a bare array above the cap must be refused, got: {outcome:?}",

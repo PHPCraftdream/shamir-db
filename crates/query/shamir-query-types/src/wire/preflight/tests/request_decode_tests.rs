@@ -1,6 +1,6 @@
-//! Acceptance tests for the [`decode_db_request`] entry point: codec parity
-//! over the full 23-variant [`DbRequest`] sample table, no-retry-under-the-
-//! other-codec guarantees, the entry-point error table, sniff errors, and
+//! Acceptance tests for the [`decode_db_request`] entry point: round trips
+//! over the full 23-variant [`DbRequest`] sample table, the no-retry
+//! guarantee, the entry-point error table, root refusals, and
 //! caps-before-decode ordering.
 //!
 //! The sample table is reproduced from the root-oracle
@@ -15,8 +15,8 @@ use crate::batch::{BatchOp, BatchRequest, IsolationLevel, QueryEntry, Visibility
 use crate::read::{ReadQuery, ScopeTable, Select};
 use crate::wire::codec::{wire_encode, StrictIdsError};
 use crate::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
+use crate::wire::preflight::numeric_root::RootRefusal;
 use crate::wire::preflight::raw_cursor::RawCursorError;
-use crate::wire::preflight::root_sniff::{BodyCodec, RootSniffError};
 use crate::wire::{
     ActiveKeysChoice, ChangePasswordSecrets, CursorId, DbRequest, ReplRequest,
     CURRENT_QUERY_LANG_VERSION,
@@ -409,25 +409,16 @@ fn decode_db_request_parity_all_27_variants_named_and_numeric() {
             failures.push(format!("[Status/literal] expected 15, got {numeric:02x?}"));
         }
 
-        // Named request bodies are prohibited; use a stable manually encoded
-        // named fixture below rather than asking named serde to encode payloads
-        // (notably Select) that are numeric-only by design.
-        // Numeric bytes decode under the Numeric codec; re-encode byte-identical.
+        // Numeric bytes decode and re-encode byte-identical.
         match decode_db_request(&numeric) {
-            Ok(decoded) => {
-                if decoded.codec != BodyCodec::Numeric {
-                    failures.push(format!(
-                        "[{name}/numeric-codec] sniffed {:?} instead of Numeric",
-                        decoded.codec
-                    ));
-                }
-                if variant_name(&decoded.request) != name {
+            Ok(request) => {
+                if variant_name(&request) != name {
                     failures.push(format!(
                         "[{name}/numeric-variant] decoded as {} instead",
-                        variant_name(&decoded.request)
+                        variant_name(&request)
                     ));
                 }
-                match wire_encode(&decoded.request) {
+                match wire_encode(&request) {
                     Ok(re_encoded) if re_encoded == numeric => {}
                     Ok(re_encoded) => failures.push(format!(
                         "[{name}/numeric-equality] re-encoded {re_encoded:02x?} != original {numeric:02x?}"
@@ -443,13 +434,11 @@ fn decode_db_request_parity_all_27_variants_named_and_numeric() {
         if is_unit {
             let nil_form = [0x81, id, 0xc0];
             match decode_db_request(&nil_form) {
-                Ok(decoded) => {
-                    if decoded.codec != BodyCodec::Numeric || variant_name(&decoded.request) != name
-                    {
+                Ok(request) => {
+                    if variant_name(&request) != name {
                         failures.push(format!(
-                            "[{name}/nil-form] decoded codec {:?} variant {}",
-                            decoded.codec,
-                            variant_name(&decoded.request)
+                            "[{name}/nil-form] decoded variant {}",
+                            variant_name(&request)
                         ));
                     }
                 }
@@ -465,7 +454,7 @@ fn decode_db_request_parity_all_27_variants_named_and_numeric() {
     let named_bad_op = [0x81, 0xa2, b'o', b'p', 0x05];
     assert!(matches!(
         decode_db_request(&named_bad_op),
-        Err(RequestDecodeError::NamedDecode(_))
+        Err(RequestDecodeError::Root(RootRefusal::TextKeys))
     ));
 
     assert!(
@@ -477,16 +466,15 @@ fn decode_db_request_parity_all_27_variants_named_and_numeric() {
 }
 
 // ---------------------------------------------------------------------------
-// No retry under the other codec
+// No retry
 // ---------------------------------------------------------------------------
 
 #[test]
-fn decode_db_request_does_not_retry_under_the_other_codec() {
+fn decode_db_request_never_retries() {
     let mut failures = Vec::new();
 
-    // Numeric-classified body whose payload the strict numeric decoder
-    // rejects: unknown root id {0x63: nil}. Must surface NumericDecode, never
-    // a named-path error.
+    // Numeric-rooted body whose payload the strict decoder rejects: unknown
+    // root id {0x63: nil}. Must surface NumericDecode.
     match decode_db_request(&[0x81, 0x63, 0xc0]) {
         Err(RequestDecodeError::NumericDecode(StrictIdsError::InvalidIdentifier)) => {}
         other => failures.push(format!(
@@ -494,18 +482,19 @@ fn decode_db_request_does_not_retry_under_the_other_codec() {
         )),
     }
 
-    // Named-classified body: the named grammar is retired, so the body is
-    // refused before any parsing with a fixed generic diagnostic — never a
-    // numeric retry, never an echo of the untrusted bytes.
+    // Text-keyed body: refused at the root, before any parsing, with a fixed
+    // diagnostic that echoes nothing.
     let named_bad_op = [0x81, 0xa2, b'o', b'p', 0x05];
     match decode_db_request(&named_bad_op) {
-        Err(RequestDecodeError::NamedDecode(error)) => {
-            if error.to_string() != "numeric request required" {
-                failures.push(format!("named body: fixed diagnostic mismatch: {error:?}"));
+        Err(error @ RequestDecodeError::Root(RootRefusal::TextKeys)) => {
+            let expected =
+                "named body refused by the numeric-only grammar: numeric request required";
+            if error.to_string() != expected {
+                failures.push(format!("text-keyed body: diagnostic mismatch: {error}"));
             }
         }
         other => failures.push(format!(
-            "named body: expected NamedDecode refusal, got {other:?}"
+            "text-keyed body: expected a root refusal, got {other:?}"
         )),
     }
 
@@ -539,7 +528,7 @@ fn decode_db_request_refuses_historical_numeric_token_request_frames() {
 }
 
 // ---------------------------------------------------------------------------
-// Entry-point error table + sniff errors
+// Entry-point error table + root refusals
 // ---------------------------------------------------------------------------
 
 fn expect_error(
@@ -626,7 +615,7 @@ fn decode_db_request_error_table_pins_exact_classes() {
         &mut failures,
         "signed root",
         &[0xd0, 0x00],
-        &RequestDecodeError::Sniff(RootSniffError::NotMapOrUnsigned),
+        &RequestDecodeError::Root(RootRefusal::NotMapOrUnsigned),
     );
     // Repl Hello: root id 8, ReplRequest Hello variant id 0 with unsigned
     // field keys (pinned by repl_request_tests.rs) — the string-valued key
@@ -676,13 +665,13 @@ fn decode_db_request_error_table_pins_exact_classes() {
         &mut failures,
         "top-level array",
         &[0x90],
-        &RequestDecodeError::Sniff(RootSniffError::NotMapOrUnsigned),
+        &RequestDecodeError::Root(RootRefusal::NotMapOrUnsigned),
     );
     expect_error(
         &mut failures,
         "nil root",
         &[0xc0],
-        &RequestDecodeError::Sniff(RootSniffError::NotMapOrUnsigned),
+        &RequestDecodeError::Root(RootRefusal::NotMapOrUnsigned),
     );
     expect_error(
         &mut failures,
@@ -699,31 +688,31 @@ fn decode_db_request_error_table_pins_exact_classes() {
 }
 
 #[test]
-fn decode_db_request_sniff_errors_classify_before_decode() {
+fn decode_db_request_refuses_bad_roots_before_decode() {
     let mut failures = Vec::new();
 
     expect_error(
         &mut failures,
         "empty body",
         &[],
-        &RequestDecodeError::Sniff(RootSniffError::EmptyBody),
+        &RequestDecodeError::Root(RootRefusal::EmptyBody),
     );
     expect_error(
         &mut failures,
         "truncated map16 header",
         &[0xde, 0x01],
-        &RequestDecodeError::Sniff(RootSniffError::TruncatedHeader),
+        &RequestDecodeError::Root(RootRefusal::TruncatedHeader),
     );
     expect_error(
         &mut failures,
         "empty map",
         &[0x80],
-        &RequestDecodeError::Sniff(RootSniffError::EmptyMap),
+        &RequestDecodeError::Root(RootRefusal::EmptyMap),
     );
 
     assert!(
         failures.is_empty(),
-        "sniff-error failures:\n{}",
+        "root-refusal failures:\n{}",
         failures.join("\n")
     );
 }
@@ -831,37 +820,24 @@ fn numeric_depth_exceeded_before_typed_construction() {
     );
 }
 
+/// A text-keyed or mixed body answers the client with the same typed error
+/// and the same reply bytes it always did: `invalid_request` and the fixed
+/// text.
 #[test]
-fn reply_codec_follows_the_failed_path() {
-    // (body, expected reply codec): every failure answers numeric under the
-    // numeric-only grammar — unclassifiable, retired-named and numeric.
-    let cases: [(&str, &[u8], BodyCodec); 3] = [
-        ("empty map", &[0x80], BodyCodec::Numeric),
-        (
-            "named unknown variant",
-            &[0x81, 0xa6, 0x70, 0x69, 0x6e, 0x67, 0x5f, 0x78, 0xc0],
-            BodyCodec::Numeric,
-        ),
-        (
-            "numeric unknown id",
-            &[0x81, 0x63, 0xc0],
-            BodyCodec::Numeric,
-        ),
+fn text_keyed_and_mixed_bodies_keep_their_refusal_bytes() {
+    // {"op": "ping"}, then a text first key followed by a numeric one.
+    let bodies: [&[u8]; 2] = [
+        &[0x81, 0xa2, b'o', b'p', 0xa4, b'p', b'i', b'n', b'g'],
+        &[0x82, 0xa1, b'a', 0x01, 0x02, 0x03],
     ];
-    let mut failures = Vec::new();
-    for (name, body, expected) in cases {
-        match decode_db_request(body) {
-            Err(e) if e.reply_codec() == expected => {}
-            Err(e) => failures.push(format!(
-                "{name}: expected reply codec {expected:?}, got {:?} for {e:?}",
-                e.reply_codec()
-            )),
-            Ok(_) => failures.push(format!("{name}: body decoded, expected a failure")),
-        }
+    let message = "named body refused by the numeric-only grammar: numeric request required";
+    for body in bodies {
+        let error = decode_db_request(body).expect_err("text-keyed body is refused");
+        assert_eq!(error.to_string(), message, "{body:02x?}");
+        assert_eq!(error.nesting_limit(), None, "{body:02x?}");
     }
-    assert!(
-        failures.is_empty(),
-        "reply codec failures:\n{}",
-        failures.join("\n")
-    );
+    // A numeric first key followed by a text one is left to the strict
+    // decoder and refused there.
+    let mixed = [0x82, 0x01, 0xc0, 0xa1, b'b', 0xc0];
+    assert!(decode_db_request(&mixed).is_err());
 }

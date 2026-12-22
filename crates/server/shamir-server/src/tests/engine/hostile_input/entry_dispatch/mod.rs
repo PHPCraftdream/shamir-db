@@ -3,9 +3,8 @@
 //!
 //! Seeds come from the crate's numeric request encoder (`wire_encode` of a
 //! real query-builder `DbRequest::Execute`).
-//! `shamir_query_types::validate_request_alias_caps` before decode
-//! (`core.rs:559`); the decode gate counts only accepted requests
-//! (`decoded_request_count`, `core.rs:568`).
+//! `decode_db_request` gates them before dispatch; the decode gate counts
+//! only accepted requests (`decoded_request_count`).
 //!
 //! Watchdog note: async cases run under a two-second deadline and the deep
 //! nesting case runs on a worker thread sized from the documented

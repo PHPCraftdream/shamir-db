@@ -16,10 +16,11 @@ use crate::batch::query_entry::QueryEntry;
 
 /// Batch request containing multiple queries.
 ///
-/// Untrusted wire bytes MUST pass `validate_request_alias_caps` before typed
-/// `BatchRequest` decoding. Duplicate nested aliases are refused by the
-/// buffered `QueryValue` decode, but the wire-entry caps are enforced only
-/// by the raw preflight.
+/// Untrusted wire bytes go through
+/// [`decode_db_request`](crate::wire::preflight::decode_db_request), never a
+/// bare typed decode. Duplicate nested aliases are refused by the buffered
+/// `QueryValue` decode, but the wire-entry caps are enforced only by the raw
+/// preflight.
 ///
 /// # Wire Format
 ///

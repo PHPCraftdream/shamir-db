@@ -22,7 +22,7 @@ Legacy bincode file families are rejected; the active durable formats use postca
 
 ## Protocol boundary
 
-The database OQL/DDL exchange is numeric only: there is no named request or reply grammar, no fallback decode path, no body-codec negotiation header and no named-versus-numeric rollout switch.
+The database OQL/DDL exchange has one grammar, the numeric one described here.
 
 Non-database interfaces and stored contracts keep their own representations: SCRAM authentication messages remain unchanged until the separate authentication migration; health/readiness text responses, Prometheus exposition, and shell output remain readable text; `/info` keeps its current MessagePack representation; durable and interchange artifacts (logical dumps, seed artifacts, backups) and local persistent contracts keep their existing bytes.
 

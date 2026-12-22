@@ -224,10 +224,11 @@ class LiveEvidenceInventoryTests(unittest.TestCase):
             self.assertIn("runs-on: ubuntu-latest", job_block(text, "ts-e2e"))
             self.assertIn("runs-on: windows-latest", job_block(text, "node-e2e"))
 
-    def test_only_the_node_lane_declares_a_skip_allowance(self):
-        self.assertNotIn("--allow-skip", read_action("ts-e2e"),
-                         "the pure-TS lane must run every suite")
-        self.assertIn("--allow-skip 'numeric connection: replication_status", read_action("node-e2e"))
+    def test_no_live_lane_declares_a_skip_allowance(self):
+        for job in LIVE_EVIDENCE_JOBS:
+            with self.subTest(job=job):
+                self.assertNotIn("--allow-skip", read_action(job),
+                                 "every live lane must run every suite")
 
     def test_gate_lanes_are_selected_full_tier_and_only_they_drop_fat_lto(self):
         ci = read_workflow(CI)

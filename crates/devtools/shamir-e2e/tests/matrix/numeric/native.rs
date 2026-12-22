@@ -22,7 +22,7 @@ use std::time::Duration;
 use shamir_client::Client;
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::db_message::DbResponse;
-use shamir_query_types::wire::preflight::{sniff_root, BodyCodec as SniffCodec};
+use shamir_query_types::wire::preflight::check_numeric_root;
 use shamir_query_types::wire::WireFaultCode;
 use shamir_test_diag::FlakeGuard;
 
@@ -118,7 +118,7 @@ fn assert_numeric_error_envelope(rid: u8, body: &[u8], bytes: &[u8]) {
 }
 
 fn assert_named_request_refusal(res: &[u8]) {
-    assert_eq!(sniff_root(res), Ok(SniffCodec::Numeric));
+    assert_eq!(check_numeric_root(res), Ok(()));
     let decoded = wire_decode::<DbResponse>(res).expect("numeric refusal decodes strictly");
     match decoded {
         DbResponse::Error { fault } => {
@@ -131,8 +131,8 @@ fn assert_named_request_refusal(res: &[u8]) {
 fn assert_refusal_body(request: &[u8], res: &[u8]) {
     if request == INVALID_NUMERIC {
         assert_eq!(
-            sniff_root(res),
-            Ok(SniffCodec::Numeric),
+            check_numeric_root(res),
+            Ok(()),
             "strict-invalid numeric refusal is numeric-coded"
         );
         let decoded = wire_decode::<DbResponse>(res).expect("numeric refusal decodes strictly");
@@ -166,7 +166,7 @@ async fn numeric_plain_tcp_ping_with_named_control_and_batch_equality() {
         .expect("named plain connect");
     guard.mark("clients connected");
 
-    // (i) numeric Ping decodes through the sniffing entry; (ii) the
+    // (i) numeric Ping decodes through the request entry; (ii) the
     // named control stays byte-identical in behaviour.
     tokio::time::timeout(AWAIT, numeric.ping())
         .await

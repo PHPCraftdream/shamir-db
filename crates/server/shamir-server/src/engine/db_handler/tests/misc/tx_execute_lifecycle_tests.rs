@@ -26,6 +26,7 @@ use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 use crate::db_handler::config::QueryLimitsCap;
 use crate::db_handler::declare_live_scopes;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::tx_registry::{InteractiveTx, TxRegistryError};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
@@ -756,7 +757,12 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
         let mut fresh = read("items");
         declare_live_scopes(handler.db(), "app", &mut fresh).await;
         match handler
-            .execute(&session, CURRENT_QUERY_LANG_VERSION, "app", fresh, &conn)
+            .execute_with_rid(
+                &ExecuteCtx::new(&session, &conn, None),
+                CURRENT_QUERY_LANG_VERSION,
+                "app",
+                fresh,
+            )
             .await
         {
             DbResponse::Batch { response } => {

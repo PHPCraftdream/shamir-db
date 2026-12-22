@@ -31,6 +31,7 @@ use shamir_query_types::read::{FieldId, ScopeTable};
 
 use crate::db_handler::config::NodeMode;
 use crate::db_handler::declare_live_scopes;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::tx_registry::InteractiveTx;
 use crate::version::CURRENT_QUERY_LANG_VERSION;
@@ -224,12 +225,11 @@ async fn readwrite_allows_write_batch() {
     let (dict, scope) = repo_scope_and_dict(&handler, &["id", "v"]).await;
 
     let resp = handler
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             write_batch_upsert(dict, scope),
-            &conn,
         )
         .await;
 
@@ -248,12 +248,11 @@ async fn readonly_rejects_write_batch() {
     let (dict, scope) = repo_scope_and_dict(&handler, &["id", "v"]).await;
 
     let resp = handler
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             write_batch_insert(&dict, scope),
-            &conn,
         )
         .await;
 
@@ -274,12 +273,11 @@ async fn readonly_allows_read_batch() {
     let conn = ConnectionServices::without_push(0);
 
     let resp = handler
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             read_batch_select(&handler).await,
-            &conn,
         )
         .await;
 
@@ -299,12 +297,11 @@ async fn readonly_rejects_mixed_batch() {
     let (dict, scope) = repo_scope_and_dict(&handler, &["id", "v"]).await;
 
     let resp = handler
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             mixed_batch(&dict, scope),
-            &conn,
         )
         .await;
 

@@ -29,6 +29,7 @@ use shamir_query_types::admin::types::schema_migration::{
 };
 
 use crate::db_handler::config::NodeMode;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
@@ -77,12 +78,11 @@ async fn follower_refuses_application_schema_status_as_stale() {
     let conn = ConnectionServices::without_push(0);
 
     let resp = handler
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             status_batch(),
-            &conn,
         )
         .await;
 
@@ -130,12 +130,11 @@ async fn follower_refuses_application_schema_plan_as_stale() {
     let conn = ConnectionServices::without_push(0);
 
     let resp = handler
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             plan_batch(),
-            &conn,
         )
         .await;
 
@@ -158,12 +157,11 @@ async fn read_write_node_serves_application_schema_status() {
     let conn = ConnectionServices::without_push(0);
 
     let resp = handler
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             status_batch(),
-            &conn,
         )
         .await;
 
@@ -216,12 +214,11 @@ async fn follower_refuses_application_schema_apply_as_stale() {
         let conn = ConnectionServices::without_push(0);
 
         handler
-            .execute(
-                &session,
+            .execute_with_rid(
+                &ExecuteCtx::new(&session, &conn, None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 apply_batch(),
-                &conn,
             )
             .await
     };

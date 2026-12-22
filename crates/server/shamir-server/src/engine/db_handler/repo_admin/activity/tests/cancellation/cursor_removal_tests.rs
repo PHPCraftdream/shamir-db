@@ -161,7 +161,6 @@ async fn final_page_fetch_preserves_replacement_cursor() {
                 ReadQuery::with_repo("main", "items"),
                 10,
                 cursor_scopes(_db.as_ref()).await,
-                shamir_query_types::wire::preflight::BodyCodec::Numeric,
             )
             .await
         {
@@ -183,7 +182,6 @@ async fn final_page_fetch_preserves_replacement_cursor() {
                         &task_owner,
                         cursor_id,
                         Some(10),
-                        shamir_query_types::wire::preflight::BodyCodec::Numeric,
                     )
                     .await
             },
@@ -439,7 +437,6 @@ async fn cross_user_admin_cancel_blocks_nonfinal_page_publication() {
             ReadQuery::with_repo("main", "items"),
             1,
             cursor_scopes(_db.as_ref()).await,
-            shamir_query_types::wire::preflight::BodyCodec::Numeric,
         )
         .await
     {
@@ -464,12 +461,7 @@ async fn cross_user_admin_cancel_blocks_nonfinal_page_publication() {
     let fetch_owner = session(1, 1);
     let fetch = tokio::spawn(async move {
         fetch_handler
-            .fetch_next(
-                &fetch_owner,
-                cursor_id,
-                Some(1),
-                shamir_query_types::wire::preflight::BodyCodec::Numeric,
-            )
+            .fetch_next(&fetch_owner, cursor_id, Some(1))
             .await
     });
     let page_built = tokio::time::timeout(TIMEOUT, reached.wait()).await.is_ok();

@@ -1,13 +1,12 @@
 //! Numeric-only request handling is exercised between numeric Ping and
-//! named-body refusal, proving the per-message classifier does not leak.
+//! named-body refusal, proving the per-message root check does not leak.
 
 use std::time::Duration;
 
 use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::db_message::DbResponse;
-use shamir_query_types::wire::preflight::sniff_root;
-use shamir_query_types::wire::preflight::BodyCodec as SniffCodec;
+use shamir_query_types::wire::preflight::check_numeric_root;
 use shamir_query_types::wire::WireFaultCode;
 use shamir_test_diag::FlakeGuard;
 
@@ -23,7 +22,7 @@ fn assert_numeric_reply(rid: u8, envelope: &[u8]) {
     let reply = ResponseEnvelope::from_msgpack(envelope).expect("numeric response envelope");
     assert_eq!(reply.request_id, Some(u32::from(rid)));
     assert_eq!(reply.res, NUM_PONG);
-    assert_eq!(sniff_root(&reply.res), Ok(SniffCodec::Numeric));
+    assert_eq!(check_numeric_root(&reply.res), Ok(()));
     assert!(matches!(
         wire_decode::<DbResponse>(&reply.res),
         Ok(DbResponse::Pong)

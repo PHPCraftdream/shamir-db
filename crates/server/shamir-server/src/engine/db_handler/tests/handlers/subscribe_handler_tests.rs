@@ -23,7 +23,7 @@ use shamir_query_types::subscription_wire::{
     SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
 };
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
+use shamir_query_types::wire::preflight::encode_reply;
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::TableRef;
 
@@ -714,12 +714,9 @@ fn assert_slot_substitution(
     grants: &[(OpSlot, SubscriptionResultValue)],
     typed_hex: Option<&str>,
 ) {
-    let unprojected = encode_reply(
-        &DbResponse::Batch {
-            response: response.clone(),
-        },
-        BodyCodec::Numeric,
-    )
+    let unprojected = encode_reply(&DbResponse::Batch {
+        response: response.clone(),
+    })
     .expect("encode unprojected");
     assert!(
         !unprojected
@@ -749,12 +746,9 @@ fn assert_slot_substitution(
             qr.value = Some(QueryResultValue::Grant(produced.clone()));
         }
     }
-    let expected = encode_reply(
-        &DbResponse::Batch {
-            response: expected_response,
-        },
-        BodyCodec::Numeric,
-    )
+    let expected = encode_reply(&DbResponse::Batch {
+        response: expected_response,
+    })
     .expect("encode expected");
     let projected = crate::db_handler::subscribe_handler::project_reply_bytes(response, grants)
         .expect("encode projected");

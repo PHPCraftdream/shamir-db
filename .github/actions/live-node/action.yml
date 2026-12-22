@@ -61,10 +61,8 @@ runs:
         set -euo pipefail
         npm test 2>&1 | tee "$RUNNER_TEMP/node-e2e.log"
     # Fail closed on the same contract as the TS lane. The Node runner prints
-    # one bullet per registered skip; the single allowance below names the
-    # legacy-named `replication_status` leg that has no addon numeric dial yet
-    # (tests/e2e/tests/16-replication.test.js). Any OTHER skipped test fails
-    # the run, and a test that stops skipping only prints a retirement notice.
+    # one bullet per registered skip; this lane declares no allowance, so any
+    # skipped test fails the run.
     - name: Live-evidence contract (fail closed)
       if: always()
       shell: bash
@@ -78,5 +76,4 @@ runs:
           --fixture crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json \
           --fixture crates/devtools/shamir-e2e/tests/matrix/legacy/fixtures/captured_named_ping_body.bin \
           --counts "$RUNNER_TEMP/node-e2e.log" \
-          --counts-kind node-runner-log \
-          --allow-skip 'numeric connection: replication_status returns the same rows as the named reply'
+          --counts-kind node-runner-log

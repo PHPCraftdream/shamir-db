@@ -12,7 +12,6 @@ use shamir_types::types::common::{new_map, TMap};
 
 use crate::byte_budget::stash_serialized_response;
 use crate::cursor_registry::{CursorRegistryError, PaginationMode};
-use shamir_query_types::wire::preflight::BodyCodec;
 
 use super::budget::{
     enforce_page_budget, error_response, reserve_page_budget_upfront, wrap_engine_err,
@@ -207,7 +206,6 @@ impl ShamirDbHandler {
         session: &Session,
         cursor_id: CursorId,
         page_size: Option<u32>,
-        codec: BodyCodec,
     ) -> DbResponse {
         let mut scope = (
             "unknown".to_owned(),
@@ -215,7 +213,7 @@ impl ShamirDbHandler {
             "unknown".to_owned(),
         );
         let response = self
-            .fetch_next_inner(session, cursor_id, page_size, &mut scope, codec)
+            .fetch_next_inner(session, cursor_id, page_size, &mut scope)
             .await;
         if let (Some(audit), DbResponse::Error { fault }) = (&self.audit, &response) {
             let (code, _) = crate::db_handler::db_fault_parts(fault);
@@ -239,7 +237,6 @@ impl ShamirDbHandler {
         cursor_id: CursorId,
         page_size: Option<u32>,
         scope: &mut (String, String, String),
-        codec: BodyCodec,
     ) -> DbResponse {
         let max_page_size = self.cursor_limits.max_cursor_page_size;
         if let Some(requested) = page_size {
@@ -784,7 +781,7 @@ impl ShamirDbHandler {
         // an already-flipped cursor whose triggering page was thrown away.
         // `budget_guard` (reserved upfront, before the read above) is
         // shrunk to the actual size here rather than acquired fresh.
-        let bytes = match enforce_page_budget(self, &response, budget_guard, codec).await {
+        let bytes = match enforce_page_budget(self, &response, budget_guard).await {
             Ok(bytes) => bytes,
             Err(e) => {
                 drop(state);
@@ -843,7 +840,7 @@ impl ShamirDbHandler {
             state.mode = PaginationMode::Offset;
         }
         if let Some(bytes) = bytes {
-            stash_serialized_response(bytes, codec);
+            stash_serialized_response(bytes);
         }
         drop(state);
         drop(_arbitration);

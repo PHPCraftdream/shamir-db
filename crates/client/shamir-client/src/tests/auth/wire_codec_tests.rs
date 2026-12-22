@@ -130,10 +130,9 @@ fn reply_entry_rejects_shared_root_reject_vectors() {
     );
 }
 
-/// The sniff-failure path is the shared strict boundary's verdict, verbatim:
-/// the empty body is refused with the typed malformed-frame diagnostic (no
-/// synthetic "body codec sniff failed" wrapper, no retry under the other
-/// codec, no plain-decoder IO error).
+/// A root refusal is the shared strict boundary's verdict, verbatim: the
+/// empty body is refused with the typed malformed-frame diagnostic (no
+/// wrapper, no plain-decoder IO error).
 #[test]
 fn sniff_failure_preserves_strict_named_error() {
     let err = match decode_db_response(&[]) {
@@ -143,6 +142,6 @@ fn sniff_failure_preserves_strict_named_error() {
     assert_eq!(
         err.to_string(),
         "strict decode refused: malformed messagepack marker or trailing bytes",
-        "sniff-failure must surface the strict boundary's typed malformed-frame refusal"
+        "a root refusal must surface the strict boundary's typed malformed-frame refusal"
     );
 }

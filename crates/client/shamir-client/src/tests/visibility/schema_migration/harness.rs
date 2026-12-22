@@ -72,9 +72,7 @@ pub(crate) async fn read_request<R: AsyncReadExt + Unpin>(
         .await
         .expect("request frame body");
     let envelope = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
-    let request = decode_db_request(&envelope.req)
-        .map(|decoded| decoded.request)
-        .expect("typed DbRequest");
+    let request = decode_db_request(&envelope.req).expect("typed DbRequest");
     Some((envelope.request_id, request))
 }
 

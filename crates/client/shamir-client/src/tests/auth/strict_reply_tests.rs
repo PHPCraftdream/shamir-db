@@ -10,8 +10,8 @@ use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{OpSlot, QueryResult};
 use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::preflight::decode_db_request;
 use shamir_query_types::wire::preflight::raw_cursor::{RawCursorError, MAX_RAW_WIRE_DEPTH};
-use shamir_query_types::wire::preflight::{decode_db_request, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_query_types::write::DVal;
 
@@ -265,7 +265,7 @@ fn realistic_builder_request_bodies_pass_shared_preflight() {
         batch: batch.build(),
     };
 
-    // {"op": "execute"}: the numeric-only preflight refuses any Named root.
+    // {"op": "execute"}: the numeric-only preflight refuses any text-keyed root.
     let named = [
         0x81, 0xa2, b'o', b'p', 0xa7, b'e', b'x', b'e', b'c', b'u', b't', b'e',
     ];
@@ -275,6 +275,5 @@ fn realistic_builder_request_bodies_pass_shared_preflight() {
     );
 
     let numeric = wire_encode(&request).expect("numeric request body");
-    let decoded = decode_db_request(&numeric).expect("builder numeric request passes");
-    assert_eq!(decoded.codec, BodyCodec::Numeric);
+    decode_db_request(&numeric).expect("builder numeric request passes");
 }
