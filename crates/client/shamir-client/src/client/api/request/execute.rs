@@ -4,7 +4,7 @@
 //! expected typed record and refuse a reply that is not one.
 
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
-use shamir_query_types::wire::{DbRequest, CURRENT_QUERY_LANG_VERSION};
+use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 
 use super::execute_slot_check::check_batch_reply_slots;
 
@@ -57,6 +57,35 @@ impl Client {
         check_batch_reply_slots(&response, op_count)?;
 
         Ok((response, grants))
+    }
+}
+
+impl Client {
+    /// Run `batch` inside the open transaction `tx_handle` (see
+    /// [`Client::tx_begin`]). Nothing is committed, so
+    /// `BatchResponse::transaction` stays `None`. The server refuses
+    /// `visibility_wait` here and applies no per-batch `durability`; both
+    /// belong to the commit. `limits` bounds this batch.
+    ///
+    /// cancel-safe: NO — a cancelled call may still have staged its writes.
+    pub async fn tx_execute(
+        &self,
+        db: &str,
+        tx_handle: u64,
+        batch: BatchRequest,
+    ) -> Result<BatchResponse, ClientError> {
+        let op_count = batch.queries.len();
+        let request = DbRequest::TxExecute {
+            query_version: CURRENT_QUERY_LANG_VERSION,
+            db: db.to_string(),
+            tx_handle,
+            batch,
+        };
+        let DbResponse::TxBatch { response } = self.roundtrip(&request).await? else {
+            return Err(ClientError::Protocol("expected TxBatch response".into()));
+        };
+        check_batch_reply_slots(&response, op_count)?;
+        Ok(response)
     }
 }
 

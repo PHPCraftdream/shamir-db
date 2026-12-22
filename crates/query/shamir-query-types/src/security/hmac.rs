@@ -761,6 +761,64 @@ pub fn supplied_hmac(op: &BatchOp) -> Option<&str> {
         _ => None,
     }
 }
+/// HMAC field of the operations [`canonical_batch_op`] encodes.
+fn hmac_slot(op: &mut BatchOp) -> Option<&mut Option<String>> {
+    match op {
+        DropDb(x) => Some(&mut x.hmac),
+        DropRepo(x) => Some(&mut x.hmac),
+        DropTable(x) => Some(&mut x.hmac),
+        DropIndex(x) => Some(&mut x.hmac),
+        DropUser(x) => Some(&mut x.hmac),
+        StartMigration(x) => Some(&mut x.hmac),
+        CommitMigration(x) => Some(&mut x.hmac),
+        RollbackMigration(x) => Some(&mut x.hmac),
+        GrantRole(x) => Some(&mut x.hmac),
+        RevokeRole(x) => Some(&mut x.hmac),
+        Chmod(x) => Some(&mut x.hmac),
+        Chown(x) => Some(&mut x.hmac),
+        Chgrp(x) => Some(&mut x.hmac),
+        CreateUser(x) => Some(&mut x.hmac),
+        SetRetention(x) => Some(&mut x.hmac),
+        PurgeHistory(x) => Some(&mut x.hmac),
+        CreateGroup(x) => Some(&mut x.hmac),
+        DropGroup(x) => Some(&mut x.hmac),
+        RenameGroup(x) => Some(&mut x.hmac),
+        AddGroupMember(x) => Some(&mut x.hmac),
+        RemoveGroupMember(x) => Some(&mut x.hmac),
+        CreateFunction(x) => Some(&mut x.hmac),
+        CreateValidator(x) => Some(&mut x.hmac),
+        DropFunction(x) => Some(&mut x.hmac),
+        DropValidator(x) => Some(&mut x.hmac),
+        DropReplicationProfile(x) => Some(&mut x.hmac),
+        DropPublication(x) => Some(&mut x.hmac),
+        DropSubscription(x) => Some(&mut x.hmac),
+        _ => None,
+    }
+}
+/// Tag `op` for `db` with the session-derived key, replacing any tag it carries.
+/// Operations in a `Batch` or `ForEach` body are tagged too; an operation
+/// without a canonical form is left untouched.
+pub fn sign_batch_op(key: &[u8; 32], db: &str, op: &mut BatchOp) -> Result<(), CanonicalOpError> {
+    let body = match &mut *op {
+        Batch(sub) => Some(&mut sub.batch),
+        ForEach(each) => Some(&mut each.batch),
+        _ => None,
+    };
+    if let Some(body) = body {
+        for entry in body.queries.values_mut() {
+            sign_batch_op(key, db, &mut entry.op)?;
+        }
+        return Ok(());
+    }
+    if hmac_slot(op).is_none() {
+        return Ok(());
+    }
+    let canonical = canonical_batch_op(db, op)?;
+    if let Some(slot) = hmac_slot(op) {
+        *slot = Some(compute_tag_hex(key, &canonical));
+    }
+    Ok(())
+}
 /// Unchanged session key derivation: SHA-256 domain separation over the session id.
 pub fn derive_session_hmac_key(session_id: &[u8; 32]) -> [u8; 32] {
     let mut h = Sha256::new();

@@ -19,7 +19,7 @@ pub mod subscription;
 
 pub use transport::WssTrust;
 
-pub use api::KeyEnrollmentChallenge;
+pub use api::{KeyEnrollmentChallenge, Signable};
 pub use handshake::CredentialKey;
 pub use session::{
     bound_until, resolve_host, BrowserWsOptions, Client, ConnectLocalOptions, ConnectOptions,

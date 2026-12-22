@@ -16,6 +16,7 @@ use crate::client::transport::{
     reader_task, ChannelBinding, Lifecycle, LifecycleHooks, ShutdownGuard, WriteSink,
 };
 use crate::interner_cache::{DictionaryCache, InternerCacheRegistry};
+use crate::visibility::AbandonedTransactions;
 
 /// Session metadata shared by every client-construction path; consumed by
 /// [`Client::assemble`].
@@ -100,6 +101,8 @@ pub struct Client {
     pub(in crate::client) account: Option<String>,
     /// Channel binding of this connection.
     pub(in crate::client) binding: ChannelBinding,
+    /// Dropped transaction scopes awaiting rollback.
+    pub(crate) abandoned: AbandonedTransactions,
     /// Test-only lifecycle hooks (P0 C1). The type is zero-sized in
     /// production; the fields (and this field's readers) are test-only.
     #[cfg(test)]
@@ -164,6 +167,8 @@ impl Client {
             origin: meta.origin,
             account: meta.account,
             binding: meta.binding,
+            account: None,
+            abandoned: AbandonedTransactions::default(),
             #[cfg(test)]
             hooks,
         }

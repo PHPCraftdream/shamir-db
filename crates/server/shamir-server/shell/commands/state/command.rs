@@ -5,7 +5,7 @@
 //! Mapping evidence (all OBSERVED on this branch):
 //! - `state status` / `version show` → the typed top-level
 //!   `DbRequest::Status` (wire `db_message.rs`) through the SDK's
-//!   `Client::status` (`client/api/admin.rs`); the reply is
+//!   `Client::status` (`client/api/admin/operations.rs`); the reply is
 //!   `DbResponse::Status { status: OperatorStatus }`. The observed format
 //!   epoch and stamp outcome were captured by the server LAUNCHER at boot;
 //!   the shell never reads the data directory.

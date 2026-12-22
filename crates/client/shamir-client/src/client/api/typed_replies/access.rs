@@ -60,7 +60,7 @@ impl Client {
     }
 
     /// Change mode bits on a securable resource (admin-shell R5 PR4).
-    /// SCRAM sessions only; the request is signed with the session HMAC key
+    /// SCRAM sessions only; the request is signed with [`Client::sign_op`]
     /// for `db`, and the server remains authoritative (superuser + `Manage`
     /// on the target + tag verification). The tag is never returned or logged.
     pub async fn chmod(
@@ -69,10 +69,7 @@ impl Client {
         resource: ResourceRef,
         mode: u16,
     ) -> Result<ChmodAckReceipt, ClientError> {
-        let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.internal_identity);
-        let op = ddl::chmod(resource, mode)
-            .sign(&key, db)
-            .map_err(|_| ClientError::Protocol("chmod signing failed".into()))?;
+        let op = self.sign_op(db, ddl::chmod(resource, mode))?;
         let (response, slot) = self.execute_single_typed_op(db, "chmod", op).await?;
         match decode_access_ack(&response, slot, "chmod")? {
             AccessAckReceipt::Chmod(receipt) => Ok(receipt),
@@ -91,10 +88,7 @@ impl Client {
         resource: ResourceRef,
         owner: u64,
     ) -> Result<ChownAckReceipt, ClientError> {
-        let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.internal_identity);
-        let op = ddl::chown(resource, owner)
-            .sign(&key, db)
-            .map_err(|_| ClientError::Protocol("chown signing failed".into()))?;
+        let op = self.sign_op(db, ddl::chown(resource, owner))?;
         let (response, slot) = self.execute_single_typed_op(db, "chown", op).await?;
         match decode_access_ack(&response, slot, "chown")? {
             AccessAckReceipt::Chown(receipt) => Ok(receipt),
@@ -114,10 +108,7 @@ impl Client {
         resource: ResourceRef,
         group: Option<u64>,
     ) -> Result<ChgrpAckReceipt, ClientError> {
-        let key = shamir_connect::common::crypto::derive_session_hmac_key(&self.internal_identity);
-        let op = ddl::chgrp(resource, group)
-            .sign(&key, db)
-            .map_err(|_| ClientError::Protocol("chgrp signing failed".into()))?;
+        let op = self.sign_op(db, ddl::chgrp(resource, group))?;
         let (response, slot) = self.execute_single_typed_op(db, "chgrp", op).await?;
         match decode_access_ack(&response, slot, "chgrp")? {
             AccessAckReceipt::Chgrp(receipt) => Ok(receipt),

@@ -248,7 +248,7 @@ describe('visibility wire adoption', () => {
     [60, 'schema_migration_in_progress', true],
     [62, 'schema_migration_checksum_mismatch', false],
     [70, 'server_busy', true],
-    [75, 'timeout', true],
+    [75, 'timeout', false],
     [79, 'permission_denied', false],
   ] as const)('maps error reply for code %i to ShamirDbError kind %s', async (_faultCode, code, retryable) => {
     const f = await fixture();

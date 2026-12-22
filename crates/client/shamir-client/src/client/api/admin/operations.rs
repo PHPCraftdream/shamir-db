@@ -34,15 +34,7 @@ impl Client {
             roles,
             hmac: None,
         };
-        let tag = {
-            let key =
-                shamir_connect::common::crypto::derive_session_hmac_key(&self.internal_identity);
-            let canonical =
-                shamir_query_types::hmac::canonical_db_request(&req).map_err(|error| {
-                    ClientError::Protocol(format!("canonical request failed: {error:?}"))
-                })?;
-            shamir_query_types::hmac::compute_tag_hex(&key, &canonical)
-        };
+        let tag = self.request_tag(&req)?;
         if let DbRequest::CreateScramUser { hmac, .. } = &mut req {
             *hmac = Some(tag);
         }
@@ -63,6 +55,29 @@ impl Client {
         }
     }
 
+    /// Grant or revoke superuser status on an existing SCRAM user.
+    ///
+    /// Requires a superuser session; the confirmation tag is computed from the
+    /// session key. The server refuses to revoke the last superuser and ends
+    /// the target's sessions.
+    pub async fn set_superuser(&self, user: &str, on: bool) -> Result<(), ClientError> {
+        let mut req = DbRequest::SetSuperuser {
+            user: user.to_string(),
+            on,
+            hmac: None,
+        };
+        let tag = self.request_tag(&req)?;
+        if let DbRequest::SetSuperuser { hmac, .. } = &mut req {
+            *hmac = Some(tag);
+        }
+        match self.roundtrip(&req).await? {
+            DbResponse::SuperuserSet { .. } => Ok(()),
+            other => Err(ClientError::Protocol(format!(
+                "expected SuperuserSet, got {other:?}"
+            ))),
+        }
+    }
+
     /// Grant or revoke the `replicator` role on an existing SCRAM user
     /// (task #921). The `replicator` pseudo-role is reserved — it cannot be
     /// attached through [`create_scram_user`]'s generic `roles` array; the
@@ -79,15 +94,7 @@ impl Client {
             on,
             hmac: None,
         };
-        let tag = {
-            let key =
-                shamir_connect::common::crypto::derive_session_hmac_key(&self.internal_identity);
-            let canonical =
-                shamir_query_types::hmac::canonical_db_request(&req).map_err(|error| {
-                    ClientError::Protocol(format!("canonical request failed: {error:?}"))
-                })?;
-            shamir_query_types::hmac::compute_tag_hex(&key, &canonical)
-        };
+        let tag = self.request_tag(&req)?;
         if let DbRequest::SetReplicator { hmac, .. } = &mut req {
             *hmac = Some(tag);
         }

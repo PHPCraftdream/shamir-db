@@ -133,7 +133,6 @@ describe('shared WireFaultCode label table (0..=84)', () => {
       'schema_migration_follower_read_only',
       'server_busy',
       'tx_handle_conflict',
-      'timeout',
       'lock_timeout',
       'read_only_replica',
       'online_backup_follower_read_only',
