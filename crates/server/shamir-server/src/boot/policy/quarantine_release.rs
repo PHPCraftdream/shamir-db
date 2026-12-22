@@ -4,11 +4,14 @@
 //! (refusing when a live server holds it), asks for a new password and
 //! delegates the audited release to
 //! [`shamir_server_security::auth_keys::release_restored_quarantine`]. The
-//! password and keys of the snapshot never come back.
+//! password and keys of the snapshot never come back. The release is audited
+//! in the user directory (`ReleaseQuarantine`) and in the server's audit log
+//! (`release_quarantine`).
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use shamir_connect::common::error::Error;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::password::validate_password;
@@ -19,6 +22,7 @@ use zeroize::Zeroizing;
 
 use crate::bootstrap::{password_verifier, BOOTSTRAP_TOKEN_FILE};
 use crate::config::KdfConfig;
+use crate::offline_access::{AuditRecordError, OfflineAudit};
 use crate::server_meta::ServerMetaStore;
 
 /// Arguments for one offline quarantine release.
@@ -67,6 +71,15 @@ pub enum ReleaseError {
     /// The audited directory release failed.
     #[error("credential release: {0}")]
     Release(#[from] shamir_server_security::auth_keys::QuarantineReleaseError),
+    /// The server's audit log did not verify or did not take the entry.
+    #[error("server audit log: {0}")]
+    Audit(#[from] AuditRecordError),
+}
+
+/// Details of the server audit entry.
+#[derive(Serialize)]
+struct ReleaseDetails<'a> {
+    actor: &'a str,
 }
 
 /// Release the post-restore credential quarantine of `args.user` in the
@@ -93,6 +106,7 @@ pub fn run(
         parallelism: kdf.parallelism,
         argon2_version: kdf.argon2_version,
     };
+    let mut audit = None;
     let released = shamir_server_security::auth_keys::release_restored_quarantine(
         &data_dir.join("users"),
         &args.user,
@@ -105,12 +119,25 @@ pub fn run(
                 _ => ReleaseError::NewPassword("refused"),
             })?;
             let verifier = password_verifier(&password, &kdf).map_err(ReleaseError::Derive)?;
-            // Before the release: a crash in between leaves the account
-            // quarantined, never with a password the next boot replaces.
-            forget_bootstrap_token(data_dir, &args.user, now_ns.0)?;
+            // Verified before anything changes: a broken history refuses.
+            audit = OfflineAudit::open_in(data_dir)?;
+            match &audit {
+                Some(audit) => {
+                    let details = ReleaseDetails { actor: &args.actor };
+                    audit.intend("release_quarantine", &args.user, &details, now_ns.0)?;
+                    // Before the release: a crash in between leaves the account
+                    // quarantined, never with a password the next boot replaces.
+                    forget_bootstrap_token(audit.meta(), data_dir, &args.user, now_ns.0)?;
+                }
+                None => tracing::warn!("release: no server metadata, no server audit entry"),
+            }
             Ok(verifier)
         },
     )?;
+    if let Some(audit) = audit.filter(|_| released) {
+        let details = ReleaseDetails { actor: &args.actor };
+        audit.append("release_quarantine", &args.user, &details, now_ns.0)?;
+    }
     Ok(QuarantineReleaseReport {
         user: args.user.clone(),
         released,
@@ -120,12 +147,12 @@ pub fn run(
 /// A snapshot taken before the first token login brings the unused token
 /// record back; once it is expired the next boot's sweep would replace the
 /// password of `user` with a random one.
-fn forget_bootstrap_token(data_dir: &Path, user: &str, now_ns: u64) -> Result<(), ReleaseError> {
-    let meta_dir = data_dir.join("server_meta");
-    if !meta_dir.exists() {
-        return Ok(());
-    }
-    let meta = ServerMetaStore::open_or_init(meta_dir)?;
+fn forget_bootstrap_token(
+    meta: &ServerMetaStore,
+    data_dir: &Path,
+    user: &str,
+    now_ns: u64,
+) -> Result<(), ReleaseError> {
     let token = meta.read_bootstrap_token_state(now_ns)?;
     if !token.active || token.username.as_deref() != Some(user) {
         return Ok(());

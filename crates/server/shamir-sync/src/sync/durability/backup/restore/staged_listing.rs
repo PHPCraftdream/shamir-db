@@ -138,8 +138,6 @@ pub(super) fn verify_staged_files(
                         path: entry.path.clone(),
                         expected_sha256: entry.sha256.clone(),
                         expected_size_bytes: entry.size_bytes,
-                        actual_sha256,
-                        actual_size_bytes: size,
                     });
                 }
             }

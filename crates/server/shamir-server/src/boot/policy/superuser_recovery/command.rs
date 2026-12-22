@@ -4,7 +4,8 @@
 //! with the rights of the data's owner, not root's. The named superuser gets a
 //! new one-time bootstrap token as its password; its keys and sessions end and
 //! it may set its own password once again. The change is audited in the user
-//! directory (`RecoverSuperuser`).
+//! directory (`RecoverSuperuser`) and in the server's audit log
+//! (`recover_superuser`).
 
 use std::fmt;
 use std::io::ErrorKind;
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use serde::Serialize;
 use shamir_connect::common::crypto::{sha256, try_random_array};
 use shamir_connect::common::error::Error;
 use shamir_connect::common::kdf_params::KdfParams;
@@ -20,12 +22,9 @@ use shamir_connect::server::admin::UserDirectory;
 use shamir_sync::format_stamp::{inspect_gate, EpochPolicy, StampError};
 use zeroize::Zeroizing;
 
-#[cfg(unix)]
-use super::data_owner::enter;
-#[cfg(windows)]
-use super::reparse::enter;
 use crate::bootstrap::{password_verifier, BOOTSTRAP_TOKEN_FILE, BOOTSTRAP_TOKEN_TTL_NS};
 use crate::config::KdfConfig;
+use crate::offline_access::{enter, AccessError, AuditRecordError, DataUse, OfflineAudit};
 use crate::server_meta::{open_existing, MetaError, ServerMetaStore};
 use crate::user_directory::FjallUserDirectory;
 
@@ -103,6 +102,9 @@ pub enum RecoveryError {
     /// Deriving or storing the new credential failed.
     #[error("superuser credential: {0}")]
     Credential(#[from] Error),
+    /// The server's audit log did not verify or did not take the entry.
+    #[error("server audit log: {0}")]
+    Audit(#[from] AuditRecordError),
     /// The bootstrap-token record could not be read or written.
     #[error("bootstrap token record: {0}")]
     BootstrapToken(#[from] MetaError),
@@ -121,6 +123,28 @@ pub enum RecoveryError {
          expires, then run the command again"
     )]
     TokenOutstanding(String),
+}
+
+impl From<AccessError> for RecoveryError {
+    fn from(error: AccessError) -> Self {
+        match error {
+            AccessError::NoServerData(dir) => Self::NoServerData(dir),
+            AccessError::Link(path) => Self::Link(path),
+            AccessError::Access(path, e) | AccessError::HandOver(path, e) => Self::Access(path, e),
+            // Only a restore or an import asks for this.
+            AccessError::Writable(path) => Self::Access(path, ErrorKind::PermissionDenied.into()),
+            AccessError::Ownership(why) => Self::Ownership(why),
+            AccessError::Identity(e) => Self::Identity(e),
+        }
+    }
+}
+
+/// Details of the server audit entry.
+#[derive(Serialize)]
+struct RecoveryDetails<'a> {
+    actor: &'a str,
+    /// Absent in the intent entry.
+    revoked_keys: Option<usize>,
 }
 
 /// Give the superuser `args.user` of the stopped server's data directory a new
@@ -142,8 +166,8 @@ pub fn run(
         return Err(RecoveryError::EmptyArgument);
     }
     // Before the lock: nothing is opened or created until this passes.
-    let (data_dir, _held) = enter(data_dir)?;
-    let data_dir = data_dir.as_path();
+    let access = enter(DataUse::Existing(data_dir))?;
+    let data_dir = access.path().unwrap_or(data_dir);
     let _lock = shamir_sync::durability::maintenance_lock::acquire_with(data_dir, |_| {
         RecoveryError::Locked(data_dir.to_path_buf())
     })?;
@@ -179,15 +203,37 @@ fn reset_access(
         return Err(RecoveryError::Disabled(user.to_string()));
     }
     let meta = open_existing(data_dir.join("server_meta"))?;
-    free_token_record(&directory, &meta, user, kdf, now_ns)?;
+    // Verified before any record changes: a broken history refuses.
+    let audit = OfflineAudit::open(data_dir, meta)?;
+    let expired = expired_token_owner(&directory, audit.meta(), user, now_ns)?;
+    let begun = RecoveryDetails {
+        actor: &args.actor,
+        revoked_keys: None,
+    };
+    audit.intend("recover_superuser", user, &begun, now_ns)?;
+    if let Some(other) = expired {
+        // Its login is refused already; the next boot would end it the same
+        // way.
+        let unknown = new_token()?;
+        directory.replace_verifier(&other, &password_verifier(unknown.as_bytes(), kdf)?)?;
+    }
 
     let token = new_token()?;
     let verifier = password_verifier(token.as_bytes(), kdf)?;
     // The account first: a failure before the token is shown leaves a password
     // nobody knows, and the command can be run again.
     let revoked_keys = directory.reset_superuser_access(user, &verifier, &args.actor, now_ns)?;
+    audit.append(
+        "recover_superuser",
+        user,
+        &RecoveryDetails {
+            actor: &args.actor,
+            revoked_keys: Some(revoked_keys),
+        },
+        now_ns,
+    )?;
     let token_file = data_dir.join(BOOTSTRAP_TOKEN_FILE);
-    meta.set_bootstrap_token(
+    audit.meta().set_bootstrap_token(
         user,
         sha256(token.as_bytes()),
         now_ns.saturating_add(BOOTSTRAP_TOKEN_TTL_NS),
@@ -210,29 +256,26 @@ fn reset_access(
 }
 
 /// There is one token record. Overwriting the unused token of another account
-/// would leave that token as its password for good.
-fn free_token_record(
+/// would leave that token as its password for good: refused while it is valid,
+/// and once expired that account is returned, to have it ended first.
+fn expired_token_owner(
     directory: &FjallUserDirectory,
     meta: &ServerMetaStore,
     user: &str,
-    kdf: &KdfParams,
     now_ns: u64,
-) -> Result<(), RecoveryError> {
+) -> Result<Option<String>, RecoveryError> {
     let token = meta.read_bootstrap_token_state(now_ns)?;
     let Some(other) = token.username.filter(|name| token.active && name != user) else {
-        return Ok(());
+        return Ok(None);
     };
     // A chosen password or a removed account: the record is left over.
     if !matches!(directory.password_chosen(&other), Ok(false)) {
-        return Ok(());
+        return Ok(None);
     }
     if !token.expired {
         return Err(RecoveryError::TokenOutstanding(other));
     }
-    // Its login is refused already; the next boot would end it the same way.
-    let unknown = new_token()?;
-    directory.replace_verifier(&other, &password_verifier(unknown.as_bytes(), kdf)?)?;
-    Ok(())
+    Ok(Some(other))
 }
 
 /// 32 random bytes in the bootstrap token's alphabet.

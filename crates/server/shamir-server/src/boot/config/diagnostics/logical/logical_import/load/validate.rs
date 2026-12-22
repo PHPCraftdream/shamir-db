@@ -11,6 +11,7 @@ use shamir_db::access::{Actor, ResourceMeta};
 use shamir_db::engine::db_instance::logical_export::{LogicalExport, MaintenanceGate};
 use shamir_db::{DbError, ShamirDb};
 use shamir_query_types::admin::Retention;
+use shamir_sync::backup::open_source_file;
 use shamir_sync::replication_seed::{
     encode_canonical, from_query_value, DumpReader, LogicalValue, PortableItem,
 };
@@ -344,7 +345,7 @@ fn artifact_summary(
     artifact: &Path,
     cancel: &CancellationToken,
 ) -> Result<BTreeMap<String, RecordSummary>, LogicalImportError> {
-    let file = std::fs::File::open(artifact)?;
+    let file = open_source_file(artifact)?;
     let mut reader = DumpReader::new(CancelledRead::new(file, cancel.clone()))
         .map_err(LogicalImportError::Artifact)?;
     let mut summaries: BTreeMap<String, RecordSummary> = BTreeMap::new();

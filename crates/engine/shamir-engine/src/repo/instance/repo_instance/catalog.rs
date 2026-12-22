@@ -317,9 +317,7 @@ impl RepoInstance {
             .admit()
             .await
             .map_err(|error| DbError::Internal(error.to_string()))?;
-        let bumped = self.core.bump_history_epoch_admitted(&permit).await;
-        self.write_domain().forget_dictionary_incarnation();
-        bumped
+        self.core.bump_history_epoch_admitted(&permit).await
     }
 
     /// Retry-safe even when a previous open bumped before marker removal.

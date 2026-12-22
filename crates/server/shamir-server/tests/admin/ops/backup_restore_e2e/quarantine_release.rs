@@ -10,6 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
 use shamir_connect::server::admin::UserDirectory;
+use shamir_server::audit_appender::FjallAuditAppender;
 use shamir_server::backup;
 use shamir_server::quarantine_release::{self, QuarantineReleaseArgs, ReleaseError};
 use shamir_server::restore;
@@ -111,6 +112,16 @@ async fn restore_quarantine_refuses_login_until_offline_release() {
     assert!(metadata.credentials_quarantined, "restore must quarantine");
     drop(directory);
 
+    // An entry left pending, as a restore of an older format leaves it: the
+    // start below writes it.
+    let pending = data_dir.join(restore::PENDING_AUDIT_FILE);
+    let entry = restore::PendingRestoreAudit {
+        snapshot: "planted".to_string(),
+        files_restored: 1,
+        users_quarantined: 1,
+    };
+    std::fs::write(&pending, rmp_serde::to_vec_named(&entry).expect("encode")).expect("plant");
+
     // ---- Boot #2: login must be REFUSED while quarantined ----
     {
         let handle = launch(data_dir.clone(), 0, password).await;
@@ -195,4 +206,17 @@ async fn restore_quarantine_refuses_login_until_offline_release() {
         "release must be audited: {audit:?}"
     );
     drop(directory);
+    // The server's chain takes it too; the boots above verified the chain the
+    // release was appended to.
+    let entries = FjallAuditAppender::read_log_for_verify(&data_dir).expect("server audit log");
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.event == "release_quarantine" && entry.user == "admin"),
+        "release must be in the server audit log"
+    );
+    // One from the restore, one from the pending entry the second boot wrote.
+    let restores = entries.iter().filter(|entry| entry.event == "restore");
+    assert_eq!(restores.count(), 2);
+    assert!(!pending.exists());
 }

@@ -1,11 +1,7 @@
 //! Offline recovery of one superuser account (`recover-superuser`).
 
 mod command;
-#[cfg(unix)]
-mod data_owner;
 mod privilege;
-#[cfg(windows)]
-mod reparse;
 
 #[cfg(test)]
 mod tests;

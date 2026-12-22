@@ -17,6 +17,7 @@ use shamir_db::engine::table::InternerManager;
 use shamir_db::storage::storage_membuffer::MemBufferConfig;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_server_security::user_directory::FjallUserDirectory;
+use shamir_sync::backup::open_source_file;
 use shamir_sync::format_stamp::{check_data_dir, EpochPolicy, IgnoreSet, StampMode};
 use shamir_sync::replication_seed::{
     verify_dump_file, DumpReader, PortableItem, RepositoryEngine, RepositoryItem, TableItem,
@@ -425,7 +426,7 @@ async fn load_records_serial(
     let db = home
         .get_db(db_name)
         .ok_or_else(|| load("database disappeared during load".to_string()))?;
-    let file = std::fs::File::open(artifact)?;
+    let file = open_source_file(artifact)?;
     let mut reader = DumpReader::new(CancelledRead::new(file, cancel.clone()))
         .map_err(|e| record::artifact_err(e, cancel))?;
     let mut caches = record::LoadCaches::default();

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use sha2::Digest;
 use shamir_db::{database_name_refusal_rule, DbError, ShamirDb, SystemStoreConfig};
 use shamir_server_security::user_directory::FjallUserDirectory;
+use shamir_sync::backup::open_source_file;
 use shamir_sync::format_stamp::{inspect, StampState};
 use std::io::Read;
 use tokio_util::sync::CancellationToken;
@@ -563,7 +564,7 @@ fn target_owner_ids(
 /// Lowercase hex SHA-256 over the whole artifact file (streamed, bounded by
 /// the cancellation reader).
 fn artifact_sha256(input: &Path, cancel: &CancellationToken) -> Result<String, LogicalImportError> {
-    let file = std::fs::File::open(input)?;
+    let file = open_source_file(input)?;
     let mut hasher = sha2::Sha256::new();
     let mut reader = CancelledRead::new(file, cancel.clone());
     let mut chunk = [0u8; 64 * 1024];

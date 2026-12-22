@@ -1,3 +1,4 @@
+use crate::backup::open_source_file;
 use crate::replication_seed::artifact::logical_dump::header::LogicalDumpHeader;
 use crate::replication_seed::artifact::logical_dump::stream::reader::DumpReader;
 use crate::replication_seed::artifact::logical_dump::stream::state::RecordOrderViolation;
@@ -77,7 +78,7 @@ pub fn verify_dump_with_diagnostics<R: std::io::Read>(
 
 pub fn verify_dump_file(path: impl AsRef<std::path::Path>) -> Result<DumpReport, SeedError> {
     let path = path.as_ref();
-    let file = std::fs::File::open(path)?;
+    let file = open_source_file(path)?;
     let size = file.metadata()?.len();
     preflight_artifact_size(size)?;
     verify_dump(file)
@@ -88,7 +89,7 @@ pub fn verify_dump_file_with_diagnostics(
     path: impl AsRef<std::path::Path>,
 ) -> Result<DumpReport, DumpVerificationError> {
     let path = path.as_ref();
-    let file = std::fs::File::open(path)
+    let file = open_source_file(path)
         .map_err(SeedError::from)
         .map_err(|source| verification_error(source, None))?;
     let size = file

@@ -7,11 +7,13 @@ use clap::{CommandFactory, Parser};
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::scram::DerivedKeys;
 use shamir_connect::server::admin::UserDirectory;
+use shamir_connect::server::audit_chain::AuditChain;
 use shamir_connect::server::user_record::UserRecord;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 use shamir_server_security::auth_keys::AuthKeyAuditAction;
 use tempfile::TempDir;
 
+use crate::audit_appender::FjallAuditAppender;
 use crate::bootstrap::{password_verifier, BOOTSTRAP_TOKEN_FILE};
 use crate::config::KdfConfig;
 use crate::server::{Cli, Subcmd};
@@ -154,6 +156,83 @@ fn a_privileged_run_resets_the_named_superuser_only() {
         .expect("token record");
     assert!(token.active && !token.expired);
     assert_eq!(token.username.as_deref(), Some("root"));
+}
+
+/// Each recovery adds an intent and an outcome that verify against the chain
+/// key and both anchors: the server's next recovery of the log accepts them.
+#[test]
+fn a_recovery_is_chained_into_the_server_audit_log() {
+    let temp = data_dir();
+    for _ in 0..2 {
+        run(temp.path(), &args("root"), &kdf_config(), || true).expect("recovery");
+    }
+
+    let entries = FjallAuditAppender::read_log_for_verify(temp.path()).expect("audit log");
+    let results: Vec<&str> = entries.iter().map(|entry| entry.result.as_str()).collect();
+    assert_eq!(results, ["intent", "ok", "intent", "ok"]);
+    for entry in &entries {
+        assert_eq!(entry.event, "recover_superuser");
+        assert_eq!(entry.transport, "offline");
+        assert_eq!(entry.user, "root");
+    }
+    let (key, anchor) = {
+        let meta = meta(temp.path());
+        (
+            meta.audit_chain_key().expect("key"),
+            meta.audit_checkpoint(),
+        )
+    };
+    AuditChain::verify_chain(&key, &entries).expect("unbroken chain");
+    assert_eq!(anchor, Some((5, entries[3].hmac)));
+    let (_, position) =
+        FjallAuditAppender::open_recovered_strict(temp.path(), &key, anchor).expect("recovers");
+    assert_eq!(position, (5, entries[3].hmac));
+}
+
+#[test]
+fn a_tampered_audit_log_refuses_the_recovery() {
+    let temp = data_dir();
+    run(temp.path(), &args("root"), &kdf_config(), || true).expect("recovery");
+    let log = temp.path().join("audit.log");
+    let line = std::fs::read_to_string(&log).expect("read");
+    std::fs::write(
+        &log,
+        line.replace("recover_superuser", "recover_superusers"),
+    )
+    .expect("tamper");
+    let root = record(temp.path(), "root");
+
+    let refused = run(temp.path(), &args("root"), &kdf_config(), || true);
+
+    assert!(
+        matches!(refused, Err(RecoveryError::Audit(_))),
+        "{refused:?}"
+    );
+    assert_eq!(record(temp.path(), "root").stored_key.0, root.stored_key.0);
+}
+
+/// The history is verified before the token record of another account is
+/// touched.
+#[test]
+fn a_broken_audit_log_leaves_another_accounts_expired_token_alone() {
+    let temp = data_dir();
+    run(temp.path(), &args("root"), &kdf_config(), || true).expect("recovery");
+    std::fs::write(temp.path().join("audit.log"), "not an audit record\n").expect("tamper");
+    meta(temp.path())
+        .set_bootstrap_token("second", [0; 32], 1, temp.path().join(BOOTSTRAP_TOKEN_FILE))
+        .expect("plant");
+    let second = record(temp.path(), "second");
+
+    let refused = run(temp.path(), &args("root"), &kdf_config(), || true);
+
+    assert!(
+        matches!(refused, Err(RecoveryError::Audit(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        record(temp.path(), "second").stored_key.0,
+        second.stored_key.0
+    );
 }
 
 #[test]

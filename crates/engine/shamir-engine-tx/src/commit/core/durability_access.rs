@@ -336,7 +336,8 @@ impl RepoCore {
         Ok(())
     }
 
-    /// Advance the history epoch while holding repository write admission.
+    /// Advance the history epoch while holding repository write admission, and
+    /// retire the dictionary token issued for the old identity.
     pub async fn bump_history_epoch_admitted(
         &self,
         permit: &RepoWritePermit,
@@ -346,7 +347,12 @@ impl RepoCore {
             .debug_check_permit(permit);
         let _guard = self.durability_handle.marker_write_mutex.lock().await;
         let store = self.tx_info_store().await?;
-        RepoIdentity::bump(&store, None).await
+        let bumped = RepoIdentity::bump(&store, None).await;
+        // Also on error: the new identity may already be written.
+        self.durability_handle
+            .write_domain
+            .forget_dictionary_incarnation();
+        bumped
     }
 
     /// Durability flush for a `synced` commit, batched via group-commit so

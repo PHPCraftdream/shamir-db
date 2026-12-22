@@ -33,7 +33,7 @@ mod shell;
 
 use shamir_types::core::own_frame::on_heap;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use zeroize::Zeroizing;
@@ -43,6 +43,7 @@ use shamir_server::backup::BackupError as Failure;
 use shamir_server::config::Config;
 use shamir_server::doctor;
 use shamir_server::logging::sink_mode_for;
+use shamir_server::offline_access::OfflineAccess;
 use shamir_server::quarantine_release::ReleaseError;
 use shamir_server::server::{BootstrapMode, Cli, Subcmd};
 use shamir_server::service::ServiceAction;
@@ -167,6 +168,7 @@ fn run_main() -> anyhow::Result<u8> {
                 );
             }
         }
+        let _access = enter_data_dir(cli.command.as_ref(), &mut config)?;
         shamir_server::migrate::run(&config, args)?;
         return Ok(0);
     }
@@ -220,6 +222,43 @@ fn run_main() -> anyhow::Result<u8> {
         rt.shutdown_timeout(shamir_server::runtime::EXIT_RUNTIME_SHUTDOWN_TIMEOUT);
     }
     result.map(|(code, _)| code)
+}
+
+/// Root's rights (Unix) or unchecked reparse points (Windows) end here for a
+/// command that works in a data directory. It then gets the path that was
+/// checked, never the one that was asked for.
+fn enter_data_dir(command: Option<&Subcmd>, config: &mut Config) -> anyhow::Result<OfflineAccess> {
+    let access = shamir_server::offline_access::enter_for_command(command, &config.data_dir)?;
+    if let Some(notice) = access.notice() {
+        eprintln!("{notice}");
+    }
+    // `logical-import` checked its `--target`, not the configured directory.
+    let import = matches!(command, Some(Subcmd::LogicalImport(_)));
+    if let Some(checked) = access.path().filter(|_| !import) {
+        // A log file inside the data directory keeps being inside it.
+        let asked = shamir_server::service::absolute(&config.data_dir)?;
+        if let Some(log) = config.logging.file.clone().map(PathBuf::from) {
+            if let Some(name) = log
+                .file_name()
+                .filter(|_| log.parent() == Some(asked.as_path()))
+            {
+                config.logging.file = checked.join(name).to_str().map(str::to_owned);
+            }
+        }
+        config.data_dir = checked.to_path_buf();
+    }
+    Ok(access)
+}
+
+/// A file refused under the identity of the data's owner says what it needs.
+fn explained<T, E>(result: Result<T, E>, access: &OfflineAccess) -> anyhow::Result<T>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    result.map_err(|error| match access.rights_hint() {
+        Some(hint) => anyhow::Error::new(error).context(hint),
+        None => error.into(),
+    })
 }
 
 /// Fixed usage line for the standalone `backup-verify` command (stderr; the
@@ -371,10 +410,16 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
         sink_mode_for(offline),
     )?;
 
+    // Before any command opens the data directory.
+    let access = enter_data_dir(cli.command.as_ref(), &mut config)?;
+
     // Subcommand dispatch — `backup` / `access-tree` exit without booting
     // the server.
     match cli.command {
-        Some(Subcmd::LogicalExport(args)) => {
+        Some(Subcmd::LogicalExport(mut args)) => {
+            if let Some(checked) = access.output() {
+                args.output = checked.to_path_buf();
+            }
             let cancel = tokio_util::sync::CancellationToken::new();
             let mut operation = on_heap(|| {
                 shamir_server::logical_dump::export(&config.data_dir, &args, cancel.clone())
@@ -394,7 +439,10 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             );
             return Ok((0, false));
         }
-        Some(Subcmd::LogicalImport(args)) => {
+        Some(Subcmd::LogicalImport(mut args)) => {
+            if let Some(checked) = access.path() {
+                args.target = checked.to_path_buf();
+            }
             let cancel = tokio_util::sync::CancellationToken::new();
             let mut operation =
                 on_heap(|| shamir_server::logical_import::import(args, cancel.clone()));
@@ -407,6 +455,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
                     operation.await?
                 }
             };
+            access.finish()?;
             println!(
                 "logical-import {} published: {} items, {} bytes, access settings [{}]{}",
                 report.database,
@@ -427,6 +476,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             out,
             hold_hours,
         }) => {
+            let out = access.output().map_or(out, Path::to_path_buf);
             let digest = on_heap(|| {
                 shamir_server::replication_seed::export(
                     &config.data_dir,
@@ -501,7 +551,8 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             return Ok((0, false));
         }
         Some(Subcmd::Backup { to }) => {
-            let report = backup::backup(&config.data_dir, &to)?;
+            let to = access.output().map_or(to, Path::to_path_buf);
+            let report = explained(backup::backup(&config.data_dir, &to), &access)?;
             println!(
                 "backup ok: {} files, {} bytes → {}",
                 report.files_copied,
@@ -512,7 +563,13 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             return Ok((0, false));
         }
         Some(Subcmd::Restore { from, force }) => {
-            let report = shamir_server::restore::restore(&from, &config.data_dir, force)?;
+            let restored =
+                shamir_server::restore::restore_with_record(&from, &config.data_dir, force);
+            let (report, unrecorded) = explained(restored, &access)?;
+            if let Some(why) = unrecorded {
+                eprintln!("warning: the restore is not in the server audit log: {why}");
+            }
+            access.finish()?;
             println!(
                 "restore ok: {} files, {} bytes restored → {}, {} user(s) had sessions invalidated",
                 report.files_restored,

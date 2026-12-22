@@ -259,7 +259,11 @@ fn verify_dacl(dacl: *mut ACL, current_sid: &[u8]) -> io::Result<()> {
     if unsafe { GetAce(dacl, 0, &mut ace as *mut _ as *mut *mut c_void) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    // The SID runs past the struct: its address is taken from the raw pointer,
+    // which keeps the provenance of the whole ACL.
     // SAFETY: `ace` points at a valid `ACCESS_ALLOWED_ACE` inside the ACL.
+    let sid = unsafe { ptr::addr_of!((*ace).SidStart) } as PSID;
+    // SAFETY: as above.
     let ace = unsafe { &*ace };
     if ace.Header.AceType != ACCESS_ALLOWED_ACE_TYPE {
         return Err(denied("directory DACL ACE is not an allow ACE"));
@@ -274,16 +278,10 @@ fn verify_dacl(dacl: *mut ACL, current_sid: &[u8]) -> io::Result<()> {
     if ace.Mask != FILE_ALL_ACCESS {
         return Err(denied("directory DACL ACE is not full access"));
     }
-    // SAFETY: `ace.SidStart` marks the first byte of the ACE's trailing
-    // SID (valid per the ACE layout inside the ACL buffer) and
-    // `current_sid` is a valid SID buffer; `EqualSid` only reads.
-    if unsafe {
-        EqualSid(
-            &ace.SidStart as *const u32 as PSID,
-            current_sid.as_ptr() as PSID,
-        )
-    } == 0
-    {
+    // SAFETY: `sid` is the ACE's trailing SID (valid per the ACE layout
+    // inside the ACL buffer) and `current_sid` is a valid SID buffer;
+    // `EqualSid` only reads.
+    if unsafe { EqualSid(sid, current_sid.as_ptr() as PSID) } == 0 {
         return Err(denied("directory DACL ACE grants another account"));
     }
     Ok(())

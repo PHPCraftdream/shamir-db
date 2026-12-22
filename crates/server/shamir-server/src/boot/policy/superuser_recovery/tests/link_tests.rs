@@ -79,6 +79,29 @@ fn a_linked_server_meta_or_lock_is_refused() {
     );
 }
 
+/// The stores are checked at every depth, not only at the top.
+#[cfg(windows)]
+#[test]
+fn a_reparse_point_below_a_store_is_refused() {
+    for store in ["users", "server_meta"] {
+        let temp = data_dir();
+        let elsewhere = TempDir::new().expect("tempdir");
+        let nested = temp.path().join(store).join("nested");
+        std::fs::create_dir(&nested).expect("dir");
+        link_dir(elsewhere.path(), &nested.join("link"));
+        let before = snapshot(&temp.path().join("users").join("nested"));
+
+        let refused = run(temp.path(), &args("root"), &kdf_config(), || true);
+
+        assert!(
+            matches!(refused, Err(RecoveryError::Link(_))),
+            "{store}: {refused:?}"
+        );
+        assert_eq!(snapshot(&temp.path().join("users").join("nested")), before);
+        assert!(!temp.path().join(".shamir.lock").exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_linked_lock_file_is_refused_and_its_target_kept() {

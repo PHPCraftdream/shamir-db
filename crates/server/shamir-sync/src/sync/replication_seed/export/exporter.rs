@@ -11,6 +11,7 @@ use shamir_db::ShamirDb;
 use shamir_types::core::interner::InternerKey;
 use shamir_types::types::value::QueryValue;
 
+use crate::backup::create_private_dir;
 use crate::replication_seed::artifact_writer::{
     publish_manifest, sync_directory, ArtifactWriter, FILE_LIMIT,
 };
@@ -202,7 +203,7 @@ async fn write_seed(request: SeedExport<'_>, artifact_id: [u8; 16]) -> Result<St
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let staging = parent.join(format!(".seed-{}", hex::encode(artifact_id)));
-    fs::create_dir(&staging)?;
+    create_private_dir(&staging)?;
     let mut writer = ArtifactWriter::new(staging.clone());
     let mut tables = Vec::new();
     if names.len() > FILE_LIMIT {
