@@ -6,7 +6,7 @@ mod typed_replies;
 #[cfg(test)]
 mod hostile_peer;
 
-pub use admin::KeyEnrollmentChallenge;
+pub use admin::{KeyEnrollmentChallenge, Signable};
 
 #[cfg(test)]
 pub(crate) use codec::TestRequestFrame;

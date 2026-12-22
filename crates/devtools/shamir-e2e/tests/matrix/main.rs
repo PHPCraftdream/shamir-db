@@ -3,9 +3,11 @@
 //! WebSocket), session and reconnect over plain loopback TCP, and the refusal of
 //! a non-loopback plain address. `browser/` (T9-8a): session and reconnect over
 //! the browser-profile WebSocket listener (`tls_no_export`, binding mode
-//! 0x02, `Origin` required).
+//! 0x02, `Origin` required), key login included. `ops/`: interactive
+//! transactions, superuser and HMAC-signed operations.
 
 mod browser;
 mod common;
 mod numeric;
+mod ops;
 mod session;

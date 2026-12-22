@@ -2,7 +2,7 @@ use std::future::Future;
 
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
-use super::CommitResult;
+use crate::visibility::CommitResult;
 use crate::ClientError;
 
 /// One attempt only: the transport owns deadlines; errors never trigger a replay.

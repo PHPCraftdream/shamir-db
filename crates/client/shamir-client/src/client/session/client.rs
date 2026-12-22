@@ -14,6 +14,7 @@ use shamir_connect::common::wire::RotationInProgressPayload;
 
 use crate::client::transport::{reader_task, Lifecycle, LifecycleHooks, ShutdownGuard, WriteSink};
 use crate::interner_cache::{DictionaryCache, InternerCacheRegistry};
+use crate::visibility::AbandonedTransactions;
 
 /// Session metadata shared by every client-construction path; consumed by
 /// [`Client::assemble`].
@@ -92,6 +93,8 @@ pub struct Client {
     /// Canonical account name of the primary login; `None` on a reconnected
     /// client. Signed into key enrollments.
     pub(in crate::client) account: Option<String>,
+    /// Dropped transaction scopes awaiting rollback.
+    pub(crate) abandoned: AbandonedTransactions,
     /// Test-only lifecycle hooks (P0 C1). The type is zero-sized in
     /// production; the fields (and this field's readers) are test-only.
     #[cfg(test)]
@@ -155,6 +158,7 @@ impl Client {
             server_identity_version: meta.server_identity_version,
             origin: meta.origin,
             account: None,
+            abandoned: AbandonedTransactions::default(),
             #[cfg(test)]
             hooks,
         }

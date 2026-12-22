@@ -53,12 +53,14 @@ pub use client::WssTrust;
 pub use client::{
     bound_until, resolve_host, BrowserWsOptions, Client, ConnectLocalOptions, ConnectOptions,
     CredentialKey, KeyConnectOptions, KeyEnrollmentChallenge, KeyLocalOptions,
-    ReconnectLocalOptions, ReconnectOptions,
+    ReconnectLocalOptions, ReconnectOptions, Signable,
 };
 pub mod visibility;
 pub use error::{ClientError, CloseCause};
 pub use interner_cache::{DictionaryCache, FieldMap, InternerCacheRegistry};
-pub use receipts::{extract_receipts, reconcile_receipts, AliasReceipt, RepoObservation};
+pub use receipts::{
+    extract_receipts, reconcile_receipts, AliasReceipt, ClientAction, RepoObservation,
+};
 pub use schema_migration::{
     ApplicationMigrationSet, MigrationError, MigrationStatus, PrefixCoverage, UnknownApply,
     UnknownApplyResolution,
@@ -70,13 +72,16 @@ pub use shamir_query_types::admin::{
     ExportCancelReceipt, ExportFailure, ExportPhase, ExportStartReceipt, ExportStatusReceipt,
 };
 pub use visibility::{
-    CommitResult, TransactionInfo, VisibilityPendingReason, VisibilityState, VisibilityWait,
+    CommitResult, Transaction, TransactionInfo, TxOpened, VisibilityPendingReason, VisibilityState,
+    VisibilityWait,
 };
 
 // Re-export the wire payloads so callers don't need to depend on
 // `shamir-query-types` directly.
 pub use shamir_query_types::admin::{BufferConfigDto, BufferConfigPatch};
-pub use shamir_query_types::batch::{BatchRequest, BatchResponse};
+pub use shamir_query_types::batch::{
+    BatchOp, BatchRequest, BatchResponse, IsolationLevel, TransactionAbortReason, TransactionStatus,
+};
 pub use shamir_query_types::durability::DurabilityOverride;
 // The authority rule of key login, for callers that know the dialled host.
 pub use shamir_connect::common::key_login::canonical_authority;

@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
@@ -23,6 +24,9 @@ use crate::client::subscription::{SubscriptionHandle, CLIENT_SUB_CHANNEL_CAP};
 use crate::client::transport::{await_pending_response, Lifecycle};
 use crate::client::Client;
 use crate::error::{ClientError, CloseCause};
+
+/// How long [`Client::close`] waits for the rollback of dropped transactions.
+const CLOSE_ROLLBACK_BUDGET: Duration = Duration::from_secs(5);
 
 thread_local! {
     /// Card RV-TRANSPORT-TCP-79910BA5: the scratch holds the FRAMED,
@@ -433,10 +437,23 @@ impl Client {
     }
 
     /// Same request path as [`Self::roundtrip`], additionally carrying the
-    /// CHECKED subscription grant slots (designated alias + exact unsigned ids)
-    /// the reply passed. The ids come from the typed grant, never from the
-    /// lossy named projection.
+    /// checked subscription grant slots; rolls back dropped transaction
+    /// scopes first.
     pub(crate) async fn roundtrip_with_grants(
+        &self,
+        req: &DbRequest,
+    ) -> Result<(DbResponse, Vec<crate::client::subscription::CheckedSlot>), ClientError> {
+        if !self.abandoned.is_empty() {
+            // Boxed to keep every request future small.
+            Box::pin(self.roll_back_abandoned()).await;
+        }
+        self.send_with_grants(req).await
+    }
+
+    /// One request and its reply, with the CHECKED subscription grant slots
+    /// (designated alias + exact unsigned ids) the reply passed. The ids come
+    /// from the typed grant, never from the lossy named projection.
+    pub(crate) async fn send_with_grants(
         &self,
         req: &DbRequest,
     ) -> Result<(DbResponse, Vec<crate::client::subscription::CheckedSlot>), ClientError> {
@@ -935,6 +952,10 @@ impl Client {
     /// rules (password change, key revocation, restart, idle and absolute
     /// limits). There is no logout request.
     pub async fn close(mut self) {
+        if !self.abandoned.is_empty() {
+            // Bounded: an unanswered rollback must not keep `close` waiting.
+            let _ = tokio::time::timeout(CLOSE_ROLLBACK_BUDGET, self.roll_back_abandoned()).await;
+        }
         // Terminal transition FIRST: every pending request fails with
         // `LocalClose` and every subscription handle ends BEFORE the reader
         // is torn down, so no consumer can outlive its cause.

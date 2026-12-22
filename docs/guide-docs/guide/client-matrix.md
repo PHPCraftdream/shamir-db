@@ -29,7 +29,7 @@
 
 ## Что умеют клиенты
 
-Статусы: **да** — реализовано и доказано тестом; **нет** — пробел, не запланирован; **не требуется** — причина в примечании; **невозможно** — физическая причина платформы.
+Статусы: **да** — реализовано и доказано тестом; **да (без e2e)** — реализовано, сквозного теста на клетку нет; **нет** — пробел, не запланирован; **не требуется** — причина в примечании; **невозможно** — физическая причина платформы.
 
 | # | Рукопожатие × транспорт | Rust `shamir-client` | napi `shamir-client-node` | TS в Node | TS в браузере |
 |---|---|---|---|---|---|
@@ -38,6 +38,11 @@
 | 2 | сессия × WS native (`tls_exporter`) | да (тест: crates/devtools/shamir-e2e/tests/matrix/session/ws_session.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-native-transports.test.ts) | невозможно: нет exporter |
 | 3 | сессия × WS, браузерный профиль (`tls_no_export`) | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_session.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да | да |
 | 4 | сессия × IPC | да | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (смена пароля по IPC: исправление S4) | невозможно |
+| 5a | вход по ключу × TCP+TLS | да (тест: crates/server/shamir-server/tests/admin/identity/change_password_keys_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-key-login.test.ts) | невозможно: нет TCP |
+| 5b | вход по ключу × TCP без TLS (loopback) | да (тест: crates/server/shamir-server/tests/e2e/key_login_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (без e2e) | невозможно |
+| 5c | вход по ключу × WS native | да (тест: crates/server/shamir-server/tests/e2e/key_login_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-key-login.test.ts) | невозможно: нет exporter |
+| 5d | вход по ключу × WS, браузерный профиль | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_key_login.rs) | нет | да (без e2e) | да (без e2e) |
+| 5e | вход по ключу × IPC | да (тест: crates/server/shamir-server/tests/e2e/key_login_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-key-login.test.ts) | невозможно |
 | 6a | reconnect × TCP+TLS | да | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-native-transports.test.ts) | невозможно |
 | 6b | reconnect × WS native | да (тест: crates/devtools/shamir-e2e/tests/matrix/session/ws_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-native-transports.test.ts) | невозможно |
 | 6c | reconnect × WS, браузерный профиль | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_resume.rs) | нет | да | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-browser-resume.test.ts) |
@@ -47,11 +52,11 @@
 Строки 7–10 (токен × REST, токен × WS native, токен × WS браузерный, вход по паролю → токен) удалены вместе с API-токенами.
 
 Примечания:
-- Открытый пробел один: переподключение napi-клиента в браузерном профиле (6c). Остальные ячейки закрыты тестами или помечены «невозможно».
+- Открытые пробелы: в napi-клиенте нет входа по ключу (5d) и переподключения (6c) в браузерном профиле.
 - Ячейка меняет статус на **да** только в PR, где лежит e2e, который её доказывает.
 - Во всех сессиях TS-клиент проверяет личность сервера: подпись `identity_sig` (Ed25519) и пин `SHA256(pub_key)`. Передайте `trustedPin` — пин из доверенного источника или с прошлого соединения (`client.trustedPin()`). Несовпадение — типизированная ошибка `ServerIdentityChangedError`, в том числе при подписанной ротации ключа сервера (Rust- и Node-клиенты сообщают о ней ошибкой `server identity rotation pending`; сама собой она не принимается). Незнакомый сервер по умолчанию не принимается ни одним клиентом: вход по паролю без пина требует явного `acceptNewHost: true` (trust-on-first-use), вход по ключу и переподключение требуют пин всегда. TS-клиент отклоняет незнакомый сервер ошибкой `UnknownServerError`, в которой есть предъявленный пин (`presentedPin`). Транспортное доверие (`rejectUnauthorized` по умолчанию true и опция `tls.ca`) остаётся без изменений.
 
-Использование napi-клиента из Node: [`node-client.md`](./node-client.md).
+Использование napi-клиента из Node: [`node-client.md`](./node-client.md). Rust-клиента — [`rust-client.md`](./rust-client.md).
 
 ## REST
 

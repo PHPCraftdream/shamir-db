@@ -1,6 +1,7 @@
 //! WebSocket and plain-TCP entry points: [`Client::connect_ws`],
 //! [`Client::connect_plain`], [`Client::connect_ws_browser`],
-//! [`Client::connect_key_ws`], [`Client::reconnect_ws`] and
+//! [`Client::connect_key_ws`], [`Client::connect_key_ws_browser`],
+//! [`Client::reconnect_ws`] and
 //! [`Client::reconnect_ws_browser`]. Same three steps as the TCP twins in `entry.rs` — dial, `run_scram` / key login /
 //! reconnect exchange, `assemble`.
 
@@ -162,6 +163,50 @@ impl Client {
                     trusted_pin: opts.trusted_pin,
                     canonical_authority,
                     origin: opts.origin,
+                    request_timeout: opts.request_timeout,
+                },
+                Some(phase.as_ref()),
+            )
+            .await
+        };
+        bound_handshake(handshake_timeout, &phase, fut).await
+    }
+
+    /// Key login over the browser-profile WebSocket listener: the transport
+    /// and trust of [`Client::connect_ws_browser`], the credential of
+    /// [`Client::connect_key`]. `opts.origin` is sent as the `Origin` header
+    /// and bound into the challenge the key signs; without an allowed one the
+    /// listener refuses the upgrade.
+    pub async fn connect_key_ws_browser(
+        opts: KeyConnectOptions,
+        trust: WssTrust,
+    ) -> Result<Self, ClientError> {
+        let _ = default_provider().install_default();
+        let username = NormalizedUsername::from_raw(&opts.username)
+            .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
+        let phase = Arc::new(AtomicU8::new(PHASE_TCP));
+        let handshake_timeout = opts.handshake_timeout;
+        let canonical_authority = opts.authority_to_sign();
+        let fut = async {
+            let origin = opts.origin.unwrap_or_default();
+            let dialed = dial_ws_browser(
+                opts.addr,
+                &opts.server_name,
+                &origin,
+                &trust,
+                opts.connect_timeout,
+                Some(phase.as_ref()),
+            )
+            .await?;
+            Self::key_and_assemble(
+                dialed,
+                KeyLoginInputs {
+                    username,
+                    kid: opts.kid,
+                    credential: opts.credential,
+                    trusted_pin: opts.trusted_pin,
+                    canonical_authority,
+                    origin: Some(origin),
                     request_timeout: opts.request_timeout,
                 },
                 Some(phase.as_ref()),

@@ -3,11 +3,13 @@
 //! logic live in sibling files.
 
 mod alias_receipt;
+mod client_action;
 mod client_ops;
 mod extract;
 mod reconcile;
 
 pub use alias_receipt::AliasReceipt;
+pub use client_action::ClientAction;
 // Production caller: the VIS-5a `Client::wait_for_visibility` delegates here.
 pub(crate) use client_ops::wait_for_visibility_via;
 #[cfg(test)]

@@ -14,7 +14,7 @@ use shamir_collections::TMap;
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use crate::hmac::{
     canonical_batch_op, canonical_db_request, compute_tag_hex, derive_session_hmac_key,
-    verify_tag_hex,
+    sign_batch_op, supplied_hmac, verify_tag_hex,
 };
 use crate::wire::codec::{is_wire_mode, wire_encode};
 use crate::wire::db_message::CURRENT_QUERY_LANG_VERSION;
@@ -341,9 +341,20 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
             })
             .map_err(|error| format!("canonical encoding failed: {error:?}"))
             .expect("create_scram_user canonical encoding"),
-            _ => canonical_batch_op(&db, &batch_op(v))
-                .map_err(|error| format!("canonical encoding failed: {error:?}"))
-                .expect("batch canonical encoding"),
+            _ => {
+                // The signer the clients call reproduces every batch tag.
+                let mut signed = batch_op(v);
+                sign_batch_op(&key, &db, &mut signed).expect("batch signing");
+                assert_eq!(
+                    supplied_hmac(&signed),
+                    Some(v.tag_hex.as_str()),
+                    "{} signer",
+                    v.op_tag
+                );
+                canonical_batch_op(&db, &batch_op(v))
+                    .map_err(|error| format!("canonical encoding failed: {error:?}"))
+                    .expect("batch canonical encoding")
+            }
         };
         let prefix_and_tag = format!(
             "7368616d69722d646220686d61632063616e6f6e6963616c20763200{:04x}",
