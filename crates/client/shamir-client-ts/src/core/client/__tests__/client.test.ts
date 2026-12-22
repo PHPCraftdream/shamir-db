@@ -146,8 +146,10 @@ describe('ShamirClient request bodies carry CURRENT_QUERY_LANG_VERSION', () => {
    * Reconnect a client (v4 server) to obtain a real instance with a working
    * readLoop, then exercise the request path under test.
    */
+  // No request deadline: these tests read the frame before they answer it, and
+  // the peer's 250 ms default expires first on a loaded machine.
   async function resumeV2Client(): Promise<FakeClientSession> {
-    return openSession({ serverQueryVersion: 4 });
+    return openSession({ serverQueryVersion: 4, requestTimeoutMs: 0 });
   }
 
   it('execute() sends query_version = CURRENT_QUERY_LANG_VERSION (not the stale 1)', async () => {
@@ -270,8 +272,10 @@ describe('ShamirClient request bodies carry CURRENT_QUERY_LANG_VERSION', () => {
 // ─── Finding 2.1: typed error surface (ShamirDbError) ────────────────────────
 
 describe('ShamirClient — typed DbResponse::Error surface (Finding 2.1)', () => {
+  // No request deadline: these tests read the frame before they answer it, and
+  // the peer's 250 ms default expires first on a loaded machine.
   async function resumeV2Client(): Promise<FakeClientSession> {
-    return openSession({ serverQueryVersion: 4 });
+    return openSession({ serverQueryVersion: 4, requestTimeoutMs: 0 });
   }
 
   it('rejects with a typed ShamirDbError carrying code + retryable=false for a fatal code', async () => {

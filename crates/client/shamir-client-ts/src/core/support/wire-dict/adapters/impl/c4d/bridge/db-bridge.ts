@@ -117,6 +117,8 @@ export function lowerDbRequest<T extends object>(req: T, ctx: BridgeContext = {}
       if (key === 'op') continue;
       members[key] = raw;
     }
+    // Already discriminated (`replHello` / `replPull`, or a second lowering).
+    if (typeof members['variant'] === 'string') return { op, ...members } as T;
     return { op, ...(lower(payloadEnum, members, ctx) as Record<string, unknown>) } as T;
   }
   const fields = REQUEST_FIELDS[op];
@@ -128,8 +130,8 @@ export function lowerDbRequest<T extends object>(req: T, ctx: BridgeContext = {}
   for (const [key, raw] of Object.entries(record)) {
     if (key === 'op') continue;
     const field = declared.get(key);
-    // The v5 scope fence is absent from the generated cursor table.
-    if (op === 'create_cursor' && key === 'scopes') {
+    // The v5 scope fence is absent from the generated cursor and point-read tables.
+    if ((op === 'create_cursor' || op === 'get_record') && key === 'scopes') {
       out[key] = raw;
       continue;
     }

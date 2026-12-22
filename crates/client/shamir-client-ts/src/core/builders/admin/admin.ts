@@ -38,12 +38,14 @@ import type {
   LogoutOp,
   KickSessionsOp,
 } from '../../types/access/admin.js';
+import type { GetRecordRequest, OperatorStatusRequest } from '../../types/access/operator.js';
 
 import type { Filter } from '../../types/read/filter.js';
 import type { WireValue } from '../../types/write/write.js';
 
 import { canonicalBatchOp, canonicalDbRequest } from '../../protocol/hmac.js';
 import { listAuthKeys, beginAuthKeyEnrollment, addAuthKey, revokeAuthKey } from './auth-key/wire.js';
+import { base58DecodeCanonical16 } from '../../support/wire-dict/root/common.js';
 
 // ── ResourceRef constructors (access.rs, untagged, single-key) ──────
 
@@ -334,6 +336,17 @@ export function kickSessions(
   return { ...fields, hmac: signer.hmacTagHex(canonicalDbRequest(fields)) };
 }
 
+/** The operator status of the whole server (`DbRequest::Status`, superuser). */
+export function operatorStatus(): OperatorStatusRequest {
+  return { op: 'status' };
+}
+
+/** Exact-key point read (`DbRequest::GetRecord`); `key` is the row's `_id` or its 16 bytes. */
+export function getRecord(db: string, repo: string, table: string, key: string | Uint8Array): GetRecordRequest {
+  const bytes = typeof key === 'string' ? base58DecodeCanonical16(key) : key;
+  return { op: 'get_record', db, repo, table, key: bytes };
+}
+
 /**
  * Grant a role to a user (HMAC-gated) — the single most dangerous op in
  * the system (e.g. granting `superuser` to an attacker-controlled account).
@@ -385,6 +398,8 @@ export const admin = {
   setReplicator,
   logout,
   kickSessions,
+  operatorStatus,
+  getRecord,
   grantRole,
   revokeRole,
   listAuthKeys,

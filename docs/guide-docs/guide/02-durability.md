@@ -255,6 +255,10 @@ const resp = await Batch.create('drop')
 // Или через bound-handle:
 const qr = await db.dropTable('main', 'old_table');
 qr.records[0]; // { dropped_table: 'old_table', existed: true }
+
+// Любую операцию с меткой (в том числе во вложенном пакете) подписывает
+// signOp(db, op); canonicalBatchOp открыт для особых случаев.
+client.signOp('default', { drop_function: 'old_fn', if_exists: true });
 ```
 
 ### Три состояния

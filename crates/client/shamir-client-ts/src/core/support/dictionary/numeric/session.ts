@@ -149,6 +149,10 @@ export class NumericSession {
   /** Repo -> every spelling this request needs (possibly none). */
   private wanted(req: Rec): Map<string, ReadonlySet<string>> {
     const op = req['op'];
+    // A point read needs the scope of its repo and no field names.
+    if (op === 'get_record' && typeof req['db'] === 'string') {
+      return new Map([[String(req['repo']), new Set<string>()]]);
+    }
     if (typeof req['db'] !== 'string' || (op !== 'execute' && op !== 'tx_execute' && op !== 'create_cursor')) {
       return new Map();
     }
@@ -168,7 +172,8 @@ export class NumericSession {
   /** Repos to dump or touch before this request can be lowered. */
   private pending(req: Rec): Pending[] {
     const db = req['db'] as string;
-    const fenced = req['op'] === 'create_cursor' && isRec(req['query']) ? planRead(req['query']).repo : undefined;
+    const fenced = req['op'] === 'create_cursor' && isRec(req['query']) ? planRead(req['query']).repo
+      : req['op'] === 'get_record' ? String(req['repo']) : undefined;
     const out: Pending[] = [];
     for (const [repo, names] of this.wanted(req)) {
       if (names.size === 0 && repo !== fenced) continue;
@@ -229,12 +234,13 @@ export class NumericSession {
   }
 
   /**
-   * Only refusals made before execution qualify: `dictionary_mismatch`, and a
-   * cursor's scope fence (`invalid_request`) once a dump shows a new Inc.
+   * Only refusals made before execution qualify: `dictionary_mismatch`, and the
+   * scope fence of a cursor or point read (`invalid_request`) once a dump shows
+   * a new Inc.
    */
   private async stale(req: Rec, error: unknown): Promise<boolean> {
     const code = codeOf(error);
-    const fence = code === 'invalid_request' && req['op'] === 'create_cursor';
+    const fence = code === 'invalid_request' && (req['op'] === 'create_cursor' || req['op'] === 'get_record');
     if (code !== 'dictionary_mismatch' && !fence) return false;
     const db = req['db'] as string;
     let moved = false;
@@ -259,6 +265,7 @@ export class NumericSession {
     let pending: Pending[];
     let plan: BatchPlan | undefined;
     let cursor: AliasPlan | undefined;
+    let point: AliasPlan | undefined;
     let retired: [string, string?][] = [];
     try {
       if (record['op'] === 'execute' || record['op'] === 'tx_execute') {
@@ -271,6 +278,8 @@ export class NumericSession {
         }
       } else if (record['op'] === 'create_cursor' && isRec(record['query'])) {
         cursor = planRead(record['query']);
+      } else if (record['op'] === 'get_record') {
+        point = { op: 'from', request: {}, repo: String(record['repo']) };
       } else if (record['op'] === 'fetch_next') {
         const open = this.cursors.get(String(record['cursor_id']));
         if (open !== undefined) ({ db, plan: cursor } = open);
@@ -283,7 +292,7 @@ export class NumericSession {
     const reply = pending.length === 0
       ? send(record, new Map())
       : this.learn(db, pending, plan ?? new Map()).then((absent) => send(record, absent));
-    if (plan === undefined && cursor === undefined) return reply;
+    if (plan === undefined && cursor === undefined && point === undefined) return reply;
     const named = reply.then(async (response) => {
       const namer = new ReplyNamer(db, this.cache, (repo) => this.serial(db, repo, () => this.dump(db, repo)));
       if (plan !== undefined && isRec(response['response'])) {
@@ -291,6 +300,9 @@ export class NumericSession {
         await namer.batch(plan, batch['results']);
         const id = (record['batch'] as Rec)['id'];
         if (id !== undefined) batch['id'] = id;
+      }
+      if (point !== undefined && response['kind'] === 'record') {
+        response['record'] = await namer.record(point, response['record']);
       }
       if (cursor !== undefined && response['kind'] === 'cursor_page') {
         const page = response['page'];

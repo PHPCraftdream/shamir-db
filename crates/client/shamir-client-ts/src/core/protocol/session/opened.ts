@@ -11,6 +11,7 @@ import type { ChannelBinding } from './binding.js';
 import type { DictionaryCache } from '../../support/dictionary/dictionary-cache.js';
 import type { HolderSigner } from '../../../session-wire/credential.js';
 import type { SessionHandle } from '../../../session-wire/proof.js';
+import type { RotationInProgress } from '../protocol.js';
 
 /**
  * Plain data produced by a successful session open; the ShamirClient
@@ -55,4 +56,7 @@ export interface SessionOpened {
   origin?: string;
   /** Server identity key version when known (key login / reconnect). */
   serverIdentityVersion?: bigint;
+  /** `auth_ok` hints of a password login; absent otherwise. */
+  rotationInProgress?: RotationInProgress;
+  kdfUpgradeRequired?: boolean;
 }

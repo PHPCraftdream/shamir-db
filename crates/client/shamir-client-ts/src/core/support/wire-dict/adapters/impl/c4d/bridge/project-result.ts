@@ -241,6 +241,17 @@ function projectActivityPage(value: unknown): unknown {
   return { ...page, rows: rows.map((row) => withoutNulls(projectTaggedEnum('kind', row))) };
 }
 
+/** `OperatorStatus`: the sparse durability overrides drop their unset members. */
+function projectOperatorStatus(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value['repositories'])) return value;
+  return {
+    ...value,
+    repositories: value['repositories'].map((repo) => (isRecord(repo)
+      ? { ...repo, effective: withoutNulls(repo['effective']), stored: withoutNulls(repo['stored']) }
+      : repo)),
+  };
+}
+
 /** `DdlOpStatus`: `kind` and `state` are externally tagged enums. */
 function projectDdlOpStatus(value: unknown): unknown {
   if (!isRecord(value)) return value;
@@ -273,6 +284,8 @@ export function projectDbReply(response: Record<string, unknown>): Record<string
       return { ...response, visibility: projectTaggedEnum('state', response['visibility']) };
     case 'activity_page':
       return { ...response, page: projectActivityPage(response['page']) };
+    case 'status':
+      return { ...response, status: projectOperatorStatus(response['status']) };
     case 'ddl_op_status':
       return response['status'] === null || response['status'] === undefined
         ? response

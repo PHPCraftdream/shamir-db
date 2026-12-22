@@ -8,7 +8,7 @@
 import type { Platform } from '../../support/platform.js';
 import { WsFramer } from '../framing.js';
 import { normalizeUsername } from '../scram.js';
-import { withConnectTimeout } from '../../client/client-internals.js';
+import { withConnectTimeout } from '../../client/api/internals.js';
 import { DEFAULT_CONNECT_TIMEOUT_MS } from '../../types/connection.js';
 import type { SessionTransport } from '../../types/connection.js';
 import { ipcBinding } from './binding.js';
@@ -145,7 +145,15 @@ export async function openKeyLoginSession(
     // A signed rotation is not taken silently: the caller decides, as with
     // password login. Nothing is signed before that.
     if (!platform.timingSafeEqual(verified.serverPin, trustedPin)) {
-      throw new ServerIdentityChangedError('pin_mismatch', 'server identity rotation pending', verified.serverPin);
+      const transitionUntilNs = challengeFrame.challenge.challengeRotation?.transitionUntilNs;
+      throw new ServerIdentityChangedError(
+        'pin_mismatch',
+        'server identity rotation pending',
+        verified.serverPin,
+        transitionUntilNs === undefined
+          ? undefined
+          : { previousPin: trustedPin, newPin: verified.serverPin, transitionUntilNs },
+      );
     }
     // The server is verified; the grant carries the dictionaries.
     raiseFrameLimit(link.socket);

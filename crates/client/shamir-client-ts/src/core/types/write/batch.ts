@@ -31,6 +31,8 @@ import type { ReadQuery, ExplainPlan } from '../read/query.js';
 import type { InsertOp, UpdateOp, SetOp, DeleteOp } from './write.js';
 import type { DdlOp } from '../schema/ddl.js';
 import type { AdminOp } from '../access/admin.js';
+import type { OperatorOp } from '../access/operator.js';
+import type { ReplicationOp } from '../stream/replication.js';
 import type { CallOp } from './call.js';
 import type { FilterValue, Filter } from '../read/filter.js';
 import type { SubscribeOp, UnsubscribeOp } from '../stream/subscribe.js';
@@ -81,6 +83,8 @@ export type BatchOpInput =
   | SubscribeOp
   | UnsubscribeOp
   | ListActivityOp
+  | OperatorOp
+  | ReplicationOp
   /**
    * Application-schema migration admin ops (R1c step 3b) — the three-key
    * `{ application_schema: true, operation, payload }` map emitted by
@@ -140,6 +144,14 @@ export interface BatchLimits {
    * the TS builder always fills it explicitly (see `DEFAULT_LIMITS`).
    */
   max_iterations: number;
+  /** Maximum queries across the whole batch tree; omitted = server default. */
+  max_total_queries?: number;
+  /** Maximum work across repeated and nested operations. */
+  max_total_work?: number;
+  /** Maximum requested page size. */
+  max_page_size?: number;
+  /** Maximum requested pagination offset. */
+  max_offset?: number;
 }
 
 // ── BatchRequest ────────────────────────────────────────────────────

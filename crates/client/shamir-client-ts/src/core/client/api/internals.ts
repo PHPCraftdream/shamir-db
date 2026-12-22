@@ -1,29 +1,29 @@
-import type { Platform } from '../support/platform.js';
-import type { BatchResponse } from '../types/write/batch.js';
-import type { HmacSigner } from '../types/access/admin.js';
-import type { KdfParams } from '../protocol/scram.js';
-import type { ChannelBinding } from '../protocol/session/binding.js';
-import type { ActiveKeysChoice } from '../builders/admin/auth-key/model.js';
-import { ShamirTimeoutError, ShamirDbError, dbFaultDetail } from '../support/errors.js';
+import type { Platform } from '../../support/platform.js';
+import type { BatchResponse } from '../../types/write/batch.js';
+import type { HmacSigner } from '../../types/access/admin.js';
+import type { KdfParams } from '../../protocol/scram.js';
+import type { ChannelBinding } from '../../protocol/session/binding.js';
+import type { ActiveKeysChoice } from '../../builders/admin/auth-key/model.js';
+import { ShamirTimeoutError, ShamirDbError, dbFaultDetail } from '../../support/errors.js';
 import {
   buildAuthMessageCp,
   computeClientProof,
-} from '../protocol/scram.js';
-import { canonicalDbRequest } from '../protocol/hmac.js';
+} from '../../protocol/scram.js';
+import { canonicalDbRequest } from '../../protocol/hmac.js';
 import {
   setSuperuser as buildSetSuperuserOp,
   setReplicator as buildSetReplicatorOp,
   logout as buildLogoutOp,
   kickSessions as buildKickSessionsOp,
-} from '../builders/admin/index.js';
-import { listUsers } from '../builders/ddl/index.js';
-import type { DdlOpStatus } from '../types/write/batch.js';
-import type { DictionaryCache } from '../support/dictionary/dictionary-cache.js';
+} from '../../builders/admin/index.js';
+import { listUsers } from '../../builders/ddl/index.js';
+import type { DdlOpStatus } from '../../types/write/batch.js';
+import type { DictionaryCache } from '../../support/dictionary/dictionary-cache.js';
 import {
   decodeResultDvalMap,
   type DictionaryRefresher,
   type ResultDvalDecodeResult,
-} from '../support/interner-ops.js';
+} from '../../support/interner-ops.js';
 
 /**
  * Project the decoded `DVal` result value of a CALL (`QueryResult.value`,
@@ -70,8 +70,8 @@ export async function getDdlOpStatus(
 
 /** Result of {@link ShamirClient.txBegin} (`DbResponse::TxOpened`). */
 export interface TxOpened {
-  /** Opaque handle for subsequent txExecute/txCommit/txRollback. */
-  tx_handle: number;
+  /** Opaque handle for subsequent txExecute/txCommit/txRollback (`bigint` above 2^53). */
+  tx_handle: number | bigint;
   /** MVCC version the transaction's snapshot reads at. */
   snapshot_version: number | bigint;
   /** Effective isolation (`"snapshot"` | `"serializable"`). */
@@ -109,9 +109,9 @@ export interface ReplicatorSet {
  * directly).
  */
 export async function withConnectTimeout(
-  socketPromise: Promise<import('../support/platform.js').Socket>,
+  socketPromise: Promise<import('../../support/platform.js').Socket>,
   timeoutMs: number,
-): Promise<import('../support/platform.js').Socket> {
+): Promise<import('../../support/platform.js').Socket> {
   if (timeoutMs <= 0) return socketPromise;
 
   let timer: ReturnType<typeof setTimeout> | undefined;

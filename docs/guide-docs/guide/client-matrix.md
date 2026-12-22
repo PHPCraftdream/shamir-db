@@ -54,7 +54,7 @@
 Примечания:
 - Открытые пробелы: в napi-клиенте нет входа по ключу (5d) и переподключения (6c) в браузерном профиле.
 - Ячейка меняет статус на **да** только в PR, где лежит e2e, который её доказывает.
-- Во всех сессиях TS-клиент проверяет личность сервера: подпись `identity_sig` (Ed25519) и пин `SHA256(pub_key)`. Передайте `trustedPin` — пин из доверенного источника или с прошлого соединения (`client.trustedPin()`). Несовпадение — типизированная ошибка `ServerIdentityChangedError`, в том числе при подписанной ротации ключа сервера (Rust- и Node-клиенты сообщают о ней ошибкой `server identity rotation pending`; сама собой она не принимается). Незнакомый сервер по умолчанию не принимается ни одним клиентом: вход по паролю без пина требует явного `acceptNewHost: true` (trust-on-first-use), вход по ключу и переподключение требуют пин всегда. Отказ называет предъявленный пин — см. таблицу ниже. Транспортное доверие (`rejectUnauthorized` по умолчанию true и опция `tls.ca`) остаётся без изменений.
+- Во всех сессиях TS-клиент проверяет личность сервера: подпись `identity_sig` (Ed25519) и пин `SHA256(pub_key)`. Передайте `trustedPin` — пин из доверенного источника или с прошлого соединения (`client.trustedPin()`). Несовпадение — типизированная ошибка `ServerIdentityChangedError`, в том числе при подписанной ротации ключа сервера (Rust- и Node-клиенты сообщают о ней ошибкой `server identity rotation pending`; сама собой она не принимается). TS-клиент кладёт проверенную подписанную смену ключа в `error.rotation` (прежний и новый пин, конец окна перехода). Незнакомый сервер по умолчанию не принимается ни одним клиентом: вход по паролю без пина требует явного `acceptNewHost: true` (trust-on-first-use), вход по ключу и переподключение требуют пин всегда. Отказ называет предъявленный пин — см. таблицу ниже. Транспортное доверие (`rejectUnauthorized` по умолчанию true и опция `tls.ca`) остаётся без изменений.
 
 ## Пароль и личность сервера
 
@@ -66,8 +66,30 @@
 | Незнакомый сервер: отказ с предъявленным пином | `ClientError::UnknownServer { presented_pin }` | `UnknownServerError.presentedPin` | `UnknownServerError.presentedPin` | stderr `server presented pin: …` |
 | Имя учётной записи сохраняется после reconnect | да | да (ядро Rust) | да (`reconnectState()`) | не требуется: оболочка не переподключает |
 | Регистрация ключа входа | да | нет | да | да: `key enroll` |
+| Подсказки входа по паролю: смена ключа сервера и обновление KDF | да: `rotation_in_progress()`, `kdf_upgrade_required()` | нет | да: `rotationInProgress()`, `kdfUpgradeRequired()` (тест: crates/client/shamir-client-ts/src/core/protocol/session/__tests__/identity.test.ts) | нет |
 | Выход: `logout`, с выбором «все сессии пользователя» | да: `logout` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session_end.rs) | да: `logout` (тест: tests/e2e/tests/25-logout.test.js) | да: `logout` (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-logout.test.ts) | да: `logout [--others]` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
 | Завершение чужих сессий (superuser) | да: `kick_sessions` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session_end.rs) | да: `kickSessions` (тест: tests/e2e/tests/25-logout.test.js) | да: `kickSessions` (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-logout.test.ts) | да: `kick` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
+
+## Операции сервера и настройки вызова в TS-клиенте
+
+Таблица описывает только `shamir-client-ts` (Node и браузер). Тесты с настоящим сервером идут в ночном прогоне CI (`.github/workflows/ts-e2e-nightly.yml`), остальные — в CI каждого PR.
+
+| Возможность | Как вызвать | Тест |
+|---|---|---|
+| Отмена запроса, транзакции, чужого курсора | `cancelRequest`, `cancelTx`, `cancelCursorAdmin` | `__tests__/engine/surface/e2e-operator.test.ts` |
+| Статистика форм запросов | `listShapeStats`, `resetShapeStats` | там же |
+| Состояние сервера, чтение строки по `_id`, репликация | `operatorStatus`, `getRecord`, `repl(replHello(..) / replPull(..))` | там же |
+| Онлайн-бэкап и логический экспорт | `startBackup`, `backupStatus`, `cancelBackup`, `startExport`, `exportStatus`, `cancelExport` | там же (экспорт с настоящими квитанциями — `core/client/__tests__/parity/operator-calls.test.ts`) |
+| DDL репликации | `publication`, `subscription` (в том числе `paused`), `replicationProfile`, `drop*` с подписью | `__tests__/engine/surface/e2e-options.test.ts` |
+| Подпись опасных операций | `client.signOp(db, op)`; у `dropFunction`, `dropValidator`, `createFunction`, `createValidator` — `signer: client`; `canonicalBatchOp` для особых случаев | `core/client/__tests__/parity/signing.test.ts` |
+| Get-or-create | `write.insert(..).onConflictSelect([..])` | `__tests__/engine/surface/e2e-options.test.ts` |
+| Все поля `limits` пакета | `Batch.limits({...})` | там же |
+| Значения u64 без потерь | `tx_handle` и `asOfVersion` принимают `bigint` | `core/client/__tests__/parity/lost-replies.test.ts`, `core/builders/write/__tests__/options-on-wire.test.ts` |
+| Отмена ожидания вызова | `{ signal: AbortSignal }` | `core/client/__tests__/parity/lost-replies.test.ts` |
+| Размер страницы курсора на каждую выборку | `cursor.setPageSize(n)` | там же |
+| Типизированные ошибки; потерянный ответ на запись — неизвестный исход, не повторяется | `ShamirServerError`, `ConnectionLostError`, `ShamirTimeoutError`, `ShamirAbortError`, `isOutcomeUnknown` | там же |
+
+Пути тестов — относительно `crates/client/shamir-client-ts/src/`.
 
 Использование из Node: [`node-client.md`](./node-client.md), из Rust: [`rust-client.md`](./rust-client.md).
 

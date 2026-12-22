@@ -26,8 +26,8 @@
  * using the adapter's `{variant, ...payload}` form. Nested migration payloads
  * still resolve through their declared generated/adapter types and refuse
  * unsupported members rather than passing them through.
- * `list_activity` is different: its marker is routing data only and is
- * removed before lowering the Rust `ListActivityReq` payload.
+ * `list_activity`, `list_shape_stats` and `reset_shape_stats` are different:
+ * their marker is routing data only and is removed before lowering.
  */
 
 import { WireStrictError } from '../../../../primitives/errors.js';
@@ -63,6 +63,9 @@ export const BATCH_OP_DISCRIMINATOR_KEYS: ReadonlySet<string> = new Set(
  * `cancel_cursor_admin`; `adapters/c4m/batch-op.ts` `BARE_U64_PAYLOADS`).
  */
 const BARE_U64_PAYLOADS: ReadonlySet<string> = new Set(['u64', 'RequestExecId', 'CursorId']);
+
+/** Ops whose public discriminator only routes: it is not a payload member. */
+const MARKER_ONLY: ReadonlySet<string> = new Set(['list_activity', 'list_shape_stats', 'reset_shape_stats']);
 
 /** The QueryValue write-operand slots, keyed by BatchOp discriminator.
  * `insert_into` is NOT one anymore: its rows lower to id-keyed msgpack
@@ -289,10 +292,9 @@ export function lowerBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn)
   const members: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
     if (key === 'variant') continue;
-    // `list_activity` is a custom marker used to route the named BatchOp
-    // form. Rust's ListActivityReq payload contains only its declared
-    // request fields; the numeric enum variant id carries the operation.
-    if (wire === 'list_activity' && key === wire) continue;
+    // A marker only routes the named BatchOp form: the Rust payload holds its
+    // declared request fields and the numeric variant id names the operation.
+    if (MARKER_ONLY.has(wire) && key === wire) continue;
     // The discriminator key IS a payload member for most variants
     // (`from`/`insert_into`/`update`/`delete_from`/`set`/`call`/`batch`/
     // `subscribe`/`for_each`), so it is kept and validated by the payload
@@ -442,7 +444,8 @@ function lowerForEachOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Rec
 function lowerBatchRequest(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
   if (!isPlainRecord(value)) shapeError('BatchRequest requires an object');
   for (const key of Object.keys(value)) {
-    if (!BATCH_REQUEST_FIELDS.has(key)) shapeError(`BatchRequest has undeclared member "${key}"`);
+    // `name` is a local debug label (`Batch.name`), retired on the wire.
+    if (key !== 'name' && !BATCH_REQUEST_FIELDS.has(key)) shapeError(`BatchRequest has undeclared member "${key}"`);
   }
   if (value['id'] === undefined) shapeError('BatchRequest requires "id"');
   if (!isPlainRecord(value['queries'])) shapeError('BatchRequest requires a "queries" map');
@@ -640,6 +643,10 @@ function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Reco
     }
     const field = table.fields.find((candidate) => candidate.wire === key);
     if (field === undefined) shapeError(`InsertOp has undeclared member "${key}"`);
+    if (key === 'on_conflict' && raw !== null) {
+      out[key] = lowerInsertConflict(raw, rowDictionary, lower, rowCtx);
+      continue;
+    }
     if (raw === null && field.option) {
       out[key] = null;
       continue;
@@ -845,6 +852,27 @@ function lowerCreateIndexOp(value: unknown, ctx: BridgeContext, lower: LowerFn):
     out[key] = lowerField(field, raw, opCtx, lower, 'CreateIndexOp');
   }
   return out;
+}
+
+/** `InsertConflict`: each target field name is a one-segment `IdPath`. */
+function lowerInsertConflict(
+  value: unknown,
+  dictionary: BridgeDictionary | undefined,
+  lower: LowerFn,
+  ctx: BridgeContext,
+): unknown {
+  if (!isPlainRecord(value) || !Array.isArray(value['target'])) {
+    shapeError('InsertOp.on_conflict requires {target, action}');
+  }
+  const target = (value['target'] as unknown[]).map((entry) => {
+    // Already lowered: a re-lowering keeps the ids.
+    if (Array.isArray(entry)) return entry;
+    if (dictionary === undefined) {
+      shapeError('InsertOp.on_conflict requires a dictionary scope: field names are lowered to FieldIds');
+    }
+    return lowerFieldIdPath([entry], dictionary as BridgeDictionary, 'InsertOp.on_conflict.target');
+  });
+  return lower('InsertConflict', { ...value, target }, ctx);
 }
 
 /** The numeric dial's handler map for the batch graph. */
