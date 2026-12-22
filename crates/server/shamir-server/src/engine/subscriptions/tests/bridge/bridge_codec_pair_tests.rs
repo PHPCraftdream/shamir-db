@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 
 use crate::db_handler::subscribe_handler::{activate_subscriptions, ActivationRequest};
 use crate::subscriptions::bridge::bridge_task;
+use crate::subscriptions::core::dictionary_watch::DictionaryWatch;
 use crate::subscriptions::deliver_cache::{deliver_cache_evict_up_to, deliver_cache_get};
 use crate::subscriptions::registry::SubscriptionRegistry;
 
@@ -44,7 +45,16 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
     let mut hasher = THasher::default().build_hasher();
     db_id.hash(&mut hasher);
     db_name.hash(&mut hasher);
-    let cache_db_id = hasher.finish();
+    // The bridge keys the shared cache by the dictionary instance as well.
+    let cache_db_id = DictionaryWatch::open(
+        &db,
+        db_name,
+        &[SourceBuilder::table("users").build()],
+        &deliver,
+        &[],
+    )
+    .await
+    .discriminate(hasher.finish());
     let order = [1u64, 2u64];
     let registry = Arc::new(SubscriptionRegistry::with_cap(4));
     let mut cache_receivers = Vec::new();

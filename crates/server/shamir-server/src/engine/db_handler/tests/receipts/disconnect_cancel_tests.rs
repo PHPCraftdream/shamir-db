@@ -38,6 +38,7 @@ use tokio::sync::oneshot;
 
 use crate::db_handler::DisconnectCancel;
 use crate::db_handler::ShamirDbHandler;
+use crate::subscriptions::flow::reactive::live_scope_fence;
 
 /// Bounded wait floor: every wait in this file uses at least this bound and
 /// completes through a HANDSHAKE (oneshot / `wait_cancelled`), never a sleep.
@@ -131,12 +132,17 @@ async fn enrolled_mutation_refused_during_authorization_answers_the_real_refusal
         [0; 32],
         0,
     ));
+    // Declared scope: without it the dictionary preflight refuses first.
+    let scope = live_scope_fence(&db, "app", "main")
+        .await
+        .expect("live dictionary scope");
     // Enrolled: the shared maintenance gate routes the write batch through
     // the owned worker with the disconnect guard armed around the join.
     let handler = Arc::new(
         ShamirDbHandler::new(Arc::new(db)).with_maintenance_gate(MaintenanceGate::default()),
     );
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     batch
         .try_insert(
             "written",

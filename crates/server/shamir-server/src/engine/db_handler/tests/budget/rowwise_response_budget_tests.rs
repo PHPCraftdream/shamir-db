@@ -57,6 +57,7 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
         )
         .await
         .unwrap();
+        let (dict, scope) = seed_dict_and_scope(&db, &["id"]).await;
         let budget = ByteBudget::new(cap);
         let handler = ShamirDbHandler::new(Arc::new(db))
             .with_byte_budget(budget.clone())
@@ -75,13 +76,14 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
         );
         let conn = ConnectionServices::without_push(0);
         let mut batch = Batch::new();
+        batch.scopes([scope]);
         // An INSERT miss is deliberately uncoded: unlike a READ miss, the
         // engine keeps its table-derived diagnostic (see query_runner.rs).
         batch
             .try_insert(
                 "r",
                 insert("t".repeat(10_240)).row(doc! { "id" => "k1" }),
-                &dict(),
+                &dict,
             )
             .expect("insert registers");
         run_with_guard_slot(async {
@@ -467,7 +469,9 @@ async fn tiny_caller_result_cap_still_refuses_a_larger_data_reply() {
 #[tokio::test]
 async fn tiny_caller_result_cap_refuses_a_long_non_canonical_diagnostic() {
     let handler = seeded_handler(16_384).await;
+    let (dict, scope) = seed_dict_and_scope(handler.db(), &["id"]).await;
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     batch.limits(BatchLimits {
         max_result_size: 1,
         ..BatchLimits::default()
@@ -476,7 +480,7 @@ async fn tiny_caller_result_cap_refuses_a_long_non_canonical_diagnostic() {
         .try_insert(
             "w",
             insert("t".repeat(6_144)).row(doc! { "id" => "k1" }),
-            &dict(),
+            &dict,
         )
         .expect("insert registers");
 
@@ -860,15 +864,6 @@ async fn create_user_busy_inside_for_each_body_stays_server_busy_under_one_byte_
     drop(fixture.held);
     drop(guard);
     assert_eq!(fixture.budget.used(), 0);
-}
-
-fn dict() -> LocalFieldDictionary {
-    let mut dict = LocalFieldDictionary::new();
-    for (i, field) in ["id", "pad"].iter().enumerate() {
-        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
-            .expect("dictionary touch");
-    }
-    dict
 }
 
 /// Touch the fixture fields in the live repo interner (public fixture path,
