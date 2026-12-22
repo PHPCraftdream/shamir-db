@@ -34,7 +34,7 @@ use crate::shamir_db::system_store::{DatabaseIdentity, MigrationHistory};
 use super::super::admin_dispatch::ShamirAdminExecutor;
 use super::dictionaries::{live_dictionaries, submissions_repos};
 use super::function_family::admission::{
-    authorize_migration_code, is_function_family, preflight_checks, preflight_dependencies,
+    authorize_superuser_operations, is_function_family, preflight_checks, preflight_dependencies,
     validate_binding_scope,
 };
 
@@ -129,7 +129,7 @@ pub(in crate::shamir_db::execute) async fn plan_application_schema(
     let dictionaries = live_dictionaries(&executor.shamir, &executor.db_name, &repos).await;
     let next = validate_submissions(&history, request, predecessor.ordinal, &dictionaries)?;
     // Only the planned migration counts; the applied prefix is not re-run.
-    authorize_migration_code(executor, &next.operations)?;
+    authorize_superuser_operations(executor, &next.operations)?;
     for operation in &next.operations {
         validate_binding_scope(&executor.db_name, operation)?;
     }

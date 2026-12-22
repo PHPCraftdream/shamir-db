@@ -134,6 +134,8 @@ pub(crate) async fn authorize_scope(
 
     // Only persisted settings are carried by the dump. A read failure is
     // not absence; the ordinary ACL checks below still enforce traversal.
+    // `compiler://` needs no check here: the superuser requirement above
+    // covers it, and its closed mode would deny this plain actor `Read`.
     for (key, path) in [
         ("root_meta", ResourcePath::Root),
         ("fn_namespace_meta", ResourcePath::FunctionNamespace),

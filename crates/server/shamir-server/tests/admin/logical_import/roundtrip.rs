@@ -5,6 +5,8 @@
 use shamir_connect::server::admin::UserDirectory;
 use shamir_db::access::principal64;
 use shamir_db::access::Actor;
+use shamir_db::access::ResourceMeta;
+use shamir_db::access::ResourcePath;
 use shamir_db::engine::repo::BoxRepoFactory;
 use shamir_db::engine::repo::RepoConfig;
 use shamir_db::ShamirDb;
@@ -64,6 +66,8 @@ use shamir_server_security::user_directory::FjallUserDirectory;
 use shamir_sync::replication_seed::LogicalValue;
 use shamir_sync::replication_seed::PortableItem;
 use shamir_sync::replication_seed::RecordItem;
+use shamir_sync::replication_seed::SettingItem;
+use shamir_sync::replication_seed::SettingKey;
 use tokio_util::sync::CancellationToken;
 
 use crate::logical_import::common::artifact_items;
@@ -521,4 +525,78 @@ fn renamed_plain_table_exports_current_name_and_round_trips() {
         artifact_tables(&reexport).contains_key("main/renamed"),
         "the re-export still names the table by its current name"
     );
+}
+
+fn compiler_setting(artifact: &std::path::Path) -> Option<SettingItem> {
+    artifact_items(artifact)
+        .into_iter()
+        .find_map(|item| match item {
+            PortableItem::Database(database) => database
+                .settings
+                .into_iter()
+                .find(|setting| setting.key == SettingKey::CompilerMeta),
+            _ => None,
+        })
+}
+
+/// A changed `compiler://` entry, written the way `chmod`/`chown` write it,
+/// is exported and restored: same mode, and the owner mapped by name.
+#[test]
+fn changed_compiler_acl_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let rt = runtime();
+    let fixture = stage_timeout(&rt, "fixture timed out", build_fixture(&root));
+    stage_timeout(
+        &rt,
+        "chmod compiler timed out",
+        fixture.home.set_resource_meta(
+            &ResourcePath::WasmCompiler,
+            &ResourceMeta {
+                owner: Actor::User(fixture.owner_principal),
+                group: None,
+                mode: 0o750,
+            },
+        ),
+    )
+    .unwrap();
+    drop(fixture.home);
+    let artifact = root.join("dump.mpack");
+    stage_timeout(
+        &rt,
+        "export timed out",
+        export_waiting_for_locks(&root, &export_args("app", &artifact, false)),
+    );
+    let exported = compiler_setting(&artifact).expect("compiler:// is carried");
+
+    let target = root.join("target");
+    stage_timeout(
+        &rt,
+        "import timed out",
+        logical_import::import(import_args(&artifact, &target), CancellationToken::new()),
+    )
+    .unwrap();
+    let minted = FjallUserDirectory::open(target.join("users"))
+        .unwrap()
+        .user_id("owner")
+        .expect("owner identity minted");
+    let meta = stage_timeout(&rt, "read back timed out", async {
+        let home = ShamirDb::init(SystemStoreConfig::Fjall(target.join("shamir_db_meta.redb")))
+            .await
+            .unwrap();
+        home.resource_meta(&ResourcePath::WasmCompiler)
+            .await
+            .unwrap()
+    });
+    assert_eq!(meta.owner, Actor::User(principal64(minted)));
+    assert_eq!(meta.group, None);
+    assert_eq!(meta.mode, 0o750);
+
+    let again = root.join("again.mpack");
+    stage_timeout(
+        &rt,
+        "re-export timed out",
+        export_waiting_for_locks(&target, &export_args("app", &again, false)),
+    );
+    assert_eq!(compiler_setting(&again), Some(exported));
 }

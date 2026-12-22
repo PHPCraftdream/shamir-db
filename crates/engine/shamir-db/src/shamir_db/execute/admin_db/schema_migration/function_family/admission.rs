@@ -38,28 +38,46 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) fn family_batch_op(
     }
 }
 
-/// The operation stores server-global code or compiles source.
-fn introduces_code(operation: &SchemaMigrationOp) -> bool {
+/// Operations a network server admits from a superuser only, inside a migration
+/// as outside it. A WASM check is one too: it compiles up to a whole module.
+/// Drops are absent because they need an HMAC tag, which a migration cannot
+/// carry; bind and unbind act on the fenced database's own tables.
+fn needs_superuser(operation: &SchemaMigrationOp) -> bool {
     match operation {
-        SchemaMigrationOp::CreateFunction(_) | SchemaMigrationOp::CreateValidator(_) => true,
-        SchemaMigrationOp::CheckFunction(op) => op.check_function.source.is_some(),
-        _ => false,
+        SchemaMigrationOp::CreateFunction(_)
+        | SchemaMigrationOp::CheckFunction(_)
+        | SchemaMigrationOp::RenameFunction(_)
+        | SchemaMigrationOp::AlterFunction(_)
+        | SchemaMigrationOp::CreateValidator(_)
+        | SchemaMigrationOp::RenameValidator(_) => true,
+        SchemaMigrationOp::DropFunction(_)
+        | SchemaMigrationOp::DropValidator(_)
+        | SchemaMigrationOp::BindValidator(_)
+        | SchemaMigrationOp::UnbindValidator(_)
+        | SchemaMigrationOp::CreateTable(_)
+        | SchemaMigrationOp::DropTable(_)
+        | SchemaMigrationOp::RenameTable(_)
+        | SchemaMigrationOp::CreateIndex(_)
+        | SchemaMigrationOp::DropIndex(_)
+        | SchemaMigrationOp::RenameIndex(_)
+        | SchemaMigrationOp::SetTableSchema(_)
+        | SchemaMigrationOp::AddSchemaRule(_)
+        | SchemaMigrationOp::RemoveSchemaRule(_) => false,
     }
 }
 
-/// Same authority as outside a migration, where a network server admits
-/// function and validator DDL from a superuser only. Runs before anything is
-/// compiled, written or journaled.
-pub(in crate::shamir_db::execute::admin_db_schema_migration) fn authorize_migration_code(
+/// Refuses a migration with a superuser-only function or validator operation,
+/// before anything is compiled, written or journaled.
+pub(in crate::shamir_db::execute::admin_db_schema_migration) fn authorize_superuser_operations(
     executor: &ShamirAdminExecutor,
     operations: &[SchemaMigrationOp],
 ) -> Result<(), BatchError> {
     if matches!(executor.actor, Actor::System | Actor::Admin(_))
-        || !executor.shamir.migration_code_requires_admin()
+        || !executor.shamir.migration_functions_require_admin()
     {
         return Ok(());
     }
-    match operations.iter().find(|op| introduces_code(op)) {
+    match operations.iter().find(|op| needs_superuser(op)) {
         Some(operation) => Err(coded(
             "permission_denied",
             format!(

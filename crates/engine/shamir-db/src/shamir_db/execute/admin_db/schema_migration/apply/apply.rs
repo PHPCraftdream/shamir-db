@@ -16,7 +16,8 @@
 //! 1. `Manage` on the database (dispatcher, normal `authorize_access` path);
 //! 2. primary-only engine-side check (`node_read_only` flag lowered by the
 //!    server; the server's own follower gate stays the first refusal), then
-//!    superuser for a body that creates code, when a network server asks;
+//!    superuser for function and validator operations, when a network server
+//!    asks;
 //! 3. serving identity == request target;
 //! 4. server-recomputed canonical checksum of the submitted body;
 //! 5. already-applied ordinal: identical id/ordinal/checksum → the stored
@@ -75,7 +76,7 @@ use super::super::super::admin_dispatch::ShamirAdminExecutor;
 use super::super::dictionaries::body_dictionaries;
 use super::super::fence::SchemaMigrationGateGuard;
 use super::super::function_family::admission::{
-    authorize_family_operation, authorize_migration_code, defer_bind, family_batch_op,
+    authorize_family_operation, authorize_superuser_operations, defer_bind, family_batch_op,
     is_function_family, preflight_checks, preflight_dependencies, validate_binding_scope,
 };
 use super::super::function_family::gate::FunctionFamilyGate;
@@ -147,7 +148,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
     }
 
     // (2a) Fresh apply, resume and applied retry alike, before any store access.
-    authorize_migration_code(executor, &request.migration.operations)?;
+    authorize_superuser_operations(executor, &request.migration.operations)?;
 
     let store = executor.shamir.system_store();
     let serving = store

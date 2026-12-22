@@ -2868,6 +2868,9 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 отклоняет **любую строку журнала миграций схемы на всём сервере**, даже вне
 выбранной базы, и сохранённые `fn_namespace_meta`. Офлайн-экспорт может записать
 `fn_namespace_meta`, но неизменённый импортёр пока отклоняет такой дамп.
+Изменённый ACL компилятора `compiler://` (владелец и mode) переносят и live-, и
+офлайн-экспорт, а импорт восстанавливает его; дамп с ним прежний импортёр
+отклоняет.
 Режима data-only нет; импорт только офлайн в новый или пустой каталог,
 без слияния или перезаписи.
 
@@ -3030,11 +3033,11 @@ for a wrong identity. Permissions (design §5.2): all three operations need
 `apply` additionally need `Manage`, and apply still passes every underlying
 operation's normal DDL authorization (that server-side `Manage` separation is
 the server's, not the client's). Server-global code keeps the rule it has
-outside a migration: a migration that creates or replaces a function or a
-validator, or checks source, needs a **superuser**. `plan` and `apply` (fresh,
-resumed or repeated) refuse anyone else with `permission_denied` before
-anything is compiled, written or journaled; a database manager's migrations
-without such operations are unaffected. The journal, fence generation and stored
+outside a migration: a migration that creates, checks, renames or alters a
+function, or creates or renames a validator, needs a **superuser**. `plan` and
+`apply` (fresh, resumed or repeated) refuse anyone else with `permission_denied`
+before anything is compiled, written or journaled; a database manager's
+migrations without such operations are unaffected. The journal, fence generation and stored
 bodies live in the server's durable system catalogue and survive restart;
 `status` and `plan` perform **no migration journal or DDL changes** — they
 are read-only with respect to migrations (the server's own legacy identity

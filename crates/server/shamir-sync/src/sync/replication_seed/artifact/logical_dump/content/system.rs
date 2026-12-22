@@ -26,6 +26,8 @@ pub struct SettingItem {
 pub enum SettingKey {
     RootMeta,
     FunctionNamespaceMeta,
+    /// The `compiler://` ACL; older importers refuse an artifact that has it.
+    CompilerMeta,
 }
 
 /// Portable repository configuration; physical locations and lineage are

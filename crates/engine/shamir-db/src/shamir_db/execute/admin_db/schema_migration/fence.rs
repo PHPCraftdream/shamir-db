@@ -100,13 +100,13 @@ impl ShamirDb {
     /// Network servers call this: a session without superuser rights cannot run
     /// function or validator DDL, so a migration must not let it either. One-way.
     /// Embedded use keeps the ACL checks alone.
-    pub fn require_admin_for_migration_code(&self) {
-        self.migration_code_admin_only
+    pub fn require_admin_for_migration_functions(&self) {
+        self.migration_functions_admin_only
             .store(true, Ordering::Relaxed);
     }
 
-    pub(in crate::shamir_db) fn migration_code_requires_admin(&self) -> bool {
-        self.migration_code_admin_only.load(Ordering::Relaxed)
+    pub(in crate::shamir_db) fn migration_functions_require_admin(&self) -> bool {
+        self.migration_functions_admin_only.load(Ordering::Relaxed)
     }
 
     pub(in crate::shamir_db) fn database_identity_for_fence(

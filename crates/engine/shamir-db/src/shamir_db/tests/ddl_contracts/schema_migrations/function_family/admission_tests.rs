@@ -315,62 +315,66 @@ async fn apply_as_superuser(
     super::super::helpers::reply_value(&response.results[&OpSlot(0)].records[0])
 }
 
-/// A network server: the database manager holds every ACL the code operations
+/// A network server: the database manager holds every ACL these operations
 /// check, and is still refused.
 #[tokio::test]
-async fn a_database_manager_cannot_plan_or_apply_code_on_a_server() {
+async fn a_database_manager_cannot_run_function_operations_on_a_server() {
     let (_dir, db) = persistent_owner_db().await;
-    db.require_admin_for_migration_code();
+    run_op(&db, create_function("greeter")).await.unwrap();
+    run_op(&db, create_validator("row_guard")).await.unwrap();
+    db.require_admin_for_migration_functions();
     let target = identity(&db).await;
     let pristine = history(&db, target).await;
-    let source_check = ddl::check_function()
-        .lang("shamir")
-        .source("@entry scalar five() -> i64 { return 5; }")
-        .build()
-        .unwrap();
+    let function = db.system_store().load_function("greeter").await.unwrap();
+    let validator = db.system_store().load_validator("row_guard").await.unwrap();
     for operation in [
         create_function("denied_fn"),
         create_validator("denied_guard"),
-        source_check,
+        ddl::check_function()
+            .lang("shamir")
+            .source("@entry scalar five() -> i64 { return 5; }")
+            .build()
+            .unwrap(),
+        ddl::check_function().wasm(wasm()).build().unwrap(),
+        ddl::rename_function("greeter", "renamed_fn"),
+        ddl::alter_function("greeter", "never"),
+        ddl::rename_validator("row_guard", "renamed_guard"),
     ] {
-        let migration = body("code", 1, [operation]);
+        let migration = body("functions", 1, [operation]);
         let plan = run_plan(&db, target, &migration)
             .await
-            .expect_err("plan must refuse code");
+            .expect_err("plan must refuse");
         let apply = run_apply(&db, apply_request(target, None, 0, &migration))
             .await
-            .expect_err("apply must refuse code");
+            .expect_err("apply must refuse");
         for error in [plan, apply] {
             assert_eq!(error.code(), Some("permission_denied"), "{error}");
         }
         assert_eq!(history(&db, target).await, pristine);
         assert!(db.schema_migration_gate_generation(DB).is_none());
     }
-    assert!(db
-        .system_store()
-        .load_function("denied_fn")
-        .await
-        .unwrap()
-        .is_none());
-    assert!(db
-        .system_store()
-        .load_validator("denied_guard")
-        .await
-        .unwrap()
-        .is_none());
+    let store = db.system_store();
+    assert_eq!(store.load_function("greeter").await.unwrap(), function);
+    assert_eq!(store.load_validator("row_guard").await.unwrap(), validator);
+    for name in ["denied_fn", "renamed_fn"] {
+        assert!(store.load_function(name).await.unwrap().is_none());
+    }
+    for name in ["denied_guard", "renamed_guard"] {
+        assert!(store.load_validator(name).await.unwrap().is_none());
+    }
 }
 
 #[tokio::test]
-async fn a_migration_without_code_keeps_the_database_managers_rights() {
+async fn a_migration_without_function_operations_keeps_the_database_managers_rights() {
     let (_dir, db) = persistent_owner_db().await;
-    db.require_admin_for_migration_code();
+    db.require_admin_for_migration_functions();
     let target = identity(&db).await;
     let migration = body(
-        "no-code",
+        "tables-only",
         1,
         [
             ddl::create_table("items").repo(REPO).build(),
-            ddl::check_function().wasm(wasm()).build().unwrap(),
+            ddl::create_table("audit").repo(REPO).build(),
         ],
     );
     run_plan(&db, target, &migration).await.expect("plan");
@@ -383,7 +387,7 @@ async fn a_migration_without_code_keeps_the_database_managers_rights() {
 #[tokio::test]
 async fn retrying_an_applied_code_migration_needs_a_superuser() {
     let (_dir, db) = persistent_owner_db().await;
-    db.require_admin_for_migration_code();
+    db.require_admin_for_migration_functions();
     let target = identity(&db).await;
     let migration = body("installed", 1, [create_function("installed_fn")]);
     let request = apply_request(target, None, 0, &migration);
@@ -401,7 +405,7 @@ async fn resuming_an_interrupted_code_migration_needs_a_superuser() {
     let migration = body("interrupted", 1, [create_function("resumed_fn")]);
     journal_prefix(&db, &migration, None, CrashWindow::AfterIntent).await;
     let db = reopen(&dir, db).await;
-    db.require_admin_for_migration_code();
+    db.require_admin_for_migration_functions();
     let target = identity(&db).await;
     let unresolved = history(&db, target).await;
     let request = apply_request(target, None, 1, &migration);

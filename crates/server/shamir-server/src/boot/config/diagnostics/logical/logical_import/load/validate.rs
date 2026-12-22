@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
+use shamir_db::access::{Actor, ResourceMeta};
 use shamir_db::engine::db_instance::logical_export::{LogicalExport, MaintenanceGate};
 use shamir_db::{DbError, ShamirDb};
 use shamir_sync::replication_seed::{
@@ -83,6 +84,8 @@ struct Expected {
     tables: BTreeMap<String, TableExpectation>,
     owners: BTreeMap<String, u64>,
     root_meta_owner: Option<u64>,
+    /// Owner and mode of the restored `compiler://` ACL.
+    compiler: Option<(Actor, u16)>,
 }
 
 #[derive(Clone)]
@@ -121,6 +124,10 @@ impl Expected {
                 LogicalValue::Str(name) => owners.get(name).copied(),
                 _ => None,
             });
+        let compiler = pf.compiler_acl.as_ref().map(|acl| {
+            let owner = owner_of(&acl.owner).map_or(Actor::System, Actor::from_owner_id);
+            (owner, acl.mode)
+        });
         Self {
             db_name: db_name.to_owned(),
             database_owner: owner_of(&pf.database.owner),
@@ -128,6 +135,7 @@ impl Expected {
             tables,
             owners,
             root_meta_owner,
+            compiler,
         }
     }
 
@@ -185,6 +193,7 @@ async fn check_definitions(
 ) -> Result<(), LogicalImportError> {
     let mut seen_repos = BTreeSet::new();
     let mut seen_tables = BTreeSet::new();
+    let mut compiler = None;
     for family in ["databases", "repositories", "tables", "settings"] {
         let mut rows = reader.catalogue_rows(family).await?;
         while let Some(page) = rows.next_page().await? {
@@ -237,6 +246,12 @@ async fn check_definitions(
                         seen_tables.insert(key);
                     }
                     _ => {
+                        if text(&row, "key")? == "wasm_compiler_meta" {
+                            compiler = row.get("value").map(|value| {
+                                let meta = ResourceMeta::from_record(value);
+                                (meta.owner, meta.mode)
+                            });
+                        }
                         if text(&row, "key")? == "root_meta"
                             && row_owner(&row) != expected.root_meta_owner
                         {
@@ -248,6 +263,11 @@ async fn check_definitions(
                 }
             }
         }
+    }
+    if compiler != expected.compiler {
+        return Err(mismatch(
+            "compiler:// ACL does not match the artifact".into(),
+        ));
     }
     if seen_repos.len() != expected.repos.len()
         || seen_tables.len() != expected.tables.len()

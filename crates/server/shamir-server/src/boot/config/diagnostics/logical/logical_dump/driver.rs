@@ -15,7 +15,7 @@ use shamir_sync::replication_seed::{
     preflight_artifact_size, verify_dump, DatabaseItem, DumpReport, DumpScope, DumpWriter,
     Durability, EncryptionMode, LogicalDumpHeader, LogicalValue, MaintenanceOpen, PortableItem,
     RecordItem, RepositoryEngine, RepositoryItem, RepositoryVersion, SectionInventory, SectionKind,
-    SettingItem, SettingKey, TableItem,
+    SettingKey, TableItem,
 };
 use shamir_types::types::value::QueryValue;
 use tokio_util::sync::CancellationToken;
@@ -385,31 +385,11 @@ pub(crate) async fn write_live_export(ctx: LiveExport<'_>) -> Result<DumpReport>
                             ));
                         }
                         "fn_namespace_meta" => SettingKey::FunctionNamespaceMeta,
+                        "wasm_compiler_meta" => SettingKey::CompilerMeta,
                         _ => return Err(unsupported("unsupported exported setting")),
                     };
-                    fields(&row, &["key", "value"], "setting")?;
-                    let value = row
-                        .get("value")
-                        .ok_or_else(|| anyhow!("missing setting value"))?;
-                    fields(value, &["owner", "group", "mode"], "setting ACL")?;
-                    let (owner, group, mode) =
-                        security.meta(value, resource(&args.db, None, None, Some(key)))?;
-                    // Logical names replace numeric identity IDs even inside settings.
-                    let value = LogicalValue::Map(vec![
-                        (
-                            "owner".into(),
-                            owner.map(LogicalValue::Str).unwrap_or(LogicalValue::Null),
-                        ),
-                        (
-                            "group".into(),
-                            group.map(LogicalValue::Str).unwrap_or(LogicalValue::Null),
-                        ),
-                        ("mode".into(), LogicalValue::Int(i64::from(mode))),
-                    ]);
-                    if settings
-                        .insert(key.to_owned(), SettingItem { key: kind, value })
-                        .is_some()
-                    {
+                    let item = security.setting(&args.db, key, kind, &row)?;
+                    if settings.insert(key.to_owned(), item).is_some() {
                         bail!("duplicate setting");
                     }
                     continue;

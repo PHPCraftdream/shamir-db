@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, bail, Result};
 use shamir_server_security::user_directory::FjallUserDirectory;
 use shamir_sync::replication_seed::{
-    AclItem, IdentityItem, IdentityKind, LogicalValue, ResourceRef,
+    AclItem, IdentityItem, IdentityKind, LogicalValue, ResourceRef, SettingItem, SettingKey,
 };
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
@@ -36,6 +36,37 @@ impl Projection {
             identities: BTreeMap::new(),
             acls: BTreeMap::new(),
         }
+    }
+
+    /// One allowlisted ACL setting row as its portable item; identity ids
+    /// become logical names.
+    pub(super) fn setting(
+        &mut self,
+        db: &str,
+        key: &str,
+        kind: SettingKey,
+        row: &QueryValue,
+    ) -> Result<SettingItem> {
+        fields(row, &["key", "value"], "setting")?;
+        let value = row
+            .get("value")
+            .ok_or_else(|| anyhow!("missing setting value"))?;
+        // `chmod compiler://` stores the entry with its own `key` member.
+        let members: &[&str] = match kind {
+            SettingKey::CompilerMeta => &["key", "owner", "group", "mode"],
+            SettingKey::RootMeta | SettingKey::FunctionNamespaceMeta => &["owner", "group", "mode"],
+        };
+        fields(value, members, "setting ACL")?;
+        let (owner, group, mode) = self.meta(value, resource(db, None, None, Some(key)))?;
+        let logical = |name: Option<String>| name.map_or(LogicalValue::Null, LogicalValue::Str);
+        Ok(SettingItem {
+            key: kind,
+            value: LogicalValue::Map(vec![
+                ("owner".into(), logical(owner)),
+                ("group".into(), logical(group)),
+                ("mode".into(), LogicalValue::Int(i64::from(mode))),
+            ]),
+        })
     }
 
     pub(super) fn meta(

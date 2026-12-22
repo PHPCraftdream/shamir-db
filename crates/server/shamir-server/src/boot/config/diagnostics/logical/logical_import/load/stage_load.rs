@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
-use shamir_db::access::{principal64, Actor};
+use shamir_db::access::{principal64, Actor, ResourceMeta, ResourcePath};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::InternerManager;
 use shamir_db::storage::storage_membuffer::MemBufferConfig;
@@ -108,6 +108,16 @@ pub(crate) async fn run(
     for item in pf.tables.values() {
         let owner = actor_for(item.owner.as_deref(), &user_ids)?;
         create_table(&home, &db_name, item, owner).await?;
+    }
+    if let Some(acl) = &pf.compiler_acl {
+        let meta = ResourceMeta {
+            owner: actor_for(acl.owner.as_deref(), &user_ids)?,
+            group: None,
+            mode: acl.mode,
+        };
+        home.set_resource_meta(&ResourcePath::WasmCompiler, &meta)
+            .await
+            .map_err(|e| load(format!("cannot restore the compiler:// ACL: {e}")))?;
     }
     phase(
         "definitions",
