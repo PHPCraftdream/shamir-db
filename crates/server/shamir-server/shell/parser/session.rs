@@ -210,10 +210,12 @@ pub(super) fn password_input(shell: &ShellArgs, mode: Mode) -> Result<PasswordIn
 }
 
 /// The current and the new password.
+type PasswordPair = (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>);
+
 pub(super) fn read_password_change(
     input: PasswordInput,
     ctx: &mut Ctx<'_>,
-) -> Result<(Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>), ShellError> {
+) -> Result<PasswordPair, ShellError> {
     match input {
         PasswordInput::Stdin => {
             let mut line = || {
