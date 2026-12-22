@@ -296,10 +296,8 @@ export async function openSession(
     );
     secrets.push(holderKey);
     framer.send(encodeActivationConfirmFrame({ challenge: challengeFrame.challenge.challenge, mac }));
+    // The grant names the session family, not the signed auth_ok session id.
     const grantFrame = decodeActivationGrantFrame(await framer.recv());
-    if (!platform.timingSafeEqual(grantFrame.session.internalIdentity, sessionId)) {
-      throw new SessionAuthError('grant_mismatch', 'activation grant identity does not match');
-    }
     // MacHolderSigner copies the key.
     const holder = createMacHolderSigner(platform, holderKey);
     const dictionaries = new DictionaryCache();

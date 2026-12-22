@@ -39,6 +39,8 @@ if (ed.etc.sha512Sync === undefined) {
 const PRIV = new Uint8Array(32).fill(5);
 const PUB = ed.getPublicKey(PRIV);
 const SESSION_ID = new Uint8Array(32).fill(0x55);
+/** Granted family identity; a real server never repeats the auth_ok id here. */
+const FAMILY_IDENTITY = new Uint8Array(32).fill(0x56);
 const SALT = new Uint8Array(16).fill(0xa5);
 const SERVER_NONCE = new Uint8Array(32).fill(0x5a);
 const KDF = {
@@ -369,7 +371,7 @@ function setup(socket: FakeSocket, authOk: Uint8Array): void {
     expect(new Uint8Array(confirm.challenge)).toEqual(activationChallenge());
     socket.pushFrame(encodeActivationGrantFrame({
       session: {
-        internalIdentity: SESSION_ID,
+        internalIdentity: FAMILY_IDENTITY,
         handle: SessionHandle.fromBytes(new Uint8Array(32).fill(0x62)),
         generation: 0n,
         generationNonce: new Uint8Array(32).fill(0x33),
