@@ -111,8 +111,34 @@ describe('NumericSession', () => {
     });
     expect(response.results['u'].records).toEqual([{ users: [{ name: 'a', principal64: 5 }] }]);
     expect(response.results['g'].records).toEqual([
-      { table: 't', repo: 'main', schema_version: 2, schema: [{ path: ['age'], type: 'int', min: 0 }] },
+      { get_table_schema: 't', repo: 'main', schema_version: 2, schema: [{ path: ['age'], type: 'int', min: 0 }] },
     ]);
+  });
+
+  it('names the table of a typed reply after its op', async () => {
+    const session = new NumericSession(new DictionaryCache(), fakeServer(['age']));
+    const buffer = (op_kind: string) => ({
+      records: [{ typedReply: 20, config: { max_entries: 5n }, op_kind, table: 't', repo: 'main' }],
+    });
+    const response = await run(session, execute({
+      set: { set_buffer_config: 't', repo: 'main', config: {} },
+      alter: { alter_buffer_config: 't', repo: 'main', patch: {} },
+      get: { get_buffer_config: 't', repo: 'main' },
+      about: { describe_table: 't', repo: 'main' },
+      indexes: { list: 'indexes', table: 't', repo: 'main' },
+    }), {
+      set: buffer('set'),
+      alter: buffer('alter'),
+      get: buffer('get'),
+      about: { records: [{ typedReply: 25, table: 't', repo: 'main' }] },
+      indexes: { records: [{ typedReply: 13, target: 3, indexes: [] }] },
+    });
+    const config = { max_entries: 5 };
+    expect(response.results['set'].records).toEqual([{ set_buffer_config: 't', repo: 'main', config }]);
+    expect(response.results['alter'].records).toEqual([{ alter_buffer_config: 't', repo: 'main', config }]);
+    expect(response.results['get'].records).toEqual([{ table: 't', repo: 'main', config }]);
+    expect(response.results['about'].records).toEqual([{ describe_table: 't', repo: 'main' }]);
+    expect(response.results['indexes'].records).toEqual([{ indexes: [], table: 't', repo: 'main' }]);
   });
 
   it('turns a sub-batch value into aliased results', async () => {

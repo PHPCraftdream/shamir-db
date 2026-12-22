@@ -70,10 +70,11 @@ module.exports = async function ({ client, fixtures, test, assertThrows, assert 
   });
 
   test('isRetryableCode matches the wrapper retryable table', () => {
-    for (const code of ['timeout', 'lock_timeout', 'tx_conflict', 'read_only_replica']) {
+    for (const code of ['lock_timeout', 'tx_conflict', 'read_only_replica']) {
       assert(isRetryableCode(code) === true, `${code} must be retryable`);
     }
-    for (const code of ['unknown_db', 'validation', 'permission_denied', 'not_found', 'user_exists']) {
+    // A server `timeout` leaves a write's outcome unknown: not a blind retry.
+    for (const code of ['timeout', 'unknown_db', 'validation', 'permission_denied', 'not_found', 'user_exists']) {
       assert(isRetryableCode(code) === false, `${code} must be non-retryable`);
     }
   });

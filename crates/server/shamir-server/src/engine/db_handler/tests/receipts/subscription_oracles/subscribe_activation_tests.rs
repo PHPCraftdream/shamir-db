@@ -194,6 +194,34 @@ async fn subscribe_to_unknown_table_is_refused_through_handler() {
 }
 
 #[tokio::test]
+async fn subscribe_in_a_missing_database_is_refused_as_unknown_db() {
+    let Fixture {
+        conn,
+        session,
+        handler,
+        ..
+    } = fixture().await;
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.subscribe("s", Subscribe::table("users").build());
+    let request = DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: "missing_db".into(),
+        batch: batch.build(),
+    };
+    let encoded = wire_encode(&request).expect("encode request");
+    let bytes = handler
+        .handle(&session, &encoded, &conn)
+        .await
+        .expect("handle request");
+    let response: DbResponse = wire_decode(&bytes).expect("decode response");
+    assert!(
+        matches!(&response, DbResponse::Error { fault } if fault.code == WireFaultCode::UnknownDb),
+        "got {response:?}"
+    );
+}
+
+#[tokio::test]
 async fn unsubscribe_unknown_id_echoes_the_grant_through_handler() {
     let Fixture {
         registry,

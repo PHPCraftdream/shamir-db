@@ -112,7 +112,8 @@ module.exports = async function ({ client, fixtures, test, assert, assertEq, ass
       assertEq(grant.sourcesCount, 1);
       assertEq(typeof grant.sub, 'number', 'granted sub id is a safe number');
       assert(grant.error === undefined, 'granted alias carries no error text');
-      assertEq(resp.results.rd.records.length, 2, 'independent read unaffected');
+      // The two seeded users and the one `return_all=false` upserted.
+      assertEq(resp.results.rd.records.length, 3, 'independent read unaffected');
       subId = grant.sub;
 
       const off = await client.execute(
