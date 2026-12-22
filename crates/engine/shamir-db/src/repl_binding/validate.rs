@@ -297,7 +297,7 @@ impl ShamirDb {
         let publications = self.system_store().publications_table().await?;
         for row in read_catalogue_rows(&publications, "publications").await? {
             let (name, scopes) = decode_row::<Vec<ReplScope>>(&row, "publication", "scopes")?;
-            if scopes.iter().any(|scope| names(scope)) {
+            if scopes.iter().any(&names) {
                 holders.push(format!("publication '{name}'"));
             }
         }

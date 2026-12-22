@@ -27,6 +27,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   while a publication or replication profile names the table. The refusal names
   the holder only to a caller with `List` on the root.
 - A schema migration and an online backup exclude each other for the whole run.
+  `create_index`, `drop_index` and `rename_index` are refused with `tx_conflict`
+  while a backup runs.
 
 ### Foreign keys outside `main`
 - Fixed: the foreign key of a table in another repository looked for its parent
