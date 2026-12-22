@@ -16,7 +16,6 @@ use shamir_db::{ShutdownReport, ShutdownWaitStage};
 use shamir_sync::durability::tx::tx_registry::{ReaperTask, TxRegistry};
 
 use shamir_connect::server::audit_chain::{AuditChain, AuditChainWriter};
-use shamir_connect::server::durable_counters::FjallConsumedCounters;
 use shamir_connect::server::lockout::InMemoryLockoutStore;
 use shamir_connect::server::rate_limit::InMemoryRateLimiter;
 
@@ -102,7 +101,6 @@ pub(super) struct RollbackDrops {
     pub(super) online_export: Option<Arc<OnlineExport>>,
     pub(super) meta: Arc<ServerMetaStore>,
     pub(super) user_dir: Arc<FjallUserDirectory>,
-    pub(super) counters: Arc<FjallConsumedCounters>,
     pub(super) lockout: Arc<InMemoryLockoutStore>,
     pub(super) rate_limit: Arc<InMemoryRateLimiter>,
 }
@@ -121,7 +119,6 @@ impl Drop for RollbackDrops {
             &self.online_export,
             &self.meta,
             &self.user_dir,
-            &self.counters,
             &self.lockout,
             &self.rate_limit,
         );

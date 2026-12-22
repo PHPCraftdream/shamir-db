@@ -58,6 +58,9 @@ pub(crate) struct ActivationRequest<'a> {
     pub db_name: &'a str,
     pub batch: &'a BatchRequest,
     pub actor: Actor,
+    /// Session-liveness probe: when set, each spawned bridge dies with its
+    /// session (checked before every push).
+    pub liveness: Option<crate::subscriptions::bridge::BridgeLiveness>,
 }
 
 /// Outcome of [`activate_subscriptions`] for one request: the request's
@@ -236,6 +239,7 @@ pub(crate) async fn activate_subscriptions(
         db_name,
         batch,
         actor,
+        liveness,
     } = request;
     let Some(push) = conn.push.as_ref() else {
         return no_op(); // No push channel — can't activate subscriptions.
@@ -336,6 +340,7 @@ pub(crate) async fn activate_subscriptions(
                         initial: op.initial,
                         query_limits: batch.limits.clone(),
                         registry: Arc::clone(&registry),
+                        liveness: liveness.clone(),
                     },
                     Arc::clone(&request_activation_gate),
                 ));
@@ -571,6 +576,7 @@ pub(crate) fn activation_request<'a>(
     db_name: &'a str,
     batch: &'a BatchRequest,
     actor: Actor,
+    liveness: Option<crate::subscriptions::bridge::BridgeLiveness>,
 ) -> ActivationRequest<'a> {
     ActivationRequest {
         conn,
@@ -578,6 +584,7 @@ pub(crate) fn activation_request<'a>(
         db_name,
         batch,
         actor,
+        liveness,
     }
 }
 

@@ -104,6 +104,20 @@ fn backup_unclean_server_restore_certifies_before_serving_pull() {
     let restored = restore::restore(&snapshot.dest_dir, data.path(), false).unwrap();
     assert!(restored.files_restored > 0);
     assert!(restored.pre_restore_backup.unwrap().exists());
+    // The restore quarantined every restored credential; release the
+    // bootstrap admin account (offline path) before booting.
+    let release = shamir_server::quarantine_release::run(
+        data.path(),
+        &shamir_server::quarantine_release::QuarantineReleaseArgs {
+            user: "admin".to_string(),
+            actor: "test-operator".to_string(),
+        },
+    )
+    .expect("release restored credential quarantine");
+    assert!(
+        release.released,
+        "the restore must have quarantined the account"
+    );
 
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {

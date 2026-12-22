@@ -132,6 +132,7 @@ async fn hold_granted_activation(
             db_name: "test_db",
             batch: &batch,
             actor: Actor::System,
+            liveness: None,
         },
         &mut response,
     )

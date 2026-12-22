@@ -1,11 +1,13 @@
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
 use shamir_collections::TFxMap;
 use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::server::conn_services::PushSink;
+use shamir_connect::server::session::SessionStore;
 use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::engine::table::InternerReadView;
 use shamir_db::shamir_db::ChangelogDeliveryGate;
@@ -130,6 +132,42 @@ impl RequestActivationGate {
     }
 }
 
+/// Session-liveness probe the bridge checks before every push: once the
+/// session row is gone from the SessionStore the subscription ends.
+#[derive(Clone)]
+pub(crate) struct BridgeLiveness {
+    session_store: Arc<SessionStore>,
+    session_id: [u8; 32],
+}
+
+/// Poll interval of the session-liveness probe that ends a bridge.
+const LIVENESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+impl BridgeLiveness {
+    pub(crate) fn new(session_store: Arc<SessionStore>, session_id: [u8; 32]) -> Self {
+        Self {
+            session_store,
+            session_id,
+        }
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        self.session_store.lookup(&self.session_id).is_some()
+    }
+}
+
+/// Resolves once the bridge's session is no longer live; an absent probe
+/// never resolves.
+async fn wait_for_session_end(liveness: &Option<BridgeLiveness>) {
+    let Some(liveness) = liveness else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    while liveness.is_live() {
+        tokio::time::sleep(LIVENESS_POLL_INTERVAL).await;
+    }
+}
+
 pub(crate) struct BridgeTask {
     pub(crate) sub_id: u64,
     pub(crate) db: Arc<ShamirDb>,
@@ -142,6 +180,7 @@ pub(crate) struct BridgeTask {
     pub(crate) initial: bool,
     pub(crate) query_limits: BatchLimits,
     pub(crate) registry: Arc<SubscriptionRegistry>,
+    pub(crate) liveness: Option<BridgeLiveness>,
 }
 
 #[cfg(test)]
@@ -172,6 +211,7 @@ pub(crate) async fn bridge_task(
             initial,
             query_limits,
             registry,
+            liveness: None,
         },
         None,
     )
@@ -198,6 +238,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
         initial,
         query_limits,
         registry,
+        liveness,
     } = task;
     // Release this subscription's registry slot on EVERY exit path. Bound
     // before any `.await` so cancellation-unwind fires its `Drop` too.
@@ -374,6 +415,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                 name: &db_name,
             };
             let deliver_event = |ri: usize, event: shamir_tx::ChangelogEvent| {
+                let liveness = liveness.clone();
                 let repo = &repos[ri];
                 let gate = &delivery_gates[ri];
                 let targets = &targets;
@@ -387,6 +429,15 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                 let push = &push;
                 let seq = &seq;
                 async move {
+                    if let Some(liveness) = liveness.as_ref() {
+                        if !liveness.is_live() {
+                            tracing::info!(
+                                sub_id,
+                                "subscription closed: session is no longer live"
+                            );
+                            return false;
+                        }
+                    }
                     tracing::debug!(
                         repo = %repo,
                         commit_version = event.commit_version,
@@ -761,6 +812,9 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                                 return;
                                             }
                                         };
+                                        if liveness.as_ref().is_some_and(|l| !l.is_live()) {
+                                            return;
+                                        }
                                         if delivery_gates[ri].closed_now() {
                                             return;
                                         }
@@ -834,9 +888,11 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
             }
         };
         let first_closed = wait_for_closed(&terminal_gates);
+        let session_end = wait_for_session_end(&liveness);
         tokio::select! {
             biased;
             _ = first_closed => (),
+            _ = session_end => (),
             () = bridge_work => (),
         }
     };

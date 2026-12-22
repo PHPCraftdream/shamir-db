@@ -72,6 +72,7 @@ fn make_config(temp: &TempDir, max_conns: usize) -> Config {
             auth_init_rate_per_second: 1000,
             enable_experimental_migration_api: false,
             export_root: None,
+            rest_listener: None,
         },
         audit: Default::default(),
         observability: shamir_server::config::ObservabilityConfig {

@@ -15,7 +15,6 @@ use shamir_connect::server::config::ServerSecrets;
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_connect::server::lockout::InMemoryLockoutStore;
 use shamir_connect::server::rate_limit::InMemoryRateLimiter;
-use shamir_connect::server::resume::ResumeConfig;
 use shamir_connect::server::rotation::ServerIdentityState;
 use shamir_connect::server::session::SessionStore;
 
@@ -58,6 +57,11 @@ use super::accept_loops::{
     accept_loop_ws_native, WsAcceptParams,
 };
 use super::helpers::{browser_origin_policy_from, build_ctx, kdf_from_config, AcceptPath};
+use super::http::{RestDispatcherImpl, RestSessionVerifierImpl};
+
+/// Session audience for all listeners (stream frames carry no per-listener
+/// audience; the process-wide constant matches the client side).
+pub(super) const STREAM_AUDIENCE: &str = "shamir-db";
 
 /// Everything a listener needs to build its per-connection context, borrowed
 /// from the launcher's locals.
@@ -67,12 +71,13 @@ pub(super) struct ListenerEnv<'a> {
     pub(super) secrets: &'a Arc<ServerSecrets>,
     pub(super) kdf: KdfParams,
     pub(super) session_store: &'a Arc<SessionStore>,
+    pub(super) family_store: &'a Arc<shamir_connect::server::family::store::SessionFamilyStore>,
+    pub(super) rest_nonces: &'a Arc<shamir_connect::server::rest_nonce::store::RestNonceStore>,
     pub(super) user_dir: &'a Arc<FjallUserDirectory>,
     pub(super) lockout: &'a Arc<InMemoryLockoutStore>,
     pub(super) rate_limit: &'a Arc<InMemoryRateLimiter>,
     pub(super) argon2_sem: &'a Arc<Argon2Semaphore>,
     pub(super) audit_writer: &'a Arc<AuditChainWriter>,
-    pub(super) resume_config: &'a Arc<ResumeConfig>,
     pub(super) handler: &'a Arc<dyn RequestHandler>,
     pub(super) meta: &'a Arc<ServerMetaStore>,
     pub(super) handler_concrete: &'a Arc<ShamirDbHandler>,
@@ -98,6 +103,22 @@ impl ListenerEnv<'_> {
         // Connection-level security knobs from config (slow-loris timeout, etc.)
         let auth_init_timeout =
             Duration::from_millis(self.config.security.connection.auth_init_timeout_ms);
+        let session = crate::connection::SessionSettings {
+            family_store: Arc::clone(self.family_store),
+            audience: STREAM_AUDIENCE.to_owned(),
+            canonical_authority: l.addr.clone(),
+            origin: if transport_kind == TransportKind::WebSocket
+                && binding_mode == BindingMode::TlsNoExport
+            {
+                l.browser_origin_allowlist.first().cloned()
+            } else {
+                None
+            },
+            listener_profile: shamir_connect::frames::session::listener_profile_name(
+                transport_kind,
+            )
+            .to_owned(),
+        };
         build_ctx(
             self.identity,
             self.secrets,
@@ -108,7 +129,7 @@ impl ListenerEnv<'_> {
             self.rate_limit.clone(),
             self.argon2_sem,
             self.audit_writer,
-            self.resume_config,
+            session,
             self.handler,
             binding_mode,
             transport_kind,
@@ -156,6 +177,7 @@ pub(super) async fn spawn_listeners(
              identity, the X.509 chain is informational only",
         );
     }
+    let tls_base = Arc::clone(&tls_server);
     let tls_acceptor = TlsAcceptor::from(tls_server);
 
     // 10. Spawn accept loops. They share the root `shutdown_token`
@@ -345,6 +367,55 @@ pub(super) async fn spawn_listeners(
                 }
             };
             bound_addrs.push(Some(local_addr));
+        }
+
+        if let Some(rest) = config.security.rest_listener.as_ref().filter(|r| r.enabled) {
+            let rest_addr: SocketAddr = rest.addr.parse().map_err(|e| {
+                BootError::Bind(format!(
+                    "rest_listener.addr {} is not a SocketAddr: {e}",
+                    rest.addr
+                ))
+            })?;
+            let rest_config = shamir_transport_http::RestServerConfig::new(rest.authority.clone())
+                .map_err(|_| {
+                    BootError::Bind("rest_listener.authority is not canonical".to_string())
+                })?;
+            let listener = tokio::net::TcpListener::bind(rest_addr)
+                .await
+                .map_err(|e| BootError::Bind(format!("rest {rest_addr}: {e}")))?;
+            tracing::info!(
+                local_addr = ?listener.local_addr().ok(),
+                authority = %rest_config.authority(),
+                "REST listener bound"
+            );
+            let verifier: Arc<dyn shamir_transport_http::RestSessionVerifier> = Arc::new(
+                RestSessionVerifierImpl::new(
+                    Arc::clone(env.family_store),
+                    Arc::clone(env.rest_nonces),
+                    Arc::clone(env.user_dir),
+                    rest_config.authority().to_owned(),
+                    rest_config.audience().to_owned(),
+                ),
+            );
+            let dispatcher: Arc<dyn shamir_transport_http::RestDispatcher> = Arc::new(
+                RestDispatcherImpl::new(Arc::clone(env.handler), Arc::clone(env.user_dir)),
+            );
+            let rest_config = Arc::new(rest_config);
+            let token = shutdown_token.clone();
+            listener_tasks.push(spawn_settled(async move {
+                if let Err(error) = shamir_transport_http::serve(
+                    listener,
+                    tls_base,
+                    rest_config,
+                    verifier,
+                    dispatcher,
+                    token,
+                )
+                .await
+                {
+                    tracing::error!(%error, "REST listener terminated");
+                }
+            }));
         }
 
         Ok::<(), BootError>(())

@@ -11,7 +11,6 @@ use shamir_connect::server::lockout::{
     InMemoryLockoutStore, LockoutSnapshotSink, PairDropReason, PairStoreObserver,
 };
 use shamir_connect::server::rate_limit::{InMemoryRateLimiter, RateLimitSnapshotSink};
-use shamir_connect::server::resume::ResumeConfig;
 use shamir_connect::server::session::SessionStore;
 
 use shamir_tunables::runtime::RuntimeTunables;
@@ -178,7 +177,6 @@ impl ServerLauncher {
             meta,
             backup,
             user_dir,
-            counters,
             audit_appender,
             audit_chain,
             kdf_for_bootstrap,
@@ -238,6 +236,10 @@ impl ServerLauncher {
         let argon2_sem = Arc::new(Argon2Semaphore::with_capacity(config.argon2_concurrent_max));
         let derivation_gate = Arc::new(ScramDerivationGate::new(Arc::clone(&argon2_sem)));
         let session_store = Arc::new(SessionStore::new());
+        let family_store =
+            Arc::new(shamir_connect::server::family::store::SessionFamilyStore::new());
+        let rest_nonces =
+            Arc::new(shamir_connect::server::rest_nonce::store::RestNonceStore::new());
 
         // Spawn the periodic meta-snapshot task. One 60s tick persists
         // BOTH the lockout store and the rate-limiter buckets. Errors are
@@ -504,6 +506,7 @@ impl ServerLauncher {
         })
         .with_byte_budget(byte_budget.clone())
         .with_session_store(session_store.clone())
+        .with_session_family_store(family_store.clone())
         .with_node_mode(node_mode)
         .with_operator_boot(
             started_at,
@@ -559,22 +562,7 @@ impl ServerLauncher {
             None => supervisor_builder,
         });
 
-        // 6. ResumeConfig.
-        let (current_key, previous_key) = meta.ticket_keys().map_err(|e| {
-            LaunchFailure::after_lock(
-                BootError::ServerMeta(e.to_string()),
-                &config.data_dir,
-                &mut data_dir_lock,
-            )
-        })?;
-        let resume_config = Arc::new(ResumeConfig::new(
-            current_key,
-            previous_key,
-            true,  // allow_browser_ticket_upgrade
-            false, // disable_plain_ticket_upgrade
-        ));
-
-        // 7. Identity material.
+        // 6. Identity material.
         let identity = Arc::new(meta.identity_state().map_err(|e| {
             LaunchFailure::after_lock(
                 BootError::ServerMeta(e.to_string()),
@@ -608,10 +596,9 @@ impl ServerLauncher {
             shutdown_token.clone(),
         ));
 
-        // 8. Scheduler.
+        // 7. Scheduler.
         let scheduler = Scheduler::spawn_with_maintenance(
             SchedulerInputs {
-                counters: counters.clone(),
                 lockout: lockout.clone(),
                 rate_limit: rate_limit.clone(),
                 session_store: session_store.clone(),
@@ -625,7 +612,7 @@ impl ServerLauncher {
             maintenance_gate.clone(),
         );
 
-        // 9-10. TLS material, then bind every listener and spawn its accept
+        // 8-9. TLS material, then bind every listener and spawn its accept
         //       loop. They share the root `shutdown_token` created at the top
         //       of `launch()` — `shutdown()` cancels it once and every accept
         //       loop observes the cancel on its next `select!` poll.
@@ -646,7 +633,8 @@ impl ServerLauncher {
                 rate_limit: &rate_limit,
                 argon2_sem: &argon2_sem,
                 audit_writer: &audit_writer,
-                resume_config: &resume_config,
+                family_store: &family_store,
+                rest_nonces: &rest_nonces,
                 handler: &handler,
                 meta: &meta,
                 handler_concrete: &handler_concrete,
@@ -686,7 +674,6 @@ impl ServerLauncher {
                         online_export,
                         meta,
                         user_dir,
-                        counters,
                         lockout,
                         rate_limit,
                     },
@@ -704,7 +691,7 @@ impl ServerLauncher {
                 });
             }
         };
-        // 11. Optional observability HTTP server. Spawned LAST so its
+        // 10. Optional observability HTTP server. Spawned LAST so its
         //     `/readyz` flips to 200 only after every listener is bound.
         #[cfg(test)]
         crate::server::fire_pre_observability_registry_probe(&tx_registry_for_rollback).await;
@@ -813,7 +800,6 @@ impl ServerLauncher {
                         online_export,
                         meta,
                         user_dir,
-                        counters,
                         lockout,
                         rate_limit,
                     },

@@ -1,5 +1,7 @@
 //! Admitted batch dispatch, activity tracking, and response budgeting.
 
+use std::sync::Arc;
+
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::Session;
 
@@ -650,10 +652,25 @@ impl ShamirDbHandler {
                                 );
                             }
                             subpre::fill_subscribe_placeholders(&batch, &mut response);
+                            // The bridges of this request die with the session:
+                            // a revoked/kicked session stops its pushes.
+                            let liveness = self.session_store.as_ref().map(|store| {
+                                crate::subscriptions::bridge::BridgeLiveness::new(
+                                    Arc::clone(store),
+                                    ctx.session.session_id,
+                                )
+                            });
                             // Boxed: keeps the (large) activation future off the
                             // worker stack of the debug request path.
                             let activation = Box::pin(activate_subscriptions(
-                                activation_request(conn, &self.db, db_name, &batch, actor.clone()),
+                                activation_request(
+                                    conn,
+                                    &self.db,
+                                    db_name,
+                                    &batch,
+                                    actor.clone(),
+                                    liveness,
+                                ),
                                 &mut response,
                             ))
                             .await;
