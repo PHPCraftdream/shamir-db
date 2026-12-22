@@ -253,7 +253,9 @@ impl RestSession {
     }
 
     /// Run a stateless batch over REST. Field names are lowered to ids by the
-    /// caller, as for [`Client::execute`].
+    /// caller and the rows come back under ids, as for [`Client::execute`];
+    /// [`Client::prepare_named`] and [`Client::name_response`] put names around
+    /// this call.
     pub async fn execute(
         &self,
         client: &Client,

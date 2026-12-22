@@ -8,7 +8,12 @@ import { describe, expect, it } from 'vitest';
 
 import { RestSession, type RestSessionHost } from '../session.js';
 import type { RestFetch } from '../client.js';
+import { RequestChannel, type ChannelSession } from '../../../client/api/channel.js';
+import type { SubscriptionRouter } from '../../../client/subscription-router.js';
 import { MacHolderSigner } from '../../../../session-wire/credential.js';
+import { DictionaryCache } from '../../../support/dictionary/dictionary-cache.js';
+import { encodeDbResponse } from '../../../support/wire-dict/root/response.js';
+import type { WsFramer } from '../../framing.js';
 import type { Platform } from '../../../support/platform.js';
 import {
   RestConfigError,
@@ -61,6 +66,36 @@ function replying(sent: Array<Record<string, string> | undefined>): RestFetch {
     return { status: 200, arrayBuffer: async () => new Uint8Array([9]).buffer };
   };
 }
+
+describe('a batch carried over REST', () => {
+  it('has its results under the aliases of the request', async () => {
+    const framer = {
+      recv: () => new Promise<Uint8Array>(() => {}),
+      send: () => {},
+      close: async () => {},
+    } as unknown as WsFramer;
+    const channel = new RequestChannel(
+      PLATFORM,
+      framer,
+      {} as ChannelSession,
+      {} as SubscriptionRouter,
+      new DictionaryCache(),
+      0,
+      async () => { throw new Error('no dictionary work expected'); },
+      () => {},
+    );
+    const reply = await channel.carry(
+      { op: 'execute', query_version: 1, db: 'app', batch: { id: 'mine', queries: { read: { from: 'users' } } } },
+      async () => encodeDbResponse({
+        kind: 'batch',
+        response: { id: 0, results: { 0: { records: [] } }, execution_plan: [], execution_time_us: 0 },
+      } as never),
+    );
+    const response = reply['response'] as { id: unknown; results: Record<string, unknown> };
+    expect(response.id).toBe('mine');
+    expect(Object.keys(response.results)).toEqual(['read']);
+  });
+});
 
 describe('RestSession', () => {
   it('takes a fresh nonce for every request', async () => {

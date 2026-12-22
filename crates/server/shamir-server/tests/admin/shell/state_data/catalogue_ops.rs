@@ -59,6 +59,11 @@ fn shell_changes_the_catalogue() {
         &fixture,
         &[&index[..], &["--field", "name", "--yes"]].concat(),
     );
+    ok(
+        &fixture,
+        &["table", "rename", "extra", "items", "things", "--yes"],
+    );
+    // A table with schema rules cannot be renamed, so the rules come after.
     let rules = file(
         dir.path(),
         "rules.json",
@@ -70,14 +75,12 @@ fn shell_changes_the_catalogue() {
     );
     ok(
         &fixture,
-        &["schema", "set", "extra", "items", "--file", &rules, "--yes"],
+        &[
+            "schema", "set", "extra", "things", "--file", &rules, "--yes",
+        ],
     );
-    let schema = ok(&fixture, &["table", "schema", "extra", "items"]);
+    let schema = ok(&fixture, &["table", "schema", "extra", "things"]);
     assert_eq!(schema["schema"][0]["path"][0], "name");
-    ok(
-        &fixture,
-        &["table", "rename", "extra", "items", "things", "--yes"],
-    );
     asks_first(&fixture, &["index", "drop", "extra", "things", "by_name"]);
     ok(
         &fixture,

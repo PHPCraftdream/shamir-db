@@ -30,6 +30,7 @@ import { QUERY_RECORD_ADAPTER } from '../adapters/impl/c4k/query-record.js';
 import { StrictReader } from '../primitives/reader.js';
 import { WireWriter } from '../primitives/writer.js';
 import { WireStrictError } from '../primitives/errors.js';
+import { REQUEST_DEPTH_BUDGET } from '../primitives/slice-depth.js';
 
 const VECTORS_URL = new URL(
   '../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
@@ -373,6 +374,20 @@ describe('replies as the Rust serializer writes them', () => {
     });
     expect(full).toMatchObject({ owner: 'alice', group: 'staff', mode: 448 });
     expect(Object.keys(decoded('typed-reply-describe-table-receipt'))).not.toContain('retention');
+  });
+
+  it('a row value is a DVal root whatever the slice budget', () => {
+    // A nested sub-batch reply is decoded with the request budget.
+    const rows = [
+      { rowKind: 'result', value: ['missing'] },
+      { rowKind: 'projection', values: { entries: [{ key: 0, value: 7 }] } },
+    ];
+    for (const row of rows) {
+      const writer = new WireWriter();
+      QUERY_RECORD_ADAPTER.write(writer, row, REQUEST_DEPTH_BUDGET);
+      const reader = new StrictReader(writer.finish());
+      expect(QUERY_RECORD_ADAPTER.read(reader, REQUEST_DEPTH_BUDGET)).toEqual(row);
+    }
   });
 
   it('a row id may hold "i" and "o", and a negative integer is a number', () => {

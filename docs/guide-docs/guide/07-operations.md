@@ -3930,7 +3930,7 @@ shamir-server shell --profile prod --secret-prompt -- validator bind guard main 
 
 ### 18. Эксплуатация и репликация
 
-`activity transactions` и `activity cursors` показывают открытые транзакции и курсоры, `activity cancel-tx HANDLE` и `activity cancel-cursor ID` их отменяют. `shapes list REPO` и `shapes reset REPO` — статистика форм запросов. `ddl status REPO TABLE OP_ID` — состояние DDL-операции по `op_id` из ответа. `engine-migration start REPO TABLE --to-repo REPO --to-engine ENGINE`, затем `status`, `commit` или `rollback` по идентификатору; сервер отвечает отказом, пока миграция движка не включена в его конфигурации (`security.enable_experimental_migration_api`).
+`activity transactions` и `activity cursors` показывают открытые транзакции и курсоры, `activity cancel-tx HANDLE` и `activity cancel-cursor ID` их отменяют. `shapes list REPO` и `shapes reset REPO` — статистика форм запросов. `ddl status REPO TABLE OP_ID` — состояние DDL-операции по `op_id` из ответа. `engine-migration start REPO TABLE --to-repo REPO --to-engine ENGINE`, затем `status`, `commit` или `rollback` по идентификатору; сервер отвечает отказом (`unsupported`, выход 6), пока миграция движка не включена в его конфигурации (`security.enable_experimental_migration_api`).
 
 Репликация: `replication publications`, `status`, `hello --node-id ID`, `pull DB REPO FROM`; `profile-create NAME --file profile.json` (`{"streams": [{"db": "billing", "repo": "main", "direction": …, "mode": …}]}`), `publication-create NAME --scope DB[/REPO[/TABLE]]`, `subscription-create NAME UPSTREAM PUBLICATION PROFILE [--paused]`, `subscription-pause`/`resume`/`set-profile`, и соответствующие `drop`.
 
@@ -4055,11 +4055,11 @@ shamir-server shell --profile prod --secret-prompt -- validator bind guard main 
 | `nesting_too_deep` (вложенность сверх предела сервера; команду нужно упростить) | `nesting_too_deep` | 5 |
 | `cancelled` (целевой запрос был отменён другим оператором — не путать с успешным ответом отмены `data.outcome: cancelled`) | `cancelled` | 5 |
 | `session_expired`, `session_invalidated` | `authentication_failed` | 3 |
-| `not_supported`, `unsupported_operation` (в том числе ненастроенный экспорт) | `unsupported` | **6** |
+| `not_supported`, `unsupported_operation` (в том числе ненастроенный экспорт, `online_export_unsupported` и выключенная миграция движка: по проводу они приходят этим кодом) | `unsupported` | **6** |
 | `backup_already_running`, `backup_invalid_destination`, `backup_unavailable`, `backup_io_error`, `online_backup_follower_read_only`, `schema_migration_follower_read_only`, `online_export_already_running` → `online_export_already_running`, `online_export_unavailable`, `online_export_not_found` | те же | 5 |
 | `schema_migration_in_progress`, `_in_doubt`, `_checksum_mismatch`, `_gap`, `_predecessor_mismatch`, `_durability_unavailable`, `_postcondition_failed`, `_identity_mismatch`, `_operation_deferred` | те же | 5 |
 | `invalid_request` (например, имя `db`/`repo`/`table` не 1..=255 байт у `data get`) | **`server_error`** | 5 |
-| `online_export_invalid_scope`, `online_export_unsupported`, `online_export_scope_unavailable`, `online_export_invalid_form`, `internal_error` | `server_error` (сопоставлены явно) | 5 |
+| `online_export_invalid_scope`, `online_export_scope_unavailable`, `online_export_invalid_form`, `internal_error` | `server_error` (сопоставлены явно) | 5 |
 | `server_busy` | **`server_error`** | 5 |
 | Любой прочий проводной код | **`server_error`** (список типизаций закрытый) | 5 |
 

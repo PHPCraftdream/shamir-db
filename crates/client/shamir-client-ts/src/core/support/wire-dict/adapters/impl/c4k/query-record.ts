@@ -415,8 +415,10 @@ function readRowRecordId(reader: StrictReader): string {
 }
 
 /** One numeric row envelope: `{tag: {0: value, 1?: id}}` (second envelope
- * entries, unknown/duplicate members and a missing value are `decode`). */
-function readNumericRow(reader: StrictReader, tag: number, envelopeCount: number, depth: number): Record<string, unknown> {
+ * entries, unknown/duplicate members and a missing value are `decode`). Each
+ * row value is a `DVal` root: the slice budget of the enclosing decode is not
+ * its depth. */
+function readNumericRow(reader: StrictReader, tag: number, envelopeCount: number): Record<string, unknown> {
   const payloadCount = reader.readMapHeader();
   let value: unknown;
   let id: string | undefined;
@@ -464,11 +466,11 @@ function readNumericRow(reader: StrictReader, tag: number, envelopeCount: number
           const key = String(slot);
           if (seen.has(key)) throw decodeError('duplicate projection output slot');
           seen.add(key);
-          entries.push({ key: slot, value: readRowDVal(reader, 'projection row value', depth) });
+          entries.push({ key: slot, value: readRowDVal(reader, 'projection row value', 0) });
         }
         value = { entries };
       } else {
-        value = readRowDVal(reader, 'tag 24 row value', depth);
+        value = readRowDVal(reader, 'tag 24 row value', 0);
         if (isRowMapValue(value)) throw decodeError('tag 24 row must contain a non-map DVal');
       }
     } else if (member === 1 && !seenId) {
@@ -497,7 +499,7 @@ function readNumericRow(reader: StrictReader, tag: number, envelopeCount: number
   } as Record<string, unknown>;
 }
 
-function writeNumericRow(writer: WireWriter, value: Record<string, unknown>, depth: number): void {
+function writeNumericRow(writer: WireWriter, value: Record<string, unknown>): void {
   const rowKind = value['rowKind'];
   if (rowKind !== 'full' && rowKind !== 'projection' && rowKind !== 'result') {
     throw new TypeError('numeric row requires rowKind "full" | "projection" | "result"');
@@ -526,11 +528,11 @@ function writeNumericRow(writer: WireWriter, value: Record<string, unknown>, dep
     writer.writeMapHeader(entries.length);
     for (const entry of entries) {
       writer.writeUnsigned(entry.key as number | bigint);
-      writeRowDVal(writer, entry.value, depth);
+      writeRowDVal(writer, entry.value, 0);
     }
   } else {
     if (isRowMapValue(raw)) throw new TypeError('numeric result row requires a non-map DVal value');
-    writeRowDVal(writer, raw, depth);
+    writeRowDVal(writer, raw, 0);
   }
   if (id !== undefined && id !== null) {
     writer.writeUnsigned(1);
@@ -539,12 +541,12 @@ function writeNumericRow(writer: WireWriter, value: Record<string, unknown>, dep
 }
 
 /** The typed reply slot: `{reply_type_id: payload}`. */
-function readTypedReply(reader: StrictReader, id: number | bigint, envelopeCount: number, budget: number): Record<string, unknown> {
+function readTypedReply(reader: StrictReader, id: number | bigint, envelopeCount: number): Record<string, unknown> {
   // The numeric row tags 22/23/24 ride the SAME unsigned-key envelope
   // (`query_record.rs` visit_map: `22..=24 => numeric_record`) — their
   // refusals are the `decode` class, never an unknown identifier.
   if (typeof id === 'number' && id >= NUMERIC_ROW_FULL && id <= NUMERIC_ROW_RESULT) {
-    return readNumericRow(reader, id, envelopeCount, budget);
+    return readNumericRow(reader, id, envelopeCount);
   }
   if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || !isTypedReplyId(id)) {
     throw invalidIdentifier('no typed reply owns this reply_type_id');
@@ -593,8 +595,8 @@ function readTypedReply(reader: StrictReader, id: number | bigint, envelopeCount
   }
 }
 
-export function readTypedReplyPayload(reader: StrictReader, id: number | bigint, budget: number): Record<string, unknown> {
-  return readTypedReply(reader, id, 1, budget);
+export function readTypedReplyPayload(reader: StrictReader, id: number | bigint): Record<string, unknown> {
+  return readTypedReply(reader, id, 1);
 }
 
 function writeTypedReply(writer: WireWriter, value: Record<string, unknown>): void {
@@ -697,7 +699,7 @@ export const QUERY_RECORD_ADAPTER: WireDictAdapter = {
       }
       if (isUnsignedMarker(keyMarker)) {
         const id = readUnsignedId(reader, 'QueryRecord reply_type_id');
-        const value = readTypedReply(reader, id, count, budget);
+        const value = readTypedReply(reader, id, count);
         if (count > 1) {
           // Rust `TypedReplyDtoVisitor`: a second envelope entry is
           // EXTERNAL_ENUM_MULTIPLE_ENTRIES (parsed before raising).
@@ -754,7 +756,7 @@ export const QUERY_RECORD_ADAPTER: WireDictAdapter = {
       return;
     }
     if (typeof value === 'object' && value !== null && 'rowKind' in (value as Record<string, unknown>)) {
-      writeNumericRow(writer, value as Record<string, unknown>, budget);
+      writeNumericRow(writer, value as Record<string, unknown>);
       return;
     }
     writeQueryValueTree(writer, value, budget);

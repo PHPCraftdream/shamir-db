@@ -288,7 +288,7 @@ const reply = await rest.execute('my_app', batch.build()); // тот же объ
 
 - Ошибки уровня базы приходят как `ShamirDbError` с полями `.code` и `.retryable`; ошибки чтения по версии — его подкласс `VisibilityError` (у `as_of_visibility_timeout` есть `requested`, `visible_through`, `blocking_version`).
 - Сессия и конверт: `ServerEnvelopeError` (`.code` от сервера), `ReconnectRequiredError`, `ConnectionClosedError` (`.cause`), `IdentityRotationPendingError` (`previousPin`, `newPin`, `transitionUntilNs`), `RequestTimeoutError`, `UnknownServerError`, `PasswordChangedError`. Ни одна из них не помечена `retryable`: после потери ответа исход запроса неизвестен. Прочие ошибки транспорта и входа — обычный `Error`.
-- Текста от сервера в ошибке нет, только числовой код (и место отказа, когда сервер его назвал): разные серверные причины с одним кодом неразличимы. Например, `hmac_required` и `hmac_mismatch` приходят как `access_denied`, а отказы миграций схемы на уровне всего запроса — как `table_migrating`.
+- Текста от сервера в ошибке нет, только числовой код (и место отказа, когда сервер его назвал): разные серверные причины с одним кодом неразличимы. Например, чужой дескриптор транзакции приходит как `access_denied`, а выключенная миграция движка — как `unsupported_operation`.
 - Запись, не прошедшая схему, приходит с кодом нарушенного правила (`missing_required`, `type_mismatch`, …). `error.faults` — отказы по полям: код и путь из номеров полей.
 - Батч, который нельзя записать (например, ссылка на неизвестный алиас), отклоняется до отправки как `ShamirDbError` с `code: 'validation'`.
 - Тексты ошибок не содержат пароль, билет и пин.

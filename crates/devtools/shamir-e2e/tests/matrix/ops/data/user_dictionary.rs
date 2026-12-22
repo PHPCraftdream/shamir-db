@@ -1,5 +1,6 @@
 //! The dictionary operations of a user without superuser rights, against a live
 //! server: the engine's `Read`/`Write` check on the repository is the authority.
+//! The database and the table are opened, so only the repository decides.
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
@@ -146,6 +147,15 @@ async fn setup(matrix: &Matrix) -> (Client, Client) {
         .expect("seed hidden");
     chmod(&admin, "main", 0o700).await;
     chmod(&admin, "hidden", 0o700).await;
+    for (resource, mode) in [
+        (ddl::res::database(DB), 0o755),
+        (ddl::res::table(DB, "main", "items"), 0o777),
+    ] {
+        admin
+            .chmod(DB, resource, mode)
+            .await
+            .expect("chmod database and table");
+    }
     admin
         .create_scram_user(USER, Zeroizing::new(PASSWORD.to_string()), Vec::new())
         .await

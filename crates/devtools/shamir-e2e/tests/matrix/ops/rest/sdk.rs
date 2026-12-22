@@ -13,7 +13,7 @@ use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION
 use zeroize::Zeroizing;
 
 use super::fixture::{boot, Fixture, Settings};
-use crate::common::{create_db_and_items, options, reconnect_options, repo_field_dict};
+use crate::common::{create_db_and_items, options, reconnect_options};
 
 async fn connect(fixture: &Fixture) -> Client {
     Client::connect(options(fixture.tcp))
@@ -59,25 +59,31 @@ async fn a_rest_session_writes_and_reads() {
         .expect("signed request");
     assert!(matches!(pong, DbResponse::Pong), "{pong:?}");
 
-    let dict = repo_field_dict(&client, db, "main", &["sku", "qty"]).await;
-    let mut batch = Batch::new();
-    batch.id(20);
-    batch
-        .try_upsert(
-            "w",
-            upsert("items")
-                .scoped(dict.clone())
-                .key(doc! { "sku" => "R1" })
-                .value(doc! { "sku" => "R1", "qty" => 7 }),
-        )
-        .expect("upsert op builds");
-    batch
-        .try_query("r", Query::from("items").with_scope(dict))
-        .expect("query builds");
+    // `execute` carries ids both ways, as `Client::execute`; the two halves of
+    // `execute_named` put names around it.
+    let named = client
+        .prepare_named(db, |batch, names| {
+            let main = names.repo("main");
+            batch.id(20);
+            batch.try_upsert(
+                "w",
+                upsert("items")
+                    .scoped(main.clone())
+                    .key(doc! { "sku" => "R1" })
+                    .value(doc! { "sku" => "R1", "qty" => 7 }),
+            )?;
+            Ok(batch.try_query("r", Query::from("items").with_scope(main))?)
+        })
+        .await
+        .expect("lower by name");
     let response = rest
-        .execute(&client, db, batch.build())
+        .execute(&client, db, named.request().clone())
         .await
         .expect("write and read over REST");
+    let response = client
+        .name_response(&named, response)
+        .await
+        .expect("name the rows");
     let rows = &response.results.get(&OpSlot(1)).expect("rows").records;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get_value_str("sku"), Some("R1"));
