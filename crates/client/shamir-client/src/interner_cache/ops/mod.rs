@@ -26,7 +26,7 @@ mod retire;
 pub(crate) mod scoping;
 
 pub(crate) use client_ops::Fenced;
-pub(crate) use retire::retired_dictionaries;
+pub(crate) use retire::retired_by;
 
 #[cfg(test)]
 pub(crate) use refs::batch_has_refs;

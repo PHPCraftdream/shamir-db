@@ -30,6 +30,7 @@ import { lowerForWire } from '../../support/dictionary/numeric/executor.js';
 import { deriveGrantExpectations, decodeDbReply } from '../../support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import type { GrantExpectation } from '../../support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
 import { toPushEnvelope, type SubscriptionRouter } from '../subscription-router.js';
+import { abortable, type Call } from './abort.js';
 import { isRepeatable } from './repeatable.js';
 import { requestDeadline } from './deadline.js';
 
@@ -54,14 +55,6 @@ export interface ChannelSession {
 
 type Reply = Record<string, unknown>;
 export type ExpectedResponse = 'activity_page';
-
-/** The state of one call across its frames (a stale dictionary resends). */
-interface Call {
-  readonly signal: AbortSignal | undefined;
-  sent: boolean;
-  /** Reject the frame currently waiting for its reply. */
-  drop?: (error: Error) => void;
-}
 
 /** Pending request slot awaiting a server response. */
 interface PendingRequest {
@@ -141,9 +134,15 @@ export class RequestChannel {
     return this.nextRequestId;
   }
 
-  /** Make the channel unusable (first cause wins) and close the socket. */
+  /**
+   * Make the channel unusable and close the socket. The first cause wins,
+   * except over a lost connection: the client's own reason (logout, password
+   * change) explains the loss it caused.
+   */
   fail(error: Error): void {
-    this.terminalError ??= error;
+    if (this.terminalError === undefined || this.terminalError instanceof ConnectionLostError) {
+      this.terminalError = error;
+    }
     void this.framer.close().catch(() => undefined);
   }
 
@@ -153,18 +152,8 @@ export class RequestChannel {
     if (signal?.aborted) return Promise.reject(new ShamirAbortError(signal.reason, false));
     const repeatable = isRepeatable(req as Record<string, unknown>);
     const call: Call = { signal, sent: false };
-    const reply = this.numeric.send(req, (r, absent) =>
-      this.roundtrip(r, absent, repeatable, call, expectedResponse));
-    if (signal === undefined) return reply;
-    return new Promise<Reply>((resolve, reject) => {
-      const onAbort = (): void => {
-        const error = new ShamirAbortError(signal.reason, call.sent && !repeatable);
-        call.drop?.(error);
-        reject(error);
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      void reply.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-    });
+    return abortable(call, repeatable, this.numeric.send(req, (r, absent) =>
+      this.roundtrip(r, absent, repeatable, call, expectedResponse)));
   }
 
   /**
@@ -266,12 +255,18 @@ export class RequestChannel {
         // A claimed sequence that never left breaks the server's expectation:
         // end the connection rather than send a later frame with a gap.
         if (claimed && this.terminalError === undefined) {
-          const terminal = Object.assign(
-            new ShamirDbError('protocol_violation', 'request signing or send failed'),
-            { unknownOutcome: false },
-          );
-          this.failPending(terminal);
-          this.fail(terminal);
+          if (err instanceof ConnectionLostError) {
+            this.closed = true;
+            this.rejectAll((other) => new ConnectionLostError(err.cause, lostWrite(other)));
+            this.fail(err);
+          } else {
+            const terminal = Object.assign(
+              new ShamirDbError('protocol_violation', 'request signing or send failed'),
+              { unknownOutcome: false },
+            );
+            this.failPending(terminal);
+            this.fail(terminal);
+          }
         }
         reject(err instanceof Error ? err : new Error(String(err)));
       });
@@ -289,6 +284,8 @@ export class RequestChannel {
         frameBytes = await this.framer.recv();
       } catch (err) {
         this.closed = true;
+        // Every later call names the same loss, and nothing of it is sent.
+        this.terminalError ??= new ConnectionLostError(err, false);
         this.rejectAll((slot) => new ConnectionLostError(err, lostWrite(slot)));
         return;
       }

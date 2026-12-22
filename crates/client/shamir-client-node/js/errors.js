@@ -35,30 +35,32 @@ class PasswordChangedError extends Error {
 }
 
 /**
- * The connection is over. What a request in flight did on the server is
- * unknown, so this is never retryable as it stands; `unknownOutcome` is
- * `false` where the call changes nothing.
+ * The connection is over; never retryable as it stands. `unknownOutcome` is
+ * `false` where the call changes nothing or was never sent.
  */
 class ConnectionClosedError extends Error {
-  constructor(cause) {
+  constructor(cause, unknownOutcome = true) {
     super(`connection closed (${cause})`);
     this.name = 'ConnectionClosedError';
     this.code = 'connection_closed';
     this.cause = cause;
     this.retryable = false;
-    this.unknownOutcome = true;
+    this.unknownOutcome = unknownOutcome;
   }
 }
 
+/** Envelope errors after which the request may have run. */
+const DISPATCHED_ENVELOPE_CODES = new Set(['application_error', 'internal_error']);
+
 /** The server refused the request envelope; `code` is the server's. */
 class ServerEnvelopeError extends Error {
-  constructor(code) {
+  constructor(code, unknownOutcome = true) {
     super(`server error [${code}]`);
     this.name = 'ServerEnvelopeError';
     this.code = code;
-    this.retryable = false;
-    // These two can report a failure after the request was dispatched.
-    this.unknownOutcome = code === 'application_error' || code === 'internal_error';
+    // Refused before execution.
+    this.retryable = code === 'rate_limited';
+    this.unknownOutcome = unknownOutcome && DISPATCHED_ENVELOPE_CODES.has(code);
   }
 }
 
@@ -95,18 +97,18 @@ class ServerIdentityChangedError extends Error {
 }
 
 /**
- * No reply within `requestTimeoutMs`. The server may still apply the request:
- * the outcome is unknown and a blind retry could apply it twice.
+ * No reply within `requestTimeoutMs`. A read is `retryable`; the server may
+ * still apply a write, so its outcome is unknown and it is not.
  */
 class RequestTimeoutError extends Error {
-  constructor(message) {
+  constructor(message, unknownOutcome = true) {
     super(message);
     this.name = 'RequestTimeoutError';
     this.code = 'client_timeout';
     this.phase = 'request';
-    this.retryable = false;
+    this.retryable = !unknownOutcome;
     this.acknowledgement = 'unknown';
-    this.unknownOutcome = true;
+    this.unknownOutcome = unknownOutcome;
   }
 }
 
@@ -127,34 +129,64 @@ class ConnectTimeoutError extends Error {
 
 /** The REST listener refused a request. A 500 does not prove a write was not applied. */
 class RestHttpError extends Error {
-  constructor(status) {
+  constructor(status, unknownOutcome = false) {
     super(`REST request failed (HTTP ${status})`);
     this.name = 'RestHttpError';
     this.code = 'rest_status';
     this.status = status;
     this.retryable = status === 408 || status === 429 || status === 503;
+    this.unknownOutcome = unknownOutcome;
   }
 }
 
 /**
  * The REST request was sent and no usable reply arrived. A write may have been
- * applied: never resend it.
+ * applied: never resend it. `unknownOutcome` is `false` for a read.
  */
 class RestUnknownOutcomeError extends Error {
-  constructor(detail) {
+  constructor(detail, unknownOutcome = true) {
     super(`REST outcome unknown: ${detail}`);
     this.name = 'RestUnknownOutcomeError';
     this.code = 'rest_unknown_outcome';
-    this.unknownOutcome = true;
+    this.unknownOutcome = unknownOutcome;
     this.retryable = false;
+  }
+}
+
+/** The REST listener could not be reached: nothing was sent. */
+class RestNotSentError extends Error {
+  constructor(detail) {
+    super(`REST connection failed, nothing was sent: ${detail}`);
+    this.name = 'RestNotSentError';
+    this.code = 'rest_not_sent';
+    this.retryable = true;
+    this.unknownOutcome = false;
+  }
+}
+
+/**
+ * The caller's `AbortSignal` fired. The client stops waiting; a request already
+ * sent still runs on the server (`unknownOutcome` for a write). `name` is
+ * `AbortError`, as for `fetch`.
+ */
+class ShamirAbortError extends Error {
+  constructor(reason, unknownOutcome) {
+    super('the call was aborted by its AbortSignal');
+    this.name = 'AbortError';
+    this.code = 'aborted';
+    this.retryable = false;
+    this.reason = reason;
+    this.unknownOutcome = unknownOutcome;
   }
 }
 
 const REASONS = [
   [/^unknown_server:([0-9a-f]{64})$/, ([, pin]) => new UnknownServerError(Buffer.from(pin, 'hex'))],
   [/^password_changed$/, () => new PasswordChangedError()],
-  [/^connection_closed:(.*)$/s, ([, cause]) => new ConnectionClosedError(cause)],
-  [/^server_error:(.*)$/s, ([, code]) => new ServerEnvelopeError(code)],
+  [/^connection_closed:(none|unknown):(.*)$/s,
+    ([, lost, cause]) => new ConnectionClosedError(cause, lost === 'unknown')],
+  [/^server_error:(none|unknown):(.*)$/s,
+    ([, lost, code]) => new ServerEnvelopeError(code, lost === 'unknown')],
   [/^reconnect_required$/, () => new ReconnectRequiredError()],
   [/^server_identity_changed:(pin_mismatch|identity_sig_invalid):([0-9a-f]{64})?:(?:([0-9a-f]{64}):([0-9a-f]{64}):(\d+))?$/,
     ([, reason, presented, previous, next, until]) => new ServerIdentityChangedError(
@@ -165,12 +197,16 @@ const REASONS = [
         newPin: Buffer.from(next, 'hex'),
         transitionUntilNs: BigInt(until),
       })],
-  [/^request_timeout:(.*)$/s, ([, message]) => new RequestTimeoutError(message)],
+  [/^request_timeout:(none|unknown):(.*)$/s,
+    ([, lost, message]) => new RequestTimeoutError(message, lost === 'unknown')],
   [/^connect_timeout:(.*)$/s, ([, message]) => new ConnectTimeoutError('connect', message)],
   [/^handshake_timeout:(.*)$/s, ([, message]) => new ConnectTimeoutError('handshake', message)],
   [/^outcome_unknown:(.*)$/s, ([, message]) => Object.assign(new Error(message), { unknownOutcome: true })],
-  [/^rest_status:(\d+)$/, ([, status]) => new RestHttpError(Number(status))],
-  [/^rest_unknown_outcome:(.*)$/s, ([, detail]) => new RestUnknownOutcomeError(detail)],
+  [/^rest_status:(none|unknown):(\d+)$/,
+    ([, lost, status]) => new RestHttpError(Number(status), lost === 'unknown')],
+  [/^rest_unknown_outcome:(none|unknown):(.*)$/s,
+    ([, lost, detail]) => new RestUnknownOutcomeError(detail, lost === 'unknown')],
+  [/^rest_not_sent:(.*)$/s, ([, detail]) => new RestNotSentError(detail)],
 ];
 
 function typedError(error) {
@@ -190,16 +226,6 @@ async function typed(pending) {
   }
 }
 
-/** A call that may be repeated: a lost reply leaves nothing unknown. */
-async function repeatable(pending) {
-  try {
-    return await typed(pending);
-  } catch (error) {
-    if (error?.unknownOutcome === true) error.unknownOutcome = false;
-    throw error;
-  }
-}
-
 module.exports = {
   errorClasses: {
     UnknownServerError,
@@ -212,8 +238,9 @@ module.exports = {
     ConnectTimeoutError,
     RestHttpError,
     RestUnknownOutcomeError,
+    RestNotSentError,
+    ShamirAbortError,
   },
-  repeatable,
   typed,
   typedError,
 };

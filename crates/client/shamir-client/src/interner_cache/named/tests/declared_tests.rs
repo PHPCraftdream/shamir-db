@@ -4,6 +4,8 @@
 use shamir_connect::common::wire::RepoDictionarySnapshot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
+use shamir_query_builder::write::delete;
+use shamir_query_builder::{ddl, filter};
 use shamir_query_types::batch::BatchRequest;
 use shamir_query_types::read::ScopeTable;
 use shamir_query_types::wire::WireFaultCode;
@@ -131,4 +133,34 @@ async fn ids_of_a_replaced_repository_are_not_named() {
         matches!(&error, ClientError::Protocol(m) if m.contains("was replaced")),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn field_ids_whose_dictionary_is_not_declared_are_not_sent() {
+    let (client, fake) = connect(Fake::new(&["name"]));
+    client
+        .dictionary_cache()
+        .apply_snapshots(&[delivered(INC, &["name"])])
+        .expect("delivery");
+    let scope = client.repo_scope("db", "main").expect("scope");
+
+    // A filter without `.scoped`, and rules added by a plain entry.
+    let mut lost_filter = Batch::new();
+    let filter = filter::eq(&scope, "name", "Ann").expect("lowers");
+    lost_filter
+        .try_delete("d", delete("users").where_(filter))
+        .expect("registers");
+    let mut lost_rules = Batch::new();
+    let rule = ddl::field(["name"]).build(&scope).expect("rule");
+    lost_rules.create_table("t", ddl::create_table("people").schema([rule]));
+
+    for batch in [lost_filter.build(), lost_rules.build()] {
+        let error = client.execute("db", batch).await.expect_err("not sent");
+        assert!(
+            matches!(&error, ClientError::Db { code, .. } if code == "unknown_repo_scope"),
+            "{error}"
+        );
+        assert!(!error.is_outcome_unknown(), "{error}");
+    }
+    assert!(fake.lock().expect("fake state").log.is_empty());
 }

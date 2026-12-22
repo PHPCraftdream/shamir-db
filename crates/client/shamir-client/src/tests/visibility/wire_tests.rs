@@ -68,7 +68,7 @@ async fn commit_transport_timeout_has_one_request_and_no_replay() {
     };
     let result = crate::visibility::commit_once(&request, send).await;
     assert!(
-        matches!(result, Err(ClientError::RequestTimeout(_))),
+        matches!(result, Err(ClientError::RequestTimeout(_, _))),
         "{result:?}",
     );
     let log = log.lock().unwrap();

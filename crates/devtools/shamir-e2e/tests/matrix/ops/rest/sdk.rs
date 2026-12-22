@@ -37,7 +37,7 @@ async fn operator(fixture: &Fixture) -> Client {
 
 fn assert_status<T: std::fmt::Debug>(result: Result<T, ClientError>, expected: u16) {
     assert!(
-        matches!(&result, Err(ClientError::RestStatus { status }) if *status == expected),
+        matches!(&result, Err(ClientError::RestStatus { status, .. }) if *status == expected),
         "expected HTTP {expected}, got {result:?}"
     );
 }
@@ -137,6 +137,28 @@ async fn rest_takes_and_returns_names_and_forgets_what_its_ddl_retires() {
         .expect("DDL over REST");
     assert!(client.repo_dictionary(db, "main").is_none());
     assert!(client.resolve_field(db, "main", "sku").is_none());
+
+    // So does a DDL built by hand and sent as a whole request.
+    let ddl_request = || {
+        let mut batch = Batch::new();
+        batch.create_repo("repo", ddl::create_repo("main").if_not_exists());
+        DbRequest::Execute {
+            query_version: CURRENT_QUERY_LANG_VERSION,
+            db: db.into(),
+            batch: batch.build(),
+        }
+    };
+    client.dump_repo(db, "main").await.expect("dump");
+    rest.request(&client, &ddl_request())
+        .await
+        .expect("DDL request over REST");
+    assert!(client.repo_dictionary(db, "main").is_none());
+    client.dump_repo(db, "main").await.expect("dump");
+    client
+        .send_request(&ddl_request())
+        .await
+        .expect("DDL request on the connection");
+    assert!(client.repo_dictionary(db, "main").is_none());
 
     client.close().await;
     fixture.handle.shutdown().await;

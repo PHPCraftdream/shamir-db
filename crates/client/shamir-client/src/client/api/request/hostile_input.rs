@@ -510,7 +510,7 @@ async fn truncated_frame_resolves_as_typed_close() {
     // pending waiter observes exactly
     // `ClientError::ConnectionClosed(CloseCause::Io(_))`.
     match err {
-        ClientError::ConnectionClosed(CloseCause::Io(_)) => {}
+        ClientError::ConnectionClosed(CloseCause::Io(_), _) => {}
         other => panic!("expected ConnectionClosed(CloseCause::Io(_)), got {other}"),
     }
 }

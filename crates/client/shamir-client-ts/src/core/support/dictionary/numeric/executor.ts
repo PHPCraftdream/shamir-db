@@ -7,6 +7,7 @@
  * PLATFORM-AGNOSTIC.
  */
 
+import { abortable, type Call } from '../../../client/api/abort.js';
 import { getDdlOpStatus } from '../../../client/api/internals.js';
 import { isRepeatable } from '../../../client/api/repeatable.js';
 import type { TxOpened } from '../../../client/api/internals.js';
@@ -16,7 +17,7 @@ import { validateTransactionVisibility } from '../../../visibility/positions.js'
 import { responseError } from '../../../visibility/errors.js';
 import type { VisibilityState, VisibilityWait } from '../../../visibility/types.js';
 import { waitForVisibility } from '../../../visibility/wait.js';
-import { ShamirDbError } from '../../errors.js';
+import { ShamirAbortError, ShamirDbError } from '../../errors.js';
 import {
   BridgeUnsupportedError,
   decodeDbReply,
@@ -60,6 +61,11 @@ export interface NumericExecutor {
   ddlOpStatus(db: string, repo: string, table: string, opId: string): Promise<DdlOpStatus | null>;
   /** Names the payloads of the pushes of the subscribe op `op` of a batch on `db`. */
   subscription(db: string, op: object): (data: Uint8Array) => Promise<Rec>;
+  /**
+   * The same executor, its calls ended by `signal` as those of `ShamirClient`:
+   * they reject at once, a request not yet sent is never sent.
+   */
+  withSignal(signal: AbortSignal | undefined): NumericExecutor;
 }
 
 /** Lower one public `DbRequest` into the form the numeric codecs write. */
@@ -117,64 +123,89 @@ export function createNumericExecutor(
   transport: NumericTransport,
   dictionaries: DictionaryCache = new DictionaryCache(),
 ): NumericExecutor {
-  const roundtrip = async (req: object, absent: AbsentNames): Promise<Rec> => {
+  /** Refuses a request whose signal fired while it waited; marks it sent. */
+  const dispatch = (req: object, call: Call): void => {
+    if (call.signal?.aborted) {
+      throw new ShamirAbortError(call.signal.reason, call.sent && !isRepeatable(req as Rec));
+    }
+    call.sent = true;
+  };
+  const roundtrip = async (req: object, absent: AbsentNames, call: Call): Promise<Rec> => {
     const { db, batch } = req as { db: string; batch: object };
     const bytes = batchBytes(dictionaries, req, absent);
+    dispatch(req, call);
     const sent = settled(req, transport.execute(db, bytes));
     const reply = decodeDbReply(await sent, deriveGrantExpectations(batch));
     if (reply['kind'] !== 'batch') throw responseError(reply);
     return reply;
   };
-  const whole = async (req: object, absent: AbsentNames): Promise<Rec> => {
+  const whole = async (req: object, absent: AbsentNames, call: Call): Promise<Rec> => {
     if (transport.request === undefined) throw new Error('this transport carries batches only');
     const bytes = refusable(() => encodeDbRequest(lowerForWire(dictionaries, req, absent) as never));
     const batch = (req as { batch?: object }).batch ?? {};
+    dispatch(req, call);
     const sent = settled(req, transport.request(bytes));
     const reply = decodeDbReply(await sent, deriveGrantExpectations(batch));
     if (reply['kind'] === 'error' || reply['kind'] === 'as_of_visibility_timeout') throw responseError(reply);
     return reply;
   };
-  const execute = async (db: string, batch: object): Promise<BatchResponse> => {
-    const req = { op: 'execute', query_version: CURRENT_QUERY_LANG_VERSION, db, batch };
-    const response = (await session.send(req, roundtrip))['response'] as BatchResponse;
-    if (response.transaction != null) validateTransactionVisibility(response.transaction);
-    return response;
+
+  const bound = (signal?: AbortSignal): NumericExecutor => {
+    const run = (req: object, via: typeof roundtrip): Promise<Rec> => {
+      if (signal?.aborted) return Promise.reject(new ShamirAbortError(signal.reason, false));
+      const call: Call = { signal, sent: false };
+      const reply = session.send(req, (r, absent) => via(r, absent, call));
+      return abortable(call, isRepeatable(req as Rec), reply);
+    };
+    const request = (req: object): Promise<Rec> => run(req, whole);
+    const execute = async (db: string, batch: object): Promise<BatchResponse> => {
+      const req = { op: 'execute', query_version: CURRENT_QUERY_LANG_VERSION, db, batch };
+      const response = (await run(req, roundtrip))['response'] as BatchResponse;
+      if (response.transaction != null) validateTransactionVisibility(response.transaction);
+      return response;
+    };
+    return {
+      execute,
+      request,
+      async txBegin(db, repo, isolation) {
+        const reply = expect(await request({
+          op: 'tx_begin',
+          query_version: CURRENT_QUERY_LANG_VERSION,
+          db,
+          repo,
+          ...(isolation === undefined ? {} : { isolation }),
+        }), 'tx_opened');
+        return {
+          tx_handle: reply['tx_handle'] as number,
+          snapshot_version: reply['snapshot_version'] as number | bigint,
+          isolation: reply['isolation'] as string,
+        };
+      },
+      async txExecute(db, txHandle, batch) {
+        const req = { op: 'tx_execute', query_version: CURRENT_QUERY_LANG_VERSION, db, tx_handle: txHandle, batch };
+        return expect(await request(req), 'tx_batch')['response'] as BatchResponse;
+      },
+      txCommit: (db, txHandle, visibilityWait) => commitTransaction(request, db, txHandle as number, visibilityWait),
+      async txRollback(db, txHandle) {
+        expect(await request({ op: 'tx_rollback', db, tx_handle: txHandle }), 'tx_rolled_back');
+      },
+      waitForVisibility: (db, repo, version, wait) => waitForVisibility(request, db, repo, version, wait),
+      async getRecord(db, repo, table, key) {
+        return expect(await request({ op: 'get_record', db, repo, table, key }), 'record')['record'];
+      },
+      async status() {
+        return expect(await request({ op: 'status' }), 'status')['status'];
+      },
+      ddlOpStatus: (db, repo, table, opId) => getDdlOpStatus(db, repo, table, opId, request),
+      subscription: (db, op) => session.pushNamer(db, op),
+      withSignal: bound,
+    };
   };
-  const session: NumericSession = new NumericSession(dictionaries, wireDictionaryTransport(execute));
-  const request = (req: object): Promise<Rec> => session.send(req, whole);
-  return {
-    execute,
-    request,
-    async txBegin(db, repo, isolation) {
-      const reply = expect(await request({
-        op: 'tx_begin',
-        query_version: CURRENT_QUERY_LANG_VERSION,
-        db,
-        repo,
-        ...(isolation === undefined ? {} : { isolation }),
-      }), 'tx_opened');
-      return {
-        tx_handle: reply['tx_handle'] as number,
-        snapshot_version: reply['snapshot_version'] as number | bigint,
-        isolation: reply['isolation'] as string,
-      };
-    },
-    async txExecute(db, txHandle, batch) {
-      const req = { op: 'tx_execute', query_version: CURRENT_QUERY_LANG_VERSION, db, tx_handle: txHandle, batch };
-      return expect(await request(req), 'tx_batch')['response'] as BatchResponse;
-    },
-    txCommit: (db, txHandle, visibilityWait) => commitTransaction(request, db, txHandle as number, visibilityWait),
-    async txRollback(db, txHandle) {
-      expect(await request({ op: 'tx_rollback', db, tx_handle: txHandle }), 'tx_rolled_back');
-    },
-    waitForVisibility: (db, repo, version, wait) => waitForVisibility(request, db, repo, version, wait),
-    async getRecord(db, repo, table, key) {
-      return expect(await request({ op: 'get_record', db, repo, table, key }), 'record')['record'];
-    },
-    async status() {
-      return expect(await request({ op: 'status' }), 'status')['status'];
-    },
-    ddlOpStatus: (db, repo, table, opId) => getDdlOpStatus(db, repo, table, opId, request),
-    subscription: (db, op) => session.pushNamer(db, op),
-  };
+  // The dictionary control batches carry no signal: other calls wait for them.
+  const session: NumericSession = new NumericSession(
+    dictionaries,
+    wireDictionaryTransport((db, batch) => plain.execute(db, batch)),
+  );
+  const plain = bound();
+  return plain;
 }

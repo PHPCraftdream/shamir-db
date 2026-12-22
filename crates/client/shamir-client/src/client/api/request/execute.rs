@@ -12,7 +12,6 @@ use super::execute_slot_check::check_batch_reply_slots;
 use crate::client::subscription::CheckedSlot;
 use crate::client::Client;
 use crate::error::ClientError;
-use crate::interner_cache::ops::retired_dictionaries;
 
 impl Client {
     /// Public variant of [`Client::execute`] that additionally returns the
@@ -55,16 +54,12 @@ impl Client {
         // epochs before sending nor merges a delta after the reply. Ids
         // reach the cache only through the explicit dump/refresh/touch ops.
         let op_count = batch.queries.len();
-        let retired = retired_dictionaries(db, &batch);
         let mut req = DbRequest::Execute {
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: db.to_string(),
             batch,
         };
-        let reply = self.roundtrip_declaring(&mut req).await;
-        // Whatever the outcome, names of a dropped repo must not be reused.
-        self.forget_retired(&retired);
-        let (response, grants) = match reply? {
+        let (response, grants) = match self.roundtrip_declaring(&mut req).await? {
             (DbResponse::Batch { response }, grants) => (response, grants),
             _ => return Err(ClientError::Protocol("expected Batch response".into())),
         };
@@ -91,15 +86,12 @@ impl Client {
         batch: BatchRequest,
     ) -> Result<BatchResponse, ClientError> {
         let op_count = batch.queries.len();
-        let retired = retired_dictionaries(db, &batch);
         let request = DbRequest::Execute {
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: db.to_string(),
             batch,
         };
-        let reply = self.roundtrip(&request).await;
-        self.forget_retired(&retired);
-        let DbResponse::Batch { response } = reply? else {
+        let DbResponse::Batch { response } = self.roundtrip(&request).await? else {
             return Err(ClientError::Protocol("expected Batch response".into()));
         };
         check_batch_reply_slots(&response, op_count)?;

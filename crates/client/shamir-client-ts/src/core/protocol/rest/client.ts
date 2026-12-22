@@ -148,7 +148,11 @@ export class RestClient {
       /* ignore */
     }
     if (response.status !== 200) {
-      throw new RestHttpError(response.status, restStatusName(response.status));
+      // A ping changes nothing.
+      throw Object.assign(
+        new RestHttpError(response.status, restStatusName(response.status)),
+        { unknownOutcome: false },
+      );
     }
   }
 

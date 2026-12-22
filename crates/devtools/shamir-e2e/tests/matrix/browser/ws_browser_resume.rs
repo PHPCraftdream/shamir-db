@@ -41,7 +41,7 @@ async fn browser_ws_session_is_refused_over_native_ws() {
             err,
             ClientError::PrimaryLoginRequired
                 | ClientError::Transport { .. }
-                | ClientError::ConnectionClosed(_)
+                | ClientError::ConnectionClosed(_, _)
         ),
         "{err}"
     );

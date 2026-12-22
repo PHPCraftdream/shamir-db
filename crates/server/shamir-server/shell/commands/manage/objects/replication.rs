@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use shamir_client::ClientError;
+use shamir_client::{ClientError, LostOutcome};
 use shamir_query_builder::ddl;
 use shamir_query_types::admin::{ReplDirection, ReplMode, ReplScope};
 use shamir_query_types::batch::BatchOp;
@@ -407,6 +407,7 @@ fn refused(response: ReplResponse) -> ShellError {
     match response {
         ReplResponse::Error { fault_code, .. } => request_error(ClientError::Server {
             code: fault_code.label().to_owned(),
+            outcome: LostOutcome::Unknown,
         }),
         _ => ShellError::Server,
     }

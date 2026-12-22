@@ -3,10 +3,11 @@
 //! it once more. Nothing was executed, so the repeat is safe.
 
 use shamir_query_types::batch::{
-    field_id_repos, keyed_reply_repos, BatchRequest, TransactionAbortReason,
+    addressed_repos, field_id_op, field_id_repos, keyed_reply_repos, BatchRequest,
+    TransactionAbortReason,
 };
 use shamir_query_types::read::ScopeTable;
-use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::{DbRequest, DbResponse, WireFaultCode};
 
 use super::retire::retired_dictionaries;
 use crate::client::subscription::CheckedSlot;
@@ -41,6 +42,45 @@ impl Declaration {
 }
 
 impl Client {
+    /// Refuse, before anything is sent, a batch with field ids of a repository
+    /// whose dictionary this client holds and the batch does not declare: a
+    /// part of it was lowered and its scope was lost (a filter without
+    /// `.scoped`, rules added by a plain `Batch` entry). The server would
+    /// refuse it too, or read the ids against another dictionary.
+    pub(crate) fn check_declared(&self, request: &DbRequest) -> Result<(), ClientError> {
+        let (DbRequest::Execute { db, batch, .. } | DbRequest::TxExecute { db, batch, .. }) =
+            request
+        else {
+            return Ok(());
+        };
+        let lost = |repo: &str| {
+            !batch.scopes.iter().any(|scope| scope.repo == repo)
+                && self.dictionary_cache().incarnation_of(db, repo).is_some()
+        };
+        // The expressions are walked only when such a repository is addressed.
+        if !addressed_repos(&batch.queries).into_iter().any(&lost) {
+            return Ok(());
+        }
+        let Some(repo) = field_id_repos(&batch.queries)
+            .into_iter()
+            .filter(|repo| lost(repo))
+            .min()
+        else {
+            return Ok(());
+        };
+        let op = field_id_op(&batch.queries, repo)
+            .map(|slot| format!(" ops=[{}]", slot.0))
+            .unwrap_or_default();
+        Err(ClientError::Db {
+            code: WireFaultCode::UnknownRepoScope.label().to_owned(),
+            message: format!(
+                "not sent: field ids of repo '{repo}' without its scope{op}; register the op \
+                 with a Batch::try_* entry or declare the dictionary with Batch::scope_auto"
+            ),
+            fault: None,
+        })
+    }
+
     /// Declare the cached dictionaries of the repositories `batch` reads or
     /// subscribes to. A repository whose field ids the batch sends is left
     /// alone: only whoever lowered them knows their dictionary.

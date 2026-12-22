@@ -10,7 +10,7 @@
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
 
 /**
- * REST session of a connected client: `ping` and stateless batches over
+ * REST session of a connected client: `ping` and stateless requests over
  * HTTPS. It ends with the connection that opened it.
  */
 export declare class RestSession {
@@ -22,6 +22,12 @@ export declare class RestSession {
    * `rest_unknown_outcome` and is never resent.
    */
   execute(db: string, batch: Buffer): Promise<Buffer>
+  /**
+   * One numeric `DbRequest` over `POST /shamir/v1/request`; the reply is
+   * that of `ShamirClient.request`. The listener serves stateless requests
+   * only. A lost reply is never resent.
+   */
+  request(req: Buffer): Promise<Buffer>
 }
 
 /**

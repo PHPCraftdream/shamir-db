@@ -444,7 +444,7 @@ fn parse_credential(bytes: &[u8]) -> Result<CredentialKey, ShellError> {
 pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
     match error {
         // Sent and no response within the deadline: outcome unknown (§6).
-        ClientError::RequestTimeout(_) => ShellError::Timeout,
+        ClientError::RequestTimeout(..) => ShellError::Timeout,
         // A bad password or proof makes the SERVER close the wire without
         // any error frame (server handshake: the proof-rejection path runs
         // its bounded close/shutdown and returns), so the client observes a
@@ -454,8 +454,8 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         // A REST request left and no reply arrived: never resent.
         ClientError::RestOutcomeUnknown { .. } => ShellError::OutcomeUnknown,
         // The REST listener refused: only the status class is classified.
-        ClientError::RestStatus { status: 401 } => ShellError::PrimaryLoginRequired,
-        ClientError::RestStatus { status: 403 } => ShellError::Denied,
+        ClientError::RestStatus { status: 401, .. } => ShellError::PrimaryLoginRequired,
+        ClientError::RestStatus { status: 403, .. } => ShellError::Denied,
         ClientError::RestStatus { .. } => ShellError::Server,
         ClientError::Transport {
             context: "read auth_ok" | "read key login challenge" | "read key login grant",
@@ -471,7 +471,7 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         ClientError::UnknownServer { .. } => ShellError::MissingPin,
         ClientError::InvalidPassword(_) => ShellError::PasswordPolicy,
         // This session changed the password, so the server ended it.
-        ClientError::ConnectionClosed(CloseCause::PasswordChanged) => {
+        ClientError::ConnectionClosed(CloseCause::PasswordChanged, _) => {
             ShellError::PrimaryLoginRequired
         }
         // A changed identity, pending rotation included: hard shell-policy
@@ -500,7 +500,8 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         ClientError::Io(_)
         | ClientError::Tls { .. }
         | ClientError::Transport { .. }
-        | ClientError::ConnectionClosed(_) => ShellError::Connection,
+        | ClientError::ConnectionClosed(..)
+        | ClientError::RestNotSent { .. } => ShellError::Connection,
         // Typed replication-quarantine refusal: the SDK's response mapper
         // rewrites the server's stable `resync_required` code into this
         // variant BEFORE the shell sees it, so the `Db` code match below
@@ -509,7 +510,7 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         ClientError::ResyncRequired { .. } => ShellError::ResyncRequired,
         // Envelope or DB error: only the allowlisted stable codes are
         // classified; the code/message strings are never carried onward.
-        ClientError::Server { code } | ClientError::Db { code, .. } => server_code(&code),
+        ClientError::Server { code, .. } | ClientError::Db { code, .. } => server_code(&code),
         // Profile-shaped input problem (username normalisation).
         ClientError::InvalidUsername(_) => ShellError::InvalidProfile,
         // A commit whose outcome is known to be unknown, or an abort.

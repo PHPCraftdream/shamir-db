@@ -49,6 +49,7 @@ function replay(what) {
   const next = script.shift();
   assert.ok(next !== undefined, `unexpected native ${what}`);
   if (next instanceof Error) throw next;
+  if (typeof next === 'function') return next();
   return Buffer.from(typeof next === 'string' ? replies.get(next) : next);
 }
 class NativeClient {
@@ -61,6 +62,7 @@ class NativeClient {
         // The native method: `this` is wrapped, its `execute` takes objects.
         return NativeClient.prototype.execute.call(this, db, bytes);
       },
+      request: async bytes => NativeClient.prototype.request.call(this, bytes),
     };
   }
   async execute(db, bytes) {
@@ -246,10 +248,10 @@ test('a REST session takes the batches execute takes and types its failures', as
   assert.equal(sent.length, 2);
   assert.deepStrictEqual(reply.results.r.records, [{ _id: ID1, id: 'a', min: 1 }]);
 
-  restFailure = 'rest_status:403';
+  restFailure = 'rest_status:none:403';
   await assert.rejects(rest.execute('shop', batch),
     error => error instanceof wrapper.RestHttpError && error.status === 403);
-  restFailure = 'rest_unknown_outcome:reply lost';
+  restFailure = 'rest_unknown_outcome:unknown:reply lost';
   await assert.rejects(rest.execute('shop', batch),
     error => error instanceof wrapper.RestUnknownOutcomeError);
   restFailure = undefined;
@@ -414,7 +416,7 @@ test('pushes are named and say how many a slow reader lost', async () => {
 });
 
 test('a commit with no reply is an unknown outcome, never retryable', async () => {
-  const client = start(new Error('request_timeout:request timed out after 1s'));
+  const client = start(new Error('request_timeout:unknown:request timed out after 1s'));
   await assert.rejects(() => client.txCommit('shop', 5), error =>
     error instanceof wrapper.RequestTimeoutError && error.retryable === false &&
     error.acknowledgement === 'unknown');
@@ -422,7 +424,7 @@ test('a commit with no reply is an unknown outcome, never retryable', async () =
 
 test('a lost reply leaves a write unknown and a read not', async () => {
   const { Batch, Query, ddl } = await builders();
-  const lost = () => new Error('connection_closed:peer eof');
+  const lost = () => new Error('connection_closed:unknown:peer eof');
   const read = Batch.create('r').add('r', Query.from('items')).build();
   await assert.rejects(() => start(lost()).execute('shop', read), error =>
     error instanceof wrapper.ConnectionClosedError && !wrapper.isOutcomeUnknown(error));
@@ -480,4 +482,97 @@ test('signing and the enrollment transcript hand the native client exact bytes',
   const args = client.authKeyEnrollmentTranscript(new Uint8Array(32), challenge);
   assert.ok(Buffer.isBuffer(args[0]) && Buffer.isBuffer(args[2]));
   assert.deepEqual([args[1], args[3], args[4]], ['c', 1800000000000000000n, undefined]);
+});
+
+/** A connected client, so that `db(name)` has the SDK loaded. */
+async function connected(...names) {
+  start(...names);
+  return wrapper.ShamirClient.connect({});
+}
+
+test('db(name) is the facade of the TypeScript client over this client', async () => {
+  const { Query, filter } = await builders();
+  const { reply, batch, decodeRequest } = await codec();
+  const opened = handle => reply({ kind: 'tx_opened', tx_handle: handle, snapshot_version: 9n, isolation: 'snapshot' });
+  const client = await connected(
+    'dump_named', 'quickstart_row',
+    opened(5n),
+    reply({ kind: 'tx_batch', response: batch }),
+    reply({
+      kind: 'tx_committed',
+      transaction: {
+        tx_id: 7n, status: 'committed', commit_version: 10n, snapshot_version: 9n,
+        materialized: true, visibility: { state: 'visible' },
+      },
+    }),
+    opened(6n),
+    reply({ kind: 'tx_rolled_back', tx_handle: 6n }),
+  );
+  const db = client.db('shop');
+  assert.deepStrictEqual(await db.query('items').where(filter.eq('id', 'a')).rows(), [ROW]);
+
+  const done = await db.tx(tx => tx.rows(Query.from('items').where(filter.eq('id', 'a'))));
+  assert.equal(done.status, 'committed');
+  assert.deepStrictEqual(done.value, [ROW]);
+  await assert.rejects(db.tx(async () => { throw new Error('changed my mind'); }), /changed my mind/);
+  assert.equal(decodeRequest(sent.at(-1).bytes).op, 'tx_rollback');
+});
+
+test('runLive hands out the handles of the TypeScript client', async () => {
+  const { record, pushData } = await codec();
+  const client = await connected('dump_named', 'read');
+  pushes = [{
+    kind: 'event',
+    seq: 0n,
+    data: pushData({
+      variant: 'records', table: 'items', op: 'put', key: 'k', value: record.value, valuePresent: true,
+      commitVersion: 4n, sourceOrdinal: 0n,
+    }),
+  }];
+  const db = client.db('shop');
+  const { Query } = await builders();
+  const { subs } = await db.runLive(db.batch('read')
+    .add('rows', Query.from('items'))
+    .add('pick', Query.from('items').select(['id', 'max']))
+    .subscribe('sub', { store: 'main', table: 'items' }));
+  const events = [];
+  for await (const event of subs.sub) events.push(event);
+  assert.deepEqual(events.map(event => event.kind), ['event']);
+  assert.deepStrictEqual((await subs.sub.nameData(events[0])).value, { id: 'a', min: 1 });
+  assert.deepEqual(subscriptionCalls[0], ['open', 7n]);
+});
+
+test('a signal ends a call as in TypeScript', async () => {
+  const { Batch, ddl } = await builders();
+  const write = () => Batch.create('mk').add('mk', ddl.createDb('shop')).build();
+  const early = new AbortController();
+  early.abort('too late');
+  const client = await connected(() => new Promise(() => {}));
+  const aborted = error => error instanceof wrapper.ShamirAbortError && error.name === 'AbortError';
+  await assert.rejects(client.execute('default', write(), undefined, { signal: early.signal }),
+    error => aborted(error) && error.reason === 'too late' && !error.unknownOutcome);
+  await assert.rejects(client.cancelTx('shop', 1, { signal: early.signal }), aborted);
+  assert.equal(sent.length, 0);
+
+  const late = new AbortController();
+  const pending = client.execute('default', write(), undefined, { signal: late.signal });
+  while (sent.length === 0) await new Promise(resolve => setImmediate(resolve));
+  late.abort();
+  await assert.rejects(pending, error => aborted(error) && wrapper.isOutcomeUnknown(error));
+});
+
+test('a REST session takes any stateless request and answers by name', async () => {
+  const { reply } = await codec();
+  const client = start(reply({ kind: 'pong' }));
+  const rest = await client.openRestSession('localhost:8443');
+  assert.deepStrictEqual(await rest.request({ op: 'ping' }), { kind: 'pong' });
+});
+
+test('receipts are reachable from this package', async () => {
+  const receipt = {
+    alias: 'w', repo: 'main', transaction: { commit_version: 3 },
+    visibility: { state: 'pending', reason: 'timeout', visible_through: 2n, blocking_version: 3n },
+  };
+  const observed = await wrapper.reconcileReceipts([receipt], async () => ({ state: 'visible' }));
+  assert.deepStrictEqual(observed, [{ repo: 'main', version: 3n, visibility: { state: 'visible' } }]);
 });

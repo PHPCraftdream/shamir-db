@@ -37,6 +37,28 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   made earlier open as they were made. The caches have no total bound.
 - `default.main` and imported repositories can now be replication destinations.
 
+### The last differences between the clients (breaking)
+- Rust: a failed call says whether a write may be behind it.
+  `ClientError::ConnectionClosed` and `RequestTimeout` take a second field,
+  `Server`, `RestStatus` and `RestOutcomeUnknown` a new `outcome`
+  (`LostOutcome`), and `RestNotSent` is new. A read, an idempotent close and a
+  call that was never sent have no unknown outcome, and the timeout of such a
+  read is retryable. An `application_error` envelope now leaves a write unknown;
+  `rate_limited` and REST `408`/`429`/`503` are retryable.
+- Fixed (TypeScript): after a lost connection later calls failed with
+  `protocol_violation: request signing or send failed`. Every call now names the
+  lost connection, with `unknownOutcome: false`.
+- TypeScript and Node: a REST reply lost by a read has `unknownOutcome: false`;
+  `RestHttpError` is retryable for `429` too.
+- Node: `client.db(name)` (with `tx` and `runLive`), `{ signal }` per call,
+  `RestSession.request`, `error.clientAction`, `executeWithReceipts`,
+  `reconcileReceipts` and `executeWithTouch`.
+- Rust: a DDL sent as a whole request (`send_request`, `RestSession::request`)
+  drops the dictionaries it retires, as `execute` does.
+- Rust: a batch with field ids of a repository whose dictionary the client holds
+  and the batch does not declare is refused before it is sent
+  (`unknown_repo_scope`).
+
 ### Renames survive a crash
 - `RENAME TABLE` removes the old stores once readers release them. Before, they
   stayed on disk.

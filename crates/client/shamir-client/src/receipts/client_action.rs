@@ -2,10 +2,98 @@
 //! unknown outcome. The fault table is the one of the TypeScript client
 //! (`core/support/errors.ts`).
 
-use shamir_query_types::batch::TransactionStatus;
-use shamir_query_types::wire::WireFaultCode;
+use shamir_query_types::admin::schema_migration::SchemaMigrationAdminOp;
+use shamir_query_types::batch::{BatchOp, BatchRequest, TransactionStatus};
+use shamir_query_types::wire::{DbRequest, WireFaultCode};
 
 use crate::{ClientError, CloseCause};
+
+/// What a request that got no usable reply can have left on the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LostOutcome {
+    /// Nothing: it changes nothing, or it never left the client.
+    NothingApplied,
+    /// It may have been applied.
+    Unknown,
+}
+
+impl LostOutcome {
+    /// Of a sent request, by the rule of every SDK: only reads and idempotent
+    /// closes leave nothing, everything unlisted is a write.
+    pub fn of(request: &DbRequest) -> Self {
+        match request {
+            DbRequest::Execute { batch, .. } | DbRequest::TxExecute { batch, .. } => {
+                Self::of_batch(batch)
+            }
+            DbRequest::Ping
+            | DbRequest::WaitForVisibility { .. }
+            | DbRequest::Status
+            | DbRequest::GetRecord { .. }
+            | DbRequest::ListAuthKeys { .. }
+            | DbRequest::GetDdlOpStatus { .. }
+            | DbRequest::CreateCursor { .. }
+            | DbRequest::CancelCursor { .. }
+            | DbRequest::TxRollback { .. }
+            | DbRequest::Repl(_)
+            | DbRequest::OpenRestSession { .. }
+            | DbRequest::IssueRestNonces { .. } => Self::NothingApplied,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// [`Self::of`] a request that carries `batch`.
+    pub fn of_batch(batch: &BatchRequest) -> Self {
+        if repeatable_batch(batch) {
+            Self::NothingApplied
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
+fn repeatable_batch(batch: &BatchRequest) -> bool {
+    batch.queries.values().all(|entry| repeatable_op(&entry.op))
+}
+
+fn repeatable_op(op: &BatchOp) -> bool {
+    match op {
+        BatchOp::Batch(sub) => repeatable_batch(&sub.batch),
+        BatchOp::ForEach(for_each) => repeatable_batch(&for_each.batch),
+        BatchOp::ApplicationSchema(admin) => !matches!(
+            admin,
+            SchemaMigrationAdminOp::ApplyApplicationSchemaMigration(_)
+        ),
+        other => matches!(
+            other,
+            BatchOp::Read(_)
+                | BatchOp::List(_)
+                | BatchOp::AccessTree(_)
+                | BatchOp::DescribeFunction(_)
+                | BatchOp::ExportFunction(_)
+                | BatchOp::CheckFunction(_)
+                | BatchOp::DescribeTable(_)
+                | BatchOp::DescribeRepo(_)
+                | BatchOp::GetTableSchema(_)
+                | BatchOp::GetBufferConfig(_)
+                | BatchOp::ListValidators(_)
+                | BatchOp::MigrationStatus(_)
+                | BatchOp::ChangesSince(_)
+                | BatchOp::ListActivity(_)
+                | BatchOp::ListShapeStats(_)
+                | BatchOp::BackupStatus(_)
+                | BatchOp::ExportStatus(_)
+                | BatchOp::ListPublications(_)
+                | BatchOp::ListSubscriptions(_)
+                | BatchOp::ReplicationStatus(_)
+                | BatchOp::ListJournalHolds(_)
+                | BatchOp::InternerDump(_)
+                | BatchOp::InternerTouch(_)
+                | BatchOp::CancelRequest(_)
+                | BatchOp::CancelTx(_)
+                | BatchOp::CancelCursorAdmin(_)
+        ),
+    }
+}
 
 /// Recovery the application performs after a fault; [`Self::as_str`] is the
 /// name the TypeScript client uses.
@@ -222,14 +310,31 @@ fn label_is_retryable(label: &str) -> bool {
 }
 
 impl ClientError {
+    /// `self` as the failure of the sent `request`: a lost reply of a
+    /// repeatable request leaves nothing unknown.
+    pub(crate) fn of_request(mut self, request: &DbRequest) -> Self {
+        if LostOutcome::of(request) == LostOutcome::NothingApplied {
+            match &mut self {
+                Self::ConnectionClosed(_, outcome)
+                | Self::RequestTimeout(_, outcome)
+                | Self::Server { outcome, .. } => *outcome = LostOutcome::NothingApplied,
+                _ => {}
+            }
+        }
+        self
+    }
+
     /// Whether the same request (after an aborted commit: the whole
     /// transaction) may succeed if tried again. Never `true` when the outcome
-    /// of a write is unknown, so a request timeout is not retryable here,
-    /// unlike in the TypeScript client. The SDK itself retries nothing.
+    /// of a write is unknown. The SDK itself retries nothing.
     pub fn is_retryable(&self) -> bool {
         match self {
-            Self::ConnectTimeout(_) | Self::HandshakeTimeout(..) => true,
-            Self::Db { code, .. } | Self::Server { code } => label_is_retryable(code),
+            Self::ConnectTimeout(_) | Self::HandshakeTimeout(..) | Self::RestNotSent { .. } => true,
+            Self::RequestTimeout(_, outcome) => *outcome == LostOutcome::NothingApplied,
+            // Refused before the request was dispatched.
+            Self::RestStatus { status, .. } => matches!(status, 408 | 429 | 503),
+            Self::Server { code, .. } => code == "rate_limited" || label_is_retryable(code),
+            Self::Db { code, .. } => label_is_retryable(code),
             Self::TransactionOutcome(info) => {
                 info.status == TransactionStatus::Aborted
                     && info
@@ -243,7 +348,7 @@ impl ClientError {
     /// What the application should do, for the faults that name an action.
     pub fn client_action(&self) -> Option<ClientAction> {
         let code = match self {
-            Self::Db { code, .. } | Self::Server { code } => WireFaultCode::from_label(code),
+            Self::Db { code, .. } | Self::Server { code, .. } => WireFaultCode::from_label(code),
             _ => self.abort_reason_code(),
         };
         code.and_then(|code| fault_policy(code).1)
@@ -251,7 +356,8 @@ impl ClientError {
 
     /// Whether a write sent with the failed request may have been applied.
     /// Such a write must not be repeated before it is reconciled. `false` only
-    /// where it is known: refused, aborted, or committed.
+    /// where it is known: nothing to apply, not sent, refused, aborted, or
+    /// committed.
     pub fn is_outcome_unknown(&self) -> bool {
         match self {
             Self::TransactionOutcome(info) => info.status == TransactionStatus::Indeterminate,
@@ -265,7 +371,10 @@ impl ClientError {
                 )
             ),
             // The envelope also reports a failure after the dispatch.
-            Self::Server { code } => code == "internal_error",
+            Self::Server { code, outcome } => {
+                *outcome == LostOutcome::Unknown
+                    && matches!(code.as_str(), "application_error" | "internal_error")
+            }
             Self::Tls { .. }
             | Self::Handshake { .. }
             | Self::HandshakeTimeout(..)
@@ -276,7 +385,8 @@ impl ClientError {
             | Self::ServerIdentityChanged(_)
             | Self::UnknownServer { .. }
             | Self::InvalidPassword(_)
-            | Self::ConnectionClosed(CloseCause::PasswordChanged)
+            | Self::ConnectionClosed(CloseCause::PasswordChanged, _)
+            | Self::RestNotSent { .. }
             | Self::Encode(_)
             | Self::IdEncodingWithRefs { .. }
             | Self::AsOfVisibilityTimeout { .. }
@@ -286,6 +396,10 @@ impl ClientError {
             | Self::VisibilityFutureVersion { .. }
             | Self::VisibilityWaitInvalid { .. }
             | Self::WriteCommittedVisibilityPending { .. } => false,
+            Self::ConnectionClosed(_, outcome)
+            | Self::RequestTimeout(_, outcome)
+            | Self::RestStatus { outcome, .. }
+            | Self::RestOutcomeUnknown { outcome, .. } => *outcome == LostOutcome::Unknown,
             // Lost transport or unreadable reply; a new variant lands here.
             _ => true,
         }

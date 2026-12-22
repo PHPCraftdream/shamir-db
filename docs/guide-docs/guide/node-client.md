@@ -20,7 +20,7 @@ const { Batch, ddl, write, Query, filter } = require('@shamir/client');
 npm install ./shamir-client-node-<target>-<tag>.tgz ./shamir-client-ts-<tag>.tgz
 ```
 
-Без `@shamir/client` работают вход и переподключение, `ping`, смена пароля, `logout`/`kickSessions`, `createScramUser`, `setSuperuser`, `setReplicator`, `repl` (байты) и `hmacTagHex`. Всё, где есть имена полей или билдеры (`execute`, транзакции, курсоры, подписки, `getRecord`, операторские вызовы, ключи входа, `execute` по REST), отклоняется с сообщением, что установить.
+`db(name)`, квитанции и `Batch.execute(client, db)` тоже требуют его. Без `@shamir/client` работают вход и переподключение, `ping`, смена пароля, `logout`/`kickSessions`, `createScramUser`, `setSuperuser`, `setReplicator`, `repl` (байты) и `hmacTagHex`. Всё, где есть имена полей или билдеры (`execute`, транзакции, курсоры, подписки, `getRecord`, операторские вызовы, ключи входа, `execute` по REST), отклоняется с сообщением, что установить.
 
 - Словари репозиториев приходят при входе (пароль, ключ, `reconnect`) и используются без запросов. Имя или репозиторий, которых в них нет, запрашиваются у сервера: это ещё один-два запроса, каждый со своим `requestTimeoutMs`. Словарь живёт вместе с объектом клиента.
 - Каждое чтение и подписка объявляют словарь репозитория. Словаря нет или репозиторий заменён — сервер отвечает `dictionary_mismatch`, ничего не выполнив; клиент загружает словарь и повторяет батч один раз.
@@ -192,6 +192,50 @@ await client.waitForVisibility('shop', 'main', receipt.commit_version, { mode: '
 
 `txCommit` делает одну попытку и разрешается только для закоммиченной транзакции: `aborted` и `indeterminate` — `ShamirDbError` с исходом в `error.transaction`. Если ответа нет (`RequestTimeoutError`, `ConnectionClosedError`), исход неизвестен: повторять вслепую нельзя.
 
+## Объект базы `db(name)`
+
+`client.db(name)` — это `Db` из `@shamir/client` поверх этого клиента: `run`, `rows`, `query`, `withRepo`, `batch`, `cursor`, `tx`, `runLive` и подписанные `dropTable` и прочие ведут себя так же.
+
+```js
+const db = client.db('shop');
+const rows = await db.query('items').where(filter.eq('id', 'a')).rows();
+
+const done = await db.tx(async (tx) => {
+  await tx.run(write.upsert('items', { id: 'c' }, { id: 'c', qty: 3 }));
+}); // исключение из функции откатывает транзакцию
+
+const { subs } = await db.runLive(db.batch('live').add('items', subscribe({ table: 'items' })));
+for await (const event of subs.items) {
+  if (event.kind === 'event') console.log((await subs.items.nameData(event)).value);
+  break;
+}
+await subs.items.unsubscribe();
+```
+
+В TypeScript типы даёт `client.db<import('@shamir/client').Db>('shop')`.
+
+## Отмена вызова
+
+Каждый вызов принимает `{ signal }` последним аргументом (у `execute` — после `visibilityWait`, `undefined`, если ожидания нет), как в TypeScript:
+
+```js
+const controller = new AbortController();
+const pending = client.execute('shop', batch, undefined, { signal: controller.signal });
+controller.abort(); // pending отклоняется с ShamirAbortError (name: 'AbortError')
+```
+
+Сигнал, сработавший до вызова, ничего не отправляет. Отправленный запрос продолжает выполняться на сервере (останавливает его `cancelRequest`), а ответ отбрасывается; `error.unknownOutcome` — `true` только для записи.
+
+## Квитанции
+
+```js
+const { receipts } = await client.executeWithReceipts('shop', batch); // нетранзакционный батч
+const seen = await reconcileReceipts(receipts, (repo, version) =>
+  client.waitForVisibility('shop', repo, version, { mode: 'strict' }));
+```
+
+`executeWithReceipts` и `reconcileReceipts` экспортирует и сам пакет `shamir-client`.
+
 ## Курсоры
 
 ```js
@@ -285,18 +329,20 @@ await client.revokeAuthKey(kid);
 const rest = await client.openRestSession('db.example.com:7443', { caPem });
 await rest.ping();
 const reply = await rest.execute('my_app', batch.build()); // тот же объект, что и для client.execute
+const listed = await rest.request({ op: 'ping' });          // любой запрос без состояния, ответ по именам
 ```
 
 - Каждый запрос берёт одноразовый nonce по соединению `client`, поэтому REST-сессия живёт, пока оно открыто; `logout` и kick завершают её.
 - Имена полей `rest.execute` узнаёт у сервера тоже по REST, отдельными запросами.
 - Без `caPem` клиент принимает только тот сертификат, отпечаток которого сервер назвал по этому соединению; `caPem` нужен, когда TLS завершается перед сервером.
 - Транзакции, курсоры, подписки, репликацию и управление учётными данными REST не принимает (`RestHttpError`, `status: 403`).
-- `RestUnknownOutcomeError` означает, что запрос ушёл, а ответ потерян: запись могла примениться, клиент её не повторяет.
+- `RestUnknownOutcomeError` означает, что запрос ушёл, а ответ потерян: запись могла примениться, клиент её не повторяет; у чтения `unknownOutcome` — `false`.
+- `RestHttpError` со статусом `408`, `429` или `503` — `retryable`: отказ до исполнения. `RestNotSentError` — до слушателя не достучались, ничего не отправлено.
 
 ## Ошибки и секреты
 
-- Ошибки уровня базы приходят как `ShamirDbError` с полями `.code` и `.retryable`; ошибки чтения по версии — его подкласс `VisibilityError` (у `as_of_visibility_timeout` есть `requested`, `visible_through`, `blocking_version`).
-- Сессия и конверт: `ServerEnvelopeError` (`.code` от сервера), `ReconnectRequiredError`, `ConnectionClosedError` (`.cause`), `ServerIdentityChangedError`, `RequestTimeoutError`, `UnknownServerError`, `PasswordChangedError`. Ни одна из них не помечена `retryable`: после потери ответа исход запроса неизвестен. `ConnectTimeoutError` (`.phase`: `connect` или `handshake`) — `retryable`: запрос ещё не отправлялся. Прочие ошибки транспорта и входа — обычный `Error`.
+- Ошибки уровня базы приходят как `ShamirDbError` с полями `.code`, `.retryable` и `.clientAction`; ошибки чтения по версии — его подкласс `VisibilityError` (у `as_of_visibility_timeout` есть `requested`, `visible_through`, `blocking_version`).
+- Сессия и конверт: `ServerEnvelopeError` (`.code` от сервера), `ReconnectRequiredError`, `ConnectionClosedError` (`.cause`), `ServerIdentityChangedError`, `RequestTimeoutError`, `UnknownServerError`, `PasswordChangedError`. `retryable` — только `RequestTimeoutError` чтения и `ServerEnvelopeError` `rate_limited`; после потери ответа на запись исход неизвестен. После потери соединения каждый следующий вызов отклоняется `ConnectionClosedError` с `unknownOutcome: false`. `ConnectTimeoutError` (`.phase`: `connect` или `handshake`) — `retryable`: запрос ещё не отправлялся. Прочие ошибки транспорта и входа — обычный `Error`.
 - `isOutcomeUnknown(error)` — могла ли запись примениться (смысл тот же, что в TypeScript); `isVersionConflict(error)` — перечитайте запись и пишите с новым `expected_version`; `isCursorHandleLost(error)` — бросьте дескриптор курсора.
 - `ServerIdentityChangedError` — ключ сервера не тот, что в пине, или подпись не сошлась (`.reason`: `pin_mismatch` или `identity_sig_invalid`; `presentedPin`, где он известен). Подписанная смена ключа лежит в `.rotation` (`previousPin`, `newPin`, `transitionUntilNs`); сама она не принимается — сверьте `newPin` по доверенному каналу.
 - Текста от сервера в ошибке нет, только числовой код (и место отказа, когда сервер его назвал): разные серверные причины с одним кодом неразличимы. Например, `pagination_too_large` и `work_budget_exceeded` приходят как `validation`, чужой дескриптор транзакции — как `access_denied`, а выключенная миграция движка — как `unsupported_operation`.

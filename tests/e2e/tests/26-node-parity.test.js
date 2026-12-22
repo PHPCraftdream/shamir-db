@@ -9,7 +9,12 @@
 const crypto = require('crypto');
 const process = require('process');
 const { Batch, Query, write, ddl, subscribe, filter, Ed25519Keypair } = require('@shamir/client');
-const { ShamirClient, ShamirDbError, ServerIdentityChangedError } = require('shamir-client');
+const {
+  ShamirClient,
+  ShamirDbError,
+  ShamirAbortError,
+  ServerIdentityChangedError,
+} = require('shamir-client');
 const { startMatrixServer } = require('../helpers/matrix-server');
 const { setupDb } = require('../helpers/fixtures');
 
@@ -239,6 +244,80 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
         .build()
     );
     assertDeepEq(names(reply.results.r.records), ['over-rest']);
+  });
+
+  test('db(name): query, tx with rollback on a throw, and runLive', async () => {
+    const { admin, db } = await fixture();
+    const facade = admin.db(db);
+    const done = await facade.tx(async (tx) => {
+      await tx.run(write.insert('logs', { name: 'facade-tx' }));
+      return 'staged';
+    });
+    assertEq(done.status, 'committed');
+    assertEq(done.value, 'staged');
+    await assertThrows(
+      () => facade.tx(async (tx) => {
+        await tx.run(write.insert('logs', { name: 'facade-undone' }));
+        throw new Error('undo');
+      }),
+      (e) => e.message === 'undo'
+    );
+    const rows = await facade.query('logs')
+      .where(filter.in_('name', ['facade-tx', 'facade-undone']))
+      .rows();
+    assertDeepEq(names(rows), ['facade-tx']);
+
+    const { subs } = await facade.runLive(
+      facade.batch('live').add('sub', subscribe({ table: 'logs' }))
+    );
+    await insert(admin, db, 'logs', { name: 'facade-push' });
+    for (;;) {
+      const { value, done: ended } = await nextPush(subs.sub);
+      assert(!ended, 'the subscription stays open');
+      if (value.kind !== 'event') continue;
+      assertEq((await subs.sub.nameData(value)).value.name, 'facade-push');
+      break;
+    }
+    await subs.sub.unsubscribe();
+  });
+
+  test('a signal ends a call; an aborted one is never sent', async () => {
+    const { admin, db } = await fixture();
+    const controller = new AbortController();
+    controller.abort();
+    await assertThrows(
+      () => admin.execute(
+        db,
+        Batch.create('w').add('w', write.insert('logs', { name: 'aborted' })).build(),
+        undefined,
+        { signal: controller.signal }
+      ),
+      (e) => e instanceof ShamirAbortError && e.unknownOutcome === false
+    );
+    const rows = await admin.db(db).query('logs').where(filter.eq('name', 'aborted')).rows();
+    assertEq(rows.length, 0);
+  });
+
+  test('REST: request takes a stateless DbRequest, and a refusal names its action', async () => {
+    const { m, admin, db } = await fixture();
+    const rest = await admin.openRestSession(`${m.host}:${m.ports.rest}`);
+    const reply = await rest.request({
+      op: 'execute',
+      query_version: 5,
+      db,
+      batch: Batch.create('r').add('r', Query.from('items')).build(),
+    });
+    assertEq(reply.kind, 'batch');
+    await assertThrows(
+      () => admin.cancelJournalHold(db, { repo: 'main', id: 'unknown' }),
+      (e) => e.clientAction === 'refresh_handle'
+    );
+    const { receipts } = await admin.executeWithReceipts(
+      db,
+      Batch.create('w').add('w', write.insert('logs', { name: 'receipt' })).build()
+    );
+    assertEq(receipts.length, 1);
+    assertEq(receipts[0].repo, 'main');
   });
 
   test('login keys: enroll, list, browser-profile key login and reconnect, revoke', async () => {

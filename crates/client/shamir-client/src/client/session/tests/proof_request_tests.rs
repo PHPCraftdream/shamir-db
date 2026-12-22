@@ -124,7 +124,7 @@ async fn lost_reply_is_an_unknown_outcome_and_is_never_retried() {
     };
     let (result, lost_frame) = tokio::join!(lost, server);
     assert!(
-        matches!(result, Err(ClientError::RequestTimeout(d)) if d == ready),
+        matches!(result, Err(ClientError::RequestTimeout(d, _)) if d == ready),
         "expected RequestTimeout({ready:?}), got {result:?}"
     );
     assert_eq!(lost_frame.sequence, 0);

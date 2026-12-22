@@ -127,7 +127,10 @@ async fn sends_the_proof_and_the_choice_then_reports_the_ended_session() {
 
     assert!(matches!(
         client.ping().await,
-        Err(ClientError::ConnectionClosed(CloseCause::PasswordChanged))
+        Err(ClientError::ConnectionClosed(
+            CloseCause::PasswordChanged,
+            _
+        ))
     ));
 }
 

@@ -28,7 +28,8 @@ where
     F: for<'a> FnOnce(&'a core::Client) -> ClientFuture<'a, core::Client> + Send + 'static,
 {
     env.spawn_future(async move {
-        let client = run_request(&state, &mut shutdown, None, None, operation)
+        let lost = core::LostOutcome::Unknown;
+        let client = run_request(&state, &mut shutdown, None, None, lost, operation)
             .await?
             .map_err(infra_error)?;
         Ok(from_core(client, request_timeout))

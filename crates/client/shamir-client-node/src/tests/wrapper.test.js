@@ -316,12 +316,16 @@ test('openRestSession wraps the native session and types its failures', async ()
   const rest = await client.openRestSession('localhost:8443');
   assert.deepStrictEqual(nativeCalls, [['openRestSession', 'localhost:8443', undefined]]);
   await rest.ping();
-  restFailure = 'rest_status:429';
+  restFailure = 'rest_status:none:429';
   await assert.rejects(rest.ping(), error => error instanceof wrapper.RestHttpError &&
-    error.status === 429 && error.retryable);
-  restFailure = 'rest_unknown_outcome:reply lost';
+    error.status === 429 && error.retryable && !wrapper.isOutcomeUnknown(error));
+  restFailure = 'rest_unknown_outcome:none:reply lost';
   await assert.rejects(rest.ping(), error =>
-    error instanceof wrapper.RestUnknownOutcomeError && !error.retryable);
+    error instanceof wrapper.RestUnknownOutcomeError && !error.retryable &&
+    !wrapper.isOutcomeUnknown(error));
+  restFailure = 'rest_not_sent:connection refused';
+  await assert.rejects(rest.ping(), error =>
+    error instanceof wrapper.RestNotSentError && error.retryable && !wrapper.isOutcomeUnknown(error));
   restFailure = undefined;
 });
 
@@ -356,20 +360,21 @@ test('a changed identity is one error, a signed rotation riding on it', async ()
   assert.equal(changed.rotation, undefined);
 });
 
-test('session, envelope and deadline reasons are typed and never retryable', async () => {
+test('session, envelope and deadline reasons are typed; only a refusal before execution retries', async () => {
   const pin = 'ab'.repeat(32);
   const cases = [
-    ['connection_closed:peer eof', wrapper.ConnectionClosedError, 'connection_closed'],
-    ['server_error:rate_limited', wrapper.ServerEnvelopeError, 'rate_limited'],
+    ['connection_closed:unknown:peer eof', wrapper.ConnectionClosedError, 'connection_closed'],
+    ['server_error:unknown:rate_limited', wrapper.ServerEnvelopeError, 'rate_limited', true],
     ['reconnect_required', wrapper.ReconnectRequiredError, 'reconnect_required'],
     [`server_identity_changed:pin_mismatch:${pin}:${pin}:${pin}:7`, wrapper.ServerIdentityChangedError, 'server_identity_changed'],
-    ['request_timeout:request timed out after 1s', wrapper.RequestTimeoutError, 'client_timeout'],
+    ['request_timeout:unknown:request timed out after 1s', wrapper.RequestTimeoutError, 'client_timeout'],
+    ['request_timeout:none:request timed out after 1s', wrapper.RequestTimeoutError, 'client_timeout', true],
   ];
   try {
-    for (const [reason, type, code] of cases) {
+    for (const [reason, type, code, retryable = false] of cases) {
       nativeFailure = reason;
       await assert.rejects(() => new wrapper.ShamirClient().ping(), error =>
-        error instanceof type && error.code === code && error.retryable === false);
+        error instanceof type && error.code === code && error.retryable === retryable);
     }
   } finally {
     nativeFailure = undefined;
@@ -386,9 +391,12 @@ test('the questions about an error have the TypeScript meaning', async () => {
   assert.ok(wrapper.isVersionConflict(db('version_conflict')));
   assert.ok(!wrapper.isVersionConflict(db('tx_conflict')));
   assert.ok(wrapper.isCursorHandleLost(db('cursor_expired')));
+  assert.equal(db('not_found').clientAction, 'refresh_handle');
+  assert.equal(db('not_found').clientAction, wrapper.faultCodeClientAction('not_found'));
+  assert.equal(db('validation').clientAction, undefined);
   try {
-    // A ping changes nothing.
-    nativeFailure = 'connection_closed:peer eof';
+    // The native client knows that a ping changes nothing.
+    nativeFailure = 'connection_closed:none:peer eof';
     await assert.rejects(() => new wrapper.ShamirClient().ping(),
       error => !wrapper.isOutcomeUnknown(error));
     nativeFailure = 'handshake_timeout:handshake timed out after 30s (phase: scram)';

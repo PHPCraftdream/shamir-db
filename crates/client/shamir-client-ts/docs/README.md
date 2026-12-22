@@ -445,7 +445,8 @@ inside a nested batch or `for_each`.
 
 The last four carry `unknownOutcome`, `true` for a write that was already sent
 (for `ShamirServerError` only with `application_error`: the others are refused
-before execution).
+before execution). After a lost connection every later call rejects with
+`ConnectionLostError`, sends nothing and has `unknownOutcome: false`.
 
 Every call takes `{ signal }` as its last argument. A request not yet sent is
 never sent; a sent one still runs on the server (`cancelRequest` stops a
@@ -467,9 +468,11 @@ controller.abort(); // `pending` rejects with ShamirAbortError
 - `RestNotSentError` — the request never left (for example, the listener's
   certificate is not the pinned one); nothing can have been applied.
 - `RestHttpError` — non-200 REST status; `.status`, `.code`, and `.retryable`
-  which is `true` **only for 408/503**.
+  which is `true` **only for 408/429/503** (refused before dispatch).
+  `.unknownOutcome` is `true` for a write answered otherwise, such as `500`.
 - `RestUnknownOutcomeError` — the request was sent but the outcome could not be
-  observed; `.unknownOutcome === true`, `.retryable === false`.
+  observed; `.unknownOutcome` is `true` for a write and `false` for a read,
+  `.retryable === false`.
 
 ---
 
@@ -495,7 +498,7 @@ audience.
   `RestUnknownOutcomeError` and is **never retried** — not under the same
   nonce (which would be rejected) and not under a fresh nonce (which could
   double-apply a write). The nonce is burned even when the reply is lost.
-- A non-200 status maps to `RestHttpError` (`.retryable` only for 408/503).
+- A non-200 status maps to `RestHttpError` (`.retryable` only for 408/429/503).
 - `ping()` performs `GET /shamir/v1/ping` and resolves only on 200.
 - Configuration failures (non-canonical authority, audience not matching
   `rest:<authority>`, non-32-byte generation nonce, missing fetch) throw

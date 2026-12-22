@@ -2,7 +2,7 @@
 //! local SDK error values for the R5-2b misclassification fixes — and the
 //! authority a key login signs.
 
-use shamir_client::{ClientError, CloseCause};
+use shamir_client::{ClientError, CloseCause, LostOutcome};
 use shamir_connect::Error as ConnectError;
 use shamir_transport_tcp::framing::FrameError;
 use tokio_tungstenite::tungstenite::http::Response;
@@ -165,6 +165,7 @@ fn read_only_replica_is_its_own_refusal() {
         },
         ClientError::Server {
             code: "read_only_replica".to_string(),
+            outcome: LostOutcome::Unknown,
         },
     ] {
         let mapped = request_error(error);
@@ -314,7 +315,7 @@ fn key_login_authority_is_the_canonical_profile_address() {
 fn password_and_identity_outcomes_are_typed() {
     for (error, expected) in [
         (
-            ClientError::ConnectionClosed(CloseCause::PasswordChanged),
+            ClientError::ConnectionClosed(CloseCause::PasswordChanged, LostOutcome::Unknown),
             ShellError::PrimaryLoginRequired,
         ),
         (

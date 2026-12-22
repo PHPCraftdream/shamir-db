@@ -191,7 +191,10 @@ async fn change_password_with_an_enrolled_key(over: Over, active_keys: ActiveKey
     assert!(
         matches!(
             after_change,
-            Err(ClientError::ConnectionClosed(CloseCause::PasswordChanged))
+            Err(ClientError::ConnectionClosed(
+                CloseCause::PasswordChanged,
+                _
+            ))
         ),
         "the client reports the ended session, got {after_change:?}"
     );

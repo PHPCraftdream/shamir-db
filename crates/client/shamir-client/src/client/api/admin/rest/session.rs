@@ -34,9 +34,10 @@ use crate::client::api::{encode_request_into, validate_records_for_ops};
 use crate::client::transport::{build_connector, WssTrust};
 use crate::client::{effective_timeout, request_deadline, Client, DEFAULT_REQUEST_TIMEOUT};
 use crate::error::ClientError;
-use crate::interner_cache::ops::retired_dictionaries;
+use crate::interner_cache::ops::retired_by;
 use crate::interner_cache::ops::scoping::Declaration;
 use crate::interner_cache::{NameScopes, NamedBuildError, NamedReply};
+use crate::LostOutcome;
 
 /// A REST session for one HTTPS authority.
 ///
@@ -73,10 +74,36 @@ fn exact32(bytes: &[u8], what: &str) -> Result<[u8; 32], ClientError> {
         .map_err(|_| ClientError::Protocol(format!("{what} must be 32 bytes")))
 }
 
+/// The statuses the listener answers with before it dispatches anything.
+fn status_outcome(status: u16, sent: LostOutcome) -> LostOutcome {
+    match status {
+        400 | 401 | 403 | 404 | 405 | 408 | 411 | 413 | 415 | 429 | 431 | 503 => {
+            LostOutcome::NothingApplied
+        }
+        _ => sent,
+    }
+}
+
+/// What a failed exchange means: once bytes left, the reply is what is
+/// missing; before that, nothing reached the listener.
+fn exchange_error(error: ClientError, sent: bool, outcome: LostOutcome) -> ClientError {
+    match error {
+        error if sent => ClientError::RestOutcomeUnknown {
+            detail: error.to_string(),
+            outcome,
+        },
+        ClientError::Io(error) => ClientError::RestNotSent {
+            detail: error.to_string(),
+        },
+        error => error,
+    }
+}
+
 /// An unreadable reply to a sent request leaves its effect unknown.
-fn decode_reply(body: &[u8]) -> Result<DbResponse, ClientError> {
+fn decode_reply(body: &[u8], outcome: LostOutcome) -> Result<DbResponse, ClientError> {
     let response = decode_db_response(body).map_err(|error| ClientError::RestOutcomeUnknown {
         detail: error.to_string(),
+        outcome,
     })?;
     crate::visibility::map_response(response)
 }
@@ -144,26 +171,43 @@ impl RestSession {
         );
         let sent = AtomicBool::new(false);
         let ping = exchange(&self.connector, &self.authority, message.as_bytes(), &sent);
-        let (status, _) =
-            match effective_timeout(self.request_timeout, Some(DEFAULT_REQUEST_TIMEOUT)) {
-                Some(budget) => tokio::time::timeout(budget, ping)
-                    .await
-                    .map_err(|_| ClientError::RequestTimeout(budget))??,
-                None => ping.await?,
-            };
+        let outcome = match effective_timeout(self.request_timeout, Some(DEFAULT_REQUEST_TIMEOUT)) {
+            Some(budget) => match tokio::time::timeout(budget, ping).await {
+                Ok(outcome) => outcome,
+                Err(_) => Err(ClientError::RequestTimeout(
+                    budget,
+                    LostOutcome::NothingApplied,
+                )),
+            },
+            None => ping.await,
+        };
+        // A ping changes nothing.
+        let (status, _) = outcome.map_err(|error| {
+            exchange_error(
+                error,
+                sent.load(Ordering::Acquire),
+                LostOutcome::NothingApplied,
+            )
+        })?;
         match status {
             200 => Ok(()),
-            status => Err(ClientError::RestStatus { status }),
+            status => Err(ClientError::RestStatus {
+                status,
+                outcome: LostOutcome::NothingApplied,
+            }),
         }
     }
 
     /// Sign `request` with a fresh nonce taken over `client`, the connection
-    /// that opened this session.
+    /// that opened this session. What a DDL of the request retires is discarded
+    /// here, so also for a request the caller carries itself.
     pub async fn prepare(
         &self,
         client: &Client,
         request: &DbRequest,
     ) -> Result<RestPreparedRequest, ClientError> {
+        client.check_declared(request)?;
+        client.forget_retired(&retired_by(request));
         let mut body = Vec::new();
         encode_request_into(&mut body, request)?;
         let reply = client.roundtrip(&issue_rest_nonces(1)).await?;
@@ -211,6 +255,7 @@ impl RestSession {
             ],
             body,
             deadline: request_deadline(self.request_timeout, request),
+            outcome: LostOutcome::of(request),
         })
     }
 
@@ -219,7 +264,8 @@ impl RestSession {
     /// Once bytes left, every failure to read a reply is
     /// [`ClientError::RestOutcomeUnknown`]: a write may have been applied.
     pub async fn send(&self, prepared: RestPreparedRequest) -> Result<DbResponse, ClientError> {
-        decode_reply(&self.exchange_body(prepared).await?)
+        let outcome = prepared.outcome;
+        decode_reply(&self.exchange_body(prepared).await?, outcome)
     }
 
     /// The reply body of one prepared request.
@@ -230,21 +276,21 @@ impl RestSession {
         let outcome = match prepared.deadline {
             Some(budget) => match tokio::time::timeout(budget, call).await {
                 Ok(outcome) => outcome,
-                Err(_) => Err(ClientError::RequestTimeout(budget)),
+                Err(_) => Err(ClientError::RequestTimeout(
+                    budget,
+                    LostOutcome::NothingApplied,
+                )),
             },
             None => call.await,
         };
         let (status, body) = outcome.map_err(|error| {
-            if sent.load(Ordering::Acquire) {
-                ClientError::RestOutcomeUnknown {
-                    detail: error.to_string(),
-                }
-            } else {
-                error
-            }
+            exchange_error(error, sent.load(Ordering::Acquire), prepared.outcome)
         })?;
         if status != 200 {
-            return Err(ClientError::RestStatus { status });
+            return Err(ClientError::RestStatus {
+                status,
+                outcome: status_outcome(status, prepared.outcome),
+            });
         }
         Ok(body)
     }
@@ -255,8 +301,7 @@ impl RestSession {
         client: &Client,
         request: &DbRequest,
     ) -> Result<DbResponse, ClientError> {
-        let prepared = self.prepare(client, request).await?;
-        self.send(prepared).await
+        self.exchange_request(client, request).await
     }
 
     /// Run a stateless batch over REST. Field names are lowered to ids by the
@@ -302,15 +347,12 @@ impl RestSession {
         mut batch: BatchRequest,
     ) -> Result<(BatchResponse, Vec<ScopeTable>), ClientError> {
         let op_count = batch.queries.len();
-        let retired = retired_dictionaries(db, &batch);
         let declaration = client.declare_cached(db, &mut batch);
         let mut request = execute_request(db, batch);
         let reply = self
             .exchange_declaring(client, db, &mut request, &declaration)
-            .await;
-        // Whatever the outcome, names of a dropped repo must not be reused.
-        client.forget_retired(&retired);
-        let response = batch_of(reply?, op_count)?;
+            .await?;
+        let response = batch_of(reply, op_count)?;
         let scopes = match request {
             DbRequest::Execute { batch, .. } => batch.scopes,
             _ => Vec::new(),
@@ -345,25 +387,27 @@ impl RestSession {
         batch: BatchRequest,
     ) -> Result<BatchResponse, ClientError> {
         let op_count = batch.queries.len();
-        let retired = retired_dictionaries(db, &batch);
         let request = execute_request(db, batch);
-        let reply = self.exchange_request(client, &request).await;
-        client.forget_retired(&retired);
-        batch_of(reply?, op_count)
+        let reply = self.exchange_request(client, &request).await?;
+        batch_of(reply, op_count)
     }
 
-    /// One `Execute` request and its reply.
+    /// One request and its reply: the one path of this session.
     async fn exchange_request(
         &self,
         client: &Client,
         request: &DbRequest,
     ) -> Result<DbResponse, ClientError> {
         let prepared = self.prepare(client, request).await?;
-        let body = self.exchange_body(prepared).await?;
+        let outcome = prepared.outcome;
+        let body = self.exchange_body(prepared).await;
+        // Whatever the outcome, names of a dropped repo must not be reused.
+        client.forget_retired(&retired_by(request));
+        let body = body?;
         if let DbRequest::Execute { batch, .. } = request {
             validate_records_for_ops(&body, batch)?;
         }
-        decode_reply(&body)
+        decode_reply(&body, outcome)
     }
 }
 

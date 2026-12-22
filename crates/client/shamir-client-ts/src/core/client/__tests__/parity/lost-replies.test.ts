@@ -4,13 +4,15 @@
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
-import type { FakeClientSession } from '../../../../__tests__/connection/session-wire/session-peer.js';
+import { waitFor, type FakeClientSession } from '../../../../__tests__/connection/session-wire/session-peer.js';
 import { numericErrorEnvelope } from '../../../support/wire-dict/__tests__/numeric-envelope.js';
 import {
   ConnectionLostError,
   ShamirAbortError,
   ShamirServerError,
   ShamirTimeoutError,
+  RestHttpError,
+  RestUnknownOutcomeError,
   isOutcomeUnknown,
 } from '../../../support/errors.js';
 import { createNumericExecutor } from '../../../support/dictionary/numeric/executor.js';
@@ -77,6 +79,99 @@ describe('closed connection', () => {
     expect(w.retryable).toBe(false);
     expect(r).toBeInstanceOf(ConnectionLostError);
     expect(r.unknownOutcome).toBe(false);
+  });
+});
+
+describe('after a lost connection', () => {
+  const laterCalls = async (s: FakeClientSession) => {
+    const frames = s.requestFrames().length;
+    for (let i = 0; i < 3; i++) {
+      const error = await failureOf(s.client.execute('app', insertBatch()));
+      expect(error).toBeInstanceOf(ConnectionLostError);
+      expect(error.unknownOutcome).toBe(false);
+    }
+    expect(s.requestFrames()).toHaveLength(frames);
+  };
+
+  it('every later call names it, and nothing of it is sent', async () => {
+    const s = await session();
+    const first = failureOf(s.client.execute('app', insertBatch()));
+    await request(s);
+    await s.socket.close();
+    await first;
+    await laterCalls(s);
+  });
+
+  it('the same when a send is what finds the connection gone', async () => {
+    const s = await session();
+    // The socket refuses writes before it reports its close.
+    s.socket.closed = true;
+    await laterCalls(s);
+  });
+});
+
+/** Open the REST session of `s` over `fetch`. */
+async function restOf(s: FakeClientSession, fetch: () => Promise<never>) {
+  const opening = s.client.openRestSession('localhost:8443', { fetch });
+  expect(await request(s)).toMatchObject({ op: 'open_rest_session' });
+  reply(s, {
+    kind: 'rest_session_opened',
+    handle: new Uint8Array(32).fill(2),
+    generation: 0,
+    generation_nonce: new Uint8Array(32).fill(3),
+    certificate_sha256: new Uint8Array(32).fill(4),
+    expires_at_ns: 5,
+  });
+  return opening;
+}
+
+describe('a REST reply that is lost', () => {
+  it('leaves a write unknown and a read not', async () => {
+    const s = await session();
+    const rest = await restOf(s, async () => { throw new Error('connection reset'); });
+    const nonces = (n: number) =>
+      reply(s, { kind: 'rest_nonces_issued', nonces: new Uint8Array(32).fill(n), ttl_ms: 30_000 }, n);
+    const wrote = failureOf(rest.execute('app', insertBatch()));
+    await request(s, 2);
+    nonces(2);
+    const w = await wrote;
+    expect(w).toBeInstanceOf(RestUnknownOutcomeError);
+    expect(isOutcomeUnknown(w)).toBe(true);
+    const read = failureOf(rest.execute('app', readBatch()));
+    await request(s, 3);
+    nonces(3);
+    const r = await read;
+    expect(r).toBeInstanceOf(RestUnknownOutcomeError);
+    expect(isOutcomeUnknown(r)).toBe(false);
+  });
+
+  it('a status names a refusal before dispatch', () => {
+    expect(new RestHttpError(429, 'http_error')).toMatchObject({ retryable: true, unknownOutcome: false });
+    expect(new RestHttpError(401, 'unauthorized')).toMatchObject({ retryable: false, unknownOutcome: false });
+    expect(new RestHttpError(500, 'internal_error')).toMatchObject({ retryable: false, unknownOutcome: true });
+  });
+});
+
+describe('a signal of the numeric executor', () => {
+  it('rejects at once, and a request not yet sent is never sent', async () => {
+    let sent = 0;
+    const executor = createNumericExecutor({
+      execute: () => { sent += 1; return new Promise<Uint8Array>(() => undefined); },
+    });
+    const batch = () => Batch.create().add('d', createDb('shop')).build();
+    const early = new AbortController();
+    early.abort();
+    const refused = await failureOf(executor.withSignal(early.signal).execute('app', batch()));
+    expect(refused).toBeInstanceOf(ShamirAbortError);
+    expect(refused.unknownOutcome).toBe(false);
+    expect(sent).toBe(0);
+    const late = new AbortController();
+    const pending = failureOf(executor.withSignal(late.signal).execute('app', batch()));
+    await waitFor(() => sent === 1);
+    late.abort();
+    const aborted = await pending;
+    expect(aborted).toBeInstanceOf(ShamirAbortError);
+    expect(aborted.unknownOutcome).toBe(true);
   });
 });
 

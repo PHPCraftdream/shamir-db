@@ -5,7 +5,8 @@ use std::cell::RefCell;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use shamir_client::{
-    ApplicationMigrationSet, ClientError, MigrationError, MigrationStatus, PrefixCoverage,
+    ApplicationMigrationSet, ClientError, LostOutcome, MigrationError, MigrationStatus,
+    PrefixCoverage,
 };
 use shamir_collections::TMap;
 use shamir_query_builder::ddl;
@@ -708,7 +709,10 @@ fn plan_value(plan: &SchemaMigrationPlanResult) -> Result<Value, ShellError> {
 fn refused(error: MigrationError) -> ShellError {
     match error {
         MigrationError::Client(error) => request_error(error),
-        MigrationError::Server { code, .. } => request_error(ClientError::Server { code }),
+        MigrationError::Server { code, .. } => request_error(ClientError::Server {
+            code,
+            outcome: LostOutcome::Unknown,
+        }),
         MigrationError::InProgress { .. } => ShellError::SchemaMigrationInProgress,
         MigrationError::InDoubt { .. } => ShellError::SchemaMigrationInDoubt,
         MigrationError::ChecksumMismatch { .. }

@@ -248,7 +248,7 @@ async fn transport_timeout_sends_exactly_once_and_never_replays() {
     )
     .await;
     assert!(
-        matches!(result, Err(ClientError::RequestTimeout(_))),
+        matches!(result, Err(ClientError::RequestTimeout(_, _))),
         "{result:?}"
     );
     // Transport log: ONE Execute, no second attempt, no resend.

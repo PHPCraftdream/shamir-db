@@ -38,7 +38,12 @@ function publicNumbers(value) {
   if (ArrayBuffer.isView(value)) return value;
   if (Array.isArray(value)) return value.map(publicNumbers);
   if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, publicNumbers(item)]));
+    const out = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, publicNumbers(item)]));
+    // What the SDK attaches out of band (the checked grants) travels with it.
+    for (const symbol of Object.getOwnPropertySymbols(value)) {
+      Object.defineProperty(out, symbol, Object.getOwnPropertyDescriptor(value, symbol));
+    }
+    return out;
   }
   return value;
 }
@@ -69,8 +74,25 @@ function peerImport(load) {
 
 /** `@shamir/client/numeric`: the executor. */
 const loadNumeric = peerImport(() => import('@shamir/client/numeric'));
-/** `@shamir/client`: the builders and the cursor iterator. */
-const loadSdk = peerImport(() => import('@shamir/client'));
+const importSdk = peerImport(() => import('@shamir/client'));
+let sdkModule;
+let sdkFailure;
+/** `@shamir/client`: the builders, the facade and the cursor iterator. */
+const loadSdk = () => importSdk().then(
+  (module) => (sdkModule = module),
+  (error) => {
+    sdkFailure = error;
+    throw error;
+  },
+);
+
+/** The loaded `@shamir/client`, for the calls that cannot wait for it. */
+function requireSdk() {
+  if (sdkModule === undefined) {
+    throw sdkFailure ?? new Error(`${PEER} is not loaded: connect with this package first`);
+  }
+  return sdkModule;
+}
 
 /**
  * One executor, and so one dictionary cache, per client instance.
@@ -96,4 +118,4 @@ function executorCache(transportOf, deliveredOf = () => undefined) {
   };
 }
 
-module.exports = { snapshot, publicNumbers, loadNumeric, loadSdk, executorCache };
+module.exports = { snapshot, publicNumbers, loadNumeric, loadSdk, requireSdk, executorCache };
