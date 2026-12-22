@@ -6,7 +6,7 @@ use clap::Parser;
 
 use crate::server::Cli;
 
-use super::super::access::{data_use, DataUse};
+use super::super::access::{data_use, output_of, DataUse};
 
 #[test]
 fn every_command_that_writes_a_data_directory_goes_through_the_entry() {
@@ -77,5 +77,29 @@ fn every_command_that_writes_a_data_directory_goes_through_the_entry() {
             expected,
             "{arguments:?}"
         );
+    }
+}
+
+#[test]
+fn the_destination_of_a_command_that_writes_elsewhere_is_checked_too() {
+    let cases: [&[&str]; 3] = [
+        &["backup", "--to", "out"],
+        &["logical-export", "--db", "d", "--output", "out"],
+        &[
+            "replication-seed-export",
+            "--db",
+            "d",
+            "--repo",
+            "r",
+            "--out",
+            "out",
+        ],
+    ];
+    for arguments in cases {
+        let mut line = vec!["shamir-server", "--config", "c.ktav"];
+        line.extend_from_slice(arguments);
+        let cli = Cli::try_parse_from(line).unwrap_or_else(|e| panic!("{arguments:?}: {e}"));
+        let output = cli.command.as_ref().and_then(output_of);
+        assert_eq!(output, Some(Path::new("out")), "{arguments:?}");
     }
 }

@@ -33,7 +33,7 @@ mod shell;
 
 use shamir_types::core::own_frame::on_heap;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use zeroize::Zeroizing;
@@ -415,7 +415,10 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
     // Subcommand dispatch — `backup` / `access-tree` exit without booting
     // the server.
     match cli.command {
-        Some(Subcmd::LogicalExport(args)) => {
+        Some(Subcmd::LogicalExport(mut args)) => {
+            if let Some(checked) = access.output() {
+                args.output = checked.to_path_buf();
+            }
             let cancel = tokio_util::sync::CancellationToken::new();
             let mut operation = on_heap(|| {
                 shamir_server::logical_dump::export(&config.data_dir, &args, cancel.clone())
@@ -467,6 +470,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             return Ok((0, false));
         }
         Some(Subcmd::ReplicationSeedExport { db, repo, out }) => {
+            let out = access.output().map_or(out, Path::to_path_buf);
             let digest = on_heap(|| {
                 shamir_server::replication_seed::export(&config.data_dir, &db, &repo, &out)
             })
@@ -512,6 +516,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             return Ok((0, false));
         }
         Some(Subcmd::Backup { to }) => {
+            let to = access.output().map_or(to, Path::to_path_buf);
             let report = explained(backup::backup(&config.data_dir, &to), &access)?;
             println!(
                 "backup ok: {} files, {} bytes → {}",

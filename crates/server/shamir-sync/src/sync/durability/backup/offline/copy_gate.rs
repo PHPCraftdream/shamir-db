@@ -5,16 +5,15 @@ use shamir_collections::TMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 #[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
 use super::super::online::manifest::BACKUP_META_FILE_NAME;
-use super::super::restore::fsync_dir;
 
 use super::{
-    list_strict, open_strict, resolve_source, BackupError, EntryKind, ManifestFileEntry,
+    list_strict, open_strict, resolve_source, BackupError, EntryKind, ManifestFileEntry, OutputDir,
     MANIFEST_FILE_NAME,
 };
 
@@ -31,21 +30,6 @@ pub(crate) fn plain_mode(source: fs::Permissions) -> fs::Permissions {
 #[cfg(not(unix))]
 pub(crate) fn plain_mode(source: fs::Permissions) -> fs::Permissions {
     source
-}
-
-/// Create the destination handle of one streamed copy. `fs::copy` carried the
-/// source permissions over; the streamed copy keeps that behaviour: on Unix the
-/// file is CREATED with the source's permission bits (so a private file is never
-/// briefly readable under the process umask) and the caller re-applies the
-/// exact permissions on the open handle after the bytes are written.
-pub(crate) fn create_copy_output(path: &Path, source: &fs::Permissions) -> io::Result<File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    options.mode(source.mode() & 0o777);
-    #[cfg(not(unix))]
-    let _ = source;
-    options.open(path)
 }
 
 /// Typed refusal of the RESTORE-side copy gate: the walk refuses any
@@ -231,12 +215,12 @@ pub(crate) fn describe_refusal(error: &BackupError) -> String {
     what.to_string()
 }
 
-/// The copy of `backup` and of `restore`'s staging. The source is resolved
-/// once and every name below it is opened through directory handles, following
-/// no link at any depth.
+/// The copy of `backup` and of `restore`'s staging. The source and the existing
+/// destination `dst` are resolved once, and every name below them is opened or
+/// created through directory handles, following no link at any depth.
 ///
 /// F-19 (#812): fsyncs `dst` once every entry this call added to it has been
-/// written (see the `fsync_dir(dst)` call at the end of [`copy_tree`]) — so
+/// written (see the sync at the end of [`copy_tree`]) — so
 /// every directory the walk writes into, at every recursion level, gets its
 /// own directory-entry fsync, not just the top-level destination a caller
 /// passes in. Cache exclusion applies only to the root invocation; nested
@@ -257,9 +241,10 @@ pub(crate) fn copy_dir_recursive(
     ledger: Option<&RestoreCopyLedger>,
 ) -> Result<(), CopyGateError> {
     let real = resolve_source(src).map_err(CopyGateError::Io)?;
+    let dst = OutputDir::open(dst).map_err(CopyGateError::Io)?;
     copy_tree(
         (real.as_path(), src),
-        dst,
+        &dst,
         bytes,
         files,
         exclude_cache && top_level,
@@ -271,7 +256,7 @@ pub(crate) fn copy_dir_recursive(
 /// caller names it.
 fn copy_tree(
     src: (&Path, &Path),
-    dst: &Path,
+    dst: &OutputDir,
     bytes: &mut u64,
     files: &mut u64,
     exclude_cache: bool,
@@ -291,11 +276,10 @@ fn copy_tree(
                 return Err(CopyGateError::UnmanifestedFile(ledger.relative(&path)));
             }
         }
-        let target = dst.join(&file_name);
         let source = real.join(&file_name);
         match kind {
             EntryKind::Dir => {
-                fs::create_dir_all(&target).map_err(CopyGateError::Io)?;
+                let target = dst.dir(&file_name).map_err(CopyGateError::Io)?;
                 let inner = (source.as_path(), path.as_path());
                 copy_tree(inner, &target, bytes, files, false, ledger)?;
             }
@@ -316,8 +300,9 @@ fn copy_tree(
                 // `fs::copy` kept the source permissions; the streamed copy
                 // must too (a 0600 key must not become 0644 under the umask).
                 let source_permissions = plain_mode(input_metadata.permissions());
-                let mut output =
-                    create_copy_output(&target, &source_permissions).map_err(CopyGateError::Io)?;
+                let mut output = dst
+                    .create(&file_name, Some(&source_permissions))
+                    .map_err(CopyGateError::Io)?;
                 // Finding 1a/1b: copy+hash in one pass, gate on the verified
                 // ledger entry before this file counts as copied.
                 let gate = ledger.map(|ledger| (ledger, ledger.relative(&path)));
@@ -351,6 +336,6 @@ fn copy_tree(
     // made durable by its own invocation; `backup()`'s `dest_dir` additionally
     // gets a final fsync after `write_manifest`. Log-only on failure, same
     // contract as `fsync_dir`'s other call sites.
-    fsync_dir(dst);
+    dst.sync();
     Ok(())
 }

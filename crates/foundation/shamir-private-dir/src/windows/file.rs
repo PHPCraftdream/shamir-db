@@ -116,8 +116,12 @@ fn judge(owner: PSID, dacl: *mut ACL, me: &str) -> io::Result<Verdict> {
         if unsafe { GetAce(dacl, index, &mut ace as *mut _ as *mut *mut c_void) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: `ace` points at an ACE inside the ACL; every ACE starts
-        // with the header, and the allow layouts read below share it.
+        // The SID runs past the struct: its address is taken from the raw
+        // pointer, which keeps the provenance of the whole ACL.
+        // SAFETY: `ace` points at an ACE inside the ACL.
+        let sid = unsafe { ptr::addr_of!((*ace).SidStart) } as PSID;
+        // SAFETY: every ACE starts with the header, and the allow layouts
+        // read below share it.
         let ace = unsafe { &*ace };
         let kind = ace.Header.AceType;
         if ace.Header.AceFlags & INHERIT_ONLY != 0 || kind == DENY || kind == DENY_CALLBACK {
@@ -130,7 +134,7 @@ fn judge(owner: PSID, dacl: *mut ACL, me: &str) -> io::Result<Verdict> {
         if ace.Mask & EXPOSING == 0 {
             continue;
         }
-        let sid = sid_to_string(&ace.SidStart as *const u32 as PSID)?;
+        let sid = sid_to_string(sid)?;
         if sid != me && sid != OWNER_RIGHTS && !TRUSTED.contains(&sid.as_str()) {
             return Ok(Verdict::Readable);
         }

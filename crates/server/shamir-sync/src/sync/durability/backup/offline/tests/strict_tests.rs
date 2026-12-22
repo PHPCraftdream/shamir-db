@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
+use super::super::copy_dir_recursive;
 use super::super::strict::{list_strict, open_strict, EntryKind};
 use crate::sync::durability::backup::{backup, restore_with_probe};
 #[cfg(unix)]
@@ -109,4 +110,56 @@ fn a_refused_restore_names_no_file_size_or_hash() {
     assert!(!text.contains(&hash), "{text}");
     assert!(!text.contains(&other.len().to_string()), "{text}");
     assert!(!format!("{error:?}").contains(&hash));
+}
+
+/// What is planted where the copy writes is not written through.
+#[test]
+fn the_copy_writes_through_no_directory_link_in_its_output() {
+    let (_temp, root) = scratch();
+    let src = root.join("src");
+    fs::create_dir_all(src.join("sub")).expect("dirs");
+    fs::write(src.join("sub").join("file"), b"x").expect("file");
+    let elsewhere = root.join("elsewhere");
+    fs::create_dir(&elsewhere).expect("elsewhere");
+    let dst = root.join("dst");
+    fs::create_dir(&dst).expect("dst");
+    link_dir(&elsewhere, &dst.join("sub"));
+    let (mut bytes, mut files) = (0, 0);
+
+    let copied = copy_dir_recursive(&src, &dst, &mut bytes, &mut files, false, true, None);
+
+    assert!(copied.is_err());
+    assert_eq!(fs::read_dir(&elsewhere).expect("list").count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_copy_writes_through_no_file_link_in_its_output() {
+    let (_temp, root) = scratch();
+    let src = root.join("src");
+    fs::create_dir(&src).expect("src");
+    fs::write(src.join("file"), b"from the source").expect("file");
+    let victim = root.join("victim");
+    fs::write(&victim, b"keep me").expect("victim");
+    let dst = root.join("dst");
+    fs::create_dir(&dst).expect("dst");
+    symlink(&victim, dst.join("file")).expect("symlink");
+    let (mut bytes, mut files) = (0, 0);
+
+    let copied = copy_dir_recursive(&src, &dst, &mut bytes, &mut files, false, true, None);
+
+    assert!(copied.is_err());
+    assert_eq!(fs::read(&victim).expect("read"), b"keep me");
+}
+
+/// Without its root a path would be walked from `/` instead.
+#[cfg(unix)]
+#[test]
+fn a_path_without_a_root_is_refused() {
+    let (_temp, root) = scratch();
+    let file = root.join("file");
+    fs::write(&file, b"x").expect("file");
+
+    assert!(open_strict(file.strip_prefix("/").expect("absolute")).is_err());
+    assert!(list_strict(root.strip_prefix("/").expect("absolute")).is_err());
 }

@@ -7,4 +7,4 @@ mod unix;
 mod windows;
 
 pub use open::open_source_file;
-pub(crate) use open::{list_strict, open_strict, resolve_source, EntryKind};
+pub(crate) use open::{list_strict, open_strict, resolve_source, EntryKind, OutputDir};

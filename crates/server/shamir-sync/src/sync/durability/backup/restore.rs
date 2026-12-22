@@ -323,13 +323,14 @@ where
     // this point refuses (a child that appears afterwards is never read
     // unleased by re-opening the original pathname), and every later read
     // consumes ONLY the resolved canonical path — no second lookup.
-    // Resolved once, through no link another account could have placed; a
-    // missing source is reported by the read below.
-    let from = &match resolve_source(from) {
-        Ok(path) => path,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => from.to_path_buf(),
-        Err(error) => return Err(RestoreError::Io(error)),
-    };
+    // Resolved once, through no link another account could have placed: what
+    // is read below is absolute.
+    let from = &resolve_source(from).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => RestoreError::ManifestVerification(
+            BackupError::ManifestMissing(from.join(backup::MANIFEST_FILE_NAME)),
+        ),
+        _ => RestoreError::Io(error),
+    })?;
     let source_lease = match snapshot_lease::read_snapshot(from).map_err(BackupError::Io)? {
         snapshot_lease::SourceSnapshot::Missing => {
             return Err(RestoreError::ManifestVerification(

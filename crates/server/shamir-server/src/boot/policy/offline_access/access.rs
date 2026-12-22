@@ -68,6 +68,29 @@ pub(crate) fn data_use<'a>(command: Option<&'a Subcmd>, data_dir: &'a Path) -> O
     }
 }
 
+/// Where a command creates what it writes outside the data directory. No
+/// catch-all either; `restore` and `logical-import` write beside their target.
+pub(crate) fn output_of(command: &Subcmd) -> Option<&Path> {
+    match command {
+        Subcmd::Backup { to } => Some(to),
+        Subcmd::LogicalExport(args) => Some(&args.output),
+        Subcmd::ReplicationSeedExport { out, .. } => Some(out),
+        Subcmd::Restore { .. }
+        | Subcmd::LogicalImport(_)
+        | Subcmd::ReleaseQuarantine { .. }
+        | Subcmd::RecoverSuperuser { .. }
+        | Subcmd::Doctor { .. }
+        | Subcmd::AccessTree { .. }
+        | Subcmd::ReplicationSeedInstall { .. }
+        | Subcmd::ReplicationSeedVerify { .. }
+        | Subcmd::FormatMigrate(_)
+        | Subcmd::BackupVerify { .. }
+        | Subcmd::Shell
+        | Subcmd::Service { .. }
+        | Subcmd::Run { .. } => None,
+    }
+}
+
 /// Why a command was not let into the data directory.
 #[derive(Debug, thiserror::Error)]
 pub enum AccessError {
@@ -86,12 +109,11 @@ pub enum AccessError {
     /// Unix: the identity of the data's owner could not be taken.
     #[error("could not take the identity of the data owner: {0}")]
     Identity(#[source] io::Error),
-    /// Windows: another account can write where a data directory is swapped
-    /// in or created.
+    /// Windows: another account can write where an elevated command would
+    /// create or swap in.
     #[error(
         "{0} can be written by another account than Administrators and SYSTEM; \
-         an elevated command swaps in or creates a data directory only below a \
-         directory nobody else can write into"
+         an elevated command creates nothing below such a directory"
     )]
     Writable(PathBuf),
     /// Unix: a directory built as root could not be given to its owner.
@@ -110,6 +132,8 @@ pub struct OfflineAccess {
     pub(super) stays_roots: bool,
     /// The path that was checked; `None` where nothing was.
     pub(super) path: Option<PathBuf>,
+    /// The checked destination of a command that writes outside it.
+    pub(super) output: Option<PathBuf>,
     /// Windows: the new directory gets its parent's permissions.
     pub(super) inherits_parent: bool,
     /// Windows: handles that keep checked directories in place.
@@ -121,6 +145,11 @@ impl OfflineAccess {
     /// the one that was checked.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// The path to write to instead of the one that was asked for.
+    pub fn output(&self) -> Option<&Path> {
+        self.output.as_deref()
     }
 
     /// What a refused file operation under a taken identity needs.
@@ -190,8 +219,12 @@ pub fn enter_for_command(
     command: Option<&Subcmd>,
     data_dir: &Path,
 ) -> Result<OfflineAccess, AccessError> {
-    match data_use(command, data_dir) {
-        Some(data_use) => enter(data_use),
-        None => Ok(OfflineAccess::default()),
+    let Some(data_use) = data_use(command, data_dir) else {
+        return Ok(OfflineAccess::default());
+    };
+    let mut access = enter(data_use)?;
+    if let Some(output) = command.and_then(output_of) {
+        platform::guard_output(&mut access, output)?;
     }
+    Ok(access)
 }

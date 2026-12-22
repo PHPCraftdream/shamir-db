@@ -3,12 +3,13 @@
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, OsStr, OsString};
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, Metadata, Permissions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::ptr;
 
 // The address of the thread's `errno`: `readdir` reports an error only there,
 // and leaves it alone at the end of the stream.
@@ -54,6 +55,10 @@ fn open_at(dir: Option<&OwnedFd>, name: &CStr, flags: libc::c_int) -> io::Result
 
 /// The handle of the resolved directory `path`, opened name by name from `/`.
 fn directory(path: &Path) -> io::Result<OwnedFd> {
+    // A relative path would be walked from `/` all the same.
+    if !path.is_absolute() {
+        return Err(refused());
+    }
     let mut dir = open_at(None, c"/", THROUGH)?;
     for part in path.components() {
         match part {
@@ -127,8 +132,9 @@ pub(super) fn list_strict(path: &Path) -> io::Result<Vec<(OsString, EntryKind)>>
                 code => Err(io::Error::from_raw_os_error(code)),
             };
         }
+        // The entry may be shorter than the struct: no reference to `d_name`.
         // SAFETY: `d_name` is NUL-terminated and lives until the next read.
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        let name = unsafe { CStr::from_ptr(ptr::addr_of!((*entry).d_name).cast()) };
         if name == c"." || name == c".." {
             continue;
         }
@@ -152,6 +158,58 @@ pub(super) fn list_strict(path: &Path) -> io::Result<Vec<(OsString, EntryKind)>>
             _ => EntryKind::Other,
         };
         entries.push((OsString::from_vec(name.to_bytes().to_vec()), kind));
+    }
+}
+
+/// A readable handle of a directory to write into.
+pub(super) struct Output(OwnedFd);
+
+impl Output {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
+        let through = directory(path)?;
+        open_at(Some(&through), c".", libc::O_RDONLY | libc::O_DIRECTORY).map(Self)
+    }
+
+    pub(super) fn dir(&self, name: &OsStr) -> io::Result<Self> {
+        let name = c_name(name)?;
+        // SAFETY: `name` is NUL-terminated and the handle is open.
+        if unsafe { libc::mkdirat(self.0.as_raw_fd(), name.as_ptr(), 0o777) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+        }
+        // Whatever was there has to be a directory, not a link to one.
+        open_at(Some(&self.0), &name, libc::O_RDONLY | libc::O_DIRECTORY).map(Self)
+    }
+
+    pub(super) fn create(&self, name: &OsStr, like: Option<&Permissions>) -> io::Result<File> {
+        let name = c_name(name)?;
+        let mode = like.map_or(0o666, |like| like.mode() & 0o777);
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
+        // SAFETY: `name` is NUL-terminated, the handle is open and the mode is
+        // passed as the variadic argument `O_CREAT` reads.
+        let fd = unsafe {
+            libc::openat(
+                self.0.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_CLOEXEC,
+                mode as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fd` was just opened and nothing else owns it.
+        Ok(File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    pub(super) fn sync(&self) {
+        // SAFETY: the handle is open.
+        if unsafe { libc::fsync(self.0.as_raw_fd()) } != 0 {
+            let error = io::Error::last_os_error();
+            tracing::warn!(%error, "copy: directory fsync failed");
+        }
     }
 }
 

@@ -82,6 +82,32 @@ pub(super) fn enter_as(
     Ok(access)
 }
 
+pub(super) fn guard_output(access: &mut OfflineAccess, output: &Path) -> Result<(), AccessError> {
+    guard_output_as(access, output, process_is_privileged())
+}
+
+/// An elevated command creates its output only below directories no other
+/// account can write into: no junction can be planted there.
+pub(super) fn guard_output_as(
+    access: &mut OfflineAccess,
+    output: &Path,
+    privileged: bool,
+) -> Result<(), AccessError> {
+    if !privileged {
+        return Ok(());
+    }
+    let output = resolve(output)?;
+    refuse_if_reparse(&output)?;
+    // The destination itself if it is there, else what it will be made in.
+    let directory = output
+        .ancestors()
+        .find(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
+        .ok_or_else(|| AccessError::NoServerData(output.clone()))?;
+    protect(&output, directory, &mut access._held)?;
+    access.output = Some(output);
+    Ok(())
+}
+
 /// `path` with the directories above it resolved, once. Its own name is left
 /// as it is, to be refused if it is a reparse point.
 fn resolve(path: &Path) -> Result<PathBuf, AccessError> {
@@ -152,9 +178,14 @@ fn protected_parent(target: &Path, held: &mut Vec<File>) -> Result<(), AccessErr
         .skip(1)
         .find(|path| fs::symlink_metadata(path).is_ok())
         .ok_or_else(|| AccessError::NoServerData(target.to_path_buf()))?;
-    held.push(pin(target, parent)?);
-    if writable_by_others(parent).map_err(denied(parent))? {
-        return Err(AccessError::Writable(parent.to_path_buf()));
+    protect(target, parent, held)
+}
+
+/// Holds `directory` and refuses it if another account may write into it.
+fn protect(named: &Path, directory: &Path, held: &mut Vec<File>) -> Result<(), AccessError> {
+    held.push(pin(named, directory)?);
+    if writable_by_others(directory).map_err(denied(directory))? {
+        return Err(AccessError::Writable(directory.to_path_buf()));
     }
     Ok(())
 }
@@ -299,11 +330,13 @@ fn writable_by_others(dir: &Path) -> io::Result<bool> {
             }
             // SAFETY: `ace` points at an ACE inside the ACL; every ACE starts
             // with the header, and the allow layouts read here share it.
-            let ace = unsafe { &*ace };
-            if !matches!(ace.Header.AceType, ALLOW | ALLOW_CALLBACK) || ace.Mask & WRITING == 0 {
+            let (kind, mask) = unsafe { ((*ace).Header.AceType, (*ace).Mask) };
+            if !matches!(kind, ALLOW | ALLOW_CALLBACK) || mask & WRITING == 0 {
                 continue;
             }
-            let sid = &ace.SidStart as *const u32 as PSID;
+            // The SID runs past the struct: no reference to it is made.
+            // SAFETY: as above.
+            let sid = unsafe { ptr::addr_of!((*ace).SidStart) } as PSID;
             if !trusted(&sid_string(sid)?) {
                 return Ok(true);
             }

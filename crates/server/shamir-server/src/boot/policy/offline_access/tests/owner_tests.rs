@@ -1,6 +1,7 @@
 //! Which account a root run works as. The identity switch itself needs root:
 //! here it is only recorded.
 
+use std::fs::Metadata;
 use std::io;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::Path;
@@ -9,7 +10,8 @@ use tempfile::TempDir;
 
 use super::super::access::{AccessError, DataUse, OfflineAccess};
 use super::super::data_owner::{
-    choose_owner, enter_as, holder, only, plan_replace, walk, End, Owned,
+    choose_owner, enter_as, guard_output_as, holder, only, plan_replace, require_roots_tree, walk,
+    End, Owned,
 };
 
 fn owned(uid: u32, gid: u32, mode: u32) -> Owned {
@@ -22,7 +24,7 @@ fn a_service_accounts_data_is_worked_on_as_that_account() {
     let root_dir = owned(0, 0, 0o755);
 
     for data_dir in [service, root_dir] {
-        let owner = choose_owner(data_dir, service, service, &[]).expect("owner");
+        let owner = choose_owner(data_dir, service, service).expect("owner");
         assert_eq!(owner, Some((990, 991)));
     }
 }
@@ -30,7 +32,7 @@ fn a_service_accounts_data_is_worked_on_as_that_account() {
 #[test]
 fn data_that_is_roots_alone_keeps_root() {
     for dir in [owned(0, 0, 0o700), owned(0, 0, 0o775), owned(0, 5, 0o750)] {
-        assert_eq!(choose_owner(dir, dir, dir, &[dir]).expect("owner"), None);
+        assert_eq!(choose_owner(dir, dir, dir).expect("owner"), None);
     }
 }
 
@@ -49,7 +51,7 @@ fn mixed_or_shared_ownership_is_refused() {
         (root, root, service),
     ];
     for (data_dir, users, server_meta) in cases {
-        let refused = choose_owner(data_dir, users, server_meta, &[]);
+        let refused = choose_owner(data_dir, users, server_meta);
         assert!(
             matches!(refused, Err(AccessError::Ownership(_))),
             "{data_dir:?} {users:?} {server_meta:?}: {refused:?}"
@@ -57,17 +59,37 @@ fn mixed_or_shared_ownership_is_refused() {
     }
 }
 
-/// With `users/` of root, everything else has to be root's alone as well.
+/// With `users/` of root, everything else has to be root's alone as well, at
+/// any depth, and the look is bounded.
 #[test]
-fn roots_data_with_another_accounts_directory_in_it_is_refused() {
-    let root = owned(0, 0, 0o700);
-    for child in [owned(990, 990, 0o700), owned(0, 0, 0o777)] {
-        let refused = choose_owner(root, root, root, &[root, child]);
+fn roots_data_with_another_accounts_entry_at_any_depth_is_refused() {
+    let temp = TempDir::new().expect("tempdir");
+    let deep = temp.path().join("a").join("b");
+    std::fs::create_dir_all(&deep).expect("dirs");
+    std::fs::write(deep.join("plain"), b"x").expect("file");
+    // Whom entries belong to is pretended: the test is not run by root.
+    let all_roots = |_: &Path, _: &Metadata| owned(0, 0, 0o700);
+    require_roots_tree(temp.path(), all_roots, 8, 8).expect("all of it is root's");
+
+    let refused = |result: Result<(), AccessError>| {
         assert!(
-            matches!(refused, Err(AccessError::Ownership(_))),
-            "{child:?}: {refused:?}"
+            matches!(result, Err(AccessError::Ownership(_))),
+            "{result:?}"
         );
+    };
+    for foreign in [owned(990, 990, 0o700), owned(0, 0, 0o666)] {
+        let owner = |path: &Path, _: &Metadata| {
+            if path.ends_with("plain") {
+                foreign
+            } else {
+                owned(0, 0, 0o700)
+            }
+        };
+        refused(require_roots_tree(temp.path(), owner, 8, 8));
     }
+    // Too deep, or too many, is refused rather than skipped.
+    refused(require_roots_tree(temp.path(), all_roots, 2, 8));
+    refused(require_roots_tree(temp.path(), all_roots, 8, 2));
 }
 
 #[test]
@@ -266,4 +288,29 @@ fn a_walk_keeps_every_link_and_ends_free_of_them() {
         walk(&real.join("loop")),
         Err(AccessError::Link(_))
     ));
+}
+
+/// `backup` of root's own data stays root and creates its destination only
+/// where nobody else can change the way.
+#[test]
+fn a_run_that_stays_root_checks_where_it_writes() {
+    let temp = TempDir::new().expect("tempdir");
+    if myself(temp.path()).is_none() {
+        return;
+    }
+    let mine = temp.path().join("out");
+
+    let mut access = OfflineAccess::default();
+    let refused = guard_output_as(&mut access, &mine, 0);
+    assert!(
+        matches!(refused, Err(AccessError::Ownership(_))),
+        "{refused:?}"
+    );
+
+    guard_output_as(&mut access, Path::new("/usr/shamir-absent-out"), 0).expect("root's way");
+    assert!(access.output().is_some());
+
+    let mut unprivileged = OfflineAccess::default();
+    guard_output_as(&mut unprivileged, &mine, 1000).expect("its own rights");
+    assert!(unprivileged.output().is_none());
 }

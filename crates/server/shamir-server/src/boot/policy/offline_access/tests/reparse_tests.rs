@@ -5,8 +5,8 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use super::super::access::{AccessError, DataUse};
-use super::super::reparse::enter_as;
+use super::super::access::{AccessError, DataUse, OfflineAccess};
+use super::super::reparse::{enter_as, guard_output_as};
 
 /// Only this user, Administrators and SYSTEM, whatever the temp folder of
 /// the machine grants.
@@ -142,5 +142,34 @@ fn a_data_directory_is_not_swapped_in_where_others_can_write() {
             "{data_use:?}: {refused:?}"
         );
         enter_as(data_use, false).expect("its own rights");
+    }
+}
+
+#[test]
+fn an_elevated_command_writes_only_where_others_cannot() {
+    let temp = TempDir::new().expect("tempdir");
+    restrict(temp.path());
+    let to = temp.path().join("to");
+    std::fs::create_dir(&to).expect("destination");
+    let guard = |path: &Path, privileged: bool| {
+        guard_output_as(&mut OfflineAccess::default(), path, privileged)
+    };
+    guard(&to, true).expect("nobody else can write there");
+    guard(&to.join("new").join("dump"), true).expect("nearest existing");
+
+    let elsewhere = TempDir::new().expect("tempdir");
+    let linked = temp.path().join("linked");
+    junction(elsewhere.path(), &linked);
+    let refused = guard(&linked, true);
+    assert!(matches!(refused, Err(AccessError::Link(_))), "{refused:?}");
+
+    open_to_everyone(&to);
+    for path in [to.clone(), to.join("dump")] {
+        let refused = guard(&path, true);
+        assert!(
+            matches!(refused, Err(AccessError::Writable(_))),
+            "{path:?}: {refused:?}"
+        );
+        guard(&path, false).expect("its own rights");
     }
 }

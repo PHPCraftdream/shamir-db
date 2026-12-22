@@ -23,6 +23,7 @@
 //! through the engine's own repo handles (not this offline CLI, which has no access to any live
 //! handle). Not done here because it requires a wire-protocol change.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -73,7 +74,7 @@ pub(crate) use copy_gate::{
 };
 pub(crate) use plain_open::open_plain_snapshot_file;
 pub use strict::open_source_file;
-use strict::{list_strict, EntryKind};
+use strict::{list_strict, EntryKind, OutputDir};
 pub(crate) use strict::{open_strict, resolve_source};
 pub use timestamp::{utc_timestamp, utc_timestamp_at};
 
@@ -403,13 +404,15 @@ pub fn backup(from: &Path, to: &Path) -> Result<BackupReport, BackupError> {
 
     let stamp = utc_timestamp();
     let dest_dir = to.join(stamp);
-    if dest_dir.exists() {
-        return Err(BackupError::Io(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
+    snapshot_lease::create_private_dir_all(to)?;
+    // Exclusively: whatever already holds the name is refused, not adopted.
+    snapshot_lease::create_private_dir(&dest_dir).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => std::io::Error::new(
+            e.kind(),
             format!("destination already exists: {}", dest_dir.display()),
-        )));
-    }
-    snapshot_lease::create_private_dir_all(&dest_dir)?;
+        ),
+        _ => e,
+    })?;
 
     let mut bytes = 0u64;
     let mut files = 0u64;
@@ -545,7 +548,8 @@ fn write_manifest(dest_dir: &Path) -> Result<PathBuf, BackupError> {
     // lists), so there is no accompanying directory-fsync here (unlike
     // restore's swap in `restore.rs`, which renames and fsyncs the parent).
     {
-        let mut f = fs::File::create(&manifest_path)?;
+        let out = OutputDir::open(dest_dir)?;
+        let mut f = out.create(OsStr::new(MANIFEST_FILE_NAME), None)?;
         f.write_all(&json)?;
         f.sync_all()?;
     }

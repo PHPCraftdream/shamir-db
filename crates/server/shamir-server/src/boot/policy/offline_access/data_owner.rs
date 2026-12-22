@@ -19,6 +19,11 @@ use super::access::{has_entries, AccessError, DataUse, OfflineAccess};
 /// The most links one walk follows.
 const MAX_LINKS: usize = 40;
 
+/// How far the look through root's data goes. What lies deeper or beyond is
+/// refused, never skipped.
+const TREE_DEPTH: usize = 64;
+const TREE_ENTRIES: usize = 1 << 22;
+
 /// A `(uid, gid)` other than root's.
 pub(super) type Account = (u32, u32);
 
@@ -155,13 +160,12 @@ pub(super) fn walk(path: &Path) -> Result<Walk, AccessError> {
 }
 
 /// The `(uid, gid)` of `users/`, which the work runs as. `None` only when the
-/// data is root's own and nobody else can change it: the directory, `users/`,
-/// `server_meta/` and every other directory in it.
+/// data is root's own and nobody else can change it; [`require_roots_tree`]
+/// then looks at the rest of it.
 pub(super) fn choose_owner(
     data_dir: Owned,
     users: Owned,
     server_meta: Owned,
-    others: &[Owned],
 ) -> Result<Option<Account>, AccessError> {
     if users.uid != 0 {
         if data_dir.uid != 0 && data_dir.uid != users.uid {
@@ -171,15 +175,63 @@ pub(super) fn choose_owner(
         }
         return Ok(Some((users.uid, users.gid)));
     }
-    let mut all = [data_dir, users, server_meta]
+    if ![data_dir, users, server_meta]
         .into_iter()
-        .chain(others.iter().copied());
-    if !all.all(Owned::roots_alone) {
+        .all(Owned::roots_alone)
+    {
         return Err(AccessError::Ownership(
             "the data belongs to root, but not all of it is root's alone",
         ));
     }
     Ok(None)
+}
+
+/// Every entry below `root`, at any depth, is root's alone. Depth first with
+/// one open listing per level, so memory grows with `max_depth` only; time is
+/// bounded by `max_entries`. `owner` tells whom an entry belongs to.
+pub(super) fn require_roots_tree(
+    root: &Path,
+    owner: impl Fn(&Path, &Metadata) -> Owned,
+    max_depth: usize,
+    max_entries: usize,
+) -> Result<(), AccessError> {
+    let mut levels = vec![fs::read_dir(root).map_err(denied(root))?];
+    let mut seen = 0;
+    while let Some(level) = levels.last_mut() {
+        let Some(child) = level.next() else {
+            levels.pop();
+            continue;
+        };
+        let path = child.map_err(denied(root))?.path();
+        seen += 1;
+        if seen > max_entries {
+            return Err(AccessError::Ownership(
+                "root's data has too many entries to check for other accounts",
+            ));
+        }
+        let meta = fs::symlink_metadata(&path).map_err(denied(&path))?;
+        let entry = owner(&path, &meta);
+        // A link's mode says nothing.
+        let roots = if meta.is_symlink() {
+            entry.uid == 0
+        } else {
+            entry.roots_alone()
+        };
+        if !roots {
+            return Err(AccessError::Ownership(
+                "the data belongs to root, but not all of it is root's alone",
+            ));
+        }
+        if meta.is_dir() {
+            if levels.len() >= max_depth {
+                return Err(AccessError::Ownership(
+                    "root's data is nested too deeply to check for other accounts",
+                ));
+            }
+            levels.push(fs::read_dir(&path).map_err(denied(&path))?);
+        }
+    }
+    Ok(())
 }
 
 /// The account that can rename what lies in the last of `chain`, the
@@ -255,49 +307,35 @@ fn entry(path: &Path) -> Result<Option<Metadata>, AccessError> {
     }
 }
 
-/// Every directory directly in `root`; links are not directories.
-fn child_dirs(root: &Path) -> Result<Vec<Owned>, AccessError> {
-    let mut dirs = Vec::new();
-    for child in fs::read_dir(root).map_err(denied(root))? {
-        let path = child.map_err(denied(root))?.path();
-        let meta = fs::symlink_metadata(&path).map_err(denied(&path))?;
-        if meta.is_dir() {
-            dirs.push((&meta).into());
-        }
-    }
-    Ok(dirs)
-}
-
 /// Whose an existing data directory is.
 fn data_account(root: &Path, dir: Owned) -> Result<Option<Account>, AccessError> {
     let users = entry(&root.join("users"))?.and_then(|meta| Owned::from(&meta).account());
     Ok(users.or(dir.account()))
 }
 
-/// The account to work inside the existing data directory `root` as.
+/// The account to work inside the existing data directory `root` as. Root
+/// keeps root only if nothing in it is another account's.
 fn inside_account(root: &Path, dir: Owned) -> Result<Option<Account>, AccessError> {
     let users_path = root.join("users");
-    let Some(users) = entry(&users_path)? else {
-        return match dir.account() {
-            Some(account) => Ok(Some(account)),
-            None => choose_owner(dir, dir, dir, &child_dirs(root)?),
-        };
+    let work_as = match entry(&users_path)? {
+        Some(users) if users.is_symlink() => return Err(AccessError::Link(users_path)),
+        Some(users) => {
+            let meta_path = root.join("server_meta");
+            let server_meta = match entry(&meta_path)? {
+                Some(_) => owned(&meta_path)?,
+                None => dir,
+            };
+            choose_owner(dir, (&users).into(), server_meta)?
+        }
+        None => match dir.account() {
+            Some(account) => Some(account),
+            None => choose_owner(dir, dir, dir)?,
+        },
     };
-    if users.is_symlink() {
-        return Err(AccessError::Link(users_path));
+    if work_as.is_none() {
+        require_roots_tree(root, |_, meta| meta.into(), TREE_DEPTH, TREE_ENTRIES)?;
     }
-    let meta_path = root.join("server_meta");
-    let server_meta = match entry(&meta_path)? {
-        Some(_) => owned(&meta_path)?,
-        None => dir,
-    };
-    // Only a root-owned `users/` needs the look at everything else.
-    let others = if users.uid() == 0 {
-        child_dirs(root)?
-    } else {
-        Vec::new()
-    };
-    choose_owner(dir, (&users).into(), server_meta, &others)
+    Ok(work_as)
 }
 
 pub(super) fn enter(data_use: DataUse<'_>) -> Result<OfflineAccess, AccessError> {
@@ -331,17 +369,48 @@ pub(super) fn enter_as(
         DataUse::Create(_) if has_entries(&walk.path) => inside(&walk, &mut access)?,
         DataUse::Create(_) | DataUse::Replace(_) => beside(&walk, &mut access)?,
     };
-    // Root follows a link only if nobody but the account it is about to
-    // become could have put it there or moved it into place.
-    for (link, through) in &walk.links {
-        only(work_as, through, true).map_err(|_| AccessError::Link(link.clone()))?;
-    }
+    refuse_planted_links(&walk, work_as)?;
     if let Some((uid, gid)) = work_as {
         become_to(uid, gid).map_err(AccessError::Identity)?;
         access.account = work_as;
     }
     access.path = Some(walk.path);
     Ok(access)
+}
+
+/// Root follows a link only if nobody but the account it is about to become
+/// could have put it there or moved it into place.
+fn refuse_planted_links(walk: &Walk, work_as: Option<Account>) -> Result<(), AccessError> {
+    for (link, through) in &walk.links {
+        only(work_as, through, true).map_err(|_| AccessError::Link(link.clone()))?;
+    }
+    Ok(())
+}
+
+pub(super) fn guard_output(access: &mut OfflineAccess, output: &Path) -> Result<(), AccessError> {
+    // SAFETY: `geteuid` has no preconditions.
+    guard_output_as(access, output, unsafe { libc::geteuid() })
+}
+
+/// A command still root after [`enter`] creates its output where only root
+/// can change the way there; one that took an identity has its rights only.
+pub(super) fn guard_output_as(
+    access: &mut OfflineAccess,
+    output: &Path,
+    euid: u32,
+) -> Result<(), AccessError> {
+    if euid != 0 {
+        return Ok(());
+    }
+    let walk = walk(output)?;
+    only(None, &walk.dirs, true).map_err(|_| {
+        AccessError::Ownership(
+            "this command stays root, and others than root can change the way to its destination",
+        )
+    })?;
+    refuse_planted_links(&walk, None)?;
+    access.output = Some(walk.path);
+    Ok(())
 }
 
 fn missing<'a>(path: &'a Path, named: &'a Path) -> impl FnOnce(io::Error) -> AccessError + 'a {

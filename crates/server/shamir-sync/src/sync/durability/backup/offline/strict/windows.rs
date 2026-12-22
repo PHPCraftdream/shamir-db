@@ -1,9 +1,9 @@
 //! Windows has no `openat`: a handle is taken on the entry itself and has to
 //! lie at the very path asked for, which a junction anywhere above breaks. A
-//! listed directory is held meanwhile.
+//! directory is held while it is listed or written into.
 
-use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
@@ -65,10 +65,12 @@ pub(super) fn open_strict(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn list_strict(path: &Path) -> io::Result<Vec<(OsString, EntryKind)>> {
+/// The handle of the directory at `path`, held so that it cannot be renamed
+/// away.
+fn held_dir(path: &Path) -> io::Result<File> {
     let held = OpenOptions::new()
         .read(true)
-        // No delete sharing: it cannot be renamed away while listed.
+        // No delete sharing.
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
@@ -77,6 +79,56 @@ pub(super) fn list_strict(path: &Path) -> io::Result<Vec<(OsString, EntryKind)>>
         return Err(refused());
     }
     require_at(&held, path)?;
+    Ok(held)
+}
+
+/// A directory to write into.
+pub(super) struct Output {
+    path: PathBuf,
+    _held: File,
+}
+
+impl Output {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            path: path.to_path_buf(),
+            _held: held_dir(path)?,
+        })
+    }
+
+    pub(super) fn dir(&self, name: &OsStr) -> io::Result<Self> {
+        let path = self.path.join(name);
+        match fs::create_dir(&path) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        Self::open(&path)
+    }
+
+    pub(super) fn create(&self, name: &OsStr, _like: Option<&Permissions>) -> io::Result<File> {
+        let path = self.path.join(name);
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)?;
+        // Nothing is written to a file that did not land where it was asked
+        // for.
+        if let Err(error) = require_at(&file, &path) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(error);
+        }
+        Ok(file)
+    }
+
+    /// NTFS offers no directory sync here.
+    pub(super) fn sync(&self) {}
+}
+
+pub(super) fn list_strict(path: &Path) -> io::Result<Vec<(OsString, EntryKind)>> {
+    let held = held_dir(path)?;
     let mut entries = Vec::new();
     for entry in fs::read_dir(path)? {
         let entry = entry?;
