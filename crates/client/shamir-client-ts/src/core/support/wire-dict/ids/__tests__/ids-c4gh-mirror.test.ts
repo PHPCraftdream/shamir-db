@@ -763,9 +763,8 @@ describe('round C4gh plain-Serde classes mirror the exact converted oracles', ()
   // payload variant 0 / unit variant 1 mirror the plain probes).
   it('AggregateField keeps invalid-shape / multiple-entries / invalid-identifier defaults', () => {
     expectRejected([0x80], 'AggregateField', 'invalid-shape'); // empty map; 1 byte: 0x80 map(0)
-    // KNOWN GAP (#2361): the Rust oracle `aggregate_field_tests.rs:49-50` classifies bare id 0 as
-    // `invalid-identifier`; the shared external-enum reader still says `invalid-shape`.
-    expectRejected([0x00], 'AggregateField', 'invalid-shape'); // bare payload id; 1 byte: 0x00
+    // Oracle `aggregate_field_tests.rs:49-50`: the hand-written visitor refuses a bare payload id as an identifier.
+    expectRejected([0x00], 'AggregateField', 'invalid-identifier'); // bare payload id; 1 byte: 0x00
     // Oracle `aggregate_field_tests.rs:55-58`: the map(2) frame with a VALID
     // first payload (IdPath [2]) still hits the length check -> multiple
     // entries. Byte recount: 6 bytes = 0x82 map hdr + (0x00 key + 0x91 arr

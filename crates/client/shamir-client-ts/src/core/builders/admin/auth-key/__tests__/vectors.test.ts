@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import { encodeDbRequest, decodeDbRequest } from '../../../../support/wire-dict/root/request.js';
@@ -24,6 +26,11 @@ function hexOf(bytes: Uint8Array): string {
 function bytesOfHex(hex: string): Uint8Array {
   return Uint8Array.from(hex.match(/../g)!.map((pair) => parseInt(pair, 16)));
 }
+
+const sharedVectors = JSON.parse(readFileSync(new URL(
+  '../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+  import.meta.url,
+), 'utf8')) as readonly { readonly name: string; readonly kind: string; readonly hex: string }[];
 
 // ── Samples ──────────────────────────────────────────────────────────────
 
@@ -185,7 +192,28 @@ describe('literal Rust-layout frames (frozen ids 28-31)', () => {
     expect(decodeAuthKeyRevoked(decoded)).toStrictEqual({ kid: 'k-1' });
   });
 
-  it.todo('shared Rust numeric_vectors.json auth-key root vectors (owned by the Rust lane; absent at this revision)');
+  // The same rows are round-tripped by the Rust `vector_tests.rs`.
+  it('the shared Rust vectors carry exactly these frames', () => {
+    const expected = new Map([
+    ['dbrequest-list-auth-keys-user', LIST_ALICE],
+    ['dbrequest-list-auth-keys-self', LIST_NULL],
+    ['dbrequest-begin-auth-key-enrollment-self', BEGIN_NULL],
+    ['dbrequest-begin-auth-key-enrollment-user', BEGIN_BOB],
+    ['dbrequest-add-auth-key-user', ADD_CAROL],
+    ['dbrequest-add-auth-key-self', ADD_NULL],
+    ['dbrequest-revoke-auth-key-self', REVOKE_NULL],
+    ['dbrequest-revoke-auth-key-user', REVOKE_DAVE],
+    ['dbresponse-auth-keys-listed', RESP_LISTED],
+    ['dbresponse-auth-key-enrollment-challenge', RESP_CHALLENGE],
+    ['dbresponse-auth-key-added', RESP_ADDED],
+    ['dbresponse-auth-key-revoked', RESP_REVOKED],
+    ]);
+    const shared = sharedVectors.filter((row) => row.kind === 'accept' && expected.has(row.name));
+    expect(shared.map((row) => row.name).sort()).toEqual([...expected.keys()].sort());
+    for (const row of shared) {
+      expect(row.hex, row.name).toBe(expected.get(row.name));
+    }
+  });
 });
 
 // ── Negative wire cases ──────────────────────────────────────────────────
