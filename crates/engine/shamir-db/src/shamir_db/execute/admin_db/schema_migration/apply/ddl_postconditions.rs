@@ -66,6 +66,19 @@ pub(super) async fn stored_rules(
     checked_catalogue_rules(record.get(SCHEMA_FIELD), interner)
 }
 
+/// Whether `stored` is the rule `intended`. `keyset_safe` is the server's own
+/// stamp, not part of the intent.
+pub(super) fn same_rule(stored: &FieldRuleDto, intended: &FieldRuleDto) -> bool {
+    stored.path == intended.path
+        && stored.r#type == intended.r#type
+        && stored.constraints == intended.constraints
+}
+
+/// Whether the stored rule set is the intended one, in order.
+pub(super) fn same_rules(stored: &[FieldRuleDto], intended: &[FieldRuleDto]) -> bool {
+    stored.len() == intended.len() && stored.iter().zip(intended).all(|(s, i)| same_rule(s, i))
+}
+
 /// Exact §4.2 postcondition of one operation. `created_from_absent` carries
 /// the create-time pre-image (a create whose object already existed is a
 /// conflict, never `if_not_exists` success). Returns the completion evidence
@@ -177,7 +190,7 @@ pub(super) async fn verify_postcondition(
         }
         SchemaMigrationOp::SetTableSchema(op) => {
             let rules = stored_rules(executor, &op.repo, &op.set_table_schema).await?;
-            if rules != op.schema {
+            if !same_rules(&rules, &op.schema) {
                 return Err(failed(format!(
                     "set table schema '{}/{}': stored rule set differs from the intended one",
                     op.repo, op.set_table_schema
@@ -192,7 +205,7 @@ pub(super) async fn verify_postcondition(
         }
         SchemaMigrationOp::AddSchemaRule(op) => {
             let rules = stored_rules(executor, &op.repo, &op.add_schema_rule).await?;
-            if !rules.iter().any(|rule| rule == &op.rule) {
+            if !rules.iter().any(|rule| same_rule(rule, &op.rule)) {
                 return Err(failed(format!(
                     "add schema rule '{}/{}': intended rule is not stored verbatim",
                     op.repo, op.add_schema_rule

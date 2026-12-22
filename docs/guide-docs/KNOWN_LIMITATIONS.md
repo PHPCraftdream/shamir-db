@@ -1469,25 +1469,27 @@ each a single unrepeated run) and are a floor, not a promise.
   (`crates/foundation/shamir-types/src/entries/access/resource_meta.rs`).
 - Server-side source compilation (`compiler://`) is System-owned `0o700` by
   default: only a superuser can compile. A superuser grants it with
-  `chmod` / `chown` / `chgrp` on `compiler://`, over the network too. A grantee's
-  function runs with the rights of whoever calls it, unless it is a `definer`
-  function. Rust source runs `cargo` on the
-  host; the forbidden-macro guard is a lexical scan, not a sandbox
-  (`crates/wasm/shamir-wasm-host/src/compile.rs`). A database that already
-  stores a `compiler://` entry keeps it, including an old `0o755`, which now
-  lets every authenticated user compile over the network — review it; the server
-  never writes the default itself, so an entry exists only if somebody set it.
-  Logical export and import carry it; a group on it is refused, like every
-  group ACL.
+  `chmod` / `chown` / `chgrp` on `compiler://`. Over the network the grant covers
+  only `lang = "shamir"`: Rust source runs `cargo` on the host and the
+  forbidden-macro guard is a lexical scan, not a sandbox
+  (`crates/wasm/shamir-wasm-host/src/compile.rs`), so Rust source and validators
+  from it are taken from superusers only. An embedded caller holding the right
+  still compiles Rust. A grantee's function runs with the rights of whoever
+  calls it, unless it is a `definer` function. A database that already stores a
+  `compiler://` entry keeps it, including an old `0o755`, which now lets every
+  authenticated user compile `shamir` source over the network — review it; the
+  server never writes the default itself, so an entry exists only if somebody
+  set it. Logical export and import carry it; a group on it is refused, like
+  every group ACL.
 - Over the network, other function and validator DDL needs a superuser,
-  including inside an application schema migration: uploading WASM bytes,
-  `net_grants`, `secret_grants`, replacing a validator, rename, `alter_function`,
+  including inside an application schema migration: Rust source, validators,
+  uploading WASM bytes, `net_grants`, `secret_grants`, rename, `alter_function`,
   bind, unbind and drop are refused to everybody else with `permission_denied`,
   whatever `compiler://` or `fn://` grant. Drops need an HMAC tag and are refused
   inside a migration for everybody.
 - Schema rules of a table are changed by its owner or a superuser; data `Write`
   is not enough. The one owner is the only grant: there is no group grant for
-  schema rules. An interactive transaction (`TxExecute`) takes these operations,
+  schema rules. A `foreign_key` needs the referenced table's owner too. An interactive transaction (`TxExecute`) takes these operations,
   and the compile operations, from a superuser only.
 - Functions and validators that a database manager created through a migration
   on an earlier version stay registered and keep running; review them.

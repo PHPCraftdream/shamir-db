@@ -26,7 +26,8 @@ use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationSubmission, SchemaMigrationWarning,
 };
 
-use crate::access::{Action, ResourcePath};
+use crate::access::{Action, Actor, ResourcePath};
+use crate::query::admin::FieldRuleDto;
 use crate::query::batch::BatchError;
 use crate::query::read::{QueryRecord, QueryResult};
 use crate::shamir_db::system_store::{DatabaseIdentity, MigrationHistory};
@@ -59,42 +60,95 @@ pub(in crate::shamir_db::execute) async fn authorize_database_manage(
         })
 }
 
-/// Schema rules need `Manage` on their table, as outside a migration, before
-/// anything is journaled. A table the body is yet to rename is checked under
-/// its present name; one it is yet to create, by its handler once it exists.
+/// What a table name means at one point of a migration body.
+#[derive(Clone, Copy)]
+enum Binding<'a> {
+    /// The table that bears this name now.
+    Current(&'a str),
+    /// A table the body creates.
+    Created,
+    /// Renamed away by the body.
+    Gone,
+}
+
+fn binding<'a>(
+    bound: &TFxMap<(&'a str, &'a str), Binding<'a>>,
+    repo: &'a str,
+    name: &'a str,
+) -> Binding<'a> {
+    let key = (repo, name);
+    bound.get(&key).copied().unwrap_or(Binding::Current(name))
+}
+
+/// Schema rules need `Manage` on their table, and a foreign key on the table it
+/// references, as outside a migration, before anything is journaled. Names are
+/// followed through the body's creates and renames, so the check lands on the
+/// table that will bear the name; a table the body creates is its author's. An
+/// absent table is refused like a closed one. `operations` are those still to
+/// run.
 pub(in crate::shamir_db::execute) async fn authorize_schema_rule_operations(
     executor: &ShamirAdminExecutor,
     operations: &[SchemaMigrationOp],
 ) -> Result<(), BatchError> {
-    let db = &executor.db_name;
-    let mut renamed: TFxMap<(&str, &str), &str> = TFxMap::default();
+    if matches!(executor.actor, Actor::System | Actor::Admin(_)) {
+        return Ok(());
+    }
+    let db = executor.db_name.as_str();
+    let exists = |repo: &str, table: &str| {
+        executor.shamir.catalogue_table_exists(db, repo, table) == Some(true)
+    };
+    let mut bound: TFxMap<(&str, &str), Binding<'_>> = TFxMap::default();
     for operation in operations {
-        let (repo, table) = match operation {
-            SchemaMigrationOp::RenameTable(op) => {
-                renamed.insert((op.repo.as_str(), op.to.as_str()), &op.rename_table);
+        let (repo, table, rules): (&str, &str, &[FieldRuleDto]) = match operation {
+            SchemaMigrationOp::CreateTable(op) => {
+                let (repo, name) = (op.repo.as_str(), op.create_table.as_str());
+                // `if_not_exists` on a present table creates nothing.
+                if !matches!(binding(&bound, repo, name), Binding::Current(t) if exists(repo, t)) {
+                    bound.insert((repo, name), Binding::Created);
+                }
                 continue;
             }
-            SchemaMigrationOp::SetTableSchema(op) => (&op.repo, &op.set_table_schema),
-            SchemaMigrationOp::AddSchemaRule(op) => (&op.repo, &op.add_schema_rule),
-            SchemaMigrationOp::RemoveSchemaRule(op) => (&op.repo, &op.remove_schema_rule),
+            SchemaMigrationOp::RenameTable(op) => {
+                let (repo, from) = (op.repo.as_str(), op.rename_table.as_str());
+                let moved = binding(&bound, repo, from);
+                // An absent source was renamed by an interrupted run: `to`
+                // already bears the table.
+                if !matches!(moved, Binding::Current(t) if !exists(repo, t)) {
+                    bound.insert((repo, op.to.as_str()), moved);
+                    bound.insert((repo, from), Binding::Gone);
+                }
+                continue;
+            }
+            SchemaMigrationOp::SetTableSchema(op) => (&op.repo, &op.set_table_schema, &op.schema),
+            SchemaMigrationOp::AddSchemaRule(op) => (
+                &op.repo,
+                &op.add_schema_rule,
+                std::slice::from_ref(&op.rule),
+            ),
+            SchemaMigrationOp::RemoveSchemaRule(op) => (&op.repo, &op.remove_schema_rule, &[]),
             _ => continue,
         };
-        let mut name = table.as_str();
-        // Bounded: renames may form a cycle.
-        for _ in 0..=renamed.len() {
-            if executor.shamir.catalogue_table_exists(db, repo, name) == Some(true) {
-                let path = ResourcePath::table(db.as_str(), repo.as_str(), name);
-                executor
-                    .shamir
-                    .authorize_access(&executor.actor, &path, Action::Manage)
-                    .await
-                    .map_err(|error| coded("access_denied", error.to_string()))?;
-                break;
-            }
-            let Some(previous) = renamed.get(&(repo.as_str(), name)) else {
-                break;
+        let parents = rules
+            .iter()
+            .filter_map(|rule| rule.constraints.foreign_key.as_ref())
+            .map(|fk| fk.ref_table.as_str());
+        for name in std::iter::once(table).chain(parents) {
+            let current = match binding(&bound, repo, name) {
+                Binding::Current(current) => current,
+                Binding::Created => continue,
+                Binding::Gone => {
+                    return Err(coded(
+                        "access_denied",
+                        format!("no right to manage table '{repo}/{name}'"),
+                    ))
+                }
             };
-            name = *previous;
+            let path = ResourcePath::table(db, repo, current);
+            executor
+                .shamir
+                .authorize_access(&executor.actor, &path, Action::Manage)
+                .await
+                .map_err(|error| coded("access_denied", error.to_string()))?;
         }
     }
     Ok(())

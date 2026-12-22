@@ -1,7 +1,8 @@
 //! Admin handlers: SetTableSchema, AddSchemaRule, RemoveSchemaRule, GetTableSchema.
 //!
 //! Mutating schema ops need `Action::Manage` on the table (its owner or a
-//! superuser): rules constrain writers, so data `Write` is not enough.
+//! superuser): rules constrain writers, so data `Write` is not enough. A foreign
+//! key needs it on the referenced table too.
 //! `GetTableSchema` is gated by `Action::Read` (introspection).
 //!
 //! # Catalogue contract
@@ -279,14 +280,21 @@ fn validate_no_self_referential_cascade(
 /// Called at DDL time (set_table_schema, add_schema_rule) — fail-closed so
 /// an FK without an index is never persisted.
 async fn validate_fk_indexes(
-    shamir: &ShamirDb,
+    executor: &ShamirAdminExecutor,
     permit: &shamir_engine::repo::RepoWritePermit,
-    db: &str,
     repo: &str,
     rules: &[FieldRuleDto],
 ) -> Result<(), BatchError> {
+    let (shamir, db) = (&executor.shamir, executor.db_name.as_str());
     for rule in rules {
         if let Some(fk) = &rule.constraints.foreign_key {
+            // Inserts probe the parent and `restrict` holds its deletes. Checked
+            // before the lookup, so a refusal says nothing about what exists.
+            let parent = ResourcePath::table(db, repo, fk.ref_table.as_str());
+            shamir
+                .authorize_access(&executor.actor, &parent, Action::Manage)
+                .await
+                .map_err(err_access)?;
             // Resolve the referenced table.
             let ref_table = match shamir
                 .get_table_admitted(db, repo, &fk.ref_table, permit)
@@ -412,7 +420,7 @@ impl ShamirAdminExecutor {
             .map_err(|e| err_code("internal_error", e.to_string()))?;
 
         // Phase C2 — validate FK index requirements before persisting.
-        validate_fk_indexes(&self.shamir, &permit, db, repo, &op.schema).await?;
+        validate_fk_indexes(self, &permit, repo, &op.schema).await?;
 
         // Phase C3 — validate unique index requirements before persisting.
         validate_unique_indexes(&self.shamir, &permit, db, repo, table, &op.schema).await?;
@@ -633,14 +641,7 @@ impl ShamirAdminExecutor {
         }
 
         // Phase C2 — validate FK index requirements for the new/updated rule.
-        validate_fk_indexes(
-            &self.shamir,
-            &permit,
-            db,
-            repo,
-            std::slice::from_ref(new_rule),
-        )
-        .await?;
+        validate_fk_indexes(self, &permit, repo, std::slice::from_ref(new_rule)).await?;
 
         // Phase C3 — validate unique index requirements for the new/updated rule.
         validate_unique_indexes(

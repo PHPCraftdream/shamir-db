@@ -302,6 +302,7 @@ async fn bind_on_a_populated_table_is_deferred_without_binding_or_history_change
 }
 
 const SUPERUSER: Actor = Actor::Admin(1);
+const RUST_SOURCE: &str = "pub fn never_compiled() {}";
 
 async fn apply_as_superuser(
     db: &ShamirDb,
@@ -320,7 +321,8 @@ async fn apply_as_superuser(
 }
 
 /// A network server: the database manager holds every ACL these operations
-/// check, and is still refused; only compiling source follows its ACL.
+/// check, and is still refused; only compiling `shamir` source follows its ACL.
+/// Rust source is refused before the host compiler is reached.
 #[tokio::test]
 async fn a_database_manager_cannot_run_function_operations_on_a_server() {
     let (_dir, db) = persistent_owner_db().await;
@@ -335,6 +337,15 @@ async fn a_database_manager_cannot_run_function_operations_on_a_server() {
         create_function("denied_fn"),
         create_validator("denied_guard"),
         ddl::check_function().wasm(wasm()).build().unwrap(),
+        ddl::check_function().source(RUST_SOURCE).build().unwrap(),
+        ddl::create_function("denied_rust")
+            .source(RUST_SOURCE)
+            .build()
+            .unwrap(),
+        ddl::create_validator("denied_rust_guard")
+            .source(RUST_SOURCE)
+            .build()
+            .unwrap(),
         ddl::rename_function("greeter", "renamed_fn"),
         ddl::alter_function("greeter", "never"),
         ddl::rename_validator("row_guard", "renamed_guard"),
@@ -364,10 +375,10 @@ async fn a_database_manager_cannot_run_function_operations_on_a_server() {
     let store = db.system_store();
     assert_eq!(store.load_function("greeter").await.unwrap(), function);
     assert_eq!(store.load_validator("row_guard").await.unwrap(), validator);
-    for name in ["denied_fn", "renamed_fn"] {
+    for name in ["denied_fn", "denied_rust", "renamed_fn"] {
         assert!(store.load_function(name).await.unwrap().is_none());
     }
-    for name in ["denied_guard", "renamed_guard"] {
+    for name in ["denied_guard", "denied_rust_guard", "renamed_guard"] {
         assert!(store.load_validator(name).await.unwrap().is_none());
     }
 

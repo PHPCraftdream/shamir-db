@@ -69,7 +69,7 @@ fn needs_superuser(operation: &SchemaMigrationOp) -> bool {
 
 /// Refuses a migration with a function or validator operation left to
 /// superusers, before anything is compiled, written or journaled. Compiling
-/// source passes with `Execute` on `compiler://`, as outside a migration.
+/// `shamir` source passes with `Execute` on `compiler://`, as outside a migration.
 pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn authorize_superuser_operations(
     executor: &ShamirAdminExecutor,
     operations: &[SchemaMigrationOp],

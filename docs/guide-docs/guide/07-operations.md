@@ -3109,10 +3109,12 @@ owner, or a superuser); `plan` and `apply` (fresh or resumed) refuse anyone
 else with `access_denied` before anything is journaled, and the rules of a table the
 migration itself creates belong to its author. A migration that creates, checks,
 renames or alters a function, or creates, renames, binds or unbinds a
-validator, needs a **superuser** — except that creating or checking from
-`source` also passes with `Execute` on `compiler://` (without `net_grants`;
-`secret_grants` and replacement need an HMAC tag, which a migration cannot
-carry). `plan` and `apply` (fresh, resumed or repeated) refuse anyone
+validator, needs a **superuser** — except that creating or checking a function
+from `lang = "shamir"` source also passes with `Execute` on `compiler://`
+(without `net_grants`; `secret_grants` and replacement need an HMAC tag, which a
+migration cannot carry). A `foreign_key` needs `Manage` on the referenced table
+too; names are followed through the body's renames, and a table that is absent
+is refused like one that is closed. `plan` and `apply` (fresh, resumed or repeated) refuse anyone
 else with `permission_denied` before anything is compiled, written or
 journaled; a database manager's migrations without such operations are
 unaffected. The journal, fence generation and stored
