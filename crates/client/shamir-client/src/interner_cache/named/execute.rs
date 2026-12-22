@@ -22,7 +22,8 @@ impl Client {
     /// registers names nobody wrote yet (a read that may not register them
     /// matches nothing), lowers, sends and names the reply: field names for
     /// full rows, the declared alias or field name for projections, at every
-    /// nesting depth; a `call` result is the single row of its alias.
+    /// nesting depth; a `call` result is the single row of its alias. A row
+    /// the server sends with a record id also carries it as `_id`.
     ///
     /// `build` runs once to collect the names and once to lower them, and both
     /// again after a `dictionary_mismatch` (nothing was executed), which is

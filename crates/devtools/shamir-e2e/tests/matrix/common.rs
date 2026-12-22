@@ -3,8 +3,10 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::str::FromStr;
 use std::time::Duration;
 
+use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 use tempfile::TempDir;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -432,11 +434,14 @@ pub async fn roundtrip_batch(client: &Client, db: &str) -> BatchRequest {
 /// codec legs check the same full content exactly once (the expected
 /// typed row itself is [`expected_full_row`]).
 ///
+/// A named row also carries its record id as `_id`: it is checked and
+/// removed, since the two legs write to different databases.
+///
 /// Whole-row equality note: the engine's upsert MERGE branch
 /// (`shamir-engine-table` `write/set/execute.rs` lines 27-34 and 168-171:
 /// `lookup_existing_for_set` then `merge_storage_bytes` patching the old
 /// bytes) overlays the stored record with the written fields, so the
-/// returned row is exactly the three written fields `k`/`marker`/`n` —
+/// stored row is exactly the three written fields `k`/`marker`/`n` —
 /// nothing more, nothing less.
 pub fn full_row(resp: &BatchResponse) -> QueryValue {
     let rd = resp.results.get(&OpSlot(1)).expect("rd result");
@@ -445,6 +450,12 @@ pub fn full_row(resp: &BatchResponse) -> QueryValue {
     let QueryValue::Map(map) = &*value else {
         panic!("row is a map object, got {value:?}")
     };
+    let mut map = map.clone();
+    let id = map.shift_remove("_id").expect("named row carries `_id`");
+    assert!(
+        id.as_str().is_some_and(|id| RecordId::from_str(id).is_ok()),
+        "`_id` is a record id: {id:?}"
+    );
     let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
     keys.sort_unstable();
     assert_eq!(
@@ -455,7 +466,7 @@ pub fn full_row(resp: &BatchResponse) -> QueryValue {
     assert_eq!(map["k"], "e2e", "full row key field");
     assert_eq!(map["marker"], "numeric-roundtrip", "full row marker");
     assert_eq!(map["n"], 7, "full row n");
-    value.into_owned()
+    QueryValue::Map(map)
 }
 
 /// The expected full row, built typed: exactly `k="e2e"`,
