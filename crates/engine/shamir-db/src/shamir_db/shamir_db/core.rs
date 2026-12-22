@@ -187,9 +187,9 @@ pub struct ShamirDb {
     /// at launch (`set_node_read_only`); application-schema apply fails closed
     /// on it. One `AtomicBool`, written once at boot, read per admission.
     pub(in crate::shamir_db) node_read_only: Arc<std::sync::atomic::AtomicBool>,
-    /// Set by a network server (`require_admin_for_migration_code`): inside a
-    /// migration, code creation needs an administrator actor.
-    pub(in crate::shamir_db) migration_code_admin_only: Arc<std::sync::atomic::AtomicBool>,
+    /// Set by a network server (`require_admin_for_migration_functions`): inside
+    /// a migration, function and validator operations need an administrator actor.
+    pub(in crate::shamir_db) migration_functions_admin_only: Arc<std::sync::atomic::AtomicBool>,
     /// S5c-X PR8b — lock-free cache of `(db, repo)` targets covered by a
     /// `resync_required` subscription; rebuilt wholesale by
     /// `refresh_resync_quarantine_cache`. READS of a covered repo fail
@@ -375,7 +375,7 @@ impl ShamirDb {
             schema_migration_fence_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             database_identities: Arc::new(DashMap::with_hasher(THasher::default())),
             node_read_only: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            migration_code_admin_only: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            migration_functions_admin_only: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             resync_quarantine: Arc::new(ResyncQuarantineCache::new()),
             changelog_receivers: Arc::new(
                 super::revocation::registry::ChangelogReceiverRegistry::new(),

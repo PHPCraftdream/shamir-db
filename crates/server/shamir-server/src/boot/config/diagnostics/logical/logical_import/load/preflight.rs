@@ -27,6 +27,13 @@ pub(crate) struct Preflight {
     pub(crate) identities: BTreeMap<String, IdentityItem>,
     /// Settings are carried inside the DatabaseItem (no standalone section).
     pub(crate) settings: Vec<SettingItem>,
+    /// The `compiler://` ACL to restore, when the source changed it.
+    pub(crate) compiler_acl: Option<CompilerAcl>,
+}
+
+pub(crate) struct CompilerAcl {
+    pub(crate) owner: Option<String>,
+    pub(crate) mode: u16,
 }
 
 impl Preflight {
@@ -204,8 +211,12 @@ impl Inventory {
                 )));
             }
         }
+        let compiler_acl = compiler_acl(&settings)?;
         let mut owners = BTreeSet::new();
         push_owner(&mut owners, database.owner.as_deref());
+        if let Some(acl) = &compiler_acl {
+            push_owner(&mut owners, acl.owner.as_deref());
+        }
         for repo in self.repos.values() {
             push_owner(&mut owners, repo.owner.as_deref());
         }
@@ -236,8 +247,45 @@ impl Inventory {
             tables: self.tables,
             identities: self.identities,
             settings,
+            compiler_acl,
         })
     }
+}
+
+/// Refuses, before any mutation, a duplicate entry or a shape the exporter
+/// does not emit.
+fn compiler_acl(settings: &[SettingItem]) -> Result<Option<CompilerAcl>, LogicalImportError> {
+    let mut entries = settings
+        .iter()
+        .filter(|setting| setting.key == SettingKey::CompilerMeta);
+    let Some(entry) = entries.next() else {
+        return Ok(None);
+    };
+    let malformed = || refuse("malformed or duplicate compiler:// setting");
+    let LogicalValue::Map(fields) = &entry.value else {
+        return Err(malformed());
+    };
+    let member = |name: &str| {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    };
+    let owner = match member("owner") {
+        Some(LogicalValue::Null) => None,
+        Some(LogicalValue::Str(name)) => Some(name.clone()),
+        _ => return Err(malformed()),
+    };
+    let mode = match member("mode") {
+        Some(LogicalValue::Int(mode)) if (0..=0o777).contains(mode) => {
+            u16::try_from(*mode).map_err(|_| malformed())?
+        }
+        _ => return Err(malformed()),
+    };
+    if member("group") != Some(&LogicalValue::Null) || entries.next().is_some() {
+        return Err(malformed());
+    }
+    Ok(Some(CompilerAcl { owner, mode }))
 }
 
 fn push_owner(owners: &mut BTreeSet<String>, owner: Option<&str>) {

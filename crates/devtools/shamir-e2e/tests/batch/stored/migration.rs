@@ -41,7 +41,7 @@ fn assert_needs_superuser<T: std::fmt::Debug>(result: Result<T, MigrationError>)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn database_manager_migrates_tables_but_cannot_create_server_code() {
+async fn database_manager_migrates_tables_but_cannot_touch_server_code() {
     let fixture = Fixture::boot("managermig").await;
     let (manager, principal) = fixture.ordinary_user().await;
     for resource in [
@@ -66,9 +66,19 @@ async fn database_manager_migrates_tables_but_cannot_create_server_code() {
             .build()
             .expect("function builder"))
         .expect("create function is admitted")
+        .op(ddl::create_validator("shared_guard")
+            .wasm(module_returning(b"\xc0"))
+            .build()
+            .expect("validator builder"))
+        .expect("create validator is admitted")
         .build()
         .expect("migration body validates");
-    let set = ApplicationMigrationSet::new(vec![tables, code]).expect("migration set");
+    let rename = SchemaMigration::new("mig-rename", 3, "rename server code")
+        .op(ddl::rename_validator("shared_guard", "renamed_guard"))
+        .expect("rename validator is admitted")
+        .build()
+        .expect("migration body validates");
+    let set = ApplicationMigrationSet::new(vec![tables, code, rename]).expect("migration set");
     let target = serving_target(&manager, &fixture.db, &set).await;
 
     let applied = manager
@@ -94,6 +104,17 @@ async fn database_manager_migrates_tables_but_cannot_create_server_code() {
         .apply_next(&fixture.db, target, &set)
         .await
         .expect("a superuser applies the code");
+    assert_eq!(applied.status, "applied");
+
+    // The function namespace is open, so only the superuser rule stops this.
+    assert_needs_superuser(manager.plan(&fixture.db, target, &set).await);
+    assert_needs_superuser(manager.apply_next(&fixture.db, target, &set).await);
+    // It applies only if the old name is still there.
+    let applied = fixture
+        .client
+        .apply_next(&fixture.db, target, &set)
+        .await
+        .expect("a superuser renames the validator");
     assert_eq!(applied.status, "applied");
 
     manager.close().await;
