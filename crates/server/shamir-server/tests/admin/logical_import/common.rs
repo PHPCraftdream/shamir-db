@@ -528,7 +528,7 @@ pub async fn engine_snapshot(
                 let mut root_meta_owner = None;
                 for (_, row) in catalogue(&reader, "settings").await? {
                     if row.get("key").and_then(QueryValue::as_str) == Some("root_meta") {
-                        root_meta_owner = row_owner(&row);
+                        root_meta_owner = row.get("value").and_then(row_owner);
                     }
                 }
                 Ok(EngineSnapshot {
@@ -577,6 +577,17 @@ pub fn handcrafted_bytes_for_database(
     database_owner: Option<&str>,
     record_key: Option<Vec<u8>>,
 ) -> Vec<u8> {
+    let database = DatabaseItem {
+        name: database_name.into(),
+        owner: database_owner.map(Into::into),
+        group: None,
+        mode: 0o644,
+        settings: Vec::new(),
+    };
+    handcrafted_bytes_with(database, record_key)
+}
+
+pub fn handcrafted_bytes_with(database: DatabaseItem, record_key: Option<Vec<u8>>) -> Vec<u8> {
     let sections = SectionKind::ORDERED
         .into_iter()
         .map(|section| SectionInventory {
@@ -620,13 +631,7 @@ pub fn handcrafted_bytes_for_database(
         ),
         (
             SectionKind::Database,
-            vec![PortableItem::Database(DatabaseItem {
-                name: database_name.into(),
-                owner: database_owner.map(Into::into),
-                group: None,
-                mode: 0o644,
-                settings: Vec::new(),
-            })],
+            vec![PortableItem::Database(database)],
         ),
         (
             SectionKind::Repositories,

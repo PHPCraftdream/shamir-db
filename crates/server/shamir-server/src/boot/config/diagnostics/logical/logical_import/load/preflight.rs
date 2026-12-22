@@ -7,11 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use shamir_db::access::ResourcePath;
 use shamir_sync::replication_seed::{
     verify_dump_file_with_diagnostics, AclItem, DatabaseItem, DumpReader, DumpReport, IdentityItem,
     IdentityKind, LogicalDumpHeader, LogicalValue, PortableItem, RecordItem, RecordOrderViolation,
     RecordOrderViolationKind, RepositoryItem, SettingItem, SettingKey, TableItem,
 };
+use shamir_types::access::{Mode, Perm, PermClass};
 use tokio_util::sync::CancellationToken;
 
 use super::super::error::LogicalImportError;
@@ -25,15 +27,46 @@ pub(crate) struct Preflight {
     pub(crate) repos: BTreeMap<String, RepositoryItem>,
     pub(crate) tables: BTreeMap<String, TableItem>,
     pub(crate) identities: BTreeMap<String, IdentityItem>,
-    /// Settings are carried inside the DatabaseItem (no standalone section).
-    pub(crate) settings: Vec<SettingItem>,
-    /// The `compiler://` ACL to restore, when the source changed it.
-    pub(crate) compiler_acl: Option<CompilerAcl>,
+    /// Server-wide access entries to restore (carried inside the
+    /// `DatabaseItem`; only those the source changed).
+    pub(crate) access: Vec<AccessSetting>,
 }
 
-pub(crate) struct CompilerAcl {
+pub(crate) struct AccessSetting {
+    pub(crate) kind: SettingKey,
     pub(crate) owner: Option<String>,
     pub(crate) mode: u16,
+}
+
+impl AccessSetting {
+    pub(crate) fn path(&self) -> ResourcePath {
+        match self.kind {
+            SettingKey::RootMeta => ResourcePath::Root,
+            SettingKey::FunctionNamespaceMeta => ResourcePath::FunctionNamespace,
+            SettingKey::CompilerMeta => ResourcePath::WasmCompiler,
+        }
+    }
+
+    pub(crate) fn resource(&self) -> &'static str {
+        resource_name(self.kind)
+    }
+
+    /// Key of the row in the system settings table.
+    pub(crate) fn stored_key(&self) -> &'static str {
+        match self.kind {
+            SettingKey::RootMeta => "root_meta",
+            SettingKey::FunctionNamespaceMeta => "fn_namespace_meta",
+            SettingKey::CompilerMeta => "wasm_compiler_meta",
+        }
+    }
+}
+
+fn resource_name(kind: SettingKey) -> &'static str {
+    match kind {
+        SettingKey::RootMeta => "root://",
+        SettingKey::FunctionNamespaceMeta => "fn://",
+        SettingKey::CompilerMeta => "compiler://",
+    }
 }
 
 impl Preflight {
@@ -119,6 +152,10 @@ impl Inventory {
     }
 
     fn database(&mut self, database: DatabaseItem) -> Result<(), LogicalImportError> {
+        if database.group.is_some() {
+            return Err(refuse("database has group ACL metadata (unsupported)"));
+        }
+        check_mode("database", database.mode)?;
         if self.database.replace(database).is_some() {
             return Err(refuse("duplicate database item in artifact"));
         }
@@ -132,6 +169,7 @@ impl Inventory {
                 repo.name
             )));
         }
+        check_mode(&repo.name, repo.mode)?;
         if self.repos.insert(repo.name.clone(), repo).is_some() {
             return Err(refuse("duplicate repository in artifact"));
         }
@@ -146,6 +184,7 @@ impl Inventory {
             )));
         }
         let key = format!("{}/{}", table.repository, table.name);
+        check_mode(&key, table.mode)?;
         if self.tables.insert(key.clone(), table).is_some() {
             return Err(refuse("duplicate table in artifact"));
         }
@@ -196,13 +235,12 @@ impl Inventory {
     }
 
     /// Cross-section coherence: every table's repository is exported, every
-    /// ownership/ACL owner name resolves to an exported identity, and the
-    /// unsupported setting families are refused.
+    /// ownership/ACL owner name resolves to an exported identity, and every
+    /// access setting can be restored.
     fn finish(self, report: DumpReport) -> Result<Preflight, LogicalImportError> {
         let database = self
             .database
             .ok_or_else(|| refuse("artifact has no database item"))?;
-        let settings = database.settings.clone();
         for table in self.tables.values() {
             if !self.repos.contains_key(&table.repository) {
                 return Err(refuse(format!(
@@ -211,11 +249,11 @@ impl Inventory {
                 )));
             }
         }
-        let compiler_acl = compiler_acl(&settings)?;
+        let access = access_settings(&database.settings)?;
         let mut owners = BTreeSet::new();
         push_owner(&mut owners, database.owner.as_deref());
-        if let Some(acl) = &compiler_acl {
-            push_owner(&mut owners, acl.owner.as_deref());
+        for setting in &access {
+            push_owner(&mut owners, setting.owner.as_deref());
         }
         for repo in self.repos.values() {
             push_owner(&mut owners, repo.owner.as_deref());
@@ -233,59 +271,76 @@ impl Inventory {
                 )));
             }
         }
-        for setting in settings.iter() {
-            if setting.key == SettingKey::FunctionNamespaceMeta {
-                return Err(refuse(
-                    "function namespace settings are unsupported (functions are refused)",
-                ));
-            }
-        }
         Ok(Preflight {
             report,
             database,
             repos: self.repos,
             tables: self.tables,
             identities: self.identities,
-            settings,
-            compiler_acl,
+            access,
         })
     }
 }
 
-/// Refuses, before any mutation, a duplicate entry or a shape the exporter
-/// does not emit.
-fn compiler_acl(settings: &[SettingItem]) -> Result<Option<CompilerAcl>, LogicalImportError> {
-    let mut entries = settings
-        .iter()
-        .filter(|setting| setting.key == SettingKey::CompilerMeta);
-    let Some(entry) = entries.next() else {
-        return Ok(None);
-    };
-    let malformed = || refuse("malformed or duplicate compiler:// setting");
-    let LogicalValue::Map(fields) = &entry.value else {
-        return Err(malformed());
-    };
-    let member = |name: &str| {
-        fields
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value)
-    };
-    let owner = match member("owner") {
-        Some(LogicalValue::Null) => None,
-        Some(LogicalValue::Str(name)) => Some(name.clone()),
-        _ => return Err(malformed()),
-    };
-    let mode = match member("mode") {
-        Some(LogicalValue::Int(mode)) if (0..=0o777).contains(mode) => {
-            u16::try_from(*mode).map_err(|_| malformed())?
+/// Refuses, before any mutation, a duplicate entry, a shape the exporter
+/// does not emit and a value the server would not store.
+fn access_settings(settings: &[SettingItem]) -> Result<Vec<AccessSetting>, LogicalImportError> {
+    let mut access: Vec<AccessSetting> = Vec::new();
+    for entry in settings {
+        let resource = resource_name(entry.key);
+        let malformed = || refuse(format!("malformed or duplicate {resource} setting"));
+        let LogicalValue::Map(fields) = &entry.value else {
+            return Err(malformed());
+        };
+        let member = |name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value)
+        };
+        let owner = match member("owner") {
+            Some(LogicalValue::Null) => None,
+            Some(LogicalValue::Str(name)) => Some(name.clone()),
+            _ => return Err(malformed()),
+        };
+        let mode = match member("mode") {
+            Some(LogicalValue::Int(mode)) => u16::try_from(*mode).map_err(|_| malformed())?,
+            _ => return Err(malformed()),
+        };
+        check_mode(resource, mode)?;
+        if member("group") != Some(&LogicalValue::Null)
+            || fields.len() != 3
+            || access.iter().any(|seen| seen.kind == entry.key)
+        {
+            return Err(malformed());
         }
-        _ => return Err(malformed()),
-    };
-    if member("group") != Some(&LogicalValue::Null) || entries.next().is_some() {
-        return Err(malformed());
+        // The server refuses to store such a root entry.
+        if entry.key == SettingKey::RootMeta
+            && owner.is_some()
+            && !Mode::is_set(mode, PermClass::Owner, Perm::Execute)
+        {
+            return Err(refuse(
+                "root:// setting would leave its owner without the execute bit (unrestorable)",
+            ));
+        }
+        access.push(AccessSetting {
+            kind: entry.key,
+            owner,
+            mode,
+        });
     }
-    Ok(Some(CompilerAcl { owner, mode }))
+    Ok(access)
+}
+
+/// The same bound the exporter applies.
+fn check_mode(what: &str, mode: u16) -> Result<(), LogicalImportError> {
+    if mode <= 0o7777 {
+        Ok(())
+    } else {
+        Err(refuse(format!(
+            "'{what}' carries an unsupported mode {mode:#o}"
+        )))
+    }
 }
 
 fn push_owner(owners: &mut BTreeSet<String>, owner: Option<&str>) {

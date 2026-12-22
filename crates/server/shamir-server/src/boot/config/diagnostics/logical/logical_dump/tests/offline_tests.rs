@@ -1,9 +1,12 @@
 use std::fs::{self, File};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use shamir_db::access::{Actor, ResourceMeta};
+use shamir_db::engine::db_instance::logical_export::MaintenanceGate;
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
-use shamir_db::{ShamirDb, SystemStoreConfig};
+use shamir_db::{DbError, ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter;
 use shamir_query_builder::{doc, write};
@@ -12,7 +15,11 @@ use shamir_types::types::value::QueryValue;
 use tokio::runtime::{Builder, Runtime};
 use tokio_util::sync::CancellationToken;
 
-use super::super::{export, LogicalExportArgs};
+use super::super::projection::LEFT_OUT;
+use super::super::{
+    export, write_live_export, ExportObserver, ExportProgress, LiveExport, LogicalExportArgs,
+    SecuritySource,
+};
 
 fn runtime() -> Runtime {
     Builder::new_current_thread().enable_all().build().unwrap()
@@ -348,6 +355,103 @@ fn cancelled_attempt_and_unsupported_flags_never_publish() {
         .unwrap_err()
         .to_string()
         .contains("include-artifacts"));
+    assert!(!output.exists());
+    no_stage(dir.path());
+}
+
+#[derive(Default)]
+struct Notices(Mutex<Vec<&'static str>>);
+
+impl ExportObserver for Notices {
+    fn on_export_progress(&self, event: ExportProgress) {
+        if let ExportProgress::LeftOut(what) = event {
+            self.0.lock().unwrap().push(what);
+        }
+    }
+}
+
+#[tokio::test]
+async fn export_reports_what_it_leaves_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_path_buf();
+    let home = ShamirDb::init(SystemStoreConfig::Fjall(
+        data_dir.join("shamir_db_meta.redb"),
+    ))
+    .await
+    .unwrap();
+    home.create_db("app").await.unwrap();
+    let db = home.get_db("app").unwrap();
+    let options = LogicalExportArgs {
+        db: "app".into(),
+        output: data_dir.join("dump.mpack"),
+        repo: None,
+        table: None,
+        schema_only: false,
+        include_artifacts: false,
+    };
+    let notices = Arc::new(Notices::default());
+    let observer = Arc::clone(&notices);
+    let owned = home.clone();
+    MaintenanceGate::default()
+        .with_freeze(move |guard| {
+            Box::pin(async move {
+                let reader = owned
+                    .system_store()
+                    .capture_logical_export(&db, guard)
+                    .await?;
+                let cancel = CancellationToken::new();
+                write_live_export(LiveExport {
+                    reader: &reader,
+                    security: SecuritySource::OfflineDataDir(&data_dir),
+                    args: &options,
+                    epoch: None,
+                    live: false,
+                    cancel: &cancel,
+                    deadline: Instant::now() + Duration::from_secs(60),
+                    observer: &*observer,
+                    on_publish: None,
+                    offline_home: None,
+                })
+                .await
+                .map_err(|e| DbError::Validation(format!("{e:#}")))
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(*notices.0.lock().unwrap(), [LEFT_OUT]);
+}
+
+/// An access entry the dump has no place for stops the export instead of
+/// disappearing from it.
+#[test]
+fn an_access_setting_without_a_dump_form_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    runtime().block_on(async {
+        let home = ShamirDb::init(SystemStoreConfig::Fjall(
+            dir.path().join("shamir_db_meta.redb"),
+        ))
+        .await
+        .unwrap();
+        home.create_db("app").await.unwrap();
+        home.system_store()
+            .save_setting("activity_view_meta", &setting_value(0o700))
+            .await
+            .unwrap();
+        home.flush_all_waiting().await.unwrap();
+    });
+    let output = dir.path().join("dump.mpack");
+    let options = LogicalExportArgs {
+        repo: None,
+        table: None,
+        ..args(&output)
+    };
+    let error = runtime()
+        .block_on(export(dir.path(), &options, CancellationToken::new()))
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("activity_view_meta"),
+        "{error:#}"
+    );
     assert!(!output.exists());
     no_stage(dir.path());
 }
