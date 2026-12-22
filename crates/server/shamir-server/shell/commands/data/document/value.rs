@@ -1,4 +1,5 @@
-//! Literal values of a document: JSON scalars, lists and, in records, objects.
+//! Literal values of a document: JSON scalars, lists and, in records and
+//! `one_of` members, objects.
 //! `{"$hex": "..."}` is a binary value.
 
 use serde::Deserialize;
@@ -22,6 +23,19 @@ impl TryFrom<Value> for Literal {
 
     fn try_from(value: Value) -> Result<Self, String> {
         filter_value(value, 0).map(Literal)
+    }
+}
+
+/// A literal with objects, whose keys are field names (a `one_of` member).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "Value")]
+pub(in crate::shell) struct Tree(pub(in crate::shell) QueryValue);
+
+impl TryFrom<Value> for Tree {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, String> {
+        query_value(value, 0).map(Tree)
     }
 }
 

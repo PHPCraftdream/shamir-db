@@ -126,7 +126,7 @@ mod guard;
 use self::guard::RunGuard;
 use super::super::metrics as backup_metrics;
 use super::super::progress_attribution::{
-    final_per_repo_progress, final_per_repo_progress_bytes, full_error_chain, live_repo_count,
+    final_per_repo_progress, final_per_repo_progress_bytes, full_error_chain, live_copied_repos,
     unix_nanos,
 };
 use super::super::schedule::destination::{scheduled_preflight, validate_destination};
@@ -761,7 +761,7 @@ impl RunJob {
         let repos_created_during = if cancel.is_cancelled() || preflight_failed {
             0
         } else {
-            run_state.created_since_snapshot(|| live_repo_count(&db, &runtime))
+            run_state.created_since_snapshot(|| live_copied_repos(&db, &runtime))
         };
         // Release the mutation admission and runner-owned handles before
         // taking the record lock to publish idle.

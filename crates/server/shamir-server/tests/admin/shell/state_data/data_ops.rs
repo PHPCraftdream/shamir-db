@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::harness::{DB_NAME, PLAIN_TABLE, REPO_NAME};
 use super::interactive::{assert_human_field, InteractiveChild};
-use super::parity::{asks_first, file, ok, ok_of, run_with_input, seeded};
+use super::parity::{asks_first, file, ok, ok_of, run, run_with_input, seeded};
 
 fn names(data: &Value) -> Vec<String> {
     data["rows"]
@@ -189,4 +189,41 @@ fn shell_runs_an_interactive_transaction() {
     // One row: the rolled-back insert left nothing.
     let found = ok(&fixture, &["data", "query", DB_NAME, "--file", &by_name]);
     assert_eq!(names(&found), ["tess"]);
+}
+
+#[test]
+fn shell_rules_take_maps_in_one_of() {
+    let fixture = seeded("shell_rules_take_maps_in_one_of");
+    let dir = tempfile::tempdir().expect("documents");
+    let rules = file(
+        dir.path(),
+        "rules.json",
+        r#"{
+            "rules": [
+                {"path": "meta", "type": "map", "one_of": [{"kind": "a"}]}
+            ]
+        }"#,
+    );
+    let set = ["schema", "set", REPO_NAME, PLAIN_TABLE, "--file", &rules];
+    ok(&fixture, &[&set[..], &["--yes"]].concat());
+
+    let listed = file(
+        dir.path(),
+        "listed.json",
+        document(r#", "rows": [{"name": "eve", "meta": {"kind": "a"}}]"#),
+    );
+    ok(
+        &fixture,
+        &["data", "insert", DB_NAME, "--file", &listed, "--yes"],
+    );
+    let other = file(
+        dir.path(),
+        "other.json",
+        document(r#", "rows": [{"name": "eve", "meta": {"kind": "b"}}]"#),
+    );
+    let refused = run(
+        &fixture,
+        &["data", "insert", DB_NAME, "--file", &other, "--yes"],
+    );
+    assert_ne!(refused.exit_code, 0);
 }

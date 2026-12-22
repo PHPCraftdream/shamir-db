@@ -12,4 +12,4 @@ mod write;
 pub(in crate::shell) use batch::{BatchDoc, IsolationArg, OpDoc};
 pub(in crate::shell) use filter::{field_path, FieldPath};
 pub(in crate::shell) use source::{parse, read_bounded, read_file};
-pub(in crate::shell) use value::Literal;
+pub(in crate::shell) use value::{Literal, Tree};

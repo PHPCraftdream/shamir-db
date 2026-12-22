@@ -45,7 +45,7 @@ use tokio::sync::OwnedRwLockReadGuard;
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::helpers::admin_typed_result;
 use super::schema_codec::{
-    checked_catalogue_rules, map_insert, schema_version_of, serialise_rules,
+    map_insert, rules_to_rewrite, schema_version_of, serialise_refusal, serialise_rules,
 };
 use shamir_query_types::read::receipts::{SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto};
 
@@ -441,7 +441,7 @@ impl ShamirAdminExecutor {
         // Reject nested-path default/auto_now/auto_now_add rules at DDL time
         // (the write path silently skips multi-segment paths — convert that
         // silent skip into an explicit error, mirroring validate_unique_indexes).
-        validate_nested_path_transforms(&op.schema)?;
+        Self::check_rule_shapes(&op.schema)?;
 
         // Reject self-referential ON DELETE CASCADE at DDL time (the cascade
         // cycle-guard cannot resolve a table cascading into itself — convert
@@ -477,7 +477,7 @@ impl ShamirAdminExecutor {
         // proof, and only genuinely new/type-changed rules get a fresh
         // `table.count() == 0` check. Client-supplied `keyset_safe` is
         // ignored unconditionally.
-        let prev_rules = checked_catalogue_rules(rec.get(SCHEMA_FIELD), interner)?;
+        let prev_rules = rules_to_rewrite(rec.get(SCHEMA_FIELD), interner)?;
         let mut stamped_rules = op.schema.clone();
         stamp_keyset_safe(
             &self.shamir,
@@ -491,9 +491,7 @@ impl ShamirAdminExecutor {
         .await?;
 
         // Serialise the DTO rules into the catalogue form (interning paths).
-        // RU8: propagate the typed quota code from a base-intern over cap.
-        let schema_qv = serialise_rules(&stamped_rules, interner)
-            .map_err(|e| err_code(e.code().unwrap_or("internal_error"), e.to_string()))?;
+        let schema_qv = serialise_rules(&stamped_rules, interner).map_err(serialise_refusal)?;
 
         // schema_validator_id: reuse if present (ALTER), else mint a new one.
         let schema_validator_id = match rec.get(SCHEMA_VALIDATOR_ID_FIELD).and_then(|v| v.as_str())
@@ -641,7 +639,7 @@ impl ShamirAdminExecutor {
             .map_err(|e| err_code("internal_error", e.to_string()))?;
 
         // Read the current schema list (de-interned for path matching).
-        let mut rules = checked_catalogue_rules(rec.get(SCHEMA_FIELD), interner)?;
+        let mut rules = rules_to_rewrite(rec.get(SCHEMA_FIELD), interner)?;
 
         // F-17 (#810) — snapshot the previous rules for keyset_safe
         // preservation (unchanged rules keep their prior proof).
@@ -670,7 +668,7 @@ impl ShamirAdminExecutor {
         .await?;
 
         // Reject nested-path default/auto_now/auto_now_add rules at DDL time.
-        validate_nested_path_transforms(std::slice::from_ref(new_rule))?;
+        Self::check_rule_shapes(std::slice::from_ref(new_rule))?;
 
         // Reject self-referential ON DELETE CASCADE at DDL time.
         validate_no_self_referential_cascade(table, std::slice::from_ref(new_rule))?;
@@ -703,9 +701,8 @@ impl ShamirAdminExecutor {
         )
         .await?;
 
-        // Re-serialise + persist. RU8: propagate the typed quota code.
-        let schema_qv = serialise_rules(&rules, interner)
-            .map_err(|e| err_code(e.code().unwrap_or("internal_error"), e.to_string()))?;
+        // Re-serialise + persist.
+        let schema_qv = serialise_rules(&rules, interner).map_err(serialise_refusal)?;
         let schema_validator_id = match rec.get(SCHEMA_VALIDATOR_ID_FIELD).and_then(|v| v.as_str())
         {
             Some(id_str) => id_str
@@ -844,7 +841,7 @@ impl ShamirAdminExecutor {
             .map_err(|e| err_code("internal_error", e.to_string()))?;
 
         // Read current rules (DTO form, de-interned).
-        let mut rules = checked_catalogue_rules(rec.get(SCHEMA_FIELD), interner)?;
+        let mut rules = rules_to_rewrite(rec.get(SCHEMA_FIELD), interner)?;
 
         // Remove by path.
         let before = rules.len();
@@ -863,9 +860,7 @@ impl ShamirAdminExecutor {
             }));
         }
 
-        // RU8: propagate the typed quota code.
-        let schema_qv = serialise_rules(&rules, interner)
-            .map_err(|e| err_code(e.code().unwrap_or("internal_error"), e.to_string()))?;
+        let schema_qv = serialise_rules(&rules, interner).map_err(serialise_refusal)?;
         let schema_validator_id = match rec.get(SCHEMA_VALIDATOR_ID_FIELD).and_then(|v| v.as_str())
         {
             Some(id_str) => id_str

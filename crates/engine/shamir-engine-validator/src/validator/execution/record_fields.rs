@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use shamir_query_types::read::FieldId;
+use shamir_types::codecs::interned::inner_value_to_query_value;
 use shamir_types::codecs::CodecError;
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::record_view::{Kind, RecordRef, RecordView, ScalarRef};
@@ -66,6 +67,10 @@ pub trait RecordFields: Send + Sync {
     /// Intended for containers (List/Map/Set) and other non-scalar types.
     /// Scalar callers should prefer [`scalar`](Self::scalar) (zero-copy).
     fn materialize(&self, path: &[FieldId]) -> Option<InnerValue>;
+
+    /// The value at `path` as records spell it: map keys by name at every
+    /// depth, which `materialize` cannot carry on every backing.
+    fn named_value(&self, path: &[FieldId]) -> Option<QueryValue>;
 
     /// Borrow a non-scalar value when it has the same representation as materialization.
     fn borrowed_value(&self, _path: &[FieldId]) -> Option<&QueryValue> {
@@ -175,6 +180,10 @@ impl<'a> RecordFields for ViewFields<'a> {
     fn materialize(&self, path: &[FieldId]) -> Option<InnerValue> {
         let ids = self.resolve_path(path)?;
         self.view.materialize_at(&ids.ids)
+    }
+
+    fn named_value(&self, path: &[FieldId]) -> Option<QueryValue> {
+        inner_value_to_query_value(&self.materialize(path)?, self.interner).ok()
     }
 
     fn to_query_value(&self) -> Result<QueryValue, CodecError> {
@@ -311,6 +320,10 @@ impl<'a> RecordFields for OwnedFields<'a> {
 
     fn materialize(&self, path: &[FieldId]) -> Option<InnerValue> {
         qv_descend(self.qv, path, self.interner).map(qv_to_inner)
+    }
+
+    fn named_value(&self, path: &[FieldId]) -> Option<QueryValue> {
+        qv_descend(self.qv, path, self.interner).cloned()
     }
 
     fn borrowed_value(&self, path: &[FieldId]) -> Option<&QueryValue> {

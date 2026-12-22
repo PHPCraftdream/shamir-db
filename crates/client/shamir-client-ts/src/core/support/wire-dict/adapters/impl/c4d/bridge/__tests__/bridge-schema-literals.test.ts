@@ -64,4 +64,11 @@ describe('bridge: one_of map literals', () => {
   it('create_table with a schema keys them by field id', () => {
     expect(encoded('CreateTableOp', createTable('t', { schema: [rule()] }))).toContain(MAP_HEX);
   });
+
+  it('refuses an object that would be sent as an empty map', () => {
+    for (const member of [new Date(0), new Set([1]), new Map([['a', 1]])]) {
+      const odd = field(['tags']).oneOf([member as never]).build();
+      expect(() => encoded('AddSchemaRuleOp', addSchemaRule('t', odd))).toThrow(/plain objects/);
+    }
+  });
 });

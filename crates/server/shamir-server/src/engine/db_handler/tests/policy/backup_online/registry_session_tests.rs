@@ -849,3 +849,29 @@ async fn seed_scope(db: &ShamirDb) -> (Rc<dyn FieldResolver>, ScopeTable) {
         },
     )
 }
+
+/// The count of repos created during a run compares file-backed repos with
+/// file-backed repos: an in-memory one that was there all along is not new.
+#[tokio::test]
+async fn an_in_memory_repository_is_not_counted_as_created_during_a_backup() {
+    let root_dir = tempfile::tempdir().expect("tempdir");
+    let to_dir = tempfile::tempdir().expect("tempdir");
+    let deadline = Instant::now() + OVERALL;
+    let (db, registry) = tokio::time::timeout(remaining(deadline), fixture(root_dir.path()))
+        .await
+        .expect("fixture within deadline");
+    db.add_repo("app", RepoConfig::new("cache", BoxRepoFactory::in_memory()))
+        .await
+        .expect("add in-memory repo");
+
+    registry.start(to_dir.path().to_path_buf()).expect("start");
+    assert!(
+        wait_until(|| !registry.status().running, deadline),
+        "the run must end on its own"
+    );
+
+    let status = registry.status();
+    assert_eq!(status.last_error, None);
+    assert_eq!(status.repos_in_snapshot, 1);
+    assert_eq!(status.repos_created_during, 0);
+}

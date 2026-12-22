@@ -6,9 +6,11 @@
 //! [`Validation`].  Phase B adds `FieldRule::check_extended` which layers
 //! scalar-bridge / format / cross-field checks on top.
 
+use std::cmp::Ordering;
+
 use shamir_query_types::read::{FieldId, IdPath};
 use shamir_query_types::wire::WireFaultCode;
-use shamir_types::record_view::{Kind, ScalarRef};
+use shamir_types::record_view::{scalar_ref_cmp_qv, Kind, ScalarRef};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::validator::encode::Validation;
@@ -190,17 +192,7 @@ impl FieldRule {
             v.field_error(repo, &self.path, WireFaultCode::OutOfRange);
         }
 
-        if let Some(Num::Int(min)) = self.constraints.min {
-            if val < min {
-                v.field_error(repo, &self.path, WireFaultCode::OutOfRange);
-            }
-        }
-
-        if let Some(Num::Int(max)) = self.constraints.max {
-            if val > max {
-                v.field_error(repo, &self.path, WireFaultCode::OutOfRange);
-            }
-        }
+        self.check_bounds(ScalarRef::Int(val), repo, v);
     }
 
     fn check_f64(
@@ -215,14 +207,21 @@ impl FieldRule {
             _ => return,
         };
 
-        if let Some(Num::F64(min)) = self.constraints.min {
-            if val < min {
-                v.field_error(repo, &self.path, WireFaultCode::OutOfRange);
-            }
-        }
+        self.check_bounds(ScalarRef::F64(val), repo, v);
+    }
 
-        if let Some(Num::F64(max)) = self.constraints.max {
-            if val > max {
+    /// `min` / `max` hold whichever numeric kind the bound was written in.
+    fn check_bounds(&self, value: ScalarRef<'_>, repo: u64, v: &mut Validation) {
+        for (bound, refused) in [
+            (&self.constraints.min, Ordering::Less),
+            (&self.constraints.max, Ordering::Greater),
+        ] {
+            let bound = match bound {
+                Some(Num::Int(i)) => QueryValue::Int(*i),
+                Some(Num::F64(f)) => QueryValue::F64(*f),
+                None => continue,
+            };
+            if scalar_ref_cmp_qv(value, &bound) == Some(refused) {
                 v.field_error(repo, &self.path, WireFaultCode::OutOfRange);
             }
         }
@@ -365,9 +364,9 @@ impl FieldRule {
                 return;
             }
             // Non-scalar values without a compatible borrowed representation.
-            match fields.materialize(path) {
-                Some(iv) => {
-                    if !set.contains_materialized(&inner_to_qv(iv)) {
+            match fields.named_value(path) {
+                Some(value) => {
+                    if !set.contains_materialized(&value) {
                         v.field_error(repo, &self.path, WireFaultCode::NotInEnum);
                     }
                 }
@@ -433,8 +432,8 @@ impl FieldRule {
         if let Some(sr) = fields.scalar(path) {
             return Some(scalar_ref_to_qv(sr));
         }
-        // Fall back to materialise for containers / Dec.
-        fields.materialize(path).map(inner_to_qv)
+        // Containers / Dec, map keys spelled.
+        fields.named_value(path)
     }
 
     // ── Any-typed constraints ───────────────────────────────────────────
@@ -609,33 +608,5 @@ fn scalar_ref_to_qv(sr: ScalarRef<'_>) -> QueryValue {
         ScalarRef::F64(f) => QueryValue::F64(f),
         ScalarRef::Str(s) => QueryValue::Str(s.to_owned()),
         ScalarRef::Bin(b) => QueryValue::Bin(b.to_vec()),
-    }
-}
-
-fn inner_to_qv(iv: InnerValue) -> QueryValue {
-    match iv {
-        InnerValue::Null => QueryValue::Null,
-        InnerValue::Bool(b) => QueryValue::Bool(b),
-        InnerValue::Int(i) => QueryValue::Int(i),
-        InnerValue::F64(f) => QueryValue::F64(f),
-        InnerValue::Str(s) => QueryValue::Str(s),
-        InnerValue::Bin(b) => QueryValue::Bin(b),
-        InnerValue::Dec(d) => QueryValue::Dec(d),
-        InnerValue::Big(b) => QueryValue::Big(b),
-        InnerValue::List(l) => QueryValue::List(l.into_iter().map(inner_to_qv).collect()),
-        InnerValue::Set(s) => {
-            let mut ts = shamir_types::types::common::new_set();
-            for item in s {
-                ts.insert(inner_to_qv(item));
-            }
-            QueryValue::Set(ts)
-        }
-        InnerValue::Map(m) => {
-            // InnerValue::Map keys are InternerKey — we cannot convert them
-            // back to strings without an interner, so we drop to Null.
-            // one_of on Map values is an edge case rarely used in practice.
-            let _ = m;
-            QueryValue::Null
-        }
     }
 }
