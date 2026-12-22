@@ -233,9 +233,8 @@ fn legacy_catalogue_row_without_store_id_remains_idless() {
         assert_eq!(ids.len(), 2);
         assert!(facade_repo.current_commit_version().await.unwrap() > 0);
         let stores = backing.stores_list().await.unwrap();
-        // The rename's old stores are removed, at the latest by this start.
         for name in ["__data__old", "__info__old", "__history__old"] {
-            assert!(!stores.iter().any(|stored| stored == name));
+            assert!(stores.iter().any(|stored| stored == name));
         }
         assert!(!stores.iter().any(|stored| {
             stored.starts_with("__data__old--")
@@ -339,8 +338,9 @@ fn legacy_catalogue_row_without_store_id_remains_idless() {
         let instance = db.get_db("legacy").unwrap();
         let backing = instance.get_repo("main").unwrap().seed_backing_repo();
         let stores = backing.stores_list().await.unwrap();
+        // The rename's old stores are removed, at the latest by this start.
         for name in ["__data__old", "__info__old", "__history__old"] {
-            assert!(stores.iter().any(|stored| stored == name));
+            assert!(!stores.iter().any(|stored| stored == name));
         }
         assert!(!stores.iter().any(|stored| {
             stored.starts_with("__data__old--")
