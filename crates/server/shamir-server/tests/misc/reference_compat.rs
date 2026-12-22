@@ -686,27 +686,27 @@ async fn open_and_observe(data_dir: &TempDir) -> SemanticView {
         guard.mark("admin login");
         let (mut r, mut w, sid) = login(addr, "admin", FIXTURE_ADMIN_PASSWORD).await;
         guard.mark("admin logged in");
-        let resp = execute(dictionary_req(), sid, 0, &mut w, &mut r).await;
+        let resp = execute(dictionary_req(), sid, 1, &mut w, &mut r).await;
         let (k_id, n_id) = dictionary_fields(&resp);
         field_ids = Some((k_id, n_id));
-        let resp = execute(read_req("ref_schema_basic"), sid, 1, &mut w, &mut r).await;
+        let resp = execute(read_req("ref_schema_basic"), sid, 2, &mut w, &mut r).await;
         view.basic_rows = rows_of(&resp, "rd", k_id, n_id);
-        let resp = execute(read_req("ref_schema_versioned"), sid, 2, &mut w, &mut r).await;
+        let resp = execute(read_req("ref_schema_versioned"), sid, 3, &mut w, &mut r).await;
         view.versioned_rows = rows_of(&resp, "rd", k_id, n_id);
-        let resp = execute(describe_req("ref_schema_basic"), sid, 3, &mut w, &mut r).await;
+        let resp = execute(describe_req("ref_schema_basic"), sid, 4, &mut w, &mut r).await;
         let desc = describe_table(&resp, "dsc");
         view.basic_schema_version =
             i64::try_from(desc.schema_version).expect("basic schema_version fits i64");
         view.index_names = index_names_of(&desc);
-        let resp = execute(describe_req("ref_schema_versioned"), sid, 4, &mut w, &mut r).await;
+        let resp = execute(describe_req("ref_schema_versioned"), sid, 5, &mut w, &mut r).await;
         let desc = describe_table(&resp, "dsc");
         view.versioned_schema_version =
             i64::try_from(desc.schema_version).expect("versioned schema_version fits i64");
-        let resp = execute(describe_function_req("ref_wasm_fn"), sid, 5, &mut w, &mut r).await;
+        let resp = execute(describe_function_req("ref_wasm_fn"), sid, 6, &mut w, &mut r).await;
         let desc = describe_function(&resp, "dfn");
         view.wasm_fn_loaded = matches!(desc.state, DescribeFunctionState::Loaded);
         view.wasm_fn_lang = Some(desc.lang);
-        let resp = execute(call_lang_fn_req(41), sid, 6, &mut w, &mut r).await;
+        let resp = execute(call_lang_fn_req(41), sid, 7, &mut w, &mut r).await;
         view.lang_fn_answer = resp
             .results
             .get(&OpSlot(0))
@@ -724,7 +724,7 @@ async fn open_and_observe(data_dir: &TempDir) -> SemanticView {
                         _ => None,
                     })
             });
-        let resp = execute(access_tree_req(), sid, 7, &mut w, &mut r).await;
+        let resp = execute(access_tree_req(), sid, 8, &mut w, &mut r).await;
         view.access_tree_present = resp.results.contains_key(&OpSlot(0));
         let _ = w.shutdown().await;
         let mut drain = [0u8; 1];

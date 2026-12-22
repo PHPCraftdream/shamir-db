@@ -430,7 +430,8 @@ pub(crate) struct FixtureRow<'a> {
 /// through the authorization-delivered dictionary (op-61 touch for names
 /// not yet interned), attaches the repo scope with the REAL 16-byte
 /// dictionary incarnation, and round-trips the batch. Returns the write
-/// response.
+/// response. The touch, when needed, takes `rid` and the write the next id,
+/// so this must be the last request of its connection.
 pub(crate) async fn write_row<R, W>(
     dicts: &[RepoDictionarySnapshot],
     row: FixtureRow<'_>,
@@ -444,6 +445,7 @@ where
     W: tokio::io::AsyncWrite + Unpin,
 {
     let (mut dict, incarnation) = fixture_dictionary(dicts);
+    let mut rid = rid;
     let missing: Vec<&str> = ROW_FIELDS
         .iter()
         .copied()
@@ -451,6 +453,7 @@ where
         .collect();
     if !missing.is_empty() {
         touch_fields(&mut dict, incarnation, &missing, sid, rid, w, r).await;
+        rid += 1;
     }
     let mut b = shamir_query_builder::batch::Batch::new();
     b.scopes([ScopeTable {
