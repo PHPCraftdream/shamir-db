@@ -6,7 +6,7 @@ You work in the worktree `worktrees/numeric-fk-auth-2210`, branch `numeric-fk-au
 
 ## Goal
 
-The merged tree has the lane's numeric-only derive AND every wire addition of the combined branch. A conflict is never settled by dropping one side: an addition made to a file or function the lane removed is carried into the numeric code (or is shown to have no numeric counterpart to write). After the conflicts, check the files git merged on its own for the same class of error: a new type still deriving or calling a removed named API, a test still naming a removed item, the wire vectors and the TypeScript count tests (`python -I D:/system_artefact/orch/artifacts/vecmerge.py` at the worktree root resolves vector JSON conflicts and recomputes the counts). Server code and clients that used the named emitters must compile.
+The merged tree has the lane's numeric-only derive AND every wire addition of the combined branch. A conflict is never settled by dropping one side: an addition made to a file or function the lane removed is carried into the numeric code (or is shown to have no numeric counterpart to write). After the conflicts, check the files git merged on its own for the same class of error: a new type still deriving or calling a removed named API, a test still naming a removed item, the wire vectors and the TypeScript count tests (`python -I $ARTIFACTS/orch/artifacts/vecmerge.py` at the worktree root resolves vector JSON conflicts and recomputes the counts). Server code and clients that used the named emitters must compile.
 
 ## Compile / build / test policy - MANDATORY, highest priority
 

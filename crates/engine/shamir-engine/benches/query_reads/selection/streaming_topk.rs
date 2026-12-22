@@ -35,7 +35,7 @@
 //! then owns the timed latency sweep.
 //!
 //! Run (isolated bench target dir, per the workspace bench-cache rule):
-//!   `CARGO_TARGET_DIR=D:\dev\rust\.cargo-target-bench cargo bench -p
+//!   `CARGO_TARGET_DIR=../.cargo-target-bench cargo bench -p
 //!    shamir-engine --bench streaming_topk`
 
 use std::hint::black_box;

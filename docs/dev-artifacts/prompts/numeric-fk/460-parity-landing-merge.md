@@ -8,7 +8,7 @@ The orchestrator starts each merge and leaves the conflict markers in the tree; 
 
 The merged tree keeps everything both sides added. A conflict is never settled by dropping one side: where one side moved or split a file (`client.ts` into `client/api/*`, the Node `client.rs` into several files) and the other side changed it, port the change into the new place. After each merge, check the files git merged on its own for the same class of error: a call to a function the other side renamed, two copies of one method, an export or an action table that lists only one side, a count test.
 
-Vector JSON conflicts: run `python -I D:/system_artefact/orch/artifacts/vecmerge.py` at the worktree root; it also recomputes the TypeScript count tests.
+Vector JSON conflicts: run `python -I $ARTIFACTS/orch/artifacts/vecmerge.py` at the worktree root; it also recomputes the TypeScript count tests.
 
 ## Checks
 
