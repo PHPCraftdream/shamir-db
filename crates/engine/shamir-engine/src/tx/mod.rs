@@ -1,13 +1,20 @@
 //! Facade shim: the tx layer is the crate `shamir-engine-tx`; every historical
-//! `tx::*` path keeps resolving here with the audience it had.
+//! `tx::*` path keeps resolving here with the audience it had. A module that
+//! gained cross-crate items is re-exported item by item from its own file.
 
-pub use shamir_engine_tx::{apply_replicated, commit, recovery, replicated_event};
+pub mod apply_replicated;
+pub mod commit;
+pub mod commit_phases;
+pub mod drainer;
+pub mod recovery;
+
+pub use shamir_engine_tx::{predicate_range, replicated_event, tx_outcome};
 pub use shamir_engine_tx::{
-    apply_replicated_batch, commit_phases, commit_tx, drainer, predicate_range,
-    recover_inflight_v2, release_interactive_tx_locks, replay_v2_entry, replay_v2_op, tx_outcome,
-    wal_ops_from_tx, ApplyOutcome, ApplyPolicy, BackgroundCommitHandle, ChangeOp, ChangelogEvent,
-    CommitError, IsolationLevel, JournalRead, MaterializationState, RecordChange, ReplicatedEvent,
-    RepoCore, RepoVersionProvider, SnapshotGuard, TxContext, TxId, TxOutcome,
+    apply_replicated_batch, commit_tx, recover_inflight_v2, release_interactive_tx_locks,
+    replay_v2_entry, replay_v2_op, wal_ops_from_tx, ApplyOutcome, ApplyPolicy,
+    BackgroundCommitHandle, ChangeOp, ChangelogEvent, CommitError, IsolationLevel, JournalRead,
+    MaterializationState, RecordChange, RepoCore, RepoVersionProvider, ReplicatedEvent,
+    SnapshotGuard, TxContext, TxId, TxOutcome,
 };
 
 pub(crate) use shamir_engine_tx::{ack, clean_horizon, cold_reconcile, drain, pre_commit};
