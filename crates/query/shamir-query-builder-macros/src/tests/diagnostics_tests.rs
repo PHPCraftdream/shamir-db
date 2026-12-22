@@ -49,8 +49,15 @@ fn rv_query_builder_macros_13a0d25a_field_and_alias_literal_spans() {
         literal_source(tokens.clone(), "city").as_deref(),
         Some("city")
     );
-    // FK1 row 6: the textual `as` label is presentation-only and must not
-    // reach the lowered tokens; alias and alias-less select lower identically.
+    // FK1 row 6: the textual `as` label is client-side only. It reaches the
+    // builder's `named` wrapper and nothing that is lowered to the wire.
+    assert_eq!(
+        literal_source(tokens.clone(), "label").as_deref(),
+        Some("r#label")
+    );
+    let rendered = tokens.to_string();
+    assert_eq!(rendered.matches("\"label\"").count(), 1);
+    assert!(rendered.contains("select :: named (\"label\" ,"));
     let unaliased = parse_q(
         "from t group_by profile.city having profile.city == 1 select profile.city order_by profile.city asc",
     )
@@ -58,12 +65,7 @@ fn rv_query_builder_macros_13a0d25a_field_and_alias_literal_spans() {
     let unaliased_tokens = unaliased
         .to_tokens(&quote::quote! { ::qb }, &scope_ts())
         .unwrap();
-    assert_eq!(
-        literal_source(tokens.clone(), "label"),
-        None,
-        "the `as` alias must stay client-side"
-    );
-    assert_eq!(tokens.to_string(), unaliased_tokens.to_string());
+    assert!(!unaliased_tokens.to_string().contains("named"));
 }
 
 fn parse_q(src: &str) -> syn::Result<QMacro> {

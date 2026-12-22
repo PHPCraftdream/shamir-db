@@ -412,10 +412,12 @@ impl Query {
             let mut out = Vec::new();
             let mut labels = Vec::new();
             for item in items {
+                let (item, named) = item.unwrap_named();
                 match item {
+                    PendingSelectItem::Named { .. } => unreachable!("unwrap_named strips names"),
                     PendingSelectItem::Ready(item) => {
                         out.push(*item);
-                        labels.push(None);
+                        labels.push(named);
                     }
                     PendingSelectItem::Text { path, label } => {
                         match dict::field_target(scope_ref, path) {
@@ -424,7 +426,7 @@ impl Query {
                                     path,
                                     alias: OutputSlot(0),
                                 });
-                                labels.push(Some(label));
+                                labels.push(Some(named.unwrap_or(label)));
                             }
                             Err(e) => self.conds.record(e),
                         }
@@ -491,7 +493,13 @@ impl Query {
                 });
             }
         }
-        Ok(self.build_inner())
+        let scope = Rc::clone(&self.conds.scope);
+        let labels = std::mem::take(&mut self.labels);
+        let query = self.build_inner();
+        if !labels.is_empty() {
+            scope.declare_labels(&query, &labels);
+        }
+        Ok(query)
     }
 
     /// Backward-compatible alias kept for the many existing infallible call

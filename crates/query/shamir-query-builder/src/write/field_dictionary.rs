@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath, ScopeTable};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, ReadQuery, ScopeTable};
 
 use super::dict::{snapshot::DictionarySnapshot, FieldNames};
 use crate::val::IntoFieldPath;
@@ -257,6 +257,11 @@ pub trait FieldResolver {
     fn scope_tables(&self) -> Vec<ScopeTable> {
         Vec::new()
     }
+
+    /// Client-side output labels of a read built against this scope, one per
+    /// select item (`None` = the default label). Never on the wire: a scope
+    /// that names reply rows records them, every other scope ignores them.
+    fn declare_labels(&self, _query: &ReadQuery, _labels: &[Option<String>]) {}
 }
 
 /// Plain delegation: lets an `Rc<dyn FieldResolver>` scope be used anywhere a
@@ -269,6 +274,10 @@ impl FieldResolver for Rc<dyn FieldResolver> {
 
     fn scope_tables(&self) -> Vec<ScopeTable> {
         (**self).scope_tables()
+    }
+
+    fn declare_labels(&self, query: &ReadQuery, labels: &[Option<String>]) {
+        (**self).declare_labels(query, labels);
     }
 }
 

@@ -260,6 +260,17 @@ impl InternerCacheRegistry {
         }
     }
 
+    /// Forget `(db, repo)`. Holders of the old map keep it unchanged.
+    pub(crate) fn remove(&self, db: &str, repo: &str) {
+        let key = (db.to_string(), repo.to_string());
+        let _ = self.maps.remove_sync(&key);
+    }
+
+    /// Forget every repository of `db`.
+    pub(crate) fn remove_database(&self, db: &str) {
+        self.maps.retain_sync(|key, _| key.0 != db);
+    }
+
     /// Test-only observation (L4-RV-CLIENT-1C219006): look up `(db, repo)`
     /// WITHOUT creating an entry — `None` proves no pre-touch happened.
     #[cfg(test)]

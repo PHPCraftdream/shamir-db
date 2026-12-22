@@ -25,6 +25,31 @@
 //! # Ok(()) }
 //! ```
 //!
+//! # Writing and reading by name
+//!
+//! The wire carries field ids. [`Client::execute_named`] registers the names a
+//! batch uses, lowers it, sends it and returns rows keyed by names:
+//!
+//! ```no_run
+//! # use shamir_client::builder::{query::Query, response::BatchResponseExt};
+//! # use shamir_client::builder::write::{doc, insert};
+//! # use shamir_client::{Client, QueryValue};
+//! # async fn demo(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
+//! let reply = client
+//!     .execute_named("shop", |batch, names| {
+//!         let main = names.repo("main");
+//!         let ann = doc().set("name", "Ann")?.set("age", 41)?;
+//!         batch.try_insert("add", insert("users").row(ann), &main)?;
+//!         let adults = Query::from("users").with_scope(main).where_gt("age", 18);
+//!         Ok(batch.try_query("adults", adults)?)
+//!     })
+//!     .await?;
+//! let adults: Vec<QueryValue> = reply.response.rows_as(&reply.handles)?;
+//! # let _ = adults; Ok(()) }
+//! ```
+//!
+//! [`Client::execute`] is the numeric path underneath, for bindings and tools.
+//!
 //! The SDK is the same code path the reference Rust integration tests
 //! exercise; the napi-rs Node binding (`shamir-client-node`) wraps this
 //! surface 1:1, so all language clients share one implementation of
@@ -58,6 +83,11 @@ pub use client::{
 pub mod visibility;
 pub use error::{ClientError, CloseCause};
 pub use interner_cache::{DictionaryCache, FieldMap, InternerCacheRegistry};
+// The path by name: build against `NameScopes`, get rows keyed by names.
+pub use interner_cache::{
+    NameScopes, NamedBatch, NamedBuildError, NamedChange, NamedPush, NamedPushData, NamedReply,
+    NamedSubscription,
+};
 pub use receipts::{extract_receipts, reconcile_receipts, AliasReceipt, RepoObservation};
 pub use schema_migration::{
     ApplicationMigrationSet, MigrationError, MigrationStatus, PrefixCoverage, UnknownApply,
