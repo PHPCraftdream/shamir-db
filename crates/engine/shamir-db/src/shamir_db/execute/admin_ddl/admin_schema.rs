@@ -30,7 +30,7 @@
 
 use crate::access::{Action, ResourcePath};
 use crate::query::admin::{
-    AddSchemaRuleOp, FieldRuleDto, FkAction, GetTableSchemaOp, RemoveSchemaRuleOp, SetTableSchemaOp,
+    AddSchemaRuleOp, FieldRuleDto, FkAction, RemoveSchemaRuleOp, SetTableSchemaOp,
 };
 use crate::query::batch::BatchError;
 use crate::query::read::QueryResult;
@@ -46,14 +46,14 @@ use super::helpers::admin_typed_result;
 use super::schema_codec::{
     checked_catalogue_rules, map_insert, schema_version_of, serialise_rules,
 };
-use shamir_query_types::read::receipts::{
-    SchemaGetReceipt, SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto,
-};
+use shamir_query_types::read::receipts::{SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto};
 
 #[path = "../repo_admin/admin_schema_admission.rs"]
 mod admission;
 #[path = "schema/create_table_schema.rs"]
 mod create;
+#[path = "schema/get_table_schema.rs"]
+mod get;
 #[path = "schema/admin_schema_keyset.rs"]
 mod keyset;
 use admission::{begin_schema_activation_barrier, err_code, schema_lock_key, schema_repo_permit};
@@ -939,63 +939,5 @@ impl ShamirAdminExecutor {
                 removed: Some(Some(removed)),
             },
         }))
-    }
-
-    pub(super) async fn handle_get_table_schema(
-        &self,
-        op: &GetTableSchemaOp,
-    ) -> Result<QueryResult, BatchError> {
-        let table = &op.get_table_schema;
-        let repo = &op.repo;
-        let db = &self.db_name;
-
-        // Authz: Action::Read on the table (introspection). A denial here is
-        // the fixed table-unavailable refusal: an existing-but-closed table
-        // and an absent table must be indistinguishable to the caller.
-        self.shamir
-            .authorize_access(
-                &self.actor,
-                &ResourcePath::table(db.clone(), repo.clone(), table.clone()),
-                Action::Read,
-            )
-            .await
-            .map_err(|_| err_code("unknown_table", "table is unavailable"))?;
-
-        let rec = self
-            .shamir
-            .system_store()
-            .load_table_record(db, repo, table)
-            .await
-            .map_err(|e| err_code("internal_error", e.to_string()))?
-            .ok_or_else(|| err_code("unknown_table", "table is unavailable"))?;
-
-        let interner_mgr = self
-            .shamir
-            .resolve_repo_interner(db, repo)
-            .await
-            .map_err(|e| err_code("internal_error", e.to_string()))?;
-        let interner = interner_mgr
-            .get()
-            .await
-            .map_err(|e| err_code("internal_error", e.to_string()))?;
-
-        // De-intern the catalogue schema into the wire DTO form (flat names).
-        let schema_dto = checked_catalogue_rules(rec.get(SCHEMA_FIELD), interner)?;
-        let schema_version = rec
-            .get(SCHEMA_VERSION_FIELD)
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        // The ids above came from the live repo: it must be the declared one.
-        self.pinned
-            .require_live(self.shamir.get_db(db).as_ref(), repo)?;
-
-        admin_typed_result(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(
-            SchemaGetReceipt {
-                table: table.clone(),
-                repo: repo.clone(),
-                schema: schema_dto,
-                schema_version: schema_version as u64,
-            },
-        )))
     }
 }
