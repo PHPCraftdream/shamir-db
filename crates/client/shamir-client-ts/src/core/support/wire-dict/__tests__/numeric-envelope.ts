@@ -1,8 +1,8 @@
 /**
- * Shared test helper: builds the numeric positional session envelopes the
- * server-side mock peers feed to the client. Production code owns the bytes
- * through the one shared envelope module; this helper only adapts the
- * per-test inputs to that owner.
+ * Shared test helper: builds the numeric session frames the server-side mock
+ * peers feed to the client. Production code owns the bytes through the new
+ * session frame codecs in `src/session-wire/session.ts`; this
+ * helper only adapts the per-test inputs to that owner.
  */
 
 import type { SubId } from '../adapters/impl/c4k/subscription/ids.js';
@@ -12,33 +12,24 @@ import {
   type SubscriptionPush,
 } from '../adapters/impl/c4k/subscription/push.js';
 import {
-  encodeErrorEnvelope,
-  encodePushEnvelope,
-  encodeRequestEnvelope,
-  encodeResponseEnvelope,
-  ROLE_PUSH,
-} from '../adapters/impl/c4d/session-envelope.js';
-
-export function numericRequestEnvelope(
-  sessionId: Uint8Array,
-  requestId: number | null | undefined,
-  req: Uint8Array,
-): Uint8Array {
-  return encodeRequestEnvelope({ sessionId, requestId, req });
-}
+  encodePushSessionFrame,
+  encodeSessionErrorFrame,
+  encodeSessionResponseFrame,
+  SESSION_ROLE_PUSH,
+} from '../../../../session-wire/session.js';
 
 export function numericResponseEnvelope(
   requestId: number | null | undefined,
   res: Uint8Array,
 ): Uint8Array {
-  return encodeResponseEnvelope({ requestId, res });
+  return encodeSessionResponseFrame({ requestId: requestId ?? undefined, res });
 }
 
 export function numericErrorEnvelope(
   requestId: number | null | undefined,
   error: string,
 ): Uint8Array {
-  return encodeErrorEnvelope({ requestId, error });
+  return encodeSessionErrorFrame({ requestId: requestId ?? undefined, error });
 }
 
 export function numericPushEnvelope(
@@ -55,21 +46,21 @@ export function numericPushEnvelope(
     ...(options.data !== undefined ? { data: options.data } : {}),
     ...(options.gapAt !== undefined ? { gapAt: options.gapAt } : {}),
   };
-  return encodePushEnvelope(push);
+  return encodePushSessionFrame(push);
 }
 
 /** Tag an already encoded SubscriptionPush root bytes verbatim as role 3. */
 export function numericPushEnvelopeFromPayload(payload: Uint8Array): Uint8Array {
   const out = new Uint8Array(2 + payload.length);
   out[0] = 0x92;
-  out[1] = ROLE_PUSH;
+  out[1] = SESSION_ROLE_PUSH;
   out.set(payload, 2);
   return out;
 }
 
 /**
  * Encode a mock peer's ordinary session reply value (`{rid, res}` or
- * `{error}`) through the shared envelope owner. Returns undefined for
+ * `{error}`) through the shared frame owner. Returns undefined for
  * auth/binding payload maps so callers keep their own binding encoder.
  */
 export function mockSessionEnvelope(value: unknown): Uint8Array | undefined {

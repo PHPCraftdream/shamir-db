@@ -2,25 +2,28 @@
  * Hostile-input tests for the client's response dispatch: the readLoop in
  * `core/client/client.ts` is the point where a real ShamirClient takes a
  * peer frame. The client is obtained through the real integration entry
- * point `ShamirClient.resume` over a fake WS peer. Seeds come only from
- * `framing.encode` (request envelope shape `{rid, res}`). Oracles: a
- * damaged frame yields a typed outcome for every pending request, never a
- * hang, never a partial message; a fresh valid peer still succeeds.
+ * point `ShamirClient.reconnect` (via `openFakeSessionClient`) over a fake
+ * WS peer. Seeds come only from the new session frame codecs
+ * (`[1, rid, bin res]` / `[2, rid, str]`). Oracles: a damaged frame yields a
+ * typed outcome for every pending request, never a hang, never a partial
+ * message; a fresh valid peer still succeeds.
  */
 
 import { describe, expect, it, afterEach } from 'vitest';
-import type { Socket, Platform } from '../../../../core/support/platform.js';
 import { encode, decode } from '../../../../core/protocol/framing.js';
 import { ShamirClient } from '../../../../core/client/client.js';
 import { ShamirDbError, ShamirTimeoutError } from '../../../../core/support/errors.js';
 import { encodeDbResponse } from '../../../../core/support/wire-dict/root/response.js';
 import { decodeDbReply } from '../../../../core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
-import { decodeResponseEnvelope } from '../../../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import { decodeSessionResponseFrame } from '../../../../session-wire/session.js';
 import {
   numericErrorEnvelope,
   numericResponseEnvelope,
 } from '../../../../core/support/wire-dict/__tests__/numeric-envelope.js';
-import type { ResumeOptions } from '../../../../core/types/connection.js';
+import {
+  FakePeerSocket,
+  openFakeSessionClient,
+} from '../../../../session-wire-tests/session-peer.js';
 import {
   assertTyped,
   byteMutants,
@@ -47,91 +50,16 @@ afterEach(async () => {
   }
 });
 
-class FakeSocket implements Socket {
-  sent: Uint8Array[] = [];
-  /** Times `close()` was called (by the client OR the test). */
-  closeCount = 0;
-  private messageHandler: (data: Uint8Array) => void = () => {};
-  private closeHandler: (err?: Error) => void = () => {};
-  private pending: Uint8Array[] = [];
-  private registered = false;
-  private closed = false;
-  send(data: Uint8Array): void {
-    if (this.closed) throw new Error('connection closed');
-    this.sent.push(data);
-  }
-  onMessage(h: (data: Uint8Array) => void): void {
-    this.messageHandler = h;
-    this.registered = true;
-    const queued = this.pending;
-    this.pending = [];
-    for (const f of queued) this.messageHandler(f);
-  }
-  onClose(h: (err?: Error) => void): void {
-    this.closeHandler = h;
-  }
-  close(): Promise<void> {
-    this.closeCount++;
-    this.closed = true;
-    this.closeHandler();
-    return Promise.resolve();
-  }
-  pushFrame(body: Uint8Array): void {
-    const len = body.length >>> 0;
-    const buf = new Uint8Array(4 + body.length);
-    buf[0] = (len >>> 24) & 0xff;
-    buf[1] = (len >>> 16) & 0xff;
-    buf[2] = (len >>> 8) & 0xff;
-    buf[3] = len & 0xff;
-    buf.set(body, 4);
-    if (this.registered) this.messageHandler(buf);
-    else this.pending.push(buf);
-  }
-}
-
-function platformWithSocket(): { platform: Platform; socket: FakeSocket } {
-  const socket = new FakeSocket();
-  const platform: Platform = {
-    hmacSha256: () => new Uint8Array(32),
-    sha256: () => new Uint8Array(32),
-    randomBytes: (n) => {
-      const out = new Uint8Array(n);
-      for (let i = 0; i < n; i++) out[i] = (i * 31 + 7) & 0xff;
-      return out;
-    },
-    timingSafeEqual: (a, b) => a.length === b.length,
-    argon2id: async () => new Uint8Array(32),
-    openSocket: async () => socket,
-  };
-  return { platform, socket };
-}
-
-function resumeOpts(requestTimeoutMs = 10): ResumeOptions {
-  return {
-    host: '127.0.0.1',
-    port: 9999,
-    ticket: new Uint8Array([1, 2, 3, 4]),
-    serverPubKey: new Uint8Array(32).fill(0xab),
-    requestTimeoutMs,
-  };
-}
-
+/**
+ * Boot a real client through the reconnect flow over a scripted fake peer
+ * (real crypto), with the shared helper.
+ */
 async function clientWithValidPeer(
   requestTimeoutMs = 250,
-): Promise<{ client: ShamirClient; socket: FakeSocket }> {
-  const { platform, socket } = platformWithSocket();
-  socket.pushFrame(
-    encode([
-      new Uint8Array(32).fill(0x01),
-      BigInt('1830000000000000000'),
-      new Uint8Array([10, 20, 30, 40]),
-      BigInt('9999999999999999999'),
-      2,
-    ]),
-  );
-  const client = await ShamirClient.resume(platform, resumeOpts(requestTimeoutMs));
-  openedClients.push(client);
-  return { client, socket };
+): Promise<{ client: ShamirClient; socket: FakePeerSocket }> {
+  const session = await openFakeSessionClient({ requestTimeoutMs });
+  openedClients.push(session.client);
+  return { client: session.client, socket: session.socket };
 }
 
 /** Producer seed: `shape_stats_reset` is numeric DbResponse root 13. */
@@ -235,9 +163,9 @@ function classifyOutcome(
   return { kind: 'refused' };
 }
 
-/** The decoded nested `res` bytes of an envelope-shaped frame. */
+/** The decoded opaque `res` bytes of a role-1 session response frame. */
 function nestedRes(bytes: Uint8Array): Uint8Array {
-  return decodeResponseEnvelope(bytes).res;
+  return decodeSessionResponseFrame(bytes).res;
 }
 
 describe('client readLoop dispatch under hostile peer frames', () => {

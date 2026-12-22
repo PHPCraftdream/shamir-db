@@ -70,12 +70,12 @@ await client.close();
 
 ### Native transports (Node only): TCP+TLS and native WebSocket
 
-`connect()` and `resume()` accept `transport?: 'ws-browser' | 'tcp' | 'ws-native' | 'tcp-plain'`. The default stays `'ws-browser'` (the browser-profile WebSocket). `'tcp'` connects to a listener `kind: tcp, profile: tls_exporter`; `'ws-native'` connects to `wss://host:port/shamir/v1` (listener `kind: ws, profile: tls_exporter, path: /shamir/v1`, subprotocol `shamir-v1`, no Origin header). `'tcp-plain'` connects to a listener `kind: tcp, profile: plain` — plain TCP with no TLS, loopback only. A non-loopback host is refused client-side, before any socket is opened (same rule as the Rust `connect_plain`); `tls` options throw with this transport. The channel binding is `{ TCP, 0x00 }` with the zero exporter. For `'tcp'` and `'ws-native'` the channel binding is the real TLS exporter (label `EXPORTER-ShamirDB-AUTH-v1`). `changePassword` works over these sessions. `tls.ca` (PEM of the CA certificate to trust) is valid only for `'tcp'` and `'ws-native'`; `tls.rejectUnauthorized` defaults to `true`. Not supported in the browser entry.
+`connect()`, `connectWithKey()` and `reconnect()` accept `transport?: 'ws-browser' | 'tcp' | 'ws-native' | 'tcp-plain'`. The default stays `'ws-browser'` (the browser-profile WebSocket). `'tcp'` connects to a listener `kind: tcp, profile: tls_exporter`; `'ws-native'` connects to `wss://host:port/shamir/v1` (listener `kind: ws, profile: tls_exporter, path: /shamir/v1`, subprotocol `shamir-v1`, no Origin header). `'tcp-plain'` connects to a listener `kind: tcp, profile: plain` — plain TCP with no TLS, loopback only. A non-loopback host is refused client-side, before any socket is opened (same rule as the Rust `connect_plain`); `tls` options throw with this transport. The channel binding is `{ TCP, 0x00 }` with the zero exporter. For `'tcp'` and `'ws-native'` the channel binding is the real TLS exporter (label `EXPORTER-ShamirDB-AUTH-v1`). `changePassword` works over these sessions. `tls.ca` (PEM of the CA certificate to trust) is valid only for `'tcp'` and `'ws-native'`; `tls.rejectUnauthorized` defaults to `true`. Not supported in the browser entry.
 
-Trust model: TLS certificate verification (`rejectUnauthorized: true` plus `ca`) plus the server's Ed25519 identity. Every session handshake verifies `identity_sig`; pass `trustedPin` — the pin of a previous connection — to pin the server (recommended hardening); a mismatch throws `ServerIdentityChangedError` before any data flows. Without a pin the first server is accepted (trust-on-first-use, `acceptNewHost`, default `true`) and its pin is exposed for persistence. Resume over a `tls_exporter` transport additionally verifies a server identity proof before the ticket is sent. See the [client matrix](../../../../docs/guide-docs/guide/client-matrix.md). Over `'tcp-plain'` and IPC (binding mode `0x00`) no identity proof is exchanged — the ticket is sent right after the dial. A ticket can be resumed on the same or a STRONGER channel binding but never a weaker one (server anti-downgrade rule: plain `0x00` < browser `0x02` < TLS exporter `0x01`): a plain ticket resumes over TLS TCP, a TLS-exporter ticket is refused over plain TCP. See the [client matrix](../../../../docs/guide-docs/guide/client-matrix.md).
+Trust model: TLS certificate verification (`rejectUnauthorized: true` plus `ca`) plus the server's Ed25519 identity. Every session handshake verifies `identity_sig`; pass `trustedPin` — the pin of a previous connection — to pin the server (recommended hardening); a mismatch throws `ServerIdentityChangedError` before any data flows. Without a pin the first server is accepted (trust-on-first-use, `acceptNewHost`, default `true`) and its pin is exposed for persistence. `reconnect` verifies the server's challenge signature, the pin/expected identity key, expiry, audience, binding mode and echoes before the holder proof is signed — see [Reconnect](#reconnect). See the [client matrix](../../../../docs/guide-docs/guide/client-matrix.md). Over `'tcp-plain'` and IPC (binding mode `0x00`) the channel binding enters the auth_message and activation transcript as the zero exporter; TLS-exporter transports (`'tcp'`, `'ws-native'`) bind the real exporter.
 
 ```ts
-import { connect, resume } from '@shamir/client';
+import { connect, reconnect } from '@shamir/client';
 import { readFileSync } from 'node:fs';
 
 const host = '127.0.0.1';
@@ -96,13 +96,11 @@ const wsClient = await connect({
   tls: { ca },
 });
 
-// Resume with a ticket
-const ticket = client.resumptionTicket();
-const pin = client.serverPubKeyPin();
-const resumed = await resume({
-  host, port, ticket: ticket!, serverPubKey: pin,
-  transport: 'tcp',
-  tls: { ca },
+// Reconnect with the in-memory session handle + holder (see Reconnect)
+const resumed = await reconnect({
+  host, port, transport: 'tcp', tls: { ca },
+  handle: client.sessionHandle(),
+  holder: client.holderSigner(),
 });
 ```
 
@@ -118,10 +116,10 @@ const pinned = await connect({
 });
 ```
 
-### Plain TCP (loopback only) and resume over local IPC
+### Plain TCP (loopback only) and reconnect over local IPC
 
 ```ts
-import { connect, resume, resumeLocal } from '@shamir/client';
+import { connect, reconnect, reconnectLocal } from '@shamir/client';
 
 // Plain loopback TCP (listener `kind: tcp, profile: plain`): no TLS options.
 const plain = await connect({
@@ -130,22 +128,275 @@ const plain = await connect({
   transport: 'tcp-plain',
 });
 
-// Resume over plain TCP
-const r1 = await resume({
+// Reconnect over plain TCP (in-memory handle + holder, generation + 1)
+const r1 = await reconnect({
   host: '127.0.0.1', port: 13761,
-  ticket: plain.resumptionTicket()!, serverPubKey: plain.serverPubKeyPin(),
+  handle: plain.sessionHandle(),
+  holder: plain.holderSigner(),
   transport: 'tcp-plain',
 });
 
-// Resume over local IPC (Unix domain socket / Windows Named Pipe)
-const local = await resumeLocal({
+// Reconnect over local IPC (Unix domain socket / Windows Named Pipe)
+const local = await reconnectLocal({
   addr: '/run/shamir/shamir.sock', // Windows: '\\\\.\\pipe\\shamir'
-  ticket: plain.resumptionTicket()!,
-  serverPubKey: plain.serverPubKeyPin(),
+  handle: plain.sessionHandle(),
+  holder: plain.holderSigner(),
 });
 ```
 
-`resumeLocal({ addr, ticket, serverPubKey })` is the Node-only IPC counterpart of `resume` — same options as `connectLocal` plus the ticket and pinned key.
+`reconnectLocal({ addr, handle, holder, ... })` is the Node-only IPC counterpart of `reconnect` — the same `ReconnectSessionOptions` as `reconnect` plus the IPC address.
+
+---
+
+## Authentication and sessions
+
+### Password login: SCRAM-Argon2id v2 + mandatory activation
+
+`connect` performs SCRAM-Argon2id v2 followed by a **mandatory session activation
+exchange**. The server does not enter the request loop before activation
+completes.
+
+1. **`auth_init`** — positional 4-element MessagePack array
+   `[username, client_nonce(32), binding_mode, version]`.
+2. **`challenge`** — the server returns salt/KDF parameters (`memory_kb ≤ 262144`,
+   `time ≤ 8`, `parallelism ≤ 8`, `argon2_version = 0x13`) plus its 32-byte
+   server nonce; these are pre-validated client-side.
+3. **`client_proof`** — Argon2id derives the salted password; the client proves
+   possession of the password via the canonical SCRAM transcript.
+4. **`auth_ok`** — 11 positional slots carrying the server signature, server
+   public key, 64-byte Ed25519 `identity_sig`, internal identity, expiry and
+   per-repo dictionary snapshots. **No tickets exist** — the session is
+   established only after activation.
+
+The server identity is then verified (pin check, strict Ed25519 verify of
+`identity_sig`, trust-on-first-use capture) **before activation**; a failure
+throws `ServerIdentityChangedError`.
+
+**Activation** is challenge → confirm → grant:
+
+- The server sends an activation challenge (32-byte challenge + expiry, echo of
+  the session identity); an expired challenge throws `SessionAuthError`.
+- The client derives the holder key as
+  `HKDF-SHA256(ikm = SCRAM client key, salt = sha256(auth_message),
+  info = 'SESSION_ACTIVATION_HOLDER_V1')` and sends an HMAC confirmation over
+  the activation transcript, which binds the challenge, session identity,
+  **audience**, optional **origin** and the channel-binding profile.
+- The server replies with the activation grant: the session handle, generation,
+  generation nonce, connection nonce, internal identity, expiry, query version
+  and dictionaries.
+
+The **`audience`** option (default `'shamir-db'`) and the activation **`origin`**
+must match the server's `SessionSettings` (`audience`, `origin`). `origin` is
+the browser web origin (default `https://${host}`) and is bound into the
+activation transcript for `ws-browser` only; it is absent for the native and
+IPC transports (`tcp`, `ws-native`, `tcp-plain`, `connectLocal`).
+
+### Key login: `connectWithKey` (Ed25519 credential)
+
+Primary login with an Ed25519 authentication key (`hello → challenge → proofs →
+grant`) via `connectWithKey`. Options: `username`, `kid`, `credentialKey` (the
+user's stored credential key handle, e.g. from
+`generateBrowserKeyCredential`), `canonicalAuthority` (defaults to
+`canonicalAuthorityFor(host, port)`, i.e. `host:port`; must match the server's
+`SessionSettings.canonical_authority` exactly), `origin`, `audience`,
+`trustedPin`, `transport`/`tls` (shared with `ConnectOptions`). The client
+generates an ephemeral session signing key; the grant's holder is an Ed25519
+signer over that key.
+
+The server identity pin **and rotation chain are verified before any signing**:
+an invalid signature or pin mismatch throws `ServerIdentityChangedError`. A
+valid rotation chain attached to the challenge (previous public key +
+`rotationProof`, transition window within `ROTATION_MAX_TRANSITION_NS`) bridges
+a legitimately changed server key instead of failing the pin check.
+
+### Browser key layer (`@shamir/client/browser`)
+
+The browser entry re-exports `src/platform/browser-key`:
+
+- `detectBrowserKeySupport(env?)` runs a **real feature test** — non-extractable
+  Ed25519 key generation, raw public-key export, a sign/verify round trip, and
+  an IndexedDB structured-clone round trip (the stored private key must still be
+  non-extractable and produce an identical signature). It returns a typed
+  `{ ok: true, algorithm: 'Ed25519', nonExtractable: true, indexedDb: true }`
+  or `{ ok: false, code, message }` (`webcrypto_unavailable`,
+  `ed25519_unsupported`, `nonextractable_not_enforced`, `signing_failed`,
+  `indexeddb_unavailable`, `indexeddb_roundtrip_failed`). It never throws.
+- `generateBrowserKeyCredential`, `loadBrowserKeyCredential`,
+  `listBrowserKeyCredentials`, `deleteBrowserKeyCredential`,
+  `browserKeyCredentialSigner`, `WebCryptoEd25519Credential` and the store
+  helpers (`saveBrowserCredential`, `loadBrowserCredential`,
+  `listBrowserCredentials`, `deleteBrowserCredential`,
+  `clearBrowserCredentials`, `browserKeyStoreAvailable`).
+
+The private key is a **non-extractable WebCrypto `CryptoKey`** persisted in
+IndexedDB — it is never extractable and the helpers **refuse extractable
+keys**. Supported algorithm: **Ed25519 only** (no P-256). When
+`detectBrowserKeySupport` returns `ok: false`, the caller receives the typed
+failure and may choose password login **explicitly** (`connect`); there is
+never a silent fallback and never an extractable key.
+
+```ts
+import {
+  connectWithKey, detectBrowserKeySupport, generateBrowserKeyCredential,
+} from '@shamir/client/browser';
+
+const support = await detectBrowserKeySupport();
+if (!support.ok) {
+  // caller decides: fall back to password login explicitly
+  const client = await connect({ host, port, username, password });
+} else {
+  const generated = await generateBrowserKeyCredential({ id: 'laptop' });
+  if (!generated.ok) throw new Error(generated.message);
+  // `kid` is the server-side credential id from auth-key enrollment;
+  // the browser credential's `record.id` is its local handle.
+  const client = await connectWithKey({
+    host, port,
+    username: 'admin',
+    kid,
+    credentialKey: generated.credential,
+  });
+}
+```
+
+### Requests: proof-carrying frames
+
+Every request is one proof-carrying frame
+`[4, canonical authenticated envelope, holder proof]` over the per-connection
+sequence **starting at 0**. The 7-element positional envelope is
+`[handle_digest, generation, connection_nonce, generation_nonce, sequence,
+nil|request_id, body]`; the holder proof (Ed25519, kind 1, or HMAC, kind 2)
+signs the transcript over those fields plus the SHA-256 of the exact envelope
+bytes. Sequence numbers are claimed and signed/sent in **actual write order**
+(the request loop is a serialized chain). Server replies are
+`[1, rid?, res]` responses, `[2, rid?, error]` errors and `[3, push]`
+subscription pushes; the old role-0 request envelopes are gone.
+
+### Reconnect
+
+`reconnect` (and the Node-only `reconnectLocal`) re-establish a connection from
+the **in-memory session handle plus holder proof** of a live `ShamirClient`
+(`client.sessionHandle()`, `client.holderSigner()`, `client.generation()`):
+
+1. Send the reconnect request (handle, client nonce, audience, origin,
+   binding profile, expected server identity version).
+2. Verify the server's fresh challenge **before any signing**: signature,
+   pin/expected identity key, expiry, audience, binding mode, handle digest,
+   nonce/echo and listener-profile checks.
+3. Sign the holder proof, receive the successor grant. The generation
+   increments by exactly one and the handle **rotates** to a new one.
+
+The handle and holder live **in memory only** — never persisted, never logged,
+and redacted in debug output (`SessionHandle.toString()` is
+`SessionHandle(<REDACTED>)`). There are no resumption tickets and no separate
+session-rotation wire op: reconnect itself rotates the generation. If the
+successor handle/holder is lost (process restart etc.), or the reconnect is
+rejected or the connection is lost, the caller gets `ReconnectRequiredError`
+(`.requiresPrimaryLogin === true`) — or `ServerIdentityChangedError` for
+identity-security failures — and **must perform a primary login** (`connect`
+or `connectWithKey`); there is never an automatic fallback.
+
+```ts
+import { connect, reconnect, ReconnectRequiredError } from '@shamir/client';
+
+let client = await connect({ host, port, username, password });
+
+// After a connection loss:
+try {
+  client = await reconnect({
+    host, port,
+    handle: client.sessionHandle(),
+    holder: client.holderSigner(),
+  });
+} catch (err) {
+  if (err instanceof ReconnectRequiredError) {
+    client = await connect({ host, port, username, password }); // primary login
+  } else {
+    throw err; // e.g. ServerIdentityChangedError
+  }
+}
+```
+
+### Admin HMAC and changePassword
+
+`hmacTagHex(canonical)` (the destructive-op intent tag) and the `changePassword`
+key are derived from the **internal identity** (`client.sessionId()`), never
+from the opaque session handle.
+
+### Session errors
+
+- `SessionAuthError` — session-layer auth failure (activation, key login,
+  reconnect, request proofs); carries a stable string `.code`.
+- `ReconnectRequiredError` — `.requiresPrimaryLogin === true`; primary login
+  required.
+- `RestConfigError` — invalid REST client/transport configuration; not
+  retryable.
+- `RestNonceReuseError` — a one-use REST request nonce was reused.
+- `RestHttpError` — non-200 REST status; `.status`, `.code`, and `.retryable`
+  which is `true` **only for 408/503**.
+- `RestUnknownOutcomeError` — the request was sent but the outcome could not be
+  observed; `.unknownOutcome === true`, `.retryable === false`.
+
+---
+
+## REST transport (`RestClient`)
+
+`RestClient` (from `core/protocol/rest`, exported by both `@shamir/client` and
+`@shamir/client/browser`) speaks the HTTPS REST transport of
+`TRANSPORT_HTTP.md`: one canonical authority and its `rest:<authority>`
+audience.
+
+- `POST /shamir/v1/request` headers: `Authorization: ShamirSession <handle wire>`,
+  `X-Shamir-Rest-Nonce` (one-use, unpadded base64url of exactly 32 bytes),
+  `X-Shamir-Proof` (holder proof over the transcript — kind byte ‖ proof,
+  base64url), `X-Shamir-Request-Id` (canonical decimal u32),
+  `Content-Type: application/msgpack`. The proof transcript
+  (`SESSION_REST_REQUEST_V1`) binds the handle digest, generation, generation
+  nonce, request nonce, audience, authority, method, path, content type,
+  request id and **SHA-256 of the body** — the exact transmitted body bytes are
+  what is hashed and covered by the proof (no re-encoding).
+- The one-use nonce is checked against the instance's used set **before
+  sending**; reuse throws `RestNonceReuseError` and nothing goes on the wire.
+- Any fetch failure/timeout or lost reply **after** the send is a typed
+  `RestUnknownOutcomeError` and is **never retried** — not under the same
+  nonce (which would be rejected) and not under a fresh nonce (which could
+  double-apply a write). The nonce is burned even when the reply is lost.
+- A non-200 status maps to `RestHttpError` (`.retryable` only for 408/503).
+- `ping()` performs `GET /shamir/v1/ping` and resolves only on 200.
+- Configuration failures (non-canonical authority, audience not matching
+  `rest:<authority>`, non-32-byte generation nonce, missing fetch) throw
+  `RestConfigError`.
+
+The current client takes **caller-supplied `RestSessionMaterial`**
+(`handle`, `generation`, `generationNonce`, `audience`, `authority`, `holder`)
+and a **one-use `requestNonce` per request** (raw 32 bytes or canonical
+base64url string). Server-side control-channel nonce issuance is **not** part
+of this package.
+
+```ts
+import { RestClient } from '@shamir/client';
+
+const rest = new RestClient({
+  platform, // your platform adapter (crypto); browser: WebCrypto adapter
+  session: {
+    handle: client.sessionHandle(),
+    generation: client.generation(),
+    // 32-byte generation nonce from the session grant (caller-held material;
+    // `ShamirClient` exposes handle/holder/generation but not this raw nonce).
+    generationNonce, // Uint8Array(32)
+    audience: 'rest:shamir.example.com',
+    authority: 'shamir.example.com',
+    holder: client.holderSigner(),
+  },
+  requestTimeoutMs: 30_000,
+});
+
+await rest.ping();
+
+const reply = await rest.request(msgpackBody, {
+  requestNonce: crypto.getRandomValues(new Uint8Array(32)), // one-use
+  requestId: 1, // optional; auto-incremented when omitted
+});
+```
 
 ---
 
@@ -205,37 +456,40 @@ The callback receives a `Tx` handle whose operations route through `txExecute`. 
 ## Browser
 
 ```ts
-import { connect, resume, Query, Batch } from '@shamir/client/browser';
+import { connect, reconnect, detectBrowserKeySupport, connectWithKey, Query, Batch } from '@shamir/client/browser';
 
 const client = await connect({
   host: 'db.example.com',
   port: 443,
   username: 'reader',
   password: 's3cret',
-  // origin defaults to `https://${host}`
+  // origin defaults to `https://${host}` (Origin header + activation transcript)
+  // audience defaults to 'shamir-db' (must match the server's SessionSettings)
 });
 
-// Ticket and identity come from a previous browser session:
-//   `client.resumptionTicket()` — the ticket for `resume`;
-//   `client.serverPubKeyPin()` — the RAW server public key that `resume`
-//   expects as `serverPubKey` (binding mode 0x02 has no resume_proof, so
-//   this pinned key is the identity check on the resume path);
-//   `client.trustedPin()` — the SHA256(server_pub_key) pin for
-//   `connect`'s `trustedPin` option. NOT interchangeable: passing the pin
-//   as `serverPubKey` (or the key as `trustedPin`) pins the wrong bytes.
-const resumed = await resume({
+// Reconnect after a dropped socket uses the in-memory session material:
+//   `client.sessionHandle()` — the opaque rotating handle for `reconnect`;
+//   `client.holderSigner()`  — the holder signer (HMAC for SCRAM sessions);
+//   `client.generation()`    — increments by one per reconnect grant.
+// All are in-memory only: never persisted, never logged, redacted in debug
+// output. If the handle/holder is lost (page reload etc.) the caller must do
+// a primary login (`connect` or `connectWithKey`) — never an automatic
+// fallback. The server identity pin for the next `connect` is
+//   `client.trustedPin()` — SHA256(server_pub_key), passed as `trustedPin`.
+//   (`client.serverPubKeyPin()` is the RAW public key — different bytes.)
+const resumed = await reconnect({
   host: 'db.example.com',
   port: 443,
-  ticket,
-  serverPubKey: rawServerPubKey,
+  handle: client.sessionHandle(),
+  holder: client.holderSigner(),
 });
 ```
 
 **Notes:**
 - The browser entry point uses native `WebSocket` and `WebCrypto`/`argon2-browser`.
 - There is no `rejectUnauthorized` in browsers — self-signed certificates must be OS-trusted.
-- The server requires the `Origin` header to be in its `browser_origin_allowlist`.
-- `resume` is exported from the browser entry for the browser WebSocket profile; transports `tcp` / `ws-native` remain Node-only.
+- The server requires the `Origin` header to be in its `browser_origin_allowlist`; the same web origin is bound into the activation transcript.
+- The browser entry exports `connect` (SCRAM + activation), `connectWithKey`, `reconnect`, the browser-key helpers (`detectBrowserKeySupport`, `generateBrowserKeyCredential`, …), the REST client and wire/credential primitives; it never pulls in Node-only modules. Key login and reconnect never fall back silently: unsupported key environments yield the typed `BrowserKeySupport` failure and a lost/rejected reconnect yields `ReconnectRequiredError`.
 
 ---
 
@@ -626,8 +880,9 @@ await client.revokeAuthKey('k-1');
 Policy: credential administration is NEVER available over REST or an ordinary
 browser-profile channel. The client methods refuse the browser-profile channel
 (`WS + BINDING_MODE_TLS_NO_EXPORT` binding) with `AuthKeyChannelError`
-(`code: 'auth_key_channel_forbidden'`) before sending anything; the current
-client has no REST channel, so a REST refusal is left to the server. The server
+(`code: 'auth_key_channel_forbidden'`) before sending anything; credential
+administration is also refused over the REST transport client (`RestClient` has
+no auth-key operations). The server
 enforces the same policy, and a client that cannot determine its channel leaves
 the refusal to the server.
 

@@ -21,6 +21,12 @@ import { openScramSession, buildIdentityInput, IDENTITY_V1 } from '../open.js';
 import { serverChallenge } from '../../../support/__tests__/challenge-fixtures.js';
 import { buildAuthMessage, ARGON2_VERSION_13 } from '../../scram.js';
 import { encode, decode } from '../../framing.js';
+import {
+  encodeActivationChallengeFrame,
+  encodeActivationGrantFrame,
+  decodeActivationConfirmFrame,
+} from '../../../../session-wire/activation.js';
+import { SessionHandle } from '../../../../session-wire/proof.js';
 import { ServerIdentityChangedError } from '../../../support/errors.js';
 import type { Socket, Platform, Argon2Params } from '../../../support/platform.js';
 
@@ -78,6 +84,7 @@ const SHA256_EMPTY = new Uint8Array([
  */
 class FakeSocket implements Socket {
   sent: Uint8Array[] = [];
+  onSend?: (body: Uint8Array) => void;
   closeHandler: (_err?: Error) => void = () => {};
   closed = false;
   private messageHandler: (_data: Uint8Array) => void = () => {};
@@ -87,6 +94,7 @@ class FakeSocket implements Socket {
   send(data: Uint8Array): void {
     if (this.closed) throw new Error('connection closed');
     this.sent.push(data);
+    this.onSend?.(data.subarray(4));
   }
   onMessage(h: (data: Uint8Array) => void): void {
     this.messageHandler = h;
@@ -332,10 +340,46 @@ function authOkBody(identitySig: Uint8Array): Uint8Array {
   ]);
 }
 
-/** Queue both server frames (challenge + auth_ok) before dialing. */
+/** The deterministic activation challenge the fake peer pushes. */
+function activationChallenge(): Uint8Array {
+  return new Uint8Array(32).fill(0x72);
+}
+
+/**
+ * Queue challenge + auth_ok + activation challenge, and answer the client's
+ * activation confirm frame with an activation grant.
+ */
 function setup(socket: FakeSocket, authOk: Uint8Array): void {
   socket.pushFrame(challengeFrame());
   socket.pushFrame(authOk);
+  socket.pushFrame(encodeActivationChallengeFrame({
+    challenge: {
+      challenge: activationChallenge(),
+      expiresAtNs: BigInt(Date.now() + 600_000) * 1_000_000n,
+    },
+    sessionIdentity: SESSION_ID,
+  }));
+  socket.onSend = (body: Uint8Array): void => {
+    let confirm;
+    try {
+      confirm = decodeActivationConfirmFrame(body);
+    } catch {
+      return; // not an activation confirm frame (auth_init, client_proof, …)
+    }
+    expect(new Uint8Array(confirm.challenge)).toEqual(activationChallenge());
+    socket.pushFrame(encodeActivationGrantFrame({
+      session: {
+        internalIdentity: SESSION_ID,
+        handle: SessionHandle.fromBytes(new Uint8Array(32).fill(0x62)),
+        generation: 0n,
+        generationNonce: new Uint8Array(32).fill(0x33),
+        connectionNonce: new Uint8Array(32).fill(0x44),
+        expiresAtNs: EXPIRES,
+        serverQueryVersion: 2,
+        dictionaries: [],
+      },
+    }));
+  };
 }
 
 // ─── tests ──────────────────────────────────────────────────────────────────
@@ -439,7 +483,10 @@ describe('server identity pin (auth_ok identity_sig)', () => {
     const opened = await openScramSession(platform, { ...HOST });
     expect(new Uint8Array(opened.trustedPin)).toEqual(sha256(PUB));
     expect(opened.serverPubKey).toEqual(PUB);
-    expect(socket.sent).toHaveLength(2);
+    expect(socket.sent).toHaveLength(3);
+    const confirm = decodeActivationConfirmFrame(socket.sent[2].subarray(4));
+    expect(new Uint8Array(confirm.challenge)).toEqual(activationChallenge());
+    expect(confirm.mac.length).toBe(32);
   });
 
   it('keeps TOFU pin private until final identity verification succeeds', async () => {
@@ -454,6 +501,8 @@ describe('server identity pin (auth_ok identity_sig)', () => {
     expect(opened).toBeUndefined();
     const frameBeforeClose = socket.sent.length;
     expect(frameBeforeClose).toBe(2);
+    // No activation confirm was sent — only auth_init + client_proof.
+    expect(() => decodeActivationConfirmFrame(socket.sent[1].subarray(4))).toThrow();
     expect(socket.closed).toBe(true);
   });
 
@@ -478,14 +527,13 @@ describe('server identity pin (auth_ok identity_sig)', () => {
     expect(socket.sent).toHaveLength(1);
     expect(socket.closed).toBe(true);
 
-    const init = decode(socket.sent[0].subarray(4)) as {
-      user: string;
-      client_nonce: Uint8Array;
-      binding_mode: number;
-    };
-    expect(init.user).toBe(USERNAME);
-    expect(new Uint8Array(init.client_nonce).length).toBe(32);
-    expect(init.binding_mode).toBe(2);
+    const init = decode(socket.sent[0].subarray(4)) as unknown[];
+    expect(Array.isArray(init)).toBe(true);
+    expect(init).toHaveLength(4);
+    expect(init[0]).toBe(USERNAME);
+    expect((init[1] as Uint8Array).length).toBe(32);
+    expect(init[2]).toBe(2);
+    expect(init[3]).toBe(2);
     // The sole sent frame is auth_init; no client_proof was sent.
     expect(socket.sent.slice(1)).toHaveLength(0);
   });
@@ -518,7 +566,13 @@ describe('server identity pin (auth_ok identity_sig)', () => {
 
     expect(result).toBeUndefined();
     expect(socket.sent).toHaveLength(2);
-    expect(decode(socket.sent[0].subarray(4))).toMatchObject({ user: USERNAME, binding_mode: 2 });
+    const init = decode(socket.sent[0].subarray(4)) as unknown[];
+    expect(Array.isArray(init)).toBe(true);
+    expect(init).toHaveLength(4);
+    expect(init[0]).toBe(USERNAME);
+    expect((init[1] as Uint8Array).length).toBe(32);
+    expect(init[2]).toBe(2);
+    expect(init[3]).toBe(2);
     expect(decode(socket.sent[1].subarray(4))).toHaveProperty('client_proof');
     expect(socket.closed).toBe(true);
   });

@@ -1,6 +1,24 @@
 import { ShamirClient } from './core/client/client.js';
 import { BrowserPlatform } from './platform/browser.js';
-import type { ConnectOptions, ResumeOptions } from './core/types/connection.js';
+import type { ConnectOptions } from './core/types/connection.js';
+import type {
+  KeyLoginConnectOptions,
+  KeyLoginOpenOptions,
+  ReconnectOptions,
+  ReconnectSessionOptions,
+} from './core/protocol/session/index.js';
+import { SessionHandle } from './session-wire/proof.js';
+import {
+  Ed25519Keypair,
+  Ed25519HolderSigner,
+  MacHolderSigner,
+  createEd25519HolderSigner,
+  createMacHolderSigner,
+  type Ed25519KeyHandle,
+  type HolderSigner,
+  type HolderKind,
+} from './session-wire/credential.js';
+import type { SessionGrant, ServerSessionFrame } from './session-wire/session.js';
 import { ShamirDbError } from './core/support/errors.js';
 
 /**
@@ -13,16 +31,47 @@ export async function connect(opts: ConnectOptions): Promise<ShamirClient> {
 }
 
 /**
- * Fast reconnection from the browser using a resumption ticket from a
- * previous browser-profile session (binding mode 0x02: no `resume_proof`
- * exchange — the ticket is sent right after the WSS link is up, exactly as
- * the Node `resume` does for this profile). Transports 'tcp' and 'ws-native'
- * are Node only and throw here (no `openNativeLink` on the browser platform).
+ * Primary login with an Ed25519 credential key. The caller must pass a
+ * credential obtained from `generateBrowserKeyCredential` /
+ * `loadBrowserKeyCredential` after `detectBrowserKeySupport` returned ok;
+ * unsupported environments return the typed `BrowserCredentialResult` /
+ * `BrowserKeySupport` failure. Never falls back to password login.
  */
-export async function resume(opts: ResumeOptions): Promise<ShamirClient> {
-  return ShamirClient.resume(BrowserPlatform, opts);
+export async function connectWithKey(opts: KeyLoginConnectOptions): Promise<ShamirClient> {
+  return ShamirClient.connectWithKey(BrowserPlatform, opts);
 }
 
+/**
+ * Reconnect with the in-memory session handle + holder from a live
+ * `ShamirClient` (`sessionHandle()` / `holderSigner()`); a lost or rejected
+ * reconnect surfaces as `ReconnectRequiredError` — primary login required,
+ * never an automatic fallback.
+ */
+export async function reconnect(opts: ReconnectOptions): Promise<ShamirClient> {
+  return ShamirClient.reconnect(BrowserPlatform, opts);
+}
+
+export * from './platform/browser-key/index.js';
+export * from './core/protocol/rest/index.js';
+export { SessionHandle };
+export {
+  Ed25519Keypair,
+  Ed25519HolderSigner,
+  MacHolderSigner,
+  createEd25519HolderSigner,
+  createMacHolderSigner,
+};
+export type {
+  Ed25519KeyHandle,
+  HolderSigner,
+  HolderKind,
+  SessionGrant,
+  ServerSessionFrame,
+  KeyLoginConnectOptions,
+  KeyLoginOpenOptions,
+  ReconnectOptions,
+  ReconnectSessionOptions,
+};
 export type { SubscriptionEvent } from './core/client/subscription-router.js';
 export { VisibilityError } from './core/visibility/errors.js';
 export type { TransactionResult, TransactionOptions } from './core/visibility/types.js';
@@ -46,6 +95,12 @@ export {
   ServerIdentityChangedError,
   ChallengeLayoutError,
   HandshakeVersionMismatchError,
+  SessionAuthError,
+  ReconnectRequiredError,
+  RestConfigError,
+  RestNonceReuseError,
+  RestHttpError,
+  RestUnknownOutcomeError,
   isRetryableCode,
   isVersionConflict,
   faultCodeClientAction,

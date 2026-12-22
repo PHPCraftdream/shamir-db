@@ -4,14 +4,17 @@ import { ApplicationMigrationClient } from '../client.js';
 import { MigrationError } from '../error.js';
 import { ApplicationMigrationSet } from '../../canonical/set.js';
 import { schemaMigration, migrationDdl } from '../../model/index.js';
-import type { Socket, Platform } from '../../../../../support/platform.js';
 import { encode } from '../../../../../protocol/framing.js';
 import { ShamirClient } from '../../../../../client/client.js';
 import { encodeDbResponse } from '../../../../../support/wire-dict/root/response.js';
 import { decodeDbRequest } from '../../../../../support/wire-dict/root/request.js';
-import { decodeRequestEnvelope } from '../../../../../support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import { decodeProofRequestFrame } from '../../../../../../session-wire/proof.js';
+import {
+  openFakeSessionClient,
+  waitFor,
+  type FakePeerSocket,
+} from '../../../../../../session-wire-tests/session-peer.js';
 import { numericResponseEnvelope } from '../../../../../support/wire-dict/__tests__/numeric-envelope.js';
-import type { ResumeOptions } from '../../../../../types/index.js';
 
 // Node-binding look-alike: same stable shape, DIFFERENT prototype (never
 // `instanceof` the TS `ShamirDbError` of `support/errors.js`).
@@ -317,14 +320,13 @@ describe('definitive server rejection across ShamirDbError runtimes', () => {
   }, 120000);
 });
 
-// ─── REAL transport regression: ShamirClient over a fake WS socket ──────────
+// ─── REAL transport regression: ShamirClient over a fake reconnect peer ─────
 //
 // The blocks above script a transport's thrown errors; the block below drives
-// a REAL `ShamirClient` (working readLoop + WsFramer) against the same
-// deferred-delivery fake socket fixture pattern used by
-// `core/client/__tests__/client.test.ts`: the apply request is actually SENT
-// as framed bytes, and the malformed replies are actual framed MessagePack
-// envelopes fed back through the socket.
+// a REAL `ShamirClient` (working readLoop + WsFramer) bootstrapped through the
+// reconnect flow against `openFakeSessionClient` (real crypto): the apply
+// request is actually SENT as a proof frame, and the malformed replies are
+// actual framed session response frames fed back through the socket.
 
 const openedClients: ShamirClient[] = [];
 afterEach(async () => {
@@ -338,102 +340,14 @@ afterEach(async () => {
   }
 });
 
-// Same fake-socket fixture shape as client.test.ts: DEFERRED frame delivery,
-// frames pushed before onMessage() are buffered and flushed on registration.
-class FakeSocket implements Socket {
-  sent: Uint8Array[] = [];
-  private messageHandler: (_data: Uint8Array) => void = () => {};
-  closeHandler: (_err?: Error) => void = () => {};
-  private pending: Uint8Array[] = [];
-  private _handlerRegistered = false;
-  private _closed = false;
-
-  send(data: Uint8Array): void {
-    if (this._closed) throw new Error('connection closed');
-    this.sent.push(data);
-  }
-  onMessage(h: (data: Uint8Array) => void): void {
-    this.messageHandler = h;
-    this._handlerRegistered = true;
-    const queued = this.pending;
-    this.pending = [];
-    for (const f of queued) this.messageHandler(f);
-  }
-  onClose(h: (err?: Error) => void): void {
-    this.closeHandler = h;
-  }
-  close(): Promise<void> {
-    this._closed = true;
-    this.closeHandler();
-    return Promise.resolve();
-  }
-
-  /** Push a length-prefixed frame as if received from the server. */
-  pushFrame(body: Uint8Array): void {
-    const buf = new Uint8Array(4 + body.length);
-    const len = body.length >>> 0;
-    buf[0] = (len >>> 24) & 0xff;
-    buf[1] = (len >>> 16) & 0xff;
-    buf[2] = (len >>> 8) & 0xff;
-    buf[3] = len & 0xff;
-    buf.set(body, 4);
-    if (this._handlerRegistered) {
-      this.messageHandler(buf);
-    } else {
-      this.pending.push(buf);
-    }
-  }
+/** The proof request frames sent AFTER the two reconnect handshake frames. */
+function sentRequestFrames(socket: FakePeerSocket) {
+  return socket.bodySent.slice(2).map(decodeProofRequestFrame);
 }
 
-function platformWithSocket(): { platform: Platform; socket: FakeSocket } {
-  const socket = new FakeSocket();
-  const platform: Platform = {
-    hmacSha256: () => new Uint8Array(32),
-    sha256: () => new Uint8Array(32),
-    randomBytes: (n) => {
-      const out = new Uint8Array(n);
-      for (let i = 0; i < n; i++) out[i] = (i * 31 + 7) & 0xff;
-      return out;
-    },
-    timingSafeEqual: (a, b) => a.length === b.length,
-    argon2id: async () => new Uint8Array(32),
-    openSocket: async () => socket,
-  };
-  return { platform, socket };
-}
-
-function makeResumeOpts(): ResumeOptions {
-  return {
-    host: '127.0.0.1',
-    port: 9999,
-    ticket: new Uint8Array([1, 2, 3, 4]),
-    serverPubKey: new Uint8Array(32).fill(0xab),
-  };
-}
-
-/** resume_ok positional msgpack array (mirrors ResumeOkWire). */
-function resumeOkFrame(): Uint8Array {
-  return encode([
-    new Uint8Array(32).fill(0x01),
-    BigInt('1830000000000000000'),
-    new Uint8Array([10, 20, 30, 40]),
-    BigInt('9999999999999999999'),
-    2,
-  ]);
-}
-
-/** Decode the LAST sent frame's positional request envelope. */
-function decodeLastEnvelope(socket: FakeSocket): { readonly rid: number; readonly req: Uint8Array } {
-  const frame = socket.sent[socket.sent.length - 1];
-  const envelope = decodeRequestEnvelope(frame.subarray(4));
-  if (envelope.requestId === undefined) throw new Error('request envelope has no rid');
-  return { rid: envelope.requestId, req: envelope.req };
-}
-
-function decodeRequestAt(socket: FakeSocket, index: number): Record<string, unknown> {
-  const frame = socket.sent[index]!;
-  const envelope = decodeRequestEnvelope(frame.subarray(4));
-  return decodeDbRequest(envelope.req) as unknown as Record<string, unknown>;
+function decodeRequestAt(socket: FakePeerSocket, index: number): Record<string, unknown> {
+  const frame = sentRequestFrames(socket)[index]!;
+  return decodeDbRequest(frame.envelope.body) as unknown as Record<string, unknown>;
 }
 
 function requestQueries(req: Record<string, unknown>): Record<string, unknown> | undefined {
@@ -450,7 +364,7 @@ function requestQueries(req: Record<string, unknown>): Record<string, unknown> |
 }
 
 /** Push an actual framed reply envelope for the given rid. */
-function pushReply(socket: FakeSocket, rid: number, nested: unknown): void {
+function pushReply(socket: FakePeerSocket, rid: number, nested: unknown): void {
   const res = nested instanceof Uint8Array
     ? nested
     : (() => {
@@ -465,31 +379,26 @@ function pushReply(socket: FakeSocket, rid: number, nested: unknown): void {
 }
 
 /**
- * Run `applyNext` against a real resumed `ShamirClient` in its OWN session:
- * a fresh socket, a fresh resumed client, a VALID framed preflight
- * `application_schema_status` reply, then — once the APPLY frame is actually
- * on the wire, decoded to prove the send and capture its rid — the exact
- * observed rid is answered with `nested` (possibly malformed).
+ * Run `applyNext` against a real reconnected `ShamirClient` in its OWN
+ * session: a fresh socket, a fresh client bootstrapped through the reconnect
+ * flow, a VALID framed preflight `application_schema_status` reply, then —
+ * once the APPLY proof frame is actually on the wire, decoded to prove the
+ * send and capture its rid — the exact observed rid is answered with
+ * `nested` (possibly malformed).
  */
 async function realApplyOutcome(
   nested: unknown,
 ): Promise<MigrationError | undefined> {
-  const { platform, socket } = platformWithSocket();
-  socket.pushFrame(resumeOkFrame());
-  const client = await ShamirClient.resume(platform, makeResumeOpts());
+  const { client, socket } = await openFakeSessionClient({ requestTimeoutMs: 0 });
   openedClients.push(client);
   const migrations = new ApplicationMigrationClient(
     client,
     { database_identity: IDENTITY },
     makeSet(),
   );
-  // applyNext sends its preflight status request synchronously before its
-  // first await, so record the baseline BEFORE it; the two frames we wait for
-  // AFTER it are the preflight status request and the apply request.
-  const baseline = socket.sent.length;
   const pending = migrations.applyNext('db');
   // Attach the rejection handler IMMEDIATELY so a harness failure (assertion
-  // throw / spin-loop bail) below can never leave an unhandled rejection;
+  // throw / waitFor bail) below can never leave an unhandled rejection;
   // the outcome stays available for the final assertions.
   let outcome: MigrationError | undefined;
   pending.then(
@@ -500,10 +409,13 @@ async function realApplyOutcome(
       outcome = error as MigrationError;
     },
   );
-  // Valid preflight status reply for the first request (rid 1).
+  // Requests travel the claim→sign→send chain asynchronously: wait until the
+  // preflight status request frame is actually on the wire.
+  await waitFor(() => sentRequestFrames(socket).length >= 1, 2000, 'status request frame');
+  // Valid preflight status reply for the observed rid.
   // The status record rides the numeric typed-reply envelope (reply kind 7),
   // pre-encoded: the named adapter would re-key its members.
-  pushReply(socket, 1, encodeDbResponse({
+  pushReply(socket, sentRequestFrames(socket)[0]!.envelope.requestId ?? 1, encodeDbResponse({
     kind: 'batch',
     response: {
       id: 1,
@@ -513,16 +425,13 @@ async function realApplyOutcome(
       execution_time_us: 0,
     },
   } as never));
-  // Wait until at least baseline + 2 request frames are actually on the
-  // wire (status + apply), bounded so a stalled client fails fast.
-  for (let spins = 0; socket.sent.length < baseline + 2; spins++) {
-    if (spins > 2000) throw new Error('apply request never sent');
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-  const envelope = decodeLastEnvelope(socket);
-  const rid = envelope.rid;
-  const req = decodeRequestAt(socket, socket.sent.length - 1);
-  const statusReq = decodeRequestAt(socket, baseline);
+  // The apply request is only sent once the status reply resolved its slot.
+  await waitFor(() => sentRequestFrames(socket).length >= 2, 2000, 'apply request frame');
+  const applyFrame = sentRequestFrames(socket)[1]!;
+  const rid = applyFrame.envelope.requestId;
+  if (rid === undefined) throw new Error('apply proof frame carries no rid');
+  const req = decodeRequestAt(socket, 1);
+  const statusReq = decodeRequestAt(socket, 0);
   const statusQueries = requestQueries(statusReq);
   expect(statusQueries).toBeDefined();
   expect(statusReq['op']).toBe('execute');
@@ -547,7 +456,8 @@ async function realApplyOutcome(
 describe('real ShamirClient transport: malformed framed replies after the apply send', () => {
   it('nil, kind-less and incomplete error replies stay unknown_outcome with the attempt token', async () => {
     // Each malformed case runs in a SEPARATE session via realApplyOutcome:
-    // fresh socket, fresh resumed client, fresh valid preflight.
+    // fresh socket, a fresh client bootstrapped through the reconnect flow,
+    // fresh valid preflight.
     for (const [label, nested] of [
       ['nil nested response', encode(null)],
       [
