@@ -648,7 +648,8 @@ impl RunJob {
             data_dir.clone(),
             runtime.clone(),
             run_state.clone(),
-        );
+        )
+        .with_cancel(cancel.clone());
         let mut progress = BackupProgress::new();
         let options = CopyOptions::default();
         let cap = production_seal_cap();

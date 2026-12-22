@@ -238,6 +238,18 @@ impl ShamirDb {
         })
     }
 
+    /// Keeps backups from starting until a migration run ends, so that none of
+    /// its steps is refused half way; refused, retryably, while one starts or runs.
+    pub(in crate::shamir_db) fn hold_off_backup_for_migration(
+        &self,
+    ) -> DbResult<OwnedRwLockReadGuard<()>> {
+        self.reclaimer.begin_migration().ok_or_else(|| {
+            DbError::Conflict(
+                "schema migration: an online backup is running, retry when it ends".to_string(),
+            )
+        })
+    }
+
     /// The dropped-table records of repositories that are gone. A record left
     /// behind matches no repository, so a failure is only logged.
     pub(in crate::shamir_db) async fn forget_repo_records(
@@ -266,8 +278,8 @@ impl ShamirDb {
             upto: repo.tx_gate().await?.version_allocation_high_water_mark(),
         };
         let listed = self.reclaimer.note_dropped_table(route, &table).await?;
-        // At each doubling: the journal is read rarely and the list stays flat.
-        if listed.is_some_and(|len| len >= COMPACT_FROM && len.is_power_of_two()) {
+        // Once the list has doubled: the journal is read rarely, the list stays flat.
+        if listed.is_some_and(|len| self.reclaimer.compaction_due(route, len, COMPACT_FROM)) {
             let compacted = self
                 .reclaimer
                 .compact_dropped_tables(route, repo, &table)

@@ -250,11 +250,21 @@ impl ShamirDb {
     }
 
     /// Keep dropped data on disk, and renames and schema or binding changes
-    /// out, while the returned guard lives: a backup is copying the data.
+    /// out, while the returned guard lives: a backup is copying the data. Waits
+    /// for the migration runs and changes under way.
     pub async fn hold_dropped_data(
         &self,
     ) -> (tokio::sync::OwnedRwLockReadGuard<()>, std::sync::Arc<()>) {
         self.reclaimer.hold().await
+    }
+
+    /// [`Self::hold_dropped_data`], given up after `wait`: `None`, and nothing
+    /// is held or waited for any more.
+    pub async fn hold_dropped_data_within(
+        &self,
+        wait: std::time::Duration,
+    ) -> Option<(tokio::sync::OwnedRwLockReadGuard<()>, std::sync::Arc<()>)> {
+        tokio::time::timeout(wait, self.reclaimer.hold()).await.ok()
     }
 
     /// Start no new removal of dropped data and wait until `deadline` for the

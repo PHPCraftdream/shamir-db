@@ -49,9 +49,11 @@
 //! 7. final status reports the journal applied BOTH migrations with exact
 //!    ids/ordinals/checksums and the RELEASED fence generation 4,
 //! 8. envelope refusals with their own codes: a raw plan naming a foreign
-//!    identity (`schema_migration_identity_mismatch`), a conflicting third
-//!    migration (`MigrationError::PostconditionFailed`), and a raw plan on the
-//!    journal it left unresolved (`schema_migration_in_doubt`).
+//!    identity (`schema_migration_identity_mismatch`), a third migration
+//!    creating an existing table (`exists`, before anything is journaled),
+//!    one that fails its end-state check
+//!    (`MigrationError::PostconditionFailed`), and a raw plan on the journal
+//!    it left unresolved (`schema_migration_in_doubt`).
 //!
 //! Fence-generation vocabulary used throughout: EXPECTED = what the client
 //! sends (or status implies as the next fresh apply's expectation),
@@ -491,16 +493,35 @@ async fn run_scenario() {
     );
 
     // --- refusals read over the wire by their own codes ------------------
-    // A third migration creating an existing table: `if_not_exists` succeeds
-    // silently, so the created-from-absent postcondition fails.
-    let mut conflict_bodies = set_full.bodies().to_vec();
-    conflict_bodies.push(
-        SchemaMigration::new(M3_ID, 3, "conflicting create")
+    // A third migration creating an existing table is refused before anything
+    // is journaled, `if_not_exists` or not.
+    let mut existing_bodies = set_full.bodies().to_vec();
+    existing_bodies.push(
+        SchemaMigration::new(M3_ID, 3, "create an existing table")
             .op(ddl::create_table("items")
                 .repo("main")
                 .if_not_exists()
                 .into_batch_op())
             .expect("create_table is an admitted migration operation")
+            .build()
+            .expect("migration body validates"),
+    );
+    let set_existing =
+        ApplicationMigrationSet::new(existing_bodies).expect("the three-migration set validates");
+    match client.apply_next(DB, target, &set_existing).await {
+        Err(MigrationError::Server { code, .. }) if code == "exists" => {}
+        other => panic!("expected the `exists` refusal, got {other:?}"),
+    }
+    // The end-state check fails: the table created first is renamed away.
+    let mut conflict_bodies = set_full.bodies().to_vec();
+    conflict_bodies.push(
+        SchemaMigration::new(M3_ID, 3, "create and rename")
+            .op(ddl::create_table("spare").repo("main").into_batch_op())
+            .expect("create_table is an admitted migration operation")
+            .op(ddl::rename_table("spare", "spare_renamed")
+                .repo("main")
+                .into_batch_op())
+            .expect("rename_table is an admitted migration operation")
             .build()
             .expect("migration body validates"),
     );

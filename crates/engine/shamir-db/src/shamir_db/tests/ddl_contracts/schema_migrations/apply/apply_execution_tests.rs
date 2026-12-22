@@ -10,7 +10,7 @@ use shamir_query_builder::SchemaMigration;
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationBody;
 use shamir_query_types::batch::BatchOp;
 
-use super::super::helpers::run_plan;
+use super::super::helpers::{checksum, context, run_plan};
 use super::helpers::{
     apply_request, assert_code, empty_predecessor, field, identity, journal_rows,
     persistent_owner_db, run_apply, str_field, submission, submission_with_fields, OWNER,
@@ -191,17 +191,30 @@ async fn a_failed_postcondition_leaves_started_and_intent_without_completion_and
 
     // The table already exists, so the create operation has a conflicting
     // pre-image; the handler's `if_not_exists` succeeds silently, and the
-    // exact postcondition (created from absent) must fail.
+    // exact postcondition (created from absent) must fail. A fresh apply
+    // refuses such a body, so the run is one already journaled and resumed.
     create_table(&db, "items_1").await;
     let migration = SchemaMigration::new("alpha-001", 1, "conflicting create")
         .op(ddl::create_table("items_1").if_not_exists().build())
         .expect("typed create-table operation is admitted")
         .build()
         .expect("test migration body is valid");
+    db.system_store()
+        .acquire_schema_migration_fence(
+            target,
+            0,
+            migration.metadata.clone(),
+            migration.clone(),
+            checksum(&migration),
+            false,
+            &context(),
+        )
+        .await
+        .unwrap();
 
     let error = run_apply(
         &db,
-        apply_request(&target, empty_predecessor(), 0, submission(&migration)),
+        apply_request(&target, empty_predecessor(), 1, submission(&migration)),
     )
     .await
     .expect_err("a conflicting create must fail its postcondition");
@@ -219,6 +232,7 @@ async fn a_failed_postcondition_leaves_started_and_intent_without_completion_and
         kinds,
         vec![
             JournalEventKind::Started,
+            JournalEventKind::RecoveryAcquired,
             JournalEventKind::OperationIntent,
             JournalEventKind::InDoubt,
         ],
@@ -453,6 +467,13 @@ async fn refusals_of_a_run_are_known_before_anything_is_journaled() {
     b.create_table("items", ddl::create_table("items").schema([rule]));
     b.create_table("plain", ddl::create_table("plain"));
     b.create_table("taken", ddl::create_table("taken"));
+    b.create_index(
+        "ix",
+        ddl::create_index("ix_a", "plain")
+            .field("a")
+            .build(resolver)
+            .expect("build fixture index"),
+    );
     db.execute_as(OWNER, "testdb", &b.try_build().unwrap())
         .await
         .expect("fixture tables");
@@ -504,6 +525,20 @@ async fn refusals_of_a_run_are_known_before_anything_is_journaled() {
             "already exists",
         ),
         (
+            one(ddl::create_table("plain").if_not_exists().build()),
+            Some("exists"),
+            "Table 'plain' already exists",
+        ),
+        (
+            one(ddl::create_index("ix_a", "plain")
+                .field("a")
+                .if_not_exists()
+                .build(resolver)
+                .expect("build index")),
+            Some("exists"),
+            "Index 'ix_a' already exists",
+        ),
+        (
             one(ddl::add_schema_rule("plain")
                 .rule(nested)
                 .build(resolver)
@@ -548,4 +583,87 @@ async fn refusals_of_a_run_are_known_before_anything_is_journaled() {
         assert!(journal_rows(&db).await.is_empty(), "{reason}: journaled");
         assert!(db.schema_migration_gate_generation("testdb").is_none());
     }
+}
+
+/// A migration is refused whole while a backup runs, fresh or resumed: nothing
+/// is journaled and the database is not fenced.
+#[tokio::test]
+async fn a_migration_is_refused_whole_while_a_backup_runs() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    let scope = field_scope(&db, "testdb", "main", &["name"]).await;
+    let resolver = scope.resolver.as_ref();
+    let mut setup = Batch::new();
+    setup.op("ct", ddl::create_table("items").build());
+    db.execute_as(OWNER, "testdb", &setup.try_build().unwrap())
+        .await
+        .expect("fixture table");
+    let body = |operation: BatchOp| {
+        SchemaMigration::new("alpha-001", 1, "during a backup")
+            .op(operation)
+            .expect("typed operation is admitted")
+            .build()
+            .expect("test migration body is valid")
+    };
+    let rules = body(ddl::set_table_schema("items").build());
+    let index = body(
+        ddl::create_index("ix_name", "items")
+            .field("name")
+            .build(resolver)
+            .expect("build index"),
+    );
+    let request = |migration: &SchemaMigrationBody| {
+        let submitted = submission_with_fields(migration, "main", resolver, &["name"]);
+        apply_request(&target, empty_predecessor(), 0, submitted)
+    };
+    let mut write = Batch::new();
+    write.scopes([scope.scope.clone()]);
+    write
+        .try_insert(
+            "ins",
+            insert("items").row(doc().set("name", "kept").expect("literal field")),
+            resolver,
+        )
+        .unwrap();
+
+    let backup = db.hold_dropped_data().await;
+    for migration in [&rules, &index] {
+        let error = run_apply(&db, request(migration))
+            .await
+            .expect_err("no migration starts while a backup runs");
+        assert_code(error, "tx_conflict");
+    }
+    assert!(journal_rows(&db).await.is_empty(), "nothing was journaled");
+    assert!(db.schema_migration_gate_generation("testdb").is_none());
+    db.execute_as(OWNER, "testdb", &write.try_build().unwrap())
+        .await
+        .expect("the database is not fenced");
+    drop(backup);
+
+    // An interrupted run is refused the same way and stays resumable.
+    db.system_store()
+        .acquire_schema_migration_fence(
+            target,
+            0,
+            rules.metadata.clone(),
+            rules.clone(),
+            checksum(&rules),
+            false,
+            &context(),
+        )
+        .await
+        .unwrap();
+    let journaled = journal_rows(&db).await;
+    let resume = || apply_request(&target, empty_predecessor(), 1, submission(&rules));
+    let backup = db.hold_dropped_data().await;
+    let error = run_apply(&db, resume())
+        .await
+        .expect_err("no resume while a backup runs");
+    assert_code(error, "tx_conflict");
+    assert_eq!(journal_rows(&db).await, journaled);
+    drop(backup);
+    let applied = run_apply(&db, resume())
+        .await
+        .expect("resumes once the backup ends");
+    assert_eq!(str_field(&applied, "status"), "applied");
 }

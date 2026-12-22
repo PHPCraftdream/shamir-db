@@ -380,7 +380,6 @@ impl ShamirAdminExecutor {
         let repo = &op.repo;
         let db = &self.db_name;
         let _namespace_guard = self.shamir.lock_replication_control().await;
-        let _change = hold_off_backup(&self.shamir)?;
         self.pinned
             .require_live(self.shamir.get_db(db).as_ref(), repo)?;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;
@@ -394,6 +393,8 @@ impl ShamirAdminExecutor {
             )
             .await
             .map_err(err_access)?;
+
+        let _change = hold_off_backup(&self.shamir)?;
 
         let _guard = lock_schema_rmw(&self.shamir, db, repo, table).await;
 
@@ -604,7 +605,6 @@ impl ShamirAdminExecutor {
         let repo = &op.repo;
         let db = &self.db_name;
         let _namespace_guard = self.shamir.lock_replication_control().await;
-        let _change = hold_off_backup(&self.shamir)?;
         self.pinned
             .require_live(self.shamir.get_db(db).as_ref(), repo)?;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;
@@ -617,6 +617,8 @@ impl ShamirAdminExecutor {
             )
             .await
             .map_err(err_access)?;
+
+        let _change = hold_off_backup(&self.shamir)?;
 
         let _guard = lock_schema_rmw(&self.shamir, db, repo, table).await;
 
@@ -806,7 +808,6 @@ impl ShamirAdminExecutor {
         let repo = &op.repo;
         let db = &self.db_name;
         let _namespace_guard = self.shamir.lock_replication_control().await;
-        let _change = hold_off_backup(&self.shamir)?;
         self.pinned
             .require_live(self.shamir.get_db(db).as_ref(), repo)?;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;
@@ -819,6 +820,8 @@ impl ShamirAdminExecutor {
             )
             .await
             .map_err(err_access)?;
+
+        let _change = hold_off_backup(&self.shamir)?;
 
         let _guard = lock_schema_rmw(&self.shamir, db, repo, table).await;
 

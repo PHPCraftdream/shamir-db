@@ -39,7 +39,8 @@
 //!    normal access path, plus read-only function checks before either fence;
 //!    authorization that depends on ordered effects is done by the runner;
 //!    refusals the catalogue already decides are judged under the step-10
-//!    reservation, before the fence CAS;
+//!    reservation, before the fence CAS, and the run takes its hold against
+//!    online backups there (`tx_conflict` while one starts or runs);
 //!    acquire the server-wide function-family gate before resolving declared
 //!    dependencies and before the durable CAS;
 //! 10. the durable fence CAS with `expected_fence_generation` (recovery
@@ -589,8 +590,13 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
             on_heap(|| preflight_catalogue(executor, &body.operations)).await?;
         }
     }
-    // The hold against online backups belongs here: fresh runs and resumes pass
-    // before their first journal write, and it lives until the run returns.
+    // Every run, fresh or resumed, from before its first journal write to its
+    // end. A backup waits for it: a step the backup refuses would leave the
+    // database fenced, and a copy could hold the journal without the effects.
+    let _backup_hold = executor
+        .shamir
+        .hold_off_backup_for_migration()
+        .map_err(|error| coded("tx_conflict", error.to_string()))?;
     let context = SchemaMigrationContext::new(executor.actor.clone(), FormatEpoch::Unknown);
     let mut observe_commit = |generation: Option<u64>| gate.observe_acquire_commit(generation);
     let generation = on_heap(|| {

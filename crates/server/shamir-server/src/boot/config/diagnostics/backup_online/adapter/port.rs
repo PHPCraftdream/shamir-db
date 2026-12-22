@@ -27,7 +27,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use shamir_collections::TFxMap;
@@ -101,6 +101,13 @@ impl PortRunState {
     }
 }
 
+/// Longest a starting backup waits for a running schema migration or
+/// catalogue change before it fails.
+const CHANGE_WAIT: Duration = Duration::from_secs(600);
+
+/// The wait after which the log says why the run is still `Preparing`.
+const WAIT_NOTICE: Duration = Duration::from_secs(5);
+
 /// The port over the engine facade. One instance per run: the catalogue is
 /// snapshotted on the first `catalogue()` call (step A) and never re-read
 /// (Q9).
@@ -121,6 +128,8 @@ pub struct EngineBackupPort {
     /// Keeps dropped data on disk from step A to `release_pins`: the copy
     /// passes must not see directories vanish.
     reclaim_hold: Mutex<Option<(OwnedRwLockReadGuard<()>, Arc<()>)>>,
+    /// The run's cancellation, which also ends the wait of step A.
+    cancel: CancelFlag,
 }
 
 impl EngineBackupPort {
@@ -141,7 +150,40 @@ impl EngineBackupPort {
             pins: Mutex::new(Vec::new()),
             seals: Mutex::new(TFxMap::default()),
             reclaim_hold: Mutex::new(None),
+            cancel: CancelFlag::default(),
         }
+    }
+
+    /// Cancel `cancel` to end the wait of step A too.
+    pub fn with_cancel(mut self, cancel: CancelFlag) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    /// Step A keeps the data still. Schema migrations and catalogue changes
+    /// under way are waited for, no longer than [`CHANGE_WAIT`] and not past a
+    /// cancel.
+    fn hold_data(&self) -> Result<(OwnedRwLockReadGuard<()>, Arc<()>), PortError> {
+        let hold = self.bridge(async {
+            let waiting = self.db.hold_dropped_data_within(CHANGE_WAIT);
+            tokio::pin!(waiting);
+            tokio::select! {
+                biased;
+                held = &mut waiting => return held,
+                () = self.cancel.cancelled() => return None,
+                () = tokio::time::sleep(WAIT_NOTICE) => tracing::warn!(
+                    "online backup waits for a running schema migration or catalogue change"
+                ),
+            }
+            tokio::select! {
+                biased;
+                held = &mut waiting => held,
+                () = self.cancel.cancelled() => None,
+            }
+        });
+        hold.ok_or(PortError::ChangesRunning {
+            waited_secs: CHANGE_WAIT.as_secs(),
+        })
     }
 
     /// Bridge an async facade call onto the runtime handle from the
@@ -529,7 +571,7 @@ fn rel_slash(path: &Path) -> String {
 
 impl OnlineBackupPort for EngineBackupPort {
     fn catalogue(&self) -> Result<Vec<RepoSource>, PortError> {
-        let hold = self.bridge(self.db.hold_dropped_data());
+        let hold = self.hold_data()?;
         *self.reclaim_hold.lock() = Some(hold);
         let records = self
             .bridge(self.db.system_store().load_repositories())

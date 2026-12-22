@@ -121,4 +121,12 @@ describe('a migration applied before field ids', () => {
     sliceCodec().write(writer, 'SchemaMigrationOp', submission.operations[0], REQUEST_DEPTH_BUDGET);
     expect(writer.finish().length).toBeGreaterThan(0);
   });
+
+  it('writes a one_of map as the server reads it: keyed by field id', () => {
+    const [op] = schemaMigrationSubmission(oldBody(), new Uint8Array(32), dictionaries()).operations;
+    const writer = new WireWriter();
+    sliceCodec().write(writer, 'SchemaMigrationOp', op, REQUEST_DEPTH_BUDGET);
+    // `{b: 1, a: [true]}` as a `DVal` map: BIN field keys b = 7 and a = 6.
+    expect(hex(writer.finish())).toContain('82c4010701c4010691c3');
+  });
 });

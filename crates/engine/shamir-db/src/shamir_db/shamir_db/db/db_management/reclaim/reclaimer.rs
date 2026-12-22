@@ -44,6 +44,10 @@ pub(in crate::shamir_db) struct Reclaimer {
     // starting backup takes it exclusively, then counts itself in `copying`.
     changes: Arc<RwLock<()>>,
     copying: Arc<()>,
+    // A migration run shares it; a starting backup takes it before `changes`.
+    migrations: Arc<RwLock<()>>,
+    // Per repository, the length its last compaction left of the dropped tables.
+    compacted: DashMap<(String, String), usize, THasher>,
     // Held shared by a removal and by a creation that may leave data to remove;
     // shutdown takes it exclusively once `stopped` refuses new removals.
     working: Arc<RwLock<()>>,
@@ -102,6 +106,8 @@ impl Reclaimer {
             backups: Arc::new(RwLock::new(())),
             changes: Arc::new(RwLock::new(())),
             copying: Arc::new(()),
+            migrations: Arc::new(RwLock::new(())),
+            compacted: DashMap::default(),
             working: Arc::new(RwLock::new(())),
             stopped: AtomicBool::new(false),
         })
@@ -177,6 +183,19 @@ impl Reclaimer {
         self.system_store.record_dropped_table(route, table).await
     }
 
+    /// Whether the dropped tables of `route`, now `len` records, are due for
+    /// compaction: at least `least`, and twice what the last one left.
+    pub(super) fn compaction_due(&self, route: (&str, &str), len: usize, least: usize) -> bool {
+        let key = (route.0.to_string(), route.1.to_string());
+        let left = self.compacted.get(&key).map_or(0, |left| *left);
+        len >= least.max(left.saturating_mul(2))
+    }
+
+    pub(super) fn note_compacted(&self, route: (&str, &str), left: usize) {
+        let key = (route.0.to_string(), route.1.to_string());
+        self.compacted.insert(key, left);
+    }
+
     /// Drop the records, `keep` aside, of tables the journal of `repo` holds
     /// no operation of: it was truncated past them, or they never wrote.
     pub(super) async fn compact_dropped_tables(
@@ -188,11 +207,13 @@ impl Reclaimer {
         // Listed before the journal is read: a later record is not judged.
         let listed = self.system_store.dropped_tables_of(route).await?;
         let journal = repo.repo_wal().await?.recover().await?;
+        let total = listed.len();
         let gone: Vec<_> = listed
             .into_iter()
             .filter(|table| table != keep)
             .filter(|table| !journal.iter().any(|entry| table.is_journaled_in(entry)))
             .collect();
+        self.note_compacted(route, total - gone.len());
         if gone.is_empty() {
             return Ok(());
         }
@@ -281,6 +302,9 @@ impl Reclaimer {
 
     /// Held by a backup while it copies the data directory.
     pub(in crate::shamir_db) async fn hold(&self) -> (OwnedRwLockReadGuard<()>, Arc<()>) {
+        // Migration runs first: their steps take `changes`, which must have no
+        // waiting writer until the run ends.
+        let _no_migration = self.migrations.write().await;
         // Waits for the changes under way; later ones see the count.
         let _no_change = self.changes.write().await;
         let copying = Arc::clone(&self.copying);
@@ -292,6 +316,13 @@ impl Reclaimer {
     pub(in crate::shamir_db) fn begin_change(&self) -> Option<OwnedRwLockReadGuard<()>> {
         let change = Arc::clone(&self.changes).try_read_owned().ok()?;
         (Arc::strong_count(&self.copying) == 1).then_some(change)
+    }
+
+    /// Held by a schema migration run. Never waits; `None` while a backup starts
+    /// or runs.
+    pub(in crate::shamir_db) fn begin_migration(&self) -> Option<OwnedRwLockReadGuard<()>> {
+        let run = Arc::clone(&self.migrations).try_read_owned().ok()?;
+        (Arc::strong_count(&self.copying) == 1).then_some(run)
     }
 
     // The task holds a weak handle: it ends with the last `ShamirDb`. Without

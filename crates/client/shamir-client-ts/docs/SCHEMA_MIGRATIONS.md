@@ -230,9 +230,16 @@ sends no prose and no ordinal, so read positions from `status`.
 
 `plan` and a fresh `apply` refuse what the catalogue already decides, with the
 code of the same DDL outside a migration: renaming a table that is referenced by
-a foreign key or carries a schema (`validation`), a taken or missing name,
-contradicting index options, schema rules on a missing table or with a stale
-`expected_version`. Nothing is journaled, so the database is not fenced.
+a foreign key or carries a schema (`validation`), a taken or missing name (a
+create over an existing table or index is taken with `if_not_exists` too, and so
+is a function or validator name), contradicting index options, schema rules on a
+missing table or with a stale `expected_version`. Nothing is journaled, so the
+database is not fenced.
+
+An `apply` while an online backup runs is refused the same way with
+`tx_conflict`: repeat it when the backup ends. A backup started during a
+migration waits for it. Codes outside the list above arrive as
+`code: 'server'` with the wire code in `serverCode`.
 
 ## Forward-only
 

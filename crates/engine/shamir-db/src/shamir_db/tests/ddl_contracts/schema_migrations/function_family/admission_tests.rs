@@ -543,3 +543,37 @@ async fn resuming_a_schema_rule_migration_needs_manage_on_the_table() {
         .expect("the table owner resumes");
     assert_eq!(applied["status"].as_str(), Some("applied"));
 }
+
+/// A taken name is known before anything runs, for a create and for a rename.
+#[tokio::test]
+async fn taken_function_and_validator_names_are_refused_before_intent() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    for name in ["greeter", "other"] {
+        run_op(&db, create_function(name)).await.unwrap();
+    }
+    for name in ["row_guard", "spare_guard"] {
+        run_op(&db, create_validator(name)).await.unwrap();
+    }
+    let pristine = history(&db, target).await;
+    for operations in [
+        vec![create_function("greeter")],
+        vec![create_validator("row_guard")],
+        vec![ddl::rename_function("other", "greeter")],
+        vec![ddl::rename_validator("spare_guard", "row_guard")],
+        vec![create_function("twice"), create_function("twice")],
+    ] {
+        let migration = body("taken", 1, operations);
+        let plan = run_plan(&db, target, &migration)
+            .await
+            .expect_err("plan must refuse");
+        let apply = run_apply(&db, apply_request(target, None, 0, &migration))
+            .await
+            .expect_err("apply must refuse");
+        for error in [plan, apply] {
+            assert_eq!(error.code(), Some("exists"), "{error}");
+        }
+        assert_eq!(history(&db, target).await, pristine);
+        assert!(db.schema_migration_gate_generation(DB).is_none());
+    }
+}
