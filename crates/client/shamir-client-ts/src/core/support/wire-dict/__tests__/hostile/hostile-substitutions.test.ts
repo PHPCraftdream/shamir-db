@@ -108,16 +108,17 @@ describe('hostile: byte substitutions 00/ff/7f/80 at every offset', () => {
     // reply-id 16/27 rows and the batch-request-minimal row: 964 vectors
     // (530 accept / 434 reject). The password-change key choice adds one
     // accept and two rejects, the fault codes 60..84 add 25 accepts, and
-    // the eight artifact rows moved from reject to accept: 992 (564 / 428).
+    // the eight artifact rows moved from reject to accept; with the login-key
+    // rows: 1008 (576 / 432).
     expect(
       corpusSize,
-      `corpus size mismatch: expected 992 vectors, got ${corpusSize}; ` +
+      `corpus size mismatch: expected 1008 vectors, got ${corpusSize}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(992);
+    ).toBe(1008);
     expect(
       accepts.length,
-      `accept seed count mismatch: expected 564, got ${accepts.length}; ` +
+      `accept seed count mismatch: expected 576, got ${accepts.length}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(564);
+    ).toBe(576);
   });
 });

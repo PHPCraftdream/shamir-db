@@ -5324,5 +5324,21 @@
   {"name":"typed-reply-backup-cancel-wrong-role","family":"TypedReplyDto","type":"TypedReplyDto","kind":"reject","error":"decode","hex":"811b8200020100"},
   {"name":"typed-reply-access-chgrp-ack-clear","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"811082000301820081038100a16601c0"},
   {"name":"typed-reply-backup-status-absent","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"811b820001018a00a46f622d3101a82f6261636b75707303a331323304c205c206a449646c65078300a449646c6502a1300390089009000a00"},
-  {"name":"typed-reply-backup-status-explicit-nil","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"811b820001018d00a46f622d3101a82f6261636b75707302c003a331323304c305c206a449646c65078300a449646c6502a1300390089009000a000bc00cc0"}
+  {"name":"typed-reply-backup-status-explicit-nil","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"811b820001018d00a46f622d3101a82f6261636b75707302c003a331323304c305c206a449646c65078300a449646c6502a1300390089009000a000bc00cc0"},
+  {"name":"dbrequest-list-auth-keys-user","family":"root","type":"DbRequest","kind":"accept","variant":"list_auth_keys","hex":"811c8100a5616c696365"},
+  {"name":"dbrequest-list-auth-keys-self","family":"root","type":"DbRequest","kind":"accept","variant":"list_auth_keys","hex":"811c8100c0"},
+  {"name":"dbrequest-begin-auth-key-enrollment-self","family":"root","type":"DbRequest","kind":"accept","variant":"begin_auth_key_enrollment","hex":"811d8400c0010002c4200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2003a36c6162"},
+  {"name":"dbrequest-begin-auth-key-enrollment-user","family":"root","type":"DbRequest","kind":"accept","variant":"begin_auth_key_enrollment","hex":"811d8400a3626f62010002c4200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2003a36c6162"},
+  {"name":"dbrequest-add-auth-key-user","family":"root","type":"DbRequest","kind":"accept","variant":"add_auth_key","hex":"811e8400a56361726f6c01a463682d3102c4200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2003c4400102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"},
+  {"name":"dbrequest-add-auth-key-self","family":"root","type":"DbRequest","kind":"accept","variant":"add_auth_key","hex":"811e8400c001a463682d3102c4200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2003c4400102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"},
+  {"name":"dbrequest-revoke-auth-key-self","family":"root","type":"DbRequest","kind":"accept","variant":"revoke_auth_key","hex":"811f8200c001a36b2d31"},
+  {"name":"dbrequest-revoke-auth-key-user","family":"root","type":"DbRequest","kind":"accept","variant":"revoke_auth_key","hex":"811f8200a46461766501a36b2d31"},
+  {"name":"dbresponse-auth-keys-listed","family":"root","type":"DbResponse","kind":"accept","variant":"auth_keys_listed","hex":"811c8100928800a36b2d31010002c4200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2003a2667004a36c616205cd03e806c007048800a36b2d32010002c4200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2003a2667004a36c616205cd03e806cd270f0704"},
+  {"name":"dbresponse-auth-key-enrollment-challenge","family":"root","type":"DbResponse","kind":"accept","variant":"auth_key_enrollment_challenge","hex":"811d8300a463682d3101c40307080902cd1388"},
+  {"name":"dbresponse-auth-key-added","family":"root","type":"DbResponse","kind":"accept","variant":"auth_key_added","hex":"811e81008800a36b2d31010002c4200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2003a2667004a36c616205cd03e806c00704"},
+  {"name":"dbresponse-auth-key-revoked","family":"root","type":"DbResponse","kind":"accept","variant":"auth_key_revoked","hex":"811f8100a36b2d31"},
+  {"name":"dbrequest-reject-revoke-auth-key-missing-kid","family":"root","type":"DbRequest","kind":"reject","error":"decode","hex":"811f8100c0"},
+  {"name":"dbrequest-reject-begin-auth-key-enrollment-unknown-algorithm","family":"root","type":"DbRequest","kind":"reject","error":"decode","hex":"811d8400c0010502c4200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2003a36c6162"},
+  {"name":"dbresponse-reject-auth-key-added-nil-key","family":"root","type":"DbResponse","kind":"reject","error":"decode","hex":"811e8100c0"},
+  {"name":"dbresponse-reject-auth-key-revoked-wrong-kid-type","family":"root","type":"DbResponse","kind":"reject","error":"decode","hex":"811f810005"}
 ]

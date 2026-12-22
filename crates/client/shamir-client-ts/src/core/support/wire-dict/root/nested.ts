@@ -769,7 +769,11 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
       reader,
       variants,
       type,
-      extTable.plain === true ? { unknownUnsignedIdentifier: 'decode' } : undefined,
+      extTable.plain === true
+        ? { unknownUnsignedIdentifier: 'decode' }
+        : type === 'AggregateField'
+          ? { barePayloadIdentifier: 'invalid-identifier' }
+          : undefined,
     );
     const row = cachedTable.rowById.get(decoded.id);
     if (row === undefined) {
