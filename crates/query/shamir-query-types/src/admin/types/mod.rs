@@ -20,6 +20,7 @@ pub use ddl::interner_ops;
 pub use ddl::list_ops;
 pub use ddl::migration_ops;
 pub use ddl::validator_ops;
+pub use repl::journal_hold_ops;
 pub use repl::repl_ops;
 
 pub use buffer_config::{
@@ -39,6 +40,7 @@ pub use interner_ops::{
     DictionaryDumpReceipt, DictionaryReceipt, DictionaryTouchReceipt, InternerDumpOp,
     InternerTouchOp,
 };
+pub use journal_hold_ops::{CancelJournalHoldOp, JournalHoldInfo, ListJournalHoldsOp};
 pub use list_ops::ListOp;
 pub use migration_ops::{
     BackupStatusOp, CancelBackupOp, CancelExportOp, CommitMigrationOp, ExportCancelReceipt,

@@ -37,7 +37,7 @@ import type { BatchResponse, TransactionInfo, IsolationLevel, DdlOpStatus } from
 import type { WireValue } from '../types/write/write.js';
 import type { ReadQuery } from '../types/read/query.js';
 import type { CreateCursorRequest, FetchNextRequest, CancelCursorRequest } from '../types/read/cursor.js';
-import type { ReplRequest, ReplResponse } from '../types/stream/replication.js';
+import type { JournalHold, ReplRequest, ReplResponse } from '../types/stream/replication.js';
 import type {
   BackupStatusReceipt,
   CancelBackupReceipt,
@@ -525,6 +525,16 @@ export class ShamirClient {
 
   resetShapeStats(db: string, repo: string, options?: CallOptions): Promise<void> {
     return operator.resetShapeStats(this.sender(options), db, resetShapeStats(repo));
+  }
+
+  /** The journal holds of `repo`, kept for replicas' first loads (superuser). */
+  listJournalHolds(db: string, repo: string, options?: CallOptions): Promise<JournalHold[]> {
+    return operator.listHolds(this.sender(options), db, repo);
+  }
+
+  /** Cancel a journal hold by its listed id (superuser). */
+  cancelJournalHold(db: string, repo: string, id: string, options?: CallOptions): Promise<void> {
+    return operator.cancelHold(this.sender(options), db, repo, id);
   }
 
   /** Server version, format stamp, replication and WAL state (superuser). */

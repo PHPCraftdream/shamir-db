@@ -9,19 +9,20 @@ use crate::admin::types::schema_migration::SchemaMigrationAdminOp;
 use crate::admin::{
     AccessTreeOp, AddGroupMemberOp, AddSchemaRuleOp, AlterBufferConfigOp, AlterFunctionOp,
     AlterRepoOp, AlterSubscriptionOp, BackupStatusOp, BindValidatorOp, CancelBackupOp,
-    CancelExportOp, ChangesSinceOp, CheckFunctionOp, ChgrpOp, ChmodOp, ChownOp, CommitMigrationOp,
-    CreateDbOp, CreateFunctionFolderOp, CreateFunctionOp, CreateGroupOp, CreateIndexOp,
-    CreatePublicationOp, CreateReplicationProfileOp, CreateRepoOp, CreateSubscriptionOp,
-    CreateTableOp, CreateValidatorOp, DescribeFunctionOp, DescribeRepoOp, DescribeTableOp,
-    DropDbOp, DropFunctionOp, DropGroupOp, DropIndexOp, DropPublicationOp,
+    CancelExportOp, CancelJournalHoldOp, ChangesSinceOp, CheckFunctionOp, ChgrpOp, ChmodOp,
+    ChownOp, CommitMigrationOp, CreateDbOp, CreateFunctionFolderOp, CreateFunctionOp,
+    CreateGroupOp, CreateIndexOp, CreatePublicationOp, CreateReplicationProfileOp, CreateRepoOp,
+    CreateSubscriptionOp, CreateTableOp, CreateValidatorOp, DescribeFunctionOp, DescribeRepoOp,
+    DescribeTableOp, DropDbOp, DropFunctionOp, DropGroupOp, DropIndexOp, DropPublicationOp,
     DropReplicationProfileOp, DropRepoOp, DropSubscriptionOp, DropTableOp, DropValidatorOp,
     ExportFunctionOp, ExportStatusOp, GetBufferConfigOp, GetTableSchemaOp, InternerDumpOp,
-    InternerTouchOp, ListActivityReq, ListOp, ListPublicationsOp, ListShapeStatsReq,
-    ListSubscriptionsOp, ListValidatorsOp, MigrationStatusOp, PurgeHistoryOp, RemoveGroupMemberOp,
-    RemoveSchemaRuleOp, RenameDbOp, RenameFunctionFolderOp, RenameFunctionOp, RenameGroupOp,
-    RenameIndexOp, RenameRepoOp, RenameTableOp, RenameValidatorOp, ReplicationStatusOp,
-    RequestExecId, ResetShapeStatsReq, RollbackMigrationOp, SetBufferConfigOp, SetRetentionOp,
-    SetTableSchemaOp, StartBackupOp, StartExportOp, StartMigrationOp, UnbindValidatorOp,
+    InternerTouchOp, ListActivityReq, ListJournalHoldsOp, ListOp, ListPublicationsOp,
+    ListShapeStatsReq, ListSubscriptionsOp, ListValidatorsOp, MigrationStatusOp, PurgeHistoryOp,
+    RemoveGroupMemberOp, RemoveSchemaRuleOp, RenameDbOp, RenameFunctionFolderOp, RenameFunctionOp,
+    RenameGroupOp, RenameIndexOp, RenameRepoOp, RenameTableOp, RenameValidatorOp,
+    ReplicationStatusOp, RequestExecId, ResetShapeStatsReq, RollbackMigrationOp, SetBufferConfigOp,
+    SetRetentionOp, SetTableSchemaOp, StartBackupOp, StartExportOp, StartMigrationOp,
+    UnbindValidatorOp,
 };
 use crate::auth::{CreateUserOp, DropUserOp, GrantRoleOp, RevokeRoleOp};
 use crate::call::CallOp;
@@ -237,6 +238,12 @@ pub enum BatchOp {
     /// server handler (`ActivityView` + `Manage`), so `required_access`
     /// returns `None`. The server answers with `DbResponse::ShapeStatsReset`.
     ResetShapeStats(ResetShapeStatsReq),
+    /// The journal holds of one repository of the request's database
+    /// (read-only, superuser).
+    ListJournalHolds(ListJournalHoldsOp),
+    /// Cancel a journal hold (superuser; audited). Node-local operator state,
+    /// like the other cancellations: not a data write.
+    CancelJournalHold(CancelJournalHoldOp),
 }
 
 /// Numeric-only payload writer for [`BatchOp`] serialize arms: the default
@@ -585,4 +592,5 @@ batch_op_table!(
     88 => CancelRequest(RequestExecId), 89 => CancelTx(u64),
     90 => CancelCursorAdmin(CursorId), 91 => ListShapeStats(ListShapeStatsReq),
     92 => ResetShapeStats(ResetShapeStatsReq),
+    93 => ListJournalHolds(ListJournalHoldsOp), 94 => CancelJournalHold(CancelJournalHoldOp),
 );

@@ -20,7 +20,7 @@ const OPS: ReadonlySet<string> = new Set([
   'from', 'list', 'access_tree', 'describe_function', 'export_function', 'check_function',
   'describe_table', 'describe_repo', 'get_table_schema', 'get_buffer_config', 'list_validators',
   'migration_status', 'changes_since', 'list_activity', 'list_shape_stats', 'backup_status',
-  'export_status', 'list_publications', 'list_subscriptions', 'replication_status',
+  'export_status', 'list_publications', 'list_subscriptions', 'replication_status', 'list_journal_holds',
   'interner_dump', 'interner_touch', 'cancel_request', 'cancel_tx', 'cancel_cursor_admin',
 ]);
 

@@ -247,6 +247,10 @@ await client.cancelTx('shop', txHandle);
 await client.cancelCursorAdmin('shop', cursorId);
 await client.listShapeStats('shop', { repo: 'main', limit: 50 });
 await client.resetShapeStats('shop', { repo: 'main' });
+
+// Удержания журнала для первой загрузки реплик (superuser).
+const holds = await client.listJournalHolds('shop', { repo: 'main' });
+if (holds.length > 0) await client.cancelJournalHold('shop', { repo: 'main', id: holds[0].id });
 ```
 
 У `list_activity`, отмен и статистики форм свой вид ответа: через `execute` они не идут, нужны методы выше.

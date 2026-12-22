@@ -1,12 +1,21 @@
-//! Source-side hold that keeps a replica's first load resumable.
+//! Source-side holds that keep a replica's first load resumable.
 //!
-//! A replica that loads a seed taken at source version `V` needs every journal
-//! version from `V + 1`. Journal rows are never purged; what takes them away is
-//! a recovery gap certified by WAL retention overflow (`declare_gap`). While a
-//! hold is live, retention certifies no gap at or above its floor. The hold is
-//! durable (the source restarts between export and catch-up), renewed by the
-//! replica's pulls, released when the replica reaches the head, and expires on
-//! its own so that a dead replica cannot hold the source forever.
+//! A replica that loads a repository from source version `V` needs every
+//! journal version from `V + 1`. Journal rows are never purged; what takes
+//! them away is a recovery gap certified by WAL retention overflow
+//! (`declare_gap`). While a hold is live, retention certifies no gap at or
+//! above its floor.
+//!
+//! An export leaves one hold, named by the manifest digest, for followers not
+//! seen yet; pulls never change it. Each follower gets its own hold with its
+//! first pull: from the export's hold, or, starting from version 0, on its
+//! own. A follower's hold is extended only while its position advances and is
+//! removed when it reaches the head. Holds are durable (the source restarts
+//! between export and catch-up), expire on their own, and are given up when
+//! they keep more WAL than the byte limit.
+//!
+//! Callers serialise writers: online through the repository's hold mutex,
+//! offline through the maintenance lock.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,6 +26,8 @@ use serde::{Deserialize, Serialize};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{RecordKey, Store};
 
+use super::follower::SeedFollower;
+use super::pull::HoldPull;
 use crate::record_blob;
 
 const HOLD_PREFIX: &str = "__meta__/seed_source/hold/";
@@ -24,20 +35,31 @@ const MAX_HOLD_RECORD_BYTES: usize = 4 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeedHold {
-    /// Manifest digest of the seed; the artifact id while the export runs.
+    /// Manifest digest for an export's hold (the artifact id while it runs),
+    /// [`SeedFollower::hold_id`] for a follower's.
     pub id: String,
     /// First source version the replica still needs.
     pub floor: u64,
-    /// Lifetime granted by the export and by every renewal.
+    /// Lifetime granted at creation and by every extension.
     pub ttl_secs: u64,
     pub expires_at_ms: u64,
     /// Set until the export publishes its manifest.
     pub exporting: bool,
+    /// `None` for an export's hold.
+    pub follower: Option<SeedFollower>,
+    /// A follower's hold that expired, was given up or cancelled. It holds
+    /// nothing and is kept so that the follower does not take a new one.
+    pub ended: bool,
 }
 
 impl SeedHold {
     pub const DEFAULT_HOURS: u32 = 72;
     pub const MAX_HOURS: u32 = 720;
+    /// Holds in force per repository. At the bound an export fails and a new
+    /// follower pulls without a hold.
+    pub const MAX_PER_REPO: usize = 64;
+    /// A hold may keep this many times `wal_retention_max_bytes` of WAL.
+    pub const KEPT_BYTES_PER_CAP: u64 = 4;
 
     pub fn new(id: impl Into<String>, floor: u64, ttl_secs: u64, now_ms: u64) -> Self {
         Self {
@@ -46,6 +68,8 @@ impl SeedHold {
             ttl_secs,
             expires_at_ms: now_ms.saturating_add(ttl_secs.saturating_mul(1000)),
             exporting: false,
+            follower: None,
+            ended: false,
         }
     }
 
@@ -63,10 +87,16 @@ impl SeedHold {
     }
 
     pub async fn save(&self, store: &Arc<dyn Store>) -> DbResult<()> {
+        self.put(store).await?;
+        store.flush().await
+    }
+
+    /// Unflushed: for updates a crash may lose without releasing anything.
+    async fn put(&self, store: &Arc<dyn Store>) -> DbResult<()> {
         let bytes = record_blob::encode(self)
             .map_err(|error| DbError::Codec(format!("seed hold: {error}")))?;
         store.set(key(&self.id), Bytes::from(bytes)).await?;
-        store.flush().await
+        Ok(())
     }
 
     pub async fn load(store: &Arc<dyn Store>, id: &str) -> DbResult<Option<Self>> {
@@ -77,7 +107,7 @@ impl SeedHold {
         }
     }
 
-    /// `true` when a hold with this id existed.
+    /// Remove the record; `true` when one existed.
     pub async fn release(store: &Arc<dyn Store>, id: &str) -> DbResult<bool> {
         let existed = store.remove(key(id)).await?;
         if existed {
@@ -86,7 +116,7 @@ impl SeedHold {
         Ok(existed)
     }
 
-    /// Every stored hold, expired ones included.
+    /// Every stored record, expired and ended ones included.
     pub async fn list(store: &Arc<dyn Store>) -> DbResult<Vec<Self>> {
         let mut stream = store.scan_prefix_stream(Bytes::from_static(HOLD_PREFIX.as_bytes()), 64);
         let mut holds = Vec::new();
@@ -98,52 +128,170 @@ impl SeedHold {
         Ok(holds)
     }
 
-    /// Lowest floor among the live holds; expired ones are removed.
-    pub async fn live_floor(store: &Arc<dyn Store>, now_ms: u64) -> DbResult<Option<u64>> {
-        let mut floor: Option<u64> = None;
+    /// The holds in force, after retiring those whose time is over.
+    pub async fn sweep(store: &Arc<dyn Store>, now_ms: u64) -> DbResult<Vec<Self>> {
+        let mut active = Vec::new();
         for hold in Self::list(store).await? {
-            if hold.is_live(now_ms) {
-                floor = Some(floor.map_or(hold.floor, |lowest| lowest.min(hold.floor)));
-            } else if Self::release(store, &hold.id).await? {
-                log::warn!(
-                    "seed hold {} expired; the source no longer keeps versions from {} \
-                     for that replica",
-                    hold.id,
-                    hold.floor
-                );
+            match (hold.is_live(now_ms), hold.ended) {
+                (true, false) => active.push(hold),
+                (true, true) => {}
+                (false, true) => {
+                    Self::release(store, &hold.id).await?;
+                }
+                (false, false) => {
+                    hold.log_expired();
+                    hold.end(store, now_ms).await?;
+                }
             }
         }
+        Ok(active)
+    }
+
+    /// Lowest floor among the holds in force.
+    pub async fn live_floor(store: &Arc<dyn Store>, now_ms: u64) -> DbResult<Option<u64>> {
+        let (floor, _) = Self::floor_within(store, now_ms, u64::MAX, |_| 0).await?;
         Ok(floor)
     }
 
-    /// A pull from `from_version` by the replica that owns hold `id`, against a
-    /// source whose settled head is `head`. Unknown ids are ignored.
-    pub async fn renew(
+    /// [`Self::live_floor`] after giving up every hold that keeps more than
+    /// `limit` bytes; `kept(floor)` measures them. Also returns how many were
+    /// given up.
+    pub async fn floor_within(
         store: &Arc<dyn Store>,
-        id: &str,
-        from_version: u64,
-        head: u64,
         now_ms: u64,
-    ) -> DbResult<()> {
-        let Some(mut hold) = Self::load(store, id).await? else {
-            return Ok(());
-        };
-        if !hold.is_live(now_ms) {
-            Self::release(store, id).await?;
-            log::warn!("seed hold {id} expired before the replica renewed it");
-        } else if from_version > head {
-            Self::release(store, id).await?;
-            log::info!("seed hold {id} released: the replica reached version {head}");
-        } else {
-            let lifetime_ms = hold.ttl_secs.saturating_mul(1000);
-            // One durable write per 1/16 of the lifetime, not one per pull.
-            if hold.expires_at_ms - now_ms < lifetime_ms - lifetime_ms / 16 {
-                hold.floor = hold.floor.max(from_version);
-                hold.expires_at_ms = now_ms.saturating_add(lifetime_ms);
-                hold.save(store).await?;
+        limit: u64,
+        kept: impl Fn(u64) -> u64,
+    ) -> DbResult<(Option<u64>, u64)> {
+        let mut floor: Option<u64> = None;
+        let mut given_up = 0;
+        for hold in Self::sweep(store, now_ms).await? {
+            let bytes = kept(hold.floor);
+            if bytes > limit {
+                log::warn!(
+                    "journal hold {} given up: it keeps {bytes} bytes of WAL from version {}, \
+                     over the limit of {limit}",
+                    hold.id,
+                    hold.floor
+                );
+                hold.end(store, now_ms).await?;
+                given_up += 1;
+            } else {
+                floor = Some(floor.map_or(hold.floor, |lowest| lowest.min(hold.floor)));
             }
         }
-        Ok(())
+        Ok((floor, given_up))
+    }
+
+    /// End hold `id` on an operator's request; `None` if none is in force.
+    pub async fn cancel(store: &Arc<dyn Store>, id: &str, now_ms: u64) -> DbResult<Option<Self>> {
+        let Some(hold) = Self::load(store, id).await? else {
+            return Ok(None);
+        };
+        if hold.ended || !hold.is_live(now_ms) {
+            return Ok(None);
+        }
+        hold.clone().end(store, now_ms).await?;
+        Ok(Some(hold))
+    }
+
+    /// Apply one pull to the follower's own hold. No other hold changes.
+    pub async fn track(store: &Arc<dyn Store>, pull: &HoldPull<'_>) -> DbResult<()> {
+        let now_ms = pull.now_ms;
+        let id = pull.follower.hold_id();
+        if let Some(mut hold) = Self::load(store, &id).await? {
+            if pull.from_version > pull.head {
+                Self::release(store, &id).await?;
+                log::info!(
+                    "journal hold {id} released: the replica reached version {}",
+                    pull.head
+                );
+                return Ok(());
+            }
+            let lifetime_ms = hold.ttl_secs.saturating_mul(1000);
+            // One durable expiry write per 1/16 of the lifetime, not one per pull.
+            let due = hold.expires_at_ms.saturating_sub(now_ms) < lifetime_ms - lifetime_ms / 16;
+            if hold.is_live(now_ms) {
+                if hold.ended {
+                    // Stays ended for as long as the follower keeps pulling.
+                    if due {
+                        hold.expires_at_ms = now_ms.saturating_add(lifetime_ms);
+                        hold.save(store).await?;
+                    }
+                } else if pull.from_version > hold.floor {
+                    hold.floor = pull.from_version;
+                    if due {
+                        hold.expires_at_ms = now_ms.saturating_add(lifetime_ms);
+                        hold.save(store).await?;
+                    } else {
+                        hold.put(store).await?;
+                    }
+                }
+                return Ok(());
+            }
+            if !hold.ended {
+                hold.log_expired();
+                return hold.end(store, now_ms).await;
+            }
+            Self::release(store, &id).await?;
+        }
+        Self::take(store, pull, id).await
+    }
+
+    /// A follower's first hold, if this pull is the start of a first load.
+    async fn take(store: &Arc<dyn Store>, pull: &HoldPull<'_>, id: String) -> DbResult<()> {
+        let gone = pull
+            .gap_through
+            .is_some_and(|through| through >= pull.from_version);
+        if pull.from_version > pull.head || gone {
+            return Ok(());
+        }
+        let exported = match pull.seed_digest {
+            Some(digest) => Self::load(store, digest).await?.filter(|hold| {
+                hold.follower.is_none()
+                    && hold.is_live(pull.now_ms)
+                    && pull.from_version <= hold.floor
+            }),
+            None => None,
+        };
+        let ttl_secs = match exported {
+            Some(hold) => hold.ttl_secs,
+            // From version 0, without a seed; an ad-hoc pull names no follower.
+            None if pull.from_version <= 1 && !pull.follower.follower_id.is_empty() => {
+                u64::from(Self::DEFAULT_HOURS) * 3600
+            }
+            None => return Ok(()),
+        };
+        if Self::sweep(store, pull.now_ms).await?.len() >= Self::MAX_PER_REPO {
+            log::warn!(
+                "journal hold {id} refused: the repository already has {} holds; \
+                 cancel one to hold the journal for this follower",
+                Self::MAX_PER_REPO
+            );
+            return Ok(());
+        }
+        let mut hold = Self::new(id, pull.from_version, ttl_secs, pull.now_ms);
+        hold.follower = Some(pull.follower.clone());
+        hold.save(store).await
+    }
+
+    /// An export's hold is removed; a follower's stays as ended.
+    async fn end(mut self, store: &Arc<dyn Store>, now_ms: u64) -> DbResult<()> {
+        if self.follower.is_none() {
+            Self::release(store, &self.id).await?;
+            return Ok(());
+        }
+        self.ended = true;
+        self.expires_at_ms = now_ms.saturating_add(self.ttl_secs.saturating_mul(1000));
+        self.save(store).await
+    }
+
+    fn log_expired(&self) {
+        log::warn!(
+            "journal hold {} expired without progress; the source no longer keeps versions \
+             from {} for it",
+            self.id,
+            self.floor
+        );
     }
 }
 

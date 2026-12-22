@@ -63,7 +63,12 @@ const ADMIN_MEMBERS: Readonly<Record<string, readonly (readonly string[])[]>> = 
   alter_subscription: [['altered_subscription']],
   set_retention: [['set_retention', 'repo', 'ok']],
   purge_history: [['purge_history', 'repo', 'purged']],
+  list_journal_holds: [['repo', 'journal_holds']],
+  cancel_journal_hold: [['cancel_journal_hold', 'repo', 'ok']],
 };
+
+/** The members of one row of `list_journal_holds`, itself a nameless array. */
+const HOLD_MEMBERS = ['id', 'account', 'follower_id', 'node_id', 'floor', 'expires_in_secs'] as const;
 
 const LIST_MEMBERS: Readonly<Record<string, readonly string[]>> = {
   databases: ['databases'],
@@ -90,7 +95,12 @@ export function adminRecord(op: string, request: Rec, values: readonly unknown[]
     if (op !== 'list' && ADMIN_MEMBERS[op] === undefined) return undefined;
     throw new ShamirDbError('decode', `admin reply of "${op}" has an unexpected arity ${values.length}`);
   }
-  return Object.fromEntries(members.map((member, i) => [member, values[i]]));
+  const named = Object.fromEntries(members.map((member, i) => [member, values[i]]));
+  if (op === 'list_journal_holds') {
+    named['journal_holds'] = (named['journal_holds'] as unknown[][])
+      .map((row) => Object.fromEntries(HOLD_MEMBERS.map((member, i) => [member, row[i]])));
+  }
+  return named;
 }
 
 const DIRECTORY_REPLY = 26;

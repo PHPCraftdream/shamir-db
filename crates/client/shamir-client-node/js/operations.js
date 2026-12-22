@@ -183,6 +183,20 @@ function operations({ native, executorFor, ownError, throwIfError, faultError })
       requireText(repo, 'repo');
       await reply(this, call(this, 'resetShapeStats', db, repo));
     },
+    /** The journal holds of `repo`, kept for replicas' first loads. */
+    async listJournalHolds(db, { repo } = {}) {
+      requireText(repo, 'repo');
+      const { Batch, listJournalHolds } = await loadSdk();
+      const batch = Batch.create('journal_holds').add('holds', listJournalHolds(repo)).build();
+      return (await this.execute(db, batch)).results.holds.records[0].journal_holds;
+    },
+    async cancelJournalHold(db, { repo, id } = {}) {
+      requireText(repo, 'repo');
+      requireText(id, 'id');
+      const { Batch, cancelJournalHold } = await loadSdk();
+      const batch = Batch.create('journal_holds').add('cancel', cancelJournalHold(repo, id)).build();
+      await this.execute(db, batch);
+    },
 
     // ── signing and login keys ────────────────────────────────────────
     /** The signer the destructive builders of `@shamir/client` take. */

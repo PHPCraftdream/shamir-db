@@ -68,6 +68,11 @@ describe.skipIf(!SERVER_AVAILABLE)('e2e operator calls', () => {
     expect((await admin.listShapeStats(db, { repo: 'main' })).rows).toEqual([]);
   });
 
+  it('lists no journal hold without followers and refuses an unknown id', async () => {
+    expect(await admin.listJournalHolds(db, 'main')).toEqual([]);
+    await expect(admin.cancelJournalHold(db, 'main', 'unknown')).rejects.toMatchObject({ code: 'not_found' });
+  });
+
   it('cancellation of unknown work is already finished', async () => {
     expect(await admin.cancelRequest(db, 2n ** 62n)).toBe('already_finished');
     expect(await admin.cancelTx(db, 2n ** 62n)).toBe('already_finished');

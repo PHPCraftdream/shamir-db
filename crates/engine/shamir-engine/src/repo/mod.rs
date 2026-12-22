@@ -43,7 +43,7 @@ pub use shamir_engine_repo::durability_policy::{
 };
 pub use shamir_engine_repo::BoundedJournalRead;
 pub(crate) use shamir_engine_repo::DurabilityHandle;
-pub use shamir_engine_repo::SeedHold;
+pub use shamir_engine_repo::{HoldPull, SeedFollower, SeedHold};
 pub use version_provider::repo_token;
 pub use version_provider::{from_mvcc_retention, to_mvcc_retention};
 

@@ -20,8 +20,9 @@
 //! arms a shared per-repository visibility wake before the final re-read, then
 //! waits for that wake, a coarse fallback, or the unchanged deadline. A bounded
 //! completion-lag burst and minimum dwell limit wake-driven retries. This is
-//! **not** a subscription — the leader holds no per-follower state, takes no
-//! locks, and never blocks writers. The wait is bounded by `~wait_ms`.
+//! **not** a subscription — the only per-follower state is the follower's
+//! journal hold, and writers are never blocked. The wait is bounded by
+//! `~wait_ms`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,9 +48,10 @@ tokio::task_local! {
 
 use shamir_connect::server::session::Session;
 use shamir_db::access::{Action, ResourcePath};
+use shamir_db::engine::repo::SeedFollower;
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::{
-    seed_hold_of, ReplRepoInfo, ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER,
+    follower_of, seed_hold_of, ReplRepoInfo, ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER,
     REPL_CAP_IDENTITY_FENCE,
 };
 use shamir_query_types::wire::replicated::{
@@ -352,12 +354,21 @@ impl ShamirDbHandler {
                 fault_code: WireFaultCode::Validation,
             };
         }
-        // A seeded follower's first load keeps the journal it still needs
-        // (best-effort: a hold that is not renewed only expires sooner).
-        if let Some(seed_digest) = seed_hold_of(capabilities) {
-            if let Err(error) = instance.renew_seed_hold(seed_digest, from_version).await {
-                tracing::warn!("replication: seed hold renewal for {db}/{repo} failed: {error}");
-            }
+        // A follower's first load keeps the journal it still needs in its own
+        // hold, bound to the authenticated account (best-effort: a hold that
+        // is not extended only expires sooner).
+        let (follower_id, node_id) = follower_of(capabilities).unwrap_or_default();
+        let follower = SeedFollower {
+            user_id: session.user_id,
+            user: session.username.clone(),
+            follower_id: follower_id.to_owned(),
+            node_id: node_id.to_owned(),
+        };
+        let tracked = instance
+            .track_journal_hold(&follower, seed_hold_of(capabilities), from_version)
+            .await;
+        if let Err(error) = tracked {
+            tracing::warn!("replication: journal hold for {db}/{repo} failed: {error}");
         }
         // Clamp limit to a non-zero floor so the journal read always has
         // room to return at least one event. A `limit == 0` request is

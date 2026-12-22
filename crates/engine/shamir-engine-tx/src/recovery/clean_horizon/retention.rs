@@ -7,8 +7,8 @@ use crate::tx::commit::core::RepoCore;
 pub enum RetentionAction {
     NoOverflow,
     Refused,
-    /// Over the cap, but a replica's first load holds the range: no gap is
-    /// certified for it and writes are not refused.
+    /// Over the cap, but a journal hold keeps the range: no gap is certified
+    /// for it and writes are not refused.
     Held,
 }
 
@@ -54,8 +54,19 @@ pub async fn enforce_retention(repo: &RepoCore, safe_ceiling: u64) -> DbResult<R
             return Ok(RetentionAction::Refused);
         }
     };
-    let held_floor = match SeedHold::live_floor(&info, SeedHold::now_ms()).await {
-        Ok(floor) => floor,
+    // Held until the gap is certified: a hold taken in between would name
+    // versions about to be certified away.
+    let holds = repo.durability_handle().seed_hold_mutex.lock().await;
+    let kept_limit = cap.saturating_mul(SeedHold::KEPT_BYTES_PER_CAP);
+    let held_floor = SeedHold::floor_within(&info, SeedHold::now_ms(), kept_limit, |floor| {
+        group.sealed_bytes_between(floor, reachable)
+    })
+    .await;
+    let held_floor = match held_floor {
+        Ok((floor, given_up)) => {
+            gate.record_holds_given_up(given_up);
+            floor
+        }
         Err(error) => {
             log::warn!("clean_horizon: seed holds unreadable; refusing eviction: {error}");
             gate.record_refusal();
@@ -86,6 +97,7 @@ pub async fn enforce_retention(repo: &RepoCore, safe_ceiling: u64) -> DbResult<R
         }
         gate.record_declare_gap();
     }
+    drop(holds);
     // A previous pass may already have certified this range but retained its
     // segments for a live pin. Retry unlink even without a new certification.
     let delete_through = last.min(feed.clean_horizon());

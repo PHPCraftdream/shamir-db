@@ -1,19 +1,82 @@
-//! Admin handlers: SetRetention, PurgeHistory, ChangesSince.
+//! Admin handlers: SetRetention, PurgeHistory, ChangesSince, and the journal
+//! holds that keep WAL retention off a replica's first load.
 
-use crate::access::{Action, ResourcePath};
+use crate::access::{Action, Actor, ResourcePath};
+use crate::engine::repo::{RepoInstance, SeedFollower, SeedHold};
 use crate::query::batch::{BatchError, BatchOp};
 use crate::query::read::{QueryRecord, QueryResult};
 use crate::types::value::QueryValue;
 use shamir_query_types::admin::types::ChangeOpKind;
-use shamir_query_types::admin::ChangesSinceResponse;
+use shamir_query_types::admin::{CancelJournalHoldOp, ChangesSinceResponse, ListJournalHoldsOp};
 use shamir_tx::changefeed::{ChangeOp, ChangelogEvent, RecordChange};
 use shamir_types::mpack;
 
 use super::admin_dispatch::ShamirAdminExecutor;
-use super::helpers::{admin_result, apply_table_retention, resolve_table_mvcc};
+use super::helpers::{admin_result, apply_table_retention, db_error_to_batch, resolve_table_mvcc};
 use super::scope_pin::NameHeld;
 
 impl ShamirAdminExecutor {
+    /// `list_journal_holds`. One record: the repository and one row per hold,
+    /// `[id, account, follower_id, node_id, floor, expires_in_secs]`, with
+    /// nils for an export's hold.
+    pub(super) async fn handle_list_journal_holds(
+        &self,
+        op: &ListJournalHoldsOp,
+    ) -> Result<QueryResult, BatchError> {
+        let instance = self.journal_hold_repo(&op.list_journal_holds)?;
+        let holds = instance.journal_holds().await.map_err(db_error_to_batch)?;
+        let now_ms = SeedHold::now_ms();
+        let rows = holds
+            .iter()
+            .map(|hold| journal_hold_row(hold, now_ms))
+            .collect();
+        admin_result(mpack!({
+            "repo": @(QueryValue::Str(op.list_journal_holds.clone())),
+            "journal_holds": @(QueryValue::List(rows)),
+        }))
+    }
+
+    /// `cancel_journal_hold`, reported to the audit observer.
+    pub(super) async fn handle_cancel_journal_hold(
+        &self,
+        op: &CancelJournalHoldOp,
+    ) -> Result<QueryResult, BatchError> {
+        let instance = self.journal_hold_repo(&op.repo)?;
+        let hold = instance
+            .cancel_journal_hold(&op.cancel_journal_hold)
+            .await
+            .map_err(db_error_to_batch)?
+            .ok_or_else(|| BatchError::QueryError {
+                alias: String::new(),
+                message: "no journal hold in force has this id".to_string(),
+                code: Some("not_found".to_string()),
+            })?;
+        if let Some(observer) = &self.repo_admin_observer {
+            observer.journal_hold_cancelled(&self.db_name, &op.repo, &hold);
+        }
+        admin_result(mpack!({
+            "cancel_journal_hold": @(QueryValue::Str(hold.id)),
+            "repo": @(QueryValue::Str(op.repo.clone())),
+            "ok": true,
+        }))
+    }
+
+    /// The repository of a journal-hold request; superuser only.
+    fn journal_hold_repo(&self, repo: &str) -> Result<RepoInstance, BatchError> {
+        if !matches!(self.actor, Actor::System | Actor::Admin(_)) {
+            return Err(BatchError::QueryError {
+                alias: String::new(),
+                message: "journal holds require administrator authority".to_string(),
+                code: Some("access_denied".to_string()),
+            });
+        }
+        self.live_repo(repo).ok_or_else(|| BatchError::QueryError {
+            alias: String::new(),
+            message: format!("unknown repository '{repo}'"),
+            code: Some("unknown_repo".to_string()),
+        })
+    }
+
     // T3: change a live table's history-retention policy on the fly.
     pub(super) async fn handle_set_retention(
         &self,
@@ -286,4 +349,20 @@ fn change_from_source(
         },
         value: change.value.as_ref().map(|value| value.to_vec()),
     }
+}
+
+fn journal_hold_row(hold: &SeedHold, now_ms: u64) -> QueryValue {
+    let follower = |field: fn(&SeedFollower) -> &str| {
+        hold.follower.as_ref().map_or(QueryValue::Null, |follower| {
+            QueryValue::Str(field(follower).to_owned())
+        })
+    };
+    QueryValue::List(vec![
+        QueryValue::Str(hold.id.clone()),
+        follower(|f| &f.user),
+        follower(|f| &f.follower_id),
+        follower(|f| &f.node_id),
+        QueryValue::from(hold.floor),
+        QueryValue::from(hold.expires_at_ms.saturating_sub(now_ms) / 1000),
+    ])
 }

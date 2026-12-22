@@ -130,7 +130,9 @@ impl BatchOp {
             | BatchOp::CancelTx(_)
             | BatchOp::CancelCursorAdmin(_)
             | BatchOp::ListShapeStats(_)
-            | BatchOp::ResetShapeStats(_) => return None,
+            | BatchOp::ResetShapeStats(_)
+            | BatchOp::ListJournalHolds(_)
+            | BatchOp::CancelJournalHold(_) => return None,
         };
         let tref = self.table_ref()?;
         Some((
@@ -284,6 +286,8 @@ impl BatchOp {
                 | BatchOp::CancelCursorAdmin(_)
                 | BatchOp::ListShapeStats(_)
                 | BatchOp::ResetShapeStats(_)
+                | BatchOp::ListJournalHolds(_)
+                | BatchOp::CancelJournalHold(_)
         )
     }
 
@@ -346,6 +350,9 @@ impl BatchOp {
             // The reset destroys local statistics only, never stored data
             // (audited as an admin op, see the server handler).
             BatchOp::ResetShapeStats(_) => false,
+            // Journal holds are node-local operator state: a follower serving
+            // its own followers cancels their holds itself.
+            BatchOp::ListJournalHolds(_) | BatchOp::CancelJournalHold(_) => false,
             BatchOp::StartBackup(_) => true,
             BatchOp::CancelBackup(_) => true,
             // Application-schema migrations: the read-only status and plan

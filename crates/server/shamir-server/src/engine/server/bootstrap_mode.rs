@@ -116,7 +116,7 @@ pub enum Subcmd {
         #[arg(long, default_value_t = 72, value_parser = clap::value_parser!(u32).range(0..=720))]
         hold_hours: u32,
     },
-    /// List the journal holds of first loads; server stopped.
+    /// List the journal holds of exports and followers; server stopped.
     ReplicationSeedHolds {
         #[arg(long)]
         db: String,

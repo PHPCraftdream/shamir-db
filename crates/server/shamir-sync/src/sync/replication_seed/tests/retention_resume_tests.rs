@@ -52,7 +52,7 @@ use shamir_query_types::{ReplicationServe, RetentionOverflow, WalCommitTier};
 use crate::replication::error::ReplError;
 use crate::replication::follower_loop::test_support::field_scope;
 use crate::replication::in_process::InProcessReplSource;
-use crate::replication::source::ReplSource;
+use crate::replication::source::{PullClaim, ReplSource};
 use crate::replication::supervisor::{ReplSourceFactory, Subscription, SubscriptionSupervisor};
 use crate::replication_seed::exporter::export_open;
 use crate::replication_seed::{install_with, Manifest};
@@ -240,23 +240,24 @@ impl ReplSource for ProgressSource {
         limit: u32,
         wait_ms: Option<u32>,
     ) -> Result<ReplResponse, ReplError> {
-        self.pull_seeded(db, repo, from_version, limit, wait_ms, None)
+        let claim = PullClaim::default();
+        self.pull_as(db, repo, from_version, limit, wait_ms, claim)
             .await
     }
 
-    async fn pull_seeded(
+    async fn pull_as(
         &self,
         db: &str,
         repo: &str,
         from_version: u64,
         limit: u32,
         wait_ms: Option<u32>,
-        seed_hold: Option<&str>,
+        claim: PullClaim<'_>,
     ) -> Result<ReplResponse, ReplError> {
         self.progress.record(from_version);
         let limit = limit.min(PULL_EVENTS);
         self.inner
-            .pull_seeded(db, repo, from_version, limit, wait_ms, seed_hold)
+            .pull_as(db, repo, from_version, limit, wait_ms, claim)
             .await
     }
 }
@@ -642,15 +643,23 @@ async fn resume_phase(source_root: &Path, follower_root: &Path, phase: &InstallP
         phase.bulk_rows
     );
 
-    // The pull from above the head ends the first load: the hold is released.
+    // The pull from above the head ends the first load: the follower's hold is
+    // released. The export's stays for followers not seen yet.
     wait_for_pull_beyond(&progress, source_version).await;
     tokio::time::timeout(Duration::from_secs(30), async {
-        while !source_holds(&source).await.is_empty() {
+        while source_holds(&source)
+            .await
+            .iter()
+            .any(|hold| hold.follower.is_some())
+        {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("the hold must be released once the replica reaches the head");
+    .expect("the follower's hold must be released once it reaches the head");
+    let holds = source_holds(&source).await;
+    assert_eq!(holds.len(), 1, "{holds:?}");
+    assert_eq!(holds[0].id, receipt.artifact_digest);
 
     // Stop and join the supervisor before the test exits.
     supervisor.begin_stop();

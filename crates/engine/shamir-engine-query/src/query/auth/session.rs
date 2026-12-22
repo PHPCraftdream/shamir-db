@@ -609,6 +609,8 @@ impl SessionPermissions {
             // read-only and the reset is a handler-authorized local wipe.
             BatchOp::ListShapeStats(_) => (Action::Read, Resource::Global),
             BatchOp::ResetShapeStats(_) => (Action::Alter, Resource::Global),
+            BatchOp::ListJournalHolds(_) => (Action::Read, Resource::Global),
+            BatchOp::CancelJournalHold(_) => (Action::Alter, Resource::Global),
 
             // Online export job — same split as the backup arms: the export
             // job mutates server-side job state (gate held, temp file under

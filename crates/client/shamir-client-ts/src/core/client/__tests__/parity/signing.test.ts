@@ -97,7 +97,7 @@ describe('public surface', () => {
     for (const name of [
       'cancelRequest', 'cancelTx', 'cancelCursorAdmin', 'listShapeStats', 'resetShapeStats',
       'startBackup', 'backupStatus', 'cancelBackup', 'startExport', 'exportStatus', 'cancelExport',
-      'operatorStatus', 'getRecord', 'replHello', 'replPull',
+      'operatorStatus', 'getRecord', 'replHello', 'replPull', 'listJournalHolds', 'cancelJournalHold',
     ] as const) {
       expect(typeof publicEntry[name], name).toBe('function');
     }

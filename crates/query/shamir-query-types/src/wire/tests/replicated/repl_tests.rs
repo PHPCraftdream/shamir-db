@@ -7,7 +7,10 @@
 
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::db_message::{DbRequest, DbResponse};
-use crate::wire::repl::{seed_hold_of, REPL_CAP_IDENTITY_FENCE, REPL_CAP_SEED_HOLD_PREFIX};
+use crate::wire::repl::{
+    follower_of, seed_hold_of, REPL_CAP_FOLLOWER_PREFIX, REPL_CAP_IDENTITY_FENCE,
+    REPL_CAP_SEED_HOLD_PREFIX,
+};
 use crate::wire::repl::{ReplRepoInfo, ReplRequest, ReplResponse};
 
 fn roundtrip_db_request(req: &DbRequest) -> DbRequest {
@@ -272,4 +275,23 @@ fn seed_hold_capability_names_only_a_manifest_digest() {
     assert_eq!(seed_hold_of(Some(&capabilities[..1])), None);
     let short = vec![format!("{REPL_CAP_SEED_HOLD_PREFIX}abc")];
     assert_eq!(seed_hold_of(Some(&short)), None);
+}
+
+#[test]
+fn follower_capability_names_a_hex_id_and_a_printable_node() {
+    assert_eq!(REPL_CAP_FOLLOWER_PREFIX, "follower:");
+    let named = |value: &str| vec![format!("{REPL_CAP_FOLLOWER_PREFIX}{value}")];
+    let parsed = named("0af3@node-1");
+    assert_eq!(follower_of(Some(&parsed)), Some(("0af3", "node-1")));
+    let unprintable = named("0af3@node\n1");
+    assert_eq!(follower_of(Some(&unprintable)), Some(("0af3", "")));
+    for refused in [
+        "0af3",
+        "@node",
+        "xyz@node",
+        &format!("{}@n", "a".repeat(65)),
+    ] {
+        assert_eq!(follower_of(Some(&named(refused))), None, "{refused}");
+    }
+    assert_eq!(follower_of(None), None);
 }

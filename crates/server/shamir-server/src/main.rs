@@ -493,7 +493,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
         }
         Some(Subcmd::ReplicationSeedHolds { db, repo, release }) => {
             let holds = on_heap(|| {
-                shamir_server::replication_seed::seed_holds(
+                shamir_server::offline_access::journal_holds(
                     &config.data_dir,
                     &db,
                     &repo,
@@ -503,8 +503,12 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             .await?;
             let now = shamir_db::engine::repo::SeedHold::now_ms();
             for hold in &holds {
+                let owner = hold.follower.as_ref().map_or_else(
+                    || "export".to_owned(),
+                    |follower| format!("follower {:?} of {:?}", follower.node_id, follower.user),
+                );
                 println!(
-                    "hold {}: from version {}, expires in {} s",
+                    "hold {}: {owner}, from version {}, expires in {} s",
                     hold.id,
                     hold.floor,
                     hold.expires_at_ms.saturating_sub(now) / 1000

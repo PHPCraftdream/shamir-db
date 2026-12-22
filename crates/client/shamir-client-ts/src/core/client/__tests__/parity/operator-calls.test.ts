@@ -66,6 +66,38 @@ describe('shape statistics', () => {
   });
 });
 
+describe('journal holds', () => {
+  it('names the positional rows of a repository', async () => {
+    const s = await session();
+    const pending = s.client.listJournalHolds('app', 'main');
+    expect(soleOp(await request(s))).toMatchObject({ variant: 'list_journal_holds', list_journal_holds: 'main' });
+    reply(s, batchReply({
+      rowKind: 'result',
+      value: [
+        'main',
+        [['digest', null, null, null, 11, 60], ['f:01:ab', 'replicator', 'ab', 'node-1', 2n ** 60n, 0]],
+      ],
+    }));
+    expect(await pending).toEqual([
+      { id: 'digest', account: null, follower_id: null, node_id: null, floor: 11, expires_in_secs: 60 },
+      {
+        id: 'f:01:ab', account: 'replicator', follower_id: 'ab', node_id: 'node-1',
+        floor: 2n ** 60n, expires_in_secs: 0,
+      },
+    ]);
+  });
+
+  it('cancels one by its id', async () => {
+    const s = await session();
+    const pending = s.client.cancelJournalHold('app', 'main', 'digest');
+    expect(soleOp(await request(s))).toMatchObject({
+      variant: 'cancel_journal_hold', cancel_journal_hold: 'digest', repo: 'main',
+    });
+    reply(s, batchReply({ rowKind: 'result', value: ['digest', 'main', true] }));
+    await expect(pending).resolves.toBeUndefined();
+  });
+});
+
 describe('operator status, point read and replication', () => {
   it('operatorStatus returns the snapshot without unset durability members', async () => {
     const s = await session();

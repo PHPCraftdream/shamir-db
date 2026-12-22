@@ -30,6 +30,16 @@ pub use seed::fence::live_schema;
 
 use crate::replication::error::ReplError;
 
+/// What a follower says about itself on a pull, for its journal hold.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PullClaim<'a> {
+    /// Stable id (hex) of the repository the events are applied to.
+    pub follower_id: &'a str,
+    pub node_id: &'a str,
+    /// Manifest digest of the seed the repository was installed from.
+    pub seed_hold: Option<&'a str>,
+}
+
 /// Transport-agnostic source of replication data from a leader.
 ///
 /// Every reply carries `leader_epoch` (REPLICATION §5.2); the loop fences on
@@ -60,19 +70,19 @@ pub trait ReplSource: Send + Sync {
         wait_ms: Option<u32>,
     ) -> Result<ReplResponse, ReplError>;
 
-    /// [`Self::pull`] by a follower whose seed keeps the journal hold
-    /// `seed_hold` on the leader. Transports that reach a leader name it, so
-    /// that the leader renews and finally releases it.
-    async fn pull_seeded(
+    /// [`Self::pull`] by a follower that names itself. Transports that reach
+    /// a leader pass `claim` on, so that the leader keeps the follower's own
+    /// journal hold.
+    async fn pull_as(
         &self,
         db: &str,
         repo: &str,
         from_version: u64,
         limit: u32,
         wait_ms: Option<u32>,
-        seed_hold: Option<&str>,
+        claim: PullClaim<'_>,
     ) -> Result<ReplResponse, ReplError> {
-        let _ = seed_hold;
+        let _ = claim;
         self.pull(db, repo, from_version, limit, wait_ms).await
     }
 }

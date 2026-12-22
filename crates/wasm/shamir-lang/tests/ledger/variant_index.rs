@@ -9,7 +9,7 @@ use shamir_query_types::batch::BatchOp;
 
 /// Number of `BatchOp` variants: the last arm index below plus one. Bump it
 /// together with a new arm; the ledger test pins it against `all_variants()`.
-pub const VARIANT_COUNT: usize = 93;
+pub const VARIANT_COUNT: usize = 95;
 
 /// A unique index per `BatchOp` variant; exhaustive, no wildcard arm.
 pub fn variant_index(op: &BatchOp) -> usize {
@@ -107,5 +107,7 @@ pub fn variant_index(op: &BatchOp) -> usize {
         BatchOp::CancelCursorAdmin(_) => 90,
         BatchOp::ListShapeStats(_) => 91,
         BatchOp::ResetShapeStats(_) => 92,
+        BatchOp::ListJournalHolds(_) => 93,
+        BatchOp::CancelJournalHold(_) => 94,
     }
 }

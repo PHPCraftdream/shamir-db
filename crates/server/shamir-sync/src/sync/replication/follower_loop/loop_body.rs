@@ -18,7 +18,7 @@ use tracing::{debug, info, warn};
 use crate::replication::error::ReplError;
 use crate::replication::source;
 use crate::replication::source::seed::terminal::{clear_stall, note_swallowed_failure};
-use crate::replication::source::{leader_epoch_of, ReplSource};
+use crate::replication::source::{leader_epoch_of, PullClaim, ReplSource};
 
 use super::config::FollowerLoopConfig;
 use super::metrics;
@@ -450,17 +450,36 @@ pub(super) async fn run_follower_loop_internal(
         // Cancellation-aware like the Hello above: nothing was applied yet, so
         // dropping the request is safe and the next start pulls again from the
         // durable bookmark.
+        let pull = async {
+            // Names this follower's journal hold on the leader: the local
+            // repository's lineage survives restarts.
+            let follower_id = repo_instance
+                .repo_identity()
+                .await
+                .map(|identity| hex::encode(identity.lineage_id))
+                .unwrap_or_default();
+            let claim = PullClaim {
+                follower_id: &follower_id,
+                node_id: &node_id,
+                seed_hold: seed_receipt
+                    .as_ref()
+                    .map(|receipt| receipt.artifact_digest.as_str()),
+            };
+            source
+                .pull_as(
+                    &db_name,
+                    &repo,
+                    from_version,
+                    DEFAULT_PULL_LIMIT,
+                    Some(poll_wait_ms),
+                    claim,
+                )
+                .await
+        };
         let pulled = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(()),
-            reply = source.pull_seeded(
-                &db_name,
-                &repo,
-                from_version,
-                DEFAULT_PULL_LIMIT,
-                Some(poll_wait_ms),
-                seed_receipt.as_ref().map(|receipt| receipt.artifact_digest.as_str()),
-            ) => reply,
+            reply = pull => reply,
         };
         let resp = match pulled {
             Ok(r) => r,

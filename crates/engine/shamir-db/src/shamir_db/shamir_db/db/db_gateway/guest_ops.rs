@@ -100,6 +100,8 @@ fn guest_op_kind(op: &BatchOp) -> Option<&'static str> {
         BatchOp::CancelCursorAdmin(_) => Some("CancelCursorAdmin"),
         BatchOp::ListShapeStats(_) => Some("ListShapeStats"),
         BatchOp::ResetShapeStats(_) => Some("ResetShapeStats"),
+        BatchOp::ListJournalHolds(_) => Some("ListJournalHolds"),
+        BatchOp::CancelJournalHold(_) => Some("CancelJournalHold"),
     }
 }
 

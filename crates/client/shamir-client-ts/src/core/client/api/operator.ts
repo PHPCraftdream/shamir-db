@@ -1,6 +1,7 @@
 /**
  * The operator calls of a session: cancellation, shape statistics, operator
- * status, point read, replication pull, online backup and logical export.
+ * status, point read, replication pull, journal holds, online backup and
+ * logical export.
  *
  * PLATFORM-AGNOSTIC.
  */
@@ -8,9 +9,10 @@
 import { CURRENT_QUERY_LANG_VERSION } from '../../protocol/scram.js';
 import { Batch } from '../../builders/write/batch.js';
 import { getRecord as getRecordRequest, operatorStatus as statusRequest } from '../../builders/admin/admin.js';
+import { cancelJournalHold, listJournalHolds } from '../../builders/stream/replication.js';
 import type { BatchOpInput, BatchResponse } from '../../types/write/batch.js';
 import type { WireValue } from '../../types/write/write.js';
-import type { ReplRequest, ReplResponse } from '../../types/stream/replication.js';
+import type { JournalHold, ReplRequest, ReplResponse } from '../../types/stream/replication.js';
 import type {
   BackupStatusReceipt,
   CancelBackupReceipt,
@@ -119,4 +121,12 @@ export async function getRecord(
 export async function repl(send: Send, request: ReplRequest): Promise<ReplResponse> {
   const { kind: _kind, ...response } = expectKind(await send({ op: 'repl', ...request }), 'repl');
   return response as unknown as ReplResponse;
+}
+
+export async function listHolds(send: Send, db: string, repo: string): Promise<JournalHold[]> {
+  return (await receipt(send, db, listJournalHolds(repo)))['journal_holds'] as JournalHold[];
+}
+
+export async function cancelHold(send: Send, db: string, repo: string, id: string): Promise<void> {
+  await receipt(send, db, cancelJournalHold(repo, id));
 }

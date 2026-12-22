@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use shamir_db::engine::repo::SeedFollower;
 use shamir_db::ShamirDb;
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::{ReplRepoInfo, ReplResponse};
@@ -53,7 +54,7 @@ async fn pause_before_retry_page() {
     }
 }
 
-use super::source::ReplSource;
+use super::source::{PullClaim, ReplSource};
 use crate::replication::{error::ReplError, LeaderStreamMetrics};
 pub const MAX_PULL_EVENTS: u32 = 1024;
 pub const PULL_MIN_PARK_DWELL: std::time::Duration = std::time::Duration::from_millis(50);
@@ -112,19 +113,28 @@ impl InProcessReplSource {
 
 #[async_trait]
 impl ReplSource for InProcessReplSource {
-    async fn pull_seeded(
+    async fn pull_as(
         &self,
         db: &str,
         repo: &str,
         from_version: u64,
         limit: u32,
         wait_ms: Option<u32>,
-        seed_hold: Option<&str>,
+        claim: PullClaim<'_>,
     ) -> Result<ReplResponse, ReplError> {
-        let instance = self.leader.get_db(db).and_then(|db| db.get_repo(repo));
-        if let (Some(instance), Some(hold)) = (instance, seed_hold) {
-            if let Err(error) = instance.renew_seed_hold(hold, from_version).await {
-                tracing::warn!("replication: seed hold renewal for {db}/{repo} failed: {error}");
+        if let Some(instance) = self.leader.get_db(db).and_then(|db| db.get_repo(repo)) {
+            // No session here: every in-process follower shares one account.
+            let follower = SeedFollower {
+                user_id: [0; 16],
+                user: "in-process".to_owned(),
+                follower_id: claim.follower_id.to_owned(),
+                node_id: claim.node_id.to_owned(),
+            };
+            let tracked = instance
+                .track_journal_hold(&follower, claim.seed_hold, from_version)
+                .await;
+            if let Err(error) = tracked {
+                tracing::warn!("replication: journal hold for {db}/{repo} failed: {error}");
             }
         }
         self.pull(db, repo, from_version, limit, wait_ms).await

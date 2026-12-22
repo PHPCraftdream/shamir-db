@@ -2,13 +2,17 @@
 //! retained history is verified, one entry is chained to its tail, and both
 //! trusted anchors are moved with it.
 
+use std::io;
 use std::path::Path;
 
 use serde::Serialize;
+use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::audit_chain::{AuditChain, AuditChainWriter, AuditError};
+use shamir_db::engine::repo::SeedHold;
 use zeroize::Zeroizing;
 
 use crate::audit_appender::AuditRecoveryError;
+use crate::replication_seed::{seed_holds, SeedError};
 use crate::server_meta::{open_existing, MetaError, ServerMetaStore};
 
 /// Why the server's audit log could not take an entry.
@@ -99,4 +103,63 @@ impl OfflineAudit {
         self.meta.store_audit_checkpoint(next_seq, prev_hmac)?;
         Ok(())
     }
+}
+
+#[derive(Serialize)]
+struct HoldCancelDetails<'a> {
+    db: &'a str,
+    repo: &'a str,
+    hold: &'a str,
+    floor: u64,
+}
+
+/// `replication-seed-holds`: the journal holds in force in a stopped source,
+/// after cancelling `release` with its audit entries.
+pub async fn journal_holds(
+    data_dir: &Path,
+    db: &str,
+    repo: &str,
+    release: Option<&str>,
+) -> Result<Vec<SeedHold>, SeedError> {
+    let mut audit = None;
+    seed_holds(data_dir, db, repo, release, |hold, done| {
+        let now_ns = UnixNanos::try_now()
+            .map_err(|_| SeedError::Io(io::Error::other("system clock unavailable")))?
+            .as_u64();
+        let details = HoldCancelDetails {
+            db,
+            repo,
+            hold: &hold.id,
+            floor: hold.floor,
+        };
+        let account = hold.follower.as_ref().map_or("", |f| f.user.as_str());
+        record_hold_cancel(&mut audit, data_dir, account, &details, done, now_ns)
+            .map_err(|error| SeedError::Io(io::Error::other(error)))
+    })
+    .await
+}
+
+/// The intent before a cancellation, the outcome after it (`done`).
+fn record_hold_cancel(
+    audit: &mut Option<OfflineAudit>,
+    data_dir: &Path,
+    account: &str,
+    details: &HoldCancelDetails<'_>,
+    done: bool,
+    now_ns: u64,
+) -> Result<(), AuditRecordError> {
+    const EVENT: &str = "cancel_journal_hold";
+    if done {
+        if let Some(audit) = audit {
+            audit.append(EVENT, account, details, now_ns)?;
+        }
+        return Ok(());
+    }
+    // Verified before anything changes: a broken history refuses.
+    *audit = OfflineAudit::open_in(data_dir)?;
+    match audit {
+        Some(audit) => audit.intend(EVENT, account, details, now_ns)?,
+        None => tracing::warn!("cancel: no server metadata, no server audit entry"),
+    }
+    Ok(())
 }

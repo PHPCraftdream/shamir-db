@@ -1,10 +1,11 @@
-//! Operator tools: shape statistics, DDL operation status, the change
-//! journal, visibility waits and online engine migration.
+//! Operator tools: shape statistics, journal holds, DDL operation status, the
+//! change journal, visibility waits and online engine migration.
 
 use serde_json::{json, Value};
 use shamir_client::VisibilityWait;
 use shamir_query_builder::ddl;
 use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
+use shamir_query_types::admin::JournalHoldInfo;
 use shamir_types::types::record_id::RecordId;
 
 use super::plan::{routing, Guard, Plan, Refusal, Reply, Work};
@@ -29,6 +30,19 @@ pub(in crate::shell) enum ShapesCli {
     /// Wipe them.
     Reset {
         repo: String,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub(in crate::shell) enum HoldsCli {
+    /// Journal holds of one repository, kept for replicas' first loads.
+    List { repo: String },
+    /// Cancel one, by its listed id.
+    Cancel {
+        repo: String,
+        id: String,
         #[arg(long)]
         yes: bool,
     },
@@ -83,6 +97,13 @@ pub(in crate::shell) enum OperateWork {
     },
     ShapesReset {
         repo: String,
+    },
+    HoldsList {
+        repo: String,
+    },
+    HoldsCancel {
+        repo: String,
+        id: String,
     },
     DdlStatus {
         repo: String,
@@ -158,6 +179,38 @@ impl ShapesCli {
                 let guard = Guard::Destroy { yes, loss };
                 let work = OperateWork::ShapesReset { repo };
                 operate_plan(id, "ResetShapeStats", guard, work)
+            }
+        })
+    }
+}
+
+impl HoldsCli {
+    pub(in crate::shell) fn id(&self) -> &'static str {
+        match self {
+            Self::List { .. } => "holds list",
+            Self::Cancel { .. } => "holds cancel",
+        }
+    }
+
+    pub(in crate::shell) fn plan(self) -> Result<Plan, Refusal> {
+        let id = self.id();
+        Ok(match self {
+            Self::List { repo } => {
+                let work = OperateWork::HoldsList { repo };
+                operate_plan(id, "ListJournalHolds", Guard::Read, work)
+            }
+            Self::Cancel {
+                repo,
+                id: hold,
+                yes,
+            } => {
+                let loss = format!(
+                    "the journal the hold keeps in the repository {repo}; its replica may need \
+                     a new seed"
+                );
+                let guard = Guard::Destroy { yes, loss };
+                let work = OperateWork::HoldsCancel { repo, id: hold };
+                operate_plan(id, "CancelJournalHold", guard, work)
             }
         })
     }
@@ -311,6 +364,19 @@ impl OperateWork {
                     .map_err(request_error)?;
                 Ok(json!({ "ok": true }))
             }
+            Self::HoldsList { repo } => {
+                let holds = sdk
+                    .list_journal_holds(db, &repo)
+                    .await
+                    .map_err(request_error)?;
+                Ok(json!({ "holds": holds.iter().map(hold_row).collect::<Vec<_>>() }))
+            }
+            Self::HoldsCancel { repo, id } => {
+                sdk.cancel_journal_hold(db, &repo, &id)
+                    .await
+                    .map_err(request_error)?;
+                Ok(json!({ "ok": true }))
+            }
             Self::DdlStatus { repo, table, op_id } => {
                 let status = sdk
                     .get_ddl_op_status(db, &repo, &table, &op_id)
@@ -342,4 +408,17 @@ impl OperateWork {
             }
         }
     }
+}
+
+/// One hold; the names come from the server and the follower.
+fn hold_row(hold: &JournalHoldInfo) -> Value {
+    let text = |value: &Option<String>| value.as_deref().map(output::sanitize);
+    json!({
+        "id": output::sanitize(&hold.id),
+        "account": text(&hold.account),
+        "follower_id": text(&hold.follower_id),
+        "node_id": text(&hold.node_id),
+        "floor": hold.floor,
+        "expires_in_secs": hold.expires_in_secs,
+    })
 }

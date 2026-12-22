@@ -161,6 +161,7 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
     assertEq(await admin.cancelRequest(db, 999999), 'already_finished');
     await admin.listShapeStats(db, { repo: 'main', limit: 10 });
     await admin.resetShapeStats(db, { repo: 'main' });
+    assertEq((await admin.listJournalHolds(db, { repo: 'main' })).length, 0);
     assert(admin.serverQueryVersion() > 0, 'advertised query version');
     assertEq(admin.kdfUpgradeRequired(), false);
     assertEq(admin.rotationInProgress(), null);

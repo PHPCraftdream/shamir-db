@@ -545,6 +545,20 @@
     "hex": "815a07"
   },
   {
+    "name": "batch-op-list-journal-holds",
+    "family": "batch",
+    "type": "BatchOp",
+    "kind": "accept",
+    "hex": "815d8100a46d61696e"
+  },
+  {
+    "name": "batch-op-cancel-journal-hold",
+    "family": "batch",
+    "type": "BatchOp",
+    "kind": "accept",
+    "hex": "815e8200a17801a46d61696e"
+  },
+  {
     "name": "query-entry-plain",
     "family": "batch",
     "type": "QueryEntry",

@@ -8,8 +8,8 @@ use super::options::AuthKind;
 use super::security::{KeyCli, PasswordCli, RestCli, RightsCommand};
 use crate::shell::commands::data::{DataCli, TxCli};
 use crate::shell::commands::manage::{
-    DbCli, DdlCli, EngineMigrationCli, FunctionCli, GroupCli, IndexCli, ReplicationCli, RepoCli,
-    RoleCli, SchemaCli, ShapesCli, TableCli, UserCli, ValidatorCli,
+    DbCli, DdlCli, EngineMigrationCli, FunctionCli, GroupCli, HoldsCli, IndexCli, ReplicationCli,
+    RepoCli, RoleCli, SchemaCli, ShapesCli, TableCli, UserCli, ValidatorCli,
 };
 
 /// The command grammar; no free-form tail, so extra argv tokens are usage refusals.
@@ -155,6 +155,11 @@ pub(in crate::shell::parser) enum Command {
     Shapes {
         #[command(subcommand)]
         action: ShapesCli,
+    },
+    /// Journal holds of replicas' first loads.
+    Holds {
+        #[command(subcommand)]
+        action: HoldsCli,
     },
     /// DDL operation status.
     Ddl {
