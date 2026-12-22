@@ -4,7 +4,8 @@
 //! On clean install the user directory is empty, so no client can log in.
 //! [`ensure_superuser`] writes a single SCRAM record (Argon2id-derived
 //! `stored_key` + `server_key` from the supplied password, with the role
-//! `superuser`) iff the directory currently holds no entry for that name.
+//! `superuser`) iff the directory currently holds no entry for that name and
+//! no superuser at all.
 //!
 //! Idempotent: a subsequent boot with the same password is a no-op. A
 //! subsequent boot with a *different* password does **not** rotate the
@@ -79,6 +80,12 @@ pub enum BootstrapOutcome {
     /// The directory already contained an entry for `name`; nothing was
     /// touched.
     AlreadyExists,
+    /// There is no `name`, but the directory already has these superusers;
+    /// nothing was touched. The bootstrap path only creates the first one.
+    SuperuserExists {
+        /// Names of the existing superuser accounts.
+        names: Vec<String>,
+    },
     /// A new entry was created. For [`BootstrapPolicy::RandomToken`] mode
     /// the token was also written to disk; the path is returned.
     Created {
@@ -102,7 +109,7 @@ pub enum BootstrapError {
     Io(#[from] std::io::Error),
 }
 
-/// Make sure a superuser exists in `dir`. See module docs for semantics.
+/// Make sure `dir` has a first superuser. See module docs for semantics.
 ///
 /// `data_dir` is only used in `RandomToken` mode (to place the token
 /// file). The `kdf` params control the Argon2id cost — pass the same
@@ -119,6 +126,10 @@ pub fn ensure_superuser(
     // keys only is hidden from `lookup_by_name`.
     if dir.user_id(name).is_some() {
         return Ok(BootstrapOutcome::AlreadyExists);
+    }
+    let names = dir.superuser_names()?;
+    if !names.is_empty() {
+        return Ok(BootstrapOutcome::SuperuserExists { names });
     }
 
     // Materialise the password — either supplied or generated.

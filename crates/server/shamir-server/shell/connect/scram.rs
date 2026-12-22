@@ -383,8 +383,20 @@ impl KeyConnection {
 /// truncated.
 const MAX_KEY_FILE_BYTES: usize = 4096;
 
-pub(in crate::shell) fn read_credential_file(path: &str) -> Result<CredentialKey, ShellError> {
+/// A file another account can read or change is refused unread, and the
+/// command that repairs it is written to `stderr`.
+pub(in crate::shell) fn read_credential_file(
+    path: &str,
+    stderr: &mut dyn std::io::Write,
+) -> Result<CredentialKey, ShellError> {
     let file = std::fs::File::open(path).map_err(|_| ShellError::InvalidSecret)?;
+    if let Some(repair) = shamir_private_dir::private_file_repair(&file, std::path::Path::new(path))
+        .map_err(|_| ShellError::InvalidSecret)?
+    {
+        // The refusal stands whether or not the hint can be written.
+        let _ = writeln!(stderr, "repair the key file with:\n{repair}");
+        return Err(ShellError::KeyFileExposed);
+    }
     let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_KEY_FILE_BYTES + 1));
     file.take((MAX_KEY_FILE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)

@@ -11,6 +11,7 @@
 use crate::common::time::{ns, UnixNanos};
 use crate::common::types::{limits, BindingMode, TransportKind};
 use crate::server::state::admission::Sid;
+use crate::server::user_record::UserRecord;
 use arc_swap::{ArcSwap, ArcSwapOption};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -177,6 +178,8 @@ pub struct Session {
     /// single atomic `swap(None)` so exactly one caller observes a non-empty
     /// slot — the §12.5 double-submit guard with no TOCTOU window.
     pub pending_changepw_challenge: ArcSwapOption<PendingChangePwChallenge>,
+    /// See [`Self::with_bootstrap_verifier`].
+    bootstrap_verifier: Option<Box<UserRecord>>,
     /// Post-auth request-rate token bucket (task #608, migrated off
     /// `std::sync::Mutex` per #1090). Two independent atomics, not one
     /// struct behind a lock — see [`PostAuthBucket`]'s doc for why this is
@@ -267,6 +270,7 @@ impl Session {
             binding_mode,
             channel_binding_at_auth,
             pending_changepw_challenge: ArcSwapOption::const_empty(),
+            bootstrap_verifier: None,
             post_auth_bucket: PostAuthBucket {
                 micro_tokens: AtomicU64::new(PostAuthBucket::capacity()),
                 last_refill_at_ns: AtomicU64::new(now_ns),
@@ -274,6 +278,20 @@ impl Session {
             session_handle: AtomicU64::new(UNSTAMPED_HANDLE),
             in_flight_requests: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// Marks the session a one-time bootstrap token opened. `verifier` is what
+    /// the token logged in against: in this session `changePassword` proves
+    /// the old password against it, once, to choose the account's first
+    /// password.
+    pub fn with_bootstrap_verifier(mut self, verifier: UserRecord) -> Self {
+        self.bootstrap_verifier = Some(Box::new(verifier));
+        self
+    }
+
+    /// The token's verifier when this session was opened by a bootstrap token.
+    pub fn bootstrap_verifier(&self) -> Option<&UserRecord> {
+        self.bootstrap_verifier.as_deref()
     }
 
     /// Derive the per-session HMAC key from `session_id`. Delegates to

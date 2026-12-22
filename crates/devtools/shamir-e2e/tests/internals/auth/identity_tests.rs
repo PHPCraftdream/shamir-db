@@ -1,58 +1,12 @@
 //! Initial SCRAM identity rejection tests (RV-CLIENT-2D0142DD).
 
-use std::path::PathBuf;
-
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
 use shamir_client::{Client, ConnectOptions, ReconnectOptions, CURRENT_QUERY_LANG_VERSION};
-use shamir_server::config::{
-    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, TlsConfig,
-};
 use shamir_server::server::{BootstrapMode, ServerLauncher};
 
-fn auth_test_config(temp: &TempDir) -> Config {
-    let data_dir: PathBuf = temp.path().to_path_buf();
-    Config {
-        data_dir: data_dir.clone(),
-        logging: LoggingConfig {
-            level: "warn".into(),
-            slow_query_threshold_ms: 0,
-            file: None,
-            flush_interval_ms: 2000,
-        },
-        durability: Default::default(),
-        transactions: Default::default(),
-        kdf_defaults: KdfConfig {
-            memory_kb: 19_456,
-            time: 2,
-            parallelism: 1,
-            argon2_version: 0x13,
-        },
-        argon2_concurrent_max: 4,
-        listeners: vec![ListenerConfig {
-            kind: ListenerKind::Tcp,
-            addr: "127.0.0.1:0".into(),
-            profile: Some(ProfileKind::TlsExporter),
-            path: None,
-            kdf_override: None,
-            browser_origin_allowlist: vec![],
-            authority: None,
-        }],
-        tls: TlsConfig {
-            cert_path: data_dir.join("cert.pem"),
-            key_path: data_dir.join("key.pem"),
-        },
-        security: Default::default(),
-        audit: Default::default(),
-        observability: shamir_server::config::ObservabilityConfig {
-            addr: String::new(),
-            allow_public_metrics: false,
-        },
-        replication: None,
-        backup: None,
-    }
-}
+use super::support::config;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rv_client_2d0142dd_trusted_pin_rejects_substituted_identity() {
@@ -60,7 +14,7 @@ async fn rv_client_2d0142dd_trusted_pin_rejects_substituted_identity() {
     let password = b"correct horse battery staple".to_vec();
     let launcher = ServerLauncher {
         node_mode: Default::default(),
-        config: auth_test_config(&temp),
+        config: config(&temp),
         bootstrap: BootstrapMode::Password {
             username: "admin".into(),
             password: Zeroizing::new(password.clone()),
@@ -91,49 +45,6 @@ async fn rv_client_2d0142dd_trusted_pin_rejects_substituted_identity() {
         "a substituted identity must fail with ServerIdentityChanged"
     );
     handle.shutdown().await;
-}
-
-fn config(temp: &TempDir) -> Config {
-    let data_dir: PathBuf = temp.path().to_path_buf();
-    Config {
-        data_dir: data_dir.clone(),
-        logging: LoggingConfig {
-            level: "warn".into(),
-            slow_query_threshold_ms: 0,
-            file: None,
-            flush_interval_ms: 2000,
-        },
-        durability: Default::default(),
-        transactions: Default::default(),
-        kdf_defaults: KdfConfig {
-            memory_kb: 19_456,
-            time: 2,
-            parallelism: 1,
-            argon2_version: 0x13,
-        },
-        argon2_concurrent_max: 4,
-        listeners: vec![ListenerConfig {
-            kind: ListenerKind::Tcp,
-            addr: "127.0.0.1:0".into(),
-            profile: Some(ProfileKind::TlsExporter),
-            path: None,
-            kdf_override: None,
-            browser_origin_allowlist: vec![],
-            authority: None,
-        }],
-        tls: TlsConfig {
-            cert_path: data_dir.join("cert.pem"),
-            key_path: data_dir.join("key.pem"),
-        },
-        security: Default::default(),
-        audit: Default::default(),
-        observability: shamir_server::config::ObservabilityConfig {
-            addr: String::new(),
-            allow_public_metrics: false,
-        },
-        replication: None,
-        backup: None,
-    }
 }
 
 async fn start() -> (

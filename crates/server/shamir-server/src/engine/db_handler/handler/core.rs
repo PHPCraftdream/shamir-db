@@ -760,6 +760,7 @@ impl ShamirDbHandler {
                 change_password_verify(
                     self.admin.as_ref(),
                     self.session_store.as_ref(),
+                    self.audit.as_ref(),
                     session,
                     secrets.client_proof_old,
                     secrets.new_salt,

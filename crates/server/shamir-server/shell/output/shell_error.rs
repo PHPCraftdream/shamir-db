@@ -127,6 +127,8 @@ pub(crate) enum ShellError {
     PrimaryLoginRequired,
     /// The private key material is invalid.
     InvalidCredential,
+    /// Another account can read or change the `--key-file`.
+    KeyFileExposed,
     /// A private key is accepted only from --key-file or the no-echo
     /// prompt; any other secret source is refused.
     KeySourceRequired,
@@ -197,6 +199,7 @@ impl ShellError {
             ShellError::ObsoleteProfileField(_) => "obsolete_profile_field",
             ShellError::PrimaryLoginRequired => "primary_login_required",
             ShellError::InvalidCredential => "invalid_credential",
+            ShellError::KeyFileExposed => "insecure_key_file",
             ShellError::KeySourceRequired => "key_source_required",
             ShellError::ActiveKeysRequired => "active_keys_required",
             ShellError::PasswordSource => "password_source_required",
@@ -281,6 +284,10 @@ impl ShellError {
             ShellError::ObsoleteProfileField(field) => field.message(),
             ShellError::PrimaryLoginRequired => "the session is no longer valid; log in again",
             ShellError::InvalidCredential => "the private key is invalid",
+            ShellError::KeyFileExposed => {
+                "other users can read or change the key file; it was not used. Restrict it to \
+                 your own account"
+            }
             ShellError::KeySourceRequired => {
                 "a private key is read only from --key-file or the no-echo prompt; an argument \
                  or other secret source is refused"
@@ -503,6 +510,7 @@ impl ShellError {
             | ShellError::ConfirmationRequired
             | ShellError::ObsoleteProfileField(_)
             | ShellError::InvalidCredential
+            | ShellError::KeyFileExposed
             | ShellError::KeySourceRequired
             | ShellError::ActiveKeysRequired
             | ShellError::PasswordSource

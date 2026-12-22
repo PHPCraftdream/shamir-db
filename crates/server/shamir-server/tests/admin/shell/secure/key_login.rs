@@ -5,6 +5,8 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::Cursor;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -15,7 +17,7 @@ use crate::shell::parser::run::run_scripted;
 use crate::shell::terminal::secret::HiddenLineSession;
 use crate::shell::terminal::secret::Terminal;
 
-use super::harness::secure_fixture::run_secret_process;
+use super::harness::secure_fixture::{private_key_file, run_secret_process};
 use super::harness::{
     boot, connect_tls_owned, overwrite_profile, profile_text, ShellFixture, DB_NAME, PROFILE_NAME,
 };
@@ -133,15 +135,45 @@ fn shell_key_login_after_enrollment_serves_requests() {
 
     let ipc_profile = pinned(&fixture, "ipc", &fixture.ipc_addr, None);
     overwrite_profile(&fixture, &format!("{ipc_profile}{kid_line}"));
-    let key_file = fixture.profile_home.path().join("credential.hex");
-    std::fs::write(&key_file, KEY_HEX).expect("write key file");
-    let key_file = key_file.display().to_string();
-    let run = run_secret_process(
-        &fixture,
-        None,
-        None,
-        &[],
-        &["--auth", "key", "--key-file", &key_file, "--", "ping"],
+    let key_file = private_key_file(&fixture, KEY_HEX);
+    let ping = || {
+        run_secret_process(
+            &fixture,
+            None,
+            None,
+            &[],
+            &["--auth", "key", "--key-file", &key_file, "--", "ping"],
+        )
+    };
+    assert_eq!(ping().exit_code, 0, "key login over IPC and a ping");
+
+    fixture.guard.mark("shell: key file readable by others");
+    let repair = expose_to_others(&key_file);
+    let refused = ping();
+    assert_eq!(refused.exit_code, 6, "an exposed key file is refused");
+    assert!(
+        String::from_utf8_lossy(&refused.stdout).contains("insecure_key_file"),
+        "the refusal is typed"
     );
-    assert_eq!(run.exit_code, 0, "key login over IPC and a ping");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains(repair),
+        "the repair command is shown"
+    );
+}
+
+/// Lets another account read `path`; returns the start of the repair command.
+#[cfg(unix)]
+fn expose_to_others(path: &str) -> &'static str {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).expect("widen");
+    "chmod 600 "
+}
+
+#[cfg(windows)]
+fn expose_to_others(path: &str) -> &'static str {
+    let status = std::process::Command::new("icacls")
+        .args([path, "/grant", "*S-1-1-0:R"])
+        .status()
+        .expect("icacls");
+    assert!(status.success(), "icacls grant");
+    "icacls "
 }

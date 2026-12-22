@@ -25,6 +25,10 @@ pub enum AuthKeyAuditAction {
     ChangePasswordKeptKeys,
     /// The password was changed and every active key was revoked.
     ChangePasswordRevokedKeys,
+    /// A bootstrap-token session set the first password; keys kept.
+    SetInitialPasswordKeptKeys,
+    /// A bootstrap-token session set the first password; keys revoked.
+    SetInitialPasswordRevokedKeys,
 }
 
 /// Target account of one audit record.

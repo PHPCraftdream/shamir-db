@@ -374,3 +374,33 @@ async fn rotation_keeps_the_token_session_valid() {
         before.tickets_invalid_before_ns
     );
 }
+
+/// A start under another name must not add a second superuser, whatever the
+/// existing one's login state.
+#[test]
+fn a_directory_with_a_superuser_gets_no_second_one() {
+    let dir = TempDir::new().unwrap();
+    let user_dir = FjallUserDirectory::open(dir.path().join("users.redb")).unwrap();
+    let ensure = |name: &str, policy: BootstrapPolicy<'_>| {
+        ensure_superuser(&user_dir, dir.path(), name, policy, &fast_kdf()).expect("ensure")
+    };
+    ensure("alice", BootstrapPolicy::Password(b"alice-password"));
+    user_dir
+        .quarantine_all_credentials("restore", 1)
+        .expect("quarantine");
+
+    for policy in [
+        BootstrapPolicy::Password(b"other-password"),
+        BootstrapPolicy::RandomToken(None),
+    ] {
+        match ensure(DEFAULT_BOOTSTRAP_NAME, policy) {
+            BootstrapOutcome::SuperuserExists { names } => assert_eq!(names, ["alice"]),
+            other => panic!("expected SuperuserExists, got {other:?}"),
+        }
+    }
+    assert!(user_dir.user_id(DEFAULT_BOOTSTRAP_NAME).is_none());
+    assert!(!dir
+        .path()
+        .join(crate::bootstrap::BOOTSTRAP_TOKEN_FILE)
+        .exists());
+}

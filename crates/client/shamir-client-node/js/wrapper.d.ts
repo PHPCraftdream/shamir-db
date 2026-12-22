@@ -240,6 +240,8 @@ export declare class ShamirClient {
    * this one included: later calls throw `PasswordChangedError`. A wrong old
    * password throws `ShamirDbError` (`access_denied`). The new password needs
    * 12 to 1024 characters, not only whitespace, not one repeated character.
+   * In a session opened with the bootstrap token, `oldPassword` is that token:
+   * the account's first password can be chosen there, once.
    */
   changePassword(
     oldPassword: string,

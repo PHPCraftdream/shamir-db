@@ -3,7 +3,9 @@ use std::sync::Arc;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::limits;
+use shamir_connect::common::types::TransportKind;
 use shamir_connect::server::admin::{ActiveKeys, UserDirectory};
+use shamir_connect::server::audit_chain::AuditChainWriter;
 use shamir_connect::server::changepw::{
     finalize_change_password, start_change_password_challenge,
     verify_change_password_request_with_sid, ChangePwRequest,
@@ -427,6 +429,9 @@ pub(crate) async fn change_password_challenge(
         // Treat as auth failure rather than leaking existence info.
         return crate::db_handler::db_error_response("auth_failed", "user not found");
     };
+    // A bootstrap-token session proves the token as the old password: the
+    // account's own verifier is by now a random value nobody knows.
+    let record = session.bootstrap_verifier().cloned().unwrap_or(record);
 
     let now_ns = match UnixNanos::try_now() {
         Ok(now) => now.as_u64(),
@@ -462,6 +467,9 @@ pub(crate) async fn change_password_challenge(
 /// caller's choice about the login keys, bump `tickets_invalid_before_ns`,
 /// and kill every live session of this user (spec §12.5.3).
 ///
+/// In a session the bootstrap token opened, the old password is that token and
+/// the change is allowed only while the account has no password of its own.
+///
 /// `session_store` is threaded in from `super::handler::ShamirDbHandler`'s
 /// own `Arc<SessionStore>` field (see `ShamirDbHandler::with_session_store`)
 /// — it is only needed here, for the session-kill half of this flow.
@@ -469,6 +477,7 @@ pub(crate) async fn change_password_challenge(
 pub(crate) async fn change_password_verify(
     admin: Option<&AdminGlue>,
     session_store: Option<&Arc<SessionStore>>,
+    audit: Option<&Arc<AuditChainWriter>>,
     session: &Session,
     client_proof_old: Vec<u8>,
     new_salt: Vec<u8>,
@@ -501,6 +510,7 @@ pub(crate) async fn change_password_verify(
     let Some(record) = admin.user_dir.lookup_by_name(&session.username) else {
         return crate::db_handler::db_error_response("auth_failed", "user not found");
     };
+    let record = session.bootstrap_verifier().cloned().unwrap_or(record);
 
     let request = ChangePwRequest {
         client_proof_old: proof_old,
@@ -551,14 +561,30 @@ pub(crate) async fn change_password_verify(
     };
     // One atomic write: the new credentials, the key choice, its audit record
     // and the `tickets_invalid_before_ns` bump.
-    if let Err(e) = admin
-        .user_dir
-        .update_credentials(&session.username, apply, active_keys, now_ns)
-    {
+    let initial = session.bootstrap_verifier().is_some();
+    let written = if initial {
+        admin
+            .user_dir
+            .set_initial_password(&session.username, apply, active_keys, now_ns)
+    } else {
+        admin
+            .user_dir
+            .update_credentials(&session.username, apply, active_keys, now_ns)
+            .map(drop)
+    };
+    if let Err(e) = written {
+        // The only refusal of a well-formed initial set: it was already used.
+        let code = match e {
+            shamir_connect::Error::InvalidInput(_) if initial => "auth_failed",
+            _ => "query",
+        };
         return crate::db_handler::db_error_response(
-            "query",
+            code,
             format!("changePasswordVerify: persist failed: {e}"),
         );
+    }
+    if let (true, Some(audit)) = (initial, audit) {
+        audit_initial_password(audit, session, now_ns);
     }
 
     // Kill every other live session for this user (spec §12.5.3: "Все
@@ -571,6 +597,30 @@ pub(crate) async fn change_password_verify(
     }
 
     DbResponse::ChangePasswordOk
+}
+
+/// Server audit-log entry for the first password of a bootstrap account; the
+/// directory's own audit record was already written with the password.
+fn audit_initial_password(audit: &AuditChainWriter, session: &Session, now_ns: u64) {
+    let transport = match session.transport_kind {
+        TransportKind::Tcp => "tcp",
+        TransportKind::WebSocket => "ws",
+        TransportKind::Unix => "unix",
+    };
+    let mut sid_prefix = [0u8; 8];
+    sid_prefix.copy_from_slice(&session.session_id[..8]);
+    if let Err(error) = audit.append(
+        "bootstrap_password_set",
+        transport,
+        session.username.clone(),
+        "",
+        sid_prefix,
+        "ok",
+        Vec::new(),
+        now_ns,
+    ) {
+        tracing::error!(%error, "audit append rejected the initial password event");
+    }
 }
 
 /// Explicit allowlist of admin/DDL ops exempted from the coarse wire-admin
