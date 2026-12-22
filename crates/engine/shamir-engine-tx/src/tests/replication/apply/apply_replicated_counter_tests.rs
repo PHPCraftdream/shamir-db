@@ -13,6 +13,8 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
 use crate::query::filter::eval_context::FilterContext;
+#[cfg(feature = "fjall")]
+use crate::repo::BoxRepoFactory;
 use crate::repo::{BoxRepo, RepoInstance};
 use crate::table::TableConfig;
 use crate::tx::{apply_replicated_batch, ApplyOutcome, ApplyPolicy, ReplicatedEvent};
@@ -178,4 +180,38 @@ async fn repeated_ops_per_key_use_only_the_last_operation() {
     }
     apply(&repo, &mixed).await;
     count(&repo, "items", 2).await;
+}
+
+#[cfg(feature = "fjall")]
+#[tokio::test]
+async fn follower_count_is_exact_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        RepoInstance::from_factory(
+            "follower".into(),
+            BoxRepoFactory::fjall_raw(dir.path()),
+            vec![TableConfig::new("items")],
+        )
+    };
+    let repo = open().await.unwrap();
+    let puts = vec![
+        change("items", 1, ChangeOp::Put),
+        change("items", 2, ChangeOp::Put),
+    ];
+    apply(&repo, &event(1, puts)).await;
+    let journal = repo.changefeed().await.unwrap();
+    journal.feed.shutdown_and_wait().await.unwrap();
+    drop((journal, repo));
+
+    let mut reopened = open().await;
+    for _ in 0..200 {
+        if reopened.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        reopened = open().await;
+    }
+    let reopened = reopened.unwrap();
+    let table = reopened.get_table("items").await.unwrap();
+    assert_eq!(table.count().await.unwrap(), 2);
 }

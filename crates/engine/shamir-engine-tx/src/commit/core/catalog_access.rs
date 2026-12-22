@@ -391,6 +391,8 @@ impl RepoCore {
         )
         .await?;
         let repo_interner = self.repo_interner().await?;
+        let probe = tbl.clone().with_mvcc_store(Arc::clone(&mvcc));
+        Box::pin(probe.settle_count_at_open()).await;
         // Before the MVCC attach, so a failed or dropped `prepare` leaves no
         // registry entry behind.
         prepare(tbl.clone()).await?;

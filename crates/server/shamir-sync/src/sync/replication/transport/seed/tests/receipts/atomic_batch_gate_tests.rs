@@ -303,7 +303,7 @@ async fn hybrid_destination_is_refused_by_supervisor_without_spinning() {
     let message = field(&row, "status_message").expect("terminal message");
     assert!(
         message.contains("atomic batches")
-            && message.contains("raw in-memory or raw fjall repository"),
+            && message.contains("use an in_memory or fjall repository"),
         "unexpected status_message: {message}"
     );
 
@@ -347,7 +347,7 @@ async fn membuffer_destination_is_refused_up_front() {
     let message = field(&row, "status_message").expect("terminal message");
     assert!(
         message.contains("atomic batches")
-            && message.contains("raw in-memory or raw fjall repository"),
+            && message.contains("use an in_memory or fjall repository"),
         "unexpected status_message: {message}"
     );
 

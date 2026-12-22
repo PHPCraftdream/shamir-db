@@ -37,6 +37,7 @@ fn config(data_dir: &Path, export_root: Option<PathBuf>) -> Config {
         data_dir: data_dir.to_path_buf(),
         durability: Default::default(),
         transactions: Default::default(),
+        read_cache: Default::default(),
         logging: LoggingConfig {
             level: "warn".into(),
             slow_query_threshold_ms: 0,

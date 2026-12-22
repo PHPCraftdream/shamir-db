@@ -91,6 +91,7 @@ fn make_config(data_dir: PathBuf, port: u16) -> Config {
     let mut config = Config {
         durability: Default::default(),
         transactions: Default::default(),
+        read_cache: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),

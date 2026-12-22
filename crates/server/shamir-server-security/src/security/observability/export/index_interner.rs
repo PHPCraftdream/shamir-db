@@ -8,6 +8,8 @@ use shamir_db::engine::repo::instance::support::metrics::{
 };
 use shamir_types::core::interner::{process_interner_budget, ProcessBudgetUsage};
 
+use super::record_read_cache_metrics;
+
 pub(crate) fn register_index_interner_metrics() {
     metrics::describe_gauge!(
         "shamir_index_entries",
@@ -197,8 +199,9 @@ pub(crate) fn record_index_interner_metrics(db: &str, repo: &str, snapshot: &Ind
         .set(snapshot.tables_known as f64);
 }
 
-/// Values are read atomically from the process-global budget at scrape time.
+/// Values are read atomically from the process-global budgets at scrape time.
 pub(crate) fn record_process_budget_metrics() {
+    record_read_cache_metrics();
     record_process_budget_usage(&process_interner_budget().usage());
 }
 

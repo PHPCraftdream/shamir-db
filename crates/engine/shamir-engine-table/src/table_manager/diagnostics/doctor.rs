@@ -39,6 +39,9 @@ pub struct VerifyReport {
     pub records_in_data: u64,
     pub counter_value: u64,
     pub counter_consistent: bool,
+    /// False: `counter_value` is not vouched for (an unclean stop, or a
+    /// directory written by an earlier release); `count` counts the table once.
+    pub counter_exact: bool,
     pub regular_indexes: Vec<IndexHealth>,
     pub unique_indexes: Vec<IndexHealth>,
     pub sorted_indexes: Vec<IndexHealth>,
@@ -89,7 +92,7 @@ pub struct VerifyReport {
 
 impl VerifyReport {
     pub fn is_healthy(&self) -> bool {
-        self.counter_consistent
+        (self.counter_consistent || !self.counter_exact)
             && self.all_indexes_healthy()
             && self.index2_registry_consistency.is_empty()
             && self.cross_family_name_collisions.is_empty()
@@ -199,7 +202,9 @@ impl TableManager {
 
         let start = Instant::now();
 
-        let counter_value = self.count().await? as u64;
+        self.ensure_repo_readable()?;
+        let counter_value = self.counter().get().await?;
+        let counter_exact = self.counter().is_exact().await?;
         let regular_defs: Vec<IndexDefinition> = self.index_manager_ref().iter_indexes().collect();
         let unique_defs: Vec<IndexDefinition> =
             self.index_manager_ref().iter_unique_indexes().collect();
@@ -405,6 +410,7 @@ impl TableManager {
             records_in_data,
             counter_value,
             counter_consistent: counter_value == records_in_data,
+            counter_exact,
             regular_indexes,
             unique_indexes,
             sorted_indexes,
@@ -577,7 +583,8 @@ impl TableManager {
             self.index_manager_ref().iter_unique_indexes().collect();
         let sorted_defs: Vec<SortedIndexDefinition> = self.sorted_indexes().iter_indexes();
 
-        let counter_before = self.count().await? as u64;
+        self.ensure_repo_readable()?;
+        let counter_before = self.counter().get().await?;
 
         // F-3 (#1030): hold `ddl_admission` (via `begin_write_barrier`) for
         // the WHOLE drop -> recreate self-heal sequence below. Pre-fix, these

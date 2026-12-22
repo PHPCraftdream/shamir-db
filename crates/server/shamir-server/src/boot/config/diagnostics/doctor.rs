@@ -58,6 +58,7 @@ struct VerifyReportJson {
     pub records_in_data: u64,
     pub counter_value: u64,
     pub counter_consistent: bool,
+    pub counter_exact: bool,
     pub regular_indexes: Vec<NamedIndexHealth>,
     pub unique_indexes: Vec<NamedIndexHealth>,
     pub sorted_indexes: Vec<NamedIndexHealth>,
@@ -80,6 +81,7 @@ impl VerifyReportJson {
             records_in_data: report.records_in_data,
             counter_value: report.counter_value,
             counter_consistent: report.counter_consistent,
+            counter_exact: report.counter_exact,
             regular_indexes: report.regular_indexes.iter().map(resolve).collect(),
             unique_indexes: report.unique_indexes.iter().map(resolve).collect(),
             sorted_indexes: report.sorted_indexes.iter().map(resolve).collect(),
@@ -382,6 +384,11 @@ pub async fn run(config: &Config, args: &DoctorArgs) -> anyhow::Result<DoctorRep
         }
     }
 
+    // Close cleanly: a drop would make the next start count every table again.
+    if let Err(error) = shamir.flush_all().await {
+        eprintln!("close: {error}");
+    }
+
     // No tables matched. An explicit filter matching nothing is an error
     // (the operator asked for a specific table and got silence); a
     // genuinely empty database with no filter is not.
@@ -495,7 +502,12 @@ fn print_human_report(report: &DoctorReport) {
         );
 
         // Counter consistency.
-        if table_report.verify.counter_consistent {
+        if !table_report.verify.counter_exact {
+            println!(
+                "  - counter: not trusted (stored={}, records={}), counted on first use",
+                table_report.verify.counter_value, table_report.verify.records_in_data
+            );
+        } else if table_report.verify.counter_consistent {
             println!(
                 "  ✓ counter: consistent ({}/{} records)",
                 table_report.verify.counter_value, table_report.verify.records_in_data

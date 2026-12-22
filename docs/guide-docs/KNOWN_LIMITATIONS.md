@@ -673,12 +673,9 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   touching a table with any index (hash, unique, sorted, FTS, functional or
   vector) is rejected before any data or version is applied; the typed
   rejection names the table and index. Index maintenance is a later project.
-  **`COUNT(*)` is maintained best effort:** each table's final operation per
-  key is compared with its current pre-image, data is applied, then the row
-  counter is incremented before the next table. Raw replay and retries after
-  an earlier table succeeded do not double-count. Counter increment failures
-  are logged, not rolled back or repaired by replay; persistence/crash repair
-  and failures after MVCC overlay publication are not atomic with the counter.
+  **`COUNT(*)` on a follower:** each table's final operation per key is
+  compared with its current pre-image, and the new count is written in the same
+  atomic batch as the data. After an unclean stop the table is counted once.
 - **DDL, schema and metadata are not replicated; only transaction data
   writes are.** Create the same databases, repos and tables on the follower
   first; **do not create secondary indexes there**. A missing follower repo
@@ -1066,7 +1063,8 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     has no cross-type comparison arm, so those rows silently vanish from
     later pages. F-17 (#810) closes this properly: each schema rule now
     carries a server-computed `keyset_safe` proof, stamped
-    `table.count().await? == 0` at the exact moment the rule is bound
+    `table.is_proven_empty()` (read from the records, not the counter) at the
+    exact moment the rule is bound
     (persisted in the catalogue; preserved, not recomputed, when an
     unchanged rule is re-declared via upsert-by-path). The keyset gate
     now requires BOTH an accepted `TypeTag` AND `keyset_safe == true`.
@@ -1323,10 +1321,20 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   delayed, so `flush_interval_ms` and `flush_batch_size` cannot be changed
   from their defaults.
 
-- **The read caches have no total bound.** Each cached store of a table holds
-  up to 64 MiB or 100 000 entries by default, so the bound of a server grows
-  with its tables, and an idle cache is not released. Lower `max_bytes` per
-  table where there are many.
+- **The read cache ceiling counts entries, not the cache's own memory.** All
+  read caches share one ceiling (`read_cache.max_bytes`, default 512 MiB),
+  counted as key and value bytes with a floor of `max_bytes / max_entries` per
+  entry; the bookkeeping of the cache is not counted. Under pressure idle
+  caches are emptied first and busy ones give up a share, so a working set
+  larger than the ceiling is read from disk again and again. The posting list
+  caches of indexes and `hybrid` / `in_memory` data are not under it.
+
+- **After an unclean stop the first `count(*)` of a table scans it.** The stored
+  counter is written at a clean shutdown; otherwise it is not trusted, and
+  writes to the table wait while it is counted once. The same holds for a
+  directory written by an earlier release and for a restored online backup.
+  Two concurrent `Snapshot` transactions that delete the same record can still
+  leave the counter one short until the next count or `doctor --apply`.
 
 - **A logical export carries only `ttl_ms` of the buffer configuration.** An
   import leaves `max_bytes` and `max_entries` at their defaults; set them

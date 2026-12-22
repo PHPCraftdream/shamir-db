@@ -190,8 +190,8 @@ pub enum ReplError {
     /// S5c-X PR6b-3 R7 — the destination repository's storage backend does
     /// does not support repository-wide atomic batches. **Terminal**: the
     /// receipt pipeline can never activate on it, so the loop stops instead of
-    /// retrying; use a raw in-memory or raw fjall destination.
-    #[error("destination repository {db}/{repo} does not support repository-wide atomic batches; use a raw in-memory or raw fjall repository")]
+    /// retrying; use an in_memory or fjall destination.
+    #[error("destination repository {db}/{repo} does not support repository-wide atomic batches; use an in_memory or fjall repository")]
     AtomicBatchUnsupported {
         /// Destination database name.
         db: String,

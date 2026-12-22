@@ -23,6 +23,11 @@
 //!
 //! argon2_concurrent_max: 64
 //!
+//! # Memory of all read caches together; 0 turns read caching off.
+//! read_cache: {
+//!     max_bytes: 536870912
+//! }
+//!
 //! listeners: [
 //!     {
 //!         kind: tcp
@@ -89,7 +94,7 @@ pub use backup_schedule::{
     BackupRetentionConfig, BackupScheduleConfig, DailyWindow, ResolvedSchedule,
 };
 
-pub use limits::{CursorLimitsConfig, QueryLimitsConfig, TxLimitsConfig};
+pub use limits::{CursorLimitsConfig, QueryLimitsConfig, ReadCacheConfig, TxLimitsConfig};
 
 /// Top-level configuration as loaded from the `.ktav` file.
 ///
@@ -105,6 +110,9 @@ pub struct Config {
     pub durability: DurabilityConfig,
     #[serde(default)]
     pub transactions: TransactionsConfig,
+    /// Ceiling on the memory of all read caches together.
+    #[serde(default)]
+    pub read_cache: ReadCacheConfig,
     /// Tracing / logging configuration.
     #[serde(default)]
     pub logging: LoggingConfig,
