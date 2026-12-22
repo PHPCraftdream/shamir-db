@@ -4,14 +4,14 @@
 //! tail, grouped by result kind in instruction order); operand reads are
 //! `local.get`s and results are `local.set`s, so the wasm stack is only used
 //! inside single instructions and control structures. Control flow is
-//! compiled by `control::drive` through an explicit worklist (no recursion),
-//! and this module emits the closing final `End` of the function body.
+//! written out by `control::drive` from the structured step list (no
+//! recursion), and this module emits the closing final `End` of the body.
 
 use wasm_encoder::{BlockType, Function, Instruction, MemArg, ValType};
 
 use crate::back::emit::core::module::{EmissionPlan, EmitContext, EmitError};
 use crate::back::ir::inst_result_kind;
-use crate::back::ir::{BlockId, IrFunction, ValueKind};
+use crate::back::ir::{IrFunction, ValueKind};
 use crate::back::runtime::CONTEXT_RECURSION_DEPTH_OFFSET;
 
 use control::EmitEnv;
@@ -42,30 +42,6 @@ const SCRATCH_DECL: [(u32, ValType); 4] = [
 /// Fixed raise messages appended to the static image in this order by
 /// `emit_compiled_module`; their offsets land in `EmitContext`.
 pub(crate) const RAISE_MESSAGES: [&[u8]; 5] = [b"ovf", b"div0", b"range", b"bound", b"unwrap"];
-
-/// Worklist entry.
-pub(super) enum Task {
-    /// Emit a block chain starting at the block (skipped when already
-    /// emitted).
-    Block(BlockId),
-    /// Emit one `if` arm inside the open `if`.
-    Arm(BlockId),
-    /// Switch the open `if` to its else arm.
-    ElseMark,
-    /// Close the `if` and pop its label frame.
-    IfEnd,
-    /// Close the loop's `loop` + outer `block` and pop the label frame.
-    LoopEnds,
-}
-
-/// One label-stack frame: loop frames name their header (and, once the exit
-/// conditional was seen, the exit/join block); if frames record the arm
-/// fall-through join.
-pub(super) struct LabelFrame {
-    pub(super) loop_header: Option<BlockId>,
-    pub(super) join: Option<BlockId>,
-    pub(super) fallthrough: Option<BlockId>,
-}
 
 pub(super) fn val_type(kind: ValueKind) -> ValType {
     match kind {
@@ -220,12 +196,12 @@ pub(crate) fn emit_user_function(
     Ok(function)
 }
 
-pub(super) fn check_depth(labels: &[LabelFrame]) -> Result<(), EmitError> {
-    if labels.len() > MAX_WASM_DEPTH {
+pub(super) fn check_depth(open: usize) -> Result<(), EmitError> {
+    if open > MAX_WASM_DEPTH {
         return Err(EmitError::LimitExceeded {
             code: "B001",
             limit: MAX_WASM_DEPTH as u64,
-            observed: labels.len() as u64,
+            observed: open as u64,
         });
     }
     Ok(())

@@ -592,7 +592,7 @@ pub(crate) fn verify_terminator(
             }
         }
         Terminator::Branch(_) => {}
-        Terminator::BranchIf { cond, .. } => {
+        Terminator::BranchIf { cond, .. } | Terminator::LoopTest { cond, .. } => {
             let observed = check_operand(*cond, "branch cond")?;
             if observed != ValueKind::I32 {
                 return Err(kind_error(

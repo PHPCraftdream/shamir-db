@@ -286,17 +286,32 @@ pub enum InstKind {
     Drop(InstId),
 }
 
-/// Block terminator; every block ends in exactly one.
+/// Block terminator; every block ends in exactly one. The structure of the
+/// source (where arms meet, where a loop leaves and continues) is recorded
+/// here by the lowering, never guessed from block numbers.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Terminator {
     Return(Option<InstId>),
     /// User throw: kind 1, message is a string cell.
     TrapCell(InstId),
     Branch(BlockId),
+    /// Two-way split. Arms that fall through meet at `join` (`None`: both
+    /// arms leave); `else_ == join` is an `if` without `else`.
     BranchIf {
         cond: InstId,
         then: BlockId,
         else_: BlockId,
+        join: Option<BlockId>,
+    },
+    /// Exit test of the innermost loop: `cond == exit_on` leaves to `exit`,
+    /// otherwise `body` runs. `latch` is the `continue` target when that is
+    /// not the loop header.
+    LoopTest {
+        cond: InstId,
+        exit_on: bool,
+        body: BlockId,
+        exit: BlockId,
+        latch: Option<BlockId>,
     },
     Unreachable,
 }
@@ -381,113 +396,130 @@ pub(crate) fn local_slot_kind(slot: u32, function: &IrFunction) -> Option<ValueK
     }
 }
 
+/// The one list of instruction operands, for the read and the rewrite walk.
+macro_rules! for_each_operand {
+    ($kind:expr, $visit:ident) => {
+        match $kind {
+            InstKind::CheckedArith { left, right, .. }
+            | InstKind::FloatArith { left, right, .. }
+            | InstKind::Compare { left, right, .. } => {
+                $visit(left);
+                $visit(right);
+            }
+            InstKind::FloatNeg(value)
+            | InstKind::Cast { value, .. }
+            | InstKind::BoolNot(value)
+            | InstKind::SExtend64(value)
+            | InstKind::I32WrapI64(value)
+            | InstKind::F64FromBits(value)
+            | InstKind::CellAllocI64(value)
+            | InstKind::CellAllocBool(value)
+            | InstKind::CellAllocF64(value)
+            | InstKind::CellsAlloc(value)
+            | InstKind::CellLoadPayload(value)
+            | InstKind::CellIsNull(value)
+            | InstKind::CellPass(value)
+            | InstKind::CellUnwrap(value)
+            | InstKind::CellLen(value)
+            | InstKind::Drop(value) => $visit(value),
+            InstKind::CellStoreAux { cell, value } | InstKind::CellStorePayload { cell, value } => {
+                $visit(cell);
+                $visit(value);
+            }
+            InstKind::CellCopyTo { dest, source } => {
+                $visit(dest);
+                $visit(source);
+            }
+            InstKind::CellsCopy {
+                dest,
+                source,
+                count,
+            } => {
+                $visit(dest);
+                $visit(source);
+                $visit(count);
+            }
+            InstKind::CellElemPtr { base, index } | InstKind::CellSlot { base, index } => {
+                $visit(base);
+                $visit(index);
+            }
+            InstKind::BytesCompare { left, right } | InstKind::StructEq { left, right, .. } => {
+                $visit(left);
+                $visit(right);
+            }
+            InstKind::RecordCell { region, .. } => $visit(region),
+            InstKind::DbCall { table, arg, .. } => {
+                $visit(table);
+                $visit(arg);
+            }
+            InstKind::CallChecked {
+                name,
+                signature,
+                args,
+                ..
+            } => {
+                $visit(name);
+                $visit(signature);
+                $visit(args);
+            }
+            InstKind::ScalarCall { name, args, .. } => {
+                $visit(name);
+                $visit(args);
+            }
+            InstKind::BatchAppend {
+                batch,
+                alias,
+                entry,
+            } => {
+                $visit(batch);
+                $visit(alias);
+                $visit(entry);
+            }
+            InstKind::FieldIdOf { name } => $visit(name),
+            InstKind::QuerySlot { batch, alias } | InstKind::BatchId { batch, id: alias } => {
+                $visit(batch);
+                $visit(alias);
+            }
+            InstKind::NormalizeDocument { value }
+            | InstKind::EncodeDocument { value }
+            | InstKind::ToFilterValue { value } => $visit(value),
+            InstKind::DbExecute { request } => $visit(request),
+            InstKind::ResponseAffected { response, alias } => {
+                $visit(response);
+                $visit(alias);
+            }
+            InstKind::ResponseGet {
+                response, alias, ..
+            } => {
+                $visit(response);
+                $visit(alias);
+            }
+            InstKind::Call { args, .. } => {
+                for arg in args {
+                    $visit(arg);
+                }
+            }
+            // LocalSet pops implicitly; its value check uses the preceding inst.
+            InstKind::ConstI32(_)
+            | InstKind::ConstI64(_)
+            | InstKind::ConstF64(_)
+            | InstKind::StaticCell(_)
+            | InstKind::LocalGet(_)
+            | InstKind::LocalSet(_)
+            | InstKind::CellAlloc { .. } => {}
+        }
+    };
+}
+
 /// Appends every operand `InstId` of one instruction to `out`.
 pub(crate) fn inst_operands(kind: &InstKind, out: &mut Vec<InstId>) {
-    match kind {
-        InstKind::CheckedArith { left, right, .. }
-        | InstKind::FloatArith { left, right, .. }
-        | InstKind::Compare { left, right, .. } => {
-            out.push(*left);
-            out.push(*right);
-        }
-        InstKind::FloatNeg(value)
-        | InstKind::Cast { value, .. }
-        | InstKind::BoolNot(value)
-        | InstKind::SExtend64(value)
-        | InstKind::I32WrapI64(value)
-        | InstKind::F64FromBits(value)
-        | InstKind::CellAllocI64(value)
-        | InstKind::CellAllocBool(value)
-        | InstKind::CellAllocF64(value)
-        | InstKind::CellsAlloc(value)
-        | InstKind::CellLoadPayload(value)
-        | InstKind::CellIsNull(value)
-        | InstKind::CellPass(value)
-        | InstKind::CellUnwrap(value)
-        | InstKind::CellLen(value)
-        | InstKind::Drop(value) => out.push(*value),
-        InstKind::CellStoreAux { cell, value } | InstKind::CellStorePayload { cell, value } => {
-            out.push(*cell);
-            out.push(*value);
-        }
-        InstKind::CellCopyTo { dest, source } => {
-            out.push(*dest);
-            out.push(*source);
-        }
-        InstKind::CellsCopy {
-            dest,
-            source,
-            count,
-        } => {
-            out.push(*dest);
-            out.push(*source);
-            out.push(*count);
-        }
-        InstKind::CellElemPtr { base, index } | InstKind::CellSlot { base, index } => {
-            out.push(*base);
-            out.push(*index);
-        }
-        InstKind::BytesCompare { left, right } | InstKind::StructEq { left, right, .. } => {
-            out.push(*left);
-            out.push(*right);
-        }
-        InstKind::RecordCell { region, .. } => out.push(*region),
-        InstKind::DbCall { table, arg, .. } => {
-            out.push(*table);
-            out.push(*arg);
-        }
-        InstKind::CallChecked {
-            name,
-            signature,
-            args,
-            ..
-        } => {
-            out.push(*name);
-            out.push(*signature);
-            out.push(*args);
-        }
-        InstKind::ScalarCall { name, args, .. } => {
-            out.push(*name);
-            out.push(*args);
-        }
-        InstKind::BatchAppend {
-            batch,
-            alias,
-            entry,
-        } => {
-            out.push(*batch);
-            out.push(*alias);
-            out.push(*entry);
-        }
-        InstKind::FieldIdOf { name } => out.push(*name),
-        InstKind::QuerySlot { batch, alias } | InstKind::BatchId { batch, id: alias } => {
-            out.push(*batch);
-            out.push(*alias);
-        }
-        InstKind::NormalizeDocument { value }
-        | InstKind::EncodeDocument { value }
-        | InstKind::ToFilterValue { value } => out.push(*value),
-        InstKind::DbExecute { request } => out.push(*request),
-        InstKind::ResponseAffected { response, alias } => {
-            out.push(*response);
-            out.push(*alias);
-        }
-        InstKind::ResponseGet {
-            response, alias, ..
-        } => {
-            out.push(*response);
-            out.push(*alias);
-        }
-        InstKind::Call { args, .. } => out.extend_from_slice(args),
-        // LocalSet pops implicitly; its value check uses the preceding inst.
-        InstKind::ConstI32(_)
-        | InstKind::ConstI64(_)
-        | InstKind::ConstF64(_)
-        | InstKind::StaticCell(_)
-        | InstKind::LocalGet(_)
-        | InstKind::LocalSet(_)
-        | InstKind::CellAlloc { .. } => {}
-    }
+    let mut visit = |id: &InstId| out.push(*id);
+    for_each_operand!(kind, visit);
+}
+
+/// Rewrites every operand `InstId` of one instruction.
+pub(crate) fn inst_operands_mut(kind: &mut InstKind, mut visit: impl FnMut(&mut InstId)) {
+    for_each_operand!(kind, visit);
 }
 
 /// Appends every branch target of one terminator to `out`.
@@ -497,6 +529,10 @@ pub(crate) fn terminator_targets(terminator: &Terminator, out: &mut Vec<u32>) {
         Terminator::BranchIf { then, else_, .. } => {
             out.push(then.0);
             out.push(else_.0);
+        }
+        Terminator::LoopTest { body, exit, .. } => {
+            out.push(body.0);
+            out.push(exit.0);
         }
         Terminator::Return(_) | Terminator::TrapCell(_) | Terminator::Unreachable => {}
     }
