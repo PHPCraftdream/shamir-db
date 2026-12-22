@@ -29,6 +29,8 @@ pub enum AuthKeyAuditAction {
     SetInitialPasswordKeptKeys,
     /// A bootstrap-token session set the first password; keys revoked.
     SetInitialPasswordRevokedKeys,
+    /// The host's administrator gave a superuser a new one-time token.
+    RecoverSuperuser,
 }
 
 /// Target account of one audit record.
@@ -63,7 +65,8 @@ pub struct AuthKeyAuditRecord {
     pub fingerprint: Option<String>,
     /// Outcome marker.
     pub result: String,
-    /// How many keys a password change revoked; `None` for other actions.
+    /// How many keys a password change or a superuser recovery revoked; `None`
+    /// for other actions.
     pub revoked_keys: Option<u64>,
 }
 

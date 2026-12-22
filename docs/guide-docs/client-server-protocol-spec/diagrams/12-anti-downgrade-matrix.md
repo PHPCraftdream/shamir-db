@@ -65,8 +65,9 @@ INVARIANT (always):
    even if users пуст — manual investigate required)
 
 LOST ADMIN:
-  команды выпуска нового токена нет; POST-BOOTSTRAP STATE не меняется
-  → восстановление доступа: IMPLEMENTATION_GUIDE §5.6
+  повторного bootstrap нет; POST-BOOTSTRAP STATE не меняется
+  → офлайн recover-superuser (root / Administrator): новый токен одной
+    учётной записи superuser, IMPLEMENTATION_GUIDE §5.6
 ```
 
 ## Identity rotation invariants

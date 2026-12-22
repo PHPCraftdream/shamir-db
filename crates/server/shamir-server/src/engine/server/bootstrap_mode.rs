@@ -189,6 +189,21 @@ pub enum Subcmd {
         actor: String,
     },
 
+    /// Give one existing superuser a new way in (offline; the server for this
+    /// `data_dir` must be stopped). Runs only as root (Unix, effective uid 0)
+    /// or an elevated Administrator (Windows). Prints a new one-time bootstrap
+    /// token (24 h) once, revokes that account's keys and sessions and lets it
+    /// set its own password again. Other accounts are not touched. Audited in
+    /// the user directory (`RecoverSuperuser`, actor = `--actor`).
+    RecoverSuperuser {
+        /// Superuser account to recover.
+        #[arg(long, value_name = "NAME")]
+        user: String,
+        /// Audit actor recorded with the recovery.
+        #[arg(long, value_name = "NAME", default_value = "operator")]
+        actor: String,
+    },
+
     /// Render the Shomer access-control tree (resources + functions +
     /// principals) and exit. Offline by default (opens `data_dir` from
     /// `--config`; the server must be stopped). With `--connect` it
