@@ -307,7 +307,7 @@ function isDbErrorMarker(decoded) {
   );
 }
 
-function throwFault(buf) {
+function decodeOrThrow(buf) {
   const decoded = publicNumbers(decode(buf, { useBigInt64: true }));
   if (isDbErrorMarker(decoded)) {
     const code = FAULT_CODE_NAMES[decoded[14][0]];
@@ -315,6 +315,7 @@ function throwFault(buf) {
       throw new ShamirDbError(code, renderFault(decoded[14]));
     }
   }
+  return decoded;
 }
 
 // The count out of a `DbResponse::SessionsEnded` reply `{32: {0: count}}`.
@@ -331,7 +332,7 @@ const ERROR_PREFIX = Buffer.from([0x81, 0x0e]);
 function throwIfError(buf) {
   if (buf.length >= ERROR_PREFIX.length && buf.subarray(0, ERROR_PREFIX.length).equals(ERROR_PREFIX)) {
     try {
-      throwFault(buf);
+      decodeOrThrow(buf);
     } catch (error) {
       if (error instanceof ShamirDbError) throw error;
     }
