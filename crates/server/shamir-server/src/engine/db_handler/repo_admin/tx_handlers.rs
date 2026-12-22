@@ -10,7 +10,8 @@ use crate::tx_registry::{InteractiveTx, TxAbortRelease, TxRegistryError};
 use super::activity::server_busy_response;
 use super::admin::{check_destructive_hmacs, is_coarse_admin_gate_exempt};
 use super::handler::{
-    DbResponse, ParkedCommitCleanup, ShamirDbHandler, INTERACTIVE_TX_MAX_LIFETIME,
+    abandon_with_session, DbResponse, DisconnectCancel, ParkedCommitCleanup, ShamirDbHandler,
+    INTERACTIVE_TX_MAX_LIFETIME,
 };
 use super::scope_fence;
 
@@ -408,10 +409,13 @@ impl ShamirDbHandler {
         // Share the leaf classification with stateless Execute, not its
         // backup-control exemption: TxExecute previously enrolled CancelBackup.
         // Commit takes its own admission when staged writes land.
-        let maintenance = if BatchTreeVisitor::new(&batch.queries)
-            .any(|visit| super::execute::op_needs_maintenance_admission(&visit.entry.op))
-        {
-            self.maintenance_admission().await
+        let writes = BatchTreeVisitor::new(&batch.queries)
+            .any(|visit| super::execute::op_needs_maintenance_admission(&visit.entry.op));
+        let admission = if writes {
+            match self.admit_write().await {
+                Ok(admission) => Some(admission),
+                Err(()) => return server_busy_response(),
+            }
         } else {
             None
         };
@@ -506,15 +510,9 @@ impl ShamirDbHandler {
             return crate::db_handler::db_error_response("tx_wrong_repo", reason);
         }
 
-        let slot = if maintenance.is_some() {
-            match self.try_owned_mutation_slot() {
-                Ok(slot) => Some(slot),
-                Err(()) => return server_busy_response(),
-            }
-        } else {
-            None
-        };
-        let spawn_owned = slot.is_some();
+        let cancel = Arc::clone(_in_flight.cancel_handle());
+        abandon_with_session(&cancel, self.session_store.as_ref(), session);
+        let engine_cancel = Arc::clone(&cancel);
         let repo_observer = self
             .audit
             .as_ref()
@@ -524,7 +522,7 @@ impl ShamirDbHandler {
         let policy = self.execution_policy();
         let max_tx_bytes = self.tx_limits.max_tx_bytes;
         let execute = async move {
-            let (_slot, _maintenance, _in_flight, _lease) = (slot, maintenance, _in_flight, _lease);
+            let (_admission, _in_flight, _lease) = (admission, _in_flight, _lease);
             let exec = {
                 let mut guard = it.ctx().lock().await;
                 match guard.as_mut() {
@@ -539,6 +537,7 @@ impl ShamirDbHandler {
                                     policy,
                                     deadline_cap: Some(it.remaining_lifetime()),
                                     repo_admin_observer: repo_observer,
+                                    cancel: Some(engine_cancel),
                                 },
                             )
                         })
@@ -573,9 +572,13 @@ impl ShamirDbHandler {
                     DbResponse::TxBatch { response }
                 }
                 Err(e) => {
+                    // Cancelled: the caller is gone, and a half-staged batch
+                    // must not be committed by a resumed connection.
                     if matches!(
                         &e,
-                        BatchError::ExecutionTimedOut { .. } | BatchError::LimitExceeded { .. }
+                        BatchError::ExecutionTimedOut { .. }
+                            | BatchError::LimitExceeded { .. }
+                            | BatchError::Cancelled
                     ) {
                         tx_registry.remove_owned(tx_handle, &it);
                         drop(it);
@@ -585,17 +588,24 @@ impl ShamirDbHandler {
             }
         };
 
-        if spawn_owned {
-            // Admin can write directly, not just stage changes. The task owns
-            // admission and the bounded slot through execution and cleanup.
-            // fire-and-forget: detached by design if the reply waiter is dropped.
+        if writes {
+            // A write runs on a task shutdown waits for: the connection's
+            // request task is aborted. Admin writes directly, not just stages.
+            // The task owns admission through execution.
+            // fire-and-forget: detached by design if the reply waiter is dropped,
+            // which asks it to start no further operation.
             match self.owned_mutation_tasks().spawn(execute) {
-                Some(worker) => worker.await.unwrap_or_else(|_| {
-                    crate::db_handler::db_error_response(
-                        "internal_error",
-                        "cannot complete database request",
-                    )
-                }),
+                Some(worker) => {
+                    let disconnect_cancel = DisconnectCancel::new(cancel);
+                    let joined = worker.await;
+                    disconnect_cancel.disarm();
+                    joined.unwrap_or_else(|_| {
+                        crate::db_handler::db_error_response(
+                            "internal_error",
+                            "cannot complete database request",
+                        )
+                    })
+                }
                 // Shutdown closed worker admission; refuse instead of starting
                 // work the flush cannot wait for.
                 None => server_busy_response(),

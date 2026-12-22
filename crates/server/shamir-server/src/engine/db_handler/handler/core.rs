@@ -68,7 +68,7 @@ use shamir_types::core::own_frame::on_heap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use super::mutation_tracker::MutationTasks;
+use super::mutation_tracker::{MutationTasks, WriteAdmission};
 use shamir_connect::common::handle::SessionIdentity;
 use shamir_connect::server::audit_chain::AuditChainWriter;
 use shamir_connect::server::conn_services::ConnectionServices;
@@ -253,9 +253,12 @@ pub struct ShamirDbHandler {
     /// native/REST request boundary: `Execute` writes, `TxBegin`, mutating
     /// `TxExecute`, `TxCommit` and the top-level identity mutations.
     pub(in crate::engine::db_handler) maintenance: Option<MaintenanceGate>,
-    // Bound owned mutation tasks across all connection clones, even when
-    // the response byte budget is unbounded or reserves zero bytes.
+    // Bounds the writes queued behind an export freeze, across all
+    // connection clones.
     owned_mutation_slots: Arc<Semaphore>,
+    // Bounds the writing batches that run at once, with or without an export
+    // gate and whatever the response byte budget.
+    running_write_slots: Arc<Semaphore>,
     owned_mutation_tasks: Arc<MutationTasks>,
     /// The registry shutdown waits on for detached cleanups; the user
     /// directory's when the handler has one.
@@ -366,6 +369,9 @@ impl ShamirDbHandler {
             owned_mutation_slots: Arc::new(Semaphore::new(
                 shamir_tunables::instance_defaults::CONN_MAX_IN_FLIGHT,
             )),
+            running_write_slots: Arc::new(Semaphore::new(
+                shamir_tunables::instance_defaults::SERVER_MAX_RUNNING_WRITES,
+            )),
             owned_mutation_tasks: Arc::new(MutationTasks::new()),
             background_jobs: Arc::default(),
             online_export: None,
@@ -413,6 +419,9 @@ impl ShamirDbHandler {
             maintenance: None,
             owned_mutation_slots: Arc::new(Semaphore::new(
                 shamir_tunables::instance_defaults::CONN_MAX_IN_FLIGHT,
+            )),
+            running_write_slots: Arc::new(Semaphore::new(
+                shamir_tunables::instance_defaults::SERVER_MAX_RUNNING_WRITES,
             )),
             owned_mutation_tasks: Arc::new(MutationTasks::new()),
             background_jobs,
@@ -515,10 +524,39 @@ impl ShamirDbHandler {
         Arc::clone(&self.owned_mutation_tasks)
     }
 
-    // Reject overload before maintenance admission or spawning any work.
-    pub(in crate::engine::db_handler) fn try_owned_mutation_slot(
-        &self,
-    ) -> Result<OwnedSemaphorePermit, ()> {
+    /// Admit one writing batch: a place among the running writes and, under an
+    /// export gate, the maintenance admission. Only what a raised freeze holds
+    /// back takes a place in the queue behind it, and whoever waits holds one.
+    /// `Err` when either is full.
+    pub(in crate::engine::db_handler) async fn admit_write(&self) -> Result<WriteAdmission, ()> {
+        let running = Arc::clone(&self.running_write_slots)
+            .try_acquire_owned()
+            .map_err(|_| ())?;
+        let maintenance = match self.maintenance.as_ref() {
+            None => None,
+            Some(gate) => Some(match gate.enter_mutation() {
+                Ok(writer) => writer,
+                Err(_) => {
+                    let _queued = self.try_owned_mutation_slot()?;
+                    gate.wait_for_mutation().await
+                }
+            }),
+        };
+        Ok(WriteAdmission {
+            _running: running,
+            _maintenance: maintenance,
+        })
+    }
+
+    /// Test seam: a smaller bound on the running writes.
+    #[cfg(test)]
+    pub(crate) fn with_running_write_slots(mut self, slots: usize) -> Self {
+        self.running_write_slots = Arc::new(Semaphore::new(slots));
+        self
+    }
+
+    // A full freeze queue rejects instead of waiting.
+    fn try_owned_mutation_slot(&self) -> Result<OwnedSemaphorePermit, ()> {
         Arc::clone(&self.owned_mutation_slots)
             .try_acquire_owned()
             .map_err(|_| ())

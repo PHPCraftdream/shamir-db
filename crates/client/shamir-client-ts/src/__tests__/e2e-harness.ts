@@ -143,6 +143,13 @@ export interface ServerHandle {
   restPort?: number;
 }
 
+/** A server that can be killed and started again over what it left. */
+export interface RestartableServerHandle extends ServerHandle {
+  dataDir: string;
+  /** Kill the process and keep the data directory. */
+  kill: () => Promise<void>;
+}
+
 // ─── config / cert ───────────────────────────────────────────────────────────
 
 export function writeKtavConfig(
@@ -278,16 +285,18 @@ export async function startServer(opts?: {
   cursors?: { maxCursorsPerSession?: number; idleTimeoutSecs?: number };
   enableExperimentalMigrationApi?: boolean;
   rest?: boolean;
-}): Promise<ServerHandle> {
+  /** The data directory of a killed server, to start over it. */
+  dataDir?: string;
+}): Promise<RestartableServerHandle> {
   assertServerBinaryFresh();
   // Port 0 unless pinned: the server binds an OS-assigned port itself and
   // logs it, so there is no pick-then-bind window another test file's server
   // (or an outbound ephemeral socket) can steal the port in ("Address already
   // in use").
   const requestedPort = opts?.port ?? 0;
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shamir-ts-e2e-'));
-  const hasCert = generateSelfSignedCert(dataDir);
-  if (!hasCert) {
+  const dataDir = opts?.dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'shamir-ts-e2e-'));
+  // A reused directory keeps its certificate: clients pin the server.
+  if (opts?.dataDir === undefined && !generateSelfSignedCert(dataDir)) {
     fs.rmSync(dataDir, { recursive: true, force: true });
     throw new Error('openssl not available — cannot generate self-signed cert');
   }
@@ -353,6 +362,13 @@ export async function startServer(opts?: {
   return {
     port,
     ...(rest !== null ? { restPort: Number(rest[1]) } : {}),
+    dataDir,
+    kill: async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = new Promise<void>((r) => child.once('exit', () => r()));
+      child.kill('SIGKILL');
+      await exited;
+    },
     stop: async () => {
       if (!child.killed) {
         child.kill(process.platform === 'win32' ? 'SIGKILL' : 'SIGTERM');

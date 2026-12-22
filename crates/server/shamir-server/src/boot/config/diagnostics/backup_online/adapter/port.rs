@@ -584,7 +584,17 @@ impl OnlineBackupPort for EngineBackupPort {
         *self.reclaim_hold.lock() = Some(hold);
         // Repositories an unfinished rename left under a dead name would be
         // left out of the copy.
-        self.bridge(self.db.finish_unfinished_renames())
+        // The wait for the control lock ends like the one of step A.
+        let give_up = async {
+            tokio::select! {
+                () = self.cancel.cancelled() => {}
+                () = tokio::time::sleep(CHANGE_WAIT) => {}
+            }
+        };
+        self.bridge(self.db.finish_unfinished_renames_unless(give_up))
+            .ok_or(PortError::ChangesRunning {
+                waited_secs: CHANGE_WAIT.as_secs(),
+            })?
             .map_err(|_| PortError::RenameUnfinished)?;
         let records = self
             .bridge(self.db.system_store().load_repositories())

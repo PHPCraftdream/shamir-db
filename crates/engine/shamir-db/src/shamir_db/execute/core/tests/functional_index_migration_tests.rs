@@ -137,6 +137,7 @@ fn executor(db: &ShamirDb) -> ShamirAdminExecutor {
         actor: Actor::System,
         repo_admin_observer: None,
         pinned: Default::default(),
+        claim: Default::default(),
     }
 }
 

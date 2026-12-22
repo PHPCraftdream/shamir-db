@@ -60,11 +60,7 @@ impl ShamirDb {
         actor: Actor,
         durability: Option<&DurabilityOverride>,
     ) -> DbResult<()> {
-        let repo_lock = self
-            .repo_create_locks()
-            .entry(db_name.to_string())
-            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
-            .clone();
+        let repo_lock = self.repo_create_lock(db_name);
         let _create_guard = repo_lock.lock().await;
         let _control = self.lock_replication_control().await;
         self.add_repo_as_with_durability_locked(db_name, config, actor, durability, &_control)
@@ -222,11 +218,7 @@ impl ShamirDb {
     }
 
     pub async fn remove_repo(&self, db_name: &str, repo_name: &str) -> DbResult<bool> {
-        let repo_lock = self
-            .repo_create_locks()
-            .entry(db_name.to_string())
-            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
-            .clone();
+        let repo_lock = self.repo_create_lock(db_name);
         let _create_guard = repo_lock.lock().await;
         let _control = self.lock_replication_control().await;
         self.remove_repo_locked(db_name, repo_name, &_control).await
@@ -301,13 +293,21 @@ impl ShamirDb {
         to: &str,
         _actor: Actor,
     ) -> DbResult<()> {
-        let repo_lock = self
-            .repo_create_locks()
-            .entry(db_name.to_string())
-            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
-            .clone();
+        let repo_lock = self.repo_create_lock(db_name);
         let _create_guard = repo_lock.lock().await;
-        let _control = self.lock_replication_control().await;
+        let control = self.lock_replication_control().await;
+        self.rename_repo_locked(db_name, from, to, &control).await
+    }
+
+    /// [`rename_repo_as`](Self::rename_repo_as) for a caller that holds the
+    /// repo-create lock of `db_name` and replication control.
+    pub(in crate::shamir_db) async fn rename_repo_locked(
+        &self,
+        db_name: &str,
+        from: &str,
+        to: &str,
+        _control: &ReplicationControlGuard<'_>,
+    ) -> DbResult<()> {
         let _change = self.hold_off_backup(&format!("rename of repository '{from}'"))?;
         self.finish_renames().await?;
         // S5c-X PR8b-2: refuse RENAME of a destination referenced by a

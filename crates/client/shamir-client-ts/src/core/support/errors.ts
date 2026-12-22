@@ -270,9 +270,10 @@ export function faultCodeClientAction(code: string): FaultClientAction | undefin
  *   `refuse_writes`; the refusal clears by itself once the drainer truncates
  *   the WAL, then a retried commit succeeds.
  * - `server_busy` — an Argon2 KDF permit could not be acquired before a
- *   user-administration write; the refused creation itself made no change,
- *   so retrying it after a backoff is safe (this is not a promise that other
- *   operations in a surrounding batch did not mutate state).
+ *   user-administration write, or the server takes no further writing batch
+ *   now; the refused creation or batch itself made no change, so retrying it
+ *   after a backoff is safe (this is not a promise that other operations in a
+ *   surrounding batch did not mutate state).
  * - `online_export_scope_unavailable` — new M1 wire-fault label; retry with
  *   bounded backoff.
  * - `migration_residual_lag` — new M1 wire-fault label; retry after catch-up.

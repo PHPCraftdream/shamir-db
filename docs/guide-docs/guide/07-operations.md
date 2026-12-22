@@ -326,7 +326,7 @@ Bootstrap создаёт только первого суперпользова�
 
 Так же, сразу и без отдельной команды, сессии завершает отзыв: смена пароля, отзыв ключа (только сессии этого ключа), смена флага superuser или replicator, выдача и отзыв роли, удаление пользователя.
 
-`chmod`, `chown`, `chgrp` и изменения состава групп сессий не завершают: запросы проверяют права каждый раз, а подписка, потерявшая право на чтение, закрывается раньше, чем доставит следующее изменение.
+`chmod`, `chown`, `chgrp` и изменения состава групп сессий не завершают: запросы проверяют права каждый раз, а подписка, потерявшая право на чтение, закрывается раньше, чем доставит следующее изменение. После удаления или переименования таблицы проверять это право не по чему, поэтому не-суперпользователь не получает из неё больше ничего (`SUBSCRIPTIONS.md`, §1).
 
 | Клиент | Свои сессии | Сессии пользователя |
 |---|---|---|
@@ -383,6 +383,7 @@ Production-конфиг — `deploy/server.example.ktav` (все поля с
 || `listeners[]` | Сетевые endpoints (TCP / WebSocket, TLS-профили) |
 || `tls` | Пути к сертификату и ключу |
 || `security` | Таймауты, лимиты соединений, query limits |
+|| `read_cache` | `max_bytes` — общий предел памяти всех кешей чтения (по умолчанию 536870912, `0` выключает); настройки буфера таблицы действуют под ним |
 || `audit` | Audit log с ротацией (audit-line-формат файла) |
 || `observability` | Адрес HTTP-сервера метрик |
 
@@ -489,6 +490,22 @@ MessagePack, allocator capacity или live RSS. `ResultSize` детермини
 операции этим не откатываются. Источники:
 `crates/engine/shamir-engine/src/query/batch/exec_scope.rs::charge_bytes`,
 `result_size.rs`, `batch_execute.rs`, `query_runner.rs`.
+
+### Пишущие батчи: обрыв соединения, отзыв сессии, пределы
+
+Пишущий батч выполняется на задаче сервера, а не на соединении. Обрыв
+соединения, отменённое ожидание ответа, `logout`, `kick` и отзыв сессии не
+прерывают начатую операцию: она доходит до конца, а следующие операции батча не
+начинаются. То же в интерактивной транзакции. Применённое остаётся и попадает в
+аудит как есть; остановка сервера дожидается этих задач.
+
+Построение индекса, начатое таким батчем, отменить нечем: `cancel_request`
+действует только до первой записи. `DROP TABLE` с `cascade` во время онлайн-копии
+получает `tx_conflict` и не удаляет ничего.
+
+Одновременно сервер выполняет не более 1024 пишущих батчей. Пока онлайн-экспорт
+замораживает записи, в очереди за заморозкой ждут не более 32. Сверх любого из
+пределов — `server_busy` до любых изменений.
 
 ### Время TxExecute и string_agg
 
@@ -1034,6 +1051,17 @@ curl http://127.0.0.1:9090/info       # → msgpack: uptime, bound_addrs, ready
 #### Хранилище
 
 Нет экспортируемой метрики дискового объёма репозитория/таблицы или свободного filesystem. `shamir_wal_size_bytes{db,repo}` и `shamir_wal_segments{db,repo}` описывают WAL, а не свободное место на диске.
+
+| Серия | Тип | Метки | Что измеряет | Норма | Отклонение и первая проверка |
+|---|---|---|---|---|---|
+| `shamir_read_cache_bytes` | gauge | нет | Учтённый объём всех кешей чтения процесса | не выше `_max_bytes` | У предела растут чтения с диска: увеличить `read_cache.max_bytes` |
+| `shamir_read_cache_max_bytes` | gauge | нет | Настроенный общий предел | константа конфигурации | — |
+
+`doctor` о счётчике записей: `counter: consistent` — сохранённое число совпало;
+`INCONSISTENT` — сохранённому числу должны верить, но оно не совпало (`--apply`
+исправляет); `not trusted` — значение не заверено (нечистая остановка или
+каталог прежнего выпуска), это не поломка: `count(*)` пересчитает таблицу сам.
+В JSON это поле `verify.counter_exact`. Doctor закрывает базу штатно.
 
 #### Запросы и нагрузка
 
@@ -1758,6 +1786,10 @@ restore он именуется в отчёте только если его с�
 durable-удаляется из staged-каталога и репозиторий попадает в список
 исключённых. Если строки в копии нет, репозиторий в снимке и в отчёте
 просто отсутствует.
+
+`repos_in_snapshot` и `repos_created_during` считают один и тот же набор:
+репозитории с файлами и живым экземпляром. Репозитории в памяти не входят ни в
+одно из чисел.
 
 **Lock-файлы в снимке.** Online-снимок не содержит `.shamir.lock`
 (maintenance-lock сервера) и вложенных Fjall-артефактов `lock` — это
@@ -2653,10 +2685,13 @@ replication-конфигурация (`profiles`/`publications`/`subscriptions`)
 Импорт принимает все теги value envelope (`dec`, `big`, `set` включительно),
 поэтому будущий экспортёр с явной типизацией не потребует изменений импорта.
 
-**TTL.** Per-table `buffer.ttl_ms` — это настройка memory buffer'а, а не
-срок жизни записи: длительность переносится verbatim в конфигурации таблицы,
-содержимое buffer'а пересоздаётся при импорте. Per-record expiry в системе нет,
-сроки не переводятся и записи как «истёкшие» не отбрасываются.
+**Конфигурация буфера.** Сохранённая конфигурация буфера таблицы переносится
+целиком: `ttl_ms`, `max_bytes`, `max_entries`, `flush_interval_ms`,
+`flush_batch_size`; у таблицы без неё на цели конфигурации тоже нет. Содержимое
+буфера пересоздаётся при импорте. `ttl_ms` — настройка буфера, а не срок жизни
+записи: per-record expiry в системе нет, сроки не переводятся и записи как
+«истёкшие» не отбрасываются. Поле `buffer_settings` появляется в дампе, только
+когда одного `ttl_ms` недостаточно; дамп без него читают и прежние версии.
 
 **Retention.** Политика хранения истории таблицы переносится в её конфигурации и
 задаётся на цели до загрузки записей; у таблицы без заданной политики поля в
@@ -2760,7 +2795,7 @@ live-экспорт отказывает, офлайн-экспорт не пе�
 
 Импортируйте той же или более новой версией: более ранняя не восстанавливает
 `root://` и mode (всё создаётся как `0700`) и отклоняет дамп с `fn://`,
-`compiler://` или политикой retention таблицы. Повторный `logical-import` в каталог, опубликованный такой
+`compiler://`, политикой retention таблицы или `buffer_settings`. Повторный `logical-import` в каталог, опубликованный такой
 версией, отклоняется как не совпадающий с артефактом.
 
 ### Шифрование дампа и онлайн-экспорта своими средствами
@@ -2809,7 +2844,7 @@ Fail-closed: неподдерживаемое содержимое вызыва�
 * **Guest modules** — `--include-artifacts` всегда отказ; артефакт с
   guest-artifact scope на импорте отклоняется.
 * Также отказываются: in-memory/hybrid repositories, non-default durability
-  overrides, non-default buffer sizing/flusher (кроме `ttl_ms`), quarantined
+  overrides, quarantined
   (`resync_required`) и rename-in-doubt repositories, application-schema
   version в заголовке артефакта, required features, unknown поля каталога.
 * Импорт отклоняет raw key, повторяющий ключ предыдущей записи той же таблицы.
@@ -3129,6 +3164,86 @@ scrape_configs:
 * **Logging — non-blocking.** Никогда не блокирует горячий путь. Overflow
   — lossy (лучше потерять лог, чем запрос).
 
+## Schema rules: what is stored
+
+A rule is stored as it was sent, or refused with `bad_schema` before anything
+changes. This holds for `set_table_schema`, `add_schema_rule`, the `schema` of
+`create_table`, every client and the shell. What the server accepts, it
+enforces; a rule it could not enforce is refused. The message names the field
+and the constraint; over the network only the `Validation` fault code arrives.
+
+A constraint is accepted on these types only (`required`, `nullable` and
+`default` on every type):
+
+| Constraint | Types |
+|---|---|
+| `min`, `max` | `int`, `f64`, `dec`, `any` |
+| `len`, `min_len`, `max_len` | `string`, `list`, `map`, `set`, `any` |
+| `unsigned`, `auto_now`, `auto_now_add` | `int`, `any` |
+| `array_of` | `list` |
+| `format` (`email`, `url`, `uuid`, `date`) | `string`, `any` |
+| `compare` | `string`, `int`, `f64`, `dec`, `bool`, `any` |
+| `one_of`, `scalar`, `unique`, `foreign_key` | every type but `null` |
+
+* A path, nested ones too, takes the constraints of its `type`. A union of types
+  has no form: use `any`. Under `any` a constraint judges the values of its kind:
+  `min` / `max` numbers (big integers included), lengths strings and containers,
+  `unsigned` integers. `format` refuses every value that is not a string.
+* A string has `min_len` / `max_len`; `min` / `max` on it are refused.
+* `scalar` calls a registered function per write; an unknown name refuses every
+  value.
+* `compare` refuses a value it cannot order against the other field: another
+  kind, a list or a map. An absent field is not compared.
+* A record cannot hold a decimal or a set today: they are stored as a string and
+  a list. A `dec` or `set` rule therefore refuses every value except null.
+* `insert` keeps an integer above `i64::MAX` as a number; `update` and `upsert`
+  store it as a string, which numeric bounds under `any` do not judge.
+
+* `one_of` takes literals: null, booleans, integers up to `u64`, floats,
+  strings, binary, lists and maps, nested freely. A map member is compared key
+  by key, and its keys are field names: on the wire their field ids, in
+  `shamir-client-ts` (`oneOf([{ kind: 'a' }])`) and the shell
+  (`"one_of": [{"kind": "a"}]`) names. `shamir-client-ts` refuses a `Date`,
+  `Map` or `Set`.
+* `one_of: []` is refused: omit `one_of` to allow any value.
+* `default` takes a literal (no map), or `$fn` naming a built-in function, with
+  its number of arguments, over scalar literals or other such calls. `$param`
+  (a parameter lives in one request), `$expr` (not evaluated on a write),
+  `$ref`, `$query`, `$cond` and a list holding an expression are refused.
+  A default applies to a top-level field.
+* `min` and `max` are signed 64-bit integers or floats, not NaN. A bound holds
+  whether the value is an integer or a float.
+* `compare.other` and `foreign_key.ref_field` name fields of the repository.
+
+**Rules stored by an earlier version.** A map member of `one_of` was stored as
+null, and a `default` without a stored form was dropped. The server does not
+change stored rules. At start it logs a warning naming the table and the field
+for every rule whose `one_of` holds null, and for every rule with a constraint,
+`one_of` or `default` it would refuse now, with the reason. Such a rule keeps
+working as before: a constraint that did not fit its type stays without effect,
+an empty `one_of` allows any value, a `$param` or `$expr` default is not applied.
+Two things are judged now that were skipped before: bounds on a big integer in
+an `any` field, and `compare` where either value is a big integer, a list or a
+map (except on a `list`, `map` or `set` field). Read the rule with
+`get_table_schema` and set it again. A null in `one_of` refuses every map now:
+set the rule again if a map was meant; a resumed migration that names the maps
+stores them.
+
+* A migration journaled before the upgrade resumes with such rules. A new one is
+  refused before anything is journaled; so is an old migration file applied to a
+  database that has not run it.
+* A replica takes the schema of its source as it is and names such rules when it
+  restarts. A restored copy behaves as the upgraded server does.
+* A logical import refuses an artifact that carries any schema.
+
+**Values in `shamir-client-ts` and the Node package.** A record, filter,
+parameter or schema value is a scalar, a `Uint8Array`, an array or a plain
+object. A `Date`, `Map`, `Set`, another built-in, an object with `toJSON` or a
+class instance without own members is refused before anything is sent; convert
+it first (`date.toISOString()`, `Object.fromEntries(map)`, `[...set]`,
+`value.toJSON()`). A class instance with own members is sent as those members.
+The Rust client takes typed values, and the shell takes JSON.
+
 ## Application schema migrations (Rust client)
 
 Schema changes ship as an **ordered, checksummed migration set compiled into
@@ -3219,9 +3334,9 @@ behalf).
 
 ### Refused before anything is journaled
 
-A migration that fails while it runs leaves the journal unresolved and the
-database fenced, so `plan` and a fresh `apply` refuse what the catalogue
-already decides, with the code the same DDL returns outside a migration.
+A migration that fails while it runs stops half way, and may leave the database
+fenced (see "A step refused half way"), so `plan` and a fresh `apply` refuse what
+the catalogue already decides, with the code the same DDL returns outside a migration.
 Operations are judged in order, so a table or index the body creates or renames
 is followed:
 
@@ -3233,8 +3348,12 @@ is followed:
 | `rename_table`, `create_index` | the table does not exist | none (message `not found`) |
 | `create_table`, `create_index` | the object exists, with `if_not_exists` too | `exists` |
 | `create_function`, `create_validator`, `rename_function`, `rename_validator` | the name is taken | `exists` |
+| `create_table`, `rename_table` | the store name is too long | `validation` |
 | `create_index` | the options contradict each other | none |
+| `alter_function`, `rename_function`, `rename_validator`, `unbind_validator` | the function or validator does not exist | none (message `not found`) |
 | `rename_index` | the index is missing, or the new name is taken | `rename_index_failed` |
+| `rename_index` | two index kinds share the old name (made by an early release) | `cross_family_collision` |
+| schema rules | the rules cannot be parsed or enforced | `bad_schema` |
 | schema rules | the table does not exist | `not_found` |
 | `set_table_schema` | `expected_version` is not the stored one | `version_conflict` |
 | schema rules | a nested path carries a default | `nested_path_transform_not_supported` |
@@ -3247,6 +3366,40 @@ A later step may rename, alter or rewrite what an earlier step of the body made:
 the check at the end of a run (and of a resumed run) looks for each effect where
 the later steps left it, so `create_table` followed by `rename_table`, or
 `set_table_schema` followed by `add_schema_rule`, applies.
+
+### A step refused half way
+
+Some refusals only the step itself can give: a unique index over duplicate
+values, `expected_version` that an earlier step of the body moved. When the
+refused step is proven to have changed nothing, the run ends:
+
+* The journal records the refusal and the fence is released in the same write.
+  The database accepts writes, and `status` reports no error and nothing in
+  flight.
+* The operations before it are applied and stay.
+* `apply` answers with the code the step was refused with (`validation` when it
+  has none). The wire carries the code only; which step failed and why is in the
+  server log and in the journal.
+* A corrected body for the same ordinal continues the run. It must start with
+  the applied operations unchanged; they are checked, not run again. `plan` and
+  `apply` judge only the operations after them. A body that changes an applied
+  operation is judged from its start, so a create of what exists is refused.
+  `apply_next` sends the corrected set as usual. A response lost after a refusal
+  resolves as `ReadyToApply`, and applying the unchanged body is refused again.
+
+"Changed nothing" means that what the step may write reads the same before and
+after it: for a table, index or schema-rule step, the tables and indexes it names
+and the table's catalogue record; for a function or validator step, its
+registration. A step that may have written something, an unknown write outcome,
+a journal that cannot be written and a server stopped in the middle leave the
+run unresolved: `status` and `plan` report `schema_migration_in_doubt`, writes
+stay refused, and applying the same body resumes it.
+
+A journal holding such a refusal cannot be read by an earlier server.
+
+While a migration holds a database, creating a publication or a replication
+profile that names a table of that database is refused with
+`schema_migration_in_progress`; repeat it when the run ends.
 
 ### A migration and an online backup
 
@@ -4064,7 +4217,7 @@ shamir-server shell --profile prod --secret-prompt -- changes main 0 --limit 100
 shamir-server shell --profile prod --secret-prompt -- wait main 42 --timeout-ms 5000
 ```
 
-`--page-size` читает один запрос через серверный курсор, не более 10 000 строк (`rows_truncated`). `data watch` подписывается на одну таблицу, собирает до `--events` изменений (не более 1000) за `--seconds` (не более 50) и отписывается; `--initial` сначала отдаёт имеющиеся записи. Если репозиторий удалён или заменён, наблюдение заканчивается сразу и в ответе есть `"ended": "dictionary_mismatch"`; если таблицу удалили и создали заново, на первом изменении новой приходит `"ended": "unknown_table"`. `--incarnations` добавляет к каждому изменению инкарнацию таблицы (hex). `changes` и `wait` работают с хранилищем базы профиля.
+`--page-size` читает один запрос через серверный курсор, не более 10 000 строк (`rows_truncated`). `data watch` подписывается на одну таблицу, собирает до `--events` изменений (не более 1000) за `--seconds` (не более 50) и отписывается; `--initial` сначала отдаёт имеющиеся записи. Если таблицу источника, её репозиторий или базу удалили или переименовали, наблюдение заканчивается сразу, изменения для этого не нужны, и в ответе есть `"ended": "unknown_table"`; изменения таблицы, сделанные до удаления, приходят раньше. `"ended": "dictionary_mismatch"` означает, что под тем же именем репозитория оказался другой экземпляр или другой словарь. `--incarnations` добавляет к каждому изменению инкарнацию таблицы (hex). `changes` и `wait` работают с хранилищем базы профиля.
 
 Интерактивная транзакция: `tx begin DB REPO [--isolation LEVEL]`, затем команды `data` той же базы идут внутри неё (`in_transaction: true`), затем `tx commit --yes` или `tx rollback --yes`. В пакетном режиме сессии нет, поэтому `tx` отвечает `interactive_only`; атомарный пакет там — `data apply` с `"transaction": true`. Неизвестный исход фиксации — код 7, отказ фиксации — `transaction_aborted` (5).
 

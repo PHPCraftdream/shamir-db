@@ -9,6 +9,7 @@ use shamir_query_types::admin::types::schema_migration::SchemaMigrationOp;
 use shamir_query_types::read::IdPath;
 
 use crate::access::{Action, ResourcePath};
+use crate::engine::table::TableConfig;
 use crate::query::batch::BatchError;
 use crate::shamir_db::shamir_db::schema_management::{SCHEMA_FIELD, SCHEMA_VERSION_FIELD};
 use crate::shamir_db::ShamirDb;
@@ -39,7 +40,7 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
     executor: &ShamirAdminExecutor,
     operations: &[SchemaMigrationOp],
 ) -> Result<(), BatchError> {
-    refuse_taken_names(executor, operations).await?;
+    refuse_registration_names(executor, operations).await?;
     let mut repos: TFxMap<&str, Repo<'_>> = TFxMap::default();
     for operation in operations {
         let Some(repo_name) = table_repo(operation) else {
@@ -78,6 +79,7 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
                 if op.schema.as_ref().is_some_and(|rules| !rules.is_empty()) {
                     row.insert(SCHEMA_FIELD.into(), QueryValue::List(Vec::new()));
                 }
+                check_store_name(name)?;
                 repo.live.insert(name.to_owned());
                 repo.rows.insert(name.to_owned(), QueryValue::Map(row));
                 repo.physical.remove(name);
@@ -128,6 +130,7 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
                 if from == to {
                     continue;
                 }
+                shared_name(executor, repo, table, from).await?;
                 if index_exists(executor, repo, table, to).await {
                     return Err(rename_index_refusal(format!(
                         "index '{to}' already exists on this table; cannot rename '{from}' to it"
@@ -160,6 +163,10 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
                     }
                 }
                 ShamirAdminExecutor::check_rule_shapes(&op.schema)?;
+                executor
+                    .check_rule_constraints(repo.name, &op.schema)
+                    .await?;
+                executor.parsed_rules(repo.name, &op.schema).await?;
                 rewrite_rules(repo, table, None, true);
             }
             SchemaMigrationOp::AddSchemaRule(op) => {
@@ -168,7 +175,10 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
                     continue;
                 }
                 require_record(executor, repo, table)?;
-                ShamirAdminExecutor::check_rule_shapes(std::slice::from_ref(&op.rule))?;
+                let rule = std::slice::from_ref(&op.rule);
+                ShamirAdminExecutor::check_rule_shapes(rule)?;
+                executor.check_rule_constraints(repo.name, rule).await?;
+                executor.parsed_rules(repo.name, rule).await?;
                 rewrite_rules(repo, table, Some(&op.rule.path), true);
             }
             SchemaMigrationOp::RemoveSchemaRule(op) => {
@@ -185,9 +195,10 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
     Ok(())
 }
 
-/// A create over a taken function or validator name, or a rename onto one. A
-/// replacement needs an HMAC tag and is refused before this.
-async fn refuse_taken_names(
+/// A create over a taken function or validator name, a rename onto one, and an
+/// alter, rename or unbind of one that is not there. A replacement needs an HMAC
+/// tag and is refused before this.
+async fn refuse_registration_names(
     executor: &ShamirAdminExecutor,
     operations: &[SchemaMigrationOp],
 ) -> Result<(), BatchError> {
@@ -200,21 +211,80 @@ async fn refuse_taken_names(
                 take_function(executor, &mut functions, &op.create_function).await?;
             }
             SchemaMigrationOp::RenameFunction(op) => {
+                let from = op.rename_function.as_str();
+                if may(executor, ResourcePath::function(from), Action::Write).await {
+                    require_function(executor, &functions, from).await?;
+                }
                 take_function(executor, &mut functions, &op.to).await?;
-                functions.insert(&op.rename_function, false);
+                functions.insert(from, false);
+            }
+            SchemaMigrationOp::AlterFunction(op) => {
+                let name = op.alter_function.as_str();
+                if may(executor, ResourcePath::function(name), Action::Write).await {
+                    require_function(executor, &functions, name).await?;
+                }
             }
             SchemaMigrationOp::CreateValidator(op) => {
                 let name = op.create_validator.as_str();
                 take_validator(executor, &mut validators, name, Action::Create).await?;
             }
             SchemaMigrationOp::RenameValidator(op) => {
+                if may(executor, ResourcePath::FunctionNamespace, Action::Write).await {
+                    require_validator(executor, &validators, &op.rename_validator)?;
+                }
                 take_validator(executor, &mut validators, &op.to, Action::Write).await?;
                 validators.insert(&op.rename_validator, false);
+            }
+            SchemaMigrationOp::UnbindValidator(op) => {
+                let path = ResourcePath::table(op.db.clone(), op.repo.clone(), op.table.clone());
+                if may(executor, path, Action::Write).await {
+                    require_validator(executor, &validators, &op.unbind_validator)?;
+                }
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+async fn require_function(
+    executor: &ShamirAdminExecutor,
+    names: &TFxMap<&str, bool>,
+    name: &str,
+) -> Result<(), BatchError> {
+    let present = match names.get(name) {
+        Some(present) => *present,
+        None => executor
+            .shamir
+            .system_store()
+            .load_function(name)
+            .await
+            .map_err(map_store_error)?
+            .is_some(),
+    };
+    if present {
+        return Ok(());
+    }
+    Err(refused(DbError::NotFound(format!(
+        "function '{name}' not found"
+    ))))
+}
+
+fn require_validator(
+    executor: &ShamirAdminExecutor,
+    names: &TFxMap<&str, bool>,
+    name: &str,
+) -> Result<(), BatchError> {
+    let present = names
+        .get(name)
+        .copied()
+        .unwrap_or_else(|| executor.shamir.validators().id_for_name(name).is_some());
+    if present {
+        return Ok(());
+    }
+    Err(refused(DbError::NotFound(format!(
+        "validator '{name}' not found"
+    ))))
 }
 
 async fn take_function<'a>(
@@ -368,6 +438,59 @@ fn require_record(
     ))
 }
 
+/// The name a table's stores are made from, as CREATE and RENAME judge it.
+fn check_store_name(name: &str) -> Result<(), BatchError> {
+    TableConfig::new(name)
+        .with_new_store_id()
+        .validate_store_name()
+        .map_err(refused)
+}
+
+/// An index name an earlier release let two families share: RENAME INDEX
+/// cannot tell which one is meant.
+async fn shared_name(
+    executor: &ShamirAdminExecutor,
+    repo: &Repo<'_>,
+    table: &str,
+    index: &str,
+) -> Result<(), BatchError> {
+    // A name the body itself gave is of one family.
+    if repo
+        .indexes
+        .contains_key(&(table.to_owned(), index.to_owned()))
+    {
+        return Ok(());
+    }
+    let Some(current) = repo.physical.get(table) else {
+        return Ok(());
+    };
+    let Some(db) = executor.shamir.get_db(&executor.db_name) else {
+        return Ok(());
+    };
+    let Ok(manager) = db.get_table(repo.name, current).await else {
+        return Ok(());
+    };
+    let families = [
+        manager.index_exists(index).await,
+        manager.unique_index_exists(index).await,
+        manager.sorted_index_exists(index).await,
+        manager.index2_exists(index).await,
+    ]
+    .into_iter()
+    .filter(|present| *present)
+    .count();
+    if families > 1 {
+        return Err(coded(
+            "cross_family_collision",
+            format!(
+                "index '{index}' exists in {families} different index families on table \
+                 '{table}'; RENAME INDEX cannot tell which one is meant"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// The guards of `rename_table_as` over the catalogue, then the rename itself.
 /// `Ok(false)`: the handler completes an interrupted rename, unguarded.
 fn rename_table(repo: &mut Repo<'_>, from: &str, to: &str) -> Result<bool, BatchError> {
@@ -401,6 +524,7 @@ fn rename_table(repo: &mut Repo<'_>, from: &str, to: &str) -> Result<bool, Batch
             ))));
         }
         ShamirDb::check_fk_snapshot(&repo.rows, from).map_err(refused)?;
+        check_store_name(to)?;
     }
     repo.live.remove(from);
     repo.live.insert(to.to_owned());

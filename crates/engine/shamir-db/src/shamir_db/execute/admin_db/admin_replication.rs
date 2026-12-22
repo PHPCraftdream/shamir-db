@@ -15,7 +15,7 @@ use crate::repl_binding::pending::PENDING_STATE;
 use crate::repl_binding::{row_is_quarantined, SubscriptionBinding, SUBSCRIPTION_BINDING_VERSION};
 use crate::types::value::QueryValue;
 use crate::DbError;
-use shamir_query_types::admin::{ReplDirection, SeedSubscriptionLiveStatus};
+use shamir_query_types::admin::{ReplDirection, ReplScope, SeedSubscriptionLiveStatus};
 use shamir_query_types::read::TypedReplyDto;
 use shamir_query_types::ReplicationServe;
 use shamir_types::codecs::basic::from_query_value;
@@ -71,6 +71,35 @@ impl ShamirAdminExecutor {
         }
     }
 
+    /// Refuse a scope naming one table while a migration holds its database: a
+    /// step of the run could rename that table and be refused half way. The
+    /// code is retryable once the run ends. The caller holds replication
+    /// control, under which a run reserves its fence.
+    fn refuse_table_scope_of_a_migration<'a>(
+        &self,
+        scopes: impl Iterator<Item = &'a ReplScope>,
+    ) -> Result<(), BatchError> {
+        for scope in scopes.filter(|scope| scope.table.is_some()) {
+            let code = self
+                .shamir
+                .database_identity_for_fence(&scope.db)
+                .and_then(|id| self.shamir.schema_migration_refusal_code(id));
+            if let Some(code) = code {
+                return Err(BatchError::query_coded(
+                    "",
+                    code,
+                    format!(
+                        "an application-schema migration holds the maintenance fence for \
+                         database '{}'; a scope naming a table of it is refused until it \
+                         completes",
+                        scope.db
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Authorize a replication read (List on root).
     async fn authorize_repl_read(&self) -> Result<(), BatchError> {
         self.shamir
@@ -93,6 +122,7 @@ impl ShamirAdminExecutor {
         self.authorize_repl_mutation().await?;
         let _control = self.shamir.lock_replication_control().await;
 
+        self.refuse_table_scope_of_a_migration(op.streams.iter().map(|stream| &stream.scope))?;
         let name = op.create_replication_profile.clone();
         self.shamir
             .validate_seed_profile_change(&name, &op.streams)
@@ -221,6 +251,7 @@ impl ShamirAdminExecutor {
         self.authorize_repl_mutation().await?;
         let _control = self.shamir.lock_replication_control().await;
 
+        self.refuse_table_scope_of_a_migration(op.scopes.iter())?;
         let name = op.create_publication.clone();
 
         // S5c-X 2b: an ephemeral backend (no persistent WAL) may only be

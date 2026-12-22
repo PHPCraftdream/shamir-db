@@ -355,7 +355,8 @@ impl ExecScope {
         self.bytes.load(Ordering::Relaxed)
     }
 
-    /// Check both deadlines before checking request cancellation.
+    /// Asked before every operation: both deadlines, then cancellation, then
+    /// whether anyone still waits for the request.
     pub fn check(&self) -> Result<(), BatchError> {
         self.deadline.check()?;
         if let Some((deadline, budget)) = self.deadline_cap {
@@ -365,7 +366,14 @@ impl ExecScope {
                 });
             }
         }
-        self.check_cancelled()
+        self.check_cancelled()?;
+        if self
+            .cancel_handle()
+            .is_some_and(|handle| handle.is_abandoned())
+        {
+            return Err(BatchError::Cancelled);
+        }
+        Ok(())
     }
 }
 

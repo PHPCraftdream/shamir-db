@@ -271,14 +271,6 @@ impl ShamirDb {
         tokio::time::timeout(wait, self.reclaimer.hold()).await.ok()
     }
 
-    /// Held by a rename or drop on its own task: [`stop_removals`](Self::stop_removals)
-    /// waits for it.
-    pub(in crate::shamir_db) async fn hold_off_shutdown(
-        &self,
-    ) -> tokio::sync::OwnedRwLockReadGuard<()> {
-        self.reclaimer.working().await
-    }
-
     /// Start no new removal of dropped data and wait until `deadline` for the
     /// running ones. `false`: one is still running; keep the data directory lock.
     pub async fn stop_removals(&self, deadline: tokio::time::Instant) -> bool {

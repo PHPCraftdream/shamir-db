@@ -676,6 +676,14 @@ impl ShamirDb {
         &self.repo_create_locks
     }
 
+    /// The lock of `db_name` in [`repo_create_locks`](Self::repo_create_locks).
+    pub(in crate::shamir_db) fn repo_create_lock(&self, db_name: &str) -> Arc<Mutex<()>> {
+        self.repo_create_locks
+            .entry(db_name.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
     pub fn active_migrations(&self) -> &Arc<DashMap<String, Arc<MigrationCoordinator>, THasher>> {
         &self.active_migrations
     }

@@ -1,9 +1,11 @@
 //! Exact table/index/schema-rule postconditions shared by apply and reconcile.
 
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationOp;
+use shamir_query_types::read::IdPath;
+use shamir_query_types::write::DVal;
 use shamir_types::core::own_frame::on_heap;
 
-use crate::query::admin::FieldRuleDto;
+use crate::query::admin::{FieldRuleDto, SetTableSchemaOp};
 use crate::query::batch::BatchError;
 use crate::shamir_db::shamir_db::schema_management::SCHEMA_FIELD;
 use crate::shamir_db::ShamirDb;
@@ -12,17 +14,18 @@ use super::super::super::super::admin_dispatch::ShamirAdminExecutor;
 use super::super::super::super::schema_codec::checked_catalogue_rules;
 use super::super::super::plan::{coded, map_store_error};
 use super::super::apply_journal::plain;
-use super::super::later::{
-    index_after, index_taken_again, rules_rewritten, table_after, table_taken_again,
+use super::later::{
+    index_after, index_taken_again, rules_rewritten, rules_written_one_by_one, table_after,
+    table_taken_again,
 };
 
-pub(super) fn table_exists(shamir: &ShamirDb, db: &str, repo: &str, table: &str) -> bool {
+pub(in super::super) fn table_exists(shamir: &ShamirDb, db: &str, repo: &str, table: &str) -> bool {
     shamir
         .get_db(db)
         .is_some_and(|instance| instance.has_table(repo, table))
 }
 
-pub(super) async fn index_exists(
+pub(in super::super) async fn index_exists(
     executor: &ShamirAdminExecutor,
     repo: &str,
     table: &str,
@@ -38,7 +41,7 @@ pub(super) async fn index_exists(
 }
 
 /// The stored declarative schema rule set of a table, de-interned to DTOs.
-pub(super) async fn stored_rules(
+pub(in super::super) async fn stored_rules(
     executor: &ShamirAdminExecutor,
     repo: &str,
     table: &str,
@@ -72,15 +75,89 @@ pub(super) async fn stored_rules(
 
 /// Whether `stored` is the rule `intended`. `keyset_safe` is the server's own
 /// stamp, not part of the intent.
-pub(super) fn same_rule(stored: &FieldRuleDto, intended: &FieldRuleDto) -> bool {
+pub(in super::super) fn same_rule(stored: &FieldRuleDto, intended: &FieldRuleDto) -> bool {
     stored.path == intended.path
         && stored.r#type == intended.r#type
         && stored.constraints == intended.constraints
 }
 
 /// Whether the stored rule set is the intended one, in order.
-pub(super) fn same_rules(stored: &[FieldRuleDto], intended: &[FieldRuleDto]) -> bool {
+pub(in super::super) fn same_rules(stored: &[FieldRuleDto], intended: &[FieldRuleDto]) -> bool {
     stored.len() == intended.len() && stored.iter().zip(intended).all(|(s, i)| same_rule(s, i))
+}
+
+/// Whether a `one_of` member holds a map.
+fn holds_map(member: &DVal) -> bool {
+    match member {
+        DVal::Map(_) => true,
+        DVal::Array(items) => items.iter().any(holds_map),
+        _ => false,
+    }
+}
+
+/// `member` as servers that lost map members stored it.
+fn maps_as_null(member: &DVal) -> DVal {
+    match member {
+        DVal::Map(_) => DVal::Null,
+        DVal::Array(items) => DVal::Array(items.iter().map(maps_as_null).collect()),
+        other => other.clone(),
+    }
+}
+
+/// An interrupted run of an earlier server stored a map member of `one_of` as
+/// null, which no postcondition accepts. When the stored rules differ from
+/// `intended` in that only, store the intended ones.
+pub(in super::super) async fn restore_map_members(
+    executor: &ShamirAdminExecutor,
+    repo: &str,
+    table: &str,
+    intended: &[FieldRuleDto],
+) -> Result<(), BatchError> {
+    let members = |rule: &FieldRuleDto| rule.constraints.one_of.iter().flatten().any(holds_map);
+    if !intended.iter().any(members) {
+        return Ok(());
+    }
+    let mut lossy = intended.to_vec();
+    for member in lossy
+        .iter_mut()
+        .flat_map(|rule| rule.constraints.one_of.iter_mut().flatten())
+    {
+        *member = maps_as_null(member);
+    }
+    if !same_rules(&stored_rules(executor, repo, table).await?, &lossy) {
+        return Ok(());
+    }
+    log::warn!(
+        "schema migration resume: '{}/{repo}/{table}' holds null for a one_of map member; \
+         storing the rules of the migration",
+        executor.db_name
+    );
+    let op = SetTableSchemaOp {
+        set_table_schema: table.to_owned(),
+        repo: repo.to_owned(),
+        schema: intended.to_vec(),
+        expected_version: None,
+    };
+    on_heap(|| executor.handle_set_table_schema(&op)).await?;
+    Ok(())
+}
+
+/// [`same_rules`] of the rules at none of the `rewritten` paths.
+fn same_rules_outside(
+    stored: &[FieldRuleDto],
+    intended: &[FieldRuleDto],
+    rewritten: &[&IdPath],
+) -> bool {
+    let outside = |rule: &&FieldRuleDto| !rewritten.contains(&&rule.path);
+    let mut stored = stored.iter().filter(outside);
+    let mut intended = intended.iter().filter(outside);
+    loop {
+        match (stored.next(), intended.next()) {
+            (None, None) => return true,
+            (Some(stored), Some(intended)) if same_rule(stored, intended) => {}
+            _ => return false,
+        }
+    }
 }
 
 /// Exact §4.2 postcondition of one operation. `created_from_absent` carries
@@ -88,7 +165,7 @@ pub(super) fn same_rules(stored: &[FieldRuleDto], intended: &[FieldRuleDto]) -> 
 /// conflict, never `if_not_exists` success). `later` are the body's
 /// operations that ran after it: the effect is looked for where they left it.
 /// Returns the completion evidence string on success.
-pub(super) async fn verify_postcondition(
+pub(in super::super) async fn verify_postcondition(
     executor: &ShamirAdminExecutor,
     db: &str,
     operation: &SchemaMigrationOp,
@@ -113,9 +190,10 @@ pub(super) async fn verify_postcondition(
                 )));
             }
             let rules = op.schema.as_deref().unwrap_or_default();
-            if !rules.is_empty() && !rules_rewritten(later, &op.repo, &op.create_table, None) {
+            let rewritten = rules_written_one_by_one(later, &op.repo, &op.create_table);
+            if let (false, Some(rewritten)) = (rules.is_empty(), rewritten) {
                 let stored = stored_rules(executor, &op.repo, table).await?;
-                if !same_rules(&stored, rules) {
+                if !same_rules_outside(&stored, rules, &rewritten) {
                     return Err(failed(format!(
                         "create table '{}/{}': stored rule set differs from the intended one",
                         op.repo, op.create_table
@@ -201,9 +279,8 @@ pub(super) async fn verify_postcondition(
         SchemaMigrationOp::SetTableSchema(op) => {
             let table = table_after(later, &op.repo, &op.set_table_schema);
             let rules = stored_rules(executor, &op.repo, table).await?;
-            if !rules_rewritten(later, &op.repo, &op.set_table_schema, None)
-                && !same_rules(&rules, &op.schema)
-            {
+            let rewritten = rules_written_one_by_one(later, &op.repo, &op.set_table_schema);
+            if rewritten.is_some_and(|paths| !same_rules_outside(&rules, &op.schema, &paths)) {
                 return Err(failed(format!(
                     "set table schema '{}/{}': stored rule set differs from the intended one",
                     op.repo, op.set_table_schema

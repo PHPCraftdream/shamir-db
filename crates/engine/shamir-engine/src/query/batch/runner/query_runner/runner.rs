@@ -10,7 +10,6 @@ use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::subscription_wire::{SubscriptionResultValue, UnsubscribeGrant};
 use shamir_storage::error::DbError;
-use shamir_tx::CancelState;
 use shamir_types::access::{Actor, ResourcePath};
 use shamir_types::core::interner::Interner;
 use shamir_types::core::own_frame::on_heap;
@@ -19,7 +18,9 @@ use shamir_types::types::value::QueryValue;
 
 use crate::query::batch::authorized::table_unavailable;
 use crate::query::batch::exec_scope::ExecScope;
-use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
+use crate::query::batch::executor_traits::{
+    AdminExecutor, BatchResolver, CommitClaim, FunctionInvoker,
+};
 use crate::query::batch::{BatchError, BatchOp, QueryEntry};
 use crate::query::filter::FilterContext;
 use crate::query::read::QueryResult;
@@ -159,12 +160,11 @@ impl<'a> QueryRunner<'a> {
     /// Independent effects cannot be rolled back by the outer batch. Claim
     /// the same state as the commit driver and keep it for the whole request.
     fn protect_independent_effects(&self) -> Result<(), BatchError> {
-        if let Some(handle) = self.scope.cancel_handle() {
-            if !handle.try_commit() && handle.state() != CancelState::Committing {
-                return Err(BatchError::Cancelled);
-            }
-        }
-        Ok(())
+        self.commit_claim().claim()
+    }
+
+    fn commit_claim(&self) -> CommitClaim {
+        CommitClaim::new(self.scope.cancel_handle().cloned())
     }
 
     /// Execute a single query entry.
@@ -213,12 +213,12 @@ impl<'a> QueryRunner<'a> {
         // Admin ops — delegate to AdminExecutor (no tx).
         if entry.op.is_admin() {
             return match self.admin {
-                Some(executor) => {
-                    if entry.op.is_write() {
-                        self.protect_independent_effects()?;
-                    }
-                    executor.execute_admin(&entry.op).await
+                Some(executor) if entry.op.is_write() => {
+                    executor
+                        .execute_admin_claiming(&entry.op, self.commit_claim())
+                        .await
                 }
+                Some(executor) => executor.execute_admin(&entry.op).await,
                 None => Err(BatchError::QueryError {
                     alias: alias.to_string(),
                     message: "Admin operations not supported in this context".to_string(),
