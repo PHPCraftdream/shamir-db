@@ -10,6 +10,7 @@ use crate::shamir_db::shamir_db::{
     FunctionSource, ValidatorRegistrationError, ValidatorRenameMigration, ValidatorTargetAdmission,
 };
 use crate::types::value::QueryValue;
+use crate::DbError;
 use shamir_types::mpack;
 
 use super::admin_dispatch::{explicit_migration_target, ShamirAdminExecutor};
@@ -342,7 +343,10 @@ impl ShamirAdminExecutor {
             )
         })
         .await
-        .map_err(|e| err(e.to_string()))?;
+        .map_err(|e| match e {
+            DbError::Conflict(_) => BatchError::query_coded("", "tx_conflict", e.to_string()),
+            _ => err(e.to_string()),
+        })?;
         Ok(admin_result(mpack!({
             "bound_validator": @(QueryValue::Str(op.bind_validator.clone())),
             "table": @(QueryValue::Str(op.table.clone())),
@@ -404,7 +408,10 @@ impl ShamirAdminExecutor {
             )
         })
         .await
-        .map_err(|e| err(e.to_string()))?;
+        .map_err(|e| match e {
+            DbError::Conflict(_) => BatchError::query_coded("", "tx_conflict", e.to_string()),
+            _ => err(e.to_string()),
+        })?;
         Ok(admin_result(mpack!({
             "unbound_validator": @(QueryValue::Str(op.unbind_validator.clone())),
             "table": @(QueryValue::Str(op.table.clone())),

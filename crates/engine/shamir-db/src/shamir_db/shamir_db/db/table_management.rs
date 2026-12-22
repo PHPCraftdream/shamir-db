@@ -249,9 +249,11 @@ impl ShamirDb {
             .await
     }
 
-    /// Keep dropped data on disk, and table renames out, while the returned
-    /// guard lives: a backup is copying the data directory.
-    pub async fn hold_dropped_data(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
+    /// Keep dropped data on disk, and renames and schema or binding changes
+    /// out, while the returned guard lives: a backup is copying the data.
+    pub async fn hold_dropped_data(
+        &self,
+    ) -> (tokio::sync::OwnedRwLockReadGuard<()>, std::sync::Arc<()>) {
         self.reclaimer.hold().await
     }
 
@@ -384,11 +386,7 @@ impl ShamirDb {
             return Err(crate::engine::table::TableManager::binding_in_doubt_error());
         }
         repo.check_rename_pair(from, to)?;
-        let Some(_no_backup) = self.reclaimer.exclude_backups().await else {
-            return Err(DbError::Conflict(format!(
-                "rename of '{from}': an online backup is running, retry when it ends"
-            )));
-        };
+        let _change = self.hold_off_backup(&format!("rename of table '{from}'"))?;
         let snapshot = self.table_catalogue_snapshot(db_name, repo_name).await?;
         let old = snapshot.get(from).cloned();
         let destination = snapshot.get(to).cloned();

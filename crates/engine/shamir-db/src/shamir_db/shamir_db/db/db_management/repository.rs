@@ -305,6 +305,7 @@ impl ShamirDb {
             .clone();
         let _create_guard = repo_lock.lock().await;
         let _control = self.lock_replication_control().await;
+        let _change = self.hold_off_backup(&format!("rename of repository '{from}'"))?;
         // S5c-X PR8b-2: refuse RENAME of a destination referenced by a
         // durable subscription binding BEFORE any live or durable mutation.
         self.ensure_destinations_unbound(db_name, Some(from), "RENAME")

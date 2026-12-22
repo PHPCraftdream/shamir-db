@@ -9,21 +9,34 @@ use crate::types::value::QueryValue;
 pub(in crate::shamir_db) struct PendingRemoval {
     pub(super) dir: PathBuf,
     pub(super) store: Option<String>,
+    // A directory claimed by a creation, not one a drop released.
+    claim: bool,
 }
 
 impl PendingRemoval {
     pub(super) fn directory(dir: PathBuf) -> Self {
-        Self { dir, store: None }
+        Self {
+            dir,
+            store: None,
+            claim: false,
+        }
+    }
+
+    pub(super) fn claim(dir: PathBuf) -> Self {
+        Self {
+            claim: true,
+            ..Self::directory(dir)
+        }
     }
 
     pub(super) fn store(dir: PathBuf, store: String) -> Self {
         Self {
-            dir,
             store: Some(store),
+            ..Self::directory(dir)
         }
     }
 
-    /// `[dir]` or `[dir, store]`; under the data directory `dir` is relative,
+    /// `[dir]`, `[dir, null]` for a claim, or `[dir, store]`; under the data directory `dir` is relative,
     /// as in the catalogue, so a moved or restored directory keeps working.
     pub(super) fn encode(&self, root: Option<&Path>) -> QueryValue {
         let dir = match root.and_then(|root| self.dir.strip_prefix(root).ok()) {
@@ -36,6 +49,7 @@ impl PendingRemoval {
         };
         let mut parts = vec![QueryValue::Str(dir)];
         parts.extend(self.store.clone().map(QueryValue::Str));
+        parts.extend(self.claim.then_some(QueryValue::Null));
         QueryValue::List(parts)
     }
 
@@ -48,10 +62,11 @@ impl PendingRemoval {
                 .fold(root.to_path_buf(), |path, part| path.join(part)),
             _ => PathBuf::from(dir),
         };
-        let store = match parts.get(1) {
-            Some(store) => Some(store.as_str()?.to_string()),
-            None => None,
+        let (store, claim) = match parts.get(1) {
+            Some(QueryValue::Null) => (None, true),
+            Some(store) => (Some(store.as_str()?.to_string()), false),
+            None => (None, false),
         };
-        Some(Self { dir, store })
+        Some(Self { dir, store, claim })
     }
 }

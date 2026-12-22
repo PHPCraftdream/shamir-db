@@ -4,8 +4,10 @@ use shamir_storage::storage_fjall::FjallRepo;
 use tokio::runtime::Builder;
 use tokio::time::Instant;
 
+use crate::access::Actor;
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::TableConfig;
+use crate::shamir_db::system_store::load_dropped_repo_paths;
 use crate::shamir_db::ShamirDb;
 use crate::DbError;
 
@@ -254,10 +256,13 @@ async fn shutdown_stops_removals_and_the_next_start_finishes_them() {
     eventually("the next start removes it", || !dir.exists()).await;
 }
 
-async fn dropped_records(db: &ShamirDb) -> usize {
-    let value = db.system_store().load_setting("dropped_tables").await;
-    let value = value.unwrap().expect("the list is saved");
-    value.as_array().expect("a list").len()
+async fn has_dropped_records(db: &ShamirDb, path: &str) -> bool {
+    let key = format!("dropped_tables:{path}");
+    db.system_store()
+        .load_setting(&key)
+        .await
+        .unwrap()
+        .is_some()
 }
 
 /// Records of a repository outside the data directory: its directory is never
@@ -268,13 +273,63 @@ async fn dropping_a_repository_forgets_its_dropped_table_records() {
     let outside = tempfile::tempdir().unwrap();
     let db = open(temp.path()).await;
     db.create_db("app").await.unwrap();
-    let factory = BoxRepoFactory::fjall_raw(outside.path().join("main"));
+    let dir = outside.path().join("main");
+    let path = dir.to_string_lossy().into_owned();
+    let factory = BoxRepoFactory::fjall_raw(dir);
     let config = RepoConfig::new("main", factory).add_table(TableConfig::new("items"));
     db.add_repo("app", config).await.unwrap();
     db.drop_table("app", "main", "items").await.unwrap();
-    assert_eq!(dropped_records(&db).await, 1);
+    assert!(has_dropped_records(&db, &path).await);
 
     db.remove_repo("app", "main").await.unwrap();
 
-    assert_eq!(dropped_records(&db).await, 0);
+    assert!(!has_dropped_records(&db, &path).await);
+}
+
+/// A creation and a drop both record a directory; only the drop means that
+/// its repository is gone.
+#[tokio::test]
+async fn a_leftover_creation_claim_is_not_read_as_a_drop() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = open(temp.path()).await;
+    db.create_db("app").await.unwrap();
+    create_repo(&db, &["items"]).await;
+    let spare = temp.path().join("app").join("spare");
+    let claim = db.claim_repo_dir(spare).await.unwrap().expect("a claim");
+    // As a failed save would: the entry outlives the claim.
+    std::mem::forget(claim);
+
+    let _hold = db.hold_dropped_data().await;
+    let dropped = load_dropped_repo_paths(db.system_store()).await.unwrap();
+    assert!(dropped.is_empty(), "{dropped:?}");
+    drop_repo(&db).await;
+
+    let dropped = load_dropped_repo_paths(db.system_store()).await.unwrap();
+    assert_eq!(dropped.into_iter().collect::<Vec<_>>(), ["app/main"]);
+}
+
+/// A rename never waits for a backup: it holds the lock every DDL needs.
+#[tokio::test]
+async fn renames_are_refused_at_once_while_a_backup_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = open(temp.path()).await;
+    db.create_db("app").await.unwrap();
+    create_repo(&db, &["items"]).await;
+    let hold = db.hold_dropped_data().await;
+
+    let soon = Duration::from_secs(2);
+    let table = tokio::time::timeout(soon, db.rename_table("app", "main", "items", "moved"));
+    assert!(matches!(table.await, Ok(Err(DbError::Conflict(_)))));
+    let repo = db.rename_repo_as("app", "main", "other", Actor::System);
+    assert!(matches!(
+        tokio::time::timeout(soon, repo).await,
+        Ok(Err(DbError::Conflict(_)))
+    ));
+    let database = tokio::time::timeout(soon, db.rename_db("app", "elsewhere"));
+    assert!(matches!(database.await, Ok(Err(DbError::Conflict(_)))));
+    drop(hold);
+
+    db.rename_table("app", "main", "items", "moved")
+        .await
+        .unwrap();
 }

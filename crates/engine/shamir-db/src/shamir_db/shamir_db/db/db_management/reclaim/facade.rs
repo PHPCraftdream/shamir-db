@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+use shamir_engine::db_instance::replay_to::DroppedTable;
 use shamir_types::types::record_id::RecordId;
+use tokio::sync::OwnedRwLockReadGuard;
 
 use crate::engine::repo::RepoInstance;
 use crate::shamir_db::shamir_db::ShamirDb;
@@ -12,6 +14,9 @@ use super::claim::RepoClaim;
 use super::pending::PendingRemoval;
 use super::reclaimer::Release;
 use super::repo_dirs;
+
+// Records of one repository below which its journal is not read.
+const COMPACT_FROM: usize = 32;
 
 impl ShamirDb {
     /// `(repository, directory)` of every catalogued repository of `db_name`.
@@ -158,7 +163,7 @@ impl ShamirDb {
         if !self.reclaimer.manages(&dir) {
             return Ok(None);
         }
-        let item = PendingRemoval::directory(dir);
+        let item = PendingRemoval::claim(dir);
         let release = self.reclaimer.release(vec![(item, Vec::new())]).await?;
         Ok(Some(RepoClaim::new(release)))
     }
@@ -220,6 +225,19 @@ impl ShamirDb {
         Ok(())
     }
 
+    /// Keeps backups from starting while `what` changes the catalogue and a
+    /// repository together; refused, retryably, while one runs.
+    pub(in crate::shamir_db) fn hold_off_backup(
+        &self,
+        what: &str,
+    ) -> DbResult<OwnedRwLockReadGuard<()>> {
+        self.reclaimer.begin_change().ok_or_else(|| {
+            DbError::Conflict(format!(
+                "{what}: an online backup is running, retry when it ends"
+            ))
+        })
+    }
+
     /// The dropped-table records of repositories that are gone. A record left
     /// behind matches no repository, so a failure is only logged.
     pub(in crate::shamir_db) async fn forget_repo_records(
@@ -242,10 +260,23 @@ impl ShamirDb {
         table_name: &str,
         store_id: Option<RecordId>,
     ) -> DbResult<()> {
-        let upto = repo.tx_gate().await?.version_allocation_high_water_mark();
-        self.reclaimer
-            .note_dropped_table(route, table_name, store_id, upto)
-            .await
+        let table = DroppedTable {
+            name: table_name.to_string(),
+            store_id,
+            upto: repo.tx_gate().await?.version_allocation_high_water_mark(),
+        };
+        let listed = self.reclaimer.note_dropped_table(route, &table).await?;
+        // At each doubling: the journal is read rarely and the list stays flat.
+        if listed.is_some_and(|len| len >= COMPACT_FROM && len.is_power_of_two()) {
+            let compacted = self
+                .reclaimer
+                .compact_dropped_tables(route, repo, &table)
+                .await;
+            if let Err(error) = compacted {
+                log::warn!("dropped data: compacting the dropped tables: {error}");
+            }
+        }
+        Ok(())
     }
 
     /// Finish what an earlier run left of its drops: the table rows of dropped

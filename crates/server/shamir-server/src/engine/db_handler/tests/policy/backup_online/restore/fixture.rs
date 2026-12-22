@@ -771,6 +771,15 @@ fn copy_tree_inner(source: &Path, target: &Path, exclude_root_lock: bool) {
 /// `dictionary_incarnation_admitted`); the batch carrying ops built with
 /// the resolver must also carry the returned scope, or admission refuses
 /// with `unknown_repo_scope`.
+/// The field dictionary of a repository, for tests outside this file.
+pub async fn name_scope(
+    db: &ShamirDb,
+    db_name: &str,
+    repo: &str,
+) -> DbResult<(Rc<dyn FieldResolver>, ScopeTable)> {
+    field_scope(db, db_name, repo).await
+}
+
 async fn field_scope(
     db: &ShamirDb,
     db_name: &str,

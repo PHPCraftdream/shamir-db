@@ -120,7 +120,7 @@ pub struct EngineBackupPort {
     seals: Mutex<TFxMap<String, SealHold>>,
     /// Keeps dropped data on disk from step A to `release_pins`: the copy
     /// passes must not see directories vanish.
-    reclaim_hold: Mutex<Option<OwnedRwLockReadGuard<()>>>,
+    reclaim_hold: Mutex<Option<(OwnedRwLockReadGuard<()>, Arc<()>)>>,
 }
 
 impl EngineBackupPort {
