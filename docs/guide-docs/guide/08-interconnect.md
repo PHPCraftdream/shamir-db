@@ -128,7 +128,8 @@ as its final durable step, creates an exact whole-repository pull profile and a
 loop or Pull starts while paused. An exact artifact/identity/arguments retry
 finishes a missing subscription without importing rows again; an existing
 matching subscription is left unchanged, including if already active. Conflicts
-are refused. Durable publication is unsupported off Unix. Offline authorization
+are refused. Durable publication is unsupported off Unix. A repository without a single
+committed write has nothing to seed, and the export refuses it. Offline authorization
 is OS filesystem authority; protect seed artifacts as sensitive data.
 
 An interrupted install continues in the same data directory with the same

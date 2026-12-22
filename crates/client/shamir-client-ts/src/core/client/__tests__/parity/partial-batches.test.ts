@@ -69,6 +69,36 @@ describe('a refused batch', () => {
     }
   });
 
+  it('with an administrative write does not trust schema_migration_in_progress', async () => {
+    const code = 'schema_migration_in_progress';
+    const admin = await refusedWith(two(), code);
+    expect(isOutcomeUnknown(admin)).toBe(true);
+    expect(admin.retryable).toBe(false);
+    expect(isOutcomeUnknown(await refusedWith(staged(), code))).toBe(false);
+    expect(isOutcomeUnknown(await refusedWith(one(), code))).toBe(false);
+  });
+
+  it('inside a transaction is partly applied only by administrative writes', async () => {
+    const txRefused = async (batch: object, code: string): Promise<any> => {
+      const executor = createNumericExecutor({
+        execute: async () => new Uint8Array(),
+        request: async () => encodeDbResponse({ kind: 'error', code } as never),
+      });
+      return failureOf(executor.txExecute('app', 7, batch));
+    };
+    for (const code of ['tx_conflict', 'cancelled', 'schema_migration_in_progress']) {
+      const error = await txRefused(two(), code);
+      expect(isOutcomeUnknown(error), code).toBe(true);
+      expect(error.retryable, code).toBe(false);
+    }
+    expect(isOutcomeUnknown(await txRefused(two(), 'permission_denied'))).toBe(false);
+    expect(isOutcomeUnknown(await txRefused(one(), 'tx_conflict'))).toBe(false);
+    expect(isOutcomeUnknown(await txRefused(one(), 'result_too_large'))).toBe(true);
+    for (const code of ['tx_conflict', 'cancelled']) {
+      expect(isOutcomeUnknown(await txRefused(staged(), code)), code).toBe(false);
+    }
+  });
+
   it('is read through loops, sub-batches and stored calls', async () => {
     const body = one();
     const loop = { id: 1, queries: { l: { for_each: body, over: [1], bind_row: 'row' } } };

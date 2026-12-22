@@ -34,7 +34,8 @@ REFUSED with the same typed `resync_required` error, as is a plain
    repos are refused; Pause/SetProfile/Resume are refused too).
 2. `DROP` the quarantined subscription (deletes the row and its marker).
 3. Install the replacement seed with the real installer
-   (`replication-seed-export` / `-install`) — install it into a NEW follower
+   (`replication-seed-export` / `-install`; the export refuses a repository
+   without a single committed write) — install it into a NEW follower
    data directory: the installer refuses an existing ordinary destination
    repository/database (`check_seed_target` in `seed/catalogue.rs` rejects an
    "existing ordinary or conflicting repository" and an "existing ordinary

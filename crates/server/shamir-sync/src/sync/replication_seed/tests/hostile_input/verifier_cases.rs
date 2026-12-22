@@ -348,6 +348,14 @@ async fn verifier_rejects_empty_extra_and_deep_directories() {
     db.add_table("app", "main", "records", false)
         .await
         .expect("table");
+    // An export refuses a repository nobody wrote to.
+    let repo = db
+        .get_db("app")
+        .expect("db")
+        .get_repo("main")
+        .expect("repo");
+    let gate = repo.tx_gate().await.expect("tx gate");
+    gate.abort_unwritten(gate.assign_next_version());
     let temp = TempDir::new().expect("temp dir");
     let root = temp.path().join("seed");
     fs::create_dir(&root).expect("empty seed dir");
