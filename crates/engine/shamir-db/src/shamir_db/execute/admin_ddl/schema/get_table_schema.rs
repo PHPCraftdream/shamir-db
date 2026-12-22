@@ -5,6 +5,7 @@ use shamir_query_types::read::receipts::{SchemaGetReceipt, SchemaReceiptDto, Typ
 use super::super::admin_dispatch::ShamirAdminExecutor;
 use super::super::helpers::admin_typed_result;
 use super::super::schema_codec::checked_catalogue_rules;
+use super::super::scope_pin::NameHeld;
 use super::admission::err_code;
 use crate::access::{Action, ResourcePath};
 use crate::query::admin::GetTableSchemaOp;
@@ -24,6 +25,7 @@ impl ShamirAdminExecutor {
         // Authz: Action::Read on the table (introspection). A denial here is
         // the fixed table-unavailable refusal: an existing-but-closed table
         // and an absent table must be indistinguishable to the caller.
+        let held = NameHeld::observe(&self.actor, self.live_repo(repo), table);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -57,6 +59,8 @@ impl ShamirAdminExecutor {
             .get(SCHEMA_VERSION_FIELD)
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
+        // The row was read by name.
+        held.require(self.live_repo(repo), table)?;
         // The ids above came from the live repo: it must be the declared one.
         self.pinned
             .require_live(self.shamir.get_db(db).as_ref(), repo)?;

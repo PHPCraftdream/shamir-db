@@ -64,20 +64,33 @@ impl DbInstance {
         config: RepoConfig,
         policy: DurabilityPolicy,
     ) -> DbResult<()> {
-        let name = config.name.clone();
-        let instance = RepoInstance::from_factory_with_durability(
-            name.clone(),
+        // Includes facade, config-driven and system-store callers.
+        let instance = Self::build_repo(config, policy).await?;
+        self.install_repo(instance);
+        Ok(())
+    }
+
+    /// Open a repository without registering it, for a caller that has rows to
+    /// save first. It is recovered and certified when returned.
+    pub async fn build_repo(
+        config: RepoConfig,
+        policy: DurabilityPolicy,
+    ) -> DbResult<RepoInstance> {
+        RepoInstance::from_factory_with_durability(
+            config.name.clone(),
             config.factory,
             config.tables,
             policy,
         )
-        .await?;
-        // The async constructor recovers/certifies before returning a handle.
-        // Includes facade, config-driven and system-store callers.
-        if let Some(previous) = self.repos.insert(name, instance) {
+        .await
+    }
+
+    /// Register a repository opened by [`Self::build_repo`], replacing one of
+    /// the same name.
+    pub fn install_repo(&self, instance: RepoInstance) {
+        if let Some(previous) = self.repos.insert(instance.name().to_string(), instance) {
             previous.write_domain().announce_replaced();
         }
-        Ok(())
     }
 
     /// Publish a privately initialized repository while holding its write permit.

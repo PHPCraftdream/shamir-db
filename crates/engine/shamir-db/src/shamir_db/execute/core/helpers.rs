@@ -1,5 +1,6 @@
 //! Shared helper functions used across admin executor sub-modules.
 
+use super::scope_pin::NameHeld;
 use crate::query::batch::BatchError;
 use crate::query::read::DdlOpState;
 use crate::query::read::{QueryRecord, QueryResult, QueryStats};
@@ -319,6 +320,7 @@ pub(super) async fn apply_table_retention(
     repo: &str,
     table: &str,
     policy: crate::engine::repo::MvccRetention,
+    held: &NameHeld,
 ) -> Result<(), BatchError> {
     let err = |msg: String| BatchError::QueryError {
         alias: String::new(),
@@ -336,11 +338,13 @@ pub(super) async fn apply_table_retention(
         .admit()
         .await
         .map_err(|e| err(e.to_string()))?;
-    let table = repo_instance
+    let manager = repo_instance
         .get_table_admitted(table, &permit)
         .await
         .map_err(|e| err(e.to_string()))?;
-    table
+    // Under the permit the name cannot move any more.
+    held.require(Some(repo_instance.clone()), table)?;
+    manager
         .set_retention_admitted(policy, &permit)
         .await
         .map_err(db_error_to_batch)

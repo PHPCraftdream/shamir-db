@@ -14,6 +14,7 @@ use shamir_types::mpack;
 
 use super::admin_dispatch::{explicit_migration_target, ShamirAdminExecutor};
 use super::helpers::{admin_result, admin_typed_result};
+use super::scope_pin::NameHeld;
 use shamir_query_types::read::receipts::{
     FunctionValidatorReceiptDto, ListValidatorsReceipt, TypedReplyDto, ValidatorBindingRow,
 };
@@ -418,6 +419,12 @@ impl ShamirAdminExecutor {
             |e: shamir_types::access::AccessError| err_code("access_denied", e.to_string());
 
         // Auth: Read on the target Table.
+        let repo_of = || {
+            self.shamir
+                .get_db(&op.db)
+                .and_then(|db| db.get_repo(&op.repo))
+        };
+        let held = NameHeld::observe(&self.actor, repo_of(), &op.list_validators);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -435,6 +442,7 @@ impl ShamirAdminExecutor {
             .list_validator_bindings(&op.db, &op.repo, &op.list_validators)
             .await
             .map_err(|e| err(e.to_string()))?;
+        held.require(repo_of(), &op.list_validators)?;
         let validators = bindings
             .iter()
             .map(|b| ValidatorBindingRow {
