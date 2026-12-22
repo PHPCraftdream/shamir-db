@@ -11,7 +11,7 @@ use crate::db_handler::{db_error_response, db_fault_label, db_fault_parts, fault
 
 /// The entire closed `WireFaultCode` namespace: numeric id, canonical label,
 /// and the code both must agree on.
-const CLOSED_SET: [(u64, &str, WireFaultCode); 60] = [
+const CLOSED_SET: [(u64, &str, WireFaultCode); 85] = [
     (0, "invalid_request", WireFaultCode::InvalidRequest),
     (1, "unknown_field_id", WireFaultCode::UnknownFieldId),
     (2, "dictionary_mismatch", WireFaultCode::DictionaryMismatch),
@@ -176,17 +176,86 @@ const CLOSED_SET: [(u64, &str, WireFaultCode); 60] = [
         WireFaultCode::ServerShuttingDown,
     ),
     (59, "result_too_large", WireFaultCode::ResultTooLarge),
+    (
+        60,
+        "schema_migration_in_progress",
+        WireFaultCode::SchemaMigrationInProgress,
+    ),
+    (
+        61,
+        "schema_migration_in_doubt",
+        WireFaultCode::SchemaMigrationInDoubt,
+    ),
+    (
+        62,
+        "schema_migration_checksum_mismatch",
+        WireFaultCode::SchemaMigrationChecksumMismatch,
+    ),
+    (
+        63,
+        "schema_migration_gap",
+        WireFaultCode::SchemaMigrationGap,
+    ),
+    (
+        64,
+        "schema_migration_predecessor_mismatch",
+        WireFaultCode::SchemaMigrationPredecessorMismatch,
+    ),
+    (
+        65,
+        "schema_migration_follower_read_only",
+        WireFaultCode::SchemaMigrationFollowerReadOnly,
+    ),
+    (
+        66,
+        "schema_migration_durability_unavailable",
+        WireFaultCode::SchemaMigrationDurabilityUnavailable,
+    ),
+    (
+        67,
+        "schema_migration_postcondition_failed",
+        WireFaultCode::SchemaMigrationPostconditionFailed,
+    ),
+    (
+        68,
+        "schema_migration_identity_mismatch",
+        WireFaultCode::SchemaMigrationIdentityMismatch,
+    ),
+    (
+        69,
+        "schema_migration_operation_deferred",
+        WireFaultCode::SchemaMigrationOperationDeferred,
+    ),
+    (70, "server_busy", WireFaultCode::ServerBusy),
+    (71, "user_exists", WireFaultCode::UserExists),
+    (72, "tx_not_found", WireFaultCode::TxNotFound),
+    (73, "tx_too_large", WireFaultCode::TxTooLarge),
+    (74, "tx_handle_conflict", WireFaultCode::TxHandleConflict),
+    (75, "timeout", WireFaultCode::Timeout),
+    (76, "lock_timeout", WireFaultCode::LockTimeout),
+    (77, "read_only_replica", WireFaultCode::ReadOnlyReplica),
+    (
+        78,
+        "online_backup_follower_read_only",
+        WireFaultCode::OnlineBackupFollowerReadOnly,
+    ),
+    (79, "permission_denied", WireFaultCode::PermissionDenied),
+    (80, "hmac_required", WireFaultCode::HmacRequired),
+    (81, "hmac_mismatch", WireFaultCode::HmacMismatch),
+    (82, "invalid_owner", WireFaultCode::InvalidOwner),
+    (
+        83,
+        "backup_invalid_destination",
+        WireFaultCode::BackupInvalidDestination,
+    ),
+    (84, "backup_io_error", WireFaultCode::BackupIoError),
 ];
 
 /// Production labels that are legacy aliases of a canonical code.
 const ALIASES: &[(&str, WireFaultCode)] = &[
-    ("permission_denied", WireFaultCode::AccessDenied),
     ("auth_failed", WireFaultCode::AccessDenied),
     ("denied_repo", WireFaultCode::AccessDenied),
-    ("hmac_required", WireFaultCode::AccessDenied),
-    ("hmac_mismatch", WireFaultCode::AccessDenied),
     ("tx_forbidden", WireFaultCode::AccessDenied),
-    ("read_only_replica", WireFaultCode::AccessDenied),
     ("bad_schema", WireFaultCode::Validation),
     ("fk_requires_index", WireFaultCode::Validation),
     ("malformed_marker", WireFaultCode::Validation),
@@ -195,8 +264,6 @@ const ALIASES: &[(&str, WireFaultCode)] = &[
     ("nesting_too_deep", WireFaultCode::Validation),
     ("too_many_iterations", WireFaultCode::Validation),
     ("limits", WireFaultCode::Validation),
-    ("timeout", WireFaultCode::Validation),
-    ("lock_timeout", WireFaultCode::Validation),
     ("invalid_page_size", WireFaultCode::Validation),
     ("fk_restrict", WireFaultCode::FkViolation),
     ("fk_actions", WireFaultCode::FkViolation),
@@ -240,36 +307,6 @@ const ALIASES: &[(&str, WireFaultCode)] = &[
     ("encode_error", WireFaultCode::Internal),
     ("repo_requires_reopen", WireFaultCode::WalRequiresReopen),
     (
-        "schema_migration_in_progress",
-        WireFaultCode::MigrationFrozen,
-    ),
-    ("schema_migration_in_doubt", WireFaultCode::MigrationFrozen),
-    (
-        "schema_migration_checksum_mismatch",
-        WireFaultCode::MigrationFrozen,
-    ),
-    ("schema_migration_gap", WireFaultCode::MigrationFrozen),
-    (
-        "schema_migration_predecessor_mismatch",
-        WireFaultCode::MigrationFrozen,
-    ),
-    (
-        "schema_migration_follower_read_only",
-        WireFaultCode::MigrationFrozen,
-    ),
-    (
-        "schema_migration_durability_unavailable",
-        WireFaultCode::MigrationFrozen,
-    ),
-    (
-        "schema_migration_postcondition_failed",
-        WireFaultCode::MigrationFrozen,
-    ),
-    (
-        "schema_migration_identity_mismatch",
-        WireFaultCode::MigrationFrozen,
-    ),
-    (
         "nested_tx_not_supported",
         WireFaultCode::CallInTxNotSupported,
     ),
@@ -283,7 +320,6 @@ const ALIASES: &[(&str, WireFaultCode)] = &[
     ("export_scope_denied", WireFaultCode::AccessDenied),
     ("online_export_invalid_scope", WireFaultCode::Validation),
     ("online_export_invalid_form", WireFaultCode::Validation),
-    ("backup_invalid_destination", WireFaultCode::Validation),
     ("binding_destination_mismatch", WireFaultCode::Validation),
     (
         "online_export_unsupported",
@@ -296,7 +332,6 @@ const ALIASES: &[(&str, WireFaultCode)] = &[
     ),
     ("persist_failed", WireFaultCode::Internal),
     ("cascade_drop_failed", WireFaultCode::Internal),
-    ("backup_io_error", WireFaultCode::Internal),
     ("migration_start_error", WireFaultCode::Internal),
     ("migration_cutover_error", WireFaultCode::Internal),
     ("subscription_catalogue_invalid", WireFaultCode::Internal),
@@ -362,6 +397,32 @@ fn rendered_label_round_trips_every_code() {
     }
 }
 
+/// Every schema-migration server label has its own code, and the code renders
+/// back as that label.
+#[test]
+fn schema_migration_labels_map_to_their_own_code_and_back() {
+    let rows: Vec<_> = CLOSED_SET
+        .iter()
+        .filter(|(_, label, _)| label.starts_with("schema_migration_"))
+        .collect();
+    assert_eq!(rows.len(), 10);
+    for &&(_, label, code) in &rows {
+        assert_eq!(fault_code(label), code);
+        assert_eq!(db_fault_label(&WireFault::code(code)), label);
+    }
+}
+
+/// The cooperative execution deadline is the server's timeout refusal.
+#[test]
+fn execution_deadline_reaches_the_wire_as_timeout() {
+    let error = BatchError::ExecutionTimedOut { budget_secs: 1 };
+    let DbResponse::Error { fault } = crate::db_handler::cursor_handlers::error_response(&error)
+    else {
+        panic!("error_response must build an Error response");
+    };
+    assert_eq!(fault.code, WireFaultCode::Timeout);
+}
+
 #[test]
 fn every_legacy_alias_maps_to_its_dedicated_code() {
     for &(label, expected) in ALIASES {
@@ -383,10 +444,7 @@ fn unknown_and_unclassified_labels_keep_the_generic_fallback() {
         "unknown_repo_scope",
         "batch_table_ref",
         "tx_wrong_repo",
-        "tx_not_found",
-        "server_busy",
         "unsupported_query_version",
-        "online_backup_follower_read_only",
     ] {
         assert_eq!(
             fault_code(label),
@@ -515,47 +573,52 @@ newly_separated_label_reaches_handler!(
 newly_separated_label_reaches_handler!(
     schema_migration_in_progress_reaches_handler,
     "schema_migration_in_progress",
-    WireFaultCode::MigrationFrozen
+    WireFaultCode::SchemaMigrationInProgress
 );
 newly_separated_label_reaches_handler!(
     schema_migration_in_doubt_reaches_handler,
     "schema_migration_in_doubt",
-    WireFaultCode::MigrationFrozen
+    WireFaultCode::SchemaMigrationInDoubt
 );
 newly_separated_label_reaches_handler!(
     schema_migration_checksum_mismatch_reaches_handler,
     "schema_migration_checksum_mismatch",
-    WireFaultCode::MigrationFrozen
+    WireFaultCode::SchemaMigrationChecksumMismatch
 );
 newly_separated_label_reaches_handler!(
     schema_migration_gap_reaches_handler,
     "schema_migration_gap",
-    WireFaultCode::MigrationFrozen
+    WireFaultCode::SchemaMigrationGap
 );
 newly_separated_label_reaches_handler!(
     schema_migration_predecessor_mismatch_reaches_handler,
     "schema_migration_predecessor_mismatch",
-    WireFaultCode::MigrationFrozen
+    WireFaultCode::SchemaMigrationPredecessorMismatch
 );
 newly_separated_label_reaches_handler!(
     schema_migration_follower_read_only_reaches_handler,
     "schema_migration_follower_read_only",
-    WireFaultCode::MigrationFrozen
+    WireFaultCode::SchemaMigrationFollowerReadOnly
 );
 newly_separated_label_reaches_handler!(
     schema_migration_durability_unavailable_reaches_handler,
     "schema_migration_durability_unavailable",
-    WireFaultCode::MigrationFrozen
+    WireFaultCode::SchemaMigrationDurabilityUnavailable
 );
 newly_separated_label_reaches_handler!(
     schema_migration_postcondition_failed_reaches_handler,
     "schema_migration_postcondition_failed",
-    WireFaultCode::MigrationFrozen
+    WireFaultCode::SchemaMigrationPostconditionFailed
 );
 newly_separated_label_reaches_handler!(
     schema_migration_identity_mismatch_reaches_handler,
     "schema_migration_identity_mismatch",
-    WireFaultCode::MigrationFrozen
+    WireFaultCode::SchemaMigrationIdentityMismatch
+);
+newly_separated_label_reaches_handler!(
+    schema_migration_operation_deferred_reaches_handler,
+    "schema_migration_operation_deferred",
+    WireFaultCode::SchemaMigrationOperationDeferred
 );
 newly_separated_label_reaches_handler!(
     fk_restrict_reaches_handler,
@@ -728,7 +791,6 @@ fn m1_2_legacy_labels_map_to_their_decided_codes() {
         // Folds onto existing codes.
         ("persist_failed", I),
         ("cascade_drop_failed", I),
-        ("backup_io_error", I),
         ("migration_start_error", I),
         ("migration_cutover_error", I),
         ("subscription_catalogue_invalid", I),
@@ -741,7 +803,6 @@ fn m1_2_legacy_labels_map_to_their_decided_codes() {
         ("export_scope_denied", WireFaultCode::AccessDenied),
         ("online_export_invalid_scope", V),
         ("online_export_invalid_form", V),
-        ("backup_invalid_destination", V),
         ("binding_destination_mismatch", V),
         ("ephemeral_backend_requires_completed_reseed", RESYNC),
         ("resync_required", RESYNC),

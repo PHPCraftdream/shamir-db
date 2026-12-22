@@ -111,6 +111,31 @@ pub enum TransactionAbortReason {
     IndexDrainInProgress = 57,
     ServerShuttingDown = 58,
     ResultTooLarge = 59,
+    SchemaMigrationInProgress = 60,
+    SchemaMigrationInDoubt = 61,
+    SchemaMigrationChecksumMismatch = 62,
+    SchemaMigrationGap = 63,
+    SchemaMigrationPredecessorMismatch = 64,
+    SchemaMigrationFollowerReadOnly = 65,
+    SchemaMigrationDurabilityUnavailable = 66,
+    SchemaMigrationPostconditionFailed = 67,
+    SchemaMigrationIdentityMismatch = 68,
+    SchemaMigrationOperationDeferred = 69,
+    ServerBusy = 70,
+    UserExists = 71,
+    TxNotFound = 72,
+    TxTooLarge = 73,
+    TxHandleConflict = 74,
+    Timeout = 75,
+    LockTimeout = 76,
+    ReadOnlyReplica = 77,
+    OnlineBackupFollowerReadOnly = 78,
+    PermissionDenied = 79,
+    HmacRequired = 80,
+    HmacMismatch = 81,
+    InvalidOwner = 82,
+    BackupInvalidDestination = 83,
+    BackupIoError = 84,
 }
 
 impl TransactionAbortReason {
@@ -189,6 +214,39 @@ impl TransactionAbortReason {
             Self::IndexDrainInProgress => WireFaultCode::IndexDrainInProgress,
             Self::ServerShuttingDown => WireFaultCode::ServerShuttingDown,
             Self::ResultTooLarge => WireFaultCode::ResultTooLarge,
+            Self::SchemaMigrationInProgress => WireFaultCode::SchemaMigrationInProgress,
+            Self::SchemaMigrationInDoubt => WireFaultCode::SchemaMigrationInDoubt,
+            Self::SchemaMigrationChecksumMismatch => WireFaultCode::SchemaMigrationChecksumMismatch,
+            Self::SchemaMigrationGap => WireFaultCode::SchemaMigrationGap,
+            Self::SchemaMigrationPredecessorMismatch => {
+                WireFaultCode::SchemaMigrationPredecessorMismatch
+            }
+            Self::SchemaMigrationFollowerReadOnly => WireFaultCode::SchemaMigrationFollowerReadOnly,
+            Self::SchemaMigrationDurabilityUnavailable => {
+                WireFaultCode::SchemaMigrationDurabilityUnavailable
+            }
+            Self::SchemaMigrationPostconditionFailed => {
+                WireFaultCode::SchemaMigrationPostconditionFailed
+            }
+            Self::SchemaMigrationIdentityMismatch => WireFaultCode::SchemaMigrationIdentityMismatch,
+            Self::SchemaMigrationOperationDeferred => {
+                WireFaultCode::SchemaMigrationOperationDeferred
+            }
+            Self::ServerBusy => WireFaultCode::ServerBusy,
+            Self::UserExists => WireFaultCode::UserExists,
+            Self::TxNotFound => WireFaultCode::TxNotFound,
+            Self::TxTooLarge => WireFaultCode::TxTooLarge,
+            Self::TxHandleConflict => WireFaultCode::TxHandleConflict,
+            Self::Timeout => WireFaultCode::Timeout,
+            Self::LockTimeout => WireFaultCode::LockTimeout,
+            Self::ReadOnlyReplica => WireFaultCode::ReadOnlyReplica,
+            Self::OnlineBackupFollowerReadOnly => WireFaultCode::OnlineBackupFollowerReadOnly,
+            Self::PermissionDenied => WireFaultCode::PermissionDenied,
+            Self::HmacRequired => WireFaultCode::HmacRequired,
+            Self::HmacMismatch => WireFaultCode::HmacMismatch,
+            Self::InvalidOwner => WireFaultCode::InvalidOwner,
+            Self::BackupInvalidDestination => WireFaultCode::BackupInvalidDestination,
+            Self::BackupIoError => WireFaultCode::BackupIoError,
         }
     }
 
@@ -257,6 +315,39 @@ impl TransactionAbortReason {
             WireFaultCode::IndexDrainInProgress => Self::IndexDrainInProgress,
             WireFaultCode::ServerShuttingDown => Self::ServerShuttingDown,
             WireFaultCode::ResultTooLarge => Self::ResultTooLarge,
+            WireFaultCode::SchemaMigrationInProgress => Self::SchemaMigrationInProgress,
+            WireFaultCode::SchemaMigrationInDoubt => Self::SchemaMigrationInDoubt,
+            WireFaultCode::SchemaMigrationChecksumMismatch => Self::SchemaMigrationChecksumMismatch,
+            WireFaultCode::SchemaMigrationGap => Self::SchemaMigrationGap,
+            WireFaultCode::SchemaMigrationPredecessorMismatch => {
+                Self::SchemaMigrationPredecessorMismatch
+            }
+            WireFaultCode::SchemaMigrationFollowerReadOnly => Self::SchemaMigrationFollowerReadOnly,
+            WireFaultCode::SchemaMigrationDurabilityUnavailable => {
+                Self::SchemaMigrationDurabilityUnavailable
+            }
+            WireFaultCode::SchemaMigrationPostconditionFailed => {
+                Self::SchemaMigrationPostconditionFailed
+            }
+            WireFaultCode::SchemaMigrationIdentityMismatch => Self::SchemaMigrationIdentityMismatch,
+            WireFaultCode::SchemaMigrationOperationDeferred => {
+                Self::SchemaMigrationOperationDeferred
+            }
+            WireFaultCode::ServerBusy => Self::ServerBusy,
+            WireFaultCode::UserExists => Self::UserExists,
+            WireFaultCode::TxNotFound => Self::TxNotFound,
+            WireFaultCode::TxTooLarge => Self::TxTooLarge,
+            WireFaultCode::TxHandleConflict => Self::TxHandleConflict,
+            WireFaultCode::Timeout => Self::Timeout,
+            WireFaultCode::LockTimeout => Self::LockTimeout,
+            WireFaultCode::ReadOnlyReplica => Self::ReadOnlyReplica,
+            WireFaultCode::OnlineBackupFollowerReadOnly => Self::OnlineBackupFollowerReadOnly,
+            WireFaultCode::PermissionDenied => Self::PermissionDenied,
+            WireFaultCode::HmacRequired => Self::HmacRequired,
+            WireFaultCode::HmacMismatch => Self::HmacMismatch,
+            WireFaultCode::InvalidOwner => Self::InvalidOwner,
+            WireFaultCode::BackupInvalidDestination => Self::BackupInvalidDestination,
+            WireFaultCode::BackupIoError => Self::BackupIoError,
         }
     }
 

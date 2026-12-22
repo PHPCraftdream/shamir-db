@@ -232,7 +232,7 @@ async fn non_superuser_nested_admin_rejected_at_one_and_three_levels_body() {
     for levels in [1, 3] {
         error(
             execute(&handler, &session, nested(destructive(None), levels)).await,
-            "access_denied",
+            "permission_denied",
             "destroy",
         );
         assert!(db.get_table("app", "main", "items").await.is_ok());
@@ -260,7 +260,7 @@ async fn tx_execute_rejects_nested_admin_before_execution_body() {
                     nested(destructive(None), levels),
                 )
                 .await,
-            "access_denied",
+            "permission_denied",
             "destroy",
         );
     }
@@ -278,7 +278,7 @@ async fn superuser_nested_drop_requires_correct_hmac_and_executes_body() {
     let session = session(true);
     error(
         execute(&handler, &session, nested(destructive(None), 3)).await,
-        "access_denied",
+        "hmac_required",
         "destroy",
     );
     assert!(db.get_table("app", "main", "items").await.is_ok());
@@ -296,7 +296,7 @@ async fn superuser_nested_drop_requires_correct_hmac_and_executes_body() {
     for tag in ["not-hex", wrong.as_str()] {
         error(
             execute(&handler, &session, nested(destructive(Some(tag)), 3)).await,
-            "access_denied",
+            "hmac_mismatch",
             "destroy",
         );
         assert!(db.get_table("app", "main", "items").await.is_ok());
@@ -378,7 +378,7 @@ async fn readonly_nested_write_reports_leaf_alias_body() {
         .expect("insert registers");
     error(
         execute(&handler, &session, nested(inner.build(), 3)).await,
-        "access_denied",
+        "read_only_replica",
         "write",
     );
     let mut read = Batch::new();
@@ -430,7 +430,7 @@ async fn superuser_foreach_drop_requires_unresolved_template_hmac_body() {
     let session = session(true);
     error(
         execute(&handler, &session, foreach_drop(None)).await,
-        "access_denied",
+        "hmac_required",
         "destroy",
     );
     assert!(db.get_table("app", "main", "items").await.is_ok());
@@ -448,7 +448,7 @@ async fn superuser_foreach_drop_requires_unresolved_template_hmac_body() {
     );
     error(
         execute(&handler, &session, foreach_drop(Some(&wrong))).await,
-        "access_denied",
+        "hmac_mismatch",
         "destroy",
     );
     assert!(db.get_table("app", "main", "items").await.is_ok());

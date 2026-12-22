@@ -230,7 +230,7 @@ async fn cancel_request_authorizes_by_user_before_refusing_or_cancelling() {
             for id in [live.id(), protected.id()] {
                 assert!(matches!(
                     Box::pin(handler.cancel_request(&outsider, id)).await,
-                    DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
+                    DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::PermissionDenied
                 ));
             }
             assert_eq!(live.cancel_handle().state(), CancelState::Running);

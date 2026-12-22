@@ -326,6 +326,79 @@ fn fault_code_table_pins_numbers_labels_and_rendering() {
             WireFaultCode::ServerShuttingDown,
         ),
         (59, "result_too_large", WireFaultCode::ResultTooLarge),
+        (
+            60,
+            "schema_migration_in_progress",
+            WireFaultCode::SchemaMigrationInProgress,
+        ),
+        (
+            61,
+            "schema_migration_in_doubt",
+            WireFaultCode::SchemaMigrationInDoubt,
+        ),
+        (
+            62,
+            "schema_migration_checksum_mismatch",
+            WireFaultCode::SchemaMigrationChecksumMismatch,
+        ),
+        (
+            63,
+            "schema_migration_gap",
+            WireFaultCode::SchemaMigrationGap,
+        ),
+        (
+            64,
+            "schema_migration_predecessor_mismatch",
+            WireFaultCode::SchemaMigrationPredecessorMismatch,
+        ),
+        (
+            65,
+            "schema_migration_follower_read_only",
+            WireFaultCode::SchemaMigrationFollowerReadOnly,
+        ),
+        (
+            66,
+            "schema_migration_durability_unavailable",
+            WireFaultCode::SchemaMigrationDurabilityUnavailable,
+        ),
+        (
+            67,
+            "schema_migration_postcondition_failed",
+            WireFaultCode::SchemaMigrationPostconditionFailed,
+        ),
+        (
+            68,
+            "schema_migration_identity_mismatch",
+            WireFaultCode::SchemaMigrationIdentityMismatch,
+        ),
+        (
+            69,
+            "schema_migration_operation_deferred",
+            WireFaultCode::SchemaMigrationOperationDeferred,
+        ),
+        (70, "server_busy", WireFaultCode::ServerBusy),
+        (71, "user_exists", WireFaultCode::UserExists),
+        (72, "tx_not_found", WireFaultCode::TxNotFound),
+        (73, "tx_too_large", WireFaultCode::TxTooLarge),
+        (74, "tx_handle_conflict", WireFaultCode::TxHandleConflict),
+        (75, "timeout", WireFaultCode::Timeout),
+        (76, "lock_timeout", WireFaultCode::LockTimeout),
+        (77, "read_only_replica", WireFaultCode::ReadOnlyReplica),
+        (
+            78,
+            "online_backup_follower_read_only",
+            WireFaultCode::OnlineBackupFollowerReadOnly,
+        ),
+        (79, "permission_denied", WireFaultCode::PermissionDenied),
+        (80, "hmac_required", WireFaultCode::HmacRequired),
+        (81, "hmac_mismatch", WireFaultCode::HmacMismatch),
+        (82, "invalid_owner", WireFaultCode::InvalidOwner),
+        (
+            83,
+            "backup_invalid_destination",
+            WireFaultCode::BackupInvalidDestination,
+        ),
+        (84, "backup_io_error", WireFaultCode::BackupIoError),
     ];
     for &(n, label, variant) in TABLE {
         assert_eq!(variant as u64, n, "code {label}");

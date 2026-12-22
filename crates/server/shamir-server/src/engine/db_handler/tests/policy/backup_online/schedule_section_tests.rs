@@ -599,7 +599,7 @@ async fn non_superuser_is_refused_with_a_configured_schedule() {
         .await
         .expect("bounded handler");
     match status(&h, false, deadline).await {
-        Err(code) => assert_eq!(code, "access_denied"),
+        Err(code) => assert_eq!(code, "permission_denied"),
         Ok(_) => panic!("non-superuser must be refused"),
     }
     assert_eq!(port.calls.load(Ordering::SeqCst), 0);

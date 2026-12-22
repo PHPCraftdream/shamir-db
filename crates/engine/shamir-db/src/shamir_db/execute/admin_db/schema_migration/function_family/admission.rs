@@ -89,15 +89,14 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) fn defer_bind(
     operation: &SchemaMigrationOp,
 ) -> Result<(), BatchError> {
     if let SchemaMigrationOp::BindValidator(op) = operation {
-        return Err(BatchError::QueryError {
-            alias: String::new(),
-            code: None,
-            message: format!(
+        return Err(coded(
+            "schema_migration_operation_deferred",
+            format!(
                 "schema_migration_operation_deferred: cannot safely validate existing rows \
                  before binding validator '{}' to table '{}.{}.{}'",
                 op.bind_validator, op.db, op.repo, op.table,
             ),
-        });
+        ));
     }
     Ok(())
 }

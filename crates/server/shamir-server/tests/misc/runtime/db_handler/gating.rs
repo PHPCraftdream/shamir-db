@@ -139,7 +139,7 @@ async fn admin_batch_denied_for_non_superuser() {
     match res {
         DbResponse::Error { fault } => {
             let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "access_denied");
+            assert_eq!(code, "permission_denied");
         }
         other => panic!("expected permission_denied, got {:?}", other),
     }

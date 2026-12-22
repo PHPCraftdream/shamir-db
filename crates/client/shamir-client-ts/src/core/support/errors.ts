@@ -15,7 +15,7 @@
 
 /**
  * Numeric WireFault contract (FK1 §15): the server error reply carries ONLY
- * the numeric fault code (0..=59) — the design forbids free text on the wire
+ * the numeric fault code (0..=84) — the design forbids free text on the wire
  * (`wire/scalars/wire_fault.rs` has no `message` member). The SDK renders
  * readable prose LOCALLY from this single code -> text table; no consumer
  * may rely on server-provided error text.
@@ -81,6 +81,31 @@ export const FAULT_CODE_TEXT: Readonly<Record<string, string>> = Object.freeze({
   index_drain_in_progress: 'Index drain in progress',
   server_shutting_down: 'Server shutting down',
   result_too_large: 'Result too large',
+  schema_migration_in_progress: 'A schema migration is in progress',
+  schema_migration_in_doubt: 'A schema migration is unresolved',
+  schema_migration_checksum_mismatch: 'Schema migration checksum mismatch',
+  schema_migration_gap: 'Schema migration ordinal gap',
+  schema_migration_predecessor_mismatch: 'Schema migration predecessor mismatch',
+  schema_migration_follower_read_only: 'Schema migrations are refused on a follower',
+  schema_migration_durability_unavailable: 'Schema migration journal is unavailable',
+  schema_migration_postcondition_failed: 'Schema migration postcondition failed',
+  schema_migration_identity_mismatch: 'Schema migration targets a different database',
+  schema_migration_operation_deferred: 'Schema migration operation is deferred',
+  server_busy: 'Server busy',
+  user_exists: 'User already exists',
+  tx_not_found: 'Transaction handle not found',
+  tx_too_large: 'Transaction too large',
+  tx_handle_conflict: 'Transaction handle conflict',
+  timeout: 'Execution time budget exceeded',
+  lock_timeout: 'Lock timeout',
+  read_only_replica: 'Node is a read-only replica',
+  online_backup_follower_read_only: 'Online backup control is refused on a follower',
+  permission_denied: 'Permission denied',
+  hmac_required: 'HMAC tag required',
+  hmac_mismatch: 'HMAC tag mismatch',
+  invalid_owner: 'Invalid owner or group',
+  backup_invalid_destination: 'Invalid backup destination',
+  backup_io_error: 'Backup I/O error',
 });
 
 /** Local prose for a wire fault code; unknown labels render verbatim. */
@@ -107,9 +132,15 @@ export type FaultClientAction =
   | 'finish_pending_creation'
   | 'wait_for_transition'
   | 'reconnect_and_reconcile'
-  | 'reduce_result_size';
+  | 'reduce_result_size'
+  | 'reconcile_migration'
+  | 'correct_migration_set'
+  | 'connect_to_primary'
+  | 'retry_with_backoff'
+  | 'check_privileges'
+  | 'sign_request';
 
-/** Required client action per dedicated fault label (codes 38..=59). */
+/** Required client action per dedicated fault label (codes 38..=84). */
 export const FAULT_CODE_CLIENT_ACTION: Readonly<Record<string, FaultClientAction>> = Object.freeze({
   unknown_db: 'correct_or_refresh_selection',
   unknown_repo: 'correct_or_refresh_selection',
@@ -133,6 +164,31 @@ export const FAULT_CODE_CLIENT_ACTION: Readonly<Record<string, FaultClientAction
   index_drain_in_progress: 'wait_for_transition',
   server_shutting_down: 'reconnect_and_reconcile',
   result_too_large: 'reduce_result_size',
+  schema_migration_in_progress: 'wait_for_transition',
+  schema_migration_in_doubt: 'reconcile_migration',
+  schema_migration_checksum_mismatch: 'correct_migration_set',
+  schema_migration_gap: 'correct_migration_set',
+  schema_migration_predecessor_mismatch: 'refresh_state',
+  schema_migration_follower_read_only: 'connect_to_primary',
+  schema_migration_durability_unavailable: 'check_availability',
+  schema_migration_postcondition_failed: 'reconcile_migration',
+  schema_migration_identity_mismatch: 'correct_or_refresh_selection',
+  schema_migration_operation_deferred: 'correct_migration_set',
+  server_busy: 'retry_with_backoff',
+  user_exists: 'inspect_or_idempotent',
+  tx_not_found: 'discard_handle',
+  tx_too_large: 'discard_handle',
+  tx_handle_conflict: 'retry_with_backoff',
+  timeout: 'inspect_or_idempotent',
+  lock_timeout: 'retry_with_backoff',
+  read_only_replica: 'connect_to_primary',
+  online_backup_follower_read_only: 'connect_to_primary',
+  permission_denied: 'check_privileges',
+  hmac_required: 'sign_request',
+  hmac_mismatch: 'sign_request',
+  invalid_owner: 'correct_or_refresh_selection',
+  backup_invalid_destination: 'correct_or_refresh_selection',
+  backup_io_error: 'check_availability',
 });
 
 /** Required client recovery action for a fault label; undefined for codes 0..=37 and unknown labels. */
@@ -163,9 +219,18 @@ export function faultCodeClientAction(code: string): FaultClientAction | undefin
  * - `migration_residual_lag` — new M1 wire-fault label; retry after catch-up.
  * - `index_drain_in_progress` — new M1 wire-fault label; wait for the drain
  *   to finish.
+ * - `schema_migration_in_progress` — a live migration runner holds the
+ *   database; the refused request had no effect.
+ * - `schema_migration_follower_read_only` /
+ *   `online_backup_follower_read_only` — redirect to the leader, like
+ *   `read_only_replica`.
+ * - `tx_handle_conflict` — the new handle collided; begin again.
+ *
+ * NOT here: `timeout`. A batch without a transaction can hit its deadline after
+ * some writes were applied, so a blind repeat could apply them twice. The Node
+ * binding carries the same set.
  */
 export const RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
-  'timeout',
   'lock_timeout',
   'tx_conflict',
   'read_only_replica',
@@ -174,6 +239,10 @@ export const RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'online_export_scope_unavailable',
   'migration_residual_lag',
   'index_drain_in_progress',
+  'schema_migration_in_progress',
+  'schema_migration_follower_read_only',
+  'tx_handle_conflict',
+  'online_backup_follower_read_only',
 ]);
 
 /** `true` if `code` is a transient failure worth retrying. */

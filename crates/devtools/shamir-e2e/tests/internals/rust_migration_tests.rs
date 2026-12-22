@@ -43,13 +43,15 @@
 //!    status comparison (ids/ordinals/canonical checksums, not raw body
 //!    bytes), refused typed
 //!    `MigrationError::Drift { ordinal: 1, .. }` by `apply_next` BEFORE any
-//!    APPLY send, and refused through `plan` as the folded migration-frozen
-//!    envelope rejection `MigrationError::Server { code: "table_migrating",
-//!    .. }` (the server verifies the applied prefix entry by entry; the flat
-//!    numeric fault folds every schema-migration refusal onto
-//!    `table_migrating`),
+//!    APPLY send, and refused through `plan` as the envelope rejection
+//!    `MigrationError::ChecksumMismatch` (the server verifies the applied
+//!    prefix entry by entry),
 //! 7. final status reports the journal applied BOTH migrations with exact
-//!    ids/ordinals/checksums and the RELEASED fence generation 4.
+//!    ids/ordinals/checksums and the RELEASED fence generation 4,
+//! 8. envelope refusals with their own codes: a raw plan naming a foreign
+//!    identity (`schema_migration_identity_mismatch`), a conflicting third
+//!    migration (`MigrationError::PostconditionFailed`), and a raw plan on the
+//!    journal it left unresolved (`schema_migration_in_doubt`).
 //!
 //! Fence-generation vocabulary used throughout: EXPECTED = what the client
 //! sends (or status implies as the next fresh apply's expectation),
@@ -73,6 +75,10 @@ use shamir_client::schema_migration::{
 };
 use shamir_client::{Client, ClientError, ConnectOptions};
 
+use shamir_query_builder::application_schema_plan;
+use shamir_query_types::admin::types::schema_migration::{
+    SchemaMigrationPlanRequest, SchemaMigrationPredecessor,
+};
 use shamir_query_types::read::OpSlot;
 
 use shamir_server::config::{
@@ -443,10 +449,8 @@ async fn run_scenario() {
     // Refused typed through the plan too: its request carries the applied
     // prefix for the server to verify entry by entry.
     match client.plan(DB, target, &set_drift).await {
-        Err(MigrationError::Server { code, .. }) if code.as_str() == "table_migrating" => {}
-        other => panic!(
-            "expected the folded table_migrating server refusal for the drifted set, got {other:?}"
-        ),
+        Err(MigrationError::ChecksumMismatch { .. }) => {}
+        other => panic!("expected ChecksumMismatch for the drifted set, got {other:?}"),
     }
 
     // Final honest observation with the two-migration set: BOTH entries
@@ -486,6 +490,43 @@ async fn run_scenario() {
         "RELEASED generation after the second apply (expected 2, acquired 3)"
     );
 
+    // --- refusals read over the wire by their own codes ------------------
+    // A third migration creating an existing table: `if_not_exists` succeeds
+    // silently, so the created-from-absent postcondition fails.
+    let mut conflict_bodies = set_full.bodies().to_vec();
+    conflict_bodies.push(
+        SchemaMigration::new(M3_ID, 3, "conflicting create")
+            .op(ddl::create_table("items")
+                .repo("main")
+                .if_not_exists()
+                .into_batch_op())
+            .expect("create_table is an admitted migration operation")
+            .build()
+            .expect("migration body validates"),
+    );
+    let set_conflict = ApplicationMigrationSet::new(conflict_bodies)
+        .expect("the conflicting three-migration set validates");
+    let head_predecessor = SchemaMigrationPredecessor {
+        migration_id: Some(M2_ID.to_string()),
+        ordinal: 2,
+        checksum: set_full.checksums()[1],
+    };
+    let foreign = SchemaMigrationTarget {
+        database_identity: RecordId::from_ts_seq(1, 1),
+    };
+    assert_eq!(
+        plan_refusal_code(&client, foreign, head_predecessor.clone(), &set_conflict).await,
+        "schema_migration_identity_mismatch"
+    );
+    match client.apply_next(DB, target, &set_conflict).await {
+        Err(MigrationError::PostconditionFailed { .. }) => {}
+        other => panic!("expected PostconditionFailed, got {other:?}"),
+    }
+    assert_eq!(
+        plan_refusal_code(&client, target, head_predecessor, &set_conflict).await,
+        "schema_migration_in_doubt"
+    );
+
     client.close().await;
     // Shutdown drains in-flight work and flushes/closes the persistent
     // repositories; the report must be clean (the Fjall repo included).
@@ -495,6 +536,29 @@ async fn run_scenario() {
         "clean shutdown, including the persistent repo: {:?}",
         report.repository_failures()
     );
+}
+
+/// Send a raw typed plan and return the code of the server's refusal (the
+/// high-level `plan` answers these cases from its status preflight).
+async fn plan_refusal_code(
+    client: &Client,
+    target: SchemaMigrationTarget,
+    predecessor: SchemaMigrationPredecessor,
+    set: &ApplicationMigrationSet,
+) -> String {
+    let request =
+        SchemaMigrationPlanRequest::from_bodies(target, predecessor, set.bodies(), set.checksums())
+            .expect("the plan request validates");
+    let mut batch = Batch::new();
+    batch.id(3);
+    batch.op("plan", application_schema_plan(request));
+    match tokio::time::timeout(REQUEST_TIMEOUT, client.execute(DB, batch.build()))
+        .await
+        .expect("plan deadline")
+    {
+        Err(ClientError::Db { code, .. }) => code,
+        other => panic!("expected a typed plan refusal, got {other:?}"),
+    }
 }
 
 /// CI-only partial-safe-stage proof for the R3-2b online-export operations
@@ -662,8 +726,8 @@ async fn run_online_export_not_configured_scenario() {
     .await
     .expect("ordinary start_export deadline")
     {
-        Err(ClientError::Db { code, .. }) => assert_eq!(code, "access_denied"),
-        other => panic!("expected access_denied, got {other:?}"),
+        Err(ClientError::Db { code, .. }) => assert_eq!(code, "permission_denied"),
+        other => panic!("expected permission_denied, got {other:?}"),
     }
 
     // No output / no temp state, asserted through real fixture access: the

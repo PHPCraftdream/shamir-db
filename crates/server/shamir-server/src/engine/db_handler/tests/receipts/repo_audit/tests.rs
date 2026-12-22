@@ -157,7 +157,7 @@ async fn permission_and_invalid_alters_emit_no_audit_event() {
     let denied = session(false, [4; 16]);
     let denied_response = send(&handler, &denied, alter_batch("denied", "main", true)).await;
     assert!(
-        matches!(denied_response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied)
+        matches!(denied_response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::PermissionDenied)
     );
     assert!(appender.0.lock().is_empty());
 

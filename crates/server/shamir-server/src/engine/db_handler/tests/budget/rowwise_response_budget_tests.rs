@@ -652,7 +652,7 @@ async fn create_user_argon2_busy_stays_server_busy_under_one_byte_result_limit()
     .await;
     let response: DbResponse = wire_decode(&reply_bytes).expect("decode response");
     assert!(
-        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::ServerBusy),
         "CreateUser must return the fixed server-owned busy refusal: {response:?}",
     );
     assert!(
@@ -784,7 +784,7 @@ async fn assert_nested_busy(
     .await;
     let response: DbResponse = wire_decode(&reply_bytes).expect("decode response");
     assert!(
-        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::ServerBusy),
         "nested CreateUser must return the fixed server-owned busy refusal: {response:?}",
     );
     assert!(

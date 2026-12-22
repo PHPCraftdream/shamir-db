@@ -860,14 +860,12 @@ pub(in crate::engine::db_handler) fn error_code(e: &BatchError) -> &str {
         },
         BatchError::Cancelled => shamir_query_types::wire::error_code::CANCELLED,
         BatchError::TooManyIterations { .. } => "too_many_iterations",
-        BatchError::TooManyQueries { .. }
-        | BatchError::TooDeep { .. }
-        | BatchError::ExecutionTimedOut { .. } => "limits",
+        BatchError::TooManyQueries { .. } | BatchError::TooDeep { .. } => "limits",
         BatchError::CircularDependency { .. }
         | BatchError::UnknownAlias { .. }
         | BatchError::InvalidWhenFilter { .. }
         | BatchError::InvalidCondCondition { .. } => "validation",
-        BatchError::Timeout { .. } => "timeout",
+        BatchError::Timeout { .. } | BatchError::ExecutionTimedOut { .. } => "timeout",
         BatchError::LockTimeout { .. } => "lock_timeout",
         BatchError::QueryError { message, code, .. } => {
             // Prefer structured code when present.

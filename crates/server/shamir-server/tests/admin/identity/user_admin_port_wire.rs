@@ -218,7 +218,7 @@ async fn create_user_with_roles_changed_hmac_rejected_and_user_not_created() {
     )
     .await;
     let (code, _) = expect_error(response);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_mismatch");
     assert!(
         user_dir.user_id("bob").is_none(),
         "bob must not be created when the roles differ from the authenticated operation"

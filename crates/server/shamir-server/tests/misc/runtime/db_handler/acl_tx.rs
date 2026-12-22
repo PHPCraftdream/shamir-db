@@ -205,7 +205,7 @@ async fn tx_too_large_aborts_and_removes_handle() {
         DbResponse::Error { fault } => {
             let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
-                code, "invalid_request",
+                code, "tx_too_large",
                 "expected tx_too_large, got {:?}",
                 message
             );
@@ -234,7 +234,7 @@ async fn tx_too_large_aborts_and_removes_handle() {
     match after {
         DbResponse::Error { fault } => {
             let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "tx_not_found")
         }
         other => panic!("expected tx_not_found after abort, got {:?}", other),
     }

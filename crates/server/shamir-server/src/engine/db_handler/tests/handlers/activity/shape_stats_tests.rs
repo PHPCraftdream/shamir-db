@@ -408,10 +408,10 @@ fn permission_denial_shapes() {
         ] {
             match send(&handler, &alice, &req).await {
                 DbResponse::Error { fault } => {
-                    assert_eq!(fault.code, WireFaultCode::AccessDenied);
+                    assert_eq!(fault.code, WireFaultCode::PermissionDenied);
                     let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                    assert_eq!(code, "access_denied");
-                    assert_eq!(message, "access_denied");
+                    assert_eq!(code, "permission_denied");
+                    assert_eq!(message, "permission_denied");
                     assert_refusal_not_path_like(&message);
                     let _ = ["no-such-repo", "no-such-db", REPO, TABLE];
                 }

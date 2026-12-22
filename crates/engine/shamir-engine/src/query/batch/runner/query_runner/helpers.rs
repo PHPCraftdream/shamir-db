@@ -285,14 +285,15 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
         | BatchError::CircularDependency { .. }
         | BatchError::TooDeep { .. }
         | BatchError::UnknownAlias { .. }
-        | BatchError::Timeout { .. }
-        | BatchError::LockTimeout { .. }
         | BatchError::NestingTooDeep { .. }
         | BatchError::TooManyIterations { .. }
         | BatchError::InvalidWhenFilter { .. }
         | BatchError::InvalidCondCondition { .. }
-        | BatchError::ExecutionTimedOut { .. }
         | BatchError::InvalidPageSize { .. } => TransactionAbortReason::Validation,
+        BatchError::Timeout { .. } | BatchError::ExecutionTimedOut { .. } => {
+            TransactionAbortReason::Timeout
+        }
+        BatchError::LockTimeout { .. } => TransactionAbortReason::LockTimeout,
         BatchError::QueryError { code, .. } => {
             let Some(code) = code.as_deref() else {
                 log::warn!(
@@ -407,14 +408,9 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 }
                 "pending_creation_barrier" => Some(TransactionAbortReason::PendingCreationBarrier),
                 "index_drain_in_progress" => Some(TransactionAbortReason::IndexDrainInProgress),
-                "permission_denied"
-                | "auth_failed"
-                | "denied_repo"
-                | "hmac_required"
-                | "hmac_mismatch"
-                | "tx_forbidden"
-                | "read_only_replica"
-                | "export_scope_denied" => Some(TransactionAbortReason::AccessDenied),
+                "auth_failed" | "denied_repo" | "tx_forbidden" | "export_scope_denied" => {
+                    Some(TransactionAbortReason::AccessDenied)
+                }
                 "bad_schema"
                 | "fk_requires_index"
                 | "pagination_too_large"
@@ -422,12 +418,9 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 | "nesting_too_deep"
                 | "too_many_iterations"
                 | "limits"
-                | "timeout"
-                | "lock_timeout"
                 | "invalid_page_size"
                 | "online_export_invalid_scope"
                 | "online_export_invalid_form"
-                | "backup_invalid_destination"
                 | "binding_destination_mismatch"
                 | "seed_ordinary_repository"
                 | "seed_wrong_scope"
@@ -438,16 +431,31 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 | "seed_wrong_schema"
                 | "seed_horizon_above_bookmark"
                 | "seed_bookmark_overflow" => Some(TransactionAbortReason::Validation),
-                "schema_migration_in_progress"
-                | "schema_migration_in_doubt"
-                | "schema_migration_checksum_mismatch"
-                | "schema_migration_gap"
-                | "schema_migration_predecessor_mismatch"
-                | "schema_migration_follower_read_only"
-                | "schema_migration_durability_unavailable"
-                | "schema_migration_postcondition_failed"
-                | "schema_migration_identity_mismatch" => {
-                    Some(TransactionAbortReason::MigrationFrozen)
+                "schema_migration_in_progress" => {
+                    Some(TransactionAbortReason::SchemaMigrationInProgress)
+                }
+                "schema_migration_in_doubt" => Some(TransactionAbortReason::SchemaMigrationInDoubt),
+                "schema_migration_checksum_mismatch" => {
+                    Some(TransactionAbortReason::SchemaMigrationChecksumMismatch)
+                }
+                "schema_migration_gap" => Some(TransactionAbortReason::SchemaMigrationGap),
+                "schema_migration_predecessor_mismatch" => {
+                    Some(TransactionAbortReason::SchemaMigrationPredecessorMismatch)
+                }
+                "schema_migration_follower_read_only" => {
+                    Some(TransactionAbortReason::SchemaMigrationFollowerReadOnly)
+                }
+                "schema_migration_durability_unavailable" => {
+                    Some(TransactionAbortReason::SchemaMigrationDurabilityUnavailable)
+                }
+                "schema_migration_postcondition_failed" => {
+                    Some(TransactionAbortReason::SchemaMigrationPostconditionFailed)
+                }
+                "schema_migration_identity_mismatch" => {
+                    Some(TransactionAbortReason::SchemaMigrationIdentityMismatch)
+                }
+                "schema_migration_operation_deferred" => {
+                    Some(TransactionAbortReason::SchemaMigrationOperationDeferred)
                 }
                 "not_supported"
                 | "online_export_not_configured"
@@ -463,9 +471,27 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 | "seed_upstream_unavailable"
                 | "migration_start_error"
                 | "migration_cutover_error"
-                | "subscription_catalogue_invalid"
-                | "backup_io_error" => Some(TransactionAbortReason::Internal),
+                | "subscription_catalogue_invalid" => Some(TransactionAbortReason::Internal),
                 "server_shutting_down" => Some(TransactionAbortReason::ServerShuttingDown),
+                "server_busy" => Some(TransactionAbortReason::ServerBusy),
+                "user_exists" => Some(TransactionAbortReason::UserExists),
+                "tx_not_found" => Some(TransactionAbortReason::TxNotFound),
+                "tx_too_large" => Some(TransactionAbortReason::TxTooLarge),
+                "tx_handle_conflict" => Some(TransactionAbortReason::TxHandleConflict),
+                "timeout" => Some(TransactionAbortReason::Timeout),
+                "lock_timeout" => Some(TransactionAbortReason::LockTimeout),
+                "read_only_replica" => Some(TransactionAbortReason::ReadOnlyReplica),
+                "online_backup_follower_read_only" => {
+                    Some(TransactionAbortReason::OnlineBackupFollowerReadOnly)
+                }
+                "permission_denied" => Some(TransactionAbortReason::PermissionDenied),
+                "hmac_required" => Some(TransactionAbortReason::HmacRequired),
+                "hmac_mismatch" => Some(TransactionAbortReason::HmacMismatch),
+                "invalid_owner" => Some(TransactionAbortReason::InvalidOwner),
+                "backup_invalid_destination" => {
+                    Some(TransactionAbortReason::BackupInvalidDestination)
+                }
+                "backup_io_error" => Some(TransactionAbortReason::BackupIoError),
                 "result_too_large" => Some(TransactionAbortReason::ResultTooLarge),
                 _ => None,
             };

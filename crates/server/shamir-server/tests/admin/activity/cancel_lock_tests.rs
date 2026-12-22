@@ -356,7 +356,7 @@ async fn cancel_as_owner(
     if let Some(foreign) = foreign {
         let response = fixture.cancel(foreign, id).await;
         assert!(
-            matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied),
+            matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::PermissionDenied),
             "foreign cancel without Manage: {response:?}"
         );
     }
@@ -447,7 +447,7 @@ fn cancel_interactive_tx_rolls_back() {
             ] {
                 let response = fixture.send(&owner, &request).await;
                 assert!(
-                    matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+                    matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound),
                     "{label} on cancelled handle {handle}: {response:?}"
                 );
             }

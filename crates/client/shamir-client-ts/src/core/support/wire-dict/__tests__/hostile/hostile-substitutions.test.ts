@@ -107,16 +107,17 @@ describe('hostile: byte substitutions 00/ff/7f/80 at every offset', () => {
     // The integration head merges the qtm5 vector rewrite, the mapack
     // reply-id 16/27 rows and the batch-request-minimal row: 964 vectors
     // (530 accept / 434 reject). The password-change key choice adds one
-    // accept and two rejects: 967 (531 / 436).
+    // accept and two rejects, the fault codes 60..84 add 25 accepts:
+    // 992 (556 / 436).
     expect(
       corpusSize,
-      `corpus size mismatch: expected 967 vectors, got ${corpusSize}; ` +
+      `corpus size mismatch: expected 992 vectors, got ${corpusSize}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(967);
+    ).toBe(992);
     expect(
       accepts.length,
-      `accept seed count mismatch: expected 531, got ${accepts.length}; ` +
+      `accept seed count mismatch: expected 556, got ${accepts.length}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(531);
+    ).toBe(556);
   });
 });

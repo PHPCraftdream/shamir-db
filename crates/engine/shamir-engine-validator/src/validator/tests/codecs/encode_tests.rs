@@ -336,14 +336,14 @@ fn encode_rejects_repoless_path_fault() {
     );
 }
 
-/// Every wire fault code (0..=59) spells its canonical label and, except the
+/// Every wire fault code (0..=84) spells its canonical label and, except the
 /// unrepresentable `AmbiguousOutput`, round-trips through the guest form.
 #[test]
 fn every_wire_fault_code_round_trips_canonically() {
     let (interner, _ids) = interner_with(&[]);
     let spell = |_id: FieldId| -> Option<String> { None };
     let resolve = resolver_of(&interner);
-    for raw in 0..=59u64 {
+    for raw in 0..=84u64 {
         let code = WireFaultCode::from_number(raw).expect("in-range code");
         assert_eq!(guest_code_spelling(code), code.label());
         if code == WireFaultCode::MigrationFrozen {

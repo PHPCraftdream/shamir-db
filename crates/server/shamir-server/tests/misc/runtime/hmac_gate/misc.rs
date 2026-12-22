@@ -276,7 +276,7 @@ async fn mixed_batch_one_drop_missing_hmac_fails_whole_batch() {
             .unwrap(),
     );
     let (code, _message) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_required");
     // Error mentions which alias was unsigned.
 }
 
@@ -331,7 +331,7 @@ async fn tag_signed_with_other_session_key_rejected() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_mismatch");
 }
 
 // --------------------------------------------------------------------------
@@ -367,7 +367,7 @@ async fn create_scram_user_without_hmac_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_required");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -403,7 +403,7 @@ async fn create_scram_user_with_wrong_hmac_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_mismatch");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

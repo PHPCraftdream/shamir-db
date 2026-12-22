@@ -18527,6 +18527,156 @@
      "wire": "ResultTooLarge",
      "shape": "unit",
      "serde": []
+    },
+    {
+     "name": "SchemaMigrationInProgress",
+     "wire": "SchemaMigrationInProgress",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationInDoubt",
+     "wire": "SchemaMigrationInDoubt",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationChecksumMismatch",
+     "wire": "SchemaMigrationChecksumMismatch",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationGap",
+     "wire": "SchemaMigrationGap",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationPredecessorMismatch",
+     "wire": "SchemaMigrationPredecessorMismatch",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationFollowerReadOnly",
+     "wire": "SchemaMigrationFollowerReadOnly",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationDurabilityUnavailable",
+     "wire": "SchemaMigrationDurabilityUnavailable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationPostconditionFailed",
+     "wire": "SchemaMigrationPostconditionFailed",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationIdentityMismatch",
+     "wire": "SchemaMigrationIdentityMismatch",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationOperationDeferred",
+     "wire": "SchemaMigrationOperationDeferred",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ServerBusy",
+     "wire": "ServerBusy",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UserExists",
+     "wire": "UserExists",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxNotFound",
+     "wire": "TxNotFound",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxTooLarge",
+     "wire": "TxTooLarge",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxHandleConflict",
+     "wire": "TxHandleConflict",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Timeout",
+     "wire": "Timeout",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "LockTimeout",
+     "wire": "LockTimeout",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ReadOnlyReplica",
+     "wire": "ReadOnlyReplica",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "OnlineBackupFollowerReadOnly",
+     "wire": "OnlineBackupFollowerReadOnly",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "PermissionDenied",
+     "wire": "PermissionDenied",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "HmacRequired",
+     "wire": "HmacRequired",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "HmacMismatch",
+     "wire": "HmacMismatch",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "InvalidOwner",
+     "wire": "InvalidOwner",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BackupInvalidDestination",
+     "wire": "BackupInvalidDestination",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BackupIoError",
+     "wire": "BackupIoError",
+     "shape": "unit",
+     "serde": []
     }
    ]
   },

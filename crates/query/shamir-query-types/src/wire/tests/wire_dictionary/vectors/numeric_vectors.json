@@ -615,6 +615,181 @@
     "hex": "810021"
   },
   {
+    "name": "wire-fault-schema_migration_in_progress",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81003c"
+  },
+  {
+    "name": "wire-fault-schema_migration_in_doubt",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81003d"
+  },
+  {
+    "name": "wire-fault-schema_migration_checksum_mismatch",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81003e"
+  },
+  {
+    "name": "wire-fault-schema_migration_gap",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81003f"
+  },
+  {
+    "name": "wire-fault-schema_migration_predecessor_mismatch",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810040"
+  },
+  {
+    "name": "wire-fault-schema_migration_follower_read_only",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810041"
+  },
+  {
+    "name": "wire-fault-schema_migration_durability_unavailable",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810042"
+  },
+  {
+    "name": "wire-fault-schema_migration_postcondition_failed",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810043"
+  },
+  {
+    "name": "wire-fault-schema_migration_identity_mismatch",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810044"
+  },
+  {
+    "name": "wire-fault-schema_migration_operation_deferred",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810045"
+  },
+  {
+    "name": "wire-fault-server_busy",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810046"
+  },
+  {
+    "name": "wire-fault-user_exists",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810047"
+  },
+  {
+    "name": "wire-fault-tx_not_found",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810048"
+  },
+  {
+    "name": "wire-fault-tx_too_large",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810049"
+  },
+  {
+    "name": "wire-fault-tx_handle_conflict",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81004a"
+  },
+  {
+    "name": "wire-fault-timeout",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81004b"
+  },
+  {
+    "name": "wire-fault-lock_timeout",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81004c"
+  },
+  {
+    "name": "wire-fault-read_only_replica",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81004d"
+  },
+  {
+    "name": "wire-fault-online_backup_follower_read_only",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81004e"
+  },
+  {
+    "name": "wire-fault-permission_denied",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81004f"
+  },
+  {
+    "name": "wire-fault-hmac_required",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810050"
+  },
+  {
+    "name": "wire-fault-hmac_mismatch",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810051"
+  },
+  {
+    "name": "wire-fault-invalid_owner",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810052"
+  },
+  {
+    "name": "wire-fault-backup_invalid_destination",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810053"
+  },
+  {
+    "name": "wire-fault-backup_io_error",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810054"
+  },
+  {
     "name": "wire-fault-forbidden-member-one",
     "family": "errors",
     "type": "WireFault",
