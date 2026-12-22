@@ -112,3 +112,4 @@ diagnostics stay because the class (timing, ports, OS differences) can recur.
 
 A test is added to the table when it flakes; the fix for a new flake includes adopting the
 guard.
+| the second export of `retry_with_a_different_artifact_is_refused` and its neighbours (`export_now`) | shamir-server `tests/admin/logical_import/` | OBSERVED on Windows: the export right after dropping the engine hit `FjallError: Locked`, the dropped engine's background handles still held the lock. Both export paths now wait for that one error (`export_waiting_for_locks`, on the caller's runtime); any other error fails at once and the panic prints it, so no extra marks are needed |

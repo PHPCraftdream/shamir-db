@@ -60,7 +60,6 @@ async fn scope_of(
 use shamir_query_builder::ddl::rename_table;
 use shamir_query_builder::doc;
 use shamir_query_builder::write;
-use shamir_server::logical_dump;
 use shamir_server::logical_import;
 use shamir_server::logical_import::LogicalImportError;
 use shamir_server_security::user_directory::FjallUserDirectory;
@@ -241,12 +240,10 @@ fn retry_with_a_different_artifact_is_refused() {
     });
     drop(reopened);
     let other = root.join("dump2.mpack");
-    rt.block_on(logical_dump::export(
+    rt.block_on(export_waiting_for_locks(
         &root,
         &export_args("app", &other, false),
-        CancellationToken::new(),
-    ))
-    .unwrap();
+    ));
     let error = import_now(&import_args(&other, &target), CancellationToken::new()).unwrap_err();
     assert!(matches!(error, LogicalImportError::Receipt(_)));
     // The published target is untouched and still idempotent for the original.

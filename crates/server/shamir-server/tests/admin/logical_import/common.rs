@@ -144,9 +144,7 @@ pub fn export_now(
     root: &Path,
     args: &LogicalExportArgs,
 ) -> shamir_sync::replication_seed::DumpReport {
-    runtime()
-        .block_on(logical_dump::export(root, args, CancellationToken::new()))
-        .unwrap()
+    runtime().block_on(export_waiting_for_locks(root, args))
 }
 
 /// Drive the offline import driver synchronously and keep the typed result.
