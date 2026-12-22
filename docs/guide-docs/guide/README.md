@@ -38,11 +38,9 @@ alpha: перед работой с ценными данными прочита
 | **8** | `08-interconnect.md` | Changefeed, live subscriptions, экспериментальная read-replica репликация; P2P/chat — только роадмап. | Нужен поток изменений / реплика. |
 | **9** | [`09-seed-recovery.md`](./09-seed-recovery.md) | Offline seed recovery (R2-lite): `replication-seed-export` / `verify` / `install`, validated Resume, отказ-коды, границы отказа. | Подписка в `resync_required` / новый follower против лидера с gap. |
 
-Справочник вне этажей: [`rust-client.md`](./rust-client.md) — Rust-клиент: интерактивные транзакции, подпись опасных операций, superuser, вход по ключу, разбор ошибок.
+Справочник вне этажей: [`rust-client.md`](./rust-client.md) — Rust-клиент: вход и пин сервера, смена пароля, запись и чтение по именам полей, курсоры, подписки, транзакции, подпись опасных операций, разбор ошибок.
 
 Справочник вне этажей: [`node-client.md`](./node-client.md) — как подключиться к серверу из Node.js через napi-клиент (все транспорты, resume).
-
-Справочник вне этажей: [`rust-client.md`](./rust-client.md) — Rust SDK: вход, пин сервера, смена пароля, переподключение.
 
 Справочник вне этажей: [`client-matrix.md`](./client-matrix.md) — какие рукопожатия (сессия, resume) на каких транспортах (TCP, WebSocket, IPC) поддерживают сервер и каждый клиент (Rust, napi, TS в Node и в браузере).
 
