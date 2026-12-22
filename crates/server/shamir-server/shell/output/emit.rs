@@ -197,10 +197,7 @@ pub(in crate::shell) fn finish_command<T>(
 
 /// A refusal on an elapsed budget keeps the deadline's typed outcome: the
 /// budget wins over any per-step error (mirrors `state.rs::head_error`).
-pub(in crate::shell) fn deadline_error(
-    started: tokio::time::Instant,
-    error: ShellError,
-) -> ShellError {
+fn deadline_error(started: tokio::time::Instant, error: ShellError) -> ShellError {
     if started.elapsed() >= crate::shell::connect::REQUEST_TIMEOUT {
         ShellError::Timeout
     } else {
