@@ -17,6 +17,7 @@ use std::sync::Arc;
 use shamir_collections::TFxMap;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::Store;
+use shamir_tx::ChangelogEvent;
 
 use super::super::super::super::{prepare_event, reproject_for_downstream};
 use super::match_offered;
@@ -136,8 +137,15 @@ pub(crate) async fn verify_identity(
                 )));
             }
         };
-        let downstream =
+        let mut downstream =
             reproject_for_downstream(&prepared.event, repo.name(), mapping.local_version);
+        if receipt.downstream_events.get(index).is_some_and(|bytes| {
+            rmp_serde::from_slice::<ChangelogEvent>(bytes)
+                .is_ok_and(|recorded| recorded.table_incarnations.is_empty())
+        }) {
+            // Staged before events carried incarnations.
+            downstream.table_incarnations.clear();
+        }
         let serialized = rmp_serde::to_vec(&downstream)
             .map_err(|error| DbError::Storage(format!("receipt downstream encode: {error}")))?;
         let Some(recorded) = receipt.downstream_events.get(index) else {

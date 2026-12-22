@@ -123,6 +123,7 @@ fn decode_pull(response: ReplResponse, current: u64) -> Vec<ChangelogEvent> {
                             value: change.value.map(Into::into),
                         })
                         .collect(),
+                    table_incarnations: Vec::new(),
                 })
                 .collect()
         }

@@ -95,13 +95,17 @@ pub(super) async fn build_memory() -> ShamirDb {
 }
 
 pub(super) async fn build_factory(factory: BoxRepoFactory) -> ShamirDb {
+    build_with_table(factory, TableConfig::new("items")).await
+}
+
+async fn build_with_table(factory: BoxRepoFactory, table: TableConfig) -> ShamirDb {
     let shamir = ShamirDb::init_memory().await.expect("init shamir");
     let owner = Actor::User(principal64_from_username("alice"));
     shamir
         .create_db_as("app", owner.clone())
         .await
         .expect("create_db");
-    let cfg = RepoConfig::new("main", factory).add_table(TableConfig::new("items"));
+    let cfg = RepoConfig::new("main", factory).add_table(table);
     shamir
         .add_repo_as("app", cfg, owner)
         .await
@@ -547,7 +551,11 @@ async fn fence_seam_disabled_follower_of_regenerated_leader_keeps_applying() {
     let follower = build_memory().await;
     catch_up(&follower, &leader_a, caught_up).await;
 
-    let restarted = regenerate_in_memory_leader(10).await;
+    // The same table incarnation, so that only the identity fence could stop
+    // this history.
+    let items = repo(&leader_a).table_config("items").expect("items");
+    let restarted = build_with_table(BoxRepoFactory::in_memory(), items).await;
+    write_rows(&restarted, 10, 4).await;
     let restarted_target = restarted
         .current_commit_version("app", "main")
         .await

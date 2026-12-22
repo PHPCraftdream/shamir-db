@@ -1186,7 +1186,10 @@ const response = await numeric.execute('my_app', Batch.create('q').add('u', Quer
 ```
 
 `encodeReplRequest` / `decodeReplResponse` from the same entry cover the
-replication pull frames.
+replication pull frames. In the `events` bytes of a pull reply, an event carries
+`dictionary`, the incarnation of the dictionary its record values are keyed by
+(name them with no other one), and a change carries `incarnation`, which table of
+that name was written. An older server sends neither.
 
 ---
 

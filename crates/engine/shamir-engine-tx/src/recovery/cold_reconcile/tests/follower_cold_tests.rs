@@ -38,6 +38,7 @@ fn event(version: u64) -> ChangelogEvent {
             op: ChangeOp::Put,
             value: Some(Bytes::from_static(b"payload")),
         }],
+        table_incarnations: Vec::new(),
     }
 }
 
@@ -61,6 +62,7 @@ fn replicated(leader_version: u64, id: u8) -> ReplicatedEvent {
                 op: ChangeOp::Put,
                 value: Some(Bytes::from_static(b"\xa7payload")),
             }],
+            table_incarnations: Vec::new(),
         },
         field_bindings: Vec::new(),
     }

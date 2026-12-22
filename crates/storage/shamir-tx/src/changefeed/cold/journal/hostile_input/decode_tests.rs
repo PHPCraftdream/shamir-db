@@ -48,6 +48,7 @@ fn seed_event() -> ChangelogEvent {
             op: ChangeOp::Put,
             value: Some(Bytes::from(vec![7u8; 3])),
         }],
+        table_incarnations: Vec::new(),
     }
 }
 

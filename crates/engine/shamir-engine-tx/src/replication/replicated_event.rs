@@ -37,6 +37,8 @@ impl<'de> Deserialize<'de> for ReplicatedEvent {
             // by apply preflight, not by rejecting scalar Puts or Deletes.
             #[serde(default)]
             field_bindings: Vec<(u64, String)>,
+            #[serde(default)]
+            table_incarnations: Vec<(String, [u8; 16])>,
         }
 
         let wire = WireEvent::deserialize(deserializer)?;
@@ -57,6 +59,7 @@ impl<'de> Deserialize<'de> for ReplicatedEvent {
                         value: change.value.map(|value| Bytes::from(value.into_vec())),
                     })
                     .collect(),
+                table_incarnations: wire.table_incarnations,
             },
             field_bindings: wire.field_bindings,
         })

@@ -1,7 +1,8 @@
 //! R1-c — error type for the follower replication pull-loop.
 //!
 //! Splits into two classes:
-//!   * **Terminal** (epoch regression, journal gap, or apply rejection)
+//!   * **Terminal** (epoch regression, journal gap, apply rejection or a
+//!     replaced source table)
 //!     — the loop MUST stop. A leader whose epoch regressed is a fencing
 //!     violation (REPLICATION §5.2); continuing would risk applying events
 //!     from a deposed leader. A journal gap means the follower is missing
@@ -93,6 +94,14 @@ pub enum ReplError {
         leader_version: u64,
         reason: ApplyRejectReason,
     },
+
+    /// The source table behind a name changed while the one here did not.
+    /// Nothing of the new table is applied; the operator re-creates the table
+    /// here and resumes.
+    #[error(
+        "table '{table}' was replaced on the source at leader version {leader_version} (dropped and created again, or renamed), and the table here still holds the earlier one; nothing of the new table was applied. Drop and re-create '{table}' on this node, then resume the subscription. A source table renamed into this name has earlier rows that are not in the journal: rename the table here the same way, or reseed"
+    )]
+    TableReplaced { leader_version: u64, table: String },
 
     /// S5c-X PR7 — the universal leader-identity fence tripped: the leader's
     /// `(lineage, history_epoch)` differs from the identity recorded at this

@@ -32,6 +32,7 @@ fn producer_valid_events_bytes() -> Vec<u8> {
                 op: ChangeOp::Put,
                 value: Some(Bytes::from(vec![9])),
             }],
+            table_incarnations: Vec::new(),
         },
         field_bindings: vec![(17, "field".to_owned())],
     };
@@ -53,9 +54,11 @@ fn producer_valid_events_bytes() -> Vec<u8> {
                     ChangeOp::Delete => WireChangeOp::Delete,
                 },
                 value: change.value.as_ref().map(|value| value.to_vec()),
+                incarnation: None,
             })
             .collect(),
         field_bindings: event.field_bindings.clone(),
+        dictionary: None,
     };
     wire_encode(&[wire_event]).expect("encode producer-valid numeric events")
 }
@@ -95,8 +98,10 @@ fn events_decode_strict_refuses_named_events() {
             key: vec![1, 2, 3],
             op: WireChangeOp::Put,
             value: Some(vec![9]),
+            incarnation: None,
         }],
         field_bindings: vec![(17, "field".to_owned())],
+        dictionary: None,
     }])
     .expect("encode named refusal input");
     assert!(decode_events_strict(&numeric_bytes).is_ok());

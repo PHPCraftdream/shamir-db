@@ -76,6 +76,9 @@ pub enum MetaKey {
     /// S5c-X PR6b-1: outstanding replication redo receipt; separate key
     /// from the bookmark; codec only — no production writer in this PR.
     ReplicationReceipt,
+
+    /// The source incarnation each replica table follows.
+    ReplicationSources,
 }
 
 impl MetaKey {
@@ -101,6 +104,7 @@ impl MetaKey {
             MetaKey::LifecycleRecord => "_t.lcr",
             MetaKey::ReplicationBookmark => "_t.rbm",
             MetaKey::ReplicationReceipt => "_t.rrc",
+            MetaKey::ReplicationSources => "_t.rsr",
         }
     }
 

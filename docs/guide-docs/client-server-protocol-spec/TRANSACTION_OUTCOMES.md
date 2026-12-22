@@ -560,6 +560,9 @@ Semantics:
   vanished: if `visible_through` is below your write's commit version, the
   write is committed-but-pending — reconcile with `WaitForVisibility` and do
   not resend.
+- Each change's `value` is the stored record, keyed by field ids. Name it with
+  the dictionary the request declared: Rust `Client::changes_since_with_dictionary`
+  returns it, and `Client::name_record` names by that dictionary only.
 - `gap_at` / retention truncation still require a full resynchronisation;
   `changes_since` is not the primary reconciliation API and its sample is not
   a visibility receipt.

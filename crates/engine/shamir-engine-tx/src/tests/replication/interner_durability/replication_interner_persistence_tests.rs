@@ -138,6 +138,7 @@ fn source_event() -> ChangelogEvent {
                 }
             })
             .collect(),
+        table_incarnations: Vec::new(),
     }
 }
 

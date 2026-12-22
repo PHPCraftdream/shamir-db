@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use shamir_connect::common::msgpack_extent;
+use shamir_db::engine::tx::apply_replicated::ApplyRejectReason;
 use shamir_db::engine::tx::{
     ApplyOutcome, ApplyPolicy, ChangelogEvent, RecordChange, ReplicatedEvent,
 };
@@ -103,7 +104,10 @@ pub(super) fn decode_events_strict(bytes: &[u8]) -> Result<Vec<ReplicatedEvent>,
         wire_decode(bytes).map_err(|error| ReplError::Decode(error.to_string()))?;
     wire_events
         .into_iter()
-        .map(|event| {
+        .map(|event| -> Result<ReplicatedEvent, ReplError> {
+            let table_incarnations = event.table_incarnations().ok_or_else(|| {
+                ReplError::Decode("one table with two incarnations in an event".into())
+            })?;
             Ok(ReplicatedEvent {
                 event: ChangelogEvent {
                     repo: event.repo,
@@ -124,6 +128,7 @@ pub(super) fn decode_events_strict(bytes: &[u8]) -> Result<Vec<ReplicatedEvent>,
                             value: change.value.map(bytes::Bytes::from),
                         })
                         .collect(),
+                    table_incarnations,
                 },
                 field_bindings: event.field_bindings,
             })
@@ -323,8 +328,7 @@ pub(super) async fn run_follower_loop_internal(
     let mut prev_bookmark: Option<u64> = None;
     let mut stall_reported = false;
     // Names this follower's journal hold on the leader: the local repository's
-    // lineage, which survives restarts. Read once per run, because reading it
-    // takes write admission and flushes.
+    // lineage, which survives restarts. Read once per run.
     let mut follower_id: Option<String> = None;
 
     loop {
@@ -835,9 +839,16 @@ pub(super) async fn run_follower_loop_internal(
                 }
             }
             Ok(ApplyOutcome::Rejected { reason }) => {
-                return Err(ReplError::ApplyRejected {
-                    leader_version: events[0].event.commit_version,
-                    reason,
+                let leader_version = events[0].event.commit_version;
+                return Err(match reason {
+                    ApplyRejectReason::TableReplaced { table } => ReplError::TableReplaced {
+                        leader_version,
+                        table,
+                    },
+                    reason => ReplError::ApplyRejected {
+                        leader_version,
+                        reason,
+                    },
                 });
             }
             Err(e) => {

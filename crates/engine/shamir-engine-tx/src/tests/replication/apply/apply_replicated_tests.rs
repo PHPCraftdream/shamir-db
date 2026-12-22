@@ -590,6 +590,7 @@ async fn validate_payload_rejects_undecodable_put_and_consumes_no_version() {
             op: shamir_tx::ChangeOp::Put,
             value: Some(vec![0xC1u8].into()),
         }],
+        table_incarnations: Vec::new(),
     };
 
     let err = apply_one(

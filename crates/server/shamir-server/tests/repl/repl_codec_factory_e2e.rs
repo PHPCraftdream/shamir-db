@@ -13,6 +13,8 @@ use std::time::Duration;
 
 use shamir_client::{Client, ConnectOptions};
 use shamir_db::ShamirDb;
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::ddl;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
 use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
@@ -290,6 +292,106 @@ async fn numeric_factory_wrong_pin_still_fails() {
         ),
         "wrong pin must fail with UpstreamKeyMismatch: {outcome:?}",
     );
+    drop(admin);
+    child::kill(&mut leader).await;
+}
+
+/// The status of subscription `sub` on `home`, waited for.
+async fn wait_for_state(home: &Arc<ShamirDb>, addr: SocketAddr, state: &str) {
+    follower::wait_until(state, Duration::from_secs(60), home, addr, || {
+        let home = home.clone();
+        async move {
+            let status = follower::status_of(&home, "sub").await;
+            status.is_some_and(|row| follower::str_field(&row, "state") == state)
+        }
+    })
+    .await;
+}
+
+/// The source drops and re-creates a table: the follower stops instead of
+/// putting the new table's rows into its earlier one, converges once the
+/// operator re-creates the table, and pulled records are named by the
+/// dictionary each event was written under.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replaced_source_table_stops_the_follower_over_the_wire() {
+    let root = tempfile::tempdir().unwrap();
+    let port_lease = child::free_addr();
+    let addr = port_lease.addr;
+    let mut leader = child::spawn_leader(&root.path().join("leader"), addr).await;
+    let admin = child::connect_admin(&leader).await;
+    wire::setup_leader(&admin).await;
+    let items = wire::TABLES[0];
+    wire::put(&admin, items, "k1", 1).await;
+
+    let upstream = format!("tcp://{addr}");
+    let home = Arc::new(follower::fresh_in_memory().await);
+    ops::create_subscription(&home, &upstream, false).await;
+    let follower = SubscriptionSupervisor::new(
+        home.clone(),
+        factory(Default::default()),
+        "replaced-table-e2e",
+    )
+    .with_poll_wait_ms(200);
+    follower.reconcile().await;
+    follower::wait_until("first row", Duration::from_secs(60), &home, addr, || {
+        let home = home.clone();
+        async move { !follower::rows(&home, items).await.is_empty() }
+    })
+    .await;
+    let held = follower::rows(&home, items).await;
+
+    let mut batch = Batch::new();
+    let drop_items = admin
+        .sign_op(wire::DB, ddl::drop_table(items))
+        .expect("sign drop");
+    batch.op("drop", drop_items);
+    admin.execute(wire::DB, batch.build()).await.expect("drop");
+    let mut batch = Batch::new();
+    batch.create_table("create", ddl::create_table(items));
+    admin
+        .execute(wire::DB, batch.build())
+        .await
+        .expect("create");
+    wire::put(&admin, items, "k2", 2).await;
+
+    wait_for_state(&home, addr, "table_replaced").await;
+    assert_eq!(
+        follower::rows(&home, items).await,
+        held,
+        "tables were mixed"
+    );
+
+    home.drop_table(wire::DB, wire::REPO, items)
+        .await
+        .expect("drop follower table");
+    home.add_table(wire::DB, wire::REPO, items, false)
+        .await
+        .expect("create follower table");
+    ops::resume(&home).await.expect("resume");
+    follower.notify_changed().await;
+    let expected = wire::read_rows(&admin, items).await;
+    follower::wait_until("new table", Duration::from_secs(60), &home, addr, || {
+        let home = home.clone();
+        let expected = expected.clone();
+        async move { follower::rows(&home, items).await == expected }
+    })
+    .await;
+
+    let probe = pull_client(addr).await;
+    let events: Vec<WireReplicatedEvent> =
+        wire_decode(&pull_event_bytes(addr).await).expect("numeric Pull events");
+    let first = &events[0];
+    assert!(first.dictionary.is_some(), "{first:?}");
+    let change = &first.changes[0];
+    assert!(change.incarnation.is_some(), "{change:?}");
+    let value = change.value.as_deref().expect("a put");
+    let named = probe
+        .name_record(wire::DB, wire::REPO, first.dictionary, value)
+        .await
+        .expect("named by the event's dictionary");
+    assert_eq!(named.get("id").and_then(|id| id.as_str()), Some("k1"));
+
+    follower.stop_all().await;
     drop(admin);
     child::kill(&mut leader).await;
 }

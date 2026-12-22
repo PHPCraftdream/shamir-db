@@ -33,6 +33,8 @@
 //! and the durable bookmark itself is owned by receipt checkpointing.
 #[path = "follower_durability/mod.rs"]
 pub mod follower_durability;
+#[path = "table_sources.rs"]
+mod table_sources;
 
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::KvOp;
@@ -64,11 +66,18 @@ pub enum ApplyOutcome {
 pub enum ApplyRejectReason {
     UnknownTable,
     NoMvccStore,
-    IndexedTable { table: String, index: String },
+    IndexedTable {
+        table: String,
+        index: String,
+    },
     MissingValue,
     UndecodablePayload,
     MissingFieldBinding,
     ConflictingFieldBinding,
+    /// The source replaced this table and ours still holds the earlier one.
+    TableReplaced {
+        table: String,
+    },
 }
 
 /// Follower-side trust policy for [`apply_replicated_batch`] (#1199). See
@@ -106,6 +115,8 @@ struct PreparedTable {
 
 pub(crate) struct PreparedEvent {
     event: ChangelogEvent,
+    /// The source's table incarnations, before `event` got this repo's.
+    source_incarnations: Vec<(String, [u8; 16])>,
     tables: Vec<PreparedTable>,
     version: Option<u64>,
 }
@@ -276,6 +287,15 @@ async fn prepare_event(
     interner_manager.persist().await?;
 
     let mut rewritten_event = event.clone();
+    // Downstream followers bind to this repo's tables, not the source's.
+    rewritten_event.table_incarnations = prepared
+        .iter()
+        .filter_map(|table| {
+            repo.table_incarnation(&table.name)
+                .map(|id| (table.name.clone(), id.0))
+        })
+        .collect();
+    rewritten_event.table_incarnations.sort_unstable();
     for change in &mut rewritten_event.changes {
         if change.op == ChangeOp::Put {
             let value = change
@@ -310,6 +330,7 @@ async fn prepare_event(
 
     Ok(Ok(PreparedEvent {
         event: rewritten_event,
+        source_incarnations: event.table_incarnations.clone(),
         tables: prepared,
         version: None,
     }))
@@ -359,5 +380,6 @@ fn reproject_for_downstream(
         actor: event.actor.clone(),
         timestamp_ns: event.timestamp_ns,
         changes: event.changes.clone(),
+        table_incarnations: event.table_incarnations.clone(),
     }
 }

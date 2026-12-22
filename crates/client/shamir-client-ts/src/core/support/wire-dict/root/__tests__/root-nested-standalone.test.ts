@@ -273,8 +273,9 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       tx_id: 12,
       actor: 'System',
       timestamp_ns: 77,
-      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Put', value: new Uint8Array([4, 5]) }],
+      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Put', value: new Uint8Array([4, 5]), incarnation: null }],
       field_bindings: [[11, 'first'], [12, 'second'], [13, 'third']],
+      dictionary: null,
     },
   },
   {
@@ -286,8 +287,9 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       tx_id: 12,
       actor: { variant: 'Admin', 0: 42 },
       timestamp_ns: 77,
-      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Delete', value: new Uint8Array([4, 5]) }],
+      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Delete', value: new Uint8Array([4, 5]), incarnation: null }],
       field_bindings: [[11, 'first'], [12, 'second'], [13, 'third']],
+      dictionary: null,
     },
   },
   {
@@ -299,8 +301,9 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       tx_id: 12,
       actor: { variant: 'User', 0: 73 },
       timestamp_ns: 77,
-      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Put', value: new Uint8Array([4, 5]) }],
+      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Put', value: new Uint8Array([4, 5]), incarnation: null }],
       field_bindings: [[11, 'first'], [12, 'second'], [13, 'third']],
+      dictionary: null,
     },
   },
 ];

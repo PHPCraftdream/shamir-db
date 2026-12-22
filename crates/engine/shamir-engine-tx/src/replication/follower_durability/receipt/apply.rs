@@ -29,7 +29,10 @@ use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::Store;
 use shamir_tx::RepoTxGate;
 
-use super::super::super::{prepare_event, ApplyOutcome, ApplyPolicy, PreparedEvent};
+use super::super::super::table_sources::TableSources;
+use super::super::super::{
+    prepare_event, ApplyOutcome, ApplyPolicy, ApplyRejectReason, PreparedEvent,
+};
 #[cfg(any(test, feature = "test-util"))]
 use super::super::test_seam::{self, Phase};
 use super::resume::activation::{admit_follower, FollowerAdmission};
@@ -306,6 +309,7 @@ async fn apply_fresh(
     let watermark = bookmark.max(durable_bookmark);
     let mut prepared: Vec<PreparedEvent> = Vec::with_capacity(events.len());
     let mut origins: Vec<usize> = Vec::new();
+    let mut sources = TableSources::load(info).await?;
     for (index, event) in events.iter().enumerate() {
         match prepare_event(
             repo,
@@ -318,6 +322,15 @@ async fn apply_fresh(
         .await?
         {
             Ok(event) => {
+                let replica = |table: &str| repo.table_incarnation(table).map(|id| id.0);
+                if let Err(table) = sources.take(&event.source_incarnations, replica) {
+                    // What precedes the replacement still belongs to our table.
+                    if prepared.is_empty() {
+                        let reason = ApplyRejectReason::TableReplaced { table };
+                        return Ok(ApplyOutcome::Rejected { reason });
+                    }
+                    break;
+                }
                 prepared.push(event);
                 origins.push(index);
             }
@@ -328,6 +341,8 @@ async fn apply_fresh(
     if prepared.is_empty() {
         return Ok(ApplyOutcome::Skipped);
     }
+    // Durable before any row of the tables it names.
+    sources.save(info).await?;
     // Preparation awaited I/O; re-check admission before allocation.
     if gate.requires_reopen() {
         return Err(DbError::RepoRequiresReopen(repo.name().to_string()));

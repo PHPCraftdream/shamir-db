@@ -42,6 +42,7 @@ fn event(version: u64, changes: Vec<RecordChange>) -> ChangelogEvent {
         actor: Actor::User(42),
         timestamp_ns: 0,
         changes,
+        table_incarnations: Vec::new(),
     }
 }
 

@@ -227,6 +227,7 @@ async fn full_journal_channel_defers_orphan_event() {
         actor: Actor::System,
         timestamp_ns: 0,
         changes: vec![],
+        table_incarnations: Vec::new(),
     });
     feed.journal_enqueue(&filler);
     store.filler_entered.notified().await;
@@ -237,6 +238,7 @@ async fn full_journal_channel_defers_orphan_event() {
         actor: Actor::System,
         timestamp_ns: 0,
         changes: vec![],
+        table_incarnations: Vec::new(),
     });
     for _ in 0..JOURNAL_CHANNEL_CAPACITY {
         feed.journal_enqueue(&queued);

@@ -1262,6 +1262,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 4, wire: 'timestamp_ns', type: 'u64', option: false, serde: [] }),
       Object.freeze({ index: 5, wire: 'changes', type: 'ReplicatedRecordChange', option: false, vec: true, serde: [] }),
       Object.freeze({ index: 6, wire: 'field_bindings', type: 'u64-string', option: false, vec: true, serde: [] }),
+      Object.freeze({ index: 7, wire: 'dictionary', type: 'byte-array', len: 16, option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
   'ReplicatedRecordChange': Object.freeze({
@@ -1271,6 +1272,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 1, wire: 'key', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
       Object.freeze({ index: 2, wire: 'op', type: 'ReplicatedChangeOp', option: false, serde: [] }),
       Object.freeze({ index: 3, wire: 'value', type: 'bytes', option: true, serde: [['with', 'optional_bin']] }),
+      Object.freeze({ index: 4, wire: 'incarnation', type: 'byte-array', len: 16, option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
   'SchemaMigrationTarget': Object.freeze({

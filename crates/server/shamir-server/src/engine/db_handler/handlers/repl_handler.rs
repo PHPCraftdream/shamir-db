@@ -491,6 +491,23 @@ impl ShamirDbHandler {
             }
         }
 
+        // The events were read by name: a repository replaced meanwhile has
+        // another dictionary, so serve nothing from it under this one.
+        let still_served = self
+            .db
+            .get_db(db)
+            .and_then(|db| db.get_repo(repo))
+            .is_some_and(|live| Arc::ptr_eq(live.write_domain(), instance.write_domain()));
+        let dictionary = match instance.dictionary_incarnation().await {
+            Ok(dictionary) if still_served => dictionary,
+            _ => {
+                return ReplResponse::Error {
+                    leader_epoch: self.leader_epoch,
+                    fault_code: WireFaultCode::Internal,
+                };
+            }
+        };
+
         let wire_events: Vec<WireReplicatedEvent> =
             jr.0.iter()
                 .map(|event| WireReplicatedEvent {
@@ -511,9 +528,11 @@ impl ShamirDbHandler {
                                 shamir_db::engine::tx::ChangeOp::Delete => WireChangeOp::Delete,
                             },
                             value: change.value.as_ref().map(|value| value.to_vec()),
+                            incarnation: event.event.incarnation_of(&change.table),
                         })
                         .collect(),
                     field_bindings: event.field_bindings.clone(),
+                    dictionary: Some(dictionary),
                 })
                 .collect();
         let events_bytes = match wire_encode(&wire_events) {

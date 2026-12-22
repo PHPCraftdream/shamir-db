@@ -11,6 +11,28 @@ pub struct ReplicatedEvent {
     pub timestamp_ns: u64,
     pub changes: Vec<ReplicatedRecordChange>,
     pub field_bindings: Vec<(u64, String)>,
+    /// Dictionary incarnation of the source repository the record values were
+    /// written under, for naming them; absent from older sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictionary: Option<[u8; 16]>,
+}
+
+impl ReplicatedEvent {
+    /// The incarnation of each table `changes` writes, by table name; `None`
+    /// when one name carries two.
+    pub fn table_incarnations(&self) -> Option<Vec<(String, [u8; 16])>> {
+        let mut tables: Vec<(String, [u8; 16])> = self
+            .changes
+            .iter()
+            .filter_map(|change| Some((change.table.clone(), change.incarnation?)))
+            .collect();
+        tables.sort_unstable();
+        tables.dedup();
+        tables
+            .windows(2)
+            .all(|pair| pair[0].0 != pair[1].0)
+            .then_some(tables)
+    }
 }
 
 /// Record-level operation carried by a replication Pull event.
@@ -22,6 +44,10 @@ pub struct ReplicatedRecordChange {
     pub op: ReplicatedChangeOp,
     #[serde(with = "optional_bin")]
     pub value: Option<Vec<u8>>,
+    /// Which table of this name was written: one dropped and created again is
+    /// another. Absent from older sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incarnation: Option<[u8; 16]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

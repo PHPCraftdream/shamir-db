@@ -16,6 +16,26 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A replica never mixes tables or dictionaries (breaking)
+- A source table dropped and created again, or one renamed into the name, no
+  longer receives its changes into the follower's earlier table. The follower
+  stops with the subscription state `table_replaced` and the reason in
+  `status_message`; drop and re-create the table there, then resume. See
+  [guide 08](docs/guide-docs/guide/08-interconnect.md), which lists what is not
+  detected.
+- Pulled events name their table incarnations and the dictionary their values
+  were written under. Older sources and followers keep working by name. The
+  replication journal stores the incarnations: a server without this change
+  cannot read a journal entry that has them.
+- Rust: `Client::name_record` takes the dictionary incarnation of the record
+  (`ReplicatedEvent::dictionary`, or the new
+  `Client::changes_since_with_dictionary`) and names it by that one only.
+  `ReplicatedEvent` and `ReplicatedRecordChange` have new public fields, and
+  `ChangelogEvent` has `table_incarnations`.
+- A replication hello or pull reads the source repository's stored identity
+  without write admission or a flush. The first pull from a repository whose
+  dictionary nobody fetched yet still takes admission once.
+
 ### Lambdas in the `shamir` language (breaking)
 - `map`, `filter`, `fold` and `sort_by` are reserved builtin names: a source
   that declares one no longer compiles (`N002`).

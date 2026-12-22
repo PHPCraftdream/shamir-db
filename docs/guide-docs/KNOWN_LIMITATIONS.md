@@ -653,6 +653,20 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   Existing cross-interner/next-hop coverage:
   `crates/engine/shamir-engine/src/tx/tests/replication_interner_tests.rs:97-148`
   (source inspected, not executed here).
+- **Creating, dropping and renaming tables is not replicated; a replaced source
+  table stops the follower.** Each event names the incarnation of the table it
+  wrote, and the follower records which one its own table of that name follows.
+  When the source one changes while the follower's table is the same, nothing of
+  the new table is applied, the subscription takes the state `table_replaced`
+  with the reason in `status_message`, and reads stay available. Drop and
+  re-create the table on the follower, then `Resume`. Limits: a source or journal
+  entry without an incarnation (older versions) is applied by table name, as
+  before; the first incarnation a follower table sees is the one it follows, so a
+  replacement that happened before the follower recorded any is not detected if
+  no change of the earlier table is left to read (a follower upgraded to this
+  version, or one installed from a seed). A source `RENAME` also gives the table a
+  new incarnation, and rows that moved with it are not in the journal. See
+  [`guide/08-interconnect.md`](guide/08-interconnect.md).
 - **Upstream identity pinning.** `[replication].upstream_pins` maps a normalized upstream address (so `tcp://`, `tls://` and bare `host:port` identify the same key) to a list of 64-hex SHA256 hashes of the leader Ed25519 public key. Configured pins are the only durable, verified enrollment. Without one, the first successful connection in each process is trusted (TOFU), logged at `warn` with a ready-to-paste enrollment line, then enforced for the rest of that process; learned pins are not persisted and must be re-learned after every restart. The leader logs its own identity pin at `info` on boot for out-of-band comparison. During leader-key rotation, add the new pin alongside the old one during the 7-day overlap; otherwise the subscription stops with `upstream_key_mismatch`. Sources: `crates/server/shamir-server/src/sync/replication/transport/prod_factory.rs` and `crates/server/shamir-server/src/sync/replication/transport/replication_config.rs`.
 - **Follower secondary indexes are unsupported and fail closed.** An event
   touching a table with any index (hash, unique, sorted, FTS, functional or
