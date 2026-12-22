@@ -1,37 +1,46 @@
-use wasm_encoder::{Encode, Function, ValType};
+use wasm_encoder::ValType;
 
-use thiserror::Error;
-
-use super::abi::{emit_call_wrapper, emit_scalar_wrapper, NullCell, WrapperBases, WrapperInputs};
+use super::abi::{emit_scalar_wrapper, WrapperBases, WrapperInputs};
 use super::helpers::ordered_helper_functions;
-use crate::api::{CompileLimits, Span};
+pub use super::plan::emit_runtime_module;
+#[cfg(feature = "testsupport")]
+pub(crate) use super::plan::emit_runtime_module_with_key_mode;
+pub use super::plan::EmitError;
+pub(crate) use super::plan::CODE_BUDGET_BYTES;
+use super::plan::{body_bytes, charge_work};
+pub(crate) use super::plan::{static_address, EmissionPlan};
+use crate::api::CompileLimits;
 use crate::back::emit::scalar::{emit_user_function, CALL_DEPTH_MESSAGE};
 use crate::back::emit::support::assemble::{assemble, intern_type, val_type, ModuleImage};
 use crate::back::emit::support::db::checked::emit_checked_call_helper;
+use crate::back::emit::support::db::dict::{
+    emit_dict_ensure_helper, emit_dict_merge_helper, emit_dict_name_helper,
+    emit_dict_resolve_helper,
+};
+use crate::back::emit::support::db::doc::{
+    emit_alias_find_helper, emit_batch_id_helper, emit_convert_doc_helper,
+    emit_dynmap_find_int_helper, emit_encode_doc_helper, emit_filter_value_helper,
+    emit_normalize_doc_helper, emit_query_slot_helper,
+};
 use crate::back::emit::support::db::{
-    append_guard_keys, append_tx_check_strings, emit_batch_append_helper, emit_db_call_helper,
-    emit_db_execute_helper, emit_dynmap_find_helper, emit_response_affected_helper,
-    emit_response_get_helper, emit_response_skip_check_helper, emit_response_tx_check_helper,
-    host_import_name, TxCheckPlan,
+    append_guard_keys, append_tx_check_strings, emit_batch_append_helper,
+    emit_clone_doc_tree_helper, emit_db_call_helper, emit_db_execute_helper,
+    emit_response_affected_helper, emit_response_get_helper, emit_response_skip_check_helper,
+    emit_response_tx_check_helper, host_import_name, TxCheckPlan,
 };
 use crate::back::emit::support::value::eq::{emit_bytes_compare, emit_eq_helper};
 use crate::back::emit::support::value::projection::{
-    append_builder_messages, append_raise_messages, append_record_descriptors,
-    collect_db_result_nodes, collect_projection_nodes, emit_projection_helper,
-    projection_signature, reachable_nodes, ProjectionSpec,
+    append_builder_messages, append_message_block, append_raise_messages,
+    append_record_descriptors, collect_db_result_nodes, collect_projection_nodes,
+    emit_projection_helper, projection_signature, reachable_nodes, ProjectionSpec,
 };
 use crate::back::emit::support::workspace::{
     compute_workspace, validate_caps, validate_cell_codec,
 };
 use crate::back::ir::{inst_result_kind, DbOp, IrModule, ParamProjection};
-use crate::back::runtime::{
-    emit_allocator, emit_error_raiser, RuntimeCaps, RuntimeError, STATIC_START,
-};
+use crate::back::runtime::{emit_allocator, emit_error_raiser, RuntimeCaps, KEY_MODE_RECORD};
 use crate::front::CompileBudget;
 
-/// Emitted code-section budget (design's runtime-code cap; static data has
-/// its own 4 MiB cap below).
-const CODE_BUDGET_BYTES: u64 = 64 * 1_024;
 /// Hard ceiling on defined functions (import excluded) per the design.
 const MAX_DEFINED_FUNCTIONS: u64 = 384;
 /// Hard ceiling on wasm locals (params + locals + fixed scratch tail + dense
@@ -42,23 +51,6 @@ const MAX_ARITY: u64 = 33;
 /// Parameter/field names are unrolled byte-by-byte into wrapper/projection
 /// code, so their length is bounded before generation.
 pub(crate) const MAX_UNROLLED_NAME_BYTES: usize = 64;
-
-/// Emission failure for the compiled (IR-driven) module path.
-#[derive(Debug, Error)]
-pub enum EmitError {
-    #[error(transparent)]
-    Runtime(#[from] RuntimeError),
-    #[error("helper dependency order rejected")]
-    HelperOrder(#[from] super::helpers::HelperOrderError),
-    #[error("limit {code} exceeded: limit {limit}, observed {observed}")]
-    LimitExceeded {
-        code: &'static str,
-        limit: u64,
-        observed: u64,
-    },
-    #[error("internal invariant: {0}")]
-    Internal(&'static str),
-}
 
 /// Fixed message addresses (inside the static image) plus the assembled
 /// image, for raise sites emitted by `scalar`.
@@ -71,188 +63,6 @@ pub(crate) struct EmitContext {
     /// Static-image address of the kind-2 `call depth exceeded` message
     /// (0 when the module has no recursive functions).
     pub(crate) call_depth_msg_addr: u32,
-}
-
-/// Resolved function indices and type indices of one compiled module; also
-/// consumed by the scalar call-bridge wrapper (abi extension).
-pub(crate) struct EmissionPlan {
-    pub helper_count: u32,
-    pub raise_index: u32,
-    pub alloc_index: u32,
-    pub decode_index: u32,
-    pub encode_index: u32,
-    /// The `shamir_call` export (call wrapper).
-    pub wrapper_index: u32,
-    /// First user-function index (IR call order).
-    pub users_base: u32,
-    /// First generated equality helper (bytes compare at `eq_base + 0`).
-    pub eq_base: u32,
-    pub user_count: u32,
-    pub eq_count: u32,
-    /// Runtime byte-compare helper index.
-    pub compare_index: u32,
-    /// Runtime cell-copy helper index (M1 graph root), called by `CellsCopy`.
-    pub copy_cells_index: u32,
-    /// Type index shared by every equality helper (`[i32,i32] -> [i32]`).
-    pub eq_type_index: u32,
-    /// Type index shared by projection helpers (`[i32] -> [i32]`).
-    pub projection_type_index: u32,
-    /// Type index per user function, in IR order.
-    pub user_type_indices: Vec<u32>,
-    pub checked_call_index: Option<u32>,
-    /// Stage-2 database operation helpers.
-    pub db_helpers: Vec<(DbOp, u32)>,
-
-    /// Decode-class projection helper per distinct database result node:
-    /// `(node index, fn index)`.
-    pub db_projection_indices: Vec<(u32, u32)>,
-    /// Typed builder helper function indices (`None` when unused).
-    pub batch_append_index: Option<u32>,
-    pub db_execute_index: Option<u32>,
-    pub response_get_index: Option<u32>,
-    pub response_affected_index: Option<u32>,
-    pub skip_check_index: Option<u32>,
-    /// Emits the transaction outcome check, when this module reaches `batch_tx`.
-    pub tx_check_plan: Option<TxCheckPlan>,
-    pub dynmap_find_index: Option<u32>,
-    /// Static message/key addresses the builder helpers raise or look up
-    /// (0 when the module has no builder instructions).
-    pub msg_alias: u32,
-    pub msg_bound: u32,
-    pub msg_arg: u32,
-    pub key_results: u32,
-    pub key_records: u32,
-    pub key_stats: u32,
-    pub key_records_scanned: u32,
-    pub key_skipped: u32,
-    pub msg_skipped: u32,
-    /// First generated projection helper (`eq_base + 1 + eq_count`).
-    /// Projection helper per distinct type node: `(node index, fn index)` in
-    /// the deterministic first-use order of the nodes.
-    pub projection_indices: Vec<(u32, u32)>,
-    bases: WrapperBases,
-}
-impl EmissionPlan {
-    pub(crate) fn wrapper_bases(&self) -> WrapperBases {
-        self.bases
-    }
-    pub(crate) fn checked_call_index(&self) -> Option<u32> {
-        self.checked_call_index
-    }
-}
-
-/// Assembles the M1 runtime module: no user functions, no generated equality
-/// helpers, no extra types.
-pub fn emit_runtime_module(
-    static_bytes: &[u8],
-    caps: RuntimeCaps,
-) -> Result<Vec<u8>, RuntimeError> {
-    validate_caps(&caps)?;
-    let null_cell = validate_cell_codec()?;
-
-    let static_len = u64::try_from(static_bytes.len()).unwrap_or(u64::MAX);
-    let workspace = compute_workspace(static_len, &caps)?;
-
-    let (helper_functions, decode_index, encode_index, _compare_index, _copy_cells_index) =
-        ordered_helper_functions(workspace.scratch, workspace.sort_base, caps, false, 1)?;
-    let helper_count = helper_functions.len() as u32;
-    let error_raiser_index = 1 + helper_count;
-    let alloc_index = error_raiser_index + 1;
-    let call_index = alloc_index + 1;
-
-    let mut tag_bytes = [0; 4];
-    tag_bytes.copy_from_slice(&null_cell[0..4]);
-    let mut aux_bytes = [0; 4];
-    aux_bytes.copy_from_slice(&null_cell[4..8]);
-    let mut payload_bytes = [0; 8];
-    payload_bytes.copy_from_slice(&null_cell[8..16]);
-    let null_cell_tag = u32::from_le_bytes(tag_bytes) as i32;
-    let null_cell_aux = u32::from_le_bytes(aux_bytes) as i32;
-    let null_cell_payload = i64::from_le_bytes(payload_bytes);
-
-    let output_cap =
-        i32::try_from(caps.output_bytes).map_err(|_| RuntimeError::RuntimeTooLarge {
-            limit: i32::MAX as u64,
-            observed: caps.output_bytes,
-        })? as u32;
-    let image = ModuleImage {
-        static_bytes: static_bytes.to_vec(),
-        helper_functions,
-        error_raiser: emit_error_raiser(0, workspace.context_base),
-        allocator: emit_allocator(workspace.layout, 0, 0),
-        wrapper: emit_call_wrapper(
-            decode_index,
-            encode_index,
-            alloc_index,
-            error_raiser_index,
-            WrapperBases {
-                context: workspace.context_base,
-                frame: workspace.frame_base,
-                cell: workspace.cell_base,
-                null: workspace.cell_base,
-                scratch: workspace.scratch,
-                output_cap,
-            },
-            NullCell {
-                tag: null_cell_tag,
-                aux: null_cell_aux,
-                payload: null_cell_payload,
-            },
-        ),
-        user_functions: Vec::new(),
-        eq_functions: Vec::new(),
-        projection_functions: Vec::new(),
-        alloc_index,
-        call_index,
-        extra_types: Vec::new(),
-        heap_base: workspace.layout.heap_base,
-        layout: workspace.layout,
-        db_imports: Vec::new(),
-        db_projection_functions: Vec::new(),
-        db_call_functions: Vec::new(),
-        checked_call_functions: Vec::new(),
-    };
-    let (bytes, code_len) = assemble(&image)?;
-    if code_len > CODE_BUDGET_BYTES {
-        return Err(RuntimeError::RuntimeTooLarge {
-            limit: CODE_BUDGET_BYTES,
-            observed: code_len,
-        });
-    }
-    Ok(bytes)
-}
-
-/// Encoded body size of one function (its single-function code section
-/// entry, without the section header).
-fn body_bytes(function: &Function) -> u64 {
-    let mut bytes = Vec::new();
-    function.encode(&mut bytes);
-    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
-}
-
-/// Charges work against the shared pipeline budget, mapping a fuel overflow
-/// onto the emission limit error (finding 19).
-fn charge_work(budget: &mut CompileBudget, amount: u64) -> Result<(), EmitError> {
-    if budget.charge(amount, Span::source_start()).is_err() {
-        return Err(EmitError::LimitExceeded {
-            code: "B001",
-            limit: budget.limit(),
-            observed: budget.spent().saturating_add(amount),
-        });
-    }
-    Ok(())
-}
-
-/// ABSOLUTE static address of one image offset (`STATIC_START + offset`);
-/// shared with the projection module's baking helpers.
-pub(crate) fn static_address(offset: u64) -> Result<u32, EmitError> {
-    let addr = STATIC_START
-        .checked_add(offset)
-        .ok_or(EmitError::Internal("static address overflow"))?;
-    if addr > i32::MAX as u64 {
-        return Err(EmitError::Internal("static address exceeds i32"));
-    }
-    u32::try_from(addr).map_err(|_| EmitError::Internal("static address exceeds i32"))
 }
 
 /// Assembles the compiled module for one lowered IR module: runtime helpers,
@@ -283,11 +93,13 @@ pub(crate) fn emit_compiled_module(
     let batch_uses = ir.batch_uses();
     let transactional = batch_uses.transactional;
     let checked_import = batch_uses.checked_call;
+    let needs_dictionary = batch_uses.needs_dictionary();
     let import_count = 1
         + u32::try_from(db_ops.len())
             .map_err(|_| EmitError::Internal("database import count overflow"))?
         + u32::from(batch_uses.execute)
-        + u32::from(checked_import);
+        + u32::from(checked_import)
+        + 3 * u32::from(needs_dictionary);
     let static_limit = limits.max_static_bytes as u64;
     let any_recursive = ir.recursive_functions.iter().any(|flag| *flag);
     let call_depth_msg_addr = if any_recursive {
@@ -321,18 +133,25 @@ pub(crate) fn emit_compiled_module(
             *slot = address;
         }
     }
-    let (msg_alias, key_results, key_records, key_stats, key_records_scanned) =
-        append_builder_messages(
-            &mut static_bytes,
-            batch_uses.append,
-            batch_uses.response_rows || batch_uses.guarded,
-            batch_uses.response_affected,
-            static_limit,
-        )?;
-    let (key_skipped, msg_skipped) = if batch_uses.guarded {
+    let msg_alias = append_builder_messages(
+        &mut static_bytes,
+        batch_uses.append || batch_uses.query_slot || batch_uses.batch_id,
+        static_limit,
+    )?;
+    let msg_skipped = if batch_uses.guarded {
         append_guard_keys(&mut static_bytes, static_limit)?
     } else {
-        (0, 0)
+        0
+    };
+    let msg_dict_error = if needs_dictionary || batch_uses.filter_value {
+        let addrs = append_message_block(
+            &mut static_bytes,
+            &[b"field resolution failed".as_slice()],
+            static_limit,
+        )?;
+        addrs[0]
+    } else {
+        0
     };
     let tx_check_strings = if transactional {
         Some(append_tx_check_strings(&mut static_bytes, static_limit)?)
@@ -458,6 +277,29 @@ pub(crate) fn emit_compiled_module(
             intern_type(&mut extra_types, vec![ValType::I32; 6], Some(ValType::I64))?;
         db_imports.push(("call_checked", checked_type));
     }
+    let mut dict_import_dictionary = None;
+    let mut dict_import_touch = None;
+    let mut dict_import_refresh = None;
+    if needs_dictionary {
+        // dictionary/alias/map lookups run in protocol key mode; the host
+        // returns fault payloads as short MessagePack maps (dict_merge rejects
+        // them), so no dedicated error import is needed
+        let touch_type = intern_type(&mut extra_types, vec![ValType::I32; 4], Some(ValType::I64))?;
+        let refresh_type = intern_type(
+            &mut extra_types,
+            vec![ValType::I64, ValType::I32, ValType::I32],
+            Some(ValType::I64),
+        )?;
+        let db_op_imports = u32::try_from(db_ops.len())
+            .map_err(|_| EmitError::Internal("dictionary import index overflow"))?;
+        let base = 1 + db_op_imports + u32::from(batch_uses.execute) + u32::from(checked_import);
+        db_imports.push(("db_dictionary", 8));
+        db_imports.push(("db_touch_fields", touch_type));
+        db_imports.push(("db_refresh", refresh_type));
+        dict_import_dictionary = Some(base);
+        dict_import_touch = Some(base + 1);
+        dict_import_refresh = Some(base + 2);
+    }
     let output_cap = i32::try_from(caps.output_bytes).map_err(|_| EmitError::LimitExceeded {
         code: "B001",
         limit: i32::MAX as u64,
@@ -548,18 +390,34 @@ pub(crate) fn emit_compiled_module(
             None
         }
     };
-    let dynmap_find_index = take_index(
-        batch_uses.response_rows
-            || batch_uses.response_affected
-            || batch_uses.guarded
-            || transactional,
-    );
     let batch_append_index = take_index(batch_uses.append);
     let db_execute_index = take_index(batch_uses.execute);
     let response_get_index = take_index(batch_uses.response_rows);
     let response_affected_index = take_index(batch_uses.response_affected);
     let tx_check_index = take_index(transactional);
     let skip_check_index = take_index(batch_uses.guarded);
+    let alias_find_index = take_index(
+        batch_uses.query_slot || batch_uses.response_rows || batch_uses.response_affected,
+    );
+    let dynmap_find_int_index = take_index(
+        needs_dictionary
+            || batch_uses.response_rows
+            || batch_uses.response_affected
+            || batch_uses.guarded
+            || transactional,
+    );
+    let clone_doc_index = take_index(batch_uses.response_rows);
+    let dict_ensure_index = take_index(needs_dictionary);
+    let dict_merge_index = take_index(needs_dictionary);
+    let dict_resolve_index =
+        take_index(batch_uses.field_id || batch_uses.normalize_doc || batch_uses.encode_doc);
+    let dict_name_index = take_index(batch_uses.response_rows);
+    let convert_doc_index = take_index(batch_uses.response_rows);
+    let normalize_doc_index = take_index(batch_uses.normalize_doc || batch_uses.encode_doc);
+    let encode_doc_index = take_index(batch_uses.encode_doc);
+    let filter_value_index = take_index(batch_uses.filter_value);
+    let query_slot_index = take_index(batch_uses.query_slot);
+    let batch_id_index = take_index(batch_uses.batch_id);
     let tx_check_plan = match (tx_check_index, tx_check_strings) {
         (Some(helper_index), Some(strings)) => Some(TxCheckPlan {
             helper_index,
@@ -576,6 +434,13 @@ pub(crate) fn emit_compiled_module(
         Some(next_batch_fn)
     } else {
         None
+    };
+    // the name lookup helper takes an i64 FieldId and returns a STRING cell;
+    // interned only when emitted so unused modules keep their type section
+    let dict_name_type = if batch_uses.response_rows {
+        intern_type(&mut extra_types, vec![ValType::I64], Some(ValType::I32))?
+    } else {
+        0
     };
     let plan = EmissionPlan {
         helper_count,
@@ -603,15 +468,26 @@ pub(crate) fn emit_compiled_module(
         response_affected_index,
         skip_check_index,
         tx_check_plan,
-        dynmap_find_index,
+        clone_doc_index,
+        dict_import_dictionary,
+        dict_import_touch,
+        dict_import_refresh,
+        alias_find_index,
+        dynmap_find_int_index,
+        dict_ensure_index,
+        dict_merge_index,
+        dict_resolve_index,
+        dict_name_index,
+        convert_doc_index,
+        normalize_doc_index,
+        encode_doc_index,
+        filter_value_index,
+        query_slot_index,
+        batch_id_index,
         msg_alias,
         msg_bound: baked.scalar[3],
         msg_arg: baked.wrapper.arg,
-        key_results,
-        key_records,
-        key_stats,
-        key_records_scanned,
-        key_skipped,
+        msg_dict_error,
         msg_skipped,
         projection_indices,
         bases,
@@ -630,13 +506,25 @@ pub(crate) fn emit_compiled_module(
         .and_then(|total| total.checked_add(u64::from(plan.checked_call_index.is_some())))
         .and_then(|total| {
             total.checked_add(
-                u64::from(plan.dynmap_find_index.is_some())
-                    + u64::from(plan.batch_append_index.is_some())
+                u64::from(plan.batch_append_index.is_some())
                     + u64::from(plan.db_execute_index.is_some())
                     + u64::from(plan.response_get_index.is_some())
                     + u64::from(plan.response_affected_index.is_some())
                     + u64::from(plan.skip_check_index.is_some())
-                    + u64::from(plan.tx_check_plan.is_some()),
+                    + u64::from(plan.tx_check_plan.is_some())
+                    + u64::from(plan.alias_find_index.is_some())
+                    + u64::from(plan.dynmap_find_int_index.is_some())
+                    + u64::from(plan.clone_doc_index.is_some())
+                    + u64::from(plan.dict_ensure_index.is_some())
+                    + u64::from(plan.dict_merge_index.is_some())
+                    + u64::from(plan.dict_resolve_index.is_some())
+                    + u64::from(plan.dict_name_index.is_some())
+                    + u64::from(plan.convert_doc_index.is_some())
+                    + u64::from(plan.normalize_doc_index.is_some())
+                    + u64::from(plan.encode_doc_index.is_some())
+                    + u64::from(plan.filter_value_index.is_some())
+                    + u64::from(plan.query_slot_index.is_some())
+                    + u64::from(plan.batch_id_index.is_some()),
             )
         })
         .ok_or(EmitError::Internal("function count overflow"))?;
@@ -782,9 +670,6 @@ pub(crate) fn emit_compiled_module(
         db_call_functions.push((type_index, function));
         Ok(())
     };
-    if plan.dynmap_find_index.is_some() {
-        push_helper(0, emit_dynmap_find_helper(&plan)?, budget)?;
-    }
     if plan.batch_append_index.is_some() {
         push_helper(0, emit_batch_append_helper(&plan)?, budget)?;
     }
@@ -793,15 +678,21 @@ pub(crate) fn emit_compiled_module(
             .map_err(|_| EmitError::Internal("database import index overflow"))?;
         push_helper(7, emit_db_execute_helper(&plan, import_index)?, budget)?;
     }
-    if let (Some(find), Some(_response)) = (plan.dynmap_find_index, plan.response_get_index) {
+    if plan.response_get_index.is_some() {
+        let find = plan
+            .dynmap_find_int_index
+            .ok_or(EmitError::Internal("missing response map finder"))?;
         push_helper(1, emit_response_get_helper(&plan, find)?, budget)?;
     }
-    if let (Some(find), Some(_affected)) = (plan.dynmap_find_index, plan.response_affected_index) {
+    if plan.response_affected_index.is_some() {
+        let find = plan
+            .dynmap_find_int_index
+            .ok_or(EmitError::Internal("missing response map finder"))?;
         push_helper(1, emit_response_affected_helper(&plan, find)?, budget)?;
     }
     if let Some(tx_plan) = plan.tx_check_plan {
         let find = plan
-            .dynmap_find_index
+            .dynmap_find_int_index
             .ok_or(EmitError::Internal("missing transaction map finder"))?;
         push_helper(
             1,
@@ -809,8 +700,51 @@ pub(crate) fn emit_compiled_module(
             budget,
         )?;
     }
-    if let (Some(find), Some(_skip_check)) = (plan.dynmap_find_index, plan.skip_check_index) {
+    if plan.skip_check_index.is_some() {
+        let find = plan
+            .dynmap_find_int_index
+            .ok_or(EmitError::Internal("missing guarded response map finder"))?;
         push_helper(7, emit_response_skip_check_helper(&plan, find)?, budget)?;
+    }
+    // guest dictionary/document helpers; emitted in the taker index order
+    if plan.alias_find_index.is_some() {
+        push_helper(1, emit_alias_find_helper(&plan)?, budget)?;
+    }
+    if plan.dynmap_find_int_index.is_some() {
+        push_helper(1, emit_dynmap_find_int_helper(&plan)?, budget)?;
+    }
+    if plan.clone_doc_index.is_some() {
+        push_helper(7, emit_clone_doc_tree_helper(&plan)?, budget)?;
+    }
+    if plan.dict_ensure_index.is_some() {
+        push_helper(9, emit_dict_ensure_helper(&plan)?, budget)?;
+    }
+    if plan.dict_merge_index.is_some() {
+        push_helper(6, emit_dict_merge_helper(&plan)?, budget)?;
+    }
+    if plan.dict_resolve_index.is_some() {
+        push_helper(8, emit_dict_resolve_helper(&plan)?, budget)?;
+    }
+    if plan.dict_name_index.is_some() {
+        push_helper(dict_name_type, emit_dict_name_helper(&plan)?, budget)?;
+    }
+    if plan.convert_doc_index.is_some() {
+        push_helper(7, emit_convert_doc_helper(&plan)?, budget)?;
+    }
+    if plan.normalize_doc_index.is_some() {
+        push_helper(7, emit_normalize_doc_helper(&plan)?, budget)?;
+    }
+    if plan.encode_doc_index.is_some() {
+        push_helper(7, emit_encode_doc_helper(&plan)?, budget)?;
+    }
+    if plan.filter_value_index.is_some() {
+        push_helper(7, emit_filter_value_helper(&plan)?, budget)?;
+    }
+    if plan.query_slot_index.is_some() {
+        push_helper(8, emit_query_slot_helper(&plan)?, budget)?;
+    }
+    if plan.batch_id_index.is_some() {
+        push_helper(1, emit_batch_id_helper(&plan)?, budget)?;
     }
 
     let mut checked_call_functions = Vec::new();
@@ -887,7 +821,11 @@ pub(crate) fn emit_compiled_module(
                 || batch_uses.execute
                 || batch_uses.response_rows
                 || batch_uses.response_affected
-                || batch_uses.checked_call,
+                || batch_uses.checked_call
+                || batch_uses.guarded
+                || transactional
+                || needs_dictionary,
+            key_mode: KEY_MODE_RECORD,
         };
         if ir.entry_is_validator {
             super::validator::emit_validator_wrapper(inputs)?

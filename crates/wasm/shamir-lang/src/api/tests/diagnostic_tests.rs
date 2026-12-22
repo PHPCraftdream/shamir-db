@@ -771,7 +771,7 @@ fn checked_call_reports_cycle_and_opaque_boundaries() {
 }
 
 #[test]
-fn checked_call_import_ceiling_is_six() {
+fn checked_call_import_ceiling_is_nine() {
     let mut options = CompileOptions {
         stage: Stage::Procedures,
         ..CompileOptions::default()
@@ -790,7 +790,10 @@ fn checked_call_import_ceiling_is_six() {
       return stored.id + to_i64(len(rows));
     }"#;
     let compiled = compile(source, &options).expect("imports compile");
-    assert_eq!(compiled.report.import_count, 6);
+    // Derivation: `raise_error`, the three direct db ops, `db_execute`,
+    // `call_checked`, and the three dictionary imports the `response_rows`
+    // document conversion requires.
+    assert_eq!(compiled.report.import_count, 9);
 }
 
 #[test]

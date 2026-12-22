@@ -188,10 +188,10 @@ fn snapshot_payload(inc: [u8; 16], watermark: u64, pairs: &[(u64, &str)]) -> Vec
     .expect("snapshot encodes")
 }
 
-fn into_refusal(error: FunctionError) -> (String, Option<String>) {
+fn compute_error_message(error: &FunctionError) -> &str {
     match error {
-        FunctionError::DbRefused { message, code } => (message, code),
-        other => panic!("expected FunctionError::DbRefused, got {other}"),
+        FunctionError::Compute(message) => message.as_str(),
+        other => panic!("expected FunctionError::Compute, got {other}"),
     }
 }
 
@@ -217,7 +217,10 @@ async fn compiled(source: &str) -> WasmFunction {
     function
 }
 
-async fn call_named(db: Arc<dyn DbGateway>, function: &WasmFunction) -> Result<(), FunctionError> {
+async fn call_procedure(
+    db: Arc<dyn DbGateway>,
+    function: &WasmFunction,
+) -> Result<(), FunctionError> {
     let ctx = FnCtx::new().with_db(db, "main".to_string());
     function
         .call(&ctx, &FnBatch::new(), &Params::from_map(TMap::default()))
@@ -294,22 +297,18 @@ async fn numeric_db_touch_fields_returns_existing_and_minted_pairs_in_first_seen
 }
 
 #[tokio::test]
-async fn named_request_rejects_legacy_ids_array_touch_reply_without_execute() {
+async fn guest_dictionary_rejects_legacy_ids_array_touch_reply_without_execute() {
     let function = compiled(RESOLVED_FILTER_READ).await;
     let legacy = rmp_serde::to_vec(&[2u64]).expect("encode bare ids array");
     let db = Arc::new(ConformanceDb::new(TouchConfig::Reply(legacy)));
     let gateway: Arc<dyn DbGateway> = db.clone();
-    let error = call_named(gateway, &function)
+    let error = call_procedure(gateway, &function)
         .await
         .expect_err("legacy bare ids array touch reply must refuse");
-    let (message, _) = into_refusal(error);
+    let message = compute_error_message(&error);
     assert!(
-        message.contains("field touch"),
-        "expected field touch refusal, got {message}"
-    );
-    assert!(
-        message.contains("decode"),
-        "expected touch decode refusal, got {message}"
+        message.contains("guest invalid argument: field resolution failed"),
+        "expected the shared guest dictionary refusal, got {message}"
     );
     assert!(
         db.executed().is_empty(),
@@ -318,42 +317,34 @@ async fn named_request_rejects_legacy_ids_array_touch_reply_without_execute() {
 }
 
 #[tokio::test]
-async fn named_request_refuses_malformed_touch_replies_without_execute() {
+async fn guest_dictionary_refuses_malformed_touch_replies_without_execute() {
     let function = compiled(TWO_FIELD_FILTER_READ).await;
-    let cases: [(&str, Vec<u8>, &str); 4] = [
+    let cases: [(&str, Vec<u8>); 4] = [
         (
             "wrong order",
             snapshot_payload([0u8; 16], 3, &[(2, "role"), (3, "name")]),
-            "request order",
         ),
         (
             "missing pair",
             snapshot_payload([0u8; 16], 2, &[(2, "name")]),
-            "cardinality",
         ),
         (
             "duplicate id pair",
             snapshot_payload([0u8; 16], 2, &[(2, "name"), (2, "role")]),
-            "already bound",
         ),
         (
             "conflicting pair with held id",
             snapshot_payload([0u8; 16], 3, &[(1, "name"), (3, "role")]),
-            "already bound",
         ),
     ];
-    for (case, touch_reply, marker) in cases {
+    for (case, touch_reply) in cases {
         let db = Arc::new(ConformanceDb::new(TouchConfig::Reply(touch_reply)));
         let gateway: Arc<dyn DbGateway> = db.clone();
-        let error = call_named(gateway, &function).await.expect_err(case);
-        let (message, _) = into_refusal(error);
+        let error = call_procedure(gateway, &function).await.expect_err(case);
+        let message = compute_error_message(&error);
         assert!(
-            message.contains("field touch"),
-            "case {case}: expected field touch refusal, got {message}"
-        );
-        assert!(
-            message.contains(marker),
-            "case {case}: expected {marker:?}, got {message}"
+            message.contains("guest invalid argument: field resolution failed"),
+            "case {case}: expected the shared guest dictionary refusal, got {message}"
         );
         assert!(
             db.executed().is_empty(),
@@ -363,50 +354,32 @@ async fn named_request_refuses_malformed_touch_replies_without_execute() {
 }
 
 #[tokio::test]
-async fn named_request_failed_touch_and_second_miss_send_no_execute_request() {
+async fn guest_dictionary_failed_touch_and_second_miss_send_no_execute_request() {
     let function = compiled(RESOLVED_FILTER_READ).await;
-    let cases: [(&str, TouchConfig, Option<&str>, &[&str]); 4] = [
-        (
-            "write denial",
-            TouchConfig::Fault(TouchFault::AccessDenied),
-            Some("access_denied"),
-            &["permission denied"],
-        ),
+    let cases: [(&str, TouchConfig); 4] = [
+        ("write denial", TouchConfig::Fault(TouchFault::AccessDenied)),
         (
             "structured quota refusal",
             TouchConfig::Fault(TouchFault::QuotaExceeded),
-            Some("interner_quota_exceeded"),
-            &["field registration quota exceeded"],
         ),
         (
             "persistence failure",
             TouchConfig::Fault(TouchFault::PersistenceFailed),
-            None,
-            &["persistence failed"],
         ),
         (
             "unresolved second miss",
             TouchConfig::Reply(snapshot_payload([0u8; 16], 3, &[])),
-            None,
-            &["field touch", "cardinality"],
         ),
     ];
-    for (case, touch, expected_code, markers) in cases {
+    for (case, touch) in cases {
         let db = Arc::new(ConformanceDb::new(touch));
         let gateway: Arc<dyn DbGateway> = db.clone();
-        let error = call_named(gateway, &function).await.expect_err(case);
-        let (message, code) = into_refusal(error);
-        assert_eq!(
-            code.as_deref(),
-            expected_code,
-            "case {case}: unexpected refusal code"
+        let error = call_procedure(gateway, &function).await.expect_err(case);
+        let message = compute_error_message(&error);
+        assert!(
+            message.contains("guest invalid argument: field resolution failed"),
+            "case {case}: expected the shared guest dictionary refusal, got {message}"
         );
-        for marker in markers {
-            assert!(
-                message.contains(marker),
-                "case {case}: expected {marker:?}, got {message}"
-            );
-        }
         assert!(
             db.executed().is_empty(),
             "case {case}: failed touch must not reach gateway.execute"

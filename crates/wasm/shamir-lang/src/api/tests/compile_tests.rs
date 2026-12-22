@@ -433,8 +433,10 @@ fn compile_procedure_with_the_typed_builder_imports_db_execute() {
         module.signature.as_deref(),
         Some(b"procedure()->i64".as_slice())
     );
-    // Derivation: `raise_error` plus the single `db_execute` import.
-    assert_eq!(module.report.import_count, 2);
+    // Derivation: `raise_error`, `db_execute`, and the three dictionary
+    // imports (`db_dictionary`, `db_touch_fields`, `db_refresh`) the record
+    // filters and the `response_rows` document conversion require.
+    assert_eq!(module.report.import_count, 5);
     let again = compile(source, &procedure_options()).expect("second compile");
     assert_eq!(module.wasm, again.wasm);
 }

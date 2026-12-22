@@ -366,6 +366,70 @@ pub(super) fn emit_inst(
             function.instruction(&Instruction::Call(index));
             store_result(env, function, position)?;
         }
+        InstKind::FieldIdOf { name } => {
+            // resolve the field-name STRING cell through the guest dictionary
+            let helper = env
+                .plan
+                .dict_resolve_index
+                .ok_or(EmitError::Internal("missing dict resolve helper"))?;
+            let s0 = env.s0();
+            function.instruction(&Instruction::LocalGet(env.local_of(*name)?));
+            function.instruction(&Instruction::LocalSet(s0));
+            function.instruction(&Instruction::LocalGet(s0));
+            function.instruction(&Instruction::I64Load(mem64(8)));
+            function.instruction(&Instruction::I32WrapI64);
+            function.instruction(&Instruction::LocalGet(s0));
+            function.instruction(&Instruction::I32Load(mem32(4)));
+            function.instruction(&Instruction::Call(helper));
+            store_result(env, function, position)?;
+        }
+        InstKind::QuerySlot { batch, alias } => {
+            let helper = env
+                .plan
+                .query_slot_index
+                .ok_or(EmitError::Internal("missing query slot helper"))?;
+            function.instruction(&Instruction::LocalGet(env.local_of(*batch)?));
+            function.instruction(&Instruction::LocalGet(env.local_of(*alias)?));
+            function.instruction(&Instruction::Call(helper));
+            store_result(env, function, position)?;
+        }
+        InstKind::BatchId { batch, id } => {
+            let helper = env
+                .plan
+                .batch_id_index
+                .ok_or(EmitError::Internal("missing batch id helper"))?;
+            function.instruction(&Instruction::LocalGet(env.local_of(*batch)?));
+            function.instruction(&Instruction::LocalGet(env.local_of(*id)?));
+            function.instruction(&Instruction::Call(helper));
+            store_result(env, function, position)?;
+        }
+        InstKind::NormalizeDocument { value } => {
+            let helper = env
+                .plan
+                .normalize_doc_index
+                .ok_or(EmitError::Internal("missing normalize_doc helper"))?;
+            function.instruction(&Instruction::LocalGet(env.local_of(*value)?));
+            function.instruction(&Instruction::Call(helper));
+            store_result(env, function, position)?;
+        }
+        InstKind::EncodeDocument { value } => {
+            let helper = env
+                .plan
+                .encode_doc_index
+                .ok_or(EmitError::Internal("missing encode_doc helper"))?;
+            function.instruction(&Instruction::LocalGet(env.local_of(*value)?));
+            function.instruction(&Instruction::Call(helper));
+            store_result(env, function, position)?;
+        }
+        InstKind::ToFilterValue { value } => {
+            let helper = env
+                .plan
+                .filter_value_index
+                .ok_or(EmitError::Internal("missing filter_value helper"))?;
+            function.instruction(&Instruction::LocalGet(env.local_of(*value)?));
+            function.instruction(&Instruction::Call(helper));
+            store_result(env, function, position)?;
+        }
         // Values live in locals: dropping one is free.
         InstKind::Drop(_) => {}
     }
