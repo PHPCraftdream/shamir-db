@@ -8,14 +8,14 @@ pub mod commit_phases;
 pub mod drainer;
 pub mod recovery;
 
-pub use shamir_engine_tx::{predicate_range, replicated_event, tx_outcome};
 pub use shamir_engine_tx::{
     apply_replicated_batch, commit_tx, recover_inflight_v2, release_interactive_tx_locks,
     replay_v2_entry, replay_v2_op, wal_ops_from_tx, ApplyOutcome, ApplyPolicy,
     BackgroundCommitHandle, ChangeOp, ChangelogEvent, CommitError, IsolationLevel, JournalRead,
-    MaterializationState, RecordChange, RepoCore, RepoVersionProvider, ReplicatedEvent,
+    MaterializationState, RecordChange, ReplicatedEvent, RepoCore, RepoVersionProvider,
     SnapshotGuard, TxContext, TxId, TxOutcome,
 };
+pub use shamir_engine_tx::{predicate_range, replicated_event, tx_outcome};
 
 pub(crate) use shamir_engine_tx::{ack, clean_horizon, cold_reconcile, drain, pre_commit};
 pub(crate) use shamir_engine_tx::{release_pessimistic_locks, CommitTailBarrier, TxHorizon};
