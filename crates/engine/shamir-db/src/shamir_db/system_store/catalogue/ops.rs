@@ -132,7 +132,7 @@ impl SystemStore {
     }
 
     /// Repository record with its `path` in catalogue form.
-    fn catalogue_repo_record(&self, record: QueryValue) -> QueryValue {
+    pub(in crate::shamir_db) fn catalogue_repo_record(&self, record: QueryValue) -> QueryValue {
         self.map_repo_path(record, |store, path| store.catalogue_repo_path(path))
     }
 
@@ -227,7 +227,7 @@ impl SystemStore {
 
     /// Load all raw repository records, with `path` in catalogue form
     /// (as persisted, before any runtime resolution).
-    pub(super) async fn load_raw_repositories(&self) -> DbResult<Vec<QueryValue>> {
+    pub(in crate::shamir_db) async fn load_raw_repositories(&self) -> DbResult<Vec<QueryValue>> {
         #[cfg(test)]
         self.count_full_catalogue_load();
         let table = self.table(TABLE_REPOSITORIES).await?;

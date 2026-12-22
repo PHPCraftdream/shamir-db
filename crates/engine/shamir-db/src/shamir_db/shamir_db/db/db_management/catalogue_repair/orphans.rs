@@ -44,6 +44,7 @@ impl ShamirDb {
     /// an owner.
     pub async fn adopt_database(&self, name: &str) -> DbResult<()> {
         let _control = self.lock_replication_control().await;
+        self.finish_renames().await?;
         let held = self.held_out_repositories().await?;
         if !held.iter().any(|(db, _)| db == name) {
             return Err(DbError::NotFound(format!(

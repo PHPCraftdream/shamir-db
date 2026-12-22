@@ -7,12 +7,14 @@ use base64::Engine as _;
 use std::future::Future;
 use std::time::Duration;
 
+use shamir_query_builder::ddl::{repl_scope, replication_profile};
 use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::SchemaMigration;
 use shamir_query_builder::{batch::Batch, ddl};
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationBody, SchemaMigrationSubmission,
 };
+use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::write::DVal;
 use shamir_query_types::WriteOp;
@@ -263,6 +265,81 @@ async fn a_ddl_target_the_caller_may_not_touch_stops_the_migration_before_its_in
         "the preflight refusal must not write an intent"
     );
     assert!(!db.get_db("testdb").unwrap().has_table("main", "items_1"));
+}
+
+async fn name_in_profile(db: &ShamirDb, profile: &str, table: &str) {
+    let mut batch = Batch::new();
+    batch.op(
+        "profile",
+        replication_profile(profile).stream(
+            repl_scope("testdb").repo("main").table(table).build(),
+            ReplDirection::Pull,
+            ReplMode::ReadOnly,
+        ),
+    );
+    db.execute("testdb", &batch.try_build().unwrap())
+        .await
+        .unwrap();
+}
+
+fn renames(id: &str, pairs: &[(&str, &str)]) -> SchemaMigrationBody {
+    pairs
+        .iter()
+        .fold(SchemaMigration::new(id, 1, "rename"), |body, (from, to)| {
+            body.op(ddl::rename_table(*from, *to).build())
+                .expect("typed rename operation is admitted")
+        })
+        .build()
+        .expect("test migration body is valid")
+}
+
+/// The rename would be refused during the run and leave the database fenced, so
+/// PLAN and a fresh APPLY refuse it, by the name the table bears at that step,
+/// and name the holder only to a caller who may list replication.
+#[tokio::test]
+async fn a_rename_of_a_table_replication_names_refuses_before_any_intent() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    for table in ["items", "other"] {
+        db.add_table_as("testdb", "main", table, false, OWNER)
+            .await
+            .unwrap();
+    }
+    name_in_profile(&db, "feed", "items").await;
+    // A name no table bears yet: the body gives it one.
+    name_in_profile(&db, "later", "draft").await;
+    let pristine = journal_rows(&db).await;
+
+    let held = renames("held-001", &[("items", "moved")]);
+    let apply = |migration: &SchemaMigrationBody| {
+        apply_request(&target, empty_predecessor(), 0, submission(migration))
+    };
+    let unnamed = run_apply(&db, apply(&held)).await.expect_err("held");
+    assert!(!unnamed.to_string().contains("feed"), "{unnamed}");
+    assert_code(unnamed, "replication_destination_bound");
+    let named = run_apply_as(&db, Actor::System, apply(&held))
+        .await
+        .expect_err("held");
+    assert!(named.to_string().contains("feed"), "{named}");
+
+    let followed = renames("held-002", &[("other", "draft"), ("draft", "live")]);
+    for migration in [&held, &followed] {
+        let error = run_plan(
+            &db,
+            "testdb",
+            empty_predecessor(),
+            vec![submission(migration)],
+            &target,
+        )
+        .await
+        .expect_err("plan refuses what apply would");
+        assert_code(error, "replication_destination_bound");
+    }
+
+    assert_eq!(journal_rows(&db).await, pristine, "no journal write");
+    assert!(db.schema_migration_gate_generation("testdb").is_none());
+    let tables = db.get_db("testdb").unwrap().list_tables("main").unwrap();
+    assert!(tables.contains(&"items".to_string()) && tables.contains(&"other".to_string()));
 }
 
 /// A RenameValidator whose validator is bound in a FOREIGN database takes

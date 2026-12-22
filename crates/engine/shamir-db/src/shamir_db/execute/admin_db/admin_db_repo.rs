@@ -89,6 +89,15 @@ impl ShamirAdminExecutor {
         &self,
         op: &crate::query::admin::DropDbOp,
     ) -> Result<QueryResult, BatchError> {
+        let op = op.clone();
+        self.run_to_end(move |executor| async move { executor.drop_db_request(&op).await })
+            .await
+    }
+
+    async fn drop_db_request(
+        &self,
+        op: &crate::query::admin::DropDbOp,
+    ) -> Result<QueryResult, BatchError> {
         let err_code = |code: &str, msg: String| BatchError::QueryError {
             alias: String::new(),
             message: msg,
@@ -461,6 +470,15 @@ impl ShamirAdminExecutor {
         &self,
         op: &crate::query::admin::DropRepoOp,
     ) -> Result<QueryResult, BatchError> {
+        let op = op.clone();
+        self.run_to_end(move |executor| async move { executor.drop_repo_request(&op).await })
+            .await
+    }
+
+    async fn drop_repo_request(
+        &self,
+        op: &crate::query::admin::DropRepoOp,
+    ) -> Result<QueryResult, BatchError> {
         let err_code = |code: &str, msg: String| BatchError::QueryError {
             alias: String::new(),
             message: msg,
@@ -597,6 +615,15 @@ impl ShamirAdminExecutor {
         &self,
         op: &crate::query::admin::RenameRepoOp,
     ) -> Result<QueryResult, BatchError> {
+        let op = op.clone();
+        self.run_to_end(move |executor| async move { executor.rename_repo_request(&op).await })
+            .await
+    }
+
+    async fn rename_repo_request(
+        &self,
+        op: &crate::query::admin::RenameRepoOp,
+    ) -> Result<QueryResult, BatchError> {
         let err_code = |code: &str, msg: String| BatchError::QueryError {
             alias: String::new(),
             message: msg,
@@ -654,6 +681,15 @@ impl ShamirAdminExecutor {
     }
 
     pub(super) async fn handle_rename_db(
+        &self,
+        op: &crate::query::admin::RenameDbOp,
+    ) -> Result<QueryResult, BatchError> {
+        let op = op.clone();
+        self.run_to_end(move |executor| async move { executor.rename_db_request(&op).await })
+            .await
+    }
+
+    async fn rename_db_request(
         &self,
         op: &crate::query::admin::RenameDbOp,
     ) -> Result<QueryResult, BatchError> {

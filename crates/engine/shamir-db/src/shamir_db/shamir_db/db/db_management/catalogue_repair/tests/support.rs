@@ -38,17 +38,32 @@ pub(super) async fn open(root: &Path) -> ShamirDb {
     try_open(root, false).await.expect("open")
 }
 
+/// Arms every catalogue write from the n-th on to fail.
+pub(super) const OUTAGE: usize = 1 << (usize::BITS - 1);
+
 /// Database `a` with a disk repository `main`, one table `t` and one row.
 pub(super) async fn database(root: &Path) -> (ShamirDb, Vec<RecordId>) {
     let db = open(root).await;
     db.create_db("a").await.unwrap();
-    let factory = BoxRepoFactory::fjall_raw(root.join("a").join("main"));
-    let config = RepoConfig::new("main", factory).add_table(TableConfig::new("t"));
-    db.add_repo("a", config).await.unwrap();
+    let ids = add_repository(&db, root, "a", "main", "a-main").await;
+    (db, ids)
+}
+
+/// A disk repository in directory `dir`, with table `t` and one row.
+pub(super) async fn add_repository(
+    db: &ShamirDb,
+    root: &Path,
+    db_name: &str,
+    repo: &str,
+    dir: &str,
+) -> Vec<RecordId> {
+    let factory = BoxRepoFactory::fjall_raw(root.join(dir));
+    let config = RepoConfig::new(repo, factory).add_table(TableConfig::new("t"));
+    db.add_repo(db_name, config).await.unwrap();
     let table = db
-        .get_db("a")
+        .get_db(db_name)
         .unwrap()
-        .get_table("main", "t")
+        .get_table(repo, "t")
         .await
         .unwrap();
     let ids = table
@@ -56,7 +71,7 @@ pub(super) async fn database(root: &Path) -> (ShamirDb, Vec<RecordId>) {
         .await
         .unwrap();
     db.flush_all().await.unwrap();
-    (db, ids)
+    ids
 }
 
 /// The row of table `t` is there, under these names.

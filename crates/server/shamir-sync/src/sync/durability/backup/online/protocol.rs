@@ -264,6 +264,7 @@ fn failure_token(failure: &OnlineBackupFailure) -> String {
         OnlineBackupFailure::Port(PortError::ChangesRunning { .. }) => {
             "changes-running".to_string()
         }
+        OnlineBackupFailure::Port(PortError::RenameUnfinished) => "rename-unfinished".to_string(),
         OnlineBackupFailure::Port(_) => "port-failed".to_string(),
         OnlineBackupFailure::Manifest(_) => "manifest-failed".to_string(),
         OnlineBackupFailure::Verify(_) => "verify-failed".to_string(),

@@ -65,6 +65,11 @@ pub enum PortError {
          start the backup again once it ends"
     )]
     ChangesRunning { waited_secs: u64 },
+    #[error(
+        "an earlier rename is unfinished and cannot be finished, the server log says why; \
+         start the backup again once it can"
+    )]
+    RenameUnfinished,
 }
 
 /// The port the online backup protocol calls (design 4.2).
