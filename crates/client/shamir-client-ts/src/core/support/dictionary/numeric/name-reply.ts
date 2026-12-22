@@ -129,7 +129,7 @@ export class ReplyNamer {
   async record(plan: AliasPlan, record: unknown): Promise<unknown> {
     if (!isRec(record)) return record;
     if (typeof record['typedReply'] === 'number') {
-      const named = typedRecord(record);
+      const named = typedRecord(record, plan.request);
       return named === record ? record : this.service(plan.repo, named);
     }
     const id = typeof record['id'] === 'string' ? { _id: record['id'] } : {};

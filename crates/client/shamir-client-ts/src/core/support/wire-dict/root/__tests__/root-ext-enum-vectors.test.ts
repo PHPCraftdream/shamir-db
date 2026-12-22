@@ -253,10 +253,10 @@ describe('round C4a: exhaustiveness control', () => {
     });
     expect(outside.map((vector) => vector.name)).toEqual([]);
     expect(failures).toEqual([]);
-    // The shared fixture now carries 60 in-slice root accept vectors: the
+    // The shared fixture now carries 64 in-slice root accept vectors: the
     // retired api-token lane vectors are JSON rejects (tombstoned manifest
     // slots), and every remaining payload variant has a generated table.
-    expect(rootAccepts.length - outside.length).toBe(60);
+    expect(rootAccepts.length - outside.length).toBe(64);
   });
 
   it('every new root reject vector keeps its named class through the root codec', () => {

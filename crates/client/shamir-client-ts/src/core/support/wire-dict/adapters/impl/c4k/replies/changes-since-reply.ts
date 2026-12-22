@@ -24,12 +24,12 @@
  * strings).
  */
 
-import type { StrictReader } from '../../../primitives/reader.js';
-import type { WireWriter } from '../../../primitives/writer.js';
+import type { StrictReader } from '../../../../primitives/reader.js';
+import type { WireWriter } from '../../../../primitives/writer.js';
 import {
   writeFieldMap, readFieldMap,
   type ReplyField,
-} from './typed-reply-shared.js';
+} from '../typed-reply-shared.js';
 
 const CHANGE_OP_NAMES: readonly string[] = ['Put', 'Delete'];
 

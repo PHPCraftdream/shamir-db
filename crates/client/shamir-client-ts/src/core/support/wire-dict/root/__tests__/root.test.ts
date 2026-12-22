@@ -7,6 +7,7 @@ import {
   DB_REQUEST_PAYLOAD_ENUMS,
   DB_REQUEST_PAYLOAD_FIELDS,
   DB_RESPONSE_IDS,
+  DB_RESPONSE_PAYLOAD_ENUMS,
   DB_RESPONSE_PAYLOAD_FIELDS,
 } from '../../ids/generated/ids.gen.js';
 import { decodeDbRequest, encodeDbRequest } from '../request.js';
@@ -43,7 +44,7 @@ const SLICE_PAYLOAD_VARIANTS: Readonly<Record<string, ReadonlySet<string>>> = {
   // Round C4d: the seeded NEWTYPE-over-slice-enum variants ride
   // `DB_REQUEST_PAYLOAD_ENUMS` and count as supported payload variants.
   DbRequest: new Set<string>([...Object.keys(DB_REQUEST_PAYLOAD_FIELDS), ...Object.keys(DB_REQUEST_PAYLOAD_ENUMS)]),
-  DbResponse: new Set<string>(Object.keys(DB_RESPONSE_PAYLOAD_FIELDS)),
+  DbResponse: new Set<string>([...Object.keys(DB_RESPONSE_PAYLOAD_FIELDS), ...Object.keys(DB_RESPONSE_PAYLOAD_ENUMS)]),
 };
 
 function inSlice(type: string, variant: string | undefined): boolean {

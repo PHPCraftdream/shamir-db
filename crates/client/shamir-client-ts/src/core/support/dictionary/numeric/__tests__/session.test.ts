@@ -6,6 +6,7 @@ import { Query } from '../../../../builders/read/query.js';
 import { filter } from '../../../../builders/read/filter.js';
 import { createCursor } from '../../../../builders/read/cursor.js';
 import { NumericSession } from '../session.js';
+import { ShamirDbError } from '../../../errors.js';
 import { execute, fakeServer, wire } from './fixtures.js';
 
 const map = (entries: [bigint, unknown][]) => ({ entries: entries.map(([key, value]) => ({ key, value })) });
@@ -141,5 +142,30 @@ describe('NumericSession', () => {
     for (const reply of [first, next]) {
       expect((reply['page'] as { records: unknown[] }).records).toEqual([{ _id: 'abc', qty: 4 }]);
     }
+  });
+});
+
+describe('dictionary control ops', () => {
+  const refusal = () => Promise.reject(new ShamirDbError('permission_denied', 'refused'));
+  const insert = execute({ i: { insert_into: 't', values: [{ age: 1 }] } });
+
+  it.each(['dump', 'touch'] as const)('a refused %s is access_denied for the caller', async (op) => {
+    const server = fakeServer();
+    server[op] = refusal;
+    const session = new NumericSession(new DictionaryCache(), server);
+    await expect(session.send(insert, batchReply({}))).rejects.toMatchObject({ code: 'access_denied' });
+  });
+
+  it('a caller\'s interner ops answer with names, epoch, entries and mappings', async () => {
+    const session = new NumericSession(new DictionaryCache(), fakeServer(['age']));
+    const receipt = (kind: number, payload: unknown[]) => ({
+      records: [{ typedReply: 21, '0': kind, '1': new Uint8Array(16), '2': 2n, '3': payload }],
+    });
+    const response = await run(session, execute({
+      d: { interner_dump: 'main' },
+      t: { interner_touch: 'main', names: ['name'] },
+    }), { d: receipt(60, [[1n, 'age']]), t: receipt(61, [2n]) });
+    expect(response.results['d'].records[0]).toMatchObject({ interner_dump: 'main', epoch: 2, entries: [[1, 'age']] });
+    expect(response.results['t'].records[0]).toMatchObject({ interner_touch: 'main', mappings: [['name', 2]] });
   });
 });

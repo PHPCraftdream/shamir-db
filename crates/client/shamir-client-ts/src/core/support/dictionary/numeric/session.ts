@@ -8,7 +8,7 @@
 import { lowerDbRequest } from '../../wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import type { BridgeDictionary } from '../../wire-dict/adapters/impl/c4d/bridge/lower-schema.js';
 import type { DictionaryCache } from '../dictionary-cache.js';
-import { ShamirDbError } from '../../errors.js';
+import { dbFaultDetail, ShamirDbError } from '../../errors.js';
 import type { DictionaryTransport } from '../dictionary-execute.js';
 import { ReplyNamer } from './name-reply.js';
 import { planBatch, planRead, type AliasPlan, type BatchPlan } from './request-plan.js';
@@ -133,7 +133,17 @@ export class NumericSession {
   }
 
   private async dump(db: string, repo: string): Promise<void> {
-    this.cache.applySnapshots([await this.transport.dump(db, repo)]);
+    this.cache.applySnapshots([await this.control(() => this.transport.dump(db, repo))]);
+  }
+
+  /** The control ops are the client's own: their refusal means the caller has no access to the names. */
+  private async control<T>(op: () => Promise<T>): Promise<T> {
+    try {
+      return await op();
+    } catch (error) {
+      if (codeOf(error) !== 'permission_denied') throw error;
+      throw new ShamirDbError('access_denied', dbFaultDetail('access_denied'));
+    }
   }
 
   /** Repo -> every spelling this request needs (possibly none). */
@@ -191,7 +201,7 @@ export class NumericSession {
         if (incarnation === undefined || missing.length === 0) return;
         let ids: bigint[];
         try {
-          ids = await this.transport.touch(db, repo, missing, incarnation);
+          ids = await this.control(() => this.transport.touch(db, repo, missing, incarnation));
         } catch (error) {
           // Registering needs Write; a read of a never-written field only has
           // to match nothing, as it does on the server.

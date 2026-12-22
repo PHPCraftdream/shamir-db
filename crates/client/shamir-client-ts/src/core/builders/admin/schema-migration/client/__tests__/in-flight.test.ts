@@ -283,16 +283,16 @@ describe('unresolved journal classification (in_flight_error split)', () => {
         fence_generation: 7n,
         in_flight: flight('failed', {
           operation_index: 2n,
-          in_doubt_reason: 'durability window closed',
+          in_doubt_reason: { code: 14 },
         }),
       }),
     );
     const doubtError = (await doubtPromise) as MigrationError;
     expect(doubtError.code).toBe('schema_migration_in_doubt');
     expect(doubtError.operationIndex).toBe(2n);
-    expect(doubtError.reason).toBe('durability window closed');
+    expect(doubtError.reason).toBe('wal_durability');
     expect(doubtError.message).toBe(
-      'migration is in doubt at operation 2: durability window closed',
+      'migration is in doubt at operation 2: wal_durability',
     );
     expectOnlyStatus(f2);
   });
@@ -340,14 +340,14 @@ describe('unresolved journal classification (in_flight_error split)', () => {
         in_flight: flight('in_doubt', {
           ordinal: 1n,
           operation_index: 1n,
-          in_doubt_reason: 'response lost mid-journal',
+          in_doubt_reason: { code: 18 },
         }),
       }),
     );
     const doubtError = (await doubtPromise) as MigrationError;
     expect(doubtError.code).toBe('schema_migration_in_doubt');
     expect(doubtError.operationIndex).toBe(1n);
-    expect(doubtError.reason).toBe('response lost mid-journal');
+    expect(doubtError.reason).toBe('wal_outcome_unknown');
     expectOnlyStatus(f2);
   });
 
@@ -396,14 +396,14 @@ describe('unresolved journal classification (in_flight_error split)', () => {
         in_flight: flight('failed', {
           migration_id: M1,
           operation_index: 3n,
-          in_doubt_reason: 'durable write unconfirmed',
+          in_doubt_reason: { code: 10 },
         }),
       }),
     );
     const doubtError = (await doubtPromise) as MigrationError;
     expect(doubtError.code).toBe('schema_migration_in_doubt');
     expect(doubtError.operationIndex).toBe(3n);
-    expect(doubtError.reason).toBe('durable write unconfirmed');
+    expect(doubtError.reason).toBe('internal');
     expect(doubtError.attempt).toEqual(attempt);
     expectOnlyStatus(f2);
   });

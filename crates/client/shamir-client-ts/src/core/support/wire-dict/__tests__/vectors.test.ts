@@ -42,7 +42,7 @@ import { decodeSubscriptionData } from '../adapters/impl/c4k/subscription/data.j
 import { decodePush } from '../adapters/impl/c4k/subscription/push.js';
 import { readTypedReplyPayload } from '../adapters/impl/c4k/query-record.js';
 import { readDVal } from '../adapters/impl/c4e/dval.js';
-import { readCatalogueLiveStatus, readRepositoryLiveStatus, readSeedStatusReply } from '../adapters/impl/c4k/seed-status-reply.js';
+import { readCatalogueLiveStatus, readRepositoryLiveStatus, readSeedStatusReply } from '../adapters/impl/c4k/replies/seed-status-reply.js';
 import { StrictReader, readExternalEnum, type ExternalEnumVariant, type WireValue } from '../primitives/reader.js';
 import { WireWriter } from '../primitives/writer.js';
 
@@ -358,6 +358,7 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'query-value-str-k',
       'queryrecord-full-map-absent-id',
       'queryrecord-full-map-present-id',
+      'queryrecord-full-row-id-with-i-and-o',
       'queryrecord-projection-absent-slot',
       'queryrecord-projection-nested-reflective-key',
       'queryrecord-projection-present-id',
