@@ -139,20 +139,7 @@ pub fn ensure_superuser(
         }
     };
 
-    // Derive SCRAM keys.
-    let salt: [u8; 16] = try_random_array().map_err(ConnectError::from)?;
-    let derived = DerivedKeys::derive(&password_buf, &salt, kdf)?;
-
-    let mut server_key_z: Zeroizing<[u8; 32]> = Zeroizing::new([0u8; 32]);
-    server_key_z.copy_from_slice(&derived.server_key[..]);
-
-    let record = UserRecord {
-        salt,
-        stored_key: derived.stored_key,
-        server_key: server_key_z,
-        kdf_params: *kdf,
-        tickets_invalid_before_ns: 0,
-    };
+    let record = password_verifier(&password_buf, kdf)?;
 
     insert_superuser(dir, name, record)?;
 
@@ -180,6 +167,24 @@ pub fn ensure_superuser(
     Ok(BootstrapOutcome::Created {
         token: token_str,
         token_path,
+    })
+}
+
+/// SCRAM verifier of `password` under a fresh salt. Runs Argon2id on the
+/// calling thread: boot and offline commands only.
+pub(crate) fn password_verifier(password: &[u8], kdf: &KdfParams) -> ConnectResult<UserRecord> {
+    let salt: [u8; 16] = try_random_array().map_err(ConnectError::from)?;
+    let derived = DerivedKeys::derive(password, &salt, kdf)?;
+
+    let mut server_key_z: Zeroizing<[u8; 32]> = Zeroizing::new([0u8; 32]);
+    server_key_z.copy_from_slice(&derived.server_key[..]);
+
+    Ok(UserRecord {
+        salt,
+        stored_key: derived.stored_key,
+        server_key: server_key_z,
+        kdf_params: *kdf,
+        tickets_invalid_before_ns: 0,
     })
 }
 
@@ -215,6 +220,10 @@ fn insert_superuser(dir: &FjallUserDirectory, name: &str, record: UserRecord) ->
 /// persisted anywhere; only the derived `stored_key`/`server_key` reach the
 /// directory.
 ///
+/// Only the verifier changes: neither the credential epoch nor the ticket
+/// floor moves, so the session opened by the token login stays usable: through
+/// it the administrator enrolls a key or creates a permanent superuser.
+///
 /// Best-effort and non-fatal by design, exactly like the token-file-delete
 /// and `consume_bootstrap_token()` calls it sits next to at both call
 /// sites: a rotation failure here must NOT abort an otherwise-successful
@@ -232,7 +241,7 @@ pub(crate) async fn rotate_bootstrap_credential_to_random(
     user_dir: &FjallUserDirectory,
     username: &str,
     kdf: KdfParams,
-    now_ns: u64,
+    _now_ns: u64,
 ) -> Result<(), String> {
     // 32 random bytes -> ~43 char base64-url-no-pad, same shape as the
     // original token — length doesn't matter here since Argon2id hashes it
@@ -242,14 +251,6 @@ pub(crate) async fn rotate_bootstrap_credential_to_random(
     let random_password = URL_SAFE_NO_PAD.encode(raw);
     let record = derive_scram_record(random_password, kdf).await?;
     user_dir
-        .update_credentials(
-            username,
-            record.salt,
-            record.stored_key,
-            *record.server_key,
-            kdf,
-            now_ns,
-        )
-        .map_err(|e| e.to_string())?;
-    Ok(())
+        .replace_verifier(username, &record)
+        .map_err(|e| e.to_string())
 }

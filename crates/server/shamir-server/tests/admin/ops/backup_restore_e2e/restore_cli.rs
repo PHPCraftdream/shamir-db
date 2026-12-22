@@ -11,6 +11,7 @@ use tokio::io::split;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
+use zeroize::Zeroizing;
 
 use shamir_connect::common::types::BindingMode;
 
@@ -24,7 +25,8 @@ use shamir_server::db_handler::DbResponse;
 use shamir_server::restore;
 
 use super::common::{
-    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row, FixtureRow,
+    create_table_req, fast_kdf, launch, login, read_req, roundtrip, row_i64, row_str, write_row,
+    FixtureRow,
 };
 
 /// Client → server first frame for the retired session-resume path
@@ -222,6 +224,8 @@ async fn restore_cli_rolls_back_data_and_invalidates_tickets() {
             user: "admin".to_string(),
             actor: "test-operator".to_string(),
         },
+        &fast_kdf(),
+        || Ok(Zeroizing::new(password.to_vec())),
     )
     .expect("release restored credential quarantine");
     assert!(

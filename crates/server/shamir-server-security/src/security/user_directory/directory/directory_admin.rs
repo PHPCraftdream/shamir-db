@@ -169,20 +169,16 @@ impl FjallUserDirectory {
         }
 
         user.superuser = on;
-        user.credential_epoch = user.credential_epoch.saturating_add(1);
+        let old_epoch = user.credential_epoch;
+        user.credential_epoch = old_epoch.saturating_add(1);
         // Spec §12.6: privilege change must invalidate existing sessions.
         if now_ns > user.tickets_invalid_before_ns {
             user.tickets_invalid_before_ns = now_ns;
         }
-        let new_bytes = rmp_serde::to_vec_named(&user)
-            .map_err(|e| Error::Encoding(format!("rmp encode: {e}")))?;
-        self.users
-            .insert(username.as_bytes(), new_bytes.as_slice())
-            .map_err(|e| Error::Encoding(format!("fjall: insert: {e}")))?;
+        let mut batch = self.db.batch();
+        self.stage_account(&mut batch, username, &user, old_epoch)?;
         // Spec §3.5 / §6.2: fsync before returning.
-        self.db
-            .persist(PersistMode::SyncAll)
-            .map_err(|e| Error::Encoding(format!("fjall: persist: {e}")))?;
+        self.commit_batch(batch)?;
 
         if let Some(id) = user.user_id_array() {
             self.update_cache(&id, user.tickets_invalid_before_ns);
@@ -218,24 +214,32 @@ impl FjallUserDirectory {
         }
 
         user.replicator = on;
-        user.credential_epoch = user.credential_epoch.saturating_add(1);
+        let old_epoch = user.credential_epoch;
+        user.credential_epoch = old_epoch.saturating_add(1);
         // Spec §12.6-style: privilege change must invalidate existing sessions.
         if now_ns > user.tickets_invalid_before_ns {
             user.tickets_invalid_before_ns = now_ns;
         }
-        let new_bytes = rmp_serde::to_vec_named(&user)
-            .map_err(|e| Error::Encoding(format!("rmp encode: {e}")))?;
-        self.users
-            .insert(username.as_bytes(), new_bytes.as_slice())
-            .map_err(|e| Error::Encoding(format!("fjall: insert: {e}")))?;
-        self.db
-            .persist(PersistMode::SyncAll)
-            .map_err(|e| Error::Encoding(format!("fjall: persist: {e}")))?;
+        let mut batch = self.db.batch();
+        self.stage_account(&mut batch, username, &user, old_epoch)?;
+        self.commit_batch(batch)?;
 
         if let Some(id) = user.user_id_array() {
             self.update_cache(&id, user.tickets_invalid_before_ns);
         }
         Ok(true)
+    }
+
+    /// Replace only the SCRAM verifier: neither the credential epoch nor the
+    /// ticket floor moves, so the session that just authenticated with the old
+    /// verifier stays valid. For the one-time bootstrap token; a password
+    /// change goes through `update_credentials`.
+    pub fn replace_verifier(&self, username: &str, verifier: &UserRecord) -> Result<()> {
+        self.read_modify_write(username, |user| {
+            user.set_verifier(verifier);
+            true
+        })
+        .map(|_| ())
     }
 
     // ------------------------------------------------------------------

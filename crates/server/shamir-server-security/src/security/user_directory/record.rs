@@ -210,6 +210,14 @@ impl PersistedUser {
         })
     }
 
+    /// Overwrite the SCRAM verifier and nothing else.
+    pub(crate) fn set_verifier(&mut self, verifier: &UserRecord) {
+        self.salt = verifier.salt.to_vec();
+        self.stored_key = verifier.stored_key.0.to_vec();
+        self.server_key = verifier.server_key.as_slice().to_vec();
+        self.kdf_params = (&verifier.kdf_params).into();
+    }
+
     pub(crate) fn to_record(&self) -> Option<UserRecord> {
         if self.salt.len() != 16 || self.stored_key.len() != 32 || self.server_key.len() != 32 {
             return None;

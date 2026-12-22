@@ -8,7 +8,7 @@ use std::thread;
 use shamir_connect::common::error::Error;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 
-use crate::auth_keys::AuthKeyEnrollmentOutcome;
+use crate::auth_keys::{AuthKeyEnrollmentOutcome, AuthKeyRevokeError};
 use crate::user_directory::FjallUserDirectory;
 
 use super::support::{audit_len, enroll, keypair, new_directory, seed_user};
@@ -155,7 +155,7 @@ fn concurrent_last_credential_revocation_race() {
         .count();
     let refused = results
         .iter()
-        .filter(|r| matches!(r, Err(Error::InvalidInput(_))))
+        .filter(|r| matches!(r, Err(AuthKeyRevokeError::LastRecoveryCredential)))
         .count();
     assert_eq!(revoked, 1, "exactly one revoke must win");
     assert_eq!(refused, 1, "the last-credential guard must fire once");

@@ -31,6 +31,7 @@ mod bootstrap_stdin;
 #[path = "../shell/mod.rs"]
 mod shell;
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -41,8 +42,11 @@ use shamir_server::backup::BackupError as Failure;
 use shamir_server::config::Config;
 use shamir_server::doctor;
 use shamir_server::logging::sink_mode_for;
+use shamir_server::quarantine_release::ReleaseError;
 use shamir_server::server::{BootstrapMode, Cli, Subcmd};
 use shamir_server::service::ServiceAction;
+
+use crate::shell::terminal::{secret, SecretSource};
 
 fn bootstrap_argv_warning_needed(argv_password: &Option<String>) -> bool {
     argv_password.is_some()
@@ -71,6 +75,27 @@ fn bootstrap_mode(
             token_path,
         }
     }
+}
+
+/// The new password of a released account: a hidden prompt, asked twice, on
+/// a terminal; else one line of stdin. Never argv, never logged.
+fn read_new_password(user: &str) -> Result<Zeroizing<Vec<u8>>, ReleaseError> {
+    let terminal = secret::os_terminal();
+    let mut stderr = std::io::stderr();
+    let mut read = |source: SecretSource| {
+        secret::read_secret_with_writer(source, terminal, &mut stderr)
+            .map_err(|_| ReleaseError::NewPassword("could not be read"))
+    };
+    if !std::io::stdin().is_terminal() {
+        return read(SecretSource::Stdin);
+    }
+    eprintln!("new password for {user}");
+    let first = read(SecretSource::Prompt)?;
+    eprintln!("repeat the new password");
+    if *read(SecretSource::Prompt)? != *first {
+        return Err(ReleaseError::NewPassword("entries differ"));
+    }
+    Ok(first)
 }
 
 fn main() -> std::process::ExitCode {
@@ -454,7 +479,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             );
             println!(
                 "restored credentials are quarantined — release each account with \
-                 `release-quarantine` before it can log in"
+                 `release-quarantine` (it asks for a new password) before it can log in"
             );
             if let Some(pre) = &report.pre_restore_backup {
                 println!(
@@ -465,15 +490,18 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             return Ok((0, false));
         }
         Some(Subcmd::ReleaseQuarantine { user, actor }) => {
+            let prompt_user = user.clone();
             let report = shamir_server::quarantine_release::run(
                 &config.data_dir,
                 &shamir_server::quarantine_release::QuarantineReleaseArgs { user, actor },
+                &config.kdf_defaults,
+                || read_new_password(&prompt_user),
             )?;
             println!(
                 "quarantine release ok: {} → {}",
                 report.user,
                 if report.released {
-                    "credentials released"
+                    "new password set; authentication keys are revoked and must be enrolled again"
                 } else {
                     "already released"
                 }

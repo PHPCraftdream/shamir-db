@@ -858,7 +858,9 @@ database row contents, or message bodies.
 Manage a principal's Ed25519 authentication keys on `ShamirClient`:
 `listAuthKeys`, `beginAuthKeyEnrollment`, `addAuthKey`, `revokeAuthKey`. The same
 builders are available standalone (and on `admin`) as `listAuthKeys`,
-`beginAuthKeyEnrollment`, `addAuthKey`, `revokeAuthKey`. Types: `AuthKeyView`,
+`beginAuthKeyEnrollment`, `addAuthKey`, `revokeAuthKey`, plus
+`buildAuthKeyEnrollmentTranscript` (also the client method
+`authKeyEnrollmentTranscript`). Types: `AuthKeyView`,
 `AuthKeysListed`, `AuthKeyEnrollmentChallenge`, `AuthKeyAdded`, `AuthKeyRevoked`;
 request/option types `ListAuthKeysOp`, `BeginAuthKeyEnrollmentOp`,
 `AddAuthKeyOp`, `RevokeAuthKeyOp`, `AuthKeyListOptions`,
@@ -870,7 +872,10 @@ Errors: `AuthKeyChannelError` / `AuthKeyProtocolError`.
 ```ts
 const publicKeyBytes = new Uint8Array(32); // your Ed25519 public key
 const challenge = await client.beginAuthKeyEnrollment(publicKeyBytes, 'laptop');
-const signatureBytes = sign(challenge.nonce); // Ed25519 over the nonce
+// Never sign the nonce alone: the transcript binds this server, the account,
+// the key and the challenge.
+const message = client.authKeyEnrollmentTranscript(publicKeyBytes, challenge);
+const signatureBytes = sign(message); // Ed25519 with the new private key
 const added = await client.addAuthKey(challenge.challenge_id, publicKeyBytes, signatureBytes);
 
 const keys = await client.listAuthKeys({ forUser: 'alice' });

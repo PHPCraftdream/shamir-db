@@ -148,6 +148,21 @@ impl AuthCredentialMetadata {
     }
 }
 
+/// What one enrollment stores and who asked for it.
+#[derive(Clone, Copy)]
+pub struct AuthKeyEnrollment<'a> {
+    /// Account the key is enrolled for.
+    pub username: &'a str,
+    /// Signature algorithm.
+    pub algorithm: AuthKeyAlgorithm,
+    /// Raw public-key bytes.
+    pub public_key: &'a [u8],
+    /// Caller-supplied bounded label.
+    pub label: &'a str,
+    /// Audit actor.
+    pub actor: &'a str,
+}
+
 /// Result of an enrollment call. `created == false` is an idempotent retry
 /// that returned the already-active key with the same public key.
 #[derive(Debug, Clone, PartialEq, Eq)]

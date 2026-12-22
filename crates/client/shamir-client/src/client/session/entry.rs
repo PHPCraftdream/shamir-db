@@ -221,6 +221,7 @@ impl Client {
             Some(phase.as_ref()),
         )
         .await?;
+        let account = username.as_str().to_owned();
 
         let outcome = run_scram(
             &mut dialed.read,
@@ -243,7 +244,8 @@ impl Client {
             dialed.write,
             session_meta(outcome, opts.request_timeout, None),
             LifecycleHooks::default(),
-        ))
+        )
+        .with_account(account))
     }
 
     /// Run the full IPC→SCRAM handshake (no TLS) over a local Unix domain
@@ -258,6 +260,7 @@ impl Client {
 
         // ---- IPC connect (no TLS) ----
         let mut dialed = dial_ipc(&opts.addr, opts.connect_timeout).await?;
+        let account = username.as_str().to_owned();
 
         let outcome = run_scram(
             &mut dialed.read,
@@ -280,7 +283,8 @@ impl Client {
             dialed.write,
             session_meta(outcome, opts.request_timeout, None),
             LifecycleHooks::default(),
-        ))
+        )
+        .with_account(account))
     }
 
     /// Shared tail for every key-login path: run the key login on an
@@ -343,7 +347,8 @@ impl Client {
                 origin,
             },
             LifecycleHooks::default(),
-        ))
+        )
+        .with_account(username.as_str().to_owned()))
     }
 
     /// Run the full TCP→TLS→key-login handshake and return a ready client.

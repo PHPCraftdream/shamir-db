@@ -1,7 +1,11 @@
 //! AUTH-KEY-IMPL — key-administration dispatch and session-end helpers.
 
+use std::sync::Arc;
+
 use shamir_connect::server::admin::UserDirectory as _;
-use shamir_connect::server::session::Session;
+use shamir_connect::server::family::store::SessionFamilyStore;
+use shamir_connect::server::rotation::ServerIdentityState;
+use shamir_connect::server::session::{Session, SessionStore};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use super::auth_keys::{
@@ -15,8 +19,16 @@ fn key_admin_ctx<'a>(handler: &'a ShamirDbHandler, session: &'a Session) -> KeyA
         admin: handler.admin.as_ref(),
         session,
         challenges: handler.auth_key_challenges.as_ref(),
-        family_store: handler.family_store.as_deref(),
-        session_store: handler.session_store.as_deref(),
+        family_store: handler.family_store.as_ref(),
+        session_store: handler.session_store.as_ref(),
+    }
+}
+
+impl ShamirDbHandler {
+    /// Give key enrollment the server identity its signatures must name.
+    /// Every clone of the handler sees it.
+    pub(crate) fn bind_server_identity(&self, identity: Arc<ServerIdentityState>) {
+        self.auth_key_challenges.bind_server_identity(identity);
     }
 }
 
@@ -25,10 +37,23 @@ pub(in crate::engine::db_handler) fn end_user_sessions(
     handler: &ShamirDbHandler,
     user_id: &[u8; 16],
 ) {
-    if let Some(family_store) = handler.family_store.as_deref() {
+    end_sessions_of(
+        handler.family_store.as_deref(),
+        handler.session_store.as_deref(),
+        user_id,
+    );
+}
+
+/// [`end_user_sessions`] over the stores themselves, for blocking jobs.
+pub(super) fn end_sessions_of(
+    family_store: Option<&SessionFamilyStore>,
+    session_store: Option<&SessionStore>,
+    user_id: &[u8; 16],
+) {
+    if let Some(family_store) = family_store {
         family_store.revoke_by_user(user_id);
     }
-    if let Some(session_store) = handler.session_store.as_deref() {
+    if let Some(session_store) = session_store {
         for sid in session_store.snapshot_by_user(user_id) {
             let _ = session_store.remove(&sid);
         }
@@ -86,18 +111,20 @@ pub(crate) async fn dispatch_key_admin(
             public_key,
             signature,
         } => {
-            let _maintenance = handler.maintenance_admission().await;
+            let maintenance = handler.maintenance_admission().await;
             add_auth_key(
                 key_admin_ctx(handler, session),
+                maintenance,
                 for_user,
                 challenge_id,
                 public_key,
                 signature,
             )
+            .await
         }
         DbRequest::RevokeAuthKey { for_user, kid } => {
-            let _maintenance = handler.maintenance_admission().await;
-            revoke_auth_key(key_admin_ctx(handler, session), for_user, kid)
+            let maintenance = handler.maintenance_admission().await;
+            revoke_auth_key(key_admin_ctx(handler, session), maintenance, for_user, kid).await
         }
         _ => crate::db_handler::db_error_response("internal_error", "key-admin dispatch"),
     }

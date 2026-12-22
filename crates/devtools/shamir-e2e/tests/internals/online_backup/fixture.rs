@@ -139,7 +139,8 @@ pub async fn boot(data_dir: &Path, fresh: bool) -> Booted {
 }
 
 /// Release the restored `admin` account: a restore quarantines every
-/// credential until the operator does this offline.
+/// credential until the operator does this offline, with a new password (the
+/// fixture reuses its own so later connects stay unchanged).
 pub fn release_admin(data_dir: &Path) {
     let release = shamir_server::quarantine_release::run(
         data_dir,
@@ -147,6 +148,8 @@ pub fn release_admin(data_dir: &Path) {
             user: ADMIN_USER.to_string(),
             actor: "test-operator".to_string(),
         },
+        &backup_config(data_dir).kdf_defaults,
+        || Ok(Zeroizing::new(ADMIN_PASSWORD.to_vec())),
     )
     .expect("release the restored admin");
     assert!(release.released, "the restore must have quarantined admin");

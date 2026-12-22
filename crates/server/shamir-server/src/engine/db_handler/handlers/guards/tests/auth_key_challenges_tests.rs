@@ -3,7 +3,8 @@
 use shamir_connect::common::time::ns;
 
 use super::super::auth_key_challenges::{
-    AuthKeyEnrollmentChallenges, ChallengeError, IssueEnrollment, MAX_PENDING_ENROLLMENT_CHALLENGES,
+    AuthKeyEnrollmentChallenges, ChallengeError, IssueEnrollment,
+    MAX_PENDING_ENROLLMENT_CHALLENGES, MAX_PENDING_ENROLLMENT_CHALLENGES_PER_USER,
 };
 
 fn sample_issue() -> IssueEnrollment {
@@ -14,7 +15,17 @@ fn sample_issue() -> IssueEnrollment {
         fingerprint: "aa".repeat(32),
         label: "laptop".to_string(),
         approving_session: [0x22; 32],
+        approving_user_id: [0x11; 16],
         credential_epoch: 0,
+    }
+}
+
+/// An issue requested by the `index`-th user, `PER_USER` per user.
+fn issue_of_user(index: usize) -> IssueEnrollment {
+    let user = u8::try_from(index / MAX_PENDING_ENROLLMENT_CHALLENGES_PER_USER).expect("user");
+    IssueEnrollment {
+        approving_user_id: [user; 16],
+        ..sample_issue()
     }
 }
 
@@ -67,12 +78,17 @@ fn consume_after_ttl_reports_expired() {
 fn cap_is_enforced_and_freed_by_consumption() {
     let store = AuthKeyEnrollmentChallenges::new();
     let mut issued = Vec::new();
-    for _ in 0..MAX_PENDING_ENROLLMENT_CHALLENGES {
-        issued.push(store.issue(sample_issue(), 1_000).expect("issue under cap"));
+    for index in 0..MAX_PENDING_ENROLLMENT_CHALLENGES {
+        issued.push(
+            store
+                .issue(issue_of_user(index), 1_000)
+                .expect("issue under cap"),
+        );
     }
+    let fresh_user = issue_of_user(MAX_PENDING_ENROLLMENT_CHALLENGES);
     assert!(
         matches!(
-            store.issue(sample_issue(), 1_000),
+            store.issue(fresh_user, 1_000),
             Err(ChallengeError::Capacity)
         ),
         "the cap-exceeding issue must be refused"
@@ -82,8 +98,35 @@ fn cap_is_enforced_and_freed_by_consumption() {
         .consume(&issued[0].challenge_id, 1_000)
         .expect("consume one");
     store
-        .issue(sample_issue(), 1_000)
+        .issue(issue_of_user(0), 1_000)
         .expect("issue after free");
+}
+
+#[test]
+fn one_user_cannot_take_the_whole_cap() {
+    let store = AuthKeyEnrollmentChallenges::new();
+    let mut issued = Vec::new();
+    for _ in 0..MAX_PENDING_ENROLLMENT_CHALLENGES_PER_USER {
+        issued.push(store.issue(sample_issue(), 1_000).expect("own share"));
+    }
+    assert!(matches!(
+        store.issue(sample_issue(), 1_000),
+        Err(ChallengeError::UserCapacity)
+    ));
+    let other = issue_of_user(MAX_PENDING_ENROLLMENT_CHALLENGES_PER_USER);
+    store
+        .issue(other, 1_000)
+        .expect("another user is not blocked");
+
+    // Consumption and expiry both return the share.
+    store
+        .consume(&issued[0].challenge_id, 1_000)
+        .expect("consume one");
+    store.issue(sample_issue(), 1_000).expect("after consume");
+    let later = 1_000 + ns::SECOND * 61;
+    for _ in 0..MAX_PENDING_ENROLLMENT_CHALLENGES_PER_USER {
+        store.issue(sample_issue(), later).expect("after expiry");
+    }
 }
 
 #[test]
