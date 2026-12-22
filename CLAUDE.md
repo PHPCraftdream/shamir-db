@@ -203,7 +203,7 @@ post-change runs.
 **Rule.** Always run benchmarks with a dedicated target directory:
 
 ```
-CARGO_TARGET_DIR=D:\dev\rust\.cargo-target-bench \
+CARGO_TARGET_DIR=../.cargo-target-bench \
   cargo bench -p <crate> --bench <name>
 ```
 
@@ -391,10 +391,10 @@ without Criterion's adaptive sampling.
 ```
 # Standard invocation, isolated target dir so it doesn't invalidate
 # test/clippy's incremental cache:
-CARGO_TARGET_DIR=D:\dev\rust\.cargo-target-bench cargo bench -p <crate> --bench <name>
+CARGO_TARGET_DIR=../.cargo-target-bench cargo bench -p <crate> --bench <name>
 
 # Release-profile signal (slower build, tighter numbers):
-CARGO_TARGET_DIR=D:\dev\rust\.cargo-target-bench cargo bench -p <crate> --bench <name> --profile=release
+CARGO_TARGET_DIR=../.cargo-target-bench cargo bench -p <crate> --bench <name> --profile=release
 ```
 
 ---

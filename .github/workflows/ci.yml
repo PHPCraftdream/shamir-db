@@ -208,6 +208,8 @@ jobs:
         run: python3 -I -m unittest discover -s packaging/clients -p test_client_packages.py
       - name: layout check
         run: python3 -I scripts/ci/check_layout.py
+      - name: private paths check
+        run: python3 -I scripts/ci/gates/compiled/private_paths_check.py
       # Prometheus rules (deploy/alerts): `promtool check rules` from a
       # digest-pinned image, only when deploy/alerts changed since the base
       # (manual dispatch and the weekly schedule always run it).
@@ -293,6 +295,8 @@ jobs:
       # cover every PR and every master push).
       - name: layout check
         run: python3 -I scripts/ci/check_layout.py
+      - name: private paths check
+        run: python3 -I scripts/ci/gates/compiled/private_paths_check.py
       # Prometheus rules (deploy/alerts): `promtool check rules` from a
       # digest-pinned image, only when deploy/alerts changed since the base
       # (manual dispatch and the weekly schedule always run it).
