@@ -8,7 +8,8 @@ use zeroize::Zeroizing;
 
 use shamir_client::{Client, ClientError, ConnectOptions};
 use shamir_server::config::{
-    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, TlsConfig,
+    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, SecurityConfig,
+    TlsConfig,
 };
 use shamir_server::server::{BootstrapMode, ServerHandle, ServerLauncher};
 
@@ -44,7 +45,11 @@ pub(super) fn config(temp: &TempDir) -> Config {
             cert_path: data_dir.join("cert.pem"),
             key_path: data_dir.join("key.pem"),
         },
-        security: Default::default(),
+        // The default rate allows 2 logins at once during the 60 s boot warmup.
+        security: SecurityConfig {
+            auth_init_rate_per_second: 1_000,
+            ..Default::default()
+        },
         audit: Default::default(),
         observability: shamir_server::config::ObservabilityConfig {
             addr: String::new(),

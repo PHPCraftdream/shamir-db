@@ -30,7 +30,7 @@ use super::dispatch::dispatch;
 use super::grammar::{command_id, CommandArgs, Mode, ShellArgs};
 use super::help::INTERACTIVE_HELP;
 use super::input::{read_line_bounded, ReadLine};
-use super::session::{Ctx, Session};
+use super::session::{end_session, Ctx, Session};
 use crate::shell::output::{self, ShellError};
 use crate::shell::terminal;
 use crate::shell::terminal::secret::Terminal;
@@ -237,13 +237,41 @@ fn run_batch(
     }
     let mut session: Option<Session> = None;
     let (id, op, result) = dispatch(shell, Mode::Batch, command, &mut session, runtime, ctx);
-    output::emit(true, id, op, result)
+    let lost = connection_lost(&result);
+    let exit = output::emit(true, id, op, result);
+    if !lost {
+        end_session(&mut session, runtime);
+    }
+    exit
 }
 
-/// The real interactive loop shared by production and the scripted entry.
+/// Whether the failure leaves nothing to say over this connection.
+fn connection_lost<T>(result: &Result<T, ShellError>) -> bool {
+    matches!(
+        result,
+        Err(ShellError::Connection
+            | ShellError::Timeout
+            | ShellError::HeadWallTime
+            | ShellError::Interrupted)
+    )
+}
+
+/// The real interactive mode shared by production and the scripted entry;
+/// the session still open when it ends is logged out.
 fn run_interactive(shell: &ShellArgs, runtime: &tokio::runtime::Runtime, ctx: &mut Ctx<'_>) -> u8 {
-    let prompt = if shell.quiet { "" } else { "> " };
     let mut session: Option<Session> = None;
+    let exit = interactive_loop(shell, runtime, ctx, &mut session);
+    end_session(&mut session, runtime);
+    exit
+}
+
+fn interactive_loop(
+    shell: &ShellArgs,
+    runtime: &tokio::runtime::Runtime,
+    ctx: &mut Ctx<'_>,
+    session: &mut Option<Session>,
+) -> u8 {
+    let prompt = if shell.quiet { "" } else { "> " };
     // Design §3.2: an interactively declined confirmation exits with the
     // typed refusal code (6). The refusal is REMEMBERED for the rest of the
     // session, so a later `exit`/EOF cannot turn it into exit 0.
@@ -281,7 +309,8 @@ fn run_interactive(shell: &ShellArgs, runtime: &tokio::runtime::Runtime, ctx: &m
             Err(_) => {
                 if tokens[0] == "connect" {
                     let auth = session.as_ref().map_or(shell.auth, |state| state.auth);
-                    session = Some(Session {
+                    end_session(session, runtime);
+                    *session = Some(Session {
                         auth,
                         live: None,
                         job_database: None,
@@ -292,24 +321,10 @@ fn run_interactive(shell: &ShellArgs, runtime: &tokio::runtime::Runtime, ctx: &m
                 continue;
             }
         };
-        let (id, _, result) = dispatch(
-            shell,
-            Mode::Interactive,
-            command,
-            &mut session,
-            runtime,
-            ctx,
-        );
-        let connection_lost = matches!(
-            result,
-            Err(ShellError::Connection
-                | ShellError::Timeout
-                | ShellError::HeadWallTime
-                | ShellError::Interrupted,)
-        );
-        if let Some(session) = session.as_mut() {
-            if connection_lost {
-                session.live = None;
+        let (id, _, result) = dispatch(shell, Mode::Interactive, command, session, runtime, ctx);
+        if let Some(state) = session.as_mut() {
+            if connection_lost(&result) {
+                state.live = None;
             }
         }
         // One human record per command; stdout stays silent. Ctrl+C exits

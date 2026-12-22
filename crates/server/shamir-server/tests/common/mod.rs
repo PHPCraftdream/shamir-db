@@ -29,7 +29,7 @@ use shamir_connect::client::handshake::{ClientHandshake, ServerChallenge, Server
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig,
-    ProfileKind, TlsConfig,
+    ProfileKind, SecurityConfig, TlsConfig,
 };
 use shamir_server::server::{BootstrapMode, ServerHandle, ServerLauncher};
 
@@ -160,7 +160,11 @@ pub fn make_test_config(temp: &TempDir, addr: &str) -> Config {
             cert_path: data_dir.join("cert.pem"),
             key_path: data_dir.join("key.pem"),
         },
-        security: Default::default(),
+        // The default rate allows 2 logins at once during the 60 s boot warmup.
+        security: SecurityConfig {
+            auth_init_rate_per_second: 1_000,
+            ..Default::default()
+        },
         audit: Default::default(),
         observability: ObservabilityConfig {
             addr: String::new(),

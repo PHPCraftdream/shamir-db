@@ -6,6 +6,7 @@
 use std::future::Future;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::time::Duration;
 
 use zeroize::Zeroizing;
 
@@ -90,6 +91,21 @@ impl Ctx<'_> {
             }
         }
     }
+}
+
+/// Bound of the closing logout: the command's outcome is already settled.
+const LOGOUT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Log out the live session before it is dropped: the shell can never resume
+/// it, and left behind it counts against the account's session cap for a
+/// minute. Best effort. cancel-safe: NO.
+pub(super) fn end_session(session: &mut Option<Session>, runtime: &tokio::runtime::Runtime) {
+    let Some((_, client)) = session.as_mut().and_then(|state| state.live.take()) else {
+        return;
+    };
+    runtime.block_on(async {
+        let _ = tokio::time::timeout(LOGOUT_TIMEOUT, client.logout(false)).await;
+    });
 }
 
 /// Ensures a live session (implicit dial when none); the routing database

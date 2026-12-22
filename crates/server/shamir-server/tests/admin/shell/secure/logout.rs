@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 use shamir_client::Client;
+use shamir_connect::server::session::MAX_SESSIONS_PER_USER;
 use zeroize::Zeroizing;
 
 use super::harness::secure_fixture::run_secret_process;
@@ -41,9 +42,9 @@ fn ended(run: &ShellRun) -> u64 {
         .expect("a decimal count")
 }
 
-#[test]
-fn shell_logout_others_and_kick() {
-    let fixture = boot("shell_logout_others_and_kick");
+/// A booted server with a TLS-TCP profile for the admin.
+fn profiled(name: &str) -> ShellFixture {
+    let fixture = boot(name);
     let tcp = format!("127.0.0.1:{}", fixture.tls_addr.port());
     let profile = super::ktav_edit::set_string(
         &profile_text("tls-tcp", &tcp, Some("localhost"), Some(DB_NAME)),
@@ -51,6 +52,20 @@ fn shell_logout_others_and_kick() {
         &fixture.pin_hex(),
     );
     overwrite_profile(&fixture, &profile);
+    fixture
+}
+
+#[test]
+fn shell_one_shot_commands_give_their_session_back() {
+    let fixture = profiled("shell_one_shot_commands_give_their_session_back");
+    for run in 0..=MAX_SESSIONS_PER_USER {
+        assert_eq!(shell(&fixture, &["ping"]).exit_code, 0, "run {run}");
+    }
+}
+
+#[test]
+fn shell_logout_others_and_kick() {
+    let fixture = profiled("shell_logout_others_and_kick");
 
     for unconfirmed in [&["logout", "--others"][..], &["kick", ADMIN][..]] {
         assert_eq!(shell(&fixture, unconfirmed).exit_code, 6);
