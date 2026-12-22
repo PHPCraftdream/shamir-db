@@ -12,7 +12,7 @@ use tempfile::TempDir;
 
 use super::super::copy_dir_recursive;
 use super::super::strict::{list_strict, open_strict, EntryKind};
-use crate::sync::durability::backup::{backup, restore_with_probe};
+use crate::sync::durability::backup::{backup, restore_with_probe, MANIFEST_FILE_NAME};
 #[cfg(unix)]
 use crate::sync::durability::backup::{open_source_file, resolve_source};
 
@@ -162,4 +162,27 @@ fn a_path_without_a_root_is_refused() {
 
     assert!(open_strict(file.strip_prefix("/").expect("absolute")).is_err());
     assert!(list_strict(root.strip_prefix("/").expect("absolute")).is_err());
+}
+
+/// A restored data directory keeps the manifest of its snapshot: the next
+/// backup writes its own instead of failing on the name. A file so named
+/// deeper in the tree is data.
+#[test]
+fn a_directory_that_was_restored_can_be_backed_up() {
+    let (_temp, root) = scratch();
+    let data = root.join("data");
+    fs::create_dir_all(data.join("inner")).expect("data");
+    fs::write(data.join("file"), b"x").expect("file");
+    fs::write(data.join(MANIFEST_FILE_NAME), b"stale").expect("stale manifest");
+    fs::write(data.join("inner").join(MANIFEST_FILE_NAME), b"data").expect("inner file");
+
+    let report = backup(&data, &root.join("out")).expect("backup");
+
+    let manifest = fs::read_to_string(&report.manifest_path).expect("manifest");
+    assert!(manifest.contains("\"file\""), "a new manifest: {manifest}");
+    assert_eq!(
+        fs::read(report.dest_dir.join("inner").join(MANIFEST_FILE_NAME)).expect("inner copy"),
+        b"data"
+    );
+    assert_eq!(report.files_copied, 2, "the stale manifest is not copied");
 }

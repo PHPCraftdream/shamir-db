@@ -267,6 +267,11 @@ fn copy_tree(
         if exclude_cache && file_name == "cache" {
             continue;
         }
+        // A restored directory still holds the manifest of its snapshot; the
+        // new one is written after the walk, and only under a free name.
+        if exclude_cache && ledger.is_none() && file_name == MANIFEST_FILE_NAME {
+            continue;
+        }
         let path = named.join(&file_name);
         // The verifiers reject non-Unicode names, and the ledger keys by the
         // lossy relative form: a name that is not valid Unicode could alias a
