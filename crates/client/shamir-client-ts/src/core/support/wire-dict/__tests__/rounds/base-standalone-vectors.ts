@@ -61,6 +61,7 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       new_salt: new Uint8Array([1, 2]),
       new_stored_key: new Uint8Array([1, 2]),
       new_server_key: new Uint8Array([1, 2]),
+      active_keys: 'keep_active',
     } },
   // Round numeric-fkts27: the canonical Rust golden `810080` — member 0 is
   // the EMPTY `CheckFunctionSpec` map (every member omitted), and the absent

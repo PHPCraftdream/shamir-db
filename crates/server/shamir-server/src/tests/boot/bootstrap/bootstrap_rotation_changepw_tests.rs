@@ -26,7 +26,8 @@ use shamir_connect::common::scram::DerivedKeys;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::{limits, BindingMode, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
-use shamir_connect::server::admin::UserDirectory;
+use shamir_connect::server::admin::{ActiveKeys, UserDirectory};
+use shamir_connect::server::changepw::ChangePwApply;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::{dispatch_request_view, DispatchOutcome};
 use shamir_connect::server::session::{Session, SessionPermissions, SessionStore};
@@ -35,7 +36,7 @@ use shamir_connect::server::user_record::UserRecord;
 use shamir_db::ShamirDb;
 
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::{ChangePasswordSecrets, DbRequest, DbResponse};
+use shamir_query_types::wire::{ActiveKeysChoice, ChangePasswordSecrets, DbRequest, DbResponse};
 
 use zeroize::Zeroizing;
 
@@ -228,6 +229,7 @@ async fn change_password_still_works_after_bootstrap_rotation() {
             new_salt: new_salt.to_vec(),
             new_stored_key: new_derived.stored_key.0.to_vec(),
             new_server_key: new_derived.server_key.to_vec(),
+            active_keys: ActiveKeysChoice::KeepActive,
         }),
         0,
     )
@@ -253,15 +255,14 @@ async fn change_password_still_works_after_bootstrap_rotation() {
     let known_password = b"known-password-after-bootstrap-rotation";
     let known_salt: [u8; 16] = [0xCC; 16];
     let known_derived = DerivedKeys::derive(known_password, &known_salt, &kdf).unwrap();
+    let known = ChangePwApply {
+        salt: known_salt,
+        stored_key: known_derived.stored_key,
+        server_key: known_derived.server_key.clone(),
+        kdf_params: kdf,
+    };
     user_dir
-        .update_credentials(
-            "admin",
-            known_salt,
-            known_derived.stored_key,
-            *known_derived.server_key,
-            kdf,
-            now_ns,
-        )
+        .update_credentials("admin", known, ActiveKeys::Keep, now_ns)
         .expect("seed a known password to drive the accept path");
 
     let client_nonce_cp2 = vec![0x44u8; 32];
@@ -311,6 +312,7 @@ async fn change_password_still_works_after_bootstrap_rotation() {
             new_salt: final_salt.to_vec(),
             new_stored_key: final_derived.stored_key.0.to_vec(),
             new_server_key: final_derived.server_key.to_vec(),
+            active_keys: ActiveKeysChoice::KeepActive,
         }),
         0,
     )

@@ -1691,7 +1691,31 @@
     "type": "DbRequest",
     "variant": "change_password_verify",
     "kind": "accept",
-    "hex": "810a8400c4010201c4010302c4010403c40105"
+    "hex": "810a8500c4010201c4010302c4010403c401050400"
+  },
+  {
+    "name": "dbrequest-change-password-verify-revoke-all",
+    "family": "root",
+    "type": "DbRequest",
+    "variant": "change_password_verify",
+    "kind": "accept",
+    "hex": "810a8500c4010201c4010302c4010403c401050401"
+  },
+  {
+    "name": "dbrequest-reject-change-password-verify-missing-active-keys",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "810a8400c4010201c4010302c4010403c40105",
+    "error": "decode"
+  },
+  {
+    "name": "dbrequest-reject-change-password-verify-unknown-active-keys",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "810a8500c4010201c4010302c4010403c401050402",
+    "error": "decode"
   },
   {
     "name": "dbresponse-cancel-outcome",
@@ -1917,7 +1941,7 @@
     "family": "ChangePasswordSecrets",
     "type": "ChangePasswordSecrets",
     "kind": "accept",
-    "hex": "8400c402010201c402010202c402010203c4020102"
+    "hex": "8500c402010201c402010202c402010203c40201020400"
   },
   {
     "name": "check-function-op-canonical",

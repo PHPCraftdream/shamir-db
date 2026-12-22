@@ -10,6 +10,8 @@ mod backup_restore_e2e;
 mod bootstrap_token_lifecycle_e2e;
 #[path = "identity/change_password_e2e.rs"]
 mod change_password_e2e;
+#[path = "identity/change_password_keys_e2e.rs"]
+mod change_password_keys_e2e;
 #[path = "../common/mod.rs"]
 mod common;
 #[path = "ops/config.rs"]

@@ -6,7 +6,7 @@ use serde::Serialize;
 use shamir_connect::common::crypto::StoredKey;
 use shamir_connect::common::error::Error;
 use shamir_connect::common::kdf_params::KdfParams;
-use shamir_connect::server::admin::UserDirectory;
+use shamir_connect::server::admin::{ActiveKeys, UserDirectory};
 use shamir_connect::server::user_record::UserRecord;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 use zeroize::Zeroizing;
@@ -19,7 +19,9 @@ use crate::user_directory::record::{
 };
 use crate::user_directory::FjallUserDirectory;
 
-use super::support::{audit_len, enroll, keypair, new_directory, seed_user, user_record};
+use super::support::{
+    audit_len, enroll, keypair, new_directory, new_password, seed_user, user_record,
+};
 
 /// Old-shape persisted user lacking `credential_epoch`,
 /// `password_login_disabled`, and `credentials_quarantined`.
@@ -364,14 +366,7 @@ fn account_wide_changes_advance_credential_epoch() {
 
     assert!(
         directory
-            .update_credentials(
-                "u",
-                [7; 16],
-                StoredKey([8; 32]),
-                [9; 32],
-                KdfParams::DEFAULT,
-                20
-            )
+            .update_credentials("u", new_password(), ActiveKeys::Keep, 20)
             .expect("update_credentials"),
         "credential change must be a real change"
     );
@@ -444,14 +439,7 @@ fn keys_survive_ordinary_account_changes() {
     enroll(&directory, "u", 1, "key", 1);
 
     directory
-        .update_credentials(
-            "u",
-            [7; 16],
-            StoredKey([8; 32]),
-            [9; 32],
-            KdfParams::DEFAULT,
-            10,
-        )
+        .update_credentials("u", new_password(), ActiveKeys::Keep, 10)
         .expect("password change");
     assert_key_usable(&directory, "u", "a password change");
     directory

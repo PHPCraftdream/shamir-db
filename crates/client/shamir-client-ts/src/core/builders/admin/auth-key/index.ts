@@ -7,6 +7,7 @@
  */
 
 export type {
+  ActiveKeysChoice,
   AddAuthKeyOp,
   AuthKeyAddOptions,
   AuthKeyAdminOp,

@@ -212,11 +212,11 @@ pub enum DbRequest {
     },
     /// Step 2 of `changePassword` (spec §12.5): submit the SCRAM proof
     /// recovered from the OLD password plus the NEW credential material
-    /// (already derived client-side — the server only verifies the old
-    /// proof and persists the new material verbatim). On success the
-    /// server persists the new credentials, bumps
-    /// `tickets_invalid_before_ns`, and kills every other live session for
-    /// this user (spec §12.5.3).
+    /// (already derived client-side, persisted verbatim) and the mandatory
+    /// [`ActiveKeysChoice`](crate::wire::ActiveKeysChoice). On success the
+    /// server persists the credentials and the choice atomically, bumps
+    /// `tickets_invalid_before_ns`, and ends every session of this user
+    /// (spec §12.5.3).
     #[wire_codec(id = 10)] ChangePasswordVerify(ChangePasswordSecrets),
 
     /// Grant or revoke superuser status on an existing SCRAM-directory

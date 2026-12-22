@@ -106,16 +106,17 @@ describe('hostile: byte substitutions 00/ff/7f/80 at every offset', () => {
     // rows follow, recomputed from the shared Rust JSON).
     // The integration head merges the qtm5 vector rewrite, the mapack
     // reply-id 16/27 rows and the batch-request-minimal row: 964 vectors
-    // (530 accept / 434 reject), recomputed from the shared Rust JSON.
+    // (530 accept / 434 reject). The password-change key choice adds one
+    // accept and two rejects: 967 (531 / 436).
     expect(
       corpusSize,
-      `corpus size mismatch: expected 964 vectors, got ${corpusSize}; ` +
+      `corpus size mismatch: expected 967 vectors, got ${corpusSize}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(964);
+    ).toBe(967);
     expect(
       accepts.length,
-      `accept seed count mismatch: expected 530, got ${accepts.length}; ` +
+      `accept seed count mismatch: expected 531, got ${accepts.length}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(530);
+    ).toBe(531);
   });
 });

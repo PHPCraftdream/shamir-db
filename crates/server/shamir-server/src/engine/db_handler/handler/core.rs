@@ -765,6 +765,7 @@ impl ShamirDbHandler {
                     secrets.new_salt,
                     secrets.new_stored_key,
                     secrets.new_server_key,
+                    secrets.active_keys,
                 )
                 .await
             }

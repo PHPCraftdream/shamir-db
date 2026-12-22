@@ -151,7 +151,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
 
       const user = await connectNativeAs('tcp', HOST, server!.tcpPort, server!.caPem, uname, oldPw);
       try {
-        await user.changePassword(oldPw, newPw);
+        await user.changePassword(oldPw, newPw, 'revoke_all');
       } finally {
         try { await user.close(); } catch { /* ok */ }
       }

@@ -21,6 +21,10 @@ pub enum AuthKeyAuditAction {
     QuarantineCredentials,
     /// Restore quarantine was released.
     ReleaseQuarantine,
+    /// The password was changed and the active keys were kept.
+    ChangePasswordKeptKeys,
+    /// The password was changed and every active key was revoked.
+    ChangePasswordRevokedKeys,
 }
 
 /// Target account of one audit record.
@@ -55,6 +59,8 @@ pub struct AuthKeyAuditRecord {
     pub fingerprint: Option<String>,
     /// Outcome marker.
     pub result: String,
+    /// How many keys a password change revoked; `None` for other actions.
+    pub revoked_keys: Option<u64>,
 }
 
 impl AuthKeyAuditRecord {
@@ -82,6 +88,7 @@ impl AuthKeyAuditRecord {
             kid,
             fingerprint,
             result: "ok".to_string(),
+            revoked_keys: None,
         }
     }
 }

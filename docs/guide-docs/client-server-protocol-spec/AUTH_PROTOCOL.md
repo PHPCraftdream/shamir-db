@@ -802,6 +802,19 @@ Response: { "ok": { "changes_applied": bool } }
 
 Self-service password change uses `ChangePasswordChallenge` / `ChangePasswordVerify` arms. The client derives keys from the old and new passwords; the server checks the old proof and stores the new keys. Details: §13.4.
 
+`ChangePasswordVerify` carries a **mandatory** member `active_keys` that says what happens to the user's login keys (the enrolled authentication keys). There is no default and no compatibility form:
+
+| Value | Numeric id | Effect |
+|---|---|---|
+| `keep_active` | `0` | Every active key stays usable: it moves to the new credential epoch. |
+| `revoke_all` | `1` | Every active key is revoked. A revoked key never comes back; a new one has to be enrolled. |
+
+On the numeric wire it is member `4` of the `ChangePasswordVerify` payload (`DbRequest` id `10`), after the four byte members. A request without it, or with another value, is refused as malformed (`invalid_request`) and changes nothing.
+
+The new password, the key choice and its audit record are one atomic write: a failure leaves the old password and the keys as they were. With either value every session of the user ends, the one that asked included, whether it logged in with the password or with a key. The key audit records the choice and, for `revoke_all`, the number of keys revoked.
+
+Advice: after a suspected break-in choose `revoke_all`, because a key that was added with a stolen session would otherwise survive the new password. For a routine change choose `keep_active` and look at the key list (`ListAuthKeys`, `key list` in the admin shell) for keys you do not recognise.
+
 ### 12.5.1. `setSuperuser` (admin)
 
 ```

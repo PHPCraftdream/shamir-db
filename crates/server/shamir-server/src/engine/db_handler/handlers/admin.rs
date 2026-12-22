@@ -3,7 +3,7 @@ use std::sync::Arc;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::limits;
-use shamir_connect::server::admin::UserDirectory;
+use shamir_connect::server::admin::{ActiveKeys, UserDirectory};
 use shamir_connect::server::changepw::{
     finalize_change_password, start_change_password_challenge,
     verify_change_password_request_with_sid, ChangePwRequest,
@@ -13,6 +13,7 @@ use shamir_db::query::batch::{BatchOp, BatchRequest};
 use shamir_query_types::auth::SecretString;
 use shamir_query_types::batch::BatchTreeVisitor;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::wire::ActiveKeysChoice;
 
 use crate::tables_registry::TablesRegistry;
 use crate::user_directory::FjallUserDirectory;
@@ -457,9 +458,9 @@ pub(crate) async fn change_password_challenge(
 }
 
 /// `ChangePasswordVerify` (spec §12.5 step 2) — verify the old-password
-/// SCRAM proof, and on success persist the new credentials, bump
-/// `tickets_invalid_before_ns`, and kill every other live session for this
-/// user (spec §12.5.3).
+/// SCRAM proof, and on success persist the new credentials together with the
+/// caller's choice about the login keys, bump `tickets_invalid_before_ns`,
+/// and kill every live session of this user (spec §12.5.3).
 ///
 /// `session_store` is threaded in from `super::handler::ShamirDbHandler`'s
 /// own `Arc<SessionStore>` field (see `ShamirDbHandler::with_session_store`)
@@ -473,6 +474,7 @@ pub(crate) async fn change_password_verify(
     new_salt: Vec<u8>,
     new_stored_key: Vec<u8>,
     new_server_key: Vec<u8>,
+    active_keys: ActiveKeysChoice,
 ) -> DbResponse {
     let admin = match admin {
         Some(a) => a,
@@ -543,19 +545,16 @@ pub(crate) async fn change_password_verify(
         }
     };
 
-    // Persist the new credentials AND bump `tickets_invalid_before_ns` in
-    // the SAME read-modify-write transaction (see `FjallUserDirectory::
-    // update_credentials` doc comment for why this must be one atomic
-    // write rather than a credential write followed by a separate
-    // `bump_tickets_invalid` call).
-    if let Err(e) = admin.user_dir.update_credentials(
-        &session.username,
-        apply.salt,
-        apply.stored_key,
-        *apply.server_key,
-        apply.kdf_params,
-        now_ns,
-    ) {
+    let active_keys = match active_keys {
+        ActiveKeysChoice::KeepActive => ActiveKeys::Keep,
+        ActiveKeysChoice::RevokeAll => ActiveKeys::Revoke,
+    };
+    // One atomic write: the new credentials, the key choice, its audit record
+    // and the `tickets_invalid_before_ns` bump.
+    if let Err(e) = admin
+        .user_dir
+        .update_credentials(&session.username, apply, active_keys, now_ns)
+    {
         return crate::db_handler::db_error_response(
             "query",
             format!("changePasswordVerify: persist failed: {e}"),

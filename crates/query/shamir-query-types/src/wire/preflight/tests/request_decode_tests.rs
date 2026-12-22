@@ -19,7 +19,8 @@ use crate::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightErro
 use crate::wire::preflight::raw_cursor::RawCursorError;
 use crate::wire::preflight::root_sniff::{BodyCodec, RootSniffError};
 use crate::wire::{
-    ChangePasswordSecrets, CursorId, DbRequest, ReplRequest, CURRENT_QUERY_LANG_VERSION,
+    ActiveKeysChoice, ChangePasswordSecrets, CursorId, DbRequest, ReplRequest,
+    CURRENT_QUERY_LANG_VERSION,
 };
 use crate::TableRef;
 use shamir_collections::TMap;
@@ -210,6 +211,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
                 new_salt: secret_bytes(3),
                 new_stored_key: secret_bytes(4),
                 new_server_key: secret_bytes(5),
+                active_keys: ActiveKeysChoice::RevokeAll,
             }),
         ),
         (

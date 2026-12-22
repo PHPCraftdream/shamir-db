@@ -16,7 +16,7 @@ use crate::auth::SecretString;
 use crate::batch::{IsolationLevel, VisibilityWait};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::wire::{ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
+use crate::wire::{ActiveKeysChoice, ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
 use shamir_types::types::record_id::RecordId;
 
 // ---------------------------------------------------------------------------
@@ -150,6 +150,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
                 new_salt: secret_bytes(3),
                 new_stored_key: secret_bytes(4),
                 new_server_key: secret_bytes(5),
+                active_keys: ActiveKeysChoice::RevokeAll,
             }),
         ),
         (

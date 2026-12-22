@@ -9,6 +9,8 @@
 use fjall::PersistMode;
 use shamir_connect::common::crypto::try_random_array;
 use shamir_connect::common::error::{Error, Result};
+use shamir_connect::server::admin::ActiveKeys;
+use shamir_connect::server::changepw::ChangePwApply;
 use shamir_connect::server::user_record::UserRecord;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 
@@ -414,6 +416,52 @@ impl FjallUserDirectory {
         self.commit_batch(batch)?;
         self.update_cache(&user_id, user.tickets_invalid_before_ns);
         Ok(true)
+    }
+
+    /// Install the new password verifier and apply `active_keys` in ONE batch
+    /// with the audit record, so no failure can split them. The ticket floor
+    /// moves in the same write: a ticket minted under the old password never
+    /// outlives it.
+    pub(super) fn commit_password_change(
+        &self,
+        username: &str,
+        new: ChangePwApply,
+        active_keys: ActiveKeys,
+        now_ns: u64,
+    ) -> Result<()> {
+        let _guard = self.write_lock.lock();
+        let (user_id, mut user) = self.load_user_for_auth_key_op(username)?;
+        let old_epoch = user.credential_epoch;
+        user.salt = new.salt.to_vec();
+        user.stored_key = new.stored_key.0.to_vec();
+        user.server_key = new.server_key.to_vec();
+        user.kdf_params = (&new.kdf_params).into();
+        user.credential_epoch = old_epoch.saturating_add(1);
+        if now_ns > user.tickets_invalid_before_ns {
+            user.tickets_invalid_before_ns = now_ns;
+        }
+        let mut batch = self.db.batch();
+        let (action, revoked_keys) = match active_keys {
+            ActiveKeys::Keep => {
+                self.stage_account(&mut batch, username, &user, old_epoch)?;
+                (AuthKeyAuditAction::ChangePasswordKeptKeys, None)
+            }
+            ActiveKeys::Revoke => {
+                // The same epoch on both sides: the keys are revoked, never moved.
+                self.stage_account(&mut batch, username, &user, user.credential_epoch)?;
+                let revoked = self.stage_revoked_keys(&mut batch, &user_id, now_ns)?;
+                (
+                    AuthKeyAuditAction::ChangePasswordRevokedKeys,
+                    Some(revoked as u64),
+                )
+            }
+        };
+        let mut audit = self.account_audit(&user_id, username, username, now_ns, action);
+        audit.revoked_keys = revoked_keys;
+        self.stage_audit(&mut batch, &audit)?;
+        self.commit_batch(batch)?;
+        self.update_cache(&user_id, user.tickets_invalid_before_ns);
+        Ok(())
     }
 
     /// All auth-key audit records, in key (sequence) order. Malformed keys,

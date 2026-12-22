@@ -100,6 +100,7 @@ import type {
   AuthKeyRevoked,
   AuthKeyRevokeOptions,
   AuthKeysListed,
+  ActiveKeysChoice,
 } from '../builders/admin/auth-key/model.js';
 
 export type { TxOpened, ScramUserCreated, SuperuserSet, ReplicatorSet } from './client-internals.js';
@@ -878,11 +879,11 @@ export class ShamirClient {
   }
 
   /**
-   * Change the password for the currently-authenticated user (spec §12.5).
-   * Two-step flow over the active session: challenge (server issues fresh
-   * nonce + echoes current salt/KDF), then verify (client submits SCRAM
-   * proof-of-old-password + pre-derived new credentials). On success every
-   * other live session for this user is killed server-side.
+   * Change the password for the currently-authenticated user (spec §12.5):
+   * challenge, then SCRAM proof-of-old-password + pre-derived new
+   * credentials. `activeKeys` is mandatory: `'keep_active'` keeps the login
+   * keys, `'revoke_all'` revokes every one. On success every session of this
+   * user ends, this one included.
    *
    * NOT available when the client lacks the normalized username (a session
    * created from `ReconnectOptions` without `normalizedUser`); reconnect
@@ -891,8 +892,9 @@ export class ShamirClient {
   async changePassword(
     oldPassword: string,
     newPassword: string,
+    activeKeys: ActiveKeysChoice,
   ): Promise<void> {
-    return changePassword(oldPassword, newPassword, this.platform, this._internalIdentity, this._normalizedUser, this._channelBinding, (req) => this.sendDbRequest(req));
+    return changePassword(oldPassword, newPassword, activeKeys, this.platform, this._internalIdentity, this._normalizedUser, this._channelBinding, (req) => this.sendDbRequest(req));
   }
 
   /**
