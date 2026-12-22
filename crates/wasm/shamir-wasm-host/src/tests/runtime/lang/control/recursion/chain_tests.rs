@@ -62,7 +62,13 @@ async fn the_longest_admitted_chain_runs_on_both_tiers() {
     let length = (1..40)
         .rev()
         .find(|&length| admits(length))
-        .expect("some chain compiles");
+        .unwrap_or_else(|| {
+            let single = compile(&chain(1), &CompileOptions::default());
+            panic!(
+                "no chain compiles, not even one function: {:?}",
+                single.err()
+            )
+        });
     assert!(length >= 8, "{length} functions of {LIVE} locals");
     let module = compile(&chain(length), &CompileOptions::default()).expect("admitted chain");
     let engine = Arc::new(WasmEngine::new().expect("engine"));
