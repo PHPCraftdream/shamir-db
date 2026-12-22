@@ -322,6 +322,22 @@ fn check_inst_kinds(
                 String::from("request operand"),
             )?;
         }
+        InstKind::FieldIdOf { name } => {
+            want(kind(*name), ValueKind::I32, String::from("name operand"))?;
+        }
+        InstKind::QuerySlot { batch, alias } => {
+            want(kind(*batch), ValueKind::I32, String::from("batch operand"))?;
+            want(kind(*alias), ValueKind::I32, String::from("alias operand"))?;
+        }
+        InstKind::BatchId { batch, id } => {
+            want(kind(*batch), ValueKind::I32, String::from("batch operand"))?;
+            want(kind(*id), ValueKind::I32, String::from("id operand"))?;
+        }
+        InstKind::NormalizeDocument { value }
+        | InstKind::EncodeDocument { value }
+        | InstKind::ToFilterValue { value } => {
+            want(kind(*value), ValueKind::I32, String::from("value operand"))?;
+        }
         InstKind::ResponseAffected { response, alias } => {
             want(
                 kind(*response),

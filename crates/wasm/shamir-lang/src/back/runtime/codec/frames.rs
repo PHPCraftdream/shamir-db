@@ -21,6 +21,21 @@ pub(crate) const CONTEXT_OUTPUT_CAP_OFFSET: u32 = 52;
 /// the server executes independent batch queries in the order of the encoded
 /// map. Set and cleared by the execute helper around the encoder call.
 pub(crate) const CONTEXT_KEEP_ORDER_OFFSET: u32 = 60;
+/// Context-map key grammar mode selected by the caller's schema: 0 record
+/// (string keys), 1 protocol (unsigned integer keys), 2 document (canonical
+/// `K(F)` BIN keys). Sits inside the 96-byte header above the zero-filled
+/// prefix, so `emit_context_init` and the wrapper fills (which zero only
+/// `[0, CONTEXT_RESERVED_OFFSET)`) preserve it across helper re-inits; every
+/// decode/encode phase caller stores the mode before calling the codec.
+pub(crate) const CONTEXT_KEY_MODE_OFFSET: u32 = 64;
+pub(crate) const KEY_MODE_RECORD: i32 = 0;
+pub(crate) const KEY_MODE_PROTOCOL: i32 = 1;
+pub(crate) const KEY_MODE_DOCUMENT: i32 = 2;
+/// Guest dictionary merge state pointer (0 = no dictionary loaded); it sits
+/// inside the 96-byte header above the zero-filled prefix, so
+/// `emit_context_init` and the wrapper fills preserve it across helper
+/// re-inits. The wrappers store 0 at every invocation prologue.
+pub(crate) const CONTEXT_DICTIONARY_STATE_OFFSET: u32 = 68;
 /// Header bytes reserved at the workspace start below the frame stack. Frame
 /// zero sits at `frame_base - FRAME_BYTES`, so `frame_base` stored in the
 /// context must stay at least `CONTEXT_HEADER_BYTES` above the workspace

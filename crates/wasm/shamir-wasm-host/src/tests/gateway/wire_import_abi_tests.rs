@@ -194,6 +194,7 @@ struct FixtureDictionaryDb {
     touch_reply: Vec<u8>,
     refresh_reply: Vec<u8>,
     execute_reply: Vec<u8>,
+    executed: Mutex<Vec<Vec<u8>>>,
 }
 
 #[async_trait::async_trait]
@@ -220,7 +221,11 @@ impl DbGateway for FixtureDictionaryDb {
         Err(DbGatewayError::Execution("unused".into()))
     }
 
-    async fn execute(&self, _: &[u8]) -> Result<Vec<u8>, DbGatewayError> {
+    async fn execute(&self, request: &[u8]) -> Result<Vec<u8>, DbGatewayError> {
+        self.executed
+            .lock()
+            .expect("executed lock")
+            .push(request.to_vec());
         Ok(self.execute_reply.clone())
     }
 
@@ -251,10 +256,10 @@ fn snapshot_payload(inc: [u8; 16], watermark: u64, pairs: &[(u64, &str)]) -> Vec
     .expect("snapshot encodes")
 }
 
-fn refusal_message(error: &FunctionError) -> &str {
+fn compute_error_message(error: &FunctionError) -> &str {
     match error {
-        FunctionError::DbRefused { message, .. } => message,
-        other => panic!("expected FunctionError::DbRefused, got {other}"),
+        FunctionError::Compute(message) => message.as_str(),
+        other => panic!("expected FunctionError::Compute, got {other}"),
     }
 }
 
@@ -280,12 +285,14 @@ async fn compiled(source: &str) -> WasmFunction {
     function
 }
 
-async fn call_named(db: Arc<dyn DbGateway>, function: &WasmFunction) -> Result<(), FunctionError> {
+async fn call_procedure(
+    db: Arc<dyn DbGateway>,
+    function: &WasmFunction,
+) -> Result<QueryValue, FunctionError> {
     let ctx = FnCtx::new().with_db(db, "main".to_string());
     function
         .call(&ctx, &FnBatch::new(), &Params::from_map(TMap::default()))
         .await
-        .map(|_| ())
 }
 
 /// Valid numeric reply whose slot-0 row names unknown field id 99, forcing
@@ -318,10 +325,12 @@ fn unknown_field_reply() -> Vec<u8> {
     bytes
 }
 
-const RESOLVED_READ: &str = r#"@entry procedure p() -> i64 {
+const RESOLVED_ROWS_READ: &str = r#"@entry procedure p() -> i64 {
     let b = batch_read(batch(), "u", "people", null);
     let resp = db_execute(request(b));
-    return 0;
+    let rows: [{ late: i64 }]? = response_rows(resp, "u");
+    if (is_null(rows)) { return 0; }
+    return 1;
 }"#;
 
 const RESOLVED_FILTER_READ: &str = r#"@entry procedure p() -> i64 {
@@ -452,114 +461,167 @@ async fn numeric_db_refresh_round_trips_gateway_snapshot() {
     );
 }
 
-// ── Resolved named-request dictionary refusals ───────────────────────
+// ── Guest dictionary refresh and touch refusals ──────────────────────
 
 #[tokio::test]
-async fn resolved_named_request_refuses_an_incarnation_mismatch_on_refresh() {
-    let function = compiled(RESOLVED_READ).await;
-    let db = FixtureDictionaryDb {
+async fn guest_dictionary_refuses_an_incarnation_mismatch_on_refresh() {
+    let function = compiled(RESOLVED_ROWS_READ).await;
+    let db = Arc::new(FixtureDictionaryDb {
         dictionary: snapshot_payload([0u8; 16], 1, &[(1, "id")]),
         touch_reply: Vec::new(),
         refresh_reply: snapshot_payload([1u8; 16], 2, &[(99, "late")]),
         execute_reply: unknown_field_reply(),
-    };
-    let error = call_named(Arc::new(db), &function)
+        executed: Mutex::new(Vec::new()),
+    });
+    let error = call_procedure(db.clone(), &function)
         .await
         .expect_err("incarnation mismatch on refresh must refuse");
-    let message = refusal_message(&error);
+    let message = compute_error_message(&error);
     assert!(
-        message.contains("dictionary refresh"),
-        "expected dictionary refresh refusal, got {message}"
+        message.contains("guest invalid argument: field resolution failed"),
+        "expected the shared guest dictionary refusal, got {message}"
     );
-    assert!(
-        message.contains("incarnation"),
-        "expected incarnation refusal, got {message}"
+    assert_eq!(
+        db.executed.lock().expect("executed lock").len(),
+        1,
+        "the execute reply was decoded before the guest refresh refusal"
     );
 }
 
 #[tokio::test]
-async fn resolved_named_request_refuses_a_regressed_watermark_on_refresh() {
-    let function = compiled(RESOLVED_READ).await;
-    let db = FixtureDictionaryDb {
+async fn guest_dictionary_refuses_a_regressed_watermark_on_refresh() {
+    let function = compiled(RESOLVED_ROWS_READ).await;
+    let db = Arc::new(FixtureDictionaryDb {
         dictionary: snapshot_payload([0u8; 16], 1, &[(1, "id")]),
         touch_reply: Vec::new(),
         refresh_reply: snapshot_payload([0u8; 16], 0, &[(2, "x")]),
         execute_reply: unknown_field_reply(),
-    };
-    let error = call_named(Arc::new(db), &function)
+        executed: Mutex::new(Vec::new()),
+    });
+    let error = call_procedure(db.clone(), &function)
         .await
         .expect_err("regressed watermark on refresh must refuse");
-    let message = refusal_message(&error);
+    let message = compute_error_message(&error);
     assert!(
-        message.contains("dictionary refresh"),
-        "expected dictionary refresh refusal, got {message}"
+        message.contains("guest invalid argument: field resolution failed"),
+        "expected the shared guest dictionary refusal, got {message}"
     );
-    assert!(
-        message.contains("watermark"),
-        "expected watermark refusal, got {message}"
+    assert_eq!(
+        db.executed.lock().expect("executed lock").len(),
+        1,
+        "the execute reply was decoded before the guest refresh refusal"
     );
 }
 
 #[tokio::test]
-async fn resolved_named_request_refuses_a_zero_id_on_refresh() {
-    let function = compiled(RESOLVED_READ).await;
-    let db = FixtureDictionaryDb {
+async fn guest_dictionary_refuses_a_zero_id_on_refresh() {
+    let function = compiled(RESOLVED_ROWS_READ).await;
+    let db = Arc::new(FixtureDictionaryDb {
         dictionary: snapshot_payload([0u8; 16], 1, &[(1, "id")]),
         touch_reply: Vec::new(),
         refresh_reply: snapshot_payload([0u8; 16], 2, &[(0, "bad")]),
         execute_reply: unknown_field_reply(),
-    };
-    let error = call_named(Arc::new(db), &function)
+        executed: Mutex::new(Vec::new()),
+    });
+    let error = call_procedure(db.clone(), &function)
         .await
         .expect_err("zero id on refresh must refuse");
-    let message = refusal_message(&error);
+    let message = compute_error_message(&error);
     assert!(
-        message.contains("dictionary refresh"),
-        "expected dictionary refresh refusal, got {message}"
+        message.contains("guest invalid argument: field resolution failed"),
+        "expected the shared guest dictionary refusal, got {message}"
     );
-    assert!(
-        message.contains("nonzero"),
-        "expected nonzero-id refusal, got {message}"
+    assert_eq!(
+        db.executed.lock().expect("executed lock").len(),
+        1,
+        "the execute reply was decoded before the guest refresh refusal"
     );
 }
 
 #[tokio::test]
-async fn named_request_touch_refuses_incarnation_watermark_and_zero_id() {
+async fn guest_dictionary_touch_refuses_incarnation_watermark_and_zero_id() {
     let function = compiled(RESOLVED_FILTER_READ).await;
     let dictionary = snapshot_payload([0u8; 16], 1, &[(1, "id")]);
     let cases = [
         (
             "incarnation mismatch",
             snapshot_payload([1u8; 16], 2, &[(2, "name")]),
-            "incarnation",
         ),
         (
             "watermark regression",
             snapshot_payload([0u8; 16], 0, &[(2, "name")]),
-            "watermark",
         ),
         (
             "zero field id",
             snapshot_payload([0u8; 16], 2, &[(0, "name")]),
-            "field id 0",
         ),
     ];
-    for (case, touch_reply, marker) in cases {
-        let db = FixtureDictionaryDb {
+    for (case, touch_reply) in cases {
+        let db = Arc::new(FixtureDictionaryDb {
             dictionary: dictionary.clone(),
             touch_reply,
             refresh_reply: Vec::new(),
             execute_reply: Vec::new(),
-        };
-        let error = call_named(Arc::new(db), &function).await.expect_err(case);
-        let message = refusal_message(&error);
+            executed: Mutex::new(Vec::new()),
+        });
+        let error = call_procedure(db.clone(), &function).await.expect_err(case);
+        let message = compute_error_message(&error);
         assert!(
-            message.contains("field touch"),
-            "case {case}: expected field touch refusal, got {message}"
+            message.contains("guest invalid argument: field resolution failed"),
+            "case {case}: expected the shared guest dictionary refusal, got {message}"
         );
         assert!(
-            message.contains(marker),
-            "case {case}: expected {marker:?}, got {message}"
+            db.executed.lock().expect("executed lock").is_empty(),
+            "case {case}: refused touch must not reach gateway.execute"
         );
     }
+}
+
+#[tokio::test]
+async fn guest_dictionary_refresh_resolves_unknown_row_field_for_projection() {
+    let function = compiled(RESOLVED_ROWS_READ).await;
+    let db = Arc::new(FixtureDictionaryDb {
+        dictionary: snapshot_payload([0u8; 16], 1, &[(1, "id")]),
+        touch_reply: Vec::new(),
+        refresh_reply: snapshot_payload([0u8; 16], 2, &[(99, "late")]),
+        execute_reply: unknown_field_reply(),
+        executed: Mutex::new(Vec::new()),
+    });
+    let value = call_procedure(db.clone(), &function)
+        .await
+        .expect("guest dictionary refresh resolves the unknown row field");
+    assert_eq!(
+        value,
+        QueryValue::Int(1),
+        "projected rows resolve `late` from the refreshed dictionary"
+    );
+    assert_eq!(
+        db.executed.lock().expect("executed lock").len(),
+        1,
+        "one execute request reached the gateway"
+    );
+}
+
+#[tokio::test]
+async fn named_request_bytes_are_refused_before_the_gateway() {
+    let raw = vec![0x81, 0xa2, b'i', b'd', 0x00];
+    let db = Arc::new(ExecuteEchoDb {
+        request: Mutex::new(None),
+        response: Vec::new(),
+    });
+    let error = run_execute_guest(db.clone(), &execute_guest_wat(&raw))
+        .await
+        .expect_err("named request bytes must be refused");
+    let Some(FunctionError::DbRefused { message, .. }) = error.downcast_ref::<FunctionError>()
+    else {
+        panic!("expected typed FunctionError::DbRefused, got {error:#}");
+    };
+    assert!(
+        message.contains("execute: request decode error"),
+        "expected request decode refusal, got {message}"
+    );
+    assert!(
+        db.request.lock().expect("request lock").is_none(),
+        "refused request must not reach gateway.execute"
+    );
 }
