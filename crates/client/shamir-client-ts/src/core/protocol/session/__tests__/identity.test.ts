@@ -19,7 +19,7 @@ import { sha512 } from '@noble/hashes/sha512';
 import { sha256 } from '@noble/hashes/sha256';
 import { openScramSession, openSession, buildIdentityInput, IDENTITY_V1 } from '../open.js';
 import { browserWsBinding } from '../binding.js';
-import { ipcSocketOver, largeDictionaries } from '../../../../session-wire-tests/session-peer.js';
+import { ipcSocketOver, largeDictionaries } from '../../../../__tests__/connection/session-wire/session-peer.js';
 import type { DictionarySnapshot } from '../../../support/dictionary/dictionary-cache.js';
 import { serverChallenge } from '../../../support/__tests__/challenge-fixtures.js';
 import { buildAuthMessage, ARGON2_VERSION_13 } from '../../scram.js';

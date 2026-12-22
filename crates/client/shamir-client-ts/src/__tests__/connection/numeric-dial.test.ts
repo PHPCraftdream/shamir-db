@@ -29,7 +29,7 @@ import {
   openFakeSessionClient,
   waitFor,
   type FakePeerSocket,
-} from '../../session-wire-tests/session-peer.js';
+} from './session-wire/session-peer.js';
 import { numericResponseEnvelope } from '../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import { Batch } from '../../core/builders/write/batch.js';
 import { subscribe, unsubscribeOp } from '../../core/builders/stream/subscribe.js';

@@ -4,13 +4,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { WireWriter } from '../core/support/wire-dict/primitives/writer.js';
+import { WireWriter } from '../../../core/support/wire-dict/primitives/writer.js';
 import {
   decodeServerSessionFrame,
   encodeSessionResponseFrame,
   encodeSessionErrorFrame,
   encodePushSessionFrame,
-} from '../session-wire/session.js';
+} from '../../../session-wire/session.js';
 import {
   encodeKeyLoginHello,
   encodeKeyLoginChallengeFrame,
@@ -20,7 +20,7 @@ import {
   decodeKeyLoginChallengeFrame,
   decodeKeyLoginProofsFrame,
   decodeKeyLoginGrantFrame,
-} from '../session-wire/key_login.js';
+} from '../../../session-wire/key_login.js';
 import {
   encodeActivationChallengeFrame,
   encodeActivationConfirmFrame,
@@ -28,7 +28,7 @@ import {
   decodeActivationChallengeFrame,
   decodeActivationConfirmFrame,
   decodeActivationGrantFrame,
-} from '../session-wire/activation.js';
+} from '../../../session-wire/activation.js';
 import {
   encodeReconnectRequest,
   encodeReconnectChallengeFrame,
@@ -38,13 +38,13 @@ import {
   decodeReconnectChallengeFrame,
   decodeReconnectProofFrame,
   decodeReconnectGrantFrame,
-} from '../session-wire/reconnect.js';
+} from '../../../session-wire/reconnect.js';
 import {
   encodeAuthenticatedRequestEnvelope,
   encodeProofRequestFrame,
   decodeProofRequestFrame,
-} from '../session-wire/proof.js';
-import { SessionAuthError } from '../core/support/errors.js';
+} from '../../../session-wire/proof.js';
+import { SessionAuthError } from '../../../core/support/errors.js';
 import {
   CHALLENGE_ID,
   CHALLENGE_SIG,

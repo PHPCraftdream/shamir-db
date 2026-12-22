@@ -8,27 +8,27 @@ import { describe, expect, it } from 'vitest';
 import {
   decodeKeyLoginHello,
   buildRotationProofInput,
-} from '../session-wire/key_login.js';
-import { ROTATION_MAX_TRANSITION_NS } from '../session-wire/transcript.js';
+} from '../../../session-wire/key_login.js';
+import { ROTATION_MAX_TRANSITION_NS } from '../../../session-wire/transcript.js';
 import {
   decodeReconnectChallengeFrame,
   decodeReconnectProofFrame,
   decodeReconnectRequest,
   encodeReconnectGrantFrame,
-} from '../session-wire/reconnect.js';
-import { decodeProofRequestFrame } from '../session-wire/proof.js';
-import { SessionHandle } from '../session-wire/proof.js';
-import type { SessionGrant } from '../session-wire/session.js';
+} from '../../../session-wire/reconnect.js';
+import { decodeProofRequestFrame } from '../../../session-wire/proof.js';
+import { SessionHandle } from '../../../session-wire/proof.js';
+import type { SessionGrant } from '../../../session-wire/session.js';
 import {
   ReconnectRequiredError,
   ServerIdentityChangedError,
   SessionAuthError,
-} from '../core/support/errors.js';
-import { ShamirClient } from '../core/client/client.js';
-import type { KeyLoginConnectOptions } from '../core/protocol/session/key-login.js';
-import type { ReconnectOptions } from '../core/protocol/session/open.js';
+} from '../../../core/support/errors.js';
+import { ShamirClient } from '../../../core/client/client.js';
+import type { KeyLoginConnectOptions } from '../../../core/protocol/session/key-login.js';
+import type { ReconnectOptions } from '../../../core/protocol/session/open.js';
 import { FakePeerSocket, testPlatform } from './session-peer.js';
-import { ed25519Sign } from '../session-wire/credential.js';
+import { ed25519Sign } from '../../../session-wire/credential.js';
 import {
   FUTURE_NS,
   OLD_SEED,

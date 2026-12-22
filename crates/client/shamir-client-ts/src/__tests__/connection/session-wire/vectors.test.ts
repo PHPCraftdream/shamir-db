@@ -29,7 +29,7 @@ import {
   buildKeyLoginSessionKeyTranscript,
   buildKeyLoginReceiptTranscript,
   buildRotationProofInput,
-} from '../session-wire/key_login.js';
+} from '../../../session-wire/key_login.js';
 import {
   encodeActivationChallengeFrame,
   encodeActivationConfirmFrame,
@@ -40,7 +40,7 @@ import {
   deriveActivationHolderKey,
   buildActivationTranscript,
   buildActivationMac,
-} from '../session-wire/activation.js';
+} from '../../../session-wire/activation.js';
 import {
   encodeReconnectRequest,
   encodeReconnectChallengeFrame,
@@ -52,7 +52,7 @@ import {
   decodeReconnectGrantFrame,
   buildReconnectChallengeTranscript,
   buildReconnectProofTranscript,
-} from '../session-wire/reconnect.js';
+} from '../../../session-wire/reconnect.js';
 import {
   encodeAuthenticatedRequestEnvelope,
   buildRequestProofTranscript,
@@ -62,12 +62,12 @@ import {
   frameVerifyProof,
   SessionHandle,
   SESSION_DIRECTION_CLIENT_TO_SERVER,
-} from '../session-wire/proof.js';
+} from '../../../session-wire/proof.js';
 import {
   encodeSessionResponseFrame,
   encodeSessionErrorFrame,
   decodeServerSessionFrame,
-} from '../session-wire/session.js';
+} from '../../../session-wire/session.js';
 import {
   AUTH_KEY_FINGERPRINT_V1,
   KEY_LOGIN_HELLO_V1,
@@ -82,7 +82,7 @@ import {
   SESSION_RECONNECT_CHALLENGE_V1,
   SESSION_RECONNECT_PROOF_V1,
   utf8,
-} from '../session-wire/transcript.js';
+} from '../../../session-wire/transcript.js';
 import {
   ed25519PublicKeyFromSeed,
   ed25519Sign,
@@ -90,20 +90,20 @@ import {
   decodeHolderProof,
   Ed25519Keypair,
   createEd25519HolderSigner,
-} from '../session-wire/credential.js';
+} from '../../../session-wire/credential.js';
 import {
   buildRestRequestProofTranscript,
   encodeRestNonce,
   encodeAuthorizationHeader,
-} from '../core/protocol/rest/proof.js';
-import type { SessionGrant } from '../session-wire/session.js';
-import type { Platform } from '../core/support/platform.js';
+} from '../../../core/protocol/rest/proof.js';
+import type { SessionGrant } from '../../../session-wire/session.js';
+import type { Platform } from '../../../core/support/platform.js';
 
-// src/session-wire-tests/ → repo root is 5 directories up
+// src/__tests__/connection/session-wire/ → repo root is 7 directories up
 // (same resolution as legacy-envelope.test.ts).
 const VECTORS_DIR = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  '../../../../..',
+  '../../../../../../..',
   'crates/net/shamir-connect/test-vectors',
 );
 

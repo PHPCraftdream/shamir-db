@@ -30,7 +30,7 @@ import {
   ipcSocketOver,
   largeDictionaries,
   testPlatform,
-} from '../../session-wire-tests/session-peer.js';
+} from '../../__tests__/connection/session-wire/session-peer.js';
 import {
   HANDLE,
   INTERNAL_IDENTITY,
@@ -43,7 +43,7 @@ import {
   sampleGrant,
   scriptedChallenge,
   serverPub,
-} from '../../session-wire-tests/negative-helpers.js';
+} from '../../__tests__/connection/session-wire/negative-helpers.js';
 
 const trustedPin = platform.sha256(serverPub);
 

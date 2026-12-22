@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import { decodeProofRequestFrame } from '../../../session-wire/proof.js';
 import { numericResponseEnvelope } from '../../support/wire-dict/__tests__/numeric-envelope.js';
-import { openFakeSessionClient, waitFor, type FakeClientSession } from '../../../session-wire-tests/session-peer.js';
+import { openFakeSessionClient, waitFor, type FakeClientSession } from '../../../__tests__/connection/session-wire/session-peer.js';
 import { encodeDbRequest, decodeDbRequest } from '../../support/wire-dict/root/request.js';
 import { encodeDbResponse, decodeDbResponse } from '../../support/wire-dict/root/response.js';
 

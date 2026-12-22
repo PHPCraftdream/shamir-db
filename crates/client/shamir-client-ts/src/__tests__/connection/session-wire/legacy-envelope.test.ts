@@ -15,13 +15,13 @@ import {
   encodeSessionErrorFrame,
   encodeSessionResponseFrame,
   encodePushSessionFrame,
-} from '../session-wire/session.js';
-import { decodeProofRequestFrame } from '../session-wire/proof.js';
+} from '../../../session-wire/session.js';
+import { decodeProofRequestFrame } from '../../../session-wire/proof.js';
 
-// src/session-wire-tests/ → repo root is 5 directories up.
+// src/__tests__/connection/session-wire/ → repo root is 7 directories up.
 const vectorPath = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  '../../../../..',
+  '../../../../../../..',
   'crates/net/shamir-connect/test-vectors/numeric_session_envelopes.json',
 );
 

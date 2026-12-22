@@ -4,22 +4,22 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { numericResponseEnvelope } from '../core/support/wire-dict/__tests__/numeric-envelope.js';
-import { encodeDbResponse } from '../core/support/wire-dict/root/response.js';
+import { numericResponseEnvelope } from '../../../core/support/wire-dict/__tests__/numeric-envelope.js';
+import { encodeDbResponse } from '../../../core/support/wire-dict/root/response.js';
 import {
   SessionHandle,
   decodeProofRequestFrame,
   SequenceClaimer,
   SequenceVerifier,
-} from '../session-wire/proof.js';
+} from '../../../session-wire/proof.js';
 import {
   Ed25519Keypair,
   createEd25519HolderSigner,
   createMacHolderSigner,
-} from '../session-wire/credential.js';
-import { ReconnectRequiredError, RestConfigError } from '../core/support/errors.js';
-import { ShamirClient } from '../core/client/client.js';
-import { RestClient } from '../core/protocol/rest/client.js';
+} from '../../../session-wire/credential.js';
+import { ReconnectRequiredError, RestConfigError } from '../../../core/support/errors.js';
+import { ShamirClient } from '../../../core/client/client.js';
+import { RestClient } from '../../../core/protocol/rest/client.js';
 import { openFakeSessionClient, testPlatform, type FakeClientSession } from './session-peer.js';
 import {
   CONNECTION_NONCE,
@@ -259,8 +259,8 @@ describe('secret redaction', () => {
   });
 
   it('package entries export no resume / resumeLocal; ShamirClient exposes only in-memory accessors', async () => {
-    const nodeEntry = await import('../index.js');
-    const browserEntry = await import('../browser.js');
+    const nodeEntry = await import('../../../index.js');
+    const browserEntry = await import('../../../browser.js');
     for (const entry of [nodeEntry, browserEntry]) {
       expect(entry).not.toHaveProperty('resume');
       expect(entry).not.toHaveProperty('resumeLocal');

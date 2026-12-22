@@ -8,21 +8,21 @@
 import { createHash, createHmac, randomBytes as nodeRandomBytes, timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { Socket as NetSocket } from 'node:net';
-import type { Socket, Platform, Argon2Params } from '../core/support/platform.js';
-import { ShamirClient } from '../core/client/client.js';
+import type { Socket, Platform, Argon2Params } from '../../../core/support/platform.js';
+import { ShamirClient } from '../../../core/client/client.js';
 import {
   SessionHandle,
   decodeProofRequestFrame,
   frameVerifyProof,
   type ProofRequestFrame,
-} from '../session-wire/proof.js';
+} from '../../../session-wire/proof.js';
 import {
   Ed25519Keypair,
   createMacHolderSigner,
   ed25519PublicKeyFromSeed,
   ed25519Sign,
   type HolderSigner,
-} from '../session-wire/credential.js';
+} from '../../../session-wire/credential.js';
 import {
   buildReconnectChallengeTranscript,
   decodeReconnectChallengeFrame,
@@ -32,9 +32,9 @@ import {
   encodeReconnectChallengeFrame,
   encodeReconnectGrantFrame,
   type ReconnectChallenge,
-} from '../session-wire/reconnect.js';
-import type { DictionarySnapshot } from '../core/support/dictionary/dictionary-cache.js';
-import { NodeIpcSocket } from '../platform/node.js';
+} from '../../../session-wire/reconnect.js';
+import type { DictionarySnapshot } from '../../../core/support/dictionary/dictionary-cache.js';
+import { NodeIpcSocket } from '../../../platform/node.js';
 
 // ── fake socket ──────────────────────────────────────────────────────────────
 
@@ -213,7 +213,7 @@ export interface FakeClientSession {
   initialHandle: SessionHandle;
   initialGeneration: bigint;
   challenge: ReconnectChallenge;
-  grant: import('../session-wire/session.js').SessionGrant;
+  grant: import('../../../session-wire/session.js').SessionGrant;
   requestFrames: () => ProofRequestFrame[];
 }
 
@@ -245,7 +245,7 @@ export async function openFakeSessionClient(opts: FakeClientOptions = {}): Promi
   );
 
   let challenge: ReconnectChallenge | undefined;
-  let grant: import('../session-wire/session.js').SessionGrant | undefined;
+  let grant: import('../../../session-wire/session.js').SessionGrant | undefined;
   let sends = 0;
 
   socket.onSend = (body: Uint8Array): void => {
@@ -283,7 +283,7 @@ export async function openFakeSessionClient(opts: FakeClientOptions = {}): Promi
       } catch {
         return;
       }
-      const g: import('../session-wire/session.js').SessionGrant = {
+      const g: import('../../../session-wire/session.js').SessionGrant = {
         internalIdentity,
         handle: SessionHandle.fromBytes(new Uint8Array(32).fill(0x66)),
         generation: initialGeneration + 1n,

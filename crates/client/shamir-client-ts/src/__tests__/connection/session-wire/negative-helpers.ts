@@ -7,36 +7,36 @@ import { afterEach, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WireStrictError } from '../core/support/wire-dict/primitives/errors.js';
+import { WireStrictError } from '../../../core/support/wire-dict/primitives/errors.js';
 import {
   decodeKeyLoginHello,
   buildKeyLoginHelloTranscript,
   buildKeyLoginChallengeTranscript,
   buildRotationProofInput,
-} from '../session-wire/key_login.js';
+} from '../../../session-wire/key_login.js';
 import {
   encodeKeyLoginChallengeFrame,
-} from '../session-wire/key_login.js';
+} from '../../../session-wire/key_login.js';
 import {
   encodeReconnectChallengeFrame,
   decodeReconnectRequest,
   buildReconnectChallengeTranscript,
-} from '../session-wire/reconnect.js';
+} from '../../../session-wire/reconnect.js';
 import {
   Ed25519Keypair,
   ed25519PublicKeyFromSeed,
   ed25519Sign,
   createMacHolderSigner,
   type Ed25519KeyHandle,
-} from '../session-wire/credential.js';
-import type { Platform } from '../core/support/platform.js';
-import type { ReconnectOptions } from '../core/protocol/session/open.js';
+} from '../../../session-wire/credential.js';
+import type { Platform } from '../../../core/support/platform.js';
+import type { ReconnectOptions } from '../../../core/protocol/session/open.js';
 
 import { FakePeerSocket, testPlatform } from './session-peer.js';
-import { browserWsBinding } from '../core/protocol/session/binding.js';
-import { bindingProfileFor } from '../session-wire/transcript.js';
-import { SessionHandle } from '../session-wire/proof.js';
-import type { SessionGrant } from '../session-wire/session.js';
+import { browserWsBinding } from '../../../core/protocol/session/binding.js';
+import { bindingProfileFor } from '../../../session-wire/transcript.js';
+import { SessionHandle } from '../../../session-wire/proof.js';
+import type { SessionGrant } from '../../../session-wire/session.js';
 
 export { FakePeerSocket, ed25519Sign, buildRotationProofInput, decodeReconnectRequest };
 
@@ -75,7 +75,7 @@ export function sig64(byte: number): Uint8Array {
 export const PUSH_FRAME: Uint8Array = (() => {
   const path = resolve(
     dirname(fileURLToPath(import.meta.url)),
-    '../../../../..',
+    '../../../../../../..',
     'crates/net/shamir-connect/test-vectors/numeric_session_envelopes.json',
   );
   const rows = JSON.parse(readFileSync(path, 'utf8')) as Array<{ name: string; hex: string }>;
@@ -234,7 +234,7 @@ export function connectKey(
   });
 }
 
-import { ShamirClient } from '../core/client/client.js';
+import { ShamirClient } from '../../../core/client/client.js';
 
 // ── reconnect scripted peer ──────────────────────────────────────────────────
 

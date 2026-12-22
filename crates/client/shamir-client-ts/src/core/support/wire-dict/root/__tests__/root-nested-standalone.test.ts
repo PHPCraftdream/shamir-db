@@ -182,7 +182,7 @@ const RETIRED_BARE_QUERY_RECORD_ROWS: ReadonlyArray<{ name: string; type: string
  * The session-envelope merge: the four positional session-envelope vectors
  * (`RequestEnvelope`/`ResponseEnvelope`/`ErrorEnvelope`/`PushEnvelope` —
  * none is a slice type) ride the positional session-frame codec control
- * of `src/session-wire-tests/legacy-envelope.test.ts`
+ * of `src/__tests__/connection/session-wire/legacy-envelope.test.ts`
  * (the SAME bytes mirrored from
  * `net/shamir-connect/test-vectors/numeric_session_envelopes.json`).
  * Explicit and count-checked exactly like the C4m inventory above.

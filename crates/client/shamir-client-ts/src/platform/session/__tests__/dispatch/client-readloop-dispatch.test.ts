@@ -23,7 +23,7 @@ import {
 import {
   FakePeerSocket,
   openFakeSessionClient,
-} from '../../../../session-wire-tests/session-peer.js';
+} from '../../../../__tests__/connection/session-wire/session-peer.js';
 import {
   assertTyped,
   byteMutants,

@@ -23,7 +23,7 @@ import {
   openFakeSessionClient,
   waitFor,
   type FakePeerSocket,
-} from '../../session-wire-tests/session-peer.js';
+} from './session-wire/session-peer.js';
 import type { ServerSessionFrame } from '../../session-wire/session.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────

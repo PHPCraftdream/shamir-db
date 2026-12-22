@@ -3,7 +3,7 @@ import { encode } from '../../protocol/framing.js';
 import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
 import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
 import { decodeProofRequestFrame } from '../../../session-wire/proof.js';
-import { openFakeSessionClient } from '../../../session-wire-tests/session-peer.js';
+import { openFakeSessionClient } from '../../../__tests__/connection/session-wire/session-peer.js';
 import { numericResponseEnvelope } from '../../support/wire-dict/__tests__/numeric-envelope.js';
 
 function toAdapterValue(value: unknown): unknown {

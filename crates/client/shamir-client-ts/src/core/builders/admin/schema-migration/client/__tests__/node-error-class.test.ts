@@ -13,7 +13,7 @@ import {
   openFakeSessionClient,
   waitFor,
   type FakePeerSocket,
-} from '../../../../../../session-wire-tests/session-peer.js';
+} from '../../../../../../__tests__/connection/session-wire/session-peer.js';
 import { numericResponseEnvelope } from '../../../../../support/wire-dict/__tests__/numeric-envelope.js';
 
 // Node-binding look-alike: same stable shape, DIFFERENT prototype (never
