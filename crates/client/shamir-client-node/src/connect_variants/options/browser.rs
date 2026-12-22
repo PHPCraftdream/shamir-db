@@ -1,4 +1,5 @@
 use napi::bindgen_prelude::*;
+use napi::threadsafe_function::ThreadsafeFunction;
 use napi_derive::napi;
 
 /// Parameters of `ShamirClient.connectWsBrowser`: SCRAM over the
@@ -45,7 +46,7 @@ pub struct ConnectWsBrowserOptions {
 ///
 /// A JavaScript `Buffer` cannot be wiped; only the owned native copy of
 /// `privateKey` is zeroized.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct ConnectKeyWsBrowserOptions {
     /// Server host; only its first resolved address is used.
     pub host: String,
@@ -60,8 +61,13 @@ pub struct ConnectKeyWsBrowserOptions {
     pub username: String,
     /// Id of the enrolled key.
     pub kid: String,
-    /// Ed25519 private key seed, exactly 32 bytes.
-    pub private_key: Buffer,
+    /// Ed25519 private key seed, exactly 32 bytes. Or give `publicKey` and
+    /// `sign` instead.
+    pub private_key: Option<Buffer>,
+    /// Public key of the signer, exactly 32 bytes.
+    pub public_key: Option<Buffer>,
+    /// Resolves to the 64-byte Ed25519 signature of the bytes it is given.
+    pub sign: Option<ThreadsafeFunction<Buffer, Promise<Buffer>, Buffer, Status, false>>,
     /// Required pin of the server identity, exactly 32 bytes.
     pub trusted_pin: Buffer,
     /// PEM bundle of trusted CAs for the TLS certificate check; defaults to

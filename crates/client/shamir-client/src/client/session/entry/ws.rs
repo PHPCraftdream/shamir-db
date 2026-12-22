@@ -1,9 +1,8 @@
 //! WebSocket and plain-TCP entry points: [`Client::connect_ws`],
 //! [`Client::connect_plain`], [`Client::connect_ws_browser`],
-//! [`Client::connect_key_ws`], [`Client::connect_key_ws_browser`],
-//! [`Client::reconnect_ws`] and
-//! [`Client::reconnect_ws_browser`]. Same three steps as the TCP twins in `entry.rs` — dial, `run_scram` / key login /
-//! reconnect exchange, `assemble`.
+//! [`Client::connect_key_ws`] and [`Client::connect_key_ws_browser`]. Same
+//! three steps as the TCP twins in `native.rs`: dial, `run_scram` / key
+//! login, `assemble`.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -19,9 +18,10 @@ use shamir_types::core::own_frame::on_heap;
 
 use crate::client::handshake::{run_scram, ScramRequest};
 use crate::client::session::client::Client;
-use crate::client::session::entry::{phase_name, session_meta, KeyLoginInputs, PHASE_TCP};
+use crate::client::session::entry::native::KeyLoginInputs;
+use crate::client::session::entry::{phase_name, session_meta, PHASE_TCP};
 use crate::client::session::options::{
-    effective_timeout, BrowserWsOptions, ConnectOptions, KeyConnectOptions, ReconnectOptions,
+    effective_timeout, BrowserWsOptions, ConnectOptions, KeyConnectOptions,
     DEFAULT_HANDSHAKE_TIMEOUT,
 };
 use crate::client::transport::{
@@ -30,7 +30,7 @@ use crate::client::transport::{
 use crate::error::ClientError;
 
 /// Run a login or reconnect under its `handshake_timeout` option.
-pub(super) async fn bound_handshake<T>(
+pub(in crate::client) async fn bound_handshake<T>(
     handshake_timeout: Option<Duration>,
     phase: &AtomicU8,
     fut: impl Future<Output = Result<T, ClientError>>,
@@ -232,92 +232,6 @@ impl Client {
                 )
             })
             .await
-        };
-        bound_handshake(handshake_timeout, &phase, fut).await
-    }
-
-    /// Resume a live session family over the native WebSocket listener via
-    /// the reconnect handshake. Any divergence from the live session
-    /// (expiry, restart, changed pin or binding) fails with
-    /// [`ClientError::PrimaryLoginRequired`].
-    pub async fn reconnect_ws(&self, opts: ReconnectOptions) -> Result<Self, ClientError> {
-        let _ = default_provider().install_default();
-        let phase = Arc::new(AtomicU8::new(PHASE_TCP));
-        let handshake_timeout = opts.handshake_timeout;
-        let fut = async {
-            let mut dialed = on_heap(|| {
-                dial_ws_native(
-                    opts.addr,
-                    &opts.server_name,
-                    opts.connect_timeout,
-                    Some(phase.as_ref()),
-                )
-            })
-            .await?;
-            let mut meta = on_heap(|| {
-                self.reconnect_exchange(
-                    &mut dialed.read,
-                    &mut dialed.write,
-                    dialed.binding,
-                    Some(phase.as_ref()),
-                )
-            })
-            .await?;
-            meta.request_timeout = opts.request_timeout.or(self.request_timeout);
-            Ok::<Self, ClientError>(Self::assemble(
-                dialed.read,
-                dialed.write,
-                meta,
-                LifecycleHooks::default(),
-            ))
-        };
-        bound_handshake(handshake_timeout, &phase, fut).await
-    }
-
-    /// Resume a live browser-profile session (binding mode 0x02) on a fresh
-    /// WebSocket connection. The upgrade sends the `Origin` the session was
-    /// opened with; `trust` authenticates the TLS server as in
-    /// [`Client::connect_ws_browser`].
-    pub async fn reconnect_ws_browser(
-        &self,
-        opts: ReconnectOptions,
-        trust: WssTrust,
-    ) -> Result<Self, ClientError> {
-        let _ = default_provider().install_default();
-        let origin = self
-            .origin
-            .as_deref()
-            .ok_or_else(|| ClientError::handshake("session was not opened with an Origin"))?;
-        let phase = Arc::new(AtomicU8::new(PHASE_TCP));
-        let handshake_timeout = opts.handshake_timeout;
-        let fut = async {
-            let mut dialed = on_heap(|| {
-                dial_ws_browser(
-                    opts.addr,
-                    &opts.server_name,
-                    origin,
-                    &trust,
-                    opts.connect_timeout,
-                    Some(phase.as_ref()),
-                )
-            })
-            .await?;
-            let mut meta = on_heap(|| {
-                self.reconnect_exchange(
-                    &mut dialed.read,
-                    &mut dialed.write,
-                    dialed.binding,
-                    Some(phase.as_ref()),
-                )
-            })
-            .await?;
-            meta.request_timeout = opts.request_timeout.or(self.request_timeout);
-            Ok::<Self, ClientError>(Self::assemble(
-                dialed.read,
-                dialed.write,
-                meta,
-                LifecycleHooks::default(),
-            ))
         };
         bound_handshake(handshake_timeout, &phase, fut).await
     }

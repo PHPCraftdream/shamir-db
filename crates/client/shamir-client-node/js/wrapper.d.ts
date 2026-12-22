@@ -579,6 +579,22 @@ export interface RotationHint {
 export type ActiveKeysChoice = 'keep_active' | 'revoke_all';
 
 /**
+ * What {@link ShamirClient.reconnectState} exports. The secrets stay in native
+ * memory: printing it or turning it into JSON shows none. It resumes its
+ * session once; a used or older state, and any state after logout, is refused
+ * with `ReconnectRequiredError`.
+ */
+export declare class ReconnectState {
+  private constructor();
+  reconnect(opts: ReconnectOptions): Promise<ShamirClient>;
+  reconnectWs(opts: ReconnectOptions): Promise<ShamirClient>;
+  /** Loopback only. */
+  reconnectPlain(opts: ReconnectPlainOptions): Promise<ShamirClient>;
+  reconnectLocal(opts: ReconnectLocalOptions): Promise<ShamirClient>;
+  reconnectWsBrowser(opts: ReconnectWsBrowserOptions): Promise<ShamirClient>;
+}
+
+/**
  * A connected, authenticated client. Every method takes and returns plain JS
  * objects with field names.
  */
@@ -612,6 +628,11 @@ export declare class ShamirClient {
   static connectKeyWsBrowser(opts: ConnectKeyWsBrowserOptions): Promise<ShamirClient>;
   /** Continue a browser-profile session on a new connection. */
   reconnectWsBrowser(opts: ReconnectWsBrowserOptions): Promise<ShamirClient>;
+  /**
+   * Export what a reconnect needs, to resume after this client is gone;
+   * `close` then only closes and leaves the session to the state.
+   */
+  reconnectState(): ReconnectState;
   /** `SHA256(server_pub_key)`: pass it as `trustedPin` next time. */
   serverPubKeyPin(): Buffer;
   /** Same as {@link serverPubKeyPin}. */

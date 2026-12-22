@@ -41,7 +41,9 @@ const EXPORTS: Record<string, Difference> = {
   canonicalDbRequest: pureFunction,
 };
 
-const secrets: Difference = { why: 'session secrets stay in the native client; reconnect*() resumes it' };
+const secrets: Difference = {
+  why: 'session secrets stay in the native client; reconnectState() and reconnect*() resume it',
+};
 
 /** `[TypeScript class, Node class or interface, its accepted differences]`. */
 const SURFACES: [string, string, Record<string, Difference>][] = [
@@ -49,7 +51,6 @@ const SURFACES: [string, string, Record<string, Difference>][] = [
     connectWithKey: { node: 'connectKey', why: 'connectKey / connectKeyWs / connectKeyLocal' },
     sessionHandle: secrets,
     holderSigner: secrets,
-    reconnectState: secrets,
     onUnroutedFrame: { why: 'session frames are read by the native client and never reach JavaScript' },
   }],
   ['RestSession', 'RestSession', {

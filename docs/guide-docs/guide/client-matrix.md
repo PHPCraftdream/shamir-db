@@ -65,6 +65,8 @@
 | Незнакомый сервер: отказ с предъявленным пином | `ClientError::UnknownServer { presented_pin }` | `UnknownServerError.presentedPin` (тест: tests/e2e/tests/24-password-change.test.js) | `UnknownServerError.presentedPin` (тест: crates/client/shamir-client-ts/src/__tests__/engine/surface/e2e-operator.test.ts) | stderr `server presented pin: …` |
 | Изменившийся ключ сервера, в том числе подписанная ротация | `ClientError::ServerIdentityChanged` (тест: crates/server/shamir-server/tests/admin/identity/auth_ok_hints_e2e.rs) | `ServerIdentityChangedError` (тест: tests/e2e/tests/26-node-parity.test.js; ротация — без e2e) | `ServerIdentityChangedError` (тест: crates/client/shamir-client-ts/src/__tests__/engine/surface/e2e-operator.test.ts; ротация — без e2e) | `pin_mismatch` |
 | Имя учётной записи сохраняется после reconnect | да | да (ядро Rust) | да (`reconnectState()`) | не требуется: оболочка не переподключает |
+| Свой подписант ключа входа | да: `CredentialKey::from_signer` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session/own_signer.rs) | да: `publicKey`, `sign` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `credentialKey` | не требуется: ключ из файла |
+| Выгрузка состояния и продолжение сессии после `disconnect` | да: `reconnect_state` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session/exported_state.rs) | да: `reconnectState` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `reconnectState` | не требуется: оболочка не переподключает |
 | Ключи входа: список, регистрация, добавление, отзыв | да | да: `listAuthKeys`, `beginAuthKeyEnrollment`, `addAuthKey`, `revokeAuthKey` (тест: tests/e2e/tests/26-node-parity.test.js) | да | да: `key enroll` |
 | Подсказки входа по паролю: смена ключа сервера и обновление KDF | да: `rotation_in_progress()`, `kdf_upgrade_required()` | да: `rotationInProgress()`, `kdfUpgradeRequired()` | да: `rotationInProgress()`, `kdfUpgradeRequired()` (тест: crates/client/shamir-client-ts/src/core/protocol/session/__tests__/identity.test.ts) | нет |
 | Выход: `logout`, с выбором «все сессии пользователя» | да: `logout` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session/session_end.rs) | да: `logout` (тест: tests/e2e/tests/25-logout.test.js) | да: `logout` (тест: crates/client/shamir-client-ts/src/__tests__/auth/session/e2e-logout.test.ts) | да: `logout [--others]` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
@@ -178,7 +180,7 @@ REST-сессия берёт дедлайн запроса своего соед
 
 ## Оставшиеся различия клиентов
 
-Возможности у клиентов одни и те же; различается то, что следует из языка, и две возможности TypeScript, названные под таблицей.
+Возможности у клиентов одни и те же; различается то, что следует из языка.
 
 | Что | Rust | Node и TypeScript |
 |---|---|---|
@@ -186,11 +188,12 @@ REST-сессия берёт дедлайн запроса своего соед
 | Транзакция с откатом | `client.transaction(..)`: откат при `drop` | `client.db(name).tx(fn)`: откат при исключении |
 | Батч по именам и живые подписки | `execute_named` и `named_subscription`: имена переводятся по замыканию билдера | `client.db(name)`: `run`, `query`, `batch`, `runLive` (билдеры несут имена полей) |
 | Вопросы об ошибке | методы `ClientError`: `is_outcome_unknown`, `is_retryable`, `client_action` | `isOutcomeUnknown(error)`, свойства `retryable`, `clientAction` |
-| Переподключение | `client.reconnect(..)`: секреты сессии внутри клиента | Node: `client.reconnect*()`, так же; TypeScript: `reconnect(client.reconnectState())` |
+| Переподключение | `client.reconnect(..)`; после `disconnect` — `client.reconnect_state()` и `state.reconnect(..)` | Node: `client.reconnect*()` и `client.reconnectState()` с `state.reconnect*()`; TypeScript: `reconnect(client.reconnectState())` |
+| Свой подписант ключа входа | `CredentialSigner` и `CredentialKey::from_signer` | Node: `publicKey` и `sign`; TypeScript: `credentialKey.sign` |
 
 Классы ошибок: пакет Node экспортирует свои имена и имена TypeScript для тех же случаев, `instanceof` работает с любым: `ConnectionClosedError` = `ConnectionLostError`, `ServerEnvelopeError` = `ShamirServerError`, `LoginRefusedError` = `HandshakeVersionMismatchError`, `RequestTimeoutError` и `ConnectTimeoutError` — подклассы `ShamirTimeoutError`.
 
-Два различия не следуют из языка. Вход по ключу в TypeScript принимает свой подписант (`credentialKey.sign`, например неизвлекаемый ключ браузера или аппаратный), а Rust и Node — только 32-байтовый seed. Сохранённое состояние (`reconnectState()`) позволяет TypeScript продолжить сессию и после `disconnect()`, а Rust и Node переподключают только ещё не закрытого клиента.
+Свой подписант и состояние переподключения есть у всех трёх клиентов. Состояние нигде не печатается и живёт только в памяти; оно работает один раз, а использованное, старое и любое после `logout` отклоняется.
 
 Вопросы об ошибке и ответы на них общие: `is_outcome_unknown`, `is_retryable`, `is_version_conflict`, `is_cursor_handle_lost` у `ClientError` в Rust; `isOutcomeUnknown`, `isRetryableCode`, `isVersionConflict`, `isCursorHandleLost` в Node и TypeScript. У `ServerIdentityChanged` во всех трёх есть `reason`: `pin_mismatch` или `identity_sig_invalid`.
 

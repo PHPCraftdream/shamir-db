@@ -98,13 +98,26 @@ function requirePin(options) {
   }
 }
 
+/** The seed, or the public key of a signer and its `sign`. */
+function validateCredentialKey({ privateKey, publicKey, sign }) {
+  if (sign == null && publicKey == null) {
+    if (!isBytes(privateKey) || privateKey.length !== 32) {
+      throw new TypeError('privateKey must be 32 bytes');
+    }
+    return;
+  }
+  if (privateKey != null) throw new TypeError('give privateKey, or publicKey and sign, not both');
+  if (typeof sign !== 'function') throw new TypeError('sign must be a function');
+  if (!isBytes(publicKey) || publicKey.length !== 32) {
+    throw new TypeError('publicKey must be 32 bytes');
+  }
+}
+
 function validateKey(options) {
   requireObject(options);
   requireString(options, 'username');
   requireString(options, 'kid');
-  if (!isBytes(options.privateKey) || options.privateKey.length !== 32) {
-    throw new TypeError('privateKey must be 32 bytes');
-  }
+  validateCredentialKey(options);
   requirePin(options);
 }
 

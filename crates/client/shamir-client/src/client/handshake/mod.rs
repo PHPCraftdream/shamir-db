@@ -6,7 +6,7 @@ mod scram;
 mod tests;
 pub(in crate::client) mod wire;
 
-pub use key_login::CredentialKey;
+pub use key_login::{CredentialKey, CredentialSigner, SignFuture, SignerError};
 
 pub(crate) use key_login::{run_key_login, KeyLoginOutcome, KeyLoginRequest};
 

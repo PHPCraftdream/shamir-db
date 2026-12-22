@@ -19,6 +19,7 @@ const {
   ServerIdentityChangedError,
   ConnectionLostError,
   LoggedOutError,
+  ReconnectRequiredError,
 } = require('shamir-client');
 const { startMatrixServer } = require('../helpers/matrix-server');
 const { setupDb } = require('../helpers/fixtures');
@@ -438,6 +439,66 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
     assertEq(rest.authority, authority);
     assert(rest.expiresAtNs > 0n, 'a REST expiry');
     await rest.ping();
+  });
+
+  test('own signer on every transport; an exported state resumes once', async () => {
+    const { m, admin } = await fixture();
+    const key = Ed25519Keypair.fromSeed(crypto.randomBytes(32));
+    const publicKey = Buffer.from(key.publicKey);
+    const challenge = await admin.beginAuthKeyEnrollment(publicKey, 'own signer');
+    const transcript = admin.authKeyEnrollmentTranscript(publicKey, challenge);
+    const { kid } = await admin.addAuthKey(challenge.challenge_id, publicKey, key.sign(transcript));
+    const login = {
+      username: m.user,
+      kid,
+      publicKey,
+      sign: async (message) => key.sign(message),
+      trustedPin: admin.serverPubKeyPin(),
+    };
+
+    const tcp = { host: m.host, port: m.ports.tcp, serverName: 'localhost', ...TIMEOUTS };
+    const ws = { ...tcp, port: m.ports.ws };
+    const plain = { host: m.host, port: m.ports.plain, ...TIMEOUTS };
+    const ipc = { addr: m.ipcAddr, ...TIMEOUTS };
+    const browser = { ...tcp, port: m.ports.browser, caPem: m.caPem };
+    const transports = [
+      ['connectKey', tcp, 'reconnect', tcp],
+      ['connectKeyWs', ws, 'reconnectWs', ws],
+      ['connectKeyPlain', plain, 'reconnectPlain', plain],
+      ['connectKeyLocal', ipc, 'reconnectLocal', ipc],
+      ['connectKeyWsBrowser', { ...browser, origin: m.browserOrigin }, 'reconnectWsBrowser', browser],
+    ];
+    for (const [connect, to, reconnect, again] of transports) {
+      const client = await ShamirClient[connect]({ ...to, ...login });
+      const state = client.reconnectState();
+      await client.disconnect();
+      const next = await state[reconnect](again);
+      await next.ping();
+      await assertThrows(() => state[reconnect](again), (e) => e instanceof Error);
+      const current = next.reconnectState();
+      await next.logout();
+      await assertThrows(() => current[reconnect](again), (e) => e instanceof ReconnectRequiredError);
+    }
+
+    const failure = new Error('the key service is down');
+    await assertThrows(
+      () => ShamirClient.connectKey({ ...tcp, ...login, sign: () => Promise.reject(failure) }),
+      (e) => e.cause === failure
+    );
+    await assertThrows(
+      () => ShamirClient.connectKey({ ...tcp, ...login, sign: async () => Buffer.alloc(64, 7) }),
+      (e) => /does not verify/.test(e.message)
+    );
+    await assertThrows(
+      () => ShamirClient.connectKey({
+        ...tcp,
+        ...login,
+        handshakeTimeoutMs: 2000,
+        sign: () => new Promise(() => {}),
+      }),
+      (e) => e.name === 'ConnectTimeoutError'
+    );
+    assertEq(await admin.revokeAuthKey(kid), kid);
   });
 
   test('node parity server teardown', async () => {

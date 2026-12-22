@@ -466,7 +466,9 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         ClientError::PrimaryLoginRequired => ShellError::PrimaryLoginRequired,
         // Malformed private key material (64 ASCII hex digits expected);
         // the detail string is dropped, never reproduced.
-        ClientError::InvalidCredential(_) => ShellError::InvalidCredential,
+        ClientError::InvalidCredential(_) | ClientError::CredentialSigner(_) => {
+            ShellError::InvalidCredential
+        }
         // Every shell dial pins, so this is the missing-pin refusal.
         ClientError::UnknownServer { .. } => ShellError::MissingPin,
         ClientError::InvalidPassword(_) => ShellError::PasswordPolicy,

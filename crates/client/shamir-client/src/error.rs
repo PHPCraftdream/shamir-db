@@ -697,6 +697,8 @@ pub enum ClientError {
 
     #[error("invalid credential key: {0}")]
     InvalidCredential(&'static str),
+    #[error("credential signer failed: {0}")]
+    CredentialSigner(#[source] crate::SignerError),
 
     /// Reserved for compatibility; this variant is not currently emitted.
     /// Its fields describe the sent and received request IDs.

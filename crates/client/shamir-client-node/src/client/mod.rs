@@ -5,6 +5,8 @@ mod base;
 mod ops;
 mod push;
 mod requests;
+mod resume;
 
 pub(crate) use base::{from_core, PreparedConnect, SharedState};
 pub use base::{ConnectOptions, ShamirClient};
+pub use resume::ReconnectState;

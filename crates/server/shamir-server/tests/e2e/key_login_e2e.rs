@@ -89,7 +89,7 @@ async fn key_login_over_ws_plain_tcp_and_ipc_serves_requests() {
     let transcript = admin
         .auth_key_enrollment_transcript(None, &credential.public_key(), &challenge)
         .expect("transcript");
-    let signature = credential.sign(&transcript).to_vec();
+    let signature = credential.sign(&transcript).await.expect("sign").to_vec();
     let kid = admin
         .add_auth_key(None, &challenge.challenge_id, &credential, signature)
         .await

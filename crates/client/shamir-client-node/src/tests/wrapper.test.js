@@ -39,6 +39,9 @@ class NativeClient {
   async reconnectWs(o) { nativeCalls.push(['reconnectWs', o]); return new NativeClient(); }
   async reconnectPlain(o) { nativeCalls.push(['reconnectPlain', o]); return new NativeClient(); }
   async reconnectLocal(o) { nativeCalls.push(['reconnectLocal', o]); return new NativeClient(); }
+  reconnectState() {
+    return { reconnect: async (o) => { nativeCalls.push(['state.reconnect', o]); return new NativeClient(); } };
+  }
   async createScramUser() { return response; }
   async execute() { return response; }
   async repl() { return response; }
@@ -213,6 +216,55 @@ test('reconnect methods validate, forward options and return wrapped instances',
     await assert.rejects(() => client[name](o), TypeError);
     assert.equal(nativeCalls.length, 0);
   }
+});
+
+test('key login with a signer: its bytes are passed on, its error is the cause', async () => {
+  const options = { username: 'u', kid: 'k', trustedPin: PIN, addr: '/tmp/s', publicKey: Buffer.alloc(32, 2) };
+  nativeCalls = [];
+  await wrapper.ShamirClient.connectKeyLocal({ ...options, sign: (m) => new Uint8Array(m) });
+  const signed = await nativeCalls[0][1].sign(Buffer.from([1, 2]));
+  assert.ok(Buffer.isBuffer(signed));
+  assert.deepEqual([...signed], [1, 2]);
+
+  const failure = new Error('the key service is down');
+  const native = NativeClient.connectKeyLocal;
+  NativeClient.connectKeyLocal = async (o) => o.sign(Buffer.alloc(1));
+  try {
+    await assert.rejects(
+      () => wrapper.ShamirClient.connectKeyLocal({ ...options, sign: () => { throw failure; } }),
+      (error) => error === failure && error.cause === failure);
+  } finally {
+    NativeClient.connectKeyLocal = native;
+  }
+  nativeCalls = [];
+  for (const bad of [
+    { ...options },
+    { ...options, sign: 'no' },
+    { ...options, sign: () => null, publicKey: Buffer.alloc(31) },
+    { ...options, sign: () => null, privateKey: SEED },
+  ]) {
+    await assert.rejects(() => wrapper.ShamirClient.connectKeyLocal(bad), TypeError);
+  }
+  assert.equal(nativeCalls.length, 0);
+});
+
+test('an exported state validates, wraps its client and shows nothing', async () => {
+  const state = new wrapper.ShamirClient().reconnectState();
+  assert.ok(state instanceof wrapper.ReconnectState);
+  assert.equal(String(state), 'ReconnectState(<REDACTED>)');
+  assert.equal(JSON.stringify({ state }), '{"state":"<REDACTED>"}');
+  nativeCalls = [];
+  await assert.rejects(() => state.reconnect({ host: 'h', port: 1 }), TypeError);
+  assert.equal(nativeCalls.length, 0);
+  const next = await state.reconnect({ host: 'h', port: 1, serverName: 's' });
+  assert.ok(next instanceof wrapper.ShamirClient);
+});
+
+test('a logged-out client exports no state', async () => {
+  const client = new wrapper.ShamirClient();
+  response = Buffer.from(encode({ 0: 1 }));
+  await client.logout().catch(() => undefined);
+  assert.throws(() => client.reconnectState(), wrapper.LoggedOutError);
 });
 
 test('the ticket API is gone', () => {

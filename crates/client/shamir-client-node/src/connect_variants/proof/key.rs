@@ -5,6 +5,7 @@ use napi::bindgen_prelude::*;
 use shamir_client as core;
 
 use crate::client::{from_core, ShamirClient};
+use crate::connect_variants::proof::credential::credential;
 use crate::connect_variants::{
     browser_trust, ConnectKeyOptions, ConnectKeyPlainOptions, ConnectKeyWsBrowserOptions,
 };
@@ -53,6 +54,8 @@ pub(crate) fn connect_key_plain(
         username: opts.username,
         kid: opts.kid,
         private_key: opts.private_key,
+        public_key: opts.public_key,
+        sign: opts.sign,
         trusted_pin: opts.trusted_pin,
         authority: opts.authority,
         connect_timeout_ms: opts.connect_timeout_ms,
@@ -78,6 +81,8 @@ pub(crate) fn connect_key_ws_browser(
         username: opts.username,
         kid: opts.kid,
         private_key: opts.private_key,
+        public_key: opts.public_key,
+        sign: opts.sign,
         trusted_pin: opts.trusted_pin,
         authority: opts.authority,
         connect_timeout_ms: opts.connect_timeout_ms,
@@ -94,10 +99,15 @@ fn login(
     opts: ConnectKeyOptions,
     transport: KeyTransport,
 ) -> Result<PromiseRaw<'_, ShamirClient>> {
-    let (seed, (port, trusted_pin)) =
-        secrets::protect_before(copy_seed(&opts.private_key)?, || {
-            Ok::<_, Error>((checked_port(opts.port)?, copy_pin(&opts.trusted_pin)?))
-        })?;
+    let seed = opts
+        .private_key
+        .as_deref()
+        .map(copy_seed)
+        .transpose()?
+        .map(secrets::protect);
+    let port = checked_port(opts.port)?;
+    let trusted_pin = copy_pin(&opts.trusted_pin)?;
+    let credential = credential(seed, opts.public_key, opts.sign)?;
     let budget = handshake_budget(millis(opts.handshake_timeout_ms));
     let req_timeout = millis(opts.request_timeout_ms);
     let host = opts.host;
@@ -110,7 +120,7 @@ fn login(
         server_name: opts.server_name,
         username: opts.username,
         kid: opts.kid,
-        credential: core::CredentialKey::from_seed(*seed),
+        credential,
         trusted_pin,
         canonical_authority: authority,
         origin: match &transport {

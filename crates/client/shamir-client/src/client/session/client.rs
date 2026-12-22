@@ -49,6 +49,8 @@ pub(crate) struct SessionMeta {
     pub(crate) binding: ChannelBinding,
     /// Canonical account name of the primary login; a reconnect keeps it.
     pub(crate) account: Option<String>,
+    /// Set by `logout`; shared by the session and every state exported of it.
+    pub(crate) ended: Arc<AtomicBool>,
 }
 
 /// Connected, authenticated client.
@@ -113,6 +115,7 @@ pub struct Client {
     /// Whether `close` ends the session: not once it was handed to a
     /// reconnect, or ended already.
     pub(in crate::client) ends_on_close: AtomicBool,
+    pub(in crate::client) ended: Arc<AtomicBool>,
     /// Quiet time before the client pings by itself; see [`Client::set_keepalive`].
     keepalive: watch::Sender<Option<Duration>>,
     keepalive_handle: Option<JoinHandle<()>>,
@@ -198,6 +201,7 @@ impl Client {
             binding: meta.binding,
             abandoned: AbandonedTransactions::default(),
             ends_on_close: AtomicBool::new(true),
+            ended: meta.ended,
             keepalive,
             keepalive_handle: Some(keepalive_handle),
             #[cfg(test)]
@@ -380,6 +384,7 @@ impl Client {
                 origin,
                 binding: ChannelBinding::tcp_plain(),
                 account: None,
+                ended: Arc::default(),
             },
             hooks,
         );

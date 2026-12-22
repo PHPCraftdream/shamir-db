@@ -12,6 +12,7 @@ use crate::connect_variants::{
     self, ConnectKeyLocalOptions, ConnectKeyOptions, ConnectKeyPlainOptions,
     ConnectKeyWsBrowserOptions, ConnectLocalOptions, ConnectPlainOptions, ConnectWsBrowserOptions,
     ReconnectLocalOptions, ReconnectOptions, ReconnectPlainOptions, ReconnectWsBrowserOptions,
+    Source,
 };
 use crate::execute::rest_session::RestSession;
 use crate::request_state::State;
@@ -271,7 +272,7 @@ impl ShamirClient {
         env: &'env Env,
         opts: ReconnectOptions,
     ) -> Result<PromiseRaw<'env, ShamirClient>> {
-        connect_variants::reconnect(env, self, opts)
+        connect_variants::reconnect(env, Source::Client(self), opts)
     }
 
     /// Same as `reconnect` over the native WebSocket listener.
@@ -281,7 +282,7 @@ impl ShamirClient {
         env: &'env Env,
         opts: ReconnectOptions,
     ) -> Result<PromiseRaw<'env, ShamirClient>> {
-        connect_variants::reconnect_ws(env, self, opts)
+        connect_variants::reconnect_ws(env, Source::Client(self), opts)
     }
 
     /// Same as `reconnect` over plain loopback TCP.
@@ -291,7 +292,7 @@ impl ShamirClient {
         env: &'env Env,
         opts: ReconnectPlainOptions,
     ) -> Result<PromiseRaw<'env, ShamirClient>> {
-        connect_variants::reconnect_plain(env, self, opts)
+        connect_variants::reconnect_plain(env, Source::Client(self), opts)
     }
 
     /// Same as `reconnect` over local IPC.
@@ -301,7 +302,7 @@ impl ShamirClient {
         env: &'env Env,
         opts: ReconnectLocalOptions,
     ) -> Result<PromiseRaw<'env, ShamirClient>> {
-        connect_variants::reconnect_local(env, self, opts)
+        connect_variants::reconnect_local(env, Source::Client(self), opts)
     }
 
     /// Continue a browser-profile session (binding 0x02) on a new WebSocket
@@ -312,7 +313,7 @@ impl ShamirClient {
         env: &'env Env,
         opts: ReconnectWsBrowserOptions,
     ) -> Result<PromiseRaw<'env, ShamirClient>> {
-        connect_variants::reconnect_ws_browser(env, self, opts)
+        connect_variants::reconnect_ws_browser(env, Source::Client(self), opts)
     }
 
     /// `SHA256(server_ed25519_pub_key)` — persist this and pass back
