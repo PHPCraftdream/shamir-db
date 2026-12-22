@@ -286,7 +286,7 @@ async fn restore_failure_at_pre_swap_invalidation_leaves_data_dir_untouched() {
     guard.mark("boot #2 against the untouched data_dir launched");
     let addr = handle.first_tls_exporter_addr().unwrap();
     let (mut r, mut w, sid, dicts) = login(addr, password).await;
-    let res = roundtrip(&read_req("crb7_items"), sid, 1, &mut w, &mut r).await;
+    let res = roundtrip(&read_req("crb7_items", &dicts), sid, 1, &mut w, &mut r).await;
     match res {
         DbResponse::Batch { response } => {
             let rd = response

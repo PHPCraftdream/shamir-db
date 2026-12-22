@@ -107,11 +107,11 @@ async fn batch_read_refusal_is_identical_for_closed_and_absent_tables() {
     let bob = bob_session();
 
     let closed = error_pair_of(
-        send_with_call_timeout(&handler, &bob, batch_read_req("items")).await,
+        send_with_call_timeout(&handler, &bob, batch_read_req(&handler, "items").await).await,
         "batch read of the closed table",
     );
     let absent = error_pair_of(
-        send_with_call_timeout(&handler, &bob, batch_read_req(ABSENT_TABLE)).await,
+        send_with_call_timeout(&handler, &bob, batch_read_req(&handler, ABSENT_TABLE).await).await,
         "batch read of the absent table",
     );
 
@@ -247,7 +247,8 @@ async fn owner_control_reads_the_seeded_row() {
     let handler = build_uniformity_handler().await;
     let alice = alice_session();
 
-    let resp = send_with_call_timeout(&handler, &alice, batch_read_req("items")).await;
+    let resp =
+        send_with_call_timeout(&handler, &alice, batch_read_req(&handler, "items").await).await;
     match resp {
         DbResponse::Batch { response } => {
             let result = response

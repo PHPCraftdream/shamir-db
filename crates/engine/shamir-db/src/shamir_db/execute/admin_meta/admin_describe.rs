@@ -219,6 +219,10 @@ impl ShamirAdminExecutor {
         };
         let mode = Some(Some(meta.mode as u32));
 
+        // Names above came from the live repo: it must be the declared one.
+        self.pinned
+            .require_live(self.shamir.get_db(db).as_ref(), repo)?;
+
         // ── Compose final response ───────────────────────────────────
         admin_typed_result(TypedReplyDto::DescribeTable(DescribeTableReceipt {
             table: table.clone(),

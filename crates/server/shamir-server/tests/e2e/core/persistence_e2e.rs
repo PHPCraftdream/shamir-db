@@ -424,15 +424,17 @@ fn write_req(
     }
 }
 
-fn read_req(table: &str) -> DbRequest {
+fn read_req(
+    table: &str,
+    dict: &std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver>,
+) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
     b.id(3);
-    b.query(
+    b.try_query(
         "rd",
-        shamir_query_builder::Query::from(table)
-            .build()
-            .expect("query build"),
-    );
+        shamir_query_builder::Query::from(table).with_scope(dict.clone()),
+    )
+    .expect("query build");
     DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
@@ -516,7 +518,7 @@ async fn data_written_via_wire_survives_restart() {
         }
 
         // Read back inside the same boot to confirm the path works.
-        let read = roundtrip(&read_req("widgets"), sid, 3, &mut w, &mut r).await;
+        let read = roundtrip(&read_req("widgets", &dict), sid, 3, &mut w, &mut r).await;
         match &read {
             DbResponse::Batch { response } => {
                 let rd = response.results.get(&OpSlot(0)).expect("rd alias");
@@ -570,7 +572,7 @@ async fn data_written_via_wire_survives_restart() {
     .expect("post-restart dictionary client connect");
     let dict =
         crate::common::repo_field_dict(&dict_client, "default", "main", &["sku", "qty"]).await;
-    let read = roundtrip(&read_req("widgets"), sid, 1, &mut w, &mut r).await;
+    let read = roundtrip(&read_req("widgets", &dict), sid, 1, &mut w, &mut r).await;
     match &read {
         DbResponse::Batch { response } => {
             let rd = response

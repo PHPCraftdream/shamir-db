@@ -239,7 +239,7 @@ async fn restore_cli_rolls_back_data_and_invalidates_tickets() {
     assert_eq!(addr.port(), port, "third boot reuses same port");
 
     let (mut r, mut w, sid, dicts) = login(addr, password).await;
-    let res = roundtrip(&read_req("ri11_items"), sid, 1, &mut w, &mut r).await;
+    let res = roundtrip(&read_req("ri11_items", &dicts), sid, 1, &mut w, &mut r).await;
     match res {
         DbResponse::Batch { response } => {
             let rd = response

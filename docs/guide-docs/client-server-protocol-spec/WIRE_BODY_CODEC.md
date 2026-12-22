@@ -31,7 +31,8 @@ Non-database interfaces and stored contracts keep their own representations: SCR
 Field ids belong to one repository dictionary, named by its 16-byte incarnation.
 A request declares the incarnation of each repository it uses in its scope table
 (`BatchRequest.scopes`, `CreateCursor`/`GetRecord` scopes, the `Inc` of
-dictionary ops 60/61).
+dictionary ops 60/61). Replies and pushes are keyed by field ids, so this holds
+for reading as much as for writing.
 
 * **Stale scope.** A declared incarnation that is not the live one is refused
   with `dictionary_mismatch`: batches, nested and `for_each` bodies, stored
@@ -41,11 +42,22 @@ dictionary ops 60/61).
   the request ran, nothing was written or registered and the request left no
   lock. A client may therefore discard the dictionary, fetch it again and
   resend the same request once.
-* **Missing scope.** A request that sends field ids of a repository it does not
-  declare (any write, a filter, projection, ordering or `$query` field step, a
-  field-path DDL op) is refused with `invalid_request` before anything runs.
-  A request without field ids needs no scope. Application-schema migration
-  bodies are fenced by their canonical checksum instead.
+* **Missing scope of field ids.** A request that sends field ids of a repository
+  it does not declare (any write, a filter, projection, ordering or `$query`
+  field step, a field-path DDL op) is refused with `invalid_request` before
+  anything runs. Application-schema migration bodies are fenced by their
+  canonical checksum instead.
+* **Missing scope of a read.** A batch that reads, subscribes to, calls a stored
+  function on, or asks `changes_since`, `GetTableSchema` or `DescribeTable` of a
+  repository it does not declare is refused with `dictionary_mismatch` before
+  anything runs, `SELECT *` and `keys` subscriptions included. It applies to an
+  existing repository whose dictionary the caller may fetch (`Read` on the
+  repository): any other keeps its own refusal, so the fence tells nothing
+  about what exists.
+* **First contact.** A client that holds no dictionary of a repository takes the
+  one delivered at authorization (every login and reconnect delivers one per
+  readable repository) or fetches it with dictionary dump (op 60, no `Inc`),
+  which needs no scope. It does so before the read, or on the refusal.
 * **One dictionary per execution.** The request stays on the repository it was
   verified against; a drop or re-create that overlaps it never redirects it to
   the replacement. A batch that drops or renames a repository it also addresses

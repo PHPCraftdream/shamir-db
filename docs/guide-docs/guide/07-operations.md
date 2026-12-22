@@ -3910,7 +3910,7 @@ shamir-server shell --profile prod --secret-prompt -- changes main 0 --limit 100
 shamir-server shell --profile prod --secret-prompt -- wait main 42 --timeout-ms 5000
 ```
 
-`--page-size` читает один запрос через серверный курсор, не более 10 000 строк (`rows_truncated`). `data watch` подписывается на одну таблицу, собирает до `--events` изменений (не более 1000) за `--seconds` (не более 50) и отписывается; `--initial` сначала отдаёт имеющиеся записи. `changes` и `wait` работают с хранилищем базы профиля.
+`--page-size` читает один запрос через серверный курсор, не более 10 000 строк (`rows_truncated`). `data watch` подписывается на одну таблицу, собирает до `--events` изменений (не более 1000) за `--seconds` (не более 50) и отписывается; `--initial` сначала отдаёт имеющиеся записи. Если репозиторий удалён или заменён, наблюдение заканчивается сразу и в ответе есть `"ended": "dictionary_mismatch"`. `changes` и `wait` работают с хранилищем базы профиля.
 
 Интерактивная транзакция: `tx begin DB REPO [--isolation LEVEL]`, затем команды `data` той же базы идут внутри неё (`in_transaction: true`), затем `tx commit --yes` или `tx rollback --yes`. В пакетном режиме сессии нет, поэтому `tx` отвечает `interactive_only`; атомарный пакет там — `data apply` с `"transaction": true`. Неизвестный исход фиксации — код 7, отказ фиксации — `transaction_aborted` (5).
 

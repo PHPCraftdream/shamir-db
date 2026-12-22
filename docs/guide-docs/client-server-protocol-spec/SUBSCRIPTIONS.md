@@ -33,8 +33,9 @@ always announced by a `closed` push (best-effort).
 
 A repository that is dropped, renamed or re-created (a source, or the target of a
 reactive batch or call) ends the subscription: one `Event` carrying
-`ReactiveError{dictionary_mismatch}`, then `Closed`. A `Subscribe` with a stale
-scope is refused. See the fence in
+`ReactiveError{dictionary_mismatch}`, then `Closed`, in every delivery mode,
+`records` and `keys` included. A `Subscribe` declares the dictionary of every
+repository it uses; a missing or stale scope is refused. See the fence in
 [WIRE_BODY_CODEC.md](WIRE_BODY_CODEC.md#repository-dictionary-fence-normative).
 
 ### 1.1. Volatility contract (normative)

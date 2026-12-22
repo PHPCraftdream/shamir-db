@@ -41,6 +41,7 @@ use shamir_types::types::record_id::RecordId;
 
 use crate::byte_budget::ByteBudget;
 use crate::db_handler::config::{CursorLimitsCap, QueryLimitsCap};
+use crate::db_handler::declare_live_scopes;
 use crate::db_handler::handler::ShamirDbHandler;
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 use std::future::Future;
@@ -459,16 +460,18 @@ pub(super) fn error_pair_of(resp: DbResponse, context: &str) -> (String, String)
     }
 }
 
-pub(super) fn batch_read_req(table: &str) -> DbRequest {
+pub(super) async fn batch_read_req(handler: &ShamirDbHandler, table: &str) -> DbRequest {
     let mut batch = Batch::new();
     batch.id(1);
     batch
         .try_query("read", Query::with_repo("main", table))
         .expect("build batch read query");
+    let mut batch = batch.build();
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
-        batch: batch.build(),
+        batch,
     }
 }
 

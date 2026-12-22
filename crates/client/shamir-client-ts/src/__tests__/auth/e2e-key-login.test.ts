@@ -10,7 +10,16 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
 import type { ShamirClient } from '../../index.js';
-import { connectWithKey, connectLocalWithKey, reconnectLocal, Ed25519Keypair } from '../../index.js';
+import {
+  Batch,
+  Query,
+  connectWithKey,
+  connectLocalWithKey,
+  reconnect,
+  reconnectLocal,
+  write,
+  Ed25519Keypair,
+} from '../../index.js';
 import {
   SERVER_AVAILABLE,
   HOST,
@@ -18,6 +27,7 @@ import {
   ADMIN_PASSWORD,
   startMultiListenerServer,
   connectNativeAs,
+  setupDb,
 } from '../e2e-harness.js';
 import type { MultiServerHandle } from '../e2e-harness.js';
 import { FailureRecorder, withFailureDiagnostics } from '../connection/support/failure-diagnostics.js';
@@ -70,6 +80,43 @@ describe.skipIf(!SERVER_AVAILABLE)('e2e key login (requires release binary)', ()
   }
 
   const login = () => ({ username: ADMIN_USER, kid, credentialKey: key, trustedPin });
+
+  it('password login, key login and reconnect deliver dictionaries that name rows', async () => {
+    const tcp = { host: HOST, port: server!.tcpPort };
+    const password = () => connectNativeAs('tcp', tcp.host, tcp.port, server!.caPem, ADMIN_USER, ADMIN_PASSWORD);
+    const writer = await password();
+    const db = await setupDb(writer, 'delivered');
+    const add = (row: Record<string, string>) =>
+      writer.execute(db, Batch.create('w').add('w', write.insert('items', [row])).build());
+    await add({ id: 'first' });
+
+    /** Delivered at this authorization; `word` is written only afterwards. */
+    async function uses(client: ShamirClient, word: string): Promise<void> {
+      expect(client.dictionaries.fieldMap(db, 'main')?.getId('id')).toBeDefined();
+      expect(client.dictionaries.fieldMap(db, 'main')?.getId(word)).toBeUndefined();
+      await add({ id: word, [word]: word });
+      const reply = await client.execute(db, Batch.create('r').add('r', Query.from('items')).build());
+      expect(reply.results['r']!.records).toContainEqual(expect.objectContaining({ id: word, [word]: word }));
+      expect(client.dictionaries.fieldMap(db, 'main')?.getId(word)).toBeDefined();
+    }
+
+    const recorder = new FailureRecorder();
+    recorder.mark('dictionary delivery');
+    await withFailureDiagnostics(recorder, () => server!.logs(), async () => {
+      const first = await password();
+      await uses(first, 'by_password');
+
+      const keyed = await connectWithKey({ ...login(), ...tcp, transport: 'tcp', tls: { ca: server!.caPem } });
+      await uses(keyed, 'by_key');
+      await keyed.close();
+
+      const resumed = await reconnect({ ...tcp, transport: 'tcp', tls: { ca: server!.caPem }, ...first.reconnectState() });
+      await uses(resumed, 'by_reconnect');
+      await resumed.close();
+      await first.close();
+      await writer.close();
+    });
+  }, 60_000);
 
   it('over TCP+TLS', async () => {
     await serves(() => connectWithKey({

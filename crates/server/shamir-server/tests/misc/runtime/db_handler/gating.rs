@@ -166,6 +166,7 @@ async fn server_query_limits_cap_clamps_max_queries() {
     // max=2, not max=50.
     let mut b = Batch::new();
     b.id(3);
+    b.scopes([repo_scope(handler.db(), "prod", "main", &[]).await.1]);
     for alias in ["q1", "q2", "q3", "q4", "q5"] {
         b.try_query(alias, Query::from("items"))
             .expect("query registers");
@@ -237,6 +238,7 @@ async fn current_query_version_accepted() {
 
     let mut b = Batch::new();
     b.id(5);
+    b.scopes([repo_scope(handler.db(), "prod", "main", &[]).await.1]);
     b.try_query("all", Query::from("items"))
         .expect("query registers");
     let req = execute_built_with_version(

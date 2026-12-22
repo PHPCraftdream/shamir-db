@@ -7,6 +7,7 @@
 //!   per element of `over`, binding the current element to `bind_row`.
 //! - `query_entry` — single operation slot + `distinct_repos` /
 //!   `collect_required_access` helpers.
+//! - `scope` — the repositories a request must declare dictionaries of.
 //! - `batch_request` — top-level batch request DTO.
 //! - `batch_response` — top-level batch response DTO.
 //! - `transaction_info` — MVCC transaction metadata.
@@ -40,6 +41,7 @@ pub use ops::batch_op;
 pub use ops::depth_guard;
 pub use ops::for_each_op;
 pub use ops::query_entry;
+pub use ops::scope;
 pub use ops::sub_batch_op;
 pub use plan::batch_plan;
 pub use plan::edge_kind;
@@ -78,6 +80,7 @@ pub use planner::BatchPlanner;
 pub use query_entry::{collect_required_access, distinct_repos, QueryEntry, RequestMetadata};
 pub use reference::{QueryPath, QueryReference, ReferenceParseError};
 pub use result_encoding::ResultEncoding;
+pub use scope::{addressed_repos, field_id_repos, keyed_reply_repos};
 pub use sub_batch_op::SubBatchOp;
 pub use transaction_info::{TransactionAbortReason, TransactionInfo, TransactionStatus};
 pub use tree_visitor::{BatchTreeEntry, BatchTreeVisitor};

@@ -37,7 +37,7 @@ use shamir_query_types::read::receipts::{
     DescribeFunctionReceipt, DescribeFunctionState, DescribeTableReceipt,
     FunctionValidatorReceiptDto, TypedReplyDto,
 };
-use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
 use shamir_query_types::write::DVal;
 use tempfile::TempDir;
 use tokio::io::{split, AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
@@ -503,9 +503,10 @@ where
     }
 }
 
-fn read_req(table: &str) -> DbRequest {
+fn read_req(table: &str, scope: &ScopeTable) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
     b.id(1);
+    b.scopes([scope.clone()]);
     b.try_query("rd", shamir_query_builder::Query::from(table))
         .expect("query registers");
     DbRequest::Execute {
@@ -515,9 +516,10 @@ fn read_req(table: &str) -> DbRequest {
     }
 }
 
-fn describe_req(table: &str) -> DbRequest {
+fn describe_req(table: &str, scope: &ScopeTable) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
     b.id(2);
+    b.scopes([scope.clone()]);
     b.describe_table("dsc", shamir_query_builder::ddl::describe_table(table));
     DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
@@ -537,9 +539,10 @@ fn describe_function_req(name: &str) -> DbRequest {
     }
 }
 
-fn call_lang_fn_req(arg: i64) -> DbRequest {
+fn call_lang_fn_req(arg: i64, scope: &ScopeTable) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
     b.id(4);
+    b.scopes([scope.clone()]);
     b.call(
         "fn_call",
         "ref_lang_fn",
@@ -592,7 +595,7 @@ fn typed_reply<'a>(resp: &'a shamir_db::query::BatchResponse, alias: &str) -> &'
     reply.as_ref()
 }
 
-fn dictionary_fields(resp: &shamir_db::query::BatchResponse) -> (FieldId, FieldId) {
+fn dictionary_fields(resp: &shamir_db::query::BatchResponse) -> (FieldId, FieldId, ScopeTable) {
     let TypedReplyDto::DictionaryReceipt(DictionaryReceipt::Dump(dump)) =
         typed_reply(resp, "dictionary dump")
     else {
@@ -607,7 +610,11 @@ fn dictionary_fields(resp: &shamir_db::query::BatchResponse) -> (FieldId, FieldI
             .unwrap_or_else(|| panic!("dictionary missing field {name}"));
         FieldId::new(id).expect("dictionary field id is nonzero")
     };
-    (resolve("k"), resolve("n"))
+    let scope = ScopeTable {
+        repo: "main".to_owned(),
+        incarnation: dump.incarnation.to_vec(),
+    };
+    (resolve("k"), resolve("n"), scope)
 }
 
 fn rows_of(
@@ -680,25 +687,28 @@ async fn open_and_observe(data_dir: &TempDir) -> SemanticView {
     let addr = handle.first_tls_exporter_addr().expect("bound addr");
     guard.mark("server started");
 
-    let field_ids: Option<(FieldId, FieldId)>;
+    let field_ids: Option<(FieldId, FieldId, ScopeTable)>;
     // Admin: rows, schema, indexes, functions, rights tree.
     {
         guard.mark("admin login");
         let (mut r, mut w, sid) = login(addr, "admin", FIXTURE_ADMIN_PASSWORD).await;
         guard.mark("admin logged in");
         let resp = execute(dictionary_req(), sid, 1, &mut w, &mut r).await;
-        let (k_id, n_id) = dictionary_fields(&resp);
-        field_ids = Some((k_id, n_id));
-        let resp = execute(read_req("ref_schema_basic"), sid, 2, &mut w, &mut r).await;
+        let (k_id, n_id, scope) = dictionary_fields(&resp);
+        field_ids = Some((k_id, n_id, scope.clone()));
+        let resp = execute(read_req("ref_schema_basic", &scope), sid, 2, &mut w, &mut r).await;
         view.basic_rows = rows_of(&resp, "rd", k_id, n_id);
-        let resp = execute(read_req("ref_schema_versioned"), sid, 3, &mut w, &mut r).await;
+        let request = read_req("ref_schema_versioned", &scope);
+        let resp = execute(request, sid, 3, &mut w, &mut r).await;
         view.versioned_rows = rows_of(&resp, "rd", k_id, n_id);
-        let resp = execute(describe_req("ref_schema_basic"), sid, 4, &mut w, &mut r).await;
+        let request = describe_req("ref_schema_basic", &scope);
+        let resp = execute(request, sid, 4, &mut w, &mut r).await;
         let desc = describe_table(&resp, "dsc");
         view.basic_schema_version =
             i64::try_from(desc.schema_version).expect("basic schema_version fits i64");
         view.index_names = index_names_of(&desc);
-        let resp = execute(describe_req("ref_schema_versioned"), sid, 5, &mut w, &mut r).await;
+        let request = describe_req("ref_schema_versioned", &scope);
+        let resp = execute(request, sid, 5, &mut w, &mut r).await;
         let desc = describe_table(&resp, "dsc");
         view.versioned_schema_version =
             i64::try_from(desc.schema_version).expect("versioned schema_version fits i64");
@@ -706,7 +716,7 @@ async fn open_and_observe(data_dir: &TempDir) -> SemanticView {
         let desc = describe_function(&resp, "dfn");
         view.wasm_fn_loaded = matches!(desc.state, DescribeFunctionState::Loaded);
         view.wasm_fn_lang = Some(desc.lang);
-        let resp = execute(call_lang_fn_req(41), sid, 7, &mut w, &mut r).await;
+        let resp = execute(call_lang_fn_req(41, &scope), sid, 7, &mut w, &mut r).await;
         view.lang_fn_answer = resp
             .results
             .get(&OpSlot(0))
@@ -736,8 +746,8 @@ async fn open_and_observe(data_dir: &TempDir) -> SemanticView {
         guard.mark("ref_user login");
         let (mut r, mut w, sid) = login(addr, "ref_user", FIXTURE_REF_USER_PASSWORD).await;
         guard.mark("ref_user logged in");
-        let (k_id, n_id) = field_ids.expect("admin dictionary dump ran first");
-        let resp = execute(read_req("ref_schema_basic"), sid, 1, &mut w, &mut r).await;
+        let (k_id, n_id, scope) = field_ids.expect("admin dictionary dump ran first");
+        let resp = execute(read_req("ref_schema_basic", &scope), sid, 1, &mut w, &mut r).await;
         view.ref_user_rows_ok = rows_of(&resp, "rd", k_id, n_id) == view.basic_rows;
         let _ = w.shutdown().await;
         let mut drain = [0u8; 1];

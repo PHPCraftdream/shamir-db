@@ -71,6 +71,7 @@ impl Client {
             let naming = Arc::new(ReadNaming {
                 plan: SlotPlan::read(&query, &declared)?,
                 absent,
+                pinned: vec![(repo.clone(), incarnation)],
             });
             let request = create_cursor(db, query, page_size, &repo, incarnation);
             match self.roundtrip(&request).await {
@@ -124,6 +125,7 @@ impl Client {
                             repo: repo.to_owned(),
                         },
                         absent: Absent::default(),
+                        pinned: vec![(repo.to_owned(), incarnation)],
                     };
                     let page = QueryResult::records_only(vec![record]);
                     let mut page = self.name_page(db, &naming, &page).await?;

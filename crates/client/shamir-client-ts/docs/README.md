@@ -1155,6 +1155,15 @@ that owns the transport. The transport receives a numeric `BatchRequest` and
 resolves a numeric `DbResponse`; field dictionaries are learned through it on
 demand (ops 60/61).
 
+Every read and subscription declares its repository's dictionary: replies are
+keyed by field ids, and the server refuses a missing or replaced dictionary with
+`dictionary_mismatch` before anything runs. `ShamirClient` and the executor
+declare the dictionaries they hold (those delivered at login and reconnect),
+fetch a missing or replaced one and send the request once more; a scope table
+you wrote into `batch.scopes` yourself is left as it is. A host that received
+dictionaries at authorization seeds the executor with them
+(`decodeDictionarySnapshots`, `DictionaryCache`).
+
 ```ts
 import { createNumericExecutor } from '@shamir/client/numeric';
 

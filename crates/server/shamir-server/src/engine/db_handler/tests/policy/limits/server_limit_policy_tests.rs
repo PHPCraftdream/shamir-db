@@ -18,6 +18,7 @@ use shamir_query_types::wire::WireFaultCode;
 
 use crate::config::QueryLimitsConfig;
 use crate::db_handler::config::QueryLimitsCap;
+use crate::db_handler::declare_live_scopes;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
@@ -104,7 +105,8 @@ fn repeated() -> BatchRequest {
     batch.build()
 }
 
-async fn run(handler: &ShamirDbHandler, request: BatchRequest, tx: bool) -> DbResponse {
+async fn run(handler: &ShamirDbHandler, mut request: BatchRequest, tx: bool) -> DbResponse {
+    declare_live_scopes(handler.db(), "app", &mut request).await;
     let session = session();
     if tx {
         let opened = handler

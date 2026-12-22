@@ -74,15 +74,21 @@ const loadSdk = peerImport(() => import('@shamir/client'));
 
 /**
  * One executor, and so one dictionary cache, per client instance.
- * `transportOf(client)` gives the native calls it sends through.
+ * `transportOf(client)` gives the native calls it sends through;
+ * `deliveredOf(client)` the dictionaries its authorization delivered, which
+ * seed the cache.
  */
-function executorCache(transportOf) {
+function executorCache(transportOf, deliveredOf = () => undefined) {
   const executors = new WeakMap();
   return (client) => {
     let executor = executors.get(client);
     if (executor === undefined) {
-      executor = loadNumeric()
-        .then(({ createNumericExecutor }) => createNumericExecutor(transportOf(client)));
+      executor = loadNumeric().then(({ createNumericExecutor, DictionaryCache, decodeDictionarySnapshots }) => {
+        const cache = new DictionaryCache();
+        const delivered = deliveredOf(client);
+        if (delivered !== undefined) cache.applySnapshots(decodeDictionarySnapshots(delivered));
+        return createNumericExecutor(transportOf(client), cache);
+      });
       executors.set(client, executor);
       executor.catch(() => executors.delete(client));
     }

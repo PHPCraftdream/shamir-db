@@ -23,6 +23,7 @@ mod receipts;
 #[cfg(test)]
 mod refs;
 mod retire;
+pub(crate) mod scoping;
 
 pub(crate) use client_ops::Fenced;
 pub(crate) use retire::retired_dictionaries;

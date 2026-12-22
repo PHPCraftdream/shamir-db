@@ -6,7 +6,7 @@
 //! 0x02, `Origin` required), key login included. `ops/`: interactive
 //! transactions, superuser and HMAC-signed operations, logout and kick,
 //! revocations, the nesting limits, database REST, access settings carried by a
-//! logical export, and data replies (`ops/data/`: computed numbers, user
+//! logical export, and data replies (`ops/data/`: computed numbers, dictionary delivery, user
 //! dictionary, write refusals).
 
 mod browser;

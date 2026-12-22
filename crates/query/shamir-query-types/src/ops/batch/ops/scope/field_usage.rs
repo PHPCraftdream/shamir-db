@@ -1,11 +1,11 @@
 //! Field-id usage of one operation's expression trees. Iterative: the trees
 //! are caller-shaped and not yet depth-checked here.
 
-use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::{
+use crate::filter::{Filter, FilterValue};
+use crate::read::{
     AggregateField, FieldTarget, NavStep, OpSlot, Pagination, ReadQuery, SelectExpr, SelectItem,
 };
-use shamir_query_types::write::DVal;
+use crate::write::DVal;
 
 enum Node<'a> {
     Filter(&'a Filter),

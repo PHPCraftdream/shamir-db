@@ -10,7 +10,7 @@ use super::batch::{NamedBatch, NamedReply, ReplyNames};
 use super::learn::{analyze, HISTORY_NAMES};
 use super::scopes::{NameScopes, NamedBuildError};
 use crate::error::ClientError;
-use crate::interner_cache::naming::{Absent, NamePlan};
+use crate::interner_cache::naming::{pins_of, Absent, NamePlan};
 use crate::Client;
 
 impl Client {
@@ -42,10 +42,10 @@ impl Client {
         loop {
             let NamedBatch {
                 request,
-                names,
+                mut names,
                 handles,
             } = self.prepare_named(db, &build).await?;
-            match self.execute_with_grants(db, request).await {
+            match self.execute_declared(db, request).await {
                 Err(error) => {
                     let code = match &error {
                         ClientError::Db { code, .. } => code.as_str(),
@@ -59,7 +59,8 @@ impl Client {
                         return Err(error);
                     }
                 }
-                Ok((response, grants)) => {
+                Ok((response, grants, scopes)) => {
+                    names.pinned = pins_of(&scopes);
                     let mismatch = response
                         .transaction
                         .as_ref()
@@ -191,8 +192,9 @@ impl Client {
         batch: BatchRequest,
     ) -> Result<BatchResponse, ClientError> {
         let plan = NamePlan::of(&batch, &[])?;
-        let names = self.reply_names(db, &batch, plan, Absent::default())?;
-        let response = self.execute(db, batch).await?;
+        let mut names = self.reply_names(db, &batch, plan, Absent::default())?;
+        let (response, _, scopes) = self.execute_declared(db, batch).await?;
+        names.pinned = pins_of(&scopes);
         self.name_reply(&names, response).await
     }
 
@@ -210,6 +212,7 @@ impl Client {
             db: db.to_owned(),
             repos: repos.into_iter().collect(),
             scope_repos: request.scopes.iter().map(|t| t.repo.clone()).collect(),
+            pinned: pins_of(&request.scopes),
             absent,
             plan,
         };
@@ -229,6 +232,7 @@ impl Client {
                 &names.repos,
                 &names.scope_repos,
                 &names.absent,
+                &names.pinned,
                 |naming| naming.results(&names.plan, &response.results),
             )
             .await?;

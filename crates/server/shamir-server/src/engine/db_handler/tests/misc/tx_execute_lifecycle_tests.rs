@@ -25,6 +25,7 @@ use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 use crate::db_handler::config::QueryLimitsCap;
+use crate::db_handler::declare_live_scopes;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::tx_registry::{InteractiveTx, TxRegistryError};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
@@ -119,8 +120,9 @@ async fn execute(
     handler: &ShamirDbHandler,
     session: &Session,
     handle: u64,
-    batch: BatchRequest,
+    mut batch: BatchRequest,
 ) -> DbResponse {
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     handler
         .tx_execute(session, CURRENT_QUERY_LANG_VERSION, "app", handle, batch)
         .await
@@ -751,14 +753,10 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
                 .get_owned(handle, &session.session_id)
                 .is_ok());
         }
+        let mut fresh = read("items");
+        declare_live_scopes(handler.db(), "app", &mut fresh).await;
         match handler
-            .execute(
-                &session,
-                CURRENT_QUERY_LANG_VERSION,
-                "app",
-                read("items"),
-                &conn,
-            )
+            .execute(&session, CURRENT_QUERY_LANG_VERSION, "app", fresh, &conn)
             .await
         {
             DbResponse::Batch { response } => {

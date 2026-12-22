@@ -16,6 +16,21 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Reads and subscriptions declare their dictionary (breaking)
+- Replies and pushes are keyed by field ids, so the server now refuses with
+  `dictionary_mismatch`, before anything runs, a batch that reads, subscribes,
+  calls a function, or asks `changes_since` / `GetTableSchema` / `DescribeTable`
+  of a repository without declaring its dictionary in the scope table. It
+  applies to repositories whose dictionary the caller may fetch.
+- The Rust, TypeScript, Node and shell clients declare the dictionaries
+  delivered at login and reconnect, fetch a missing or replaced one and send the
+  request once more. A client written against the wire must do the same.
+- Fixed: ids of a replaced repository are no longer named by the new
+  repository's dictionary; `Client::resolve_field` and `field_name` see the
+  dictionaries delivered at login; the Node package uses them too; the
+  TypeScript client learns a name another writer registered without write
+  access; `shamir-server shell data watch` reports why a watch ended.
+
 ### P1 query-types remediation
 - `InsertedRecord::get_value_owned("_id")` now also finds a decoded `_id`
   (previously `None` for every deserialized record).

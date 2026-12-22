@@ -14,6 +14,9 @@ use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk};
 use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
+use shamir_query_types::admin::DictionaryReceipt;
+use shamir_query_types::read::receipts::TypedReplyDto;
+use shamir_query_types::read::{OpSlot, QueryRecord, ScopeTable};
 
 use shamir_scram_test_support::{decode_auth_ok, Activation, Binding, HeldSession};
 
@@ -773,3 +776,43 @@ pub(crate) async fn cleanup(
 // --------------------------------------------------------------------------
 // Tests
 // --------------------------------------------------------------------------
+
+/// The live dictionary of `db_name`'s `main` repo, fetched by `sid`.
+pub(crate) async fn main_scope<R, W>(
+    db_name: &str,
+    sid: HeldSession,
+    next_rid: &mut u32,
+    w: &mut W,
+    r: &mut R,
+) -> ScopeTable
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let resp = roundtrip(&interner_dump_only_req(db_name), sid, next_rid, w, r).await;
+    let DbResponse::Batch { response } = resp else {
+        panic!("dictionary dump: {resp:?}");
+    };
+    let record = response
+        .results
+        .get(&OpSlot(0))
+        .and_then(|result| result.records.first());
+    let Some(QueryRecord::TypedReply(reply)) = record else {
+        panic!("dictionary dump record: {record:?}");
+    };
+    let TypedReplyDto::DictionaryReceipt(DictionaryReceipt::Dump(dump)) = reply.as_ref() else {
+        panic!("dictionary dump receipt: {reply:?}");
+    };
+    ScopeTable {
+        repo: "main".into(),
+        incarnation: dump.incarnation.to_vec(),
+    }
+}
+
+/// `req` declaring `scope`, as clients send a read.
+pub(crate) fn declared(mut req: DbRequest, scope: &ScopeTable) -> DbRequest {
+    if let DbRequest::Execute { batch, .. } = &mut req {
+        batch.scopes = vec![scope.clone()];
+    }
+    req
+}

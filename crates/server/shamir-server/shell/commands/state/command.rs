@@ -281,7 +281,12 @@ impl StateCommand {
                 let record = match scope {
                     Some(scope) => {
                         let incarnation = parse_scope_hex(scope)?;
-                        client.get_record(db, repo, table, id, incarnation).await?
+                        // Fetched before the read: names fetched after it
+                        // could belong to another dictionary.
+                        let dictionary = client.dump_repo(db, repo).await;
+                        let record = client.get_record(db, repo, table, id, incarnation).await?;
+                        dictionary?;
+                        record
                     }
                     None => client
                         .sdk()
@@ -292,7 +297,7 @@ impl StateCommand {
                 let payload = match record {
                     QueryRecord::Direct(qv) => value(&qv)?,
                     QueryRecord::Full(dval, _) => {
-                        client.dump_repo(db, repo).await?;
+                        client.refresh_repo(db, repo).await?;
                         let qv = dval_to_named(client, db, repo, &dval)?;
                         value(&qv)?
                     }

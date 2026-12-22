@@ -30,6 +30,7 @@ use crate::byte_budget::{
     run_with_guard_slot, take_stashed_guard, take_stashed_serialized_response, ByteBudget,
 };
 use crate::db_handler::config::QueryLimitsCap;
+use crate::db_handler::declare_live_scopes;
 use crate::db_handler::handler::ShamirDbHandler;
 use crate::ports::DirectoryPorts;
 use crate::user_directory::{FjallUserDirectory, ScramDerivationGate};
@@ -211,7 +212,8 @@ async fn seeded_handler(result_cap: usize) -> ShamirDbHandler {
 
 /// Dispatch one `Execute` request over the real wire entry point
 /// (`RequestHandler::handle`) and decode the reply it would write.
-async fn dispatch(handler: &ShamirDbHandler, batch: BatchRequest) -> DbResponse {
+async fn dispatch(handler: &ShamirDbHandler, mut batch: BatchRequest) -> DbResponse {
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     let req = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
@@ -235,8 +237,9 @@ async fn dispatch(handler: &ShamirDbHandler, batch: BatchRequest) -> DbResponse 
 /// to the simulated writer instead of dropping it at scope exit.
 async fn dispatch_with_guard(
     handler: &ShamirDbHandler,
-    batch: BatchRequest,
+    mut batch: BatchRequest,
 ) -> (DbResponse, Vec<u8>, crate::byte_budget::ByteBudgetGuard) {
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     let req = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
@@ -512,7 +515,8 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
     batch
         .try_query("missing", Query::from("absent_table"))
         .expect("query registers");
-    let batch = batch.build();
+    let mut batch = batch.build();
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
 

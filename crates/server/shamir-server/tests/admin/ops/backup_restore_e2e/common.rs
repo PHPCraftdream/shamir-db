@@ -480,8 +480,13 @@ where
     };
     roundtrip(&req, sid, rid, w, r).await
 }
-pub(crate) fn read_req(table: &str) -> DbRequest {
+pub(crate) fn read_req(table: &str, dicts: &[RepoDictionarySnapshot]) -> DbRequest {
+    let (_, incarnation) = fixture_dictionary(dicts);
     let mut b = shamir_query_builder::batch::Batch::new();
+    b.scopes([ScopeTable {
+        repo: FIXTURE_REPO.into(),
+        incarnation: incarnation.to_vec(),
+    }]);
     b.try_query("rd", shamir_query_builder::Query::from(table))
         .expect("query registers");
     DbRequest::Execute {

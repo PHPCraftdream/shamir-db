@@ -1,6 +1,7 @@
 //! Live subscription legs over the NATIVE transports, numeric-only server contract.
 //! The numeric raw lifecycle verifies typed grant bytes/reader behavior and public projection, while named request attempts are refused.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use shamir_client::builder::batch::subscribe::Subscribe;
@@ -52,10 +53,12 @@ fn numeric_body(db: &str, batch: &BatchRequest) -> Vec<u8> {
     wire_encode(&execute_request(db, batch)).expect("numeric request body encode")
 }
 
-/// A batch with one subscribe op on the fixture's `items` table.
-fn subscribe_batch(alias: &str, initial: bool) -> BatchRequest {
+/// A batch with one subscribe op on the fixture's `items` table, declaring
+/// the dictionary of `dict`.
+fn subscribe_batch(alias: &str, initial: bool, dict: &Rc<dyn FieldResolver>) -> BatchRequest {
     let mut batch = Batch::new();
     batch.id(1);
+    batch.scopes(dict.scope_tables());
     let mut sub = Subscribe::table(TableRef::with_repo("main", "items"));
     if initial {
         sub = sub.with_initial();
@@ -132,7 +135,7 @@ async fn raw_numeric_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
     .expect("setup timeout");
     guard.mark("db and seed row ready");
 
-    let sub_request = subscribe_batch("sub", true);
+    let sub_request = subscribe_batch("sub", true, &dict);
     let live_row = insert_batch("live-row", &dict);
     let post_row = insert_batch("post-unsub-row", &dict);
     let unsub = |sub_id: u64| unsubscribe_batch("uns", sub_id);
@@ -285,7 +288,7 @@ async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
     // exposed in the alias's value slot as its named map projection.
     let resp = tokio::time::timeout(
         AWAIT,
-        client.execute("sub_public", subscribe_batch("sub", true)),
+        client.execute("sub_public", subscribe_batch("sub", true, &dict)),
     )
     .await
     .expect("subscribe timeout")
@@ -463,7 +466,7 @@ async fn raw_numeric_subscribe_receives_typed_grant() {
     guard.mark("boot done");
     let plain = matrix.plain;
 
-    tokio::time::timeout(AWAIT, async {
+    let dict = tokio::time::timeout(AWAIT, async {
         let client = Client::connect_plain(options(plain))
             .await
             .expect("named setup client");
@@ -474,12 +477,13 @@ async fn raw_numeric_subscribe_receives_typed_grant() {
             .await
             .expect("seed snapshot row");
         client.close().await;
+        dict
     })
     .await
     .expect("setup timeout");
     guard.mark("db and seed row ready");
 
-    let sub_request = subscribe_batch("sub", true);
+    let sub_request = subscribe_batch("sub", true, &dict);
     let run = tokio::task::spawn_blocking(move || {
         let mut raw = RawNative::connect_plain(plain).expect("raw plain connect");
         let mut stash: Stash = Vec::new();
@@ -507,8 +511,9 @@ async fn numeric_public_client_accepts_typed_grant_and_projects_it() {
         .await
         .expect("numeric client");
     create_db_and_items(&client, "typed_grant").await;
+    let dict = repo_field_dict(&client, "typed_grant", "main", &["k"]).await;
     let response = client
-        .execute("typed_grant", subscribe_batch("sub", false))
+        .execute("typed_grant", subscribe_batch("sub", false, &dict))
         .await
         .expect("typed numeric grant accepted");
     assert!(grant_sub_from_value(&response) > 0);
@@ -568,7 +573,7 @@ async fn raw_mixed_named_and_numeric_profiles_stay_immutable() {
     let mix_dict = repo_field_dict(&mix_dict_client, "mix_native", "main", &["k", "marker"]).await;
     mix_dict_client.close().await;
 
-    let sub_request = subscribe_batch("sub", false);
+    let sub_request = subscribe_batch("sub", false, &mix_dict);
     let first_row = insert_batch("m1", &mix_dict);
     let second_row = insert_batch("m2", &mix_dict);
     let marker_id = mix_dict.field("marker").expect("marker interned");

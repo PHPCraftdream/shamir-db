@@ -11,7 +11,7 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
 
-use super::common::{decode, encode, execute_built, make_db_with_table, user_session};
+use super::common::{decode, encode, execute_built, make_db_with_table, repo_scope, user_session};
 
 // --------------------------------------------------------------------------
 // Health + protocol-level errors
@@ -115,6 +115,7 @@ async fn batch_response_echoes_request_id() {
     const CORRELATION_ID: u64 = 4242;
     let mut b = Batch::new();
     b.id(CORRELATION_ID);
+    b.scopes([repo_scope(handler.db(), "prod", "main", &[]).await.1]);
     b.try_query("all", Query::from("items"))
         .expect("query registers");
     let req = execute_built("prod", b.build());

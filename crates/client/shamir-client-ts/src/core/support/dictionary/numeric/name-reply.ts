@@ -51,14 +51,34 @@ export class ReplyNamer {
     private readonly cache: DictionaryCache,
     /** One op-60 dump of a repo of `db`, applied to the cache. */
     private readonly refresh: (repo: string) => Promise<void>,
+    /**
+     * Repo -> incarnation the ids belong to: what the request declared, else
+     * the first one that named an id. Shared by the pushes of a subscription.
+     */
+    private readonly pinned: Map<string, Uint8Array> = new Map(),
   ) {}
+
+  /** Another dictionary must never name these ids. */
+  private holdPin(repo: string): void {
+    const cached = this.cache.incarnationOf(this.db, repo);
+    if (cached === undefined) return;
+    const pinned = this.pinned.get(repo);
+    if (pinned === undefined) {
+      this.pinned.set(repo, cached);
+    } else if (pinned.some((byte, i) => byte !== cached[i])) {
+      throw new ShamirDbError('decode',
+        `repo ${this.db}.${repo} was replaced; the reply belongs to the replaced dictionary`);
+    }
+  }
 
   /** The spelling of one field id; one op-60 refresh, then fail closed. */
   private async name(repo: string, id: bigint): Promise<string> {
+    this.holdPin(repo);
     let name = this.cache.fieldMap(this.db, repo)?.getName(id);
     if (name === undefined && !this.refreshed.has(repo)) {
       this.refreshed.add(repo);
       await this.refresh(repo);
+      this.holdPin(repo);
       name = this.cache.fieldMap(this.db, repo)?.getName(id);
     }
     if (name === undefined) {

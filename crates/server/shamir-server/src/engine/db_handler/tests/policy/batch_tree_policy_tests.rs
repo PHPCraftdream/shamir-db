@@ -26,6 +26,7 @@ use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::ScopeTable;
 
 use crate::db_handler::config::NodeMode;
+use crate::db_handler::declare_live_scopes;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
@@ -156,7 +157,12 @@ where
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
-async fn execute(handler: &ShamirDbHandler, session: &Session, batch: BatchRequest) -> DbResponse {
+async fn execute(
+    handler: &ShamirDbHandler,
+    session: &Session,
+    mut batch: BatchRequest,
+) -> DbResponse {
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     handler
         .execute(
             session,

@@ -12,3 +12,5 @@ pub(crate) use operator::{backup_handlers, visibility_handlers};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::live_scopes::declare_live_scopes;

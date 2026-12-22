@@ -72,6 +72,27 @@ export function planBatch(batch: unknown): BatchPlan {
   return out;
 }
 
+const KEYED_OPS: ReadonlySet<string> = new Set([
+  'from', 'insert_into', 'update', 'set', 'delete_from', 'call', 'changes_since', 'get_table_schema', 'describe_table',
+]);
+
+/**
+ * Repos whose data a batch reads, writes or subscribes to: the replies and
+ * pushes are keyed by their field ids, so the request declares their
+ * dictionaries.
+ */
+export function keyedReplyRepos(plan: BatchPlan, out = new Set<string>()): Set<string> {
+  for (const alias of plan.values()) {
+    if (KEYED_OPS.has(alias.op)) out.add(alias.repo);
+    if (alias.body) keyedReplyRepos(alias.body, out);
+    if (alias.op !== 'subscribe') continue;
+    const push = planSubscribe(alias.request);
+    for (const repo of push.repos) out.add(repo);
+    if (push.reactive) keyedReplyRepos(planBatch(push.reactive), out);
+  }
+  return out;
+}
+
 /** What the pushes of one subscribe op are named with. */
 export interface PushPlan {
   /** Repo of each source, by source ordinal. */
