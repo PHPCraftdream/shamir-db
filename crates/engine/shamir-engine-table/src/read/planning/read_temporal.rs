@@ -435,7 +435,7 @@ impl TableManager {
                         };
                         let stored =
                             stored_order.map(|items| stored_order_keys_from_bytes(&bytes, items));
-                        heap.push_stored(qv, keep_ids.then_some(id), stored);
+                        heap.push_stored(qv, Some(id), stored);
                     } else {
                         matched.push((id, bytes));
                     }

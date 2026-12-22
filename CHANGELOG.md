@@ -25,6 +25,14 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: a serializable range read missed a concurrent insert of a number of
   the other type.
 - Fixed: `ORDER BY` a field that `select` omits did not sort.
+- Changed: rows with equal sort values, and rows without a value, come by record
+  id in the direction of the last `ORDER BY` item on every read path (see the
+  `ORDER BY` section of the guide). A descending `LIMIT` page and the keyset
+  page after it could lose a tied row.
+- Changed: a large integer and a float are compared exactly by filters and
+  `ORDER BY`, as the sorted index does; they could be equal after rounding.
+- Fixed: `RENAME INDEX` onto the name of a dropped index, and `doctor` repair,
+  kept a claim that every row holds a value.
 - Fixed: `DISTINCT` was ignored by a range read over a sorted index.
 - Changed: `min` and `max` ignore nulls and absent fields, also per group; the
   answer is null only if no row has a value. It depended on the row order.

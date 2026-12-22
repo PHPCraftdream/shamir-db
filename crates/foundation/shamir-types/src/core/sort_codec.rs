@@ -258,22 +258,8 @@ fn big_bound(bound: &[u8]) -> Option<Number> {
     Some(Number::Int(i128::try_from(&n).unwrap_or(saturated)))
 }
 
-/// Smallest unsigned-tag integer whose `f64` satisfies the monotone `past`.
-fn first_big(past: impl Fn(f64) -> bool) -> Option<u64> {
-    let (mut low, mut high) = (FIRST_BIG, u64::MAX);
-    if !past(high as f64) {
-        return None;
-    }
-    while low < high {
-        let mid = low + (high - low) / 2;
-        if past(mid as f64) {
-            high = mid;
-        } else {
-            low = mid + 1;
-        }
-    }
-    Some(low)
-}
+/// `2^64`, the first float past every stored integer.
+const PAST_U64: f64 = 18_446_744_073_709_551_616.0;
 
 fn unsigned_key(v: u64) -> Vec<u8> {
     let mut key = Vec::with_capacity(9);
@@ -306,13 +292,19 @@ fn class_bound(tag: u8, bound: &[u8], lower: bool) -> Option<Vec<u8>> {
                 Ok(_) => lower.then(whole),
                 Err(_) => ((n < 0) == lower).then(whole),
             },
-            // A stored big integer compares with a float through `f64`.
-            Number::Float(f) if lower => first_big(|x| x >= f).map(unsigned_key),
-            Number::Float(f) => match first_big(|x| x > f) {
-                None => Some(whole()),
-                Some(FIRST_BIG) => None,
-                Some(past) => Some(unsigned_key(past - 1)),
-            },
+            // `as` saturates a negative float to 0.
+            Number::Float(f) if lower => {
+                let first = f.ceil();
+                (first < PAST_U64).then(|| unsigned_key((first as u64).max(FIRST_BIG)))
+            }
+            Number::Float(f) => {
+                let last = f.floor();
+                if last >= PAST_U64 {
+                    Some(whole())
+                } else {
+                    (last >= FIRST_BIG as f64).then(|| unsigned_key(last as u64))
+                }
+            }
         },
         TAG_F64 => {
             let mut f = match number(bound)? {

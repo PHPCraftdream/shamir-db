@@ -729,6 +729,16 @@ impl TableManager {
                 }
             }
         }
+        // The rebuilt postings are current: move the as-of gate and the row
+        // proof here, as CREATE does.
+        let rebuilt_at = self
+            .mvcc_store_ref()
+            .map_or(0, |mvcc| mvcc.current_committed_version());
+        for def in sorted_defs.iter() {
+            self.sorted_indexes()
+                .mark_ready_at(def.name_interned, rebuilt_at)
+                .await?;
+        }
         // Metrics: the sorted replay is one shared pass over the table; each
         // recreated definition gets one rebuild observation with that pass's
         // duration.

@@ -9,7 +9,7 @@ use shamir_query_types::read::{FieldId, FieldTarget, IdPath, NavStep, RefStep};
 use shamir_types::codecs::interned::query_value_to_inner_with;
 use shamir_types::codecs::CodecError;
 use shamir_types::core::interner::{Interner, InternerKey};
-use shamir_types::record_view::RecordRef;
+use shamir_types::record_view::{cmp_big_f64, RecordRef};
 use shamir_types::types::numeric_key::numeric_eq_values;
 use shamir_types::types::value::{InnerValue, QueryValue, Value};
 use smallvec::SmallVec;
@@ -186,17 +186,9 @@ where
         // replaces) — compare exactly via `BigInt::cmp`, no approximation.
         (Value::Int(a), Value::Big(b)) => Some(BigInt::from(*a).cmp(b)),
         (Value::Big(a), Value::Int(b)) => Some(a.cmp(&BigInt::from(*b))),
-        // Big<->F64 / F64<->Dec: DELIBERATE, accepted approximation (S3
-        // contract, RV-FUNCLIB-5FA455F7) — the lossy `F64` <-> `Dec`/`Big`
-        // comparison is for ORDERING ONLY. It is inherent to the imprecise
-        // IEEE-754 `F64` column (not a comparison-code bug) and must never
-        // drive EQUALITY semantics: DISTINCT, GROUP BY and FK matching use
-        // the exact-only shared canonical numeric key
-        // (`shamir_types::types::numeric_key`), where a non-integral `F64`
-        // equals no `Dec`/`Big` at all. Do not "fix" this arm to exact —
-        // and do not reuse it for equality, either.
-        (Value::F64(a), Value::Big(b)) => a.partial_cmp(&lossy_f64(b)),
-        (Value::Big(a), Value::F64(b)) => lossy_f64(a).partial_cmp(b),
+        // Big<->F64: exact, the order the sorted index and ORDER BY use.
+        (Value::F64(a), Value::Big(b)) => cmp_big_f64(b, *a).map(Ordering::reverse),
+        (Value::Big(a), Value::F64(b)) => cmp_big_f64(a, *b),
         // Big<->Dec: CR-C5 (#780), SHOULD-fix. Both sides are exact types
         // (arbitrary-precision integer vs 96-bit fixed-point) — compare via
         // cross-multiplication in `BigInt` space (see `cmp_big_dec`), never

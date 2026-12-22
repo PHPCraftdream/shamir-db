@@ -498,7 +498,8 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 - **Orders with no defined answer.** A scan treats a number against a text or a
   boolean, and arrays, objects and `NaN` against anything, as equal, so `ORDER
   BY`, `min` and `max` over such mixtures depend on row order, and an index may
-  order them differently.
+  order them differently. A decimal compares with a float through `f64` (a record
+  holds a decimal as text, so only computed values meet this).
 - **`ORDER BY` a nested field of a grouped query does not sort.** A grouped row
   holds the field under its last name only.
 - **Some as-of keyset reads still ignore the key.** With `DISTINCT`, `GROUP BY`,

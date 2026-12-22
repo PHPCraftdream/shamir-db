@@ -144,7 +144,9 @@ impl TableManager {
             && !has_group_by
             && !has_agg
             && !query.select.distinct;
-        let mut id_acc: Vec<RecordId> = if keep_ids {
+        // ORDER BY breaks ties by record id, also when no id goes out.
+        let collect_ids = keep_ids || (query.order_by.is_some() && !needs_raw);
+        let mut id_acc: Vec<RecordId> = if collect_ids {
             Vec::with_capacity(16)
         } else {
             Vec::new()
@@ -260,7 +262,7 @@ impl TableManager {
                                 }
                                 let stored =
                                     stored_order.map(|items| stored_order_keys(&view, items));
-                                heap.push_stored(qv, keep_ids.then_some(id), stored);
+                                heap.push_stored(qv, Some(id), stored);
                             } else if needs_raw {
                                 // S4: push raw bytes; the aggregate pipeline
                                 // builds a RecordView per row. No InnerValue
@@ -293,7 +295,7 @@ impl TableManager {
                                 if let Some(items) = stored_order {
                                     stored_acc.push(stored_order_keys(&view, items));
                                 }
-                                if keep_ids {
+                                if collect_ids {
                                     id_acc.push(id);
                                 }
                             }
@@ -323,7 +325,7 @@ impl TableManager {
                                 }
                                 let stored =
                                     stored_order.map(|items| stored_order_keys(&record, items));
-                                heap.push_stored(qv, keep_ids.then_some(id), stored);
+                                heap.push_stored(qv, Some(id), stored);
                             } else if needs_raw {
                                 // S4: the Owned arm carries an already-decoded
                                 // InnerValue (e.g. from MVCC). Re-encode to
@@ -368,7 +370,7 @@ impl TableManager {
                                 if let Some(items) = stored_order {
                                     stored_acc.push(stored_order_keys(&record, items));
                                 }
-                                if keep_ids {
+                                if collect_ids {
                                     id_acc.push(id);
                                 }
                             }
@@ -433,8 +435,9 @@ impl TableManager {
             // Post-process directly on QueryValue — no legacy round-trip.
             // Both aggregate and non-aggregate paths now produce QueryValue
             // and go through the QV post-processors.
-            // Keys of stored rows sort before DISTINCT collapses the rows.
-            if query.select.distinct && stored_order.is_none() {
+            // Rows sort before DISTINCT collapses them: ids stay with rows.
+            let sort_by_id = query.order_by.is_some() && !needs_raw;
+            if query.select.distinct && !sort_by_id {
                 qv_result = exec::apply_distinct_qv(qv_result);
             }
             if let Some(ref order_by) = query.order_by {
@@ -446,17 +449,14 @@ impl TableManager {
                 if stored_order.is_some() {
                     shamir_engine_query::query::read::order::apply_order_by_qv_stored(
                         &mut qv_result,
-                        keep_ids.then_some(&mut id_acc),
+                        collect_ids.then_some(&mut id_acc),
                         &stored_acc,
                         order_by,
                         interner,
                         ctx.interner_overlay_reverse(),
                         &slot_keys,
                     );
-                    if query.select.distinct {
-                        qv_result = exec::apply_distinct_qv(qv_result);
-                    }
-                } else if keep_ids {
+                } else if collect_ids {
                     // F-7 (#797): plain ORDER BY + with_version — sort the
                     // records AND the companion id_acc with the SAME
                     // permutation so the per-record versions array stays
@@ -478,6 +478,9 @@ impl TableManager {
                         &slot_keys,
                     );
                 }
+            }
+            if query.select.distinct && sort_by_id {
+                qv_result = exec::apply_distinct_qv(qv_result);
             }
             if keep_ids {
                 // Zip records+ids so a single `apply_pagination` slices BOTH

@@ -231,3 +231,14 @@ fn ordered_segments_split_the_two_zeros() {
     assert_eq!(numbers[2].0, enc_f64(0.0));
     assert!(enc_f64(-0.0) < numbers[2].0);
 }
+
+/// A stored integer above `i64::MAX` is not rounded to the float bound.
+#[test]
+fn ranges_of_a_float_bound_are_exact_for_large_integers() {
+    let bound = enc_f64(9_223_372_036_854_775_808.0);
+    let (at, past) = (enc_u64(1 << 63), enc_u64((1 << 63) + 1));
+    assert!(covered(Some(&bound), Some(&bound), &at));
+    assert!(!covered(Some(&bound), Some(&bound), &past));
+    assert!(covered(Some(&bound), None, &past));
+    assert!(!covered(None, Some(&bound), &past));
+}

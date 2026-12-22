@@ -575,3 +575,54 @@ async fn index_seek_desc_direction_parity() {
         "every row exactly once, in strict descending order, across the whole cursor lifetime"
     );
 }
+
+/// Pages of one over tied scores: the index seek and a scan cursor (a `WHERE`
+/// rules the seek out) give the same rows in the same order.
+#[tokio::test]
+async fn index_seek_and_scan_cursors_page_ties_alike() {
+    let handler =
+        build_handler_with_sorted_index_scores(&[20, 10, 20, 20, 30], CursorLimitsCap::UNLIMITED)
+            .await;
+    let session = alice_session();
+    let (resolver, _scope) = repo_scope(handler.db(), &["score"]).await;
+    for desc in [false, true] {
+        let indexed = if desc {
+            ordered_query_desc(&handler, "score").await
+        } else {
+            ordered_query(&handler, &["score"]).await
+        };
+        let mut scanned = indexed.clone();
+        scanned.r#where = Some(
+            shamir_query_builder::filter::gte(resolver.as_ref(), "score", 0i64)
+                .expect("build filter"),
+        );
+        let mut answers = Vec::new();
+        for query in [indexed, scanned] {
+            let resp = send(
+                &handler,
+                &session,
+                create_cursor_req(&handler, query, 1).await,
+            )
+            .await;
+            let DbResponse::CursorPage {
+                cursor_id,
+                page,
+                has_more,
+            } = resp
+            else {
+                panic!("expected CursorPage, got {resp:?}");
+            };
+            assert!(has_more);
+            let seq = field_ids(&handler, &["seq"]).await.remove(0);
+            let mut seqs: Vec<i64> = page
+                .records
+                .iter()
+                .map(|r| record_i64(r, seq).expect("seq present"))
+                .collect();
+            drain_seqs(&handler, &session, cursor_id, 1, &mut seqs).await;
+            answers.push(seqs);
+        }
+        assert_eq!(answers[0].len(), 5, "desc {desc}");
+        assert_eq!(answers[0], answers[1], "desc {desc}");
+    }
+}

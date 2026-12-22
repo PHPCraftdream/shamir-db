@@ -13,7 +13,7 @@ use crate::query::read::{
 };
 use shamir_query_types::read::{FieldTarget, IdPath, SelectItem};
 use shamir_types::core::interner::{Interner, InternerKey};
-use shamir_types::record_view::{RecordRef, RecordView};
+use shamir_types::record_view::{cmp_big_f64, RecordRef, RecordView};
 use shamir_types::types::common::TMap;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -28,9 +28,8 @@ pub const PREALLOC_CAP: usize = 1024;
 ///
 /// Uses the canonical-key approach: sort keys are extracted to match the
 /// semantics of the pre-J1 ORDER BY exactly — in particular `Dec` values are
-/// compared numerically (via a dedicated `Dec` sort-key variant), `Big`
-/// values are compared as their `to_string()` form (lexicographic — a
-/// separate, lower-priority item), and `Bin`/`Set` map to `Other` (unsortable,
+/// compared numerically (via a dedicated `Dec` sort-key variant), as are `Big`
+/// values, and `Bin`/`Set` map to `Other` (unsortable,
 /// preserving insertion order via stable sort).
 pub fn apply_order_by_qv(
     records: &mut Vec<QueryValue>,
@@ -52,7 +51,9 @@ pub fn apply_order_by_qv_with_overlay(
     overlay: Option<&shamir_collections::TFxMap<u64, String>>,
     slot_keys: &TMap<u64, String>,
 ) {
-    if let Some(idx) = qv_sort_permutation(records, order_by, interner, overlay, slot_keys, None) {
+    if let Some(idx) =
+        qv_sort_permutation(records, order_by, interner, overlay, slot_keys, None, None)
+    {
         apply_permutation(records, &idx);
     }
 }
@@ -123,7 +124,8 @@ pub fn stored_order_keys_from_bytes(bytes: &[u8], items: &[OrderByItem]) -> Stor
 }
 
 /// Sort projected rows by keys taken from their stored rows: `stored[i]`
-/// belongs to `records[i]`, and `ids`, when given, moves with them.
+/// belongs to `records[i]`, and `ids`, when given, moves with them and orders
+/// equal keys.
 pub fn apply_order_by_qv_stored(
     records: &mut Vec<QueryValue>,
     ids: Option<&mut Vec<RecordId>>,
@@ -141,6 +143,7 @@ pub fn apply_order_by_qv_stored(
         overlay,
         slot_keys,
         Some(stored),
+        ids.as_ref().map(|ids| ids.as_slice()),
     ) {
         apply_permutation(records, &idx);
         if let Some(ids) = ids {
@@ -188,7 +191,15 @@ pub fn apply_order_by_qv_with_ids_with_overlay(
         ids.len(),
         "apply_order_by_qv_with_ids: records and ids must have the same length (caller invariant)"
     );
-    if let Some(idx) = qv_sort_permutation(records, order_by, interner, overlay, slot_keys, None) {
+    if let Some(idx) = qv_sort_permutation(
+        records,
+        order_by,
+        interner,
+        overlay,
+        slot_keys,
+        None,
+        Some(ids),
+    ) {
         apply_permutation(records, &idx);
         apply_permutation(ids, &idx);
     }
@@ -208,6 +219,7 @@ fn qv_sort_permutation(
     overlay: Option<&shamir_collections::TFxMap<u64, String>>,
     slot_keys: &TMap<u64, String>,
     stored: Option<&[StoredKeys]>,
+    ids: Option<&[RecordId]>,
 ) -> Option<Vec<usize>> {
     if order_by.items.is_empty() || records.len() <= 1 {
         return None;
@@ -245,7 +257,13 @@ fn qv_sort_permutation(
 
     // Phase 2: sort index array by pre-resolved keys.
     let mut idx: Vec<usize> = (0..records.len()).collect();
-    idx.sort_by(|&a, &b| compare_qv_preresolved(&keys[a], &keys[b], &order_by.items));
+    idx.sort_by(|&a, &b| {
+        compare_qv_preresolved(&keys[a], &keys[b], &order_by.items).then_with(|| {
+            ids.map_or(std::cmp::Ordering::Equal, |ids| {
+                compare_tied_ids(&ids[a], &ids[b], &order_by.items)
+            })
+        })
+    });
     Some(idx)
 }
 
@@ -274,8 +292,8 @@ fn apply_permutation<T>(v: &mut Vec<T>, idx: &[usize]) {
 /// hand. The inline scan-loop paths (`read_collecting`, `read_as_of`) call
 /// [`TopKHeap`] directly so they never build that intermediate `Vec` (F-53a).
 ///
-/// Insertion order (`idx`) is used as a tiebreaker for equal sort keys to
-/// match the stable-sort semantics of `apply_order_by_qv`.
+/// Without record ids, insertion order (`idx`) breaks equal sort keys, as the
+/// stable sort of `apply_order_by_qv` does.
 ///
 /// The result is byte-identical to `apply_order_by_qv` + truncation.
 pub fn apply_order_by_topk(
@@ -335,15 +353,16 @@ struct HeapItem<'ob> {
 }
 
 impl<'ob> HeapItem<'ob> {
-    /// ORDER BY-direction comparison with ascending insertion-index tie-break.
-    /// This is the single source of truth for top-K ordering: both the old
-    /// full-sort path (`apply_order_by_qv`'s `compare_qv_preresolved`) and the
-    /// heap path route through it, so the two are byte-identical by
-    /// construction.
+    /// ORDER BY comparison; equal keys by record id as the full sort does,
+    /// and by insertion index for rows without ids.
     #[inline]
     fn cmp_order(&self, other: &Self) -> std::cmp::Ordering {
-        let ord = compare_qv_preresolved(&self.keys, &other.keys, self.items);
-        ord.then_with(|| self.idx.cmp(&other.idx))
+        compare_qv_preresolved(&self.keys, &other.keys, self.items)
+            .then_with(|| match (&self.id, &other.id) {
+                (Some(a), Some(b)) => compare_tied_ids(a, b, self.items),
+                _ => std::cmp::Ordering::Equal,
+            })
+            .then_with(|| self.idx.cmp(&other.idx))
     }
 }
 
@@ -456,8 +475,8 @@ impl<'ob> TopKHeap<'ob> {
     /// Push one row into the heap. The heap self-bounds to `k` rows: while it
     /// has fewer than `k` items the row is always admitted; once full, a row
     /// that sorts strictly before the current root (worst) evicts it, all
-    /// others are dropped. `id` is stored iff `with_ids` was set at
-    /// construction; callers that did not enable it pass `None`.
+    /// others are dropped. `id` orders equal keys; `into_sorted` returns ids
+    /// only under `with_ids`.
     #[inline]
     pub fn push(&mut self, value: QueryValue, id: Option<RecordId>) {
         self.push_stored(value, id, None);
@@ -481,13 +500,12 @@ impl<'ob> TopKHeap<'ob> {
         );
         let idx = self.next_idx;
         self.next_idx += 1;
-        let stored_id = if self.with_ids { id } else { None };
         if self.heap.len() < self.k {
             self.heap.push(HeapItem {
                 keys,
                 idx,
                 value,
-                id: stored_id,
+                id,
                 items: self.items,
             });
         } else if let Some(worst) = self.heap.peek() {
@@ -496,7 +514,7 @@ impl<'ob> TopKHeap<'ob> {
                 keys,
                 idx,
                 value,
-                id: stored_id,
+                id,
                 items: self.items,
             };
             if new_item.cmp_order(worst) == std::cmp::Ordering::Less {
@@ -506,7 +524,7 @@ impl<'ob> TopKHeap<'ob> {
         }
     }
 
-    /// Drain the heap, sort by ORDER BY direction + insertion index, apply the
+    /// Drain the heap, sort by ORDER BY and the tie-break, apply the
     /// `skip`/`take` window, and return `(values, ids)`. The `ids` vec is
     /// populated only when `with_ids` was set at construction; in that case it
     /// is exactly `values.len()` entries long and index-aligned with it.
@@ -569,23 +587,9 @@ enum QvSortKey {
     Other,
 }
 
-/// Lossy `BigInt` → `f64` (NaN on overflow). Mirrors `resolve.rs`'s
-/// `lossy_f64` / `scalar_ref.rs`'s `big_to_f64`.
-///
-/// CR-C5 (#780): this is now the DELIBERATE, accepted-approximation path for
-/// `Big`↔`F64` only — see `compare_qv_sort_keys`'s `(Big, F64)`/`(F64, Big)`
-/// arms for why (F64 is inherently imprecise; there is no single "correct"
-/// exact answer). `Big`↔`I64` and `Big`↔`Dec` no longer use this helper —
-/// they compare two exact types via `cmp_i64_big`/`cmp_big_dec` instead.
-#[inline]
-fn big_to_f64(b: &BigInt) -> f64 {
-    b.to_f64().unwrap_or(f64::NAN)
-}
-
 /// Exact `i64` vs `BigInt` comparison — CR-C5 (#780), mirrors
 /// `resolve.rs::compare_values`'s `(Int, Big)`/`(Big, Int)` arms. An `i64`
-/// always converts to `BigInt` losslessly (unlike the reverse `f64`
-/// conversion `big_to_f64` performs), so this is exact with no edge case.
+/// always converts to `BigInt` losslessly, so this is exact with no edge case.
 #[inline]
 fn cmp_i64_big(i: i64, b: &BigInt) -> std::cmp::Ordering {
     BigInt::from(i).cmp(b)
@@ -608,8 +612,7 @@ impl QvSortKey {
     /// Extract a canonical sort key from a `QueryValue` field reference.
     /// - `Int` -> I64, `F64` -> F64, `Bool` -> Bool, `Str` -> Str (cloned)
     /// - `Dec(d)` -> Dec(*d) -- numeric comparison (exact via `Decimal: Ord`)
-    /// - `Big(b)` -> Big(b.clone()) -- numeric comparison (exact `BigInt: Ord`
-    ///   for Big/Big; f64 fallback cross-type against I64/F64/Dec)
+    /// - `Big(b)` -> Big(b.clone()) -- exact numeric comparison
     /// - `Null` / missing -> Null
     /// - `Bin`, `Set`, `List`, `Map` -> Other (unsortable)
     fn from_query_value(v: &QueryValue) -> Self {
@@ -756,6 +759,16 @@ fn compare_qv_preresolved(
     std::cmp::Ordering::Equal
 }
 
+/// Order of two rows with equal sort keys: by record id, in the direction of
+/// the last ORDER BY item.
+fn compare_tied_ids(a: &RecordId, b: &RecordId, items: &[OrderByItem]) -> std::cmp::Ordering {
+    let order = a.cmp(b);
+    match items.last().map(|item| &item.direction) {
+        Some(OrderDirection::Desc) => order.reverse(),
+        _ => order,
+    }
+}
+
 /// Compare two QvSortKey values with direction + nulls handling.
 #[inline]
 fn compare_qv_sort_keys(
@@ -815,24 +828,16 @@ fn compare_qv_sort_keys(
             .unwrap_or(f64::NAN)
             .partial_cmp(y)
             .unwrap_or(std::cmp::Ordering::Equal),
-        // Big: exact for Big/Big (`BigInt: Ord`, unchanged). CR-C5 (#780):
-        // I64/Dec cross-type arms are now ALSO exact (`cmp_i64_big` /
-        // `cmp_big_dec`, both exact-integer arithmetic); only the F64
-        // cross-type arms keep the `f64` fallback, as a DELIBERATE, accepted
-        // approximation — `F64` is itself an inherently imprecise IEEE-754
-        // column type, so comparing an exact `BigInt` against it has no
-        // single "correct" exact answer beyond "which f64 is closest". This
-        // is distinct from the I64/Dec arms: those compare two EXACT types,
-        // where the `f64` intermediate was a genuine comparison-code bug.
+        // Big: exact against every numeric key.
         (QvSortKey::Big(x), QvSortKey::Big(y)) => x.cmp(y),
         (QvSortKey::I64(x), QvSortKey::Big(y)) => cmp_i64_big(*x, y),
         (QvSortKey::Big(x), QvSortKey::I64(y)) => cmp_i64_big(*y, x).reverse(),
-        (QvSortKey::F64(x), QvSortKey::Big(y)) => x
-            .partial_cmp(&big_to_f64(y))
+        (QvSortKey::F64(x), QvSortKey::Big(y)) => cmp_big_f64(y, *x)
+            .map(std::cmp::Ordering::reverse)
             .unwrap_or(std::cmp::Ordering::Equal),
-        (QvSortKey::Big(x), QvSortKey::F64(y)) => big_to_f64(x)
-            .partial_cmp(y)
-            .unwrap_or(std::cmp::Ordering::Equal),
+        (QvSortKey::Big(x), QvSortKey::F64(y)) => {
+            cmp_big_f64(x, *y).unwrap_or(std::cmp::Ordering::Equal)
+        }
         (QvSortKey::Dec(x), QvSortKey::Big(y)) => cmp_big_dec(y, x).reverse(),
         (QvSortKey::Big(x), QvSortKey::Dec(y)) => cmp_big_dec(x, y),
         (QvSortKey::Str(x), QvSortKey::Str(y)) => x.cmp(y),

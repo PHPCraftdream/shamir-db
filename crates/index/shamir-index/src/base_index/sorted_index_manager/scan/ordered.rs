@@ -26,9 +26,6 @@ struct Position<'a> {
     seek: Option<&'a [u8]>,
     after_id: Option<&'a RecordId>,
     after_key: Option<&'a [u8]>,
-    /// Equal values come by ascending record id, as a scan's ORDER BY gives
-    /// them; otherwise their ids follow the walk's direction.
-    ties_ascending: bool,
     /// Null postings are not part of the walk.
     skip_null: bool,
 }
@@ -38,18 +35,15 @@ impl Position<'_> {
         key_value_slice(key, self.value_start)
     }
 
-    fn ids_ascend(&self) -> bool {
-        self.forward || self.ties_ascending
-    }
-
-    /// Order in which the walk gives two physical keys.
+    /// Order in which the walk gives two physical keys: equal values by
+    /// record id in the walk's direction, as a scan's ORDER BY gives them.
     fn order(&self, a: &[u8], b: &[u8]) -> Ordering {
         let mut value = compare_keys(self.value_of(a), self.value_of(b));
         if !self.forward {
             value = value.reverse();
         }
         let mut id = decode_record_id_suffix(a).cmp(&decode_record_id_suffix(b));
-        if !self.ids_ascend() {
+        if !self.forward {
             id = id.reverse();
         }
         value.then(id)
@@ -66,7 +60,7 @@ impl Position<'_> {
             return true;
         };
         match compare_keys(self.value_of(key), seek) {
-            Ordering::Equal => !skip_boundary_row(key, self.after_id, self.ids_ascend()),
+            Ordering::Equal => !skip_boundary_row(key, self.after_id, self.forward),
             order => (order == Ordering::Greater) == self.forward,
         }
     }
@@ -158,10 +152,6 @@ impl SortedIndexManager {
         if !position.forward {
             groups.reverse();
         }
-        // A descending walk with ascending ids reads each run of equal values
-        // whole before answering it.
-        let buffered = !position.forward && position.ties_ascending;
-        let mut run: Vec<RecordKey> = Vec::new();
         for group in groups {
             let mut segments = Vec::with_capacity(group.len());
             for (mut floor, ceil) in group {
@@ -205,29 +195,12 @@ impl SortedIndexManager {
                 let Some(key) = segments[at].ready.pop_front() else {
                     break;
                 };
-                if !buffered {
-                    if let Some(cursor) = emit(&mut out, &key, k) {
-                        return Ok((out, Some(cursor)));
-                    }
-                    continue;
+                if let Some(cursor) = emit(&mut out, &key, k) {
+                    return Ok((out, Some(cursor)));
                 }
-                let new_value = run.first().is_some_and(|head| {
-                    compare_keys(
-                        position.value_of(head.as_ref()),
-                        position.value_of(key.as_ref()),
-                    )
-                    .is_ne()
-                });
-                if new_value {
-                    if let Some(cursor) = emit_run(&mut run, &mut out, k) {
-                        return Ok((out, Some(cursor)));
-                    }
-                }
-                run.push(key);
             }
         }
-        let cursor = emit_run(&mut run, &mut out, k);
-        Ok((out, cursor))
+        Ok((out, None))
     }
 
     /// Walk the whole index from one end.
@@ -243,7 +216,6 @@ impl SortedIndexManager {
             seek: None,
             after_id: None,
             after_key: None,
-            ties_ascending: false,
             skip_null: false,
         };
         Ok(self.walk(name_interned, k, position).await?.0)
@@ -332,7 +304,6 @@ impl SortedIndexManager {
             seek: Some(seek_encoded),
             after_id,
             after_key,
-            ties_ascending: false,
             // Nulls are not values past a value: the caller places them.
             skip_null: !is_null(seek_encoded),
         };
@@ -340,9 +311,9 @@ impl SortedIndexManager {
     }
 
     /// Up to `k` entries in the order a scan's ORDER BY gives the non-null
-    /// values: by value in the walk's direction, equal values by ascending
-    /// record id. `seek`, `after_id`, `after_key` and the returned cursor
-    /// are as in [`Self::lookup_range_first_k_page`].
+    /// values: by value, equal values by record id, both in the walk's
+    /// direction. `seek` is optional; `after_id`, `after_key` and the
+    /// returned cursor are as in [`Self::lookup_range_first_k_page`].
     pub async fn lookup_page_in_scan_order(
         &self,
         name_interned: u64,
@@ -362,7 +333,6 @@ impl SortedIndexManager {
             seek,
             after_id,
             after_key,
-            ties_ascending: true,
             skip_null: true,
         };
         self.walk(name_interned, k, position).await
@@ -416,19 +386,6 @@ impl SortedIndexManager {
 fn emit(out: &mut Vec<RecordId>, key: &RecordKey, k: usize) -> Option<Bytes> {
     out.push(decode_record_id_suffix(key.as_ref())?);
     (out.len() == k).then(|| Bytes::copy_from_slice(key.as_ref()))
-}
-
-/// Take a run of equal values by ascending record id.
-fn emit_run(run: &mut Vec<RecordKey>, out: &mut Vec<RecordId>, k: usize) -> Option<Bytes> {
-    run.sort_unstable_by_key(|key| decode_record_id_suffix(key.as_ref()));
-    let mut cursor = None;
-    for key in run.drain(..) {
-        cursor = emit(out, &key, k);
-        if cursor.is_some() {
-            break;
-        }
-    }
-    cursor
 }
 
 /// We only have the numeric id here, so the error names it.

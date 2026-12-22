@@ -2,7 +2,7 @@
 
 ## Порядок строк без `ORDER BY`
 
-`ORDER BY` — единственная документированная гарантия явного порядка; если порядок важен, указывайте его. Порядок строк с одинаковыми значениями сортировки не гарантируется.
+`ORDER BY` — единственная документированная гарантия явного порядка; если порядок важен, указывайте его. Порядок строк с равными значениями сортировки описан в [01-queries.md](./01-queries.md#order-by--limit).
 
 Для обычного потокового скана `Latest` наблюдаемая реализация такова: сырой поток `Table::list_stream` следует байтовому порядку ключей итератора бэкенда — Fjall продолжает после `Bound::Excluded(last_key)` (`crates/storage/shamir-storage/src/stores/storage_fjall/store.rs:376-425`), а хранилище в памяти использует диапазон `TreeIndex` (`crates/storage/shamir-storage/src/stores/storage_in_memory.rs:236-260`). Поток MVCC в `TableManager::list_stream` использует `current_stream` (`crates/engine/shamir-engine-table/src/table_manager/accessors/table_manager_streaming.rs:143-175`): сначала выдаёт history, затем строки, существующие только в overlay (`crates/storage/shamir-tx/src/mvcc_store/history/mvcc_history.rs:717-810`; `version_entry.rs:293-318`). Поэтому объединённый вывод MVCC глобально не отсортирован по ключу; порядок внутри остатка overlay не заявляется.
 

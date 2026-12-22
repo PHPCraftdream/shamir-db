@@ -262,6 +262,8 @@ impl super::inner::SortedIndexManager {
         // generation so the commit pipeline's re-derivation gate fires for
         // any tx that staged before this drop.
         self.generation.fetch_add(1, Ordering::AcqRel);
+        // The proof dies with the index: a later one under this name is another.
+        self.row_proofs.remove_sync(&name_interned);
 
         // P0-3b (#972) test seam — park here (definition already retired,
         // postings not yet swept) if a test installed the pre-sweep hook.
@@ -487,9 +489,13 @@ impl super::inner::SortedIndexManager {
         if let Some((_, old_epoch)) = self.last_mutation_version.remove_sync(&old_id) {
             self.note_mutation_at_version(new_id, old_epoch.load(Ordering::Acquire));
         }
-        // RENAME runs with writers drained, so the proof moves with the name.
-        if let Some((_, proof)) = self.row_proofs.remove_sync(&old_id) {
-            self.set_row_proof(new_id, proof);
+        // RENAME runs with writers drained, so the proof moves with the name;
+        // the new name ends with what the old one had, nothing included.
+        match self.row_proofs.remove_sync(&old_id) {
+            Some((_, proof)) => self.set_row_proof(new_id, proof),
+            None => {
+                self.row_proofs.remove_sync(&new_id);
+            }
         }
         self.persist_defs().await
     }

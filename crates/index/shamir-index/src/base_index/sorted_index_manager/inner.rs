@@ -500,6 +500,13 @@ impl SortedIndexManager {
     /// directly, but a future retry safely could) is a no-op state-wise.
     pub async fn mark_ready_at(&self, name_interned: u64, table_version: u64) -> DbResult<()> {
         self.note_mutation_at_version(name_interned, table_version);
+        // A rebuilt index says nothing about rows older than this.
+        if let Some(mut entry) = self.row_proofs.get_sync(&name_interned) {
+            let proof = entry.get_mut();
+            if let RowProof::Holds { since } = proof {
+                *since = (*since).max(table_version);
+            }
+        }
         let mut found = false;
         self.indexes.rcu(|cur| {
             let mut new_vec: Vec<SortedIndexDefinition> = (*cur).clone();

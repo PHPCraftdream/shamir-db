@@ -104,6 +104,36 @@ async fn a_row_without_a_value_beats_a_count() {
 }
 
 #[tokio::test]
+async fn a_rename_onto_a_dropped_name_does_not_inherit_its_proof() {
+    let data: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let info: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    drop(
+        table_over(
+            Arc::clone(&data),
+            Arc::clone(&info),
+            "sorted",
+            &numbers(),
+            true,
+        )
+        .await,
+    );
+    // Loaded, so `n_idx` has no proof.
+    let tbl = TableManager::create("data".into(), data, info)
+        .await
+        .unwrap();
+    tbl.create_sorted_index("other_idx", &["k"]).await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let other = interner.get_ind("other_idx").unwrap().id();
+    assert!(tbl.sorted_indexes().holds_every_row(other));
+    assert!(tbl.drop_sorted_index("other_idx", None).await.unwrap());
+    tbl.rename_index("n_idx", "other_idx", None).await.unwrap();
+    assert!(!tbl.sorted_indexes().holds_every_row(other));
+    // Rows without `n` are still answered.
+    let (rows, _) = page(&tbl, false, limit(100)).await;
+    assert_eq!(rows.len(), numbers().len() + 1);
+}
+
+#[tokio::test]
 async fn a_scan_orders_by_a_field_the_select_omits() {
     let mut rows = numbers();
     rows.reverse();

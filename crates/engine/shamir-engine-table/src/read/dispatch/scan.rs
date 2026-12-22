@@ -226,14 +226,13 @@ impl TableManager {
             }
             Ordering::Equal
         };
-        // A transaction's keyset orders tied ids with its direction; a
-        // fallback from the as-of index seek keeps the as-of scan's order.
         let (tx, as_of, seek_rows) = match source {
             KeysetSource::Tx(tx) => (tx, None, false),
             KeysetSource::Fallback(tx) => (tx, None, true),
             KeysetSource::AsOf(version) => (None, Some(version), true),
         };
-        let ids_descend = as_of.is_none() && order.items.last().is_some_and(descending);
+        // Ties go by record id in the last ORDER BY item's direction.
+        let ids_descend = order.items.last().is_some_and(descending);
         let compare_ids = |a: &RecordId, b: &RecordId| {
             if ids_descend {
                 b.cmp(a)
