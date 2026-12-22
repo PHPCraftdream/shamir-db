@@ -7,6 +7,9 @@
 'use strict';
 
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const process = require('process');
 const { Batch, Query, write, ddl, subscribe, filter, Ed25519Keypair } = require('@shamir/client');
 const {
@@ -14,6 +17,8 @@ const {
   ShamirDbError,
   ShamirAbortError,
   ServerIdentityChangedError,
+  ConnectionLostError,
+  LoggedOutError,
 } = require('shamir-client');
 const { startMatrixServer } = require('../helpers/matrix-server');
 const { setupDb } = require('../helpers/fixtures');
@@ -358,6 +363,81 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
       await byKey.close();
     }
     assertEq(await admin.revokeAuthKey(added.kid), added.kid);
+  });
+
+  test('the change journal, a principal id and the dictionaries', async () => {
+    const { m, admin, db } = await fixture();
+    await insert(admin, db, 'items', { name: 'journalled' });
+    const changes = await admin.changesSince(db, 'main', 0n, 10, true);
+    assertEq(changes.changes_since, 0n);
+    assert(Array.isArray(changes.events), 'journal events');
+
+    const user = `parity-principal-${process.pid}`;
+    await admin.createScramUser(user, m.password, []);
+    assertEq(typeof (await admin.resolvePrincipal(user)), 'bigint');
+    await assertThrows(
+      () => admin.resolvePrincipal('nobody-here'),
+      (e) => /no such user/.test(e.message)
+    );
+    assert(admin.dictionaries.fieldMap(db, 'main').getId('name') !== undefined, 'a field id');
+  });
+
+  test('signOp replaces a stale tag', async () => {
+    const { admin, db } = await fixture();
+    await admin.execute(db, Batch.create('t').add('t', ddl.createTable('signed', { repo: 'main' })).build());
+    const stale = ddl.dropTable({ hmacTagHex: () => '00' }, db, 'main', 'signed');
+    await assertThrows(
+      () => admin.execute(db, Batch.create('d').add('d', stale).build()),
+      (e) => e instanceof ShamirDbError && e.code === 'hmac_mismatch'
+    );
+    await admin.execute(db, Batch.create('d').add('d', admin.signOp(db, stale)).build());
+  });
+
+  test('online backup runs to its end; an export needs a configured root', async () => {
+    const { admin, db } = await fixture();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shamir-node-backup-'));
+    try {
+      const started = await admin.startBackup(db, root);
+      let status = await admin.backupStatus(db);
+      for (let i = 0; status.running && i < 600; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        status = await admin.backupStatus(db);
+      }
+      assertEq(status.running, false);
+      assertEq(status.backup_id, started.backup_id);
+      assertEq(status.last_error ?? null, null);
+      assertEq((await admin.cancelBackup(db)).cancelled, false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+    for (const call of [
+      () => admin.startExport(db),
+      () => admin.exportStatus(db),
+      () => admin.cancelExport(db),
+    ]) {
+      await assertThrows(call, (e) => e instanceof ShamirDbError && e.code === 'unsupported_operation');
+    }
+  });
+
+  test('session generation, the REST facts and the errors of an ended client', async () => {
+    const { m, admin } = await fixture();
+    const login = { host: m.host, port: m.ports.plain, username: m.user, password: m.password };
+    const first = await ShamirClient.connectPlain({ ...login, acceptNewHost: true, ...TIMEOUTS });
+    const next = await first.reconnectPlain({ host: m.host, port: m.ports.plain, ...TIMEOUTS });
+    assert(next.generation() > first.generation(), 'a later generation');
+    await first.close();
+    await assertThrows(
+      () => first.ping(),
+      (e) => e instanceof ConnectionLostError && e.unknownOutcome === false
+    );
+    await next.logout();
+    await assertThrows(() => next.ping(), (e) => e instanceof LoggedOutError);
+
+    const authority = `${m.host}:${m.ports.rest}`;
+    const rest = await admin.openRestSession(authority, { requestTimeoutMs: 10000 });
+    assertEq(rest.authority, authority);
+    assert(rest.expiresAtNs > 0n, 'a REST expiry');
+    await rest.ping();
   });
 
   test('node parity server teardown', async () => {

@@ -72,8 +72,17 @@ function peerImport(load) {
   };
 }
 
+const importNumeric = peerImport(() => import('@shamir/client/numeric'));
+let numericModule;
+let numericFailure;
 /** `@shamir/client/numeric`: the executor. */
-const loadNumeric = peerImport(() => import('@shamir/client/numeric'));
+const loadNumeric = () => importNumeric().then(
+  (module) => (numericModule = module),
+  (error) => {
+    numericFailure = error;
+    throw error;
+  },
+);
 const importSdk = peerImport(() => import('@shamir/client'));
 let sdkModule;
 let sdkFailure;
@@ -86,13 +95,17 @@ const loadSdk = () => importSdk().then(
   },
 );
 
-/** The loaded `@shamir/client`, for the calls that cannot wait for it. */
-function requireSdk() {
-  if (sdkModule === undefined) {
-    throw sdkFailure ?? new Error(`${PEER} is not loaded: connect with this package first`);
+function loaded(module, failure) {
+  if (module === undefined) {
+    throw failure ?? new Error(`${PEER} is not loaded: connect with this package first`);
   }
-  return sdkModule;
+  return module;
 }
+
+/** The loaded `@shamir/client`, for the calls that cannot wait for it. */
+const requireSdk = () => loaded(sdkModule, sdkFailure);
+/** The loaded `@shamir/client/numeric`, likewise. */
+const requireNumeric = () => loaded(numericModule, numericFailure);
 
 /**
  * One executor, and so one dictionary cache, per client instance.
@@ -102,13 +115,15 @@ function requireSdk() {
  */
 function executorCache(transportOf, deliveredOf = () => undefined) {
   const executors = new WeakMap();
-  return (client) => {
+  const caches = new WeakMap();
+  const executorFor = (client) => {
     let executor = executors.get(client);
     if (executor === undefined) {
       executor = loadNumeric().then(({ createNumericExecutor, DictionaryCache, decodeDictionarySnapshots }) => {
         const cache = new DictionaryCache();
         const delivered = deliveredOf(client);
         if (delivered !== undefined) cache.applySnapshots(decodeDictionarySnapshots(delivered));
+        caches.set(client, cache);
         return createNumericExecutor(transportOf(client), cache);
       });
       executors.set(client, executor);
@@ -116,6 +131,17 @@ function executorCache(transportOf, deliveredOf = () => undefined) {
     }
     return executor;
   };
+  /** The cache of the executor of `client`, once it exists. */
+  executorFor.dictionariesOf = (client) => caches.get(client);
+  return executorFor;
 }
 
-module.exports = { snapshot, publicNumbers, loadNumeric, loadSdk, requireSdk, executorCache };
+module.exports = {
+  snapshot,
+  publicNumbers,
+  loadNumeric,
+  loadSdk,
+  requireSdk,
+  requireNumeric,
+  executorCache,
+};

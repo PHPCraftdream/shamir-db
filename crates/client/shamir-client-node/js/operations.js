@@ -5,7 +5,9 @@
 'use strict';
 
 const { typed } = require('./errors.js');
-const { snapshot, publicNumbers, loadNumeric, loadSdk, requireSdk } = require('./numeric.js');
+const {
+  snapshot, publicNumbers, loadNumeric, loadSdk, requireSdk, requireNumeric,
+} = require('./numeric.js');
 const { abortable } = require('./facade/abort.js');
 const { cursorStream } = require('./facade/cursor.js');
 const { database } = require('./facade/database.js');
@@ -24,9 +26,10 @@ function bytes(value, name) {
 
 /**
  * The methods added to `ShamirClient`. `bridge` is what `wrapper.js` owns: the
- * native methods, the executor of a client and the reply errors.
+ * native methods, the executor of a client, the reply errors and the mark of a
+ * refusal that may follow writes.
  */
-function operations({ native, executorFor, ownError, throwIfError, faultError }) {
+function operations({ native, executorFor, ownError, throwIfError, faultError, refused }) {
   /** One executor call with public numbers out and this package's errors. */
   async function run(client, operation, options) {
     const executor = (await executorFor(client)).withSignal(options?.signal);
@@ -41,6 +44,21 @@ function operations({ native, executorFor, ownError, throwIfError, faultError })
   async function send(client, make, options) {
     const sdk = await loadSdk();
     return run(client, (executor) => executor.request(make(sdk)), options);
+  }
+
+  /** One operator call of `@shamir/client`, sent through the executor's `request`. */
+  async function operator(client, options, call) {
+    const numeric = await loadNumeric();
+    const sdk = await loadSdk();
+    // A refusal can follow the operation, as for `execute`.
+    const send = (executor) => async (request) => {
+      try {
+        return await executor.request(request);
+      } catch (error) {
+        throw await refused(error, request);
+      }
+    };
+    return run(client, (executor) => call(numeric, sdk, send(executor)), options);
   }
 
   /** A cursor of `client`; `query` is copied before anything is awaited. */
@@ -123,6 +141,11 @@ function operations({ native, executorFor, ownError, throwIfError, faultError })
     },
     cancelCursor(cursorId, options) {
       return send(this, ({ cancelCursor }) => cancelCursor(cursorId), options);
+    },
+    /** One raw cursor request of the builders; resolves to its reply. */
+    async probeCursorOp(request, options) {
+      const copy = snapshot(request);
+      return run(this, (executor) => executor.request(copy), options);
     },
     /** One record at a time; leaving a `for await` loop cancels the cursor. */
     async streamCursor(db, query, pageSize, options) {
@@ -223,10 +246,53 @@ function operations({ native, executorFor, ownError, throwIfError, faultError })
       await this.execute(db, batch, undefined, options);
     },
 
+    // ── the change journal and principals ─────────────────────────────
+    async changesSince(db, repo, cursor, limit, incarnations) {
+      const { requestChangesSince } = await loadNumeric();
+      return requestChangesSince(this, db, repo, cursor, limit, incarnations);
+    },
+    /** The `principal64` of a user name, for `chown` and group membership. */
+    async resolvePrincipal(username, options) {
+      const { resolvePrincipal } = await loadNumeric();
+      return resolvePrincipal(username, (db, batch) => this.execute(db, batch, undefined, options));
+    },
+
+    // ── online backup and logical export (superuser) ──────────────────
+    startBackup(db, to, options) {
+      return operator(this, options, (numeric, sdk, request) =>
+        numeric.backupReceipt(request, db, sdk.startBackup(to), 'start'));
+    },
+    backupStatus(db, options) {
+      return operator(this, options, (numeric, sdk, request) =>
+        numeric.backupReceipt(request, db, sdk.backupStatus(), 'status'));
+    },
+    cancelBackup(db, options) {
+      return operator(this, options, (numeric, sdk, request) =>
+        numeric.backupReceipt(request, db, sdk.cancelBackup(), 'cancel'));
+    },
+    /** After a lost reply read `exportStatus`; do not send the start again. */
+    async startExport(db, scope, options) {
+      const copy = snapshot(scope);
+      return operator(this, options, (numeric, sdk, request) =>
+        numeric.exportStarted(request, db, sdk.startExport(db, copy)));
+    },
+    exportStatus(db, options) {
+      return operator(this, options, (numeric, sdk, request) =>
+        numeric.exportState(request, db, sdk.exportStatus()));
+    },
+    cancelExport(db, options) {
+      return operator(this, options, (numeric, sdk, request) =>
+        numeric.exportCancelled(request, db, sdk.cancelExport()));
+    },
+
     // ── signing and login keys ────────────────────────────────────────
     /** The signer the destructive builders of `@shamir/client` take. */
     hmacTagHex(canonical) {
       return call(this, 'hmacTagHex', bytes(canonical, 'canonical'));
+    },
+    /** A copy of `op` tagged for `db`, as `signOp` of `@shamir/client`. */
+    signOp(db, op) {
+      return requireNumeric().signBatchOp(this, db, op);
     },
     async listAuthKeys(options) {
       const copy = builderOptions(options);

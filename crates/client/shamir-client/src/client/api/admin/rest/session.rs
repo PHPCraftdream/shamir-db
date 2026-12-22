@@ -159,6 +159,13 @@ impl RestSession {
         Ok(self)
     }
 
+    /// Deadline of every request of this session instead of the connection's;
+    /// zero is none.
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = Some(timeout);
+        self
+    }
+
     /// The authority requests are sent to.
     pub fn authority(&self) -> &str {
         &self.authority

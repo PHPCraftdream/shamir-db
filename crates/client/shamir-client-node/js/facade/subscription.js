@@ -24,6 +24,7 @@ class Subscription {
   #id;
   #name;
   #expected = 0n;
+  #dropped = 0n;
   #done = false;
   #tail = Promise.resolve();
 
@@ -37,6 +38,25 @@ class Subscription {
 
   get subId() {
     return publicNumbers(this.#id);
+  }
+
+  /** Pushes lost so far, counted when the next one arrives (see `missed`). */
+  get dropped() {
+    return publicNumbers(this.#dropped);
+  }
+
+  /** Callback form of the iteration; returns the stop function, which closes. */
+  on(handler) {
+    const loop = async () => {
+      for (;;) {
+        const { value, done } = await this.next();
+        if (done) return;
+        handler(value);
+      }
+    };
+    // As in `@shamir/client`, an ended connection ends the callbacks.
+    loop().catch(() => this.close());
+    return () => this.close();
   }
 
   next() {
@@ -54,6 +74,7 @@ class Subscription {
     }
     const missed = frame.seq > this.#expected ? frame.seq - this.#expected : 0n;
     this.#expected = frame.seq + 1n;
+    this.#dropped += missed;
     const value = {
       kind: frame.kind,
       seq: publicNumbers(frame.seq),
@@ -86,6 +107,12 @@ class Subscription {
 
   async return() {
     await this.unsubscribe();
+    return DONE;
+  }
+
+  /** Stops taking pushes here, as `throw` of `@shamir/client`. */
+  async throw() {
+    this.close();
     return DONE;
   }
 

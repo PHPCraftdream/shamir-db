@@ -11,6 +11,7 @@ use shamir_query_builder::ddl::auth::create_user;
 use shamir_query_builder::wire::admin::{kick_sessions, logout};
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
+use tokio::net::TcpListener;
 use zeroize::Zeroizing;
 
 use super::fixture::{boot, Fixture, Settings};
@@ -165,6 +166,33 @@ async fn rest_takes_and_returns_names_and_forgets_what_its_ddl_retires() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rest_session_takes_its_own_deadline() {
+    // A listener that never answers, configured as the REST authority.
+    let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let fixture = boot(Settings {
+        authority: Some(silent.local_addr().expect("address").to_string()),
+        ..Default::default()
+    })
+    .await;
+    let client = connect(&fixture).await;
+    let budget = Duration::from_millis(200);
+    let rest = client
+        .open_rest_session(&fixture.authority)
+        .await
+        .expect("open the REST session")
+        .with_request_timeout(budget);
+
+    let late = rest.ping().await;
+    assert!(
+        matches!(&late, Err(ClientError::RequestTimeout(spent, _)) if *spent == budget),
+        "{late:?}"
+    );
+
+    client.close().await;
+    fixture.handle.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replayed_altered_and_excluded_requests_are_refused() {
     let fixture = boot(Settings::default()).await;
     let client = connect(&fixture).await;
@@ -263,6 +291,7 @@ async fn a_new_generation_ends_the_rest_session() {
         .reconnect(reconnect_options(fixture.tcp))
         .await
         .expect("reconnect");
+    assert!(resumed.generation() > first.generation());
     assert_status(stale.send(prepared).await, 401);
 
     let fresh = resumed
