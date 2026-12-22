@@ -3,8 +3,8 @@
 //!
 //! Invariants under test:
 //! - `default: Some(FilterValue::Int(42))` round-trips through msgpack unchanged.
-//! - The member key is the numeric id 9 and the value is the tagged numeric
-//!   `FilterValue` form, on the direct serializer as well as on the wire codec.
+//! - The member key is the numeric id 9 on the wire codec and the field name on
+//!   the direct serializer; the value is the tagged numeric form on both.
 //! - Expression FilterValue (function call) also round-trips through msgpack.
 //! - `default: Some(...)` is emitted on the wire (NOT skipped).
 //! - A legacy `ConstraintsDto` stored WITHOUT `default` deserializes to
@@ -102,12 +102,15 @@ fn constraints_one_of_uses_literal_dval_numeric_values() {
 
 // ── default round-trip + wire shape (literal defaults, ②.4b regression) ─────
 
-/// Direct and wire-codec encodings are both exactly `expected`.
-fn assert_numeric_bytes(c: &ConstraintsDto, expected: &[u8]) {
-    assert_eq!(rmp_serde::to_vec_named(c).unwrap(), expected, "direct");
+/// The only member is `default` holding exactly `value`: keyed by name on the
+/// direct serializer and by the numeric id 9 on the wire codec.
+fn assert_default_bytes(c: &ConstraintsDto, value: &[u8]) {
+    let direct = [b"\x81\xa7default".as_slice(), value].concat();
+    assert_eq!(rmp_serde::to_vec_named(c).unwrap(), direct, "direct");
+    let wire = [[0x81, 0x09].as_slice(), value].concat();
     assert_eq!(
         crate::wire::codec::wire_encode(c).unwrap(),
-        expected,
+        wire,
         "wire codec"
     );
 }
@@ -120,7 +123,7 @@ fn constraints_default_int_round_trip() {
         default: Some(FilterValue::Int(42)),
         ..ConstraintsDto::default()
     };
-    assert_numeric_bytes(&c, &[0x81, 0x09, 0x81, 0x02, 0x2a]);
+    assert_default_bytes(&c, &[0x81, 0x02, 0x2a]);
     assert_eq!(round_trip(&c), c);
 }
 
@@ -132,7 +135,7 @@ fn constraints_default_str_round_trip() {
         default: Some(FilterValue::String("guest".to_string())),
         ..ConstraintsDto::default()
     };
-    assert_numeric_bytes(&c, b"\x81\x09\x81\x05\xa5guest");
+    assert_default_bytes(&c, b"\x81\x05\xa5guest");
     assert_eq!(round_trip(&c), c);
 }
 
@@ -183,5 +186,5 @@ fn constraints_default_fn_call_expression_round_trip() {
         "expression default must round-trip unchanged"
     );
     // Member 9 holds FilterValue::FnCall = {9: {0: call}}, call = {0: name}.
-    assert_numeric_bytes(&c, b"\x81\x09\x81\x09\x81\x00\x81\x00\xadstrings/upper");
+    assert_default_bytes(&c, b"\x81\x09\x81\x00\x81\x00\xadstrings/upper");
 }
