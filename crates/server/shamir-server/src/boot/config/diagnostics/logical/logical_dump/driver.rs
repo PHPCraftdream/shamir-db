@@ -20,6 +20,7 @@ use shamir_sync::replication_seed::{
 use shamir_types::types::value::QueryValue;
 use tokio_util::sync::CancellationToken;
 
+use super::super::buffer_settings;
 use super::progress::{byte_counter, ByteCounter, CheckedIo};
 use super::projection::{
     fields, record_value, rename_provenance, resource, text, Projection, LEFT_OUT, LEFT_OUT_JOURNAL,
@@ -201,8 +202,8 @@ pub(crate) fn classify_export_failure(
 }
 
 /// Initial lossless subset: Fjall repositories with default durability, plain
-/// unbound/index-free tables, default buffer sizing plus TTL, and unambiguous
-/// scalar/map records. Unsupported definitions or values abort, never omit.
+/// unbound/index-free tables, and unambiguous scalar/map records. Unsupported
+/// definitions or values abort, never omit.
 #[derive(Clone, Debug, clap::Args)]
 pub struct LogicalExportArgs {
     #[arg(long)]
@@ -519,18 +520,8 @@ pub(crate) async fn write_live_export(ctx: LiveExport<'_>) -> Result<DumpReport>
                                 "logical-export validator/FK/transform bindings are not implemented for '{repo}/{name}'"
                             )));
                         }
-                        let buffer = view.buffer_config().await?;
-                        if let Some(buffer) = &buffer {
-                            if buffer.max_bytes != 64 * 1024 * 1024
-                                || buffer.max_entries != 100_000
-                                || buffer.flush_interval_ms != 500
-                                || buffer.flush_batch_size != 256
-                            {
-                                return Err(unsupported(
-                                    "logical-export nondefault buffer sizing/flusher configuration is not representable",
-                                ));
-                            }
-                        }
+                        let (buffer_ttl_ms, buffer_settings) =
+                            buffer_settings::to_dump(view.buffer_config().await?.as_ref());
                         let enable_indexes = match row.get("enable_indexes") {
                             Some(QueryValue::Bool(v)) => *v,
                             _ => bail!("invalid enable_indexes catalogue field"),
@@ -544,7 +535,8 @@ pub(crate) async fn write_live_export(ctx: LiveExport<'_>) -> Result<DumpReport>
                             schema_version: 0,
                             schema: LogicalValue::Null,
                             schema_validator: None,
-                            buffer_ttl_ms: buffer.and_then(|b| b.ttl_ms),
+                            buffer_ttl_ms,
+                            buffer_settings,
                             retention: view.retention().await?,
                             owner,
                             group,

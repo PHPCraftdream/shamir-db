@@ -13,11 +13,12 @@ use shamir_db::{DbError, ShamirDb};
 use shamir_query_types::admin::Retention;
 use shamir_sync::backup::open_source_file;
 use shamir_sync::replication_seed::{
-    encode_canonical, from_query_value, DumpReader, LogicalValue, PortableItem,
+    encode_canonical, from_query_value, DumpReader, LogicalValue, PortableItem, TableBufferSettings,
 };
 use shamir_types::types::value::QueryValue;
 use tokio_util::sync::CancellationToken;
 
+use super::super::super::buffer_settings;
 use super::super::error::LogicalImportError;
 use super::super::reader::CancelledRead;
 use super::preflight::Preflight;
@@ -90,7 +91,8 @@ struct Expected {
 #[derive(Clone)]
 struct TableExpectation {
     enable_indexes: bool,
-    ttl_ms: Option<u64>,
+    /// `(buffer_ttl_ms, buffer_settings)` as the artifact has them.
+    buffer: (Option<u64>, Option<TableBufferSettings>),
     retention: Option<Retention>,
     meta: ResourceMeta,
 }
@@ -118,7 +120,7 @@ impl Expected {
                     format!("{}/{}", item.repository, item.name),
                     TableExpectation {
                         enable_indexes: item.enable_indexes,
-                        ttl_ms: item.buffer_ttl_ms,
+                        buffer: (item.buffer_ttl_ms, item.buffer_settings),
                         retention: item.retention.clone(),
                         meta: meta(&item.owner, item.mode),
                     },
@@ -236,9 +238,9 @@ async fn check_definitions(
                         }
                         let view = reader.table(&repo, &name)?;
                         let buffer = view.buffer_config().await?;
-                        if buffer.as_ref().and_then(|b| b.ttl_ms) != item.ttl_ms {
+                        if buffer_settings::to_dump(buffer.as_ref()) != item.buffer {
                             return Err(mismatch(format!(
-                                "table '{key}' buffer TTL does not match the artifact"
+                                "table '{key}' buffer configuration does not match the artifact"
                             )));
                         }
                         if view.retention().await? != item.retention {

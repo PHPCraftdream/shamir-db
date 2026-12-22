@@ -14,7 +14,6 @@ use std::time::Instant;
 use shamir_db::access::{principal64, Actor, ResourceMeta, ResourcePath};
 use shamir_db::engine::repo::{to_mvcc_retention, BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::InternerManager;
-use shamir_db::storage::storage_membuffer::MemBufferConfig;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_server_security::user_directory::FjallUserDirectory;
 use shamir_sync::backup::open_source_file;
@@ -24,6 +23,7 @@ use shamir_sync::replication_seed::{
 };
 use tokio_util::sync::CancellationToken;
 
+use super::super::super::buffer_settings;
 use super::super::driver::phase;
 use super::super::error::LogicalImportError;
 use super::super::reader::CancelledRead;
@@ -307,21 +307,17 @@ async fn create_table(
                 ))
             })?;
     }
-    let Some(ttl) = item.buffer_ttl_ms else {
+    let Some(buffer) = buffer_settings::from_dump(item.buffer_ttl_ms, item.buffer_settings)
+        .map_err(|e| load(format!("table '{}/{}': {e}", item.repository, item.name)))?
+    else {
         return Ok(());
     };
-    table
-        .set_buffer_config(&MemBufferConfig {
-            ttl_ms: Some(ttl),
-            ..MemBufferConfig::default()
-        })
-        .await
-        .map_err(|e| {
-            load(format!(
-                "cannot set buffer TTL for '{}/{}': {e}",
-                item.repository, item.name
-            ))
-        })
+    table.set_buffer_config(&buffer).await.map_err(|e| {
+        load(format!(
+            "cannot set the buffer configuration for '{}/{}': {e}",
+            item.repository, item.name
+        ))
+    })
 }
 
 /// Stream the Records section through `TableManager::set_tx` inside one

@@ -408,9 +408,9 @@ impl ShamirDbHandler {
         // Share the leaf classification with stateless Execute, not its
         // backup-control exemption: TxExecute previously enrolled CancelBackup.
         // Commit takes its own admission when staged writes land.
-        let maintenance = if BatchTreeVisitor::new(&batch.queries)
-            .any(|visit| super::execute::op_needs_maintenance_admission(&visit.entry.op))
-        {
+        let writes = BatchTreeVisitor::new(&batch.queries)
+            .any(|visit| super::execute::op_needs_maintenance_admission(&visit.entry.op));
+        let maintenance = if writes {
             self.maintenance_admission().await
         } else {
             None
@@ -514,7 +514,6 @@ impl ShamirDbHandler {
         } else {
             None
         };
-        let spawn_owned = slot.is_some();
         let repo_observer = self
             .audit
             .as_ref()
@@ -585,9 +584,10 @@ impl ShamirDbHandler {
             }
         };
 
-        if spawn_owned {
-            // Admin can write directly, not just stage changes. The task owns
-            // admission and the bounded slot through execution and cleanup.
+        if writes {
+            // A write runs on a task shutdown waits for: the connection's
+            // request task is aborted. Admin writes directly, not just stages.
+            // The task owns admission and the slot through execution.
             // fire-and-forget: detached by design if the reply waiter is dropped.
             match self.owned_mutation_tasks().spawn(execute) {
                 Some(worker) => worker.await.unwrap_or_else(|_| {

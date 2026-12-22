@@ -17,7 +17,7 @@ the report names the jobs that are.
 | Record-lock release from `commit_cleanup.rs` (awaited, or detached by a dropped commit) | tokio task | the release returns | not waited for | `record lock release` |
 | Record-lock release from the registry `Drop` and operator cancel (`cancel.rs`) | `ReleaseTails`; inline or detached once tail admission is closed | the release returns | tails drained; the two post-close detached arms not waited for | tails unchanged; every release is also counted as `record lock release` |
 | Cursor terminal cleanup (`cursor_handlers/fetch.rs`) | tokio task, detached by a dropped request | the cursor is removed | not waited for | `cursor cleanup` |
-| Mutation workers (`MutationTasks`) | tracker | task returns | joined | unchanged |
+| Mutation workers (`MutationTasks`): every batch that writes | tracker | task returns | joined only with a logical-export root; otherwise the write ran on its connection task | joined |
 | Refusal and operator-cancel audit appends | audit queue | append returns | drained by `teardown_audit` | unchanged |
 | Online logical export | export worker | worker idle | drained | unchanged |
 | Connections, listeners, HTTP login workers and audit consumer | their trackers | tasks return | joined or typed unsettled | unchanged |
@@ -42,8 +42,8 @@ and then joins them. If `serve` itself outlives the listener bound, it is aborte
 and the listener is already reported unsettled. REST refuses transactions,
 cursors, subscriptions, replication and credential administration, so none of
 the directory writes or derivations above is reachable through it. Writes run on
-mutation workers or on the connection task itself. No blocking work survives the
-abort unseen, so the transport is unchanged.
+mutation workers. No blocking work survives the abort unseen, so the transport is
+unchanged.
 
 ## Mechanism
 
@@ -79,8 +79,15 @@ lock.
 Once shutdown began: `server_busy` for user creation and the directory writes,
 a refused `StartBackup`, and no usage stamp for a key login. No wire change.
 
-## Not covered
+## Writes
 
-With no logical-export root configured, a write runs on its connection task, and
-the connection drain deadline drops it mid-execution. That is not detached work:
-the report already says the drain timed out. Recovery is the WAL's job.
+The task of a request is aborted as soon as shutdown is signalled, and when its
+connection ends. A batch that writes, stateless or inside an interactive
+transaction, therefore runs on a mutation worker, with or without a
+logical-export root: a drop of the request asks the batch to cancel, it stops at
+its next safe point, and shutdown joins the worker before the repository flush.
+Cut there, a change of several catalogue rows would stay half done, which the WAL
+does not repair.
+
+`TxCommit` stays on the request task: a dropped commit goes on in the engine's
+commit driver, and the repository shutdown waits for it.

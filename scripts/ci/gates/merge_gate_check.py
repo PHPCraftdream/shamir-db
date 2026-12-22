@@ -63,6 +63,9 @@ REQUIRED_JOBS = [
     "matrix-self-check",
 ]
 
+# Checks a job reports by an output: its success alone does not show they ran.
+REQUIRED_OUTPUTS = {"ts-e2e": ("offline_account_switch", "passed")}
+
 # Jobs of the weekly and manual runs only: skipped by design on every other
 # event, and never excused on these, not even by the matrix.
 SCHEDULED_ONLY_JOBS = frozenset({"recursion-release"})
@@ -305,6 +308,11 @@ def evaluate(
         elif result in ("failure", "cancelled"):
             # Failed/cancelled jobs are never excused by tier, matrix, or tree.
             reasons.append("job %s: %s" % (job, result))
+        elif result == "success" and job in REQUIRED_OUTPUTS:
+            name, expected = REQUIRED_OUTPUTS[job]
+            outputs = info.get("outputs")
+            if not isinstance(outputs, dict) or outputs.get(name) != expected:
+                reasons.append("job %s: %s did not run" % (job, name))
         elif result == "skipped":
             if job == "matrix-self-check" and event != "pull_request":
                 if notices is not None:
