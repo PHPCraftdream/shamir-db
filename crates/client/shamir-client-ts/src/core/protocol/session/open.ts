@@ -440,8 +440,8 @@ export function endpointFromOptions(opts: EndpointOptions): SessionEndpoint {
     }
     return {
       kind: 'ws-browser',
-      url: `wss://${opts.host}:${opts.port}/shamir/v1/browser`,
-      origin: opts.origin ?? pageOrigin() ?? `https://${opts.host}`,
+      url: `wss://${hostForUrl(opts.host)}:${opts.port}/shamir/v1/browser`,
+      origin: opts.origin ?? pageOrigin() ?? `https://${hostForUrl(opts.host)}`,
       tls: { rejectUnauthorized: opts.tls?.rejectUnauthorized ?? true },
     };
   }

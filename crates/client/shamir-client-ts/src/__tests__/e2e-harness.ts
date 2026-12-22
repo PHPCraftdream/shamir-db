@@ -392,11 +392,24 @@ export interface MultiServerHandle {
   browserPort: number;
   /** `kind: tcp`, `profile: plain` loopback listener port (T9-8c). */
   tcpPlainPort: number;
+  /** REST listener port, with `restAuthority`. */
+  restPort?: number;
   /** `kind: unix`, `profile: plain` local-IPC endpoint (T9-8c). */
   ipcAddr: string;
   caPem: string;
   stop: () => Promise<void>;
   logs: () => string;
+}
+
+/** What a test may set beyond the listeners of {@link startMultiListenerServer}. */
+export interface MultiServerOptions {
+  /** Allowed `Origin` of the browser listener; default {@link ORIGIN}. */
+  origin?: string;
+  /** `host:port` clients dial the browser listener by, when not its bound address. */
+  browserAuthority?: string;
+  /** Enables the REST listener for this authority. */
+  restAuthority?: string;
+  logLevel?: 'info' | 'debug';
 }
 
 /**
@@ -411,6 +424,7 @@ export function writeMultiListenerKtavConfig(
   dir: string,
   origin: string,
   unixAddr: string,
+  opts: MultiServerOptions = {},
 ): string {
   const certPath = path.join(dir, 'cert.pem').replace(/\\/g, '/');
   const keyPath = path.join(dir, 'key.pem').replace(/\\/g, '/');
@@ -418,7 +432,7 @@ export function writeMultiListenerKtavConfig(
 data_dir: ${dir.replace(/\\/g, '/')}
 
 logging: {
-    level: info
+    level: ${opts.logLevel ?? 'info'}
     slow_query_threshold_ms: 0
 }
 
@@ -439,7 +453,7 @@ listeners: [
         profile: tls_no_export
         browser_origin_allowlist: [
             ${origin}
-        ]
+        ]${opts.browserAuthority === undefined ? '' : `\n        authority: ${opts.browserAuthority}`}
     }
     {
         kind: ws
@@ -481,7 +495,12 @@ security: {
         max_result_size_bytes:    10485760
         max_execution_time_secs:  30
         max_queries_per_batch:    32
-    }
+    }${opts.restAuthority === undefined ? '' : `
+    rest_listener: {
+        enabled: true
+        addr: 127.0.0.1:0
+        authority: ${opts.restAuthority}
+    }`}
 }
 
 audit: {
@@ -499,7 +518,9 @@ observability: {
   return configPath;
 }
 
-export async function startMultiListenerServer(): Promise<MultiServerHandle> {
+export async function startMultiListenerServer(
+  opts: MultiServerOptions = {},
+): Promise<MultiServerHandle> {
   assertServerBinaryFresh();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shamir-ts-e2e-multi-'));
   if (!generateSelfSignedCert(dataDir)) {
@@ -508,7 +529,7 @@ export async function startMultiListenerServer(): Promise<MultiServerHandle> {
   }
 
   const unixAddr = ipcAddr(dataDir);
-  const configPath = writeMultiListenerKtavConfig(dataDir, ORIGIN, unixAddr);
+  const configPath = writeMultiListenerKtavConfig(dataDir, opts.origin ?? ORIGIN, unixAddr, opts);
   const child = spawn(
     SERVER_BIN,
     ['--config', configPath, '--bootstrap-password', ADMIN_PASSWORD],
@@ -598,8 +619,11 @@ export async function startMultiListenerServer(): Promise<MultiServerHandle> {
   }
 
   const caPem = fs.readFileSync(path.join(dataDir, 'cert.pem'), 'utf8');
+  // The REST line is logged before the stream listeners bind.
+  const rest = /REST endpoint ready.*local_addr=\S*:(\d+)/.exec(logBuf.replace(/\x1b\[[0-9;]*m/g, ''));
 
   return {
+    ...(rest !== null ? { restPort: Number(rest[1]) } : {}),
     tcpPort: ports.tcp,
     wsNativePort: ports.wsNative,
     browserPort: ports.browser,

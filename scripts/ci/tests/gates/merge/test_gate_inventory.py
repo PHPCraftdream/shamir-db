@@ -218,6 +218,12 @@ class LiveEvidenceInventoryTests(unittest.TestCase):
                 self.assertRegex(action, r"(?m)^      if: always\(\)$")
                 self.assertNotIn("continue-on-error", action)
 
+    def test_the_ts_lane_runs_the_browser_suite_under_its_own_evidence(self):
+        action = read_action("ts-e2e")
+        self.assertIn("npm run test:browser", action)
+        self.assertEqual(action.count("merge_gate_check.py --live-evidence"), 2)
+        self.assertIn('--counts "$RUNNER_TEMP/ts-browser.json"', action)
+
     def test_gate_nightly_and_release_share_one_definition_per_lane(self):
         for path in (CI, RELEASE, NIGHTLY):
             text = read_workflow(path)

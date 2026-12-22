@@ -22,6 +22,13 @@ flags = ["ts", "live"]
 reason = "Rust query-types tests and TypeScript wire-dictionary tests read the shared protocol dictionary; the Node binding's error_wire target pins the same wire bytes, so a dictionary change must run it too; it is the wire itself, so the live client lanes run as well"
 
 [[edge]]
+paths = ["docs/guide-docs/client-server-protocol-spec/CLIENT_BROWSER.md"]
+crates = []
+propagate = "tests"
+flags = ["ts"]
+reason = "the TypeScript browser-docs test compares the guide's example with the page of the live browser test; a change to the guide must run ts-unit"
+
+[[edge]]
 paths = ["crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json"]
 crates = []
 propagate = "tests"

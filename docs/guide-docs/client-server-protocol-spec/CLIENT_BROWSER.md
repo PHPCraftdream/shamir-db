@@ -199,7 +199,7 @@ endpoint или обратно нельзя: нужен обычный вход.
 
 ### 5.1. CSP
 
-Strict CSP без `unsafe-inline`, БЕЗ `wasm-unsafe-eval`. WASM грузится через `instantiateStreaming(fetch(...))`.
+Strict CSP без `unsafe-inline` и `unsafe-eval`. Argon2id выполняется в WebAssembly, а его компиляцию под CSP браузер разрешает только с `'wasm-unsafe-eval'` в `script-src` (для `instantiateStreaming` тоже). Страница проверки (§6) отдаётся с `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-<import map>'; connect-src 'self' wss://<база>`.
 
 ### 5.2. JS Storage
 
@@ -226,25 +226,91 @@ Strict CSP без `unsafe-inline`, БЕЗ `wasm-unsafe-eval`. WASM грузит�
 
 ## 6. Connection Code
 
+Код ниже — модуль страницы, которую CI открывает в настоящем headless Chrome и проверяет против настоящего сервера (`crates/client/shamir-client-ts/src/platform/__tests__/live-browser/`).
+
 ```javascript
-import { connect, Batch, Query } from '@shamir/client/browser';
+import {
+  Batch,
+  Query,
+  connect,
+  connectWithKey,
+  filter,
+  generateBrowserKeyCredential,
+  loadBrowserKeyCredential,
+  reconnect,
+} from '@shamir/client/browser';
 
-const client = await connect({
-  host: 'db.example.com',
-  port: 443,
-  username: 'alice',
-  password,
-  trustedPin,              // Uint8Array(32) = SHA256(server_pub), out-of-band
-  // acceptNewHost: true   // TOFU (dev only), password login only
-});
+// The page's origin must be in the server's `browser_origin_allowlist`.
+const host = location.hostname;
 
-const result = await Batch.create('read')
-  .add('items', Query.from('items'))
-  .execute(client, 'my_app');
+export function signIn({ port, username, password, trustedPin }) {
+  return connect({ host, port, username, password, trustedPin });
+}
 
-await client.logout(); // завершает сессию на сервере и стирает её секреты; ключи входа в IndexedDB остаются.
-                      // close() тоже завершает сессию, disconnect() только закрывает соединение (AUTH_PROTOCOL.md §12.4)
+function inCity(city) {
+  return Batch.create('find')
+    .add('people', Query.from('people').where(filter.eq('city', city)))
+    .build();
+}
+
+export async function findByCity(client, db, city) {
+  const reply = await client.execute(db, inCity(city));
+  return reply.results.people.records;
+}
+
+export async function watchCity(client, db, city) {
+  const handle = client.db(db);
+  const batch = handle
+    .batch('watch')
+    .subscribe('people', { store: 'main', table: 'people', where: (f) => f.eq('city', city) });
+  const { subs } = await handle.runLive(batch);
+  return subs.people;
+}
+
+export async function nextRow(subscription) {
+  const { value } = await subscription.next();
+  return (await subscription.nameData(value)).value;
+}
+
+// After a lost connection, in the same page: `state` is `client.reconnectState()`.
+export function resume(port, state) {
+  return reconnect({ host, port, ...state });
+}
+
+// The server answers no cross-origin request: the page is served from the REST authority.
+export async function findOverRest(client, db, city) {
+  const rest = await client.openRestSession(location.host);
+  await rest.ping();
+  const reply = await rest.execute(db, inCity(city));
+  return reply.results.people.records;
+}
+
+// A non-extractable key, kept in IndexedDB under `id`. Enroll its public key from a
+// native client: the server refuses key administration over the browser channel.
+export async function createKey(id) {
+  const generated = await generateBrowserKeyCredential({ id });
+  if (!generated.ok) throw new Error(generated.message);
+  return generated.credential;
+}
+
+// `kid` is the server's id of the enrolled key.
+export async function signInWithKey({ port, username, kid, keyId, trustedPin }) {
+  const stored = await loadBrowserKeyCredential(keyId);
+  if (!stored.ok) throw new Error(stored.message);
+  return connectWithKey({ host, port, username, kid, credentialKey: stored.credential, trustedPin });
+}
 ```
+
+`db` — имя базы с таблицей `people` в репозитории `main`; `port` — порт браузерного listener'а; `trustedPin` — `Uint8Array(32)` = SHA256(server_pub), полученный out-of-band (`acceptNewHost: true` — TOFU, только для разработки и только при входе паролем). `client.logout()` завершает сессию на сервере и стирает её секреты; ключи входа в IndexedDB остаются, удаляет их `deleteBrowserKeyCredential(keyId)`. `client.close()` тоже завершает сессию, `disconnect()` только закрывает соединение (AUTH_PROTOCOL.md §12.4).
+
+**Argon2.** `argon2-browser` — не ES-модуль. Страница без сборщика подключает `argon2-browser/dist/argon2-bundled.min.js` обычным `<script>` и отображает в import map имя `argon2-browser` на модуль:
+
+```javascript
+// `argon2-browser/dist/argon2-bundled.min.js`, loaded before as a classic script.
+export default self.argon2;
+```
+
+Остальные записи import map — `@msgpack/msgpack`, `@noble/*` (ESM-сборки из `node_modules`) и `@shamir/client/browser` (`dist/browser.js`); полный список — в `live-browser/support/page-server.ts`.
 
 SDK даёт вход, переподключение в той же вкладке (`reconnect` по `client.reconnectState()`), типизированные ошибки и дедлайны. Он **не** выносит Argon2id в Web Worker и не подписывается на `beforeunload`: если UI не должен замирать, вызывайте `connect` из своего Worker (§3.4), а секреты стирайте сами.
 
@@ -281,7 +347,7 @@ SDK даёт вход, переподключение в той же вклад�
 
 ## 9. Test Checklist (release blockers)
 
-- Headless browser (Playwright) полный auth round-trip
+- Headless browser полный auth round-trip — выполняется в CI (`npm run test:browser`, lane `live-ts`): вход паролем и ключом, переподключение, подписка, REST, logout, отказ по Origin и по pin
 - Argon2id в Web Worker без UI freeze
 - WS reconnect в same tab
 - New tab = full re-auth

@@ -258,6 +258,8 @@ The browser entry re-exports `src/platform/browser-key`:
   helpers (`saveBrowserCredential`, `loadBrowserCredential`,
   `listBrowserCredentials`, `deleteBrowserCredential`,
   `clearBrowserCredentials`, `browserKeyStoreAvailable`).
+  A delete resolves `false` when there was no such key and rejects when it
+  could not be carried out.
 
 The private key is a **non-extractable WebCrypto `CryptoKey`** persisted in
 IndexedDB — it is never extractable and the helpers **refuse extractable

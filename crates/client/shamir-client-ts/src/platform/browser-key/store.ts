@@ -208,13 +208,13 @@ export async function listBrowserCredentials(options?: BrowserKeyStoreOptions): 
   return records;
 }
 
-/** Delete a credential; returns true if a record existed. */
+/** Delete a credential; true if a record existed. A failed delete rejects. */
 export async function deleteBrowserCredential(id: string, options?: BrowserKeyStoreOptions): Promise<boolean> {
   return withStore(options, 'readwrite', async (store) => {
-    const existed = await request<boolean>(store.containsKey(id));
+    const existed = (await request(store.getKey(id))) !== undefined;
     await request(store.delete(id));
     return existed;
-  }).catch(() => false);
+  });
 }
 
 /** Delete every stored credential. */

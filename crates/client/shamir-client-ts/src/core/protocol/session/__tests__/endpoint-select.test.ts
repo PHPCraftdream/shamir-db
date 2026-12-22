@@ -60,6 +60,16 @@ describe('endpointFromOptions', () => {
     }
   });
 
+  it('brackets an IPv6 host in the browser URL and default origin', () => {
+    expect(endpointFromOptions({ host: '::1', port: 7333 })).toMatchObject({
+      url: 'wss://[::1]:7333/shamir/v1/browser',
+      origin: 'https://[::1]',
+    });
+    expect(endpointFromOptions({ host: '[::1]', port: 7333 })).toMatchObject({
+      url: 'wss://[::1]:7333/shamir/v1/browser',
+    });
+  });
+
   it('selects tcp', () => {
     expect(
       endpointFromOptions({ host: '127.0.0.1', port: 7334, transport: 'tcp' }),
