@@ -1,7 +1,7 @@
 //! WebSocket and plain-TCP entry points: [`Client::connect_ws`],
 //! [`Client::connect_plain`], [`Client::connect_ws_browser`],
-//! [`Client::connect_key_ws`] and [`Client::reconnect_ws`]. Same three steps
-//! as the TCP twins in `entry.rs` — dial, `run_scram` / key login /
+//! [`Client::connect_key_ws`], [`Client::reconnect_ws`] and
+//! [`Client::reconnect_ws_browser`]. Same three steps as the TCP twins in `entry.rs` — dial, `run_scram` / key login /
 //! reconnect exchange, `assemble`.
 
 use std::future::Future;
@@ -22,7 +22,7 @@ use crate::client::session::options::{
     BrowserWsOptions, ConnectOptions, KeyConnectOptions, ReconnectOptions,
 };
 use crate::client::transport::{
-    dial_tcp_plain, dial_ws_browser, dial_ws_native, Dialed, LifecycleHooks,
+    dial_tcp_plain, dial_ws_browser, dial_ws_native, Dialed, LifecycleHooks, WssTrust,
 };
 use crate::error::ClientError;
 
@@ -180,6 +180,51 @@ impl Client {
             let mut dialed = dial_ws_native(
                 opts.addr,
                 &opts.server_name,
+                opts.connect_timeout,
+                Some(phase.as_ref()),
+            )
+            .await?;
+            let mut meta = self
+                .reconnect_exchange(
+                    &mut dialed.read,
+                    &mut dialed.write,
+                    dialed.binding,
+                    Some(phase.as_ref()),
+                )
+                .await?;
+            meta.request_timeout = opts.request_timeout.or(self.request_timeout);
+            Ok::<Self, ClientError>(Self::assemble(
+                dialed.read,
+                dialed.write,
+                meta,
+                LifecycleHooks::default(),
+            ))
+        };
+        bound_handshake(handshake_timeout, &phase, fut).await
+    }
+
+    /// Resume a live browser-profile session (binding mode 0x02) on a fresh
+    /// WebSocket connection. The upgrade sends the `Origin` the session was
+    /// opened with; `trust` authenticates the TLS server as in
+    /// [`Client::connect_ws_browser`].
+    pub async fn reconnect_ws_browser(
+        &self,
+        opts: ReconnectOptions,
+        trust: WssTrust,
+    ) -> Result<Self, ClientError> {
+        let _ = default_provider().install_default();
+        let origin = self
+            .origin
+            .as_deref()
+            .ok_or_else(|| ClientError::handshake("session was not opened with an Origin"))?;
+        let phase = Arc::new(AtomicU8::new(PHASE_TCP));
+        let handshake_timeout = opts.handshake_timeout;
+        let fut = async {
+            let mut dialed = dial_ws_browser(
+                opts.addr,
+                &opts.server_name,
+                origin,
+                &trust,
                 opts.connect_timeout,
                 Some(phase.as_ref()),
             )
