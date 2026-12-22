@@ -1,9 +1,10 @@
 //! The [`Client`] type and its shared construction path.
 
-#[cfg(test)]
-use std::sync::atomic::Ordering;
-use std::sync::atomic::{AtomicU32, AtomicU8};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
@@ -11,12 +12,19 @@ use shamir_connect::common::credential::HolderSigner;
 use shamir_connect::common::handle::{HandleDigest, SessionHandle};
 use shamir_connect::common::proof_envelope::SequenceClaimer;
 use shamir_connect::common::wire::RotationInProgressPayload;
+use shamir_query_builder::wire::admin::logout;
 
+use crate::client::subscription::{keepalive_task, PingLink, DEFAULT_KEEPALIVE};
 use crate::client::transport::{
     reader_task, ChannelBinding, Lifecycle, LifecycleHooks, ShutdownGuard, WriteSink,
 };
+use crate::error::CloseCause;
 use crate::interner_cache::{DictionaryCache, InternerCacheRegistry};
 use crate::visibility::AbandonedTransactions;
+
+/// How long `close` waits for the rollback of dropped transactions, and then
+/// for the server to end the session.
+const CLOSE_BUDGET: Duration = Duration::from_secs(5);
 
 /// Session metadata shared by every client-construction path; consumed by
 /// [`Client::assemble`].
@@ -55,7 +63,7 @@ pub(crate) struct SessionMeta {
 /// **before** writing to the socket (avoiding a race with a very fast server),
 /// then awaits its own channel independently.
 pub struct Client {
-    pub(in crate::client) write: tokio::sync::Mutex<WriteSink>,
+    pub(in crate::client) write: Arc<tokio::sync::Mutex<WriteSink>>,
     pub(in crate::client) internal_identity: Zeroizing<[u8; 32]>,
     pub(in crate::client) handle: Zeroizing<[u8; 32]>,
     pub(in crate::client) handle_digest: HandleDigest,
@@ -63,10 +71,10 @@ pub struct Client {
     pub(in crate::client) generation_nonce: Zeroizing<[u8; 32]>,
     pub(in crate::client) connection_nonce: Zeroizing<[u8; 32]>,
     pub(in crate::client) holder: Arc<HolderSigner>,
-    pub(in crate::client) sequence: SequenceClaimer,
+    pub(in crate::client) sequence: Arc<SequenceClaimer>,
     pub(in crate::client) pinned_hash: [u8; 32],
     pub(in crate::client) expires_at_ns: u64,
-    pub(in crate::client) next_request_id: AtomicU32,
+    pub(in crate::client) next_request_id: Arc<AtomicU32>,
     /// The ONE closeable lifecycle state: pending-request registry,
     /// subscription registry (+ early buffer) and the `closed_hint` fast
     /// path. See `transport::Lifecycle`.
@@ -103,6 +111,12 @@ pub struct Client {
     pub(in crate::client) binding: ChannelBinding,
     /// Dropped transaction scopes awaiting rollback.
     pub(crate) abandoned: AbandonedTransactions,
+    /// Whether `close` ends the session: not once it was handed to a
+    /// reconnect, or ended already.
+    pub(in crate::client) ends_on_close: AtomicBool,
+    /// Quiet time before the client pings by itself; see [`Client::set_keepalive`].
+    keepalive: watch::Sender<Option<Duration>>,
+    keepalive_handle: Option<JoinHandle<()>>,
     /// Test-only lifecycle hooks (P0 C1). The type is zero-sized in
     /// production; the fields (and this field's readers) are test-only.
     #[cfg(test)]
@@ -142,8 +156,24 @@ impl Client {
 
         let handle = Zeroizing::new(meta.handle);
         let handle_digest = SessionHandle::from_bytes(*handle).digest();
+        let write = Arc::new(tokio::sync::Mutex::new(write_sink));
+        let sequence = Arc::new(SequenceClaimer::new());
+        let next_request_id = Arc::new(AtomicU32::new(1));
+        let (keepalive, quiet) = watch::channel(Some(DEFAULT_KEEPALIVE));
+        let link = PingLink {
+            write: Arc::clone(&write),
+            sequence: Arc::clone(&sequence),
+            next_request_id: Arc::clone(&next_request_id),
+            handle_digest,
+            generation: meta.generation,
+            generation_nonce: Zeroizing::new(meta.generation_nonce),
+            connection_nonce: Zeroizing::new(meta.connection_nonce),
+            holder: Arc::clone(&meta.holder),
+            state: state.clone(),
+        };
+        let keepalive_handle = tokio::spawn(keepalive_task(link, quiet));
         Self {
-            write: tokio::sync::Mutex::new(write_sink),
+            write,
             internal_identity: Zeroizing::new(meta.internal_identity),
             handle,
             handle_digest,
@@ -151,10 +181,10 @@ impl Client {
             generation_nonce: Zeroizing::new(meta.generation_nonce),
             connection_nonce: Zeroizing::new(meta.connection_nonce),
             holder: meta.holder,
-            sequence: SequenceClaimer::new(),
+            sequence,
             pinned_hash: meta.pinned_hash,
             expires_at_ns: meta.expires_at_ns,
-            next_request_id: AtomicU32::new(1),
+            next_request_id,
             state,
             reader_handle: Some(reader_handle),
             interner_cache: Arc::new(InternerCacheRegistry::new()),
@@ -168,9 +198,68 @@ impl Client {
             account: meta.account,
             binding: meta.binding,
             abandoned: AbandonedTransactions::default(),
+            ends_on_close: AtomicBool::new(true),
+            keepalive,
+            keepalive_handle: Some(keepalive_handle),
             #[cfg(test)]
             hooks,
         }
+    }
+
+    /// How long the connection may send nothing before the client pings by
+    /// itself, so that a session which only holds subscriptions is not dropped
+    /// as idle; `None` (or zero) switches it off. On by default, at
+    /// [`DEFAULT_KEEPALIVE`].
+    pub fn set_keepalive(&self, quiet: Option<Duration>) {
+        self.keepalive
+            .send_replace(quiet.filter(|quiet| !quiet.is_zero()));
+    }
+
+    /// Close the connection and end the session, which gives its place back:
+    /// an account has 16, and a session left behind holds one until another
+    /// login drops it or it expires. A client that handed its session to a
+    /// [`Client::reconnect`] only closes, since the session lives on in the
+    /// successor. Dropping a client closes without ending anything, as
+    /// [`Client::disconnect`] does.
+    pub async fn close(mut self) {
+        self.roll_back_before_close().await;
+        if self.ends_on_close.load(Ordering::Acquire)
+            && !self.state.closed_hint.load(Ordering::Acquire)
+        {
+            // Best effort: unanswered, the session ends by the server's rules.
+            let _ = tokio::time::timeout(CLOSE_BUDGET, self.send_with_grants(&logout(false))).await;
+        }
+        self.shut().await;
+    }
+
+    /// Close the connection only: the session stays on the server until its
+    /// own limits end it (idle and absolute lifetime, password change, key
+    /// revocation, restart) and counts against the account meanwhile.
+    pub async fn disconnect(mut self) {
+        self.roll_back_before_close().await;
+        self.shut().await;
+    }
+
+    async fn roll_back_before_close(&self) {
+        if !self.abandoned.is_empty() {
+            // Bounded: an unanswered rollback must not keep `close` waiting.
+            let _ = tokio::time::timeout(CLOSE_BUDGET, self.roll_back_abandoned()).await;
+        }
+    }
+
+    async fn shut(&mut self) {
+        // Terminal transition FIRST: every pending request fails with
+        // `LocalClose` and every subscription handle ends BEFORE the reader
+        // is torn down, so no consumer can outlive its cause.
+        self.state.shutdown(CloseCause::LocalClose);
+        if let Some(handle) = self.reader_handle.take() {
+            handle.abort();
+        }
+        if let Some(handle) = self.keepalive_handle.take() {
+            handle.abort();
+        }
+        let mut w = self.write.lock().await;
+        let _ = AsyncWriteExt::shutdown(&mut *w).await;
     }
 
     /// The cached dictionary snapshot for `repo` in `database` (FK1-D §4):
@@ -271,7 +360,7 @@ impl Client {
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
         W: tokio::io::AsyncWrite + Send + Unpin + 'static,
     {
-        Self::assemble(
+        let client = Self::assemble(
             reader,
             WriteSink::Test(Box::new(writer)),
             SessionMeta {
@@ -294,7 +383,10 @@ impl Client {
                 account: None,
             },
             hooks,
-        )
+        );
+        client.ends_on_close.store(false, Ordering::Release);
+        client.set_keepalive(None);
+        client
     }
 
     /// Like [`Self::for_test_with_timeout`] with an explicit pinned server
@@ -329,12 +421,15 @@ impl Client {
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
         W: tokio::io::AsyncWrite + Send + Unpin + 'static,
     {
-        Self::assemble(
+        let client = Self::assemble(
             reader,
             WriteSink::Test(Box::new(writer)),
             meta,
             LifecycleHooks::default(),
-        )
+        );
+        client.ends_on_close.store(false, Ordering::Release);
+        client.set_keepalive(None);
+        client
     }
 
     /// Test-only: stand in for the account a primary login records.
@@ -362,5 +457,21 @@ impl Client {
 
     pub(crate) fn server_query_version_for_test(&self) -> u8 {
         self.server_query_version()
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // Terminal transition BEFORE aborting the reader (P0 C1): Drop must
+        // close subscriptions and fail pending requests with ClientDropped.
+        self.state.shutdown(CloseCause::ClientDropped);
+        // §B21: abort the background tasks when the Client drops without an
+        // explicit `close()` call so none outlives the Client.
+        for handle in [self.reader_handle.take(), self.keepalive_handle.take()]
+            .into_iter()
+            .flatten()
+        {
+            handle.abort();
+        }
     }
 }

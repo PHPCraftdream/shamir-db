@@ -21,6 +21,7 @@ use shamir_connect::frames::session::{listener_profile_name, SESSION_AUDIENCE};
 
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 
+use super::wire::login_reply_error;
 use crate::client::transport::ChannelBinding;
 use crate::error::ClientError;
 
@@ -202,7 +203,7 @@ where
 
     let challenge_bytes = read_frame(&mut *r, MAX_PRE_AUTH_FRAME)
         .await
-        .map_err(|e| ClientError::transport("read key login challenge", e))?;
+        .map_err(|e| login_reply_error("read key login challenge", "before the challenge", e))?;
     let challenge_frame = KeyLoginChallengeFrame::decode(&challenge_bytes)
         .map_err(|e| ClientError::handshake_with(e.to_string(), e))?;
 
@@ -260,7 +261,7 @@ where
 
     let grant_bytes = read_frame(&mut *r, MAX_FRAME_SIZE_DEFAULT)
         .await
-        .map_err(|e| ClientError::transport("read key login grant", e))?;
+        .map_err(|e| login_reply_error("read key login grant", "after the proof", e))?;
     let grant = KeyLoginGrantFrame::decode(&grant_bytes)
         .map_err(|e| ClientError::handshake_with(e.to_string(), e))?;
 

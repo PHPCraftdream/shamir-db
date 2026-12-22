@@ -572,9 +572,23 @@ export declare class ShamirClient {
   rotationInProgress(): RotationHint | null;
 
   /**
-   * Closes the connection only: the session stays reconnectable until the
-   * server ends it by its own rules (idle and absolute limits, password
-   * change, key revocation, restart). `logout` ends it now.
+   * How long the connection may send nothing before the client pings by itself
+   * (milliseconds), so that a session which only holds subscriptions is not
+   * dropped as idle; `null` or `0` switches it off. On by default, at three
+   * minutes. The pings never keep a Node process running.
+   */
+  setKeepalive(quietMs?: number | null): void;
+
+  /**
+   * Ends the session, which gives its place back (an account has 16), and
+   * closes. A client that reconnected only closes: the successor carries the
+   * session.
    */
   close(): Promise<void>;
+  /**
+   * Closes the connection only: the session stays until the server ends it by
+   * its own rules (idle and absolute limits, password change, key revocation,
+   * restart).
+   */
+  disconnect(): Promise<void>;
 }

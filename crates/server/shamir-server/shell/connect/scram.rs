@@ -534,7 +534,7 @@ fn handshake_source(source: Option<Box<dyn std::error::Error + Send + Sync>>) ->
         Ok(error) => match &*error {
             // The wire authentication failure (unknown user, bad password,
             // bad proof, lockout — spec §14.1 collapse set).
-            ConnectError::AuthFailed => ShellError::Authentication,
+            ConnectError::AuthFailed | ConnectError::LoginRefused => ShellError::Authentication,
             // Client-side server-identity/proof failures: pin-class hard
             // refusals (mismatch semantics, §3.2/§6).
             ConnectError::ServerIdentityChanged

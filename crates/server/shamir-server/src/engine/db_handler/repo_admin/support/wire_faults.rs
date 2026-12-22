@@ -10,13 +10,17 @@
 use shamir_query_types::wire::{nesting_limit_in, DbResponse, WireFault, WireFaultCode};
 
 /// Map a stable error classification onto the numeric fault-code namespace.
-///
-/// The closed set is [`WireFaultCode`]: every canonical label (and
-/// every documented legacy alias of it) maps one-to-one onto its own code.
-/// A label the namespace has no code for maps to the fixed safe generic
-/// fallback `InvalidRequest` (0) — a client-visible refusal without detail.
+/// A label with no decision (a function's or a validator's own) maps to the
+/// safe generic `InvalidRequest`.
 pub fn fault_code(code: &str) -> WireFaultCode {
-    match code {
+    decided_fault_code(code).unwrap_or(WireFaultCode::InvalidRequest)
+}
+
+/// The decided code of a refusal label; `None` for a label nobody classified.
+/// Every label the server writes itself has an arm here (a source scan test
+/// holds that).
+pub(crate) fn decided_fault_code(code: &str) -> Option<WireFaultCode> {
+    Some(match code {
         "invalid_request" => WireFaultCode::InvalidRequest,
         "unknown_field_id" => WireFaultCode::UnknownFieldId,
         "dictionary_mismatch" => WireFaultCode::DictionaryMismatch,
@@ -84,7 +88,10 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "seed_upstream_unavailable"
         | "migration_start_error"
         | "migration_cutover_error"
-        | "subscription_catalogue_invalid" => WireFaultCode::Internal,
+        | "subscription_catalogue_invalid"
+        | "cursor_error"
+        | "tx_error"
+        | "interner_id_not_issued" => WireFaultCode::Internal,
         "conflicting_binding" => WireFaultCode::ConflictingBinding,
         "missing_binding" => WireFaultCode::MissingBinding,
         "ambiguous_output" => WireFaultCode::AmbiguousOutput,
@@ -186,14 +193,23 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         "index_drain_in_progress" => WireFaultCode::IndexDrainInProgress,
         "server_shutting_down" => WireFaultCode::ServerShuttingDown,
         "result_too_large" => WireFaultCode::ResultTooLarge,
-        // Explicitly generic refusals (same as the fallback; listed so the
-        // M1.2 disposition is auditable in one place).
-        "unknown_repo_scope" | "batch_table_ref" => WireFaultCode::InvalidRequest,
-        // Labels the closed namespace has no code for (state misses, malformed
-        // input, server-state refusals) keep the fixed generic refusal
-        // `InvalidRequest`, never `Internal`.
-        _ => WireFaultCode::InvalidRequest,
-    }
+        "rename_index_failed" => WireFaultCode::RenameIndexFailed,
+        "cross_family_collision" => WireFaultCode::CrossFamilyCollision,
+        "repository_replaced" => WireFaultCode::RepositoryReplaced,
+        "gateway_op_disallowed" => WireFaultCode::GatewayOpDisallowed,
+        "invalid_username" => WireFaultCode::InvalidUsername,
+        "tx_already_open" => WireFaultCode::TxAlreadyOpen,
+        "tx_wrong_db" => WireFaultCode::TxWrongDb,
+        "tx_wrong_repo" => WireFaultCode::TxWrongRepo,
+        "unknown_repo_scope" => WireFaultCode::UnknownRepoScope,
+        "buffer_config_no_effect" => WireFaultCode::BufferConfigNoEffect,
+        "cursor_id_conflict" => WireFaultCode::CursorIdConflict,
+        "unsupported_query_version" => WireFaultCode::UnsupportedQueryVersion,
+        "transaction_aborted" => WireFaultCode::TransactionAborted,
+        // Untagged refusals and a table reference no batch scope can resolve.
+        "query" | "batch_table_ref" => WireFaultCode::InvalidRequest,
+        _ => return None,
+    })
 }
 
 /// Inverse of [`fault_code`] for local test assertions only. Codes that
@@ -321,6 +337,19 @@ pub fn db_fault_label(fault: &WireFault) -> String {
         WireFaultCode::CompareViolation => "compare_violation".to_string(),
         WireFaultCode::FkRequiresIndex => "fk_requires_index".to_string(),
         WireFaultCode::UniqueRequiresIndex => "unique_requires_index".to_string(),
+        WireFaultCode::RenameIndexFailed => "rename_index_failed".to_string(),
+        WireFaultCode::CrossFamilyCollision => "cross_family_collision".to_string(),
+        WireFaultCode::RepositoryReplaced => "repository_replaced".to_string(),
+        WireFaultCode::GatewayOpDisallowed => "gateway_op_disallowed".to_string(),
+        WireFaultCode::InvalidUsername => "invalid_username".to_string(),
+        WireFaultCode::TxAlreadyOpen => "tx_already_open".to_string(),
+        WireFaultCode::TxWrongDb => "tx_wrong_db".to_string(),
+        WireFaultCode::TxWrongRepo => "tx_wrong_repo".to_string(),
+        WireFaultCode::UnknownRepoScope => "unknown_repo_scope".to_string(),
+        WireFaultCode::BufferConfigNoEffect => "buffer_config_no_effect".to_string(),
+        WireFaultCode::CursorIdConflict => "cursor_id_conflict".to_string(),
+        WireFaultCode::UnsupportedQueryVersion => "unsupported_query_version".to_string(),
+        WireFaultCode::TransactionAborted => "transaction_aborted".to_string(),
     }
 }
 
@@ -362,7 +391,7 @@ pub fn validator_refusal_response(fault: &WireFault, message: &str) -> DbRespons
     tracing::warn!(
         fault = fault.code.label(),
         cause = %message,
-        "write refused by a validator",
+        "request refused by a structured fault",
     );
     DbResponse::Error {
         fault: Box::new(fault.clone()),

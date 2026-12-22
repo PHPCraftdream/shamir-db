@@ -9,7 +9,7 @@ use shamir_query_types::wire::{WireFault, WireFaultCode};
 use crate::{ClientError, CloseCause};
 
 /// `RETRYABLE_ERROR_CODES` of TypeScript.
-const RETRYABLE: [&str; 12] = [
+const RETRYABLE: [&str; 13] = [
     "lock_timeout",
     "tx_conflict",
     "read_only_replica",
@@ -22,6 +22,7 @@ const RETRYABLE: [&str; 12] = [
     "schema_migration_follower_read_only",
     "tx_handle_conflict",
     "online_backup_follower_read_only",
+    "cursor_id_conflict",
 ];
 
 /// `FAULT_CODE_CLIENT_ACTION` of TypeScript.
@@ -101,6 +102,19 @@ const ACTIONS: [(&str, &str); 60] = [
     ("compare_violation", "correct_record"),
     ("fk_requires_index", "create_index"),
     ("unique_requires_index", "create_index"),
+    ("rename_index_failed", "refresh_state"),
+    ("cross_family_collision", "correct_or_refresh_selection"),
+    ("repository_replaced", "refresh_state"),
+    ("gateway_op_disallowed", "simplify_request"),
+    ("invalid_username", "correct_or_refresh_selection"),
+    ("tx_already_open", "discard_handle"),
+    ("tx_wrong_db", "correct_or_refresh_selection"),
+    ("tx_wrong_repo", "discard_handle"),
+    ("unknown_repo_scope", "correct_or_refresh_selection"),
+    ("buffer_config_no_effect", "correct_or_refresh_selection"),
+    ("cursor_id_conflict", "retry_with_backoff"),
+    ("unsupported_query_version", "check_availability"),
+    ("transaction_aborted", "refresh_state"),
 ];
 
 fn db(code: &str) -> ClientError {
@@ -113,7 +127,7 @@ fn db(code: &str) -> ClientError {
 
 #[test]
 fn every_wire_code_follows_the_typescript_tables() {
-    assert!(WireFaultCode::all().count() >= 98, "closed code space");
+    assert!(WireFaultCode::all().count() >= 111, "closed code space");
     for code in WireFaultCode::all() {
         let label = code.label();
         let error = db(label);

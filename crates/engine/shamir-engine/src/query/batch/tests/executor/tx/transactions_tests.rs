@@ -386,7 +386,10 @@ fn plan_abort_reason_keeps_every_stable_classification() {
             TransactionAbortReason::UnsupportedOperation,
         ),
         ("table_not_found", TransactionAbortReason::UnknownTable),
-        ("unknown_repo_scope", TransactionAbortReason::InvalidRequest),
+        (
+            "unknown_repo_scope",
+            TransactionAbortReason::UnknownRepoScope,
+        ),
         ("batch_table_ref", TransactionAbortReason::InvalidRequest),
         (
             "multi_repo_subscriptions_not_supported",

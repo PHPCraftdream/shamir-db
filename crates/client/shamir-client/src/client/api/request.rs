@@ -1,11 +1,9 @@
-//! Accessors, request helpers and teardown for [`Client`].
+//! Accessors and request helpers of [`Client`].
 
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
 
-use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -24,9 +22,6 @@ use crate::client::subscription::{SubscriptionHandle, CLIENT_SUB_CHANNEL_CAP};
 use crate::client::transport::{await_pending_response, Lifecycle};
 use crate::client::Client;
 use crate::error::{ClientError, CloseCause};
-
-/// How long [`Client::close`] waits for the rollback of dropped transactions.
-const CLOSE_ROLLBACK_BUDGET: Duration = Duration::from_secs(5);
 
 thread_local! {
     /// Card RV-TRANSPORT-TCP-79910BA5: the scratch holds the FRAMED,
@@ -944,42 +939,6 @@ impl Client {
         match self.roundtrip(&req).await? {
             DbResponse::Record { record } => Ok(record),
             _ => Err(ClientError::Protocol("expected Record response".into())),
-        }
-    }
-
-    /// Close the TLS write half cleanly and abort the reader task.
-    ///
-    /// Closes this connection only: the session stays reconnectable until the
-    /// server ends it by its own rules (idle and absolute limits, password
-    /// change, key revocation, restart). [`Client::logout`] ends it now.
-    /// Until then it counts against the account's limit of 16 sessions: a
-    /// program that logs in per operation should log out instead.
-    pub async fn close(mut self) {
-        if !self.abandoned.is_empty() {
-            // Bounded: an unanswered rollback must not keep `close` waiting.
-            let _ = tokio::time::timeout(CLOSE_ROLLBACK_BUDGET, self.roll_back_abandoned()).await;
-        }
-        // Terminal transition FIRST: every pending request fails with
-        // `LocalClose` and every subscription handle ends BEFORE the reader
-        // is torn down, so no consumer can outlive its cause.
-        self.state.shutdown(CloseCause::LocalClose);
-        if let Some(handle) = self.reader_handle.take() {
-            handle.abort();
-        }
-        let mut w = self.write.lock().await;
-        let _ = AsyncWriteExt::shutdown(&mut *w).await;
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        // Terminal transition BEFORE aborting the reader (P0 C1): Drop must
-        // close subscriptions and fail pending requests with ClientDropped.
-        self.state.shutdown(CloseCause::ClientDropped);
-        // §B21: abort the reader task when the Client drops without an
-        // explicit `close()` call so the task does not outlive the Client.
-        if let Some(handle) = self.reader_handle.take() {
-            handle.abort();
         }
     }
 }

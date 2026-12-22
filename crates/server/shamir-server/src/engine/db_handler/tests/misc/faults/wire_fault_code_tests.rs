@@ -7,266 +7,8 @@ use shamir_db::query::batch::BatchError;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
 
+use super::closed_set::CLOSED_SET;
 use crate::db_handler::{db_error_response, db_fault_label, db_fault_parts, fault_code};
-
-/// The entire closed `WireFaultCode` namespace: numeric id, canonical label,
-/// and the code both must agree on.
-const CLOSED_SET: [(u64, &str, WireFaultCode); 98] = [
-    (0, "invalid_request", WireFaultCode::InvalidRequest),
-    (1, "unknown_field_id", WireFaultCode::UnknownFieldId),
-    (2, "dictionary_mismatch", WireFaultCode::DictionaryMismatch),
-    (3, "access_denied", WireFaultCode::AccessDenied),
-    (
-        4,
-        "interner_quota_exceeded",
-        WireFaultCode::InternerQuotaExceeded,
-    ),
-    (5, "bad_slot", WireFaultCode::BadSlot),
-    (6, "validation", WireFaultCode::Validation),
-    (7, "unique_violation", WireFaultCode::UniqueViolation),
-    (8, "fk_violation", WireFaultCode::FkViolation),
-    (
-        9,
-        "unsupported_operation",
-        WireFaultCode::UnsupportedOperation,
-    ),
-    (10, "internal", WireFaultCode::Internal),
-    (11, "conflicting_binding", WireFaultCode::ConflictingBinding),
-    (12, "missing_binding", WireFaultCode::MissingBinding),
-    (13, "ambiguous_output", WireFaultCode::AmbiguousOutput),
-    (14, "wal_durability", WireFaultCode::WalDurability),
-    (15, "tx_conflict", WireFaultCode::TxConflict),
-    (16, "version_conflict", WireFaultCode::VersionConflict),
-    (17, "wal_requires_reopen", WireFaultCode::WalRequiresReopen),
-    (18, "wal_outcome_unknown", WireFaultCode::WalOutcomeUnknown),
-    (
-        19,
-        "wal_retention_exceeded",
-        WireFaultCode::WalRetentionExceeded,
-    ),
-    (
-        20,
-        "commit_admission_refused",
-        WireFaultCode::CommitAdmissionRefused,
-    ),
-    (21, "cancelled", WireFaultCode::Cancelled),
-    (22, "table_migrating", WireFaultCode::MigrationFrozen),
-    (
-        23,
-        "call_in_tx_not_supported",
-        WireFaultCode::CallInTxNotSupported,
-    ),
-    (24, "unbound_param", WireFaultCode::UnboundParam),
-    (25, "tx_expired", WireFaultCode::TxExpired),
-    (26, "skip_aborted", WireFaultCode::SkipAborted),
-    (27, "as_of_future_version", WireFaultCode::AsOfFutureVersion),
-    (
-        28,
-        "as_of_reopen_required",
-        WireFaultCode::AsOfReopenRequired,
-    ),
-    (
-        29,
-        "visibility_future_version",
-        WireFaultCode::VisibilityFutureVersion,
-    ),
-    (
-        30,
-        "visibility_wait_invalid",
-        WireFaultCode::VisibilityWaitInvalid,
-    ),
-    (
-        31,
-        "write_committed_visibility_pending",
-        WireFaultCode::WriteCommittedVisibilityPending,
-    ),
-    (32, "resync_required", WireFaultCode::ResyncRequired),
-    (
-        33,
-        "as_of_visibility_timeout",
-        WireFaultCode::AsOfVisibilityTimeout,
-    ),
-    (34, "cursor_expired", WireFaultCode::CursorExpired),
-    (
-        35,
-        "cursor_limit_exceeded",
-        WireFaultCode::CursorLimitExceeded,
-    ),
-    (
-        36,
-        "cursor_page_too_large",
-        WireFaultCode::CursorPageTooLarge,
-    ),
-    (
-        37,
-        "cursor_temporal_not_supported",
-        WireFaultCode::CursorTemporalNotSupported,
-    ),
-    (38, "unknown_db", WireFaultCode::UnknownDb),
-    (39, "unknown_repo", WireFaultCode::UnknownRepo),
-    (40, "unknown_table", WireFaultCode::UnknownTable),
-    (41, "cursor_not_found", WireFaultCode::CursorNotFound),
-    (42, "not_found", WireFaultCode::NotFound),
-    (43, "exists", WireFaultCode::AlreadyExists),
-    (44, "still_referenced", WireFaultCode::StillReferenced),
-    (
-        45,
-        "online_export_not_found",
-        WireFaultCode::OnlineExportNotFound,
-    ),
-    (
-        46,
-        "online_export_unavailable",
-        WireFaultCode::OnlineExportUnavailable,
-    ),
-    (
-        47,
-        "online_export_already_running",
-        WireFaultCode::OnlineExportAlreadyRunning,
-    ),
-    (
-        48,
-        "online_export_scope_unavailable",
-        WireFaultCode::OnlineExportScopeUnavailable,
-    ),
-    (
-        49,
-        "backup_already_running",
-        WireFaultCode::BackupAlreadyRunning,
-    ),
-    (50, "backup_unavailable", WireFaultCode::BackupUnavailable),
-    (
-        51,
-        "migration_restart_required",
-        WireFaultCode::MigrationRestartRequired,
-    ),
-    (
-        52,
-        "migration_state_changed",
-        WireFaultCode::MigrationStateChanged,
-    ),
-    (
-        53,
-        "migration_residual_lag",
-        WireFaultCode::MigrationResidualLag,
-    ),
-    (
-        54,
-        "replication_destination_bound",
-        WireFaultCode::ReplicationDestinationBound,
-    ),
-    (
-        55,
-        "replication_destination_quarantined",
-        WireFaultCode::ReplicationDestinationQuarantined,
-    ),
-    (
-        56,
-        "pending_creation_barrier",
-        WireFaultCode::PendingCreationBarrier,
-    ),
-    (
-        57,
-        "index_drain_in_progress",
-        WireFaultCode::IndexDrainInProgress,
-    ),
-    (
-        58,
-        "server_shutting_down",
-        WireFaultCode::ServerShuttingDown,
-    ),
-    (59, "result_too_large", WireFaultCode::ResultTooLarge),
-    (
-        60,
-        "schema_migration_in_progress",
-        WireFaultCode::SchemaMigrationInProgress,
-    ),
-    (
-        61,
-        "schema_migration_in_doubt",
-        WireFaultCode::SchemaMigrationInDoubt,
-    ),
-    (
-        62,
-        "schema_migration_checksum_mismatch",
-        WireFaultCode::SchemaMigrationChecksumMismatch,
-    ),
-    (
-        63,
-        "schema_migration_gap",
-        WireFaultCode::SchemaMigrationGap,
-    ),
-    (
-        64,
-        "schema_migration_predecessor_mismatch",
-        WireFaultCode::SchemaMigrationPredecessorMismatch,
-    ),
-    (
-        65,
-        "schema_migration_follower_read_only",
-        WireFaultCode::SchemaMigrationFollowerReadOnly,
-    ),
-    (
-        66,
-        "schema_migration_durability_unavailable",
-        WireFaultCode::SchemaMigrationDurabilityUnavailable,
-    ),
-    (
-        67,
-        "schema_migration_postcondition_failed",
-        WireFaultCode::SchemaMigrationPostconditionFailed,
-    ),
-    (
-        68,
-        "schema_migration_identity_mismatch",
-        WireFaultCode::SchemaMigrationIdentityMismatch,
-    ),
-    (
-        69,
-        "schema_migration_operation_deferred",
-        WireFaultCode::SchemaMigrationOperationDeferred,
-    ),
-    (70, "server_busy", WireFaultCode::ServerBusy),
-    (71, "user_exists", WireFaultCode::UserExists),
-    (72, "tx_not_found", WireFaultCode::TxNotFound),
-    (73, "tx_too_large", WireFaultCode::TxTooLarge),
-    (74, "tx_handle_conflict", WireFaultCode::TxHandleConflict),
-    (75, "timeout", WireFaultCode::Timeout),
-    (76, "lock_timeout", WireFaultCode::LockTimeout),
-    (77, "read_only_replica", WireFaultCode::ReadOnlyReplica),
-    (
-        78,
-        "online_backup_follower_read_only",
-        WireFaultCode::OnlineBackupFollowerReadOnly,
-    ),
-    (79, "permission_denied", WireFaultCode::PermissionDenied),
-    (80, "hmac_required", WireFaultCode::HmacRequired),
-    (81, "hmac_mismatch", WireFaultCode::HmacMismatch),
-    (82, "invalid_owner", WireFaultCode::InvalidOwner),
-    (
-        83,
-        "backup_invalid_destination",
-        WireFaultCode::BackupInvalidDestination,
-    ),
-    (84, "backup_io_error", WireFaultCode::BackupIoError),
-    (85, "nesting_too_deep", WireFaultCode::NestingTooDeep),
-    (86, "missing_required", WireFaultCode::MissingRequired),
-    (87, "type_mismatch", WireFaultCode::TypeMismatch),
-    (88, "out_of_range", WireFaultCode::OutOfRange),
-    (89, "not_in_enum", WireFaultCode::NotInEnum),
-    (90, "wrong_length", WireFaultCode::WrongLength),
-    (91, "too_short", WireFaultCode::TooShort),
-    (92, "too_long", WireFaultCode::TooLong),
-    (93, "null_not_allowed", WireFaultCode::NullNotAllowed),
-    (94, "bad_format", WireFaultCode::BadFormat),
-    (95, "compare_violation", WireFaultCode::CompareViolation),
-    (96, "fk_requires_index", WireFaultCode::FkRequiresIndex),
-    (
-        97,
-        "unique_requires_index",
-        WireFaultCode::UniqueRequiresIndex,
-    ),
-];
 
 /// Production labels that are legacy aliases of a canonical code.
 const ALIASES: &[(&str, WireFaultCode)] = &[
@@ -467,10 +209,7 @@ fn unknown_and_unclassified_labels_keep_the_generic_fallback() {
         "",
         "query",
         "totally_unknown_future_label",
-        "unknown_repo_scope",
         "batch_table_ref",
-        "tx_wrong_repo",
-        "unsupported_query_version",
     ] {
         assert_eq!(
             fault_code(label),
@@ -735,7 +474,7 @@ fn newly_separated_label_keeps_the_grammar_member_hint() {
 /// its decided code — including folds onto existing codes (Internal,
 /// Validation, AccessDenied, UnsupportedOperation, ResyncRequired,
 /// WalRequiresReopen, ConflictingBinding) and the explicitly decided
-/// InvalidRequest refusals (`unknown_repo_scope`, `batch_table_ref`).
+/// InvalidRequest refusal (`batch_table_ref`).
 #[test]
 fn m1_2_legacy_labels_map_to_their_decided_codes() {
     const V: WireFaultCode = WireFaultCode::Validation;
@@ -842,8 +581,7 @@ fn m1_2_legacy_labels_map_to_their_decided_codes() {
             WireFaultCode::ConflictingBinding,
         ),
         ("seed_bookmark_overflow", V),
-        // Explicitly decided generic refusals (same as the fallback).
-        ("unknown_repo_scope", WireFaultCode::InvalidRequest),
+        // Explicitly decided generic refusal (same as the fallback).
         ("batch_table_ref", WireFaultCode::InvalidRequest),
     ];
     cases.extend_from_slice(&SEED_V);

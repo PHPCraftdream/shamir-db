@@ -16,7 +16,11 @@ import {
 import { SLICE_CODEC } from './nested.js';
 import { SLICE_DEPTH_BUDGET } from '../primitives/reader.js';
 import { WireStrictError } from '../primitives/errors.js';
-import { WIRE_FAULT_CODE_LABELS as FAULT_CODE_LABELS, wireFaultCodeFromLabel } from '../primitives/fault-codes.js';
+import {
+  namesAnOperation,
+  WIRE_FAULT_CODE_LABELS as FAULT_CODE_LABELS,
+  wireFaultCodeFromLabel,
+} from '../primitives/fault-codes.js';
 import type { StrictReader } from '../primitives/reader.js';
 import type { WireWriter } from '../primitives/writer.js';
 
@@ -159,7 +163,8 @@ function validateFault(value: FaultValue, leaf = false): void {
   const hasTrace = value['op_trace'] !== undefined;
   const hasColumn = value['column'] !== undefined;
   if (code === 13 && (!hasTrace || !hasColumn)) decodeFail('ambiguous output requires op trace and column');
-  if (code !== 13 && (hasTrace || hasColumn)) decodeFail('op trace and column are only valid for ambiguous output');
+  if (code !== 13 && hasColumn) decodeFail('column is only valid for ambiguous output');
+  if (!namesAnOperation(code) && hasTrace) decodeFail('op trace is only valid where the fault names an operation');
   if (code === 13 && value['path'] !== undefined) decodeFail('ambiguous output has no field path');
 }
 

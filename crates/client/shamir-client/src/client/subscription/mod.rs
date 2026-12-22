@@ -2,6 +2,7 @@
 
 mod grant_reader;
 mod handle;
+mod keepalive;
 mod registry;
 mod slot_scan;
 #[cfg(test)]
@@ -13,6 +14,8 @@ pub(crate) use grant_reader::{
 };
 pub(crate) use handle::CLIENT_SUB_CHANNEL_CAP;
 pub use handle::{PushReceiver, PushSender, SubscriptionHandle};
+pub use keepalive::DEFAULT_KEEPALIVE;
+pub(crate) use keepalive::{keepalive_task, PingLink};
 pub(crate) use registry::{SubsMap, SubscriptionRegistry};
 #[cfg(test)]
 pub(crate) use registry::{EARLY_BUFFER_CAP, EARLY_BUFFER_TOTAL_CAP};

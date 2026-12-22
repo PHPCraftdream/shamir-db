@@ -364,9 +364,7 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                     Some(TransactionAbortReason::AsOfVisibilityTimeout)
                 }
                 "invalid_request" => Some(TransactionAbortReason::InvalidRequest),
-                "unknown_repo_scope" | "batch_table_ref" => {
-                    Some(TransactionAbortReason::InvalidRequest)
-                }
+                "batch_table_ref" => Some(TransactionAbortReason::InvalidRequest),
                 "unknown_field_id" => Some(TransactionAbortReason::UnknownFieldId),
                 "dictionary_mismatch" => Some(TransactionAbortReason::DictionaryMismatch),
                 "interner_quota_exceeded" => Some(TransactionAbortReason::InternerQuotaExceeded),
@@ -523,7 +521,8 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 }
                 "backup_io_error" => Some(TransactionAbortReason::BackupIoError),
                 "result_too_large" => Some(TransactionAbortReason::ResultTooLarge),
-                _ => None,
+                // Any other label of a code of its own.
+                label => WireFaultCode::from_label(label).map(TransactionAbortReason::from_code),
             };
             match mapped {
                 Some(reason) => reason,

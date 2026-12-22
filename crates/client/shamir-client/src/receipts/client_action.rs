@@ -197,6 +197,22 @@ const fn fault_policy(code: WireFaultCode) -> (bool, Option<ClientAction>) {
         WireFaultCode::FkRequiresIndex | WireFaultCode::UniqueRequiresIndex => {
             (false, Some(ClientAction::CreateIndex))
         }
+        WireFaultCode::RenameIndexFailed
+        | WireFaultCode::RepositoryReplaced
+        | WireFaultCode::TransactionAborted => (false, Some(ClientAction::RefreshState)),
+        WireFaultCode::CrossFamilyCollision
+        | WireFaultCode::InvalidUsername
+        | WireFaultCode::TxWrongDb
+        | WireFaultCode::UnknownRepoScope
+        | WireFaultCode::BufferConfigNoEffect => {
+            (false, Some(ClientAction::CorrectOrRefreshSelection))
+        }
+        WireFaultCode::GatewayOpDisallowed => (false, Some(ClientAction::SimplifyRequest)),
+        WireFaultCode::TxAlreadyOpen | WireFaultCode::TxWrongRepo => {
+            (false, Some(ClientAction::DiscardHandle))
+        }
+        WireFaultCode::CursorIdConflict => (true, Some(ClientAction::RetryWithBackoff)),
+        WireFaultCode::UnsupportedQueryVersion => (false, Some(ClientAction::CheckAvailability)),
     }
 }
 

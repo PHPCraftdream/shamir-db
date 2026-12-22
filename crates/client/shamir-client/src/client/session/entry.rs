@@ -675,6 +675,8 @@ impl Client {
             ));
         }
 
+        // The session lives on in the successor.
+        self.ends_on_close.store(false, Ordering::Release);
         Ok(SessionMeta {
             internal_identity: *grant.internal_identity.as_bytes(),
             handle: *grant.handle.as_bytes(),

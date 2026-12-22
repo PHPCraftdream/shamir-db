@@ -163,6 +163,7 @@ async fn refusals_name_the_rule_and_the_field() {
         [(WireFaultCode::TooLong, vec![id("name")])]
     );
     assert!(!error.is_retryable());
+    assert!(error.to_string().contains("fields=[name]"), "{error}");
 
     // Several travel nested, each with its path.
     let row = [("age", FilterValue::Int(20)), ("email", text("x"))];
@@ -186,7 +187,28 @@ async fn refusals_name_the_rule_and_the_field() {
         .expect("an abort is a reply")
         .expect("abort reason");
     assert_eq!(reason.code, WireFaultCode::TypeMismatch);
-    assert_eq!(reason.path.expect("path").segments()[0].get(), id("name"));
+    let path = reason.path.expect("path");
+    assert_eq!(path.segments()[0].get(), id("name"));
+
+    // The declared dictionary names the path of the abort reason.
+    let aborted = client
+        .execute_named(DB, |batch, names| {
+            batch.transactional();
+            let row = doc().set("name", FilterValue::Int(5))?;
+            Ok(batch.try_insert("w", insert("items").row(row), &names.repo("main"))?)
+        })
+        .await
+        .expect("an abort is a reply");
+    let reason = aborted
+        .response
+        .transaction
+        .as_ref()
+        .and_then(|info| info.reason.as_ref())
+        .expect("abort reason");
+    assert_eq!(
+        client.refused_field_names(&aborted, reason).await,
+        Some(vec!["name".to_owned()])
+    );
 
     // Schema `unique` and `foreign_key` arrive under their existing codes.
     let row = [("name", text("a")), ("code", FilterValue::Int(1))];

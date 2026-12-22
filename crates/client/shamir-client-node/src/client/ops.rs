@@ -265,10 +265,24 @@ impl ShamirClient {
         })
     }
 
-    /// Close the TLS write half cleanly. Idempotent — second call is
-    /// a no-op.
+    /// End this session, which gives its place back, and close. A client that
+    /// reconnected only closes: the successor carries the session. Idempotent:
+    /// a second call is a no-op.
     #[napi(ts_return_type = "Promise<void>")]
     pub fn close<'env>(&mut self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
+        self.shut(env, true)
+    }
+
+    /// Close the connection only: the session stays on the server until its
+    /// own limits end it and counts against the account meanwhile.
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn disconnect<'env>(&mut self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
+        self.shut(env, false)
+    }
+}
+
+impl ShamirClient {
+    fn shut<'env>(&mut self, env: &'env Env, end: bool) -> Result<PromiseRaw<'env, ()>> {
         let deadline = self.request_deadline();
         self.shutdown.send_replace(true);
         self.session_id.clear();
@@ -277,8 +291,10 @@ impl ShamirClient {
         env.spawn_future(async move {
             let closing = async move {
                 let client = { state.write().await.take() };
-                if let Some(client) = client {
-                    client.close().await;
+                match client {
+                    Some(client) if end => client.close().await,
+                    Some(client) => client.disconnect().await,
+                    None => {}
                 }
                 Ok::<(), core::ClientError>(())
             };

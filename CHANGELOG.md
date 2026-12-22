@@ -16,6 +16,29 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Client gaps: REST by name, keepalive, session places, refusal codes (breaking)
+- `close()` of the Rust, TypeScript and Node clients now ends the session, so
+  its place (16 per account) is free at once. A client that reconnected, or
+  whose reconnect state was taken (TypeScript), only closes; `disconnect()`
+  always only closes.
+- Clients send `Ping` by themselves after three quiet minutes, so a session
+  that only holds subscriptions is not dropped as idle; `set_keepalive` /
+  `setKeepalive` changes or switches it off.
+- A login the server closes without a reply names the login throttle and the
+  session limit instead of "another handshake version"
+  (`ClientError::Handshake` from `shamir_connect::Error::LoginRefused`;
+  `LoginRefusedError` in TypeScript).
+- Every refusal label the server writes has a decided wire code; 13 are new
+  (`rename_index_failed` 98 to `transaction_aborted` 110). `unknown_repo_scope`
+  no longer arrives as `invalid_request`, and names the operation in
+  `op_trace`.
+- Rust: `RestSession::execute_named`; REST batches discard the cached
+  dictionaries their DDL retires.
+- TypeScript retries a transaction aborted with `dictionary_mismatch` once, as
+  Rust does. Refused writes also name their field paths, by the dictionary the
+  request declared (`fields` in TypeScript and Node, `fields=[..]` in the Rust
+  message, `Client::refused_field_names`).
+
 ### Reads and subscriptions declare their dictionary (breaking)
 - Replies and pushes are keyed by field ids, so the server now refuses with
   `dictionary_mismatch`, before anything runs, a batch that reads, subscribes,

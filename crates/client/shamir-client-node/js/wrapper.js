@@ -174,6 +174,19 @@ const FAULT_CODE_NAMES = {
   95: 'compare_violation',
   96: 'fk_requires_index',
   97: 'unique_requires_index',
+  98: 'rename_index_failed',
+  99: 'cross_family_collision',
+  100: 'repository_replaced',
+  101: 'gateway_op_disallowed',
+  102: 'invalid_username',
+  103: 'tx_already_open',
+  104: 'tx_wrong_db',
+  105: 'tx_wrong_repo',
+  106: 'unknown_repo_scope',
+  107: 'buffer_config_no_effect',
+  108: 'cursor_id_conflict',
+  109: 'unsupported_query_version',
+  110: 'transaction_aborted',
 };
 
 /** Local prose for the typed fault's optional numeric members. */
@@ -227,6 +240,7 @@ const RETRYABLE_ERROR_CODES = new Set([
   'schema_migration_follower_read_only',
   'tx_handle_conflict',
   'online_backup_follower_read_only',
+  'cursor_id_conflict',
 ]);
 
 /** `true` if `code` is a transient failure worth retrying. */

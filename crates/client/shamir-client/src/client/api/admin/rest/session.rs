@@ -17,8 +17,10 @@ use shamir_connect::server::rest_nonce::nonce::RestNonce;
 use shamir_connect::server::rest_nonce::transcript::{
     build_rest_request_proof_transcript, RestRequestProofFields,
 };
+use shamir_query_builder::batch::Batch;
 use shamir_query_builder::wire::admin::{issue_rest_nonces, open_rest_session};
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
+use shamir_query_types::read::ScopeTable;
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
@@ -32,6 +34,9 @@ use crate::client::api::{encode_request_into, validate_records_for_ops};
 use crate::client::transport::{build_connector, WssTrust};
 use crate::client::Client;
 use crate::error::ClientError;
+use crate::interner_cache::ops::retired_dictionaries;
+use crate::interner_cache::ops::scoping::Declaration;
+use crate::interner_cache::{NameScopes, NamedBuildError, NamedReply};
 
 /// A REST session for one HTTPS authority.
 ///
@@ -254,28 +259,79 @@ impl RestSession {
 
     /// Run a stateless batch over REST. Field names are lowered to ids by the
     /// caller and the rows come back under ids, as for [`Client::execute`];
-    /// [`Client::prepare_named`] and [`Client::name_response`] put names around
-    /// this call. Like `execute`, it declares the dictionaries of what the
-    /// batch reads and sends it once more after a `dictionary_mismatch`, a
-    /// dictionary being fetched over `client`.
+    /// [`Self::execute_named`] takes and returns names. Like `execute`, it
+    /// declares the dictionaries of what the batch reads, sends it once more
+    /// after a `dictionary_mismatch` (a dictionary being fetched over
+    /// `client`) and discards what a DDL of the batch retires.
     pub async fn execute(
         &self,
         client: &Client,
         db: &str,
-        mut batch: BatchRequest,
+        batch: BatchRequest,
     ) -> Result<BatchResponse, ClientError> {
+        Ok(self.execute_declared(client, db, batch).await?.0)
+    }
+
+    /// [`Client::execute_named`] over REST: a batch written with field names,
+    /// its rows keyed by names. Names are learned and registered over `client`.
+    /// A subscription is not granted here.
+    pub async fn execute_named<F, T>(
+        &self,
+        client: &Client,
+        db: &str,
+        build: F,
+    ) -> Result<NamedReply<T>, ClientError>
+    where
+        F: Fn(&mut Batch, &NameScopes) -> Result<T, NamedBuildError>,
+    {
+        client
+            .execute_named_via(db, build, move |batch| async move {
+                let (response, scopes) = self.execute_declared(client, db, batch).await?;
+                Ok::<_, ClientError>((response, Vec::new(), scopes))
+            })
+            .await
+    }
+
+    /// [`Self::execute`], also returning the scope table that was sent.
+    async fn execute_declared(
+        &self,
+        client: &Client,
+        db: &str,
+        mut batch: BatchRequest,
+    ) -> Result<(BatchResponse, Vec<ScopeTable>), ClientError> {
         let op_count = batch.queries.len();
+        let retired = retired_dictionaries(db, &batch);
         let declaration = client.declare_cached(db, &mut batch);
         let mut request = execute_request(db, batch);
-        let mut reply = self.exchange_request(client, &request).await;
+        let reply = self
+            .exchange_declaring(client, db, &mut request, &declaration)
+            .await;
+        // Whatever the outcome, names of a dropped repo must not be reused.
+        client.forget_retired(&retired);
+        let response = batch_of(reply?, op_count)?;
+        let scopes = match request {
+            DbRequest::Execute { batch, .. } => batch.scopes,
+            _ => Vec::new(),
+        };
+        Ok((response, scopes))
+    }
+
+    async fn exchange_declaring(
+        &self,
+        client: &Client,
+        db: &str,
+        request: &mut DbRequest,
+        declaration: &Declaration,
+    ) -> Result<DbResponse, ClientError> {
+        let reply = self.exchange_request(client, request).await;
         if declaration.refused(reply.as_ref()) {
-            if let DbRequest::Execute { batch, .. } = &mut request {
-                if client.redeclare(db, batch, &declaration).await? {
-                    reply = self.exchange_request(client, &request).await;
+            if let DbRequest::Execute { batch, .. } = request {
+                if client.redeclare(db, batch, declaration).await? {
+                    return self.exchange_request(client, request).await;
                 }
             }
         }
-        batch_of(reply?, op_count)
+        reply
     }
 
     /// [`Self::execute`] that declares nothing on its own; see
@@ -287,8 +343,11 @@ impl RestSession {
         batch: BatchRequest,
     ) -> Result<BatchResponse, ClientError> {
         let op_count = batch.queries.len();
+        let retired = retired_dictionaries(db, &batch);
         let request = execute_request(db, batch);
-        batch_of(self.exchange_request(client, &request).await?, op_count)
+        let reply = self.exchange_request(client, &request).await;
+        client.forget_retired(&retired);
+        batch_of(reply?, op_count)
     }
 
     /// One `Execute` request and its reply.

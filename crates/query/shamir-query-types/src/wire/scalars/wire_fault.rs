@@ -109,11 +109,30 @@ pub enum WireFaultCode {
     CompareViolation = 95,
     FkRequiresIndex = 96,
     UniqueRequiresIndex = 97,
+    RenameIndexFailed = 98,
+    CrossFamilyCollision = 99,
+    RepositoryReplaced = 100,
+    GatewayOpDisallowed = 101,
+    InvalidUsername = 102,
+    TxAlreadyOpen = 103,
+    TxWrongDb = 104,
+    TxWrongRepo = 105,
+    UnknownRepoScope = 106,
+    BufferConfigNoEffect = 107,
+    CursorIdConflict = 108,
+    UnsupportedQueryVersion = 109,
+    TransactionAborted = 110,
 }
 
 impl WireFaultCode {
     /// Highest registered number.
-    pub const MAX_NUMBER: u64 = 97;
+    pub const MAX_NUMBER: u64 = 110;
+
+    /// Whether member 4 (`op_trace`) may name the refused operation: the
+    /// ambiguous output, and the operation whose repository has no scope.
+    pub const fn names_an_operation(self) -> bool {
+        matches!(self, Self::AmbiguousOutput | Self::UnknownRepoScope)
+    }
 
     /// Every registered code, in number order.
     pub fn all() -> impl Iterator<Item = Self> {
@@ -226,6 +245,19 @@ impl WireFaultCode {
             95 => Some(Self::CompareViolation),
             96 => Some(Self::FkRequiresIndex),
             97 => Some(Self::UniqueRequiresIndex),
+            98 => Some(Self::RenameIndexFailed),
+            99 => Some(Self::CrossFamilyCollision),
+            100 => Some(Self::RepositoryReplaced),
+            101 => Some(Self::GatewayOpDisallowed),
+            102 => Some(Self::InvalidUsername),
+            103 => Some(Self::TxAlreadyOpen),
+            104 => Some(Self::TxWrongDb),
+            105 => Some(Self::TxWrongRepo),
+            106 => Some(Self::UnknownRepoScope),
+            107 => Some(Self::BufferConfigNoEffect),
+            108 => Some(Self::CursorIdConflict),
+            109 => Some(Self::UnsupportedQueryVersion),
+            110 => Some(Self::TransactionAborted),
             _ => None,
         }
     }
@@ -331,6 +363,19 @@ impl WireFaultCode {
             Self::CompareViolation => "compare_violation",
             Self::FkRequiresIndex => "fk_requires_index",
             Self::UniqueRequiresIndex => "unique_requires_index",
+            Self::RenameIndexFailed => "rename_index_failed",
+            Self::CrossFamilyCollision => "cross_family_collision",
+            Self::RepositoryReplaced => "repository_replaced",
+            Self::GatewayOpDisallowed => "gateway_op_disallowed",
+            Self::InvalidUsername => "invalid_username",
+            Self::TxAlreadyOpen => "tx_already_open",
+            Self::TxWrongDb => "tx_wrong_db",
+            Self::TxWrongRepo => "tx_wrong_repo",
+            Self::UnknownRepoScope => "unknown_repo_scope",
+            Self::BufferConfigNoEffect => "buffer_config_no_effect",
+            Self::CursorIdConflict => "cursor_id_conflict",
+            Self::UnsupportedQueryVersion => "unsupported_query_version",
+            Self::TransactionAborted => "transaction_aborted",
         }
     }
 }
@@ -615,10 +660,11 @@ impl WireFault {
         {
             return Err("ambiguous output requires op trace and column");
         }
-        if self.code != WireFaultCode::AmbiguousOutput
-            && (self.op_trace.is_some() || self.column.is_some())
-        {
-            return Err("op trace and column are only valid for ambiguous output");
+        if self.code != WireFaultCode::AmbiguousOutput && self.column.is_some() {
+            return Err("column is only valid for ambiguous output");
+        }
+        if !self.code.names_an_operation() && self.op_trace.is_some() {
+            return Err("op trace is only valid where the fault names an operation");
         }
         if self.code == WireFaultCode::AmbiguousOutput && self.path.is_some() {
             return Err("ambiguous output has no field path");

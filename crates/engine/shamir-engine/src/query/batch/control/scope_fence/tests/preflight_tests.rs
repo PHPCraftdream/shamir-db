@@ -30,7 +30,9 @@ fn scope(repo: &str) -> ScopeTable {
 fn refusal(batch: &Batch) -> Option<String> {
     match check_field_scopes(&batch.build(), "db") {
         Ok(()) => None,
-        Err(BatchError::QueryError { code, .. }) => code,
+        Err(error @ (BatchError::QueryError { .. } | BatchError::Rejected { .. })) => {
+            error.code().map(str::to_owned)
+        }
         Err(other) => panic!("unexpected refusal: {other}"),
     }
 }

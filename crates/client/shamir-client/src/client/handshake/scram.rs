@@ -24,7 +24,9 @@ use shamir_connect::frames::session::{listener_profile_name, SESSION_AUDIENCE};
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 
 use super::auth_ok::{verify_auth_ok, VerifiedAuthOk};
-use super::wire::{decode_auth_ok_envelope, WireAuthInit, WireChallenge, WireClientProof};
+use super::wire::{
+    decode_auth_ok_envelope, login_reply_error, WireAuthInit, WireChallenge, WireClientProof,
+};
 use crate::client::transport::ChannelBinding;
 use crate::error::{decode_strict, ClientError};
 
@@ -212,14 +214,7 @@ where
     // Step 2: challenge
     let ch_bytes = read_frame(&mut *r, MAX_PRE_AUTH_FRAME)
         .await
-        .map_err(|error| match &error {
-            shamir_transport_tcp::framing::FrameError::PeerEof
-            | shamir_transport_tcp::framing::FrameError::PeerClose => ClientError::handshake_with(
-                "server closed before challenge",
-                shamir_connect::Error::HandshakeVersionMismatch,
-            ),
-            _ => ClientError::transport("read challenge", error),
-        })?;
+        .map_err(|e| login_reply_error("read challenge", "before the challenge", e))?;
     let ch_wire = if version == ProtocolVersion(2) {
         decode_challenge_v2(&ch_bytes)?
     } else {
@@ -363,7 +358,7 @@ where
     // Step 5: auth_ok
     let ok_bytes = read_frame(&mut *r, MAX_PRE_AUTH_FRAME)
         .await
-        .map_err(|e| ClientError::transport("read auth_ok", e))?;
+        .map_err(|e| login_reply_error("read auth_ok", "after the proof", e))?;
     let ok_envelope = decode_auth_ok_envelope(&ok_bytes)?;
     if version == ProtocolVersion(2) {
         ok_envelope.ensure_continuity(&server_pub_key)?;
@@ -385,7 +380,7 @@ where
     // Step 6: mandatory activation exchange.
     let ac_bytes = read_frame(&mut *r, MAX_PRE_AUTH_FRAME)
         .await
-        .map_err(|e| ClientError::transport("read activation challenge", e))?;
+        .map_err(|e| login_reply_error("read activation challenge", "after the proof", e))?;
     let ac_frame = match ActivationChallengeFrame::decode(&ac_bytes) {
         Ok(frame) => frame,
         Err(error) => return Err(ClientError::handshake_with(error.to_string(), error)),
@@ -438,7 +433,7 @@ where
         .map_err(|e| ClientError::transport("send activation confirm", e))?;
     let grant_bytes = read_frame(&mut *r, MAX_FRAME_SIZE_DEFAULT)
         .await
-        .map_err(|e| ClientError::transport("read activation grant", e))?;
+        .map_err(|e| login_reply_error("read activation grant", "at session admission", e))?;
     let grant_frame = match ActivationGrantFrame::decode(&grant_bytes) {
         Ok(frame) => frame,
         Err(error) => return Err(ClientError::handshake_with(error.to_string(), error)),

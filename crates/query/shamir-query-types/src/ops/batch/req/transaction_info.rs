@@ -149,6 +149,19 @@ pub enum TransactionAbortReason {
     CompareViolation = 95,
     FkRequiresIndex = 96,
     UniqueRequiresIndex = 97,
+    RenameIndexFailed = 98,
+    CrossFamilyCollision = 99,
+    RepositoryReplaced = 100,
+    GatewayOpDisallowed = 101,
+    InvalidUsername = 102,
+    TxAlreadyOpen = 103,
+    TxWrongDb = 104,
+    TxWrongRepo = 105,
+    UnknownRepoScope = 106,
+    BufferConfigNoEffect = 107,
+    CursorIdConflict = 108,
+    UnsupportedQueryVersion = 109,
+    TransactionAborted = 110,
 }
 
 impl TransactionAbortReason {
@@ -273,6 +286,19 @@ impl TransactionAbortReason {
             Self::CompareViolation => WireFaultCode::CompareViolation,
             Self::FkRequiresIndex => WireFaultCode::FkRequiresIndex,
             Self::UniqueRequiresIndex => WireFaultCode::UniqueRequiresIndex,
+            Self::RenameIndexFailed => WireFaultCode::RenameIndexFailed,
+            Self::CrossFamilyCollision => WireFaultCode::CrossFamilyCollision,
+            Self::RepositoryReplaced => WireFaultCode::RepositoryReplaced,
+            Self::GatewayOpDisallowed => WireFaultCode::GatewayOpDisallowed,
+            Self::InvalidUsername => WireFaultCode::InvalidUsername,
+            Self::TxAlreadyOpen => WireFaultCode::TxAlreadyOpen,
+            Self::TxWrongDb => WireFaultCode::TxWrongDb,
+            Self::TxWrongRepo => WireFaultCode::TxWrongRepo,
+            Self::UnknownRepoScope => WireFaultCode::UnknownRepoScope,
+            Self::BufferConfigNoEffect => WireFaultCode::BufferConfigNoEffect,
+            Self::CursorIdConflict => WireFaultCode::CursorIdConflict,
+            Self::UnsupportedQueryVersion => WireFaultCode::UnsupportedQueryVersion,
+            Self::TransactionAborted => WireFaultCode::TransactionAborted,
         }
     }
 
@@ -387,6 +413,19 @@ impl TransactionAbortReason {
             WireFaultCode::CompareViolation => Self::CompareViolation,
             WireFaultCode::FkRequiresIndex => Self::FkRequiresIndex,
             WireFaultCode::UniqueRequiresIndex => Self::UniqueRequiresIndex,
+            WireFaultCode::RenameIndexFailed => Self::RenameIndexFailed,
+            WireFaultCode::CrossFamilyCollision => Self::CrossFamilyCollision,
+            WireFaultCode::RepositoryReplaced => Self::RepositoryReplaced,
+            WireFaultCode::GatewayOpDisallowed => Self::GatewayOpDisallowed,
+            WireFaultCode::InvalidUsername => Self::InvalidUsername,
+            WireFaultCode::TxAlreadyOpen => Self::TxAlreadyOpen,
+            WireFaultCode::TxWrongDb => Self::TxWrongDb,
+            WireFaultCode::TxWrongRepo => Self::TxWrongRepo,
+            WireFaultCode::UnknownRepoScope => Self::UnknownRepoScope,
+            WireFaultCode::BufferConfigNoEffect => Self::BufferConfigNoEffect,
+            WireFaultCode::CursorIdConflict => Self::CursorIdConflict,
+            WireFaultCode::UnsupportedQueryVersion => Self::UnsupportedQueryVersion,
+            WireFaultCode::TransactionAborted => Self::TransactionAborted,
         }
     }
 

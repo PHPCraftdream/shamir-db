@@ -1,7 +1,8 @@
 //! The static refusals of a network request: it must declare the scope of
 //! every repository whose field ids it sends, and must not replace one it uses.
 
-use shamir_query_types::batch::{addressed_repos, field_id_repos, BatchTreeVisitor};
+use shamir_query_types::batch::{addressed_repos, field_id_op, field_id_repos, BatchTreeVisitor};
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 
 use crate::query::batch::{BatchError, BatchOp, BatchRequest};
 
@@ -40,11 +41,7 @@ pub fn check_field_scopes(request: &BatchRequest, db_name: &str) -> Result<(), B
             .into_iter()
             .find(|repo| !declared(repo))
         {
-            return Err(BatchError::query_coded(
-                "",
-                "unknown_repo_scope",
-                format!("repo '{repo}' is not present in the request scope table"),
-            ));
+            return Err(undeclared_scope(request, repo));
         }
     }
 
@@ -59,4 +56,15 @@ pub fn check_field_scopes(request: &BatchRequest, db_name: &str) -> Result<(), B
         ));
     }
     Ok(())
+}
+
+/// The refusal of field ids sent without their scope; it names the operation.
+fn undeclared_scope(request: &BatchRequest, repo: &str) -> BatchError {
+    let mut fault = WireFault::code(WireFaultCode::UnknownRepoScope);
+    fault.op_trace = field_id_op(&request.queries, repo).map(|slot| vec![slot]);
+    BatchError::Rejected {
+        alias: String::new(),
+        message: format!("repo '{repo}' is not present in the request scope table"),
+        fault: Box::new(fault),
+    }
 }

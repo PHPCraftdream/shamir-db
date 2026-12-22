@@ -4,7 +4,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { NodePlatform } from '../../../../platform/node.js';
 import { canonicalDbRequest, signCanonical } from '../../../protocol/hmac.js';
@@ -86,6 +86,41 @@ describe('ShamirClient.kickSessions', () => {
       expect(await pending).toBe(1);
     } finally {
       await f.client.close();
+    }
+  });
+});
+
+describe('ShamirClient.close', () => {
+  it('ends the session unless a resume was prepared', async () => {
+    // The fixture takes the reconnect state, so its client only closes.
+    const kept = await fixture(0, 'ipc');
+    await kept.client.close();
+    expect(kept.requests).toEqual([]);
+
+    const own = await fixture(0, 'ipc');
+    (own.client as unknown as { _endsOnClose: boolean })._endsOnClose = true;
+    const closing = own.client.close();
+    expect(await own.nextRequest()).toStrictEqual({ op: 'logout', other_sessions: false });
+    own.respond({ kind: 'sessions_ended', count: 1 });
+    await closing;
+  });
+});
+
+describe('ShamirClient keepalive', () => {
+  it('pings while quiet and can be switched off', async () => {
+    vi.useFakeTimers();
+    const f = await fixture(0, 'ipc');
+    try {
+      f.client.setKeepalive(1000);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await f.nextRequest()).toStrictEqual({ op: 'ping' });
+      f.respond({ kind: 'pong' });
+      f.client.setKeepalive(null);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(f.requests.filter((r) => r['op'] === 'ping')).toHaveLength(1);
+    } finally {
+      await f.client.close();
+      vi.useRealTimers();
     }
   });
 });

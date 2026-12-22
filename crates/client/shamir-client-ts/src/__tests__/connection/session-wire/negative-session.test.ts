@@ -33,6 +33,8 @@ import {
   reconnectOpts,
   trackClient,
 } from './negative-helpers.js';
+import * as nodeEntry from '../../../index.js';
+import * as browserEntry from '../../../browser.js';
 
 // ── 5. sequence bookkeeping ──────────────────────────────────────────────────
 
@@ -258,9 +260,7 @@ describe('secret redaction', () => {
     }
   });
 
-  it('package entries export no resume / resumeLocal; ShamirClient exposes only in-memory accessors', async () => {
-    const nodeEntry = await import('../../../index.js');
-    const browserEntry = await import('../../../browser.js');
+  it('package entries export no resume / resumeLocal; ShamirClient exposes only in-memory accessors', () => {
     for (const entry of [nodeEntry, browserEntry]) {
       expect(entry).not.toHaveProperty('resume');
       expect(entry).not.toHaveProperty('resumeLocal');

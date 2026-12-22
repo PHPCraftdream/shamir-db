@@ -832,6 +832,104 @@
     "hex": "810061"
   },
   {
+    "name": "wire-fault-rename_index_failed",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810062"
+  },
+  {
+    "name": "wire-fault-cross_family_collision",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810063"
+  },
+  {
+    "name": "wire-fault-repository_replaced",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810064"
+  },
+  {
+    "name": "wire-fault-gateway_op_disallowed",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810065"
+  },
+  {
+    "name": "wire-fault-invalid_username",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810066"
+  },
+  {
+    "name": "wire-fault-tx_already_open",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810067"
+  },
+  {
+    "name": "wire-fault-tx_wrong_db",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810068"
+  },
+  {
+    "name": "wire-fault-tx_wrong_repo",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810069"
+  },
+  {
+    "name": "wire-fault-unknown_repo_scope",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81006a"
+  },
+  {
+    "name": "wire-fault-buffer_config_no_effect",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81006b"
+  },
+  {
+    "name": "wire-fault-cursor_id_conflict",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81006c"
+  },
+  {
+    "name": "wire-fault-unsupported_query_version",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81006d"
+  },
+  {
+    "name": "wire-fault-transaction_aborted",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81006e"
+  },
+  {
+    "name": "wire-fault-unknown_repo_scope-op",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "82006a049100"
+  },
+  {
     "name": "wire-fault-forbidden-member-one",
     "family": "errors",
     "type": "WireFault",

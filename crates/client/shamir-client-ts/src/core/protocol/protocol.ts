@@ -7,7 +7,7 @@
  */
 
 import type { Platform } from '../support/platform.js';
-import { WsFramer, encode, decode, CleanReceiveCloseError } from './framing.js';
+import { WsFramer, encode, decode } from './framing.js';
 import {
   buildAuthMessage,
   computeClientProof,
@@ -24,7 +24,6 @@ import { browserWsBinding } from './session/binding.js';
 import type { ChannelBinding } from './session/binding.js';
 import {
   ChallengeLayoutError,
-  HandshakeVersionMismatchError,
   ServerIdentityChangedError,
   UnknownServerError,
 } from '../support/errors.js';
@@ -301,10 +300,7 @@ export async function runHandshake(
 
   // --- msg2: challenge ---
   // The v2 decoder parses the exact marker layout before any slot access.
-  const challengeFrame = await framer.recv().catch((error: unknown) => {
-    if (error instanceof CleanReceiveCloseError) throw new HandshakeVersionMismatchError();
-    throw error;
-  });
+  const challengeFrame = await framer.recvLoginReply('before the challenge');
   let challenge: ChallengeV2;
   try { challenge = parseChallengeV2(challengeFrame); }
   catch (error) { if (error instanceof ChallengeLayoutError) throw error; throw new ChallengeLayoutError('malformed challenge'); }
@@ -356,7 +352,7 @@ export async function runHandshake(
     // --- msg4: auth_ok | error ---
     // rmp_serde AuthOk array: [server_signature, server_pub_key, identity_sig,
     //                           session_id, expires_at_ns, ...]
-    const okDecoded: unknown = decode(await framer.recv());
+    const okDecoded: unknown = decode(await framer.recvLoginReply('after the proof'));
     if (!Array.isArray(okDecoded)) {
       // A nil frame decodes to null: reading `.error` on null would throw an
       // untyped TypeError — guard the object shape before the error-map path.

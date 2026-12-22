@@ -121,6 +121,19 @@ export const FAULT_CODE_TEXT: Readonly<Record<string, string>> = Object.freeze({
   compare_violation: 'Field comparison violated',
   fk_requires_index: 'Foreign key requires an index',
   unique_requires_index: 'Unique rule requires an index',
+  rename_index_failed: 'Index rename failed',
+  cross_family_collision: 'Index name exists in several index families',
+  repository_replaced: 'Repository replaced while the batch was running',
+  gateway_op_disallowed: 'Operation not allowed from a function',
+  invalid_username: 'Invalid username',
+  tx_already_open: 'A transaction is already open',
+  tx_wrong_db: 'Transaction belongs to another database',
+  tx_wrong_repo: 'Transaction belongs to another repository',
+  unknown_repo_scope: 'Repository missing from the request scopes',
+  buffer_config_no_effect: 'Buffer configuration would have no effect',
+  cursor_id_conflict: 'Cursor id conflict',
+  unsupported_query_version: 'Unsupported query language version',
+  transaction_aborted: 'Transaction aborted',
 });
 
 /** Local prose for a wire fault code; unknown labels render verbatim.
@@ -222,6 +235,19 @@ export const FAULT_CODE_CLIENT_ACTION: Readonly<Record<string, FaultClientAction
   compare_violation: 'correct_record',
   fk_requires_index: 'create_index',
   unique_requires_index: 'create_index',
+  rename_index_failed: 'refresh_state',
+  cross_family_collision: 'correct_or_refresh_selection',
+  repository_replaced: 'refresh_state',
+  gateway_op_disallowed: 'simplify_request',
+  invalid_username: 'correct_or_refresh_selection',
+  tx_already_open: 'discard_handle',
+  tx_wrong_db: 'correct_or_refresh_selection',
+  tx_wrong_repo: 'discard_handle',
+  unknown_repo_scope: 'correct_or_refresh_selection',
+  buffer_config_no_effect: 'correct_or_refresh_selection',
+  cursor_id_conflict: 'retry_with_backoff',
+  unsupported_query_version: 'check_availability',
+  transaction_aborted: 'refresh_state',
 });
 
 /** Required client recovery action for a fault label; undefined for codes 0..=37 and unknown labels. */
@@ -276,6 +302,7 @@ export const RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'schema_migration_follower_read_only',
   'tx_handle_conflict',
   'online_backup_follower_read_only',
+  'cursor_id_conflict',
 ]);
 
 /** `true` if `code` is a transient failure worth retrying. */
@@ -312,6 +339,9 @@ export interface FieldFault {
   readonly code: string;
   readonly repo?: number | bigint;
   readonly path?: readonly (number | bigint)[];
+  /** Names of `path`, by the dictionary the request declared for `repo`;
+   * absent when that dictionary cannot spell every id. */
+  fields?: readonly string[];
 }
 
 /**
@@ -487,15 +517,23 @@ export function isOutcomeUnknown(error: unknown): boolean {
   return error instanceof ShamirDbError && UNKNOWN_OUTCOME_CODES.has(error.code);
 }
 
-/** The server closed before the challenge; the handshake version may not match. */
-export class HandshakeVersionMismatchError extends Error {
-  readonly code = 'handshake_version_mismatch';
-  constructor() {
-    super('server closed before challenge; handshake version may not match');
-    this.name = 'HandshakeVersionMismatchError';
-    Object.setPrototypeOf(this, HandshakeVersionMismatchError.prototype);
+/**
+ * The server closed a login where a reply was due: it refuses and throttles
+ * logins without a body.
+ */
+export class LoginRefusedError extends Error {
+  readonly code = 'login_refused';
+  constructor(stage = 'before the challenge') {
+    super(`login refused ${stage}: the server closed the connection. It throttles logins `
+      + '(10 per second per address range), locks out repeated failures and keeps at most 16 sessions per account');
+    this.name = 'LoginRefusedError';
+    Object.setPrototypeOf(this, LoginRefusedError.prototype);
   }
 }
+
+/** The former name of {@link LoginRefusedError}. */
+export const HandshakeVersionMismatchError = LoginRefusedError;
+export type HandshakeVersionMismatchError = LoginRefusedError;
 
 export class ChallengeLayoutError extends Error {
   readonly code = 'challenge_layout';

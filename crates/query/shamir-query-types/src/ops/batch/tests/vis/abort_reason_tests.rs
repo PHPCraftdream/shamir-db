@@ -605,6 +605,84 @@ fn abort_reason_enum_ids_are_the_stable_wire_fault_codes() {
             TransactionAbortReason::UniqueRequiresIndex,
             WireFaultCode::UniqueRequiresIndex,
         ),
+        (
+            98,
+            "rename_index_failed",
+            TransactionAbortReason::RenameIndexFailed,
+            WireFaultCode::RenameIndexFailed,
+        ),
+        (
+            99,
+            "cross_family_collision",
+            TransactionAbortReason::CrossFamilyCollision,
+            WireFaultCode::CrossFamilyCollision,
+        ),
+        (
+            100,
+            "repository_replaced",
+            TransactionAbortReason::RepositoryReplaced,
+            WireFaultCode::RepositoryReplaced,
+        ),
+        (
+            101,
+            "gateway_op_disallowed",
+            TransactionAbortReason::GatewayOpDisallowed,
+            WireFaultCode::GatewayOpDisallowed,
+        ),
+        (
+            102,
+            "invalid_username",
+            TransactionAbortReason::InvalidUsername,
+            WireFaultCode::InvalidUsername,
+        ),
+        (
+            103,
+            "tx_already_open",
+            TransactionAbortReason::TxAlreadyOpen,
+            WireFaultCode::TxAlreadyOpen,
+        ),
+        (
+            104,
+            "tx_wrong_db",
+            TransactionAbortReason::TxWrongDb,
+            WireFaultCode::TxWrongDb,
+        ),
+        (
+            105,
+            "tx_wrong_repo",
+            TransactionAbortReason::TxWrongRepo,
+            WireFaultCode::TxWrongRepo,
+        ),
+        (
+            106,
+            "unknown_repo_scope",
+            TransactionAbortReason::UnknownRepoScope,
+            WireFaultCode::UnknownRepoScope,
+        ),
+        (
+            107,
+            "buffer_config_no_effect",
+            TransactionAbortReason::BufferConfigNoEffect,
+            WireFaultCode::BufferConfigNoEffect,
+        ),
+        (
+            108,
+            "cursor_id_conflict",
+            TransactionAbortReason::CursorIdConflict,
+            WireFaultCode::CursorIdConflict,
+        ),
+        (
+            109,
+            "unsupported_query_version",
+            TransactionAbortReason::UnsupportedQueryVersion,
+            WireFaultCode::UnsupportedQueryVersion,
+        ),
+        (
+            110,
+            "transaction_aborted",
+            TransactionAbortReason::TransactionAborted,
+            WireFaultCode::TransactionAborted,
+        ),
     ];
     for (id, label, reason, code) in table {
         assert_eq!(reason.as_u64(), id);
@@ -616,7 +694,7 @@ fn abort_reason_enum_ids_are_the_stable_wire_fault_codes() {
         assert_eq!(TransactionAbortReason::from(code), reason);
         assert_eq!(reason.fault(), WireFault::code(code));
     }
-    assert_eq!(TransactionAbortReason::from_number(98), None);
+    assert_eq!(TransactionAbortReason::from_number(111), None);
     assert_eq!(TransactionAbortReason::from_number(u64::MAX), None);
 }
 

@@ -18898,6 +18898,84 @@
      "wire": "UniqueRequiresIndex",
      "shape": "unit",
      "serde": []
+    },
+    {
+     "name": "RenameIndexFailed",
+     "wire": "RenameIndexFailed",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CrossFamilyCollision",
+     "wire": "CrossFamilyCollision",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "RepositoryReplaced",
+     "wire": "RepositoryReplaced",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "GatewayOpDisallowed",
+     "wire": "GatewayOpDisallowed",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "InvalidUsername",
+     "wire": "InvalidUsername",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxAlreadyOpen",
+     "wire": "TxAlreadyOpen",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxWrongDb",
+     "wire": "TxWrongDb",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxWrongRepo",
+     "wire": "TxWrongRepo",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnknownRepoScope",
+     "wire": "UnknownRepoScope",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BufferConfigNoEffect",
+     "wire": "BufferConfigNoEffect",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CursorIdConflict",
+     "wire": "CursorIdConflict",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnsupportedQueryVersion",
+     "wire": "UnsupportedQueryVersion",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TransactionAborted",
+     "wire": "TransactionAborted",
+     "shape": "unit",
+     "serde": []
     }
    ]
   },
