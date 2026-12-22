@@ -1656,6 +1656,10 @@ Offline-команда рекурсивно копирует `data_dir` (хра�
   `online_backup_follower_read_only`; `BackupStatus` на follower разрешён.
 - **Одна копия за раз** на сервер (in-process permit; второй `StartBackup`
   получает отказ).
+- **Schema-миграции и копия исключают друг друга целиком**: пока копия идёт,
+  `apply` получает `tx_conflict`; копия, запущенная во время миграции, ждёт её
+  конца в стадии `Preparing`, не дольше 600 с (см. «A migration and an online
+  backup»).
 - Операция node-local: копируется локальный `data_dir` этого узла.
 
 Процедура через типизированный клиент и builder (только builder, без сырого
@@ -3201,8 +3205,8 @@ is followed:
 | any drop, or another HMAC-gated step | always | `hmac_required` |
 | `rename_table` | the table is referenced by a foreign key, carries a schema, or the new name is taken | `validation` |
 | `rename_table`, `create_index` | the table does not exist | none (message `not found`) |
-| `create_table` without `if_not_exists` | the table exists | `exists` |
-| `create_index` | the index exists | `exists` |
+| `create_table`, `create_index` | the object exists, with `if_not_exists` too | `exists` |
+| `create_function`, `create_validator`, `rename_function`, `rename_validator` | the name is taken | `exists` |
 | `create_index` | the options contradict each other | none |
 | `rename_index` | the index is missing, or the new name is taken | `rename_index_failed` |
 | schema rules | the table does not exist | `not_found` |
@@ -3210,9 +3214,29 @@ is followed:
 | schema rules | a nested path carries a default | `nested_path_transform_not_supported` |
 
 A resumed run is not judged this way: part of its effects is in place already.
-`create_table` / `create_index` with `if_not_exists` over an existing object
-still fails while running (`schema_migration_postcondition_failed`): a
-migration's create must be the operation that creates the object.
+`if_not_exists` does not pass: a migration's create must be the operation that
+creates the object. One thing is still found only at the end of a run: a body
+that creates a table or an index and renames it in a later step fails its final
+check (`schema_migration_postcondition_failed`) and leaves the database fenced,
+so write the final name in the create.
+
+### A migration and an online backup
+
+The two exclude each other for the whole run: a copy taken in the middle would
+record a migration without its effects, and a step the backup refused would
+leave the database fenced.
+
+* While a backup copies, `apply` (fresh or resumed) is refused with
+  `tx_conflict` before anything is journaled. Repeat it when the backup ends.
+* A backup started while a migration or a catalogue change runs waits for it.
+  `backup_status` shows `running: true` and the stage `Preparing`, with no
+  per-repository progress and no error; after 5 s the server log says what it
+  waits for. Further migrations are refused meanwhile. `cancel_backup` ends the
+  wait.
+* The wait is limited to 600 s. Then the backup fails: `last_error` contains
+  `a schema migration or catalogue change was still running after 600 s; start
+  the backup again once it ends` (a scheduled run records
+  `preparing: changes-running`).
 
 ### `status`, `plan`, `apply_next`
 

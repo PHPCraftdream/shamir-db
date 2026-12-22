@@ -261,6 +261,9 @@ fn stage_word(stage: BackupStage) -> &'static str {
 /// OS message or a path.
 fn failure_token(failure: &OnlineBackupFailure) -> String {
     match failure {
+        OnlineBackupFailure::Port(PortError::ChangesRunning { .. }) => {
+            "changes-running".to_string()
+        }
         OnlineBackupFailure::Port(_) => "port-failed".to_string(),
         OnlineBackupFailure::Manifest(_) => "manifest-failed".to_string(),
         OnlineBackupFailure::Verify(_) => "verify-failed".to_string(),
@@ -608,9 +611,17 @@ fn run_steps(
             cleanup: None,
         });
     }
-    let repos = port
-        .catalogue()
-        .map_err(|error| failed(BackupStage::Preparing, error))?;
+    // A cancel may end the wait of the catalogue step: that is a cancellation.
+    let repos = port.catalogue().map_err(|error| {
+        if cancel.is_cancelled() {
+            OnlineBackupError::Cancelled {
+                stage: BackupStage::Preparing,
+                cleanup: None,
+            }
+        } else {
+            failed(BackupStage::Preparing, error)
+        }
+    })?;
     // WAL dirs are copied by their own passes (before stores); the store
     // pass must not copy them again, or later bytes would overwrite them.
     let wal_dirs: Vec<PathBuf> = repos

@@ -1,7 +1,8 @@
 //! What the DDL handlers would refuse only during the run, judged against the
-//! catalogue as the body leaves it. A refusal of a running migration leaves the
-//! database fenced, so a plan and a fresh apply refuse before any journal byte.
-//! A target the caller may not touch is left to the authorization checks.
+//! catalogue and the function and validator names as the body leaves them. A
+//! refusal of a running migration leaves the database fenced, so a plan and a
+//! fresh apply refuse before any journal byte. A target the caller may not
+//! touch is left to the authorization checks.
 
 use shamir_collections::{TFxMap, TFxSet};
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationOp;
@@ -38,6 +39,7 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
     executor: &ShamirAdminExecutor,
     operations: &[SchemaMigrationOp],
 ) -> Result<(), BatchError> {
+    refuse_taken_names(executor, operations).await?;
     let mut repos: TFxMap<&str, Repo<'_>> = TFxMap::default();
     for operation in operations {
         let Some(repo_name) = table_repo(operation) else {
@@ -58,9 +60,10 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
                     retention.validate().map_err(plain)?;
                 }
                 let name = op.create_table.as_str();
+                // `if_not_exists` too: a migration's create must create.
                 if repo.live.contains(name) {
                     let store = ResourcePath::store(executor.db_name.clone(), repo.name);
-                    if !op.if_not_exists && may(executor, store, Action::Create).await {
+                    if may(executor, store, Action::Create).await {
                         return Err(coded(
                             "exists",
                             format!(
@@ -93,13 +96,10 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
                 }
                 require_table(repo, table)?;
                 if index_exists(executor, repo, table, index).await {
-                    if !op.if_not_exists {
-                        return Err(coded(
-                            "exists",
-                            format!("Index '{index}' already exists on table '{table}'"),
-                        ));
-                    }
-                    continue;
+                    return Err(coded(
+                        "exists",
+                        format!("Index '{index}' already exists on table '{table}'"),
+                    ));
                 }
                 check_create_index_shape(op)?;
                 repo.indexes
@@ -177,6 +177,89 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
             _ => {}
         }
     }
+    Ok(())
+}
+
+/// A create over a taken function or validator name, or a rename onto one. A
+/// replacement needs an HMAC tag and is refused before this.
+async fn refuse_taken_names(
+    executor: &ShamirAdminExecutor,
+    operations: &[SchemaMigrationOp],
+) -> Result<(), BatchError> {
+    // Names the body takes (`true`) or frees.
+    let mut functions: TFxMap<&str, bool> = TFxMap::default();
+    let mut validators: TFxMap<&str, bool> = TFxMap::default();
+    for operation in operations {
+        match operation {
+            SchemaMigrationOp::CreateFunction(op) => {
+                take_function(executor, &mut functions, &op.create_function).await?;
+            }
+            SchemaMigrationOp::RenameFunction(op) => {
+                take_function(executor, &mut functions, &op.to).await?;
+                functions.insert(&op.rename_function, false);
+            }
+            SchemaMigrationOp::CreateValidator(op) => {
+                let name = op.create_validator.as_str();
+                take_validator(executor, &mut validators, name, Action::Create).await?;
+            }
+            SchemaMigrationOp::RenameValidator(op) => {
+                take_validator(executor, &mut validators, &op.to, Action::Write).await?;
+                validators.insert(&op.rename_validator, false);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+async fn take_function<'a>(
+    executor: &ShamirAdminExecutor,
+    names: &mut TFxMap<&'a str, bool>,
+    name: &'a str,
+) -> Result<(), BatchError> {
+    if !may(executor, ResourcePath::FunctionNamespace, Action::Create).await {
+        return Ok(());
+    }
+    let taken = match names.get(name) {
+        Some(taken) => *taken,
+        None => {
+            executor.shamir.functions().contains(name)
+                || executor
+                    .shamir
+                    .system_store()
+                    .load_function(name)
+                    .await
+                    .map_err(map_store_error)?
+                    .is_some()
+        }
+    };
+    if taken {
+        return Err(coded("exists", format!("function '{name}' already exists")));
+    }
+    names.insert(name, true);
+    Ok(())
+}
+
+async fn take_validator<'a>(
+    executor: &ShamirAdminExecutor,
+    names: &mut TFxMap<&'a str, bool>,
+    name: &'a str,
+    action: Action,
+) -> Result<(), BatchError> {
+    if !may(executor, ResourcePath::FunctionNamespace, action).await {
+        return Ok(());
+    }
+    let taken = names
+        .get(name)
+        .copied()
+        .unwrap_or_else(|| executor.shamir.validators().id_for_name(name).is_some());
+    if taken {
+        return Err(coded(
+            "exists",
+            format!("validator '{name}' already exists"),
+        ));
+    }
+    names.insert(name, true);
     Ok(())
 }
 

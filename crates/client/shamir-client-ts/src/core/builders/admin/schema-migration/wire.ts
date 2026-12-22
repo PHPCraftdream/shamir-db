@@ -88,6 +88,18 @@ function lowerBound(value: unknown): unknown {
     : lower('NumDto', value);
 }
 
+/** A `one_of` member; map keys are field names, written as their ids. */
+function lowerMember(value: unknown, repo: unknown, dictionaries: MigrationDictionaries): unknown {
+  if (Array.isArray(value)) return value.map((item) => lowerMember(item, repo, dictionaries));
+  if (value instanceof MigrationFloat) return { f64: value.value };
+  if (typeof value !== 'object' || value === null || value instanceof Uint8Array) return value;
+  const entries = Object.entries(value).map(([name, member]) => ({
+    key: lowerPath([name], repo, dictionaries)[0],
+    value: lowerMember(member, repo, dictionaries),
+  }));
+  return { entries };
+}
+
 /**
  * Clone one field rule into the numeric form: field names become FieldIds and
  * literals take their wire variants. A migration submission is passed to the
@@ -95,7 +107,13 @@ function lowerBound(value: unknown): unknown {
  */
 function lowerRule(entry: unknown, repo: unknown, dictionaries: MigrationDictionaries): unknown {
   if (typeof entry !== 'object' || entry === null) return entry;
-  const { default: fallback, min, max, ...rule } = entry as Record<string, unknown>;
+  const {
+    default: fallback,
+    one_of: members,
+    min,
+    max,
+    ...rule
+  } = entry as Record<string, unknown>;
   if (Array.isArray(rule['path'])) {
     rule['path'] = lowerPath(rule['path'] as readonly unknown[], repo, dictionaries);
   }
@@ -105,6 +123,7 @@ function lowerRule(entry: unknown, repo: unknown, dictionaries: MigrationDiction
   }
   const out = lower('FieldRuleDto', rule) as Record<string, unknown>;
   if (fallback !== undefined) out['default'] = lowerDefault(fallback);
+  if (members !== undefined) out['one_of'] = lowerMember(members, repo, dictionaries);
   if (min !== undefined) out['min'] = lowerBound(min);
   if (max !== undefined) out['max'] = lowerBound(max);
   return out;
