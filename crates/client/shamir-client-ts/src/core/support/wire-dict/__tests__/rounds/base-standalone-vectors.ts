@@ -587,6 +587,12 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       variant: 'FunctionNamespace',
       function_namespace: true,
     } },
+  // Recount (5 bytes): 81 06 = {6 (Compiler)}, 81 00, c3 = true.
+  // 2 + 2 + 1 = 5. Second recount: 10 hex digits, even.
+  { name: 'resource-ref-compiler', type: 'ResourceRef', expected: {
+      variant: 'Compiler',
+      compiler: true,
+    } },
   { name: 'delete-select-source-and-record-identity', type: 'DeleteSelect', expected: {
       fields: [[17], { identity: true }],
     } },

@@ -227,17 +227,16 @@ impl ShamirDb {
                 }
             },
             // WasmCompiler — persisted meta, settings key "wasm_compiler_meta".
-            // Absent key -> System-owned, 0o755 (task #607 — user's explicit
-            // directive: POSIX-style mode gate, not an OS sandbox). Distinct
-            // from Root's default (0o751, task #615/#620) — WasmCompiler's
-            // open-Other default is intentional and out of scope here.
+            // Absent key -> System-owned, 0o700: compiling source runs a host
+            // process, so only a superuser until an administrator opens it.
+            // A stored entry is honoured as written, whatever its mode.
             ResourcePathRef::WasmCompiler => {
                 match self.system_store.load_setting("wasm_compiler_meta").await {
                     Ok(Some(v)) => Ok(ResourceMeta::from_record(&v)),
                     Ok(None) => Ok(ResourceMeta {
                         owner: Actor::System,
                         group: None,
-                        mode: 0o755,
+                        mode: 0o700,
                     }),
                     Err(e) => {
                         log::warn!(

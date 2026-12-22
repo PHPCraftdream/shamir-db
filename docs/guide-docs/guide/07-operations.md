@@ -3013,7 +3013,12 @@ for a wrong identity. Permissions (design §5.2): all three operations need
 `Read` on the database — the preflight read before a write — while `plan` and
 `apply` additionally need `Manage`, and apply still passes every underlying
 operation's normal DDL authorization (that server-side `Manage` separation is
-the server's, not the client's). The journal, fence generation and stored
+the server's, not the client's). Server-global code keeps the rule it has
+outside a migration: a migration that creates or replaces a function or a
+validator, or checks source, needs a **superuser**. `plan` and `apply` (fresh,
+resumed or repeated) refuse anyone else with `permission_denied` before
+anything is compiled, written or journaled; a database manager's migrations
+without such operations are unaffected. The journal, fence generation and stored
 bodies live in the server's durable system catalogue and survive restart;
 `status` and `plan` perform **no migration journal or DDL changes** — they
 are read-only with respect to migrations (the server's own legacy identity

@@ -131,6 +131,16 @@ async fn setup() -> ShamirDb {
     db.set_resource_meta(&ResourcePath::store(DB_NAME, "main"), &open)
         .await
         .expect("open store ancestor");
+    db.set_resource_meta(
+        &ResourcePath::WasmCompiler,
+        &ResourceMeta {
+            owner: owner(),
+            group: None,
+            mode: 0o700,
+        },
+    )
+    .await
+    .expect("let the function owner compile source");
 
     // POSIX-style owner/other classes: only the privileged owner has table rights.
     db.set_resource_meta(

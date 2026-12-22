@@ -1464,19 +1464,28 @@ each a single unrepeated run) and are a floor, not a promise.
 
 - New resources are open (`0o777`) until `chmod`-ed
   (`crates/foundation/shamir-types/src/access.rs:135-136`).
-- Server-side Rust→WASM compilation (`compiler://`, default `0o755`) is
-  available to every authenticated user and runs `cargo` on the host; the
-  forbidden-macro guard is a lexical scan, not a sandbox
-  (`crates/wasm/shamir-wasm-host/src/compile.rs:8-47`,
-  `crates/engine/shamir-db/src/shamir_db/shamir_db/access_control.rs:163-173`).
-- Over the network, function and validator DDL needs a superuser, with one
-  other route: an application schema migration is authorized by `Manage` on its
-  database, so a database manager can create functions and validators, which
-  are server-global, if the function namespace `fn://` grants `Create` (open by default)
-  and, for source, `compiler://` grants `Execute`
-  (`crates/server/shamir-server/src/engine/db_handler/handlers/admin.rs`,
-  `is_coarse_admin_gate_exempt`). Operations that need an HMAC tag (`definer`,
-  secret grants, replace, drop) are refused inside a migration.
+- Server-side source compilation (`compiler://`) is System-owned `0o700` by
+  default: only a superuser can compile. An administrator opens it with
+  `chmod` / `chown` / `chgrp` on `compiler://`. Rust source runs `cargo` on the
+  host; the forbidden-macro guard is a lexical scan, not a sandbox
+  (`crates/wasm/shamir-wasm-host/src/compile.rs`). A database that already
+  stores a `compiler://` entry keeps it, including an old `0o755`; the server
+  never writes the default itself, so such an entry exists only if it was set
+  explicitly (embedded API). Once an entry is stored, logical export refuses
+  the database as an unsupported setting.
+- Over the network, function and validator DDL needs a superuser, including
+  inside an application schema migration: creating or replacing a function or
+  validator, and checking source, is refused with `permission_denied` at plan
+  and apply. Opening `compiler://` or `fn://` does not lift this; those rights
+  matter to embedded use.
+- A database manager (`Manage` on the database, no superuser) can still run the
+  other function operations inside a migration, which act on server-global
+  objects: rename and alter of a function it may write (its own, or one opened
+  to it), rename of any validator (`fn://` is open by default), unbind on its
+  own tables, and a check of an uploaded WASM module. Drops and replacements
+  need an HMAC tag and are refused inside a migration.
+- Functions and validators that a database manager created through a migration
+  on an earlier version stay registered and keep running; review them.
 - A stored function that returns a map can be called over the network only if
   every key is a registered field of the call's repo; otherwise the call is
   refused with `unknown_field_id`. This includes the `args` and positional

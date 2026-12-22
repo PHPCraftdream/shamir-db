@@ -13,15 +13,17 @@ enum ResourceRefTwin {
     Function { function: String },
     FunctionFolder { function_folder: Vec<String> },
     FunctionNamespace { function_namespace: bool },
+    Compiler { compiler: bool },
 }
 
-const VARIANT_INDEX_NAME: [(u8, &str); 6] = [
+const VARIANT_INDEX_NAME: [(u8, &str); 7] = [
     (0, "Database"),
     (1, "Store"),
     (2, "Table"),
     (3, "Function"),
     (4, "FunctionFolder"),
     (5, "FunctionNamespace"),
+    (6, "Compiler"),
 ];
 
 #[test]
@@ -94,6 +96,12 @@ fn resource_ref_has_exact_numeric_and_named_bytes() {
             },
             &[0x81, 0x05, 0x81, 0x00, 0xc3][..],
         ),
+        (
+            "Compiler",
+            ResourceRef::Compiler { compiler: true },
+            ResourceRefTwin::Compiler { compiler: true },
+            &[0x81, 0x06, 0x81, 0x00, 0xc3][..],
+        ),
     ];
 
     assert_eq!(VARIANT_INDEX_NAME.len(), cases.len());
@@ -113,7 +121,7 @@ fn resource_ref_has_exact_numeric_and_named_bytes() {
 
 #[test]
 fn resource_ref_rejects_invalid_wire_shapes_with_typed_errors() {
-    let unknown_variant_id = [0x81, 0x06, 0xc0];
+    let unknown_variant_id = [0x81, 0x07, 0xc0];
     assert!(matches!(
         wire_decode::<ResourceRef>(&unknown_variant_id),
         Err(StrictIdsError::InvalidIdentifier)

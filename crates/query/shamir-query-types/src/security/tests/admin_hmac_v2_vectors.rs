@@ -27,6 +27,8 @@ struct VectorFixture {
     vectors: Vec<Vector>,
     #[serde(default)]
     retired_vectors: Vec<Vector>,
+    /// Further resource kinds under live op tags.
+    resource_vectors: Vec<Vector>,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +107,7 @@ fn resource(f: &serde_json::Value) -> ResourceRef {
         "function_namespace" => ResourceRef::FunctionNamespace {
             function_namespace: true,
         },
+        "compiler" => ResourceRef::Compiler { compiler: true },
         other => panic!("unknown resource kind {other}"),
     }
 }
@@ -439,6 +442,21 @@ fn retired_token_vectors_hold_exactly_the_reserved_tags_and_still_verify() {
         );
     }
     assert_eq!(tags, (0x0020u16..=0x0023).collect());
+}
+
+#[test]
+fn resource_vectors_pin_the_compiler_resource() {
+    let fixture = vector_fixture();
+    let session: [u8; 32] = hex_bytes(&fixture.session_id_hex)
+        .try_into()
+        .expect("32-byte session id");
+    let key = derive_session_hmac_key(&session);
+    assert_eq!(fixture.resource_vectors.len(), 1);
+    for v in &fixture.resource_vectors {
+        let canonical = canonical_batch_op("", &batch_op(v)).expect("batch canonical encoding");
+        assert_eq!(canonical, hex_bytes(&v.canonical_hex), "{}", v.op);
+        assert_eq!(compute_tag_hex(&key, &canonical), v.tag_hex, "{}", v.op);
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -50,6 +50,16 @@ pub(super) async fn create_as(
     source: &str,
     security: shamir_engine::function::Security,
 ) {
+    db.set_resource_meta(
+        &ResourcePath::WasmCompiler,
+        &ResourceMeta {
+            owner: owner(),
+            group: None,
+            mode: 0o700,
+        },
+    )
+    .await
+    .expect("let the function owner compile source");
     db.create_function_with_opts_as(
         name,
         FunctionSource::Shamir(source),

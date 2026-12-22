@@ -496,6 +496,13 @@
     "hex": "81058100c3"
   },
   {
+    "name": "resource-ref-compiler",
+    "family": "batch",
+    "type": "ResourceRef",
+    "kind": "accept",
+    "hex": "81068100c3"
+  },
+  {
     "name": "batch-op-create-db",
     "family": "batch",
     "type": "BatchOp",

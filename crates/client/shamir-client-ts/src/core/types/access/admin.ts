@@ -11,7 +11,7 @@
  *   1. **ResourceRef** (access.rs, `#[serde(untagged)]`) — single-key object
  *      used by chmod/chown/chgrp: `{database}`, `{store:[…]}`,
  *      `{table:[…]}`, `{function}`, `{function_folder}`,
- *      `{function_namespace}`.
+ *      `{function_namespace}`, `{compiler}`.
  *
  *   2. **Resource** (auth/types.rs, `#[serde(tag="scope")]`) — tagged enum
  *      used inside Permission: `{scope:"global"}`, `{scope:"database",…}`,
@@ -39,7 +39,8 @@ export type ResourceRef =
   | { table: [string, string, string] }
   | { function: string }
   | { function_folder: string[] }
-  | { function_namespace: true };
+  | { function_namespace: true }
+  | { compiler: true };
 
 // ── GroupRef (access.rs, untagged) ───────────────────────────────────
 

@@ -2782,6 +2782,20 @@
        "serde": []
       }
      ]
+    },
+    {
+     "name": "Compiler",
+     "wire": "Compiler",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "compiler",
+       "wire": "compiler",
+       "type": "bool",
+       "serde": []
+      }
+     ]
     }
    ]
   },

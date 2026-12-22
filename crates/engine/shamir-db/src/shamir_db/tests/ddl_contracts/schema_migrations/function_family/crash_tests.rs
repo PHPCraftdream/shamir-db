@@ -24,7 +24,7 @@ const SOURCE: &str = "old_function";
 const DESTINATION: &str = "new_function";
 
 #[derive(Clone, Copy, Debug)]
-enum CrashWindow {
+pub(super) enum CrashWindow {
     AfterIntent,
     AfterEffect,
     BetweenOperations,
@@ -33,7 +33,7 @@ enum CrashWindow {
 /// Store the started event and operation 0 intent, optionally perform the
 /// actual effect as OWNER, then optionally record completion. No live
 /// runner or durability fault counters are involved.
-async fn journal_prefix(
+pub(super) async fn journal_prefix(
     db: &ShamirDb,
     migration: &SchemaMigrationBody,
     effect: Option<BatchOp>,
@@ -129,7 +129,7 @@ async fn journal_prefix(
     }
 }
 
-async fn reopen(dir: &tempfile::TempDir, db: ShamirDb) -> ShamirDb {
+pub(super) async fn reopen(dir: &tempfile::TempDir, db: ShamirDb) -> ShamirDb {
     bounded("flush before reopen", db.flush_all_for_test())
         .await
         .unwrap();
