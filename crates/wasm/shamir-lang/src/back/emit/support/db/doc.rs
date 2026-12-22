@@ -93,6 +93,7 @@ fn copy16_indexed(
     function.instruction(&Instruction::LocalGet(index_local));
     function.instruction(&Instruction::I32Const(shift));
     function.instruction(&Instruction::I32Shl);
+    function.instruction(&Instruction::I32Add);
     if extra != 0 {
         function.instruction(&Instruction::I32Const(extra as i32));
         function.instruction(&Instruction::I32Add);
