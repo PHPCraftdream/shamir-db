@@ -21,7 +21,7 @@ use crate::client::decode_db_response;
 use crate::{ClientError, CURRENT_QUERY_LANG_VERSION};
 
 const CHILD_SENTINEL: &str = "SHAMIR_REPLY_DEPTH_CHILD";
-const CHILD_CODEC: &str = "SHAMIR_REPLY_DEPTH_CODEC";
+const CHILD_DONE: &str = "reply-depth-child-complete";
 
 /// Numeric depth-bound reply: one batch result whose `value` is `levels`
 /// nested `QueryResultValue::Loop` layers above a leaf `Call` `DVal`
@@ -88,12 +88,7 @@ fn reply_depth_child_entrypoint() {
     if std::env::var_os(CHILD_SENTINEL).is_none() {
         return;
     }
-    let codec = match std::env::var(CHILD_CODEC).as_deref() {
-        Ok("named") => BodyCodec::Named,
-        Ok("numeric") => BodyCodec::Numeric,
-        other => panic!("unexpected child codec: {other:?}"),
-    };
-    let body = extreme_reply_fixture(codec);
+    let body = extreme_reply_fixture();
     assert!(matches!(
         shamir_query_types::wire::preflight::decode_db_response(&body),
         Err(shamir_query_types::wire::preflight::ReplyDecodeError::Raw(
@@ -101,32 +96,25 @@ fn reply_depth_child_entrypoint() {
         ))
     ));
     expect_depth_refusal(decode_db_response(&body));
-    println!("reply-depth-child-complete:{codec:?}");
+    println!("{CHILD_DONE}");
 }
 
-fn extreme_reply_fixture(codec: BodyCodec) -> Vec<u8> {
+fn extreme_reply_fixture() -> Vec<u8> {
     let response = DbResponse::Record {
         record: shamir_query_types::read::QueryRecord::Result(
             shamir_query_types::write::DVal::Null,
             None,
         ),
     };
-    let mut body = match codec {
-        BodyCodec::Named => rmp_serde::to_vec_named(&response).expect("named shallow reply"),
-        BodyCodec::Numeric => wire_encode(&response).expect("numeric shallow reply"),
-    };
+    let mut body = wire_encode(&response).expect("numeric shallow reply");
     assert_eq!(body.pop(), Some(0xc0), "shallow reply ends with nil");
     body.extend(std::iter::repeat_n(0x91, 100_000));
     body.push(0xc0);
     body
 }
 
-fn spawn_depth_child(codec: BodyCodec) -> (std::process::ExitStatus, String) {
+fn spawn_depth_child() -> (std::process::ExitStatus, String) {
     let executable = std::env::current_exe().expect("current test executable");
-    let codec_name = match codec {
-        BodyCodec::Named => "named",
-        BodyCodec::Numeric => "numeric",
-    };
     let child = Command::new(executable)
         .args([
             "--exact",
@@ -134,7 +122,6 @@ fn spawn_depth_child(codec: BodyCodec) -> (std::process::ExitStatus, String) {
             "--nocapture",
         ])
         .env(CHILD_SENTINEL, "1")
-        .env(CHILD_CODEC, codec_name)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -166,18 +153,11 @@ fn wait_child(mut child: Child) -> (std::process::ExitStatus, String) {
 
 #[test]
 fn reply_depth_100000_is_refused_in_child_process() {
-    // Only the numeric codec exists on the wire now (§14 removed the named
-    // surface), so the depth ceiling is pinned on the numeric fixture.
-    let codec = BodyCodec::Numeric;
-    let (status, output) = spawn_depth_child(codec);
+    let (status, output) = spawn_depth_child();
+    assert!(status.success(), "child failed: {status:?}\n{output}");
     assert!(
-        status.success(),
-        "child failed for {codec:?}: {status:?}\n{output}"
-    );
-    let marker = format!("reply-depth-child-complete:{codec:?}");
-    assert!(
-        output.contains(&marker),
-        "child marker missing for {codec:?}: {output}"
+        output.contains(CHILD_DONE),
+        "child marker missing: {output}"
     );
 }
 
