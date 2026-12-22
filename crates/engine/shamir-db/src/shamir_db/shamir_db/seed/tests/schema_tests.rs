@@ -145,3 +145,48 @@ async fn repeated_schema_preparation_keeps_one_binding() {
     let table = second.get_table("items").await.unwrap();
     assert_eq!(table.validator_bindings().len(), 1);
 }
+
+// A replica takes a schema of an earlier server as it is: `max` on a string.
+#[tokio::test]
+async fn a_rule_this_server_would_refuse_is_installed_on_a_replica() {
+    let home = ShamirDb::init_memory().await.unwrap();
+    let image = RepoInstance::new(
+        "main".into(),
+        BoxRepo::InMemory(Arc::new(InMemoryRepo::new())),
+        Vec::new(),
+    );
+    let receipt = SeedReceipt {
+        artifact_digest: "a".repeat(64),
+        source_db: "app".into(),
+        source_repo: "main".into(),
+        source_identity: RepoIdentity {
+            lineage_id: [8; 16],
+            history_epoch: 1,
+        },
+        schema_digest: "b".repeat(64),
+        source_version: 73,
+        local_baseline: 1,
+    };
+    let tables = vec![SeedTable {
+        name: "items".into(),
+        live_records: 0,
+    }];
+    let _writer = SeedImageWriter::begin(image.clone(), receipt, tables)
+        .await
+        .unwrap();
+    let mut rule = crate::types::common::new_map();
+    rule.insert(
+        "path".to_string(),
+        QueryValue::List(vec![QueryValue::Str("name".to_string())]),
+    );
+    rule.insert("type".to_string(), QueryValue::Str("string".to_string()));
+    rule.insert("max".to_string(), QueryValue::Int(5));
+    let schema = QueryValue::List(vec![QueryValue::Map(rule)]);
+
+    home.prepare_seed_schema(&image, "app", "main", &[("items".into(), schema, 1)])
+        .await
+        .unwrap();
+
+    let table = image.get_table("items").await.unwrap();
+    assert_eq!(table.validator_bindings().len(), 1);
+}

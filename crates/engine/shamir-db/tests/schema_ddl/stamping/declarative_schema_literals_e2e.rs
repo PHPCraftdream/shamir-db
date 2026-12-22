@@ -5,9 +5,9 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::dict::FieldResolver;
-use shamir_query_builder::write::insert;
-use shamir_query_types::filter::{FilterValue, FnCall};
-use shamir_query_types::read::{FieldTarget, IdPath, OpSlot};
+use shamir_query_builder::write::{doc, insert};
+use shamir_query_types::filter::{FilterExpr, FilterExprOp, FilterValue, FnCall};
+use shamir_query_types::read::{BindingSlot, FieldTarget, IdPath, OpSlot};
 use shamir_query_types::write::DVal;
 use shamir_types::mpack;
 use shamir_types::types::common::TMap;
@@ -154,4 +154,86 @@ async fn a_rule_without_a_stored_form_is_refused_and_changes_nothing() {
         assert!(error.starts_with("bad_schema"), "{error}");
     }
     assert_eq!(stored(&db).await.schema_version, 0);
+}
+
+#[tokio::test]
+async fn a_rule_nothing_can_enforce_is_refused_and_named() {
+    let (db, scope) = setup().await;
+    let score = || ddl::field(["score"]);
+    let parameter = FilterValue::Param {
+        slot: BindingSlot(0),
+    };
+    let expression = FilterValue::Expr {
+        expr: FilterExpr::new(
+            FilterExprOp::Add,
+            vec![FilterValue::Int(1), FilterValue::Int(2)],
+        ),
+    };
+    let unknown = FilterValue::FnCall {
+        call: FnCall::Simple("app/nothing".into()),
+    };
+    let refused = [
+        (score().string().max(5), "max"),
+        (score().string().min(1), "min"),
+        (score().int().len(2), "len"),
+        (score().dec().max_len(2), "max_len"),
+        (score().bool_type().min_len(2), "min_len"),
+        (score().f64_type().unsigned(), "unsigned"),
+        (score().int().format("email"), "format"),
+        (score().any().array_of("int"), "array_of"),
+        (score().map().compare(["big"], "<"), "compare"),
+        (score().null_type().one_of([DVal::Int(1)]), "one_of"),
+        (score().string().auto_now(), "auto_now"),
+        (score().int().one_of(Vec::<DVal>::new()), "one_of"),
+        (score().int().default(parameter), "parameter"),
+        (score().int().default(expression), "$expr"),
+        (score().int().default(unknown), "app/nothing"),
+    ];
+    for (rule, named) in refused {
+        let error = set_rules(&db, &scope, vec![rule])
+            .await
+            .expect_err("nothing enforces it");
+        assert!(error.starts_with("bad_schema"), "{error}");
+        assert!(error.contains("field 'score'"), "{error}");
+        assert!(error.contains(named), "{error}");
+    }
+    assert_eq!(stored(&db).await.schema_version, 0);
+
+    let mut b = Batch::new();
+    b.id(6);
+    b.scopes([scope.scope.clone()]);
+    let rule = score()
+        .string()
+        .max(5)
+        .build(scope.resolver.as_ref())
+        .expect("build rule");
+    b.create_table("ct", ddl::create_table("other").schema([rule]));
+    let error = db
+        .execute(DB, &b.try_build().expect("batch request encoding"))
+        .await
+        .expect_err("nothing enforces it");
+    assert_eq!(error.code(), Some("bad_schema"), "{error}");
+    assert!(!db.get_db(DB).unwrap().has_table("main", "other"));
+}
+
+#[tokio::test]
+async fn a_big_integer_of_an_any_field_is_held_by_its_bounds() {
+    let (db, scope) = setup().await;
+    let rule = ddl::field(["big"]).any().max(100);
+    set_rules(&db, &scope, vec![rule]).await.expect("set rules");
+
+    let mut b = Batch::new();
+    b.id(7);
+    b.scopes([scope.scope.clone()]);
+    b.try_insert(
+        "ins",
+        insert(TABLE).row(doc().set_dval("big", DVal::Uint(u64::MAX))),
+        scope.resolver.as_ref(),
+    )
+    .expect("insert builds");
+    let error = db
+        .execute(DB, &b.try_build().expect("batch request encoding"))
+        .await
+        .expect_err("above the bound");
+    assert!(error.to_string().contains("Validator rejected"), "{error}");
 }

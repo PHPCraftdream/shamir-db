@@ -33,7 +33,7 @@ import { REQUEST_DEPTH_BUDGET } from '../../../../primitives/slice-depth.js';
 import { WireWriter } from '../../../../primitives/writer.js';
 import { OperandExt } from '../../c4j/query-value.js';
 import { sliceCodec } from '../../../slice-codec.js';
-import { isPlainRecord, type BridgeContext, type LowerFn, type TypeLowerer } from './lower-schema.js';
+import { isPlainRecord, requirePlainObject, type BridgeContext, type LowerFn, type TypeLowerer } from './lower-schema.js';
 import { DictionaryFieldError } from '../../../../../dictionary/dictionary-cache.js';
 import { activeDictionary, resolveFieldNames } from '../field-path.js';
 
@@ -193,6 +193,7 @@ function lowerQueryValue(raw: unknown, ctx: BridgeContext, lower: LowerFn, dval:
   if (raw instanceof Uint8Array) return raw;
   if (Array.isArray(raw)) return raw.map((item) => lowerQueryValue(item, ctx, lower, dval));
   if (isPlainRecord(raw)) {
+    requirePlainObject(raw, 'a value');
     return ctx.operandSlot === true
       ? lowerOperandMap(raw, ctx, lower, 'write operand', dval)
       : lowerEntries(raw, ctx, lower, dval);

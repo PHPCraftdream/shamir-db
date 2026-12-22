@@ -15,7 +15,7 @@ use super::schema_rules::{
     parse_schema, schema_validator_name, SCHEMA_FIELD, SCHEMA_VALIDATOR_ID_FIELD,
     SCHEMA_VALIDATOR_PRIORITY,
 };
-use super::stored_literals::null_member_paths;
+use super::stored_literals::{null_member_paths, refused_rules};
 
 /// How a declarative schema validator is bound to its table: every write op.
 pub(super) fn schema_binding(validator_id: RecordId) -> ValidatorBinding {
@@ -416,6 +416,13 @@ impl ShamirDb {
                      field '{path}': one_of holds null. An earlier version stored a map member \
                      as null; check the rule with get_table_schema and set it again if a map \
                      was meant."
+                );
+            }
+            for (path, fault) in refused_rules(schema_val, interner) {
+                log::warn!(
+                    "shamir_db::boot_compile_schemas: '{db_name}/{repo_name}/{table_name}' \
+                     field '{path}': {fault}. A rule like this is refused now; the stored one \
+                     keeps working as before until it is set again."
                 );
             }
 

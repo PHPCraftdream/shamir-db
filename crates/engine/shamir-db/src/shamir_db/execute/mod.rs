@@ -47,6 +47,9 @@ mod admin_schema;
 #[path = "admin_ddl/schema_codec.rs"]
 mod schema_codec;
 
+#[path = "admin_ddl/schema/rule_admission.rs"]
+mod rule_admission;
+
 // ── admin_db/ — DB/repo lifecycle, migration, retention, replication ───────
 
 #[path = "admin_db/admin_db_repo.rs"]

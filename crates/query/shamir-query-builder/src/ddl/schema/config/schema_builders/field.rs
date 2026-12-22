@@ -20,7 +20,7 @@ use crate::dict::{self, DictError, FieldResolver};
 /// Start building a [`FieldRuleDto`] for the given path segments.
 ///
 /// ```text
-/// field(["email"]).string().max(255).required()
+/// field(["email"]).string().max_len(255).required()
 /// field(["address", "zip"]).string().len(5)
 /// field(["age"]).int().min(0).max(150)
 /// ```

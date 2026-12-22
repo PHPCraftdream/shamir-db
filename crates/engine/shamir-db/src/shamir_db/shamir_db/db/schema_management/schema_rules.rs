@@ -9,6 +9,8 @@ use shamir_engine::validator::schema::{CompareOp, CrossFieldCompare, FieldRule, 
 use shamir_types::core::interner::Interner;
 use shamir_types::types::value::QueryValue;
 
+use super::stored_literals::holds_param;
+
 // ── Catalogue field names (stable on-disk contract) ─────────────────────
 
 /// Catalogue field: the declarative schema (List of Map rules).
@@ -73,6 +75,10 @@ fn parse_one_rule_default(qv: &QueryValue, item: &QueryValue) -> Option<FilterVa
     // Tier 2: typed lowering for marker maps and exotic types (Dec/Big/Set).
     if let Ok(fv) = FilterValue::try_from_query_value_ref(qv) {
         return Some(fv);
+    }
+    // A parameter of an earlier version: never stamped, reported at start.
+    if holds_param(qv) {
+        return None;
     }
     // Tier 3: genuine decode failure — log visibly, drop gracefully.
     let path_hint = item

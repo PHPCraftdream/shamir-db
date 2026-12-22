@@ -442,6 +442,7 @@ impl ShamirAdminExecutor {
         // (the write path silently skips multi-segment paths — convert that
         // silent skip into an explicit error, mirroring validate_unique_indexes).
         Self::check_rule_shapes(&op.schema)?;
+        self.check_rule_constraints(repo, &op.schema).await?;
 
         // Reject self-referential ON DELETE CASCADE at DDL time (the cascade
         // cycle-guard cannot resolve a table cascading into itself — convert
@@ -669,6 +670,8 @@ impl ShamirAdminExecutor {
 
         // Reject nested-path default/auto_now/auto_now_add rules at DDL time.
         Self::check_rule_shapes(std::slice::from_ref(new_rule))?;
+        self.check_rule_constraints(repo, std::slice::from_ref(new_rule))
+            .await?;
 
         // Reject self-referential ON DELETE CASCADE at DDL time.
         validate_no_self_referential_cascade(table, std::slice::from_ref(new_rule))?;

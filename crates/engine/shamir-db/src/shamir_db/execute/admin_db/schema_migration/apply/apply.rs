@@ -77,6 +77,7 @@ use crate::shamir_db::system_store::{
 };
 
 use super::super::super::admin_dispatch::ShamirAdminExecutor;
+use super::super::super::rule_admission::with_journaled_rules;
 use super::super::dictionaries::body_dictionaries;
 use super::super::fence::SchemaMigrationGateGuard;
 use super::super::function_family::admission::{
@@ -492,7 +493,11 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         .unwrap_or(0);
     let pending = body.operations.get(completed..).unwrap_or_default();
     on_heap(|| authorize_schema_rule_operations(executor, pending)).await?;
-    on_heap(|| preflight_new_table_schemas(executor, pending)).await?;
+    with_journaled_rules(
+        resume,
+        on_heap(|| preflight_new_table_schemas(executor, pending)),
+    )
+    .await?;
     on_heap(|| preflight_checks(executor, &body.operations)).await?;
 
     // Even without a function-family operation, another migration could rename

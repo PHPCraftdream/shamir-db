@@ -10,6 +10,20 @@ const MIN_I64 = -(1n << 63n);
 const MAX_U64 = (1n << 64n) - 1n;
 
 /**
+ * `true` for an object copied member by member. A built-in, an object with
+ * `toJSON` and a class instance without own members are passed on as they are:
+ * a copy would be another value, and `@shamir/client` refuses the original.
+ */
+function isCopyable(value) {
+  if (Object.prototype.toString.call(value) !== '[object Object]') return false;
+  if (typeof value.toJSON === 'function') return false;
+  const prototype = Object.getPrototypeOf(value);
+  // Any realm's `Object.prototype` has no prototype of its own.
+  return prototype === null || Object.getPrototypeOf(prototype) === null
+    || Object.keys(value).length > 0;
+}
+
+/**
  * Copy of a request taken before the first `await`, so later changes by the
  * caller are not sent; refuses integers the wire cannot carry.
  */
@@ -21,9 +35,9 @@ function snapshot(value) {
     throw new RangeError('Unsafe integer Number; use BigInt');
   }
   if (value instanceof Uint8Array) return new Uint8Array(value);
-  if (ArrayBuffer.isView(value) || value instanceof Date) return value;
   if (Array.isArray(value)) return value.map(snapshot);
   if (value !== null && typeof value === 'object') {
+    if (!isCopyable(value)) return value;
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, snapshot(item)]));
   }
   return value;

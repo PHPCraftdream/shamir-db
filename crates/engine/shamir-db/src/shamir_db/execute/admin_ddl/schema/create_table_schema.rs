@@ -47,6 +47,7 @@ impl ShamirAdminExecutor {
     ) -> Result<(QueryValue, Vec<FieldRule>), BatchError> {
         validate_no_self_referential_cascade(table, rules)?;
         Self::check_rule_shapes(rules)?;
+        self.check_rule_constraints(repo, rules).await?;
         for rule in rules {
             if rule.constraints.unique == Some(true) {
                 return Err(err_code(

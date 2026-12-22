@@ -18,7 +18,7 @@ import type {
  * `shamir_query_builder::ddl::field()` API.
  *
  * ```ts
- * field(["email"]).string().max(255).required()
+ * field(["email"]).string().maxLen(255).required()
  * field(["age"]).int().min(0).max(150)
  * ```
  */

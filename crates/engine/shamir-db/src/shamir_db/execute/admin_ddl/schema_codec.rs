@@ -265,7 +265,7 @@ fn insert_constraint_fields(
     if let Some(fv) = &c.default {
         let qv = filter_value_to_catalogue_qv(fv).ok_or_else(|| {
             unstorable(format!(
-                "default takes a literal, or $fn/$expr over literals: {fv:?}"
+                "default takes a literal, or $fn over literals: {fv:?}"
             ))
         })?;
         m.insert("default".to_string(), qv);
