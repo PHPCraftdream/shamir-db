@@ -45,6 +45,20 @@ describe('endpointFromOptions', () => {
     });
   });
 
+  it("defaults the Origin to the page's origin in a browser", () => {
+    vi.stubGlobal('location', { origin: 'https://app.example:8443' });
+    try {
+      expect(endpointFromOptions({ host: 'db.example', port: 7333 })).toMatchObject({
+        origin: 'https://app.example:8443',
+      });
+      expect(
+        endpointFromOptions({ host: 'db.example', port: 7333, origin: 'https://other.example' }),
+      ).toMatchObject({ origin: 'https://other.example' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('selects tcp', () => {
     expect(
       endpointFromOptions({ host: '127.0.0.1', port: 7334, transport: 'tcp' }),

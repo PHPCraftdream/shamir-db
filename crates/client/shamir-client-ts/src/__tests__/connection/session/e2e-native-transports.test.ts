@@ -186,6 +186,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
           transport: 'tcp',
           tls: { ca: otherCa },
           connectTimeoutMs: 5000,
+          acceptNewHost: true,
         }),
       ).rejects.toThrow();
       await expect(
@@ -197,6 +198,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
           transport: 'ws-native',
           tls: { ca: otherCa },
           connectTimeoutMs: 5000,
+          acceptNewHost: true,
         }),
       ).rejects.toThrow();
     }, 30_000);
@@ -210,6 +212,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
           password: ADMIN_PASSWORD,
           transport: 'tcp',
           connectTimeoutMs: 5000,
+          acceptNewHost: true,
         }),
       ).rejects.toThrow();
 
@@ -220,6 +223,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
         password: ADMIN_PASSWORD,
         transport: 'tcp',
         tls: { rejectUnauthorized: false },
+        acceptNewHost: true,
       });
       try {
         expect(await client.ping()).toBeDefined();
@@ -235,14 +239,12 @@ describe.skipIf(!SERVER_AVAILABLE)(
         'tcp', HOST, server!.tcpPort, server!.caPem, ADMIN_USER, ADMIN_PASSWORD,
       );
       const handle = first.sessionHandle();
-      const holder = first.holderSigner();
       const generationBefore = first.generation();
       const identityBefore = first.sessionId();
       const reconnected = await reconnect({
         host: HOST,
         port: server!.tcpPort,
-        handle,
-        holder,
+        ...first.reconnectState(),
         transport: 'tcp',
         tls: { ca: server!.caPem },
       });
@@ -262,14 +264,12 @@ describe.skipIf(!SERVER_AVAILABLE)(
         'ws-native', HOST, server!.wsNativePort, server!.caPem, ADMIN_USER, ADMIN_PASSWORD,
       );
       const handle = first.sessionHandle();
-      const holder = first.holderSigner();
       const generationBefore = first.generation();
       const identityBefore = first.sessionId();
       const reconnected = await reconnect({
         host: HOST,
         port: server!.wsNativePort,
-        handle,
-        holder,
+        ...first.reconnectState(),
         transport: 'ws-native',
         tls: { ca: server!.caPem },
       });
@@ -286,13 +286,12 @@ describe.skipIf(!SERVER_AVAILABLE)(
 
     it('reconnect rejects a bogus handle over TCP+TLS with ReconnectRequiredError', async () => {
       const bogus = SessionHandle.fromBytes(new Uint8Array(32).fill(0xce));
-      const holder = admin!.holderSigner();
       await expect(
         reconnect({
           host: HOST,
           port: server!.tcpPort,
+          ...admin!.reconnectState(),
           handle: bogus,
-          holder,
           transport: 'tcp',
           tls: { ca: server!.caPem },
         }),

@@ -26,11 +26,11 @@ export type SessionTransport = 'ws-browser' | 'tcp' | 'tcp-plain' | 'ws-native';
  *
  * The server's Ed25519 identity is verified in every session handshake:
  * pass `trustedPin` (captured on a previous connection via
- * `ShamirClient.trustedPin()`) to pin it — the recommended hardening; a
- * mismatch throws `ServerIdentityChangedError` and no session is
- * established. With no pin the first server is accepted
- * (trust-on-first-use, `acceptNewHost`, default `true`) and its pin is
- * exposed for persistence.
+ * `ShamirClient.trustedPin()`) to pin it; a mismatch throws
+ * `ServerIdentityChangedError` and no session is established. No unknown
+ * server is trusted by default: without a pin the login throws
+ * `UnknownServerError` (it carries the presented pin) unless
+ * `acceptNewHost: true` asks for trust-on-first-use.
  */
 export interface ConnectOptions {
   host: string;
@@ -52,10 +52,10 @@ export interface ConnectOptions {
    */
   audience?: string;
   /**
-   * Trust-on-first-use (default `true`): with no `trustedPin`, the first
-   * server is accepted and its pin is exposed via `ShamirClient.trustedPin()`
-   * for persistence. `false` with no `trustedPin` refuses to connect before
-   * any network I/O.
+   * Trust-on-first-use (default `false`): with no `trustedPin`, accept the
+   * server that answers and expose its pin via `ShamirClient.trustedPin()`
+   * for persistence. Otherwise the login stops with `UnknownServerError`
+   * before any password-derived byte is sent.
    */
   acceptNewHost?: boolean;
   /** Transport; see {@link SessionTransport}. */
@@ -71,8 +71,8 @@ export interface ConnectOptions {
   tls?: { rejectUnauthorized?: boolean; ca?: string | Uint8Array };
   /**
    * Origin header sent on the WS upgrade. The server's browser endpoint
-   * REQUIRES an Origin in its allowlist (browser.rs §9). Defaults to
-   * `https://${host}`.
+   * REQUIRES an Origin in its allowlist (browser.rs §9). Defaults to the
+   * page origin in a browser, else `https://${host}`.
    */
   origin?: string;
   /**

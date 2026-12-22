@@ -259,6 +259,8 @@ describe('ShamirClient.connectLocal', () => {
     addr: '/run/shamir/shamir-db.sock',
     username: USERNAME,
     password: PASSWORD,
+    // The subject is the IPC flow, not the server pin.
+    acceptNewHost: true,
   };
 
   it('throws immediately when the Platform has no openIpcSocket (e.g. BrowserPlatform)', async () => {
@@ -286,6 +288,8 @@ describe('ShamirClient.connectLocal', () => {
     const clientNonce = platform.randomBytes(32);
     const serverSig = computeServerSignature(platform, clientNonce);
     const sessionId = new Uint8Array(32).fill(0x11);
+    // A real server grants a family identity that differs from the auth_ok id.
+    const familyIdentity = new Uint8Array(32).fill(0x12);
     const serverPubKey = SERVER_PUB;
     const expiresAtNs = BigInt('1830000000000000000');
     // Real Ed25519 identity_sig over the identity input the client
@@ -379,7 +383,7 @@ describe('ShamirClient.connectLocal', () => {
       socket.onSend = (): void => undefined;
       socket.pushFrame(encodeActivationGrantFrame({
         session: {
-          internalIdentity: sessionId,
+          internalIdentity: familyIdentity,
           handle: grantHandle,
           generation: 0n,
           generationNonce: GENERATION_NONCE,
@@ -397,11 +401,11 @@ describe('ShamirClient.connectLocal', () => {
     // The confirm frame was really produced and echoed the fixture challenge.
     expect(confirmSeen).toBeDefined();
 
-    expect(client.sessionId()).toEqual(sessionId);
+    expect(client.sessionId()).toEqual(familyIdentity);
     expect(client.serverPubKeyPin()).toEqual(serverPubKey);
     // Internal identity (activation) vs opaque session handle distinction.
     expect(client.sessionHandle().bytes()).toEqual(HANDLE_BYTES);
-    expect(client.sessionHandle().bytes()).not.toEqual(sessionId);
+    expect(client.sessionHandle().bytes()).not.toEqual(familyIdentity);
     expect(client.generation()).toBe(0n);
     expect(client.serverQueryVersion()).toBe(2);
 

@@ -127,7 +127,7 @@ Detailed runbooks — IMPLEMENTATION_GUIDE.md §5.
 | Client password | User access | User меняет пароль |
 | Client `known_hosts` | TOFU bypass attempt | Integrity MAC спасает; иначе re-pin |
 | Bootstrap token (в TTL) | Создание admin (если ещё не использован) | TTL спасает; alert на bootstrap_used event |
-| Состояние браузерной сессии (XSS) | Запросы от имени пользователя до отзыва | `kickSession` |
+| Состояние браузерной сессии (XSS) | Запросы от имени пользователя до отзыва | Смена пароля или отзыв ключа (AUTH_PROTOCOL.md §12.4) |
 
 ---
 

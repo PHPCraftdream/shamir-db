@@ -53,6 +53,7 @@ const alice = await connect({
   password: 'alice-password',
   tls: { rejectUnauthorized: false },
   origin: 'https://127.0.0.1',
+  trustedPin: serverPin, // SHA256 ключа сервера, полученный из доверенного источника
 });
 ```
 

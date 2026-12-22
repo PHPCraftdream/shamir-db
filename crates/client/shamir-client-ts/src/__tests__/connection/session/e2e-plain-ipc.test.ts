@@ -56,6 +56,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
         username: ADMIN_USER,
         password: ADMIN_PASSWORD,
         transport: 'tcp-plain',
+        acceptNewHost: true,
       }));
     }, 60_000);
 
@@ -89,15 +90,13 @@ describe.skipIf(!SERVER_AVAILABLE)(
 
     it('reconnect over plain loopback TCP: identity preserved, generation incremented', async () => {
       const handle = admin!.sessionHandle();
-      const holder = admin!.holderSigner();
       const generationBefore = admin!.generation();
       const identityBefore = admin!.sessionId();
 
       const reconnected = await reconnect({
         host: HOST,
         port: server!.tcpPlainPort,
-        handle,
-        holder,
+        ...admin!.reconnectState(),
         transport: 'tcp-plain',
       });
       try {
@@ -123,6 +122,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
         username: ADMIN_USER,
         password: ADMIN_PASSWORD,
         transport: 'tcp-plain',
+        acceptNewHost: true,
       });
       try {
         // Plain-session handle -> TLS TCP listener: binding-mode mismatch.
@@ -130,8 +130,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
           reconnect({
             host: HOST,
             port: server!.tcpPort,
-            handle: plainClient.sessionHandle(),
-            holder: plainClient.holderSigner(),
+            ...plainClient.reconnectState(),
             transport: 'tcp',
             tls: { ca: server!.caPem },
           }),
@@ -154,8 +153,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
           reconnect({
             host: HOST,
             port: server!.tcpPlainPort,
-            handle: tlsClient.sessionHandle(),
-            holder: tlsClient.holderSigner(),
+            ...tlsClient.reconnectState(),
             transport: 'tcp-plain',
           }),
         ).rejects.toBeInstanceOf(ReconnectRequiredError);
@@ -169,17 +167,16 @@ describe.skipIf(!SERVER_AVAILABLE)(
         addr: server!.ipcAddr,
         username: ADMIN_USER,
         password: ADMIN_PASSWORD,
+        acceptNewHost: true,
       });
       try {
         const handle = first.sessionHandle();
-        const holder = first.holderSigner();
         const generationBefore = first.generation();
         const identityBefore = first.sessionId();
 
         const reconnected = await reconnectLocal({
           addr: server!.ipcAddr,
-          handle,
-          holder,
+          ...first.reconnectState(),
         });
         try {
           expect(await reconnected.ping()).toBeDefined();
@@ -201,8 +198,8 @@ describe.skipIf(!SERVER_AVAILABLE)(
         reconnect({
           host: HOST,
           port: server!.tcpPlainPort,
+          ...admin!.reconnectState(),
           handle: bogus,
-          holder: admin!.holderSigner(),
           transport: 'tcp-plain',
         }),
       ).rejects.toBeInstanceOf(ReconnectRequiredError);

@@ -229,5 +229,9 @@ export declare class ShamirClient {
    * errors (e.g. "permission_denied", "hmac_required", "not_found").
    */
   setReplicator(user: string, on: boolean): Promise<void>;
+  /**
+   * Closes the connection only; the server ends the session by its own rules
+   * (password change, key revocation, restart, idle and absolute limits).
+   */
   close(): Promise<void>;
 }

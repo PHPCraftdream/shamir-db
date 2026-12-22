@@ -114,6 +114,15 @@ function decodeLastRequest(session: FakeClientSession): Record<string, unknown> 
 // ─── tests ──────────────────────────────────────────────────────────────────
 
 describe('ShamirClient.reconnect (unit, fake WS peer)', () => {
+  it('reconnectState carries the handle, the holder and the server pin together', async () => {
+    const { client } = await openSession();
+    const state = client.reconnectState();
+    expect(state.handle).toBe(client.sessionHandle());
+    expect(state.holder).toBe(client.holderSigner());
+    expect(state.trustedPin).toHaveLength(32);
+    expect(Array.from(state.trustedPin)).toEqual(Array.from(client.trustedPin()));
+  });
+
   it('propagates server_query_version from the grant into the new client', async () => {
     const session = await openSession({ serverQueryVersion: 4 });
     expect(session.client.serverQueryVersion()).toBe(4);
@@ -412,6 +421,7 @@ describe('ShamirClient — request/connect timeouts (Finding 2.2)', () => {
         connectTimeoutMs: 40,
         handle: SessionHandle.fromBytes(new Uint8Array(32).fill(0x62)),
         holder: createMacHolderSigner(platform, new Uint8Array(32).fill(0x51)),
+        trustedPin: new Uint8Array(32).fill(0x47),
       }).then(
         () => {
           throw new Error('expected connect timeout');

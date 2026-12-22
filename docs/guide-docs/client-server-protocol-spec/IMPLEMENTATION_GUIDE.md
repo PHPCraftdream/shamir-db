@@ -309,7 +309,7 @@ Audit-line (одна запись на строку, no inner whitespace в prod
 
 **User management:** `user_created`, `user_deleted`, `roles_changed`, `password_changed`, `kdf_params_upgraded`.
 
-**Sessions:** `kick_session`, `session_evicted{reason}`.
+**Sessions:** `session_evicted{reason}`.
 
 **Вход и переподключение:** `auth_success` и `auth_failed`; для входа по ключу и переподключения результат равен `key_login` и `reconnect`.
 
@@ -527,7 +527,7 @@ Prometheus-style. Фактически отдаётся observability-listener-�
 - `shamir_lockouts_total`
 - `shamir_bootstrap_attempts_total{result}`
 - `shamir_session_created_total{transport}`
-- `shamir_session_evicted_total{reason, transport}` (logout|idle|max_age|kicked|max_sessions_lru|disconnect)
+- `shamir_session_evicted_total{reason, transport}` (idle|max_age|invalidated|max_sessions_lru|disconnect)
 - `shamir_frame_oversized_total{transport}`
 - `shamir_admin_command_total{command, result}`
 - `shamir_audit_chain_verify_failures_total`

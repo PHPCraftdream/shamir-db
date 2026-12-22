@@ -7,9 +7,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   decodeKeyLoginHello,
-  decodeKeyLoginProofsFrame,
-  encodeKeyLoginGrantFrame,
-  buildKeyLoginReceiptTranscript,
   buildRotationProofInput,
 } from '../session-wire/key_login.js';
 import { ROTATION_MAX_TRANSITION_NS } from '../session-wire/transcript.js';
@@ -28,14 +25,12 @@ import {
   SessionAuthError,
 } from '../core/support/errors.js';
 import { ShamirClient } from '../core/client/client.js';
+import type { KeyLoginConnectOptions, ReconnectOptions } from '../core/protocol/session/open.js';
 import { FakePeerSocket, testPlatform } from './session-peer.js';
 import { ed25519Sign } from '../session-wire/credential.js';
 import {
-  CONNECTION_NONCE,
   FUTURE_NS,
   OLD_SEED,
-  SERVER_SEED,
-  challengeTranscriptFor,
   connectKey,
   credentialSpyKey,
   keyLoginFixture,
@@ -47,7 +42,6 @@ import {
   sampleGrant,
   scriptedChallenge,
   serverPub,
-  trackClient,
   hex32,
   sig64,
 } from './negative-helpers.js';
@@ -180,69 +174,51 @@ describe('key login verifies the challenge before any signing', () => {
     });
   }
 
-  it('accepts a valid rotation chain: connect succeeds and trustedPin() is the NEW key pin', async () => {
+  it('a valid rotation chain is refused like password login: nothing signed, the new pin reported', async () => {
     const { key, signCalls } = credentialSpyKey(OLD_SEED);
-    const socket = new FakePeerSocket();
     const transitionUntil = FUTURE_NS();
-    const expiresAtNs = FUTURE_NS();
-    let decodedHello: ReturnType<typeof decodeKeyLoginHello> | undefined;
-    socket.onSend = (body: Uint8Array): void => {
-      if (socket.bodySent.length === 1) {
-        const hello = decodeKeyLoginHello(body);
-        decodedHello = hello;
-        socket.pushFrame(
-          scriptedChallenge(hello, {
-            expiresAtNs,
-            rotation: {
-              previousPub: oldPub,
-              transitionUntilNs: transitionUntil,
-              rotationProof: ed25519SignOf(oldPub, serverPub, transitionUntil, OLD_SEED),
-            },
-          }),
-        );
-        return;
-      }
-      // Second send = proofs frame; deliver a grant receipt signed by the
-      // NEW server key over the receipt transcript of the granted session.
-      const proofsFrame = decodeKeyLoginProofsFrame(body);
-      expect(proofsFrame.proofs.serverIdentityKey).toEqual(serverPub);
-      const challengeTranscriptHash = platform.sha256(
-        challengeTranscriptFor(serverPub, 7n, expiresAtNs, decodedHello!),
-      );
-      const session = sampleGrant({ connectionNonce: CONNECTION_NONCE });
-      const receiptSig = ed25519Sign(
-        buildKeyLoginReceiptTranscript(
-          platform,
-          challengeTranscriptHash,
-          session.handle,
-          session.internalIdentity,
-          session.generation,
-          session.generationNonce,
-        ),
-        SERVER_SEED,
-      );
-      socket.pushFrame(
-        encodeKeyLoginGrantFrame({
-          grant: {
-            username: decodedHello!.username,
-            kid: decodedHello!.kid,
-            sessionSigningKey: decodedHello!.sessionSigningKey,
-            audience: decodedHello!.audience,
-            serverIdentityKey: serverPub,
-            serverIdentityVersion: 7n,
-            challengeTranscriptHash,
-          },
-          receiptSig,
-          session,
-        }),
-      );
-    };
-    const client = await connectKey(socket, key, platform.sha256(oldPub));
-    trackClient(client);
-    // The rotation was accepted AFTER verification: the pin is the new key's.
-    expect(Array.from(client.trustedPin())).toEqual(Array.from(platform.sha256(serverPub)));
-    expect(signCalls()).toBeGreaterThan(0);
-    expect(socket.bodySent.length).toBe(2); // hello + proofs, grant consumed
+    const socket = keyLoginFixture((hello) =>
+      scriptedChallenge(hello, {
+        rotation: {
+          previousPub: oldPub,
+          transitionUntilNs: transitionUntil,
+          rotationProof: ed25519SignOf(oldPub, serverPub, transitionUntil, OLD_SEED),
+        },
+      }),
+    );
+
+    const failure = await connectKey(socket, key, platform.sha256(oldPub)).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(ServerIdentityChangedError);
+    expect((failure as ServerIdentityChangedError).reason).toBe('pin_mismatch');
+    expect(Array.from((failure as ServerIdentityChangedError).presentedPin!)).toEqual(
+      Array.from(platform.sha256(serverPub)),
+    );
+    expect(signCalls()).toBe(0);
+    expect(socket.bodySent.length).toBe(1);
+  });
+
+  it('without a pin key login is refused before a byte is sent, even with acceptNewHost', async () => {
+    const { key, signCalls } = credentialSpyKey(OLD_SEED);
+    const socket = keyLoginFixture((hello) => scriptedChallenge(hello));
+    const unpinned = {
+      host: 'shamir.test',
+      port: 443,
+      username: 'alice',
+      kid: 'kid-1',
+      credentialKey: key,
+      acceptNewHost: true,
+    } as unknown as KeyLoginConnectOptions;
+
+    await expect(ShamirClient.connectWithKey(testPlatform(socket), unpinned)).rejects.toMatchObject({
+      code: 'invalid_request',
+    });
+
+    expect(socket.sent.length).toBe(0);
+    expect(signCalls()).toBe(0);
   });
 });
 
@@ -272,6 +248,57 @@ describe('reconnect rejects before sending any proof frame', () => {
       { trustedPin: platform.sha256(hex32(0x99)) },
       true,
     );
+    expect(socket.bodySent.length).toBe(1);
+  });
+
+  it('without a pin nothing is dialled or sent', async () => {
+    const socket = reconnectFixture({ challenge: (request) => reconnectChallenge(request) });
+    let dials = 0;
+    const counting = testPlatform(socket, {
+      openSocket: async () => {
+        dials += 1;
+        return socket;
+      },
+    });
+    const unpinned = { ...reconnectOpts(), trustedPin: undefined } as unknown as ReconnectOptions;
+
+    await expect(ShamirClient.reconnect(counting, unpinned)).rejects.toMatchObject({
+      code: 'invalid_request',
+    });
+
+    expect(dials).toBe(0);
+    expect(socket.sent.length).toBe(0);
+  });
+
+  it('a wrong trustedPin is not masked by a matching expectedServerIdentityKey', async () => {
+    const socket: FakePeerSocket = reconnectFixture({
+      challenge: (request) => reconnectChallenge(request),
+      onProof: () => void socket.close(),
+    });
+
+    await expect(
+      ShamirClient.reconnect(
+        testPlatform(socket),
+        reconnectOpts({ trustedPin: platform.sha256(hex32(0x99)), expectedServerIdentityKey: serverPub }),
+      ),
+    ).rejects.toBeInstanceOf(ServerIdentityChangedError);
+
+    expect(socket.bodySent.length).toBe(1);
+  });
+
+  it('a challenge naming an Origin is refused when none was sent (IPC)', async () => {
+    const socket: FakePeerSocket = reconnectFixture({
+      challenge: (request) => reconnectChallenge(request, { origin: 'https://other.example' }),
+      onProof: () => void socket.close(),
+    });
+
+    await expect(
+      ShamirClient.reconnectLocal(testPlatform(socket, { ipc: true }), {
+        ...reconnectOpts(),
+        addr: '\\\\.\\pipe\\shamir-test',
+      }),
+    ).rejects.toBeInstanceOf(ReconnectRequiredError);
+
     expect(socket.bodySent.length).toBe(1);
   });
 

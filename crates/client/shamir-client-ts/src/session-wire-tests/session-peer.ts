@@ -260,6 +260,7 @@ export async function openFakeSessionClient(opts: FakeClientOptions = {}): Promi
   const common = {
     handle: initialHandle,
     holder,
+    trustedPin: platform.sha256(ed25519PublicKeyFromSeed(serverSeed)),
     requestTimeoutMs: opts.requestTimeoutMs ?? 250,
   };
   const client = transport === 'ipc'

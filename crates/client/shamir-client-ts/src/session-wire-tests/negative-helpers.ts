@@ -218,11 +218,11 @@ export function credentialSpyKey(seed: Uint8Array): { key: Ed25519KeyHandle; sig
   return { key, signCalls: () => calls };
 }
 
-/** connectWithKey against a scripted socket. */
+/** connectWithKey against a scripted socket; pins the scripted server by default. */
 export function connectKey(
   socket: FakePeerSocket,
   credentialKey: Ed25519KeyHandle,
-  trustedPin?: Uint8Array,
+  trustedPin: Uint8Array = platform.sha256(serverPub),
 ): Promise<ShamirClient> {
   return ShamirClient.connectWithKey(testPlatform(socket), {
     host: 'shamir.test',
@@ -230,7 +230,7 @@ export function connectKey(
     username: 'alice',
     kid: 'kid-1',
     credentialKey,
-    ...(trustedPin === undefined ? {} : { trustedPin }),
+    trustedPin,
   });
 }
 
@@ -288,6 +288,7 @@ export function reconnectOpts(extra: Partial<ReconnectOptions> = {}): ReconnectO
     port: 443,
     handle: HANDLE,
     holder: createMacHolderSigner(platform, hex32(0x51)),
+    trustedPin: platform.sha256(serverPub),
     ...extra,
-  } as ReconnectOptions;
+  };
 }

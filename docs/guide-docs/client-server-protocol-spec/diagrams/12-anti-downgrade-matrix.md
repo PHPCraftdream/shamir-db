@@ -41,7 +41,7 @@ Decision tables для reconnect + listener policy. Сюда же — compromise
 | Client password | 🟡 User-level | User меняет пароль (через self-service §12.5) |
 | Client `known_hosts` | 🟡 Medium | Integrity MAC спасает; иначе re-pin out-of-band |
 | Bootstrap token (в TTL) | 🟠 High (если activated) | TTL 1h спасает; alert на `bootstrap_used` event если source unexpected |
-| Состояние браузерной сессии (XSS) | 🟡 Medium | `kickSession` |
+| Состояние браузерной сессии (XSS) | 🟡 Medium | Смена пароля или отзыв ключа (§12.4) |
 | `previous_ed25519_priv` (during overlap) | 🟠 High | Emergency rotation (`--identity-revoked`), НЕ planned. Без emergency: orphan recovery (§6.5) даёт MITM окно |
 
 ## Bootstrap state invariants

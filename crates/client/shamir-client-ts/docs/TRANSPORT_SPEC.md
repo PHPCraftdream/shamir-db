@@ -94,8 +94,8 @@ run the activation exchange:
 The **`audience`** option (default `'shamir-db'`, `SESSION_AUDIENCE`) and the
 activation **`origin`** must match the server's `SessionSettings`
 (`audience`, `origin`). `origin` is the browser web origin (default
-`https://{host}`) and is present only for `ws-browser`; it is absent for the
-native/IPC transports. Identity-security failures (pin mismatch, invalid
+`location.origin` in a browser, else `https://{host}`) and is present only for
+`ws-browser`; it is absent for the native/IPC transports. Identity-security failures (pin mismatch, invalid
 `identity_sig`) throw `ServerIdentityChangedError` before activation;
 activation mismatches throw `SessionAuthError`.
 
@@ -109,10 +109,10 @@ Primary login with an Ed25519 credential key:
    identity version, expiry, canonical authority, optional origin, binding
    profile, optional rotation chain `[previous_pub, transition_until_ns, rotation_proof]`).
    The client verifies the signature, expiry, canonical authority, origin,
-   binding, and pin/identity BEFORE any signing. A pin mismatch is bridged only
-   by a valid rotation chain whose `rotationProof` verifies against
-   `previous_pub` with a transition window within `ROTATION_MAX_TRANSITION_NS`;
-   otherwise `ServerIdentityChangedError` is thrown.
+   binding, and pin/identity BEFORE any signing. `trustedPin` is required. A pin
+   mismatch always throws `ServerIdentityChangedError` (`presentedPin` = the new
+   key's pin), also when a valid rotation chain is attached: as with password
+   login, the caller decides.
 3. **Proofs** → server: credential-key signature plus the ephemeral session-key
    signature over the verified challenge transcript.
 4. **Grant** ← server: the same session grant as activation; the holder is an
@@ -148,13 +148,14 @@ The old role-0 request envelopes are gone.
 ## Reconnect (in-memory handle + holder proof)
 
 `reconnect` / `reconnectLocal` re-establish a session from the in-memory
-`sessionHandle()` + `holderSigner()` of a live client:
+`reconnectState()` (handle, holder signer, server pin) of a live client. A call
+without `trustedPin` is refused before anything is sent:
 
 1. Reconnect request → server: handle, client nonce, audience, optional origin,
    binding profile, expected server identity version.
-2. Fresh challenge ← server. The client verifies signature, pin/expected
-   identity key, expiry, audience, binding mode, handle digest, nonce/echoes
-   and listener profile BEFORE signing.
+2. Fresh challenge ← server. The client verifies signature, the pin (and the
+   expected identity key, if given), expiry, audience, binding mode, handle
+   digest, nonce/echoes, Origin and listener profile BEFORE signing.
 3. Holder proof → server; successor grant ← server. The generation increments
    by exactly one and the handle rotates to a new one.
 
@@ -168,6 +169,13 @@ identity-security failures — and the caller must perform a primary login
 
 Admin HMAC (`hmacTagHex`) and the `changePassword` key are derived from the
 internal identity (`sessionId()`), never the opaque handle.
+
+### Ending a session
+
+`close()` only closes the connection; the session stays resumable. There is no
+logout or `kickSession` request. A session ends with a password change, a
+revoked authentication key, a change of the superuser or replicator flag, a
+server restart, 15 idle minutes, or 8 hours after the primary login.
 
 ## REST transport (`RestClient`)
 
@@ -204,7 +212,7 @@ interface ConnectOptions {
   password: string;
   trustedPin?: Uint8Array;        // SHA256(server_pub_key) pin
   audience?: string;              // default 'shamir-db'
-  acceptNewHost?: boolean;        // trust-on-first-use, default true
+  acceptNewHost?: boolean;        // trust-on-first-use, default false
   transport?: 'ws-browser' | 'tcp' | 'tcp-plain' | 'ws-native';
   tls?: { rejectUnauthorized?: boolean; ca?: string | Uint8Array };
   origin?: string;                // ws-browser Origin + activation transcript
@@ -214,12 +222,12 @@ interface ConnectOptions {
 ```
 
 Note: unlike the napi/Node client's historical gap, the TS client now
-implements TOFU pinning of the server's Ed25519 identity in the shared
-session layer: every handshake verifies `identity_sig`,
-`acceptNewHost: false` refuses first contact before any I/O, and the
-captured `SHA256(server_pub_key)` pin is exposed via
-`ShamirClient.trustedPin()` (pass it back as the `trustedPin` option;
-see docs/README.md). Persisting the pin in browser storage is up to the
+pins the server's Ed25519 identity in the shared session layer: every
+handshake verifies `identity_sig`; first contact without `trustedPin` throws
+`UnknownServerError` (carrying `presentedPin`) before any password-derived byte
+unless `acceptNewHost: true`; the `SHA256(server_pub_key)` pin of a session is
+exposed via `ShamirClient.trustedPin()` (pass it back as the `trustedPin`
+option; see docs/README.md). Persisting the pin in browser storage is up to the
 application.
 
 ## ShamirClient API
@@ -230,6 +238,7 @@ class ShamirClient {
   static reconnect(platform, opts: ReconnectOptions): Promise<ShamirClient>;      // Node IPC: reconnectLocal
   execute(db: string, batch: object): Promise<object>;
   sessionId(): Uint8Array;          // internal identity (admin HMAC, changePassword)
+  reconnectState(): ReconnectState; // { handle, holder, trustedPin } for reconnect
   sessionHandle(): SessionHandle;   // in-memory only, redacted debug output
   holderSigner(): HolderSigner;     // in-memory only
   generation(): bigint;             // +1 per reconnect grant

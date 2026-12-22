@@ -21,7 +21,12 @@ import {
 } from './scram.js';
 import { browserWsBinding } from './session/binding.js';
 import type { ChannelBinding } from './session/binding.js';
-import { ChallengeLayoutError, HandshakeVersionMismatchError, ServerIdentityChangedError } from '../support/errors.js';
+import {
+  ChallengeLayoutError,
+  HandshakeVersionMismatchError,
+  ServerIdentityChangedError,
+  UnknownServerError,
+} from '../support/errors.js';
 import { parseAuthDictionaries } from '../support/dictionary/dictionary-snapshot.js';
 import type { DictionarySnapshot } from '../support/dictionary/dictionary-cache.js';
 
@@ -229,6 +234,11 @@ export interface HandshakeResult {
  * exporter is zero-filled. The binding's exporter is part of the SCRAM
  * `auth_message`: all-zero for non-exporter profiles (browser/IPC/legacy),
  * the real TLS exporter for binding mode 0x01.
+ *
+ * `refuseUnknownServer` without a `trustedPin` throws
+ * {@link UnknownServerError} once the challenge signature is verified, before
+ * the password is used. `serverKey` is wiped on every exit, `clientKey` on
+ * every failure; on success the caller wipes `clientKey`.
  */
 export async function runHandshake(
   platform: Platform,
@@ -238,6 +248,7 @@ export async function runHandshake(
   binding: ChannelBinding | number = browserWsBinding(),
   legacyBindingModeIfNumber?: number,
   trustedPin?: Uint8Array,
+  refuseUnknownServer = false,
 ): Promise<HandshakeResult> {
   const resolved: ChannelBinding = typeof binding === 'number'
     ? { transportKind: binding as ChannelBinding['transportKind'],
@@ -282,6 +293,9 @@ export async function runHandshake(
     transportKind: resolved.transportKind, bindingMode: resolved.bindingMode,
     tlsExporterOrZeros: signedExporter, trustedPin, rotation: rotationChain,
   });
+  if (refuseUnknownServer && trustedPin === undefined) {
+    throw new UnknownServerError(platform.sha256(challengeServerPubKey));
+  }
 
   // --- msg3: client_proof ---
   // Send as array too: [client_proof_bytes]
@@ -301,65 +315,72 @@ export async function runHandshake(
     kdf,
     authMessage,
   );
-  // Send as a named map — rmp_serde on the server can decode either
-  // array or named-map format for struct deserialization.
-  framer.send(encode({ client_proof: clientProof }));
+  let authenticated = false;
+  try {
+    // Send as a named map — rmp_serde on the server can decode either
+    // array or named-map format for struct deserialization.
+    framer.send(encode({ client_proof: clientProof }));
 
-  // --- msg4: auth_ok | error ---
-  // rmp_serde AuthOk array: [server_signature, server_pub_key, identity_sig,
-  //                           session_id, expires_at_ns, ...]
-  const okDecoded: unknown = decode(await framer.recv());
-  if (!Array.isArray(okDecoded)) {
-    // A nil frame decodes to null: reading `.error` on null would throw an
-    // untyped TypeError — guard the object shape before the error-map path.
-    if (okDecoded !== null && typeof okDecoded === 'object' &&
-        typeof (okDecoded as { error?: unknown }).error === 'string') {
-      throw new Error(
-        `authentication failed: ${(okDecoded as { error: string }).error}`,
-      );
+    // --- msg4: auth_ok | error ---
+    // rmp_serde AuthOk array: [server_signature, server_pub_key, identity_sig,
+    //                           session_id, expires_at_ns, ...]
+    const okDecoded: unknown = decode(await framer.recv());
+    if (!Array.isArray(okDecoded)) {
+      // A nil frame decodes to null: reading `.error` on null would throw an
+      // untyped TypeError — guard the object shape before the error-map path.
+      if (okDecoded !== null && typeof okDecoded === 'object' &&
+          typeof (okDecoded as { error?: unknown }).error === 'string') {
+        throw new Error(
+          `authentication failed: ${(okDecoded as { error: string }).error}`,
+        );
+      }
+      throw new Error(`auth_ok: unexpected non-array response`);
     }
-    throw new Error(`auth_ok: unexpected non-array response`);
-  }
-  const okRaw: unknown[] = okDecoded;
-  const serverSignature = asBytes(okRaw[OK_SERVER_SIG], 'auth_ok.server_signature');
-  const sessionId = asBytes(okRaw[OK_SESSION_ID], 'auth_ok.session_id');
-  const serverPubKey = asBytes(okRaw[OK_SERVER_PUB], 'auth_ok.server_pub_key');
-  const identitySig = asBytes(okRaw[OK_IDENTITY_SIG], 'auth_ok.identity_sig');
-  if (identitySig.length !== 64) {
-    throw new Error('auth_ok.identity_sig must be 64 bytes');
-  }
+    const okRaw: unknown[] = okDecoded;
+    const serverSignature = asBytes(okRaw[OK_SERVER_SIG], 'auth_ok.server_signature');
+    const sessionId = asBytes(okRaw[OK_SESSION_ID], 'auth_ok.session_id');
+    const serverPubKey = asBytes(okRaw[OK_SERVER_PUB], 'auth_ok.server_pub_key');
+    const identitySig = asBytes(okRaw[OK_IDENTITY_SIG], 'auth_ok.identity_sig');
+    if (identitySig.length !== 64) {
+      throw new Error('auth_ok.identity_sig must be 64 bytes');
+    }
 
-  if (!platform.timingSafeEqual(serverPubKey, challengeServerPubKey)) {
-    throw new ServerIdentityChangedError('pin_mismatch', 'auth_ok key differs from signed challenge key');
+    if (!platform.timingSafeEqual(serverPubKey, challengeServerPubKey)) {
+      throw new ServerIdentityChangedError('pin_mismatch', 'auth_ok key differs from signed challenge key');
+    }
+    if (!verifyServerSignature(platform, serverKey, authMessage, serverSignature)) {
+      throw new Error('server signature verification failed (MITM?)');
+    }
+    if (sessionId.length !== 32) {
+      throw new Error('auth_ok.session_id must be 32 bytes');
+    }
+
+    const expiresAtNs = asIntegerNs(okRaw[OK_EXPIRES_AT_NS], 'auth_ok.expires_at_ns');
+    // Slots 5/6 (legacy resumption-ticket bytes/expiry) are ignored: no tickets
+    // exist anymore — the server sends empty bytes / 0 there and they are never
+    // exposed to callers.
+
+    // Positional index 7: server_query_version (u8, default 0).
+    const serverQueryVersion =
+      typeof okRaw[7] === 'number' ? okRaw[7] : 0;
+
+    // FK1-D §4: the optional `dictionaries` tail, selected by EXACT array
+    // length (see the OK_DICTIONARIES doc above): length 11 = hinted form with
+    // dictionaries at index 10; length 9 = plain form with dictionaries at
+    // index 8. Length 10 is an OLD hinted server (rotation payload at index 8,
+    // no dictionaries) and is skipped; any other length is a pre-delivery
+    // server — the dictionary list stays empty.
+    const dictionaries =
+      okRaw.length === OK_DICTIONARIES_HINTED + 1
+        ? parseAuthDictionaries(okRaw[OK_DICTIONARIES_HINTED])
+        : okRaw.length === OK_DICTIONARIES + 1
+          ? parseAuthDictionaries(okRaw[OK_DICTIONARIES])
+          : [];
+
+    authenticated = true;
+    return { sessionId, serverPubKey, identitySig, expiresAtNs, serverQueryVersion, authMessage, clientKey, dictionaries };
+  } finally {
+    serverKey.fill(0);
+    if (!authenticated) clientKey.fill(0);
   }
-  if (!verifyServerSignature(platform, serverKey, authMessage, serverSignature)) {
-    throw new Error('server signature verification failed (MITM?)');
-  }
-  if (sessionId.length !== 32) {
-    throw new Error('auth_ok.session_id must be 32 bytes');
-  }
-
-  const expiresAtNs = asIntegerNs(okRaw[OK_EXPIRES_AT_NS], 'auth_ok.expires_at_ns');
-  // Slots 5/6 (legacy resumption-ticket bytes/expiry) are ignored: no tickets
-  // exist anymore — the server sends empty bytes / 0 there and they are never
-  // exposed to callers.
-
-  // Positional index 7: server_query_version (u8, default 0).
-  const serverQueryVersion =
-    typeof okRaw[7] === 'number' ? okRaw[7] : 0;
-
-  // FK1-D §4: the optional `dictionaries` tail, selected by EXACT array
-  // length (see the OK_DICTIONARIES doc above): length 11 = hinted form with
-  // dictionaries at index 10; length 9 = plain form with dictionaries at
-  // index 8. Length 10 is an OLD hinted server (rotation payload at index 8,
-  // no dictionaries) and is skipped; any other length is a pre-delivery
-  // server — the dictionary list stays empty.
-  const dictionaries =
-    okRaw.length === OK_DICTIONARIES_HINTED + 1
-      ? parseAuthDictionaries(okRaw[OK_DICTIONARIES_HINTED])
-      : okRaw.length === OK_DICTIONARIES + 1
-        ? parseAuthDictionaries(okRaw[OK_DICTIONARIES])
-        : [];
-
-  return { sessionId, serverPubKey, identitySig, expiresAtNs, serverQueryVersion, authMessage, clientKey, dictionaries };
 }

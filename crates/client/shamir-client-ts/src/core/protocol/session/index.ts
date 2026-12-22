@@ -20,7 +20,6 @@ export {
   endpointFromOptions,
   dialEndpoint,
   buildIdentityInput,
-  resolveTrustedPin,
   verifyAuthOkIdentity,
   IDENTITY_V1,
 } from './open.js';
@@ -36,6 +35,7 @@ export {
   openReconnectLocal,
 } from './open.js';
 export type {
+  ReconnectState,
   ReconnectSessionOptions,
   ReconnectOptions,
   ReconnectLocalOptions,

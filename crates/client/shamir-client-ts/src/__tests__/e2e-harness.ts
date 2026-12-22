@@ -621,7 +621,15 @@ export async function connectNativeAs(
   username: string,
   password: string,
 ): Promise<ShamirClient> {
-  return connect({ host, port, username, password, transport, tls: { ca: caPem } });
+  return connect({
+    host,
+    port,
+    username,
+    password,
+    transport,
+    tls: { ca: caPem },
+    acceptNewHost: true,
+  });
 }
 
 export async function connectAdmin(host: string, port: number): Promise<ShamirClient> {
@@ -632,6 +640,7 @@ export async function connectAdmin(host: string, port: number): Promise<ShamirCl
     password: ADMIN_PASSWORD,
     tls: { rejectUnauthorized: false },
     origin: ORIGIN,
+    acceptNewHost: true,
   });
 }
 
@@ -648,6 +657,7 @@ export async function connectAs(
     password,
     tls: { rejectUnauthorized: false },
     origin: ORIGIN,
+    acceptNewHost: true,
   });
 }
 
@@ -862,5 +872,5 @@ export async function connectLocalAs(
   user: string,
   password: string,
 ): Promise<ShamirClient> {
-  return connectLocal({ addr, username: user, password });
+  return connectLocal({ addr, username: user, password, acceptNewHost: true });
 }

@@ -50,10 +50,11 @@ function toBytes(raw: ArrayBuffer | ArrayBufferView): Uint8Array {
 }
 
 /** Open a temporary IDB database, creating a 'keys' object store. */
-function idbOpen(db: IDBFactory, name: string): Promise<IDBDatabase> {
+function idbOpen(db: IDBFactory, name: string, onCreate: () => void): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = db.open(name, 1);
     req.onupgradeneeded = () => {
+      onCreate();
       req.result.createObjectStore('keys');
     };
     req.onsuccess = () => resolve(req.result);
@@ -93,6 +94,9 @@ const PROBE = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
  * Run the full browser-key feature test. Returns `{ok: true}` only if
  * non-extractable Ed25519 generation, signing, verification and an
  * IndexedDB structured-clone round trip all succeed.
+ *
+ * The round trip runs in a database of its own with a random name;
+ * `env.databaseName` is never touched.
  */
 export async function detectBrowserKeySupport(env: BrowserKeyEnvironment = {}): Promise<BrowserKeySupport> {
   // 1. WebCrypto availability and required functions.
@@ -156,11 +160,15 @@ export async function detectBrowserKeySupport(env: BrowserKeyEnvironment = {}): 
     return failure('indexeddb_unavailable', 'IndexedDB is unavailable in this browser');
   }
 
-  // 7. IndexedDB round trip with a temporary database.
-  const name = env.databaseName ?? `shamir-key-feature-test-${randomHex16(crypto)}`;
+  // 7. IndexedDB round trip with a temporary database, deleted only if
+  // this call created it.
+  const name = `shamir-key-feature-test-${randomHex16(crypto)}`;
   let conn: IDBDatabase | undefined;
+  let created = false;
   try {
-    conn = await idbOpen(db, name);
+    conn = await idbOpen(db, name, () => {
+      created = true;
+    });
     const tx = conn.transaction('keys', 'readwrite');
     const store = tx.objectStore('keys');
     await idbRequest(store.put({ privateKey: priv, publicKey: pub, publicKeyRaw }, 'probe'));
@@ -203,7 +211,7 @@ export async function detectBrowserKeySupport(env: BrowserKeyEnvironment = {}): 
       // ignore
     }
     try {
-      await idbDelete(db, name);
+      if (created) await idbDelete(db, name);
     } catch {
       // ignore
     }

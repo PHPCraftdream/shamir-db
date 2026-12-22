@@ -482,6 +482,28 @@ describe('browser key lifecycle with fake IndexedDB', () => {
     expect(generateKeyCalls.length).toBeGreaterThan(0);
   });
 
+  it('two keys generated in one named database are both loadable', async () => {
+    const { env } = fakeEnv();
+    const named = { ...env, databaseName: 'two-keys' };
+    expect((await generateBrowserKeyCredential({ ...named, id: 'first' })).ok).toBe(true);
+    expect((await generateBrowserKeyCredential({ ...named, id: 'second' })).ok).toBe(true);
+    await expect(loadBrowserKeyCredential('first', named)).resolves.toMatchObject({ ok: true });
+    await expect(loadBrowserKeyCredential('second', named)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('the capability probe leaves an existing named database alone', async () => {
+    const { env, idb } = fakeEnv();
+    const named = { ...env, databaseName: 'kept' };
+    expect((await generateBrowserKeyCredential({ ...named, id: 'stays' })).ok).toBe(true);
+
+    await expect(detectBrowserKeySupport(named)).resolves.toMatchObject({ ok: true });
+
+    // Only the named database remains: the probe removed just its own.
+    expect([...idb.databases.keys()]).toEqual(['kept']);
+    const store = (idb.databases.get('kept') as unknown as FakeDb).stores.get('keys')!;
+    expect([...store.keys()]).toEqual(['stays']);
+  });
+
   it('delete via store returns true only while a record exists', async () => {
     const { env } = fakeEnv();
     const options = { databaseName: 'del-db', crypto: env.crypto, indexedDB: env.indexedDB };

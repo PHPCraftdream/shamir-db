@@ -195,7 +195,8 @@ pub struct KeyConnectOptions {
     /// The credential signing key.
     pub credential: CredentialKey,
     /// Pre-pinned `SHA256(server_ed25519_pub_key)` — the key login REQUIRES a
-    /// pin; there is no accept-on-first-use path.
+    /// pin; there is no accept-on-first-use path. A signed rotation away from
+    /// it fails with [`ClientError::IdentityRotationPending`].
     pub trusted_pin: [u8; 32],
     /// Canonical authority bound into the challenge transcript. Empty: the
     /// address when it is loopback, else `server_name` and the port.
