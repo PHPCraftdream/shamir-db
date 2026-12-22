@@ -797,7 +797,10 @@ impl ShamirDbHandler {
             db_name,
             tx_handle,
             batch,
-            (None, shamir_query_types::wire::preflight::BodyCodec::Numeric),
+            (
+                None,
+                shamir_query_types::wire::preflight::BodyCodec::Numeric,
+            ),
         )
         .await
     }

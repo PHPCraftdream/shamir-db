@@ -23,7 +23,6 @@ use shamir_query_types::wire::preflight::{
 };
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_query_types::write::DVal;
-use shamir_types::types::value::QueryValue;
 
 /// Serialize a request-shaped raw MessagePack body with an intentionally
 /// non-u64 list id. Both forms let raw preflight run before typed decoding.
@@ -139,11 +138,19 @@ fn over_limit_leaf_arrays() -> usize {
         .expect("a leaf-array count exceeds the codec depth cap")
 }
 
-fn named_deep_record(depth: usize) -> DbResponse {
-    let value = (0..depth).fold(QueryValue::Null, |value, _| QueryValue::List(vec![value]));
-    DbResponse::Record {
-        record: shamir_query_types::read::QueryRecord::Direct(value),
-    }
+/// Raw named reply body: the root map plus `depth` nested arrays. Written by
+/// hand because no DTO produces a named row any more.
+fn named_deep_record(depth: usize) -> Vec<u8> {
+    use rmpv::Value;
+
+    let record = (0..depth).fold(Value::Nil, |value, _| Value::Array(vec![value]));
+    let body = Value::Map(vec![
+        (Value::from("kind"), Value::from("record")),
+        (Value::from("record"), record),
+    ]);
+    let mut bytes = Vec::new();
+    rmpv::encode::write_value(&mut bytes, &body).expect("raw named reply body");
+    bytes
 }
 
 #[test]
@@ -244,11 +251,13 @@ fn numeric_request_preflight_accepts_exact_depth_before_typed_id_refusal() {
 
 #[test]
 fn shared_reply_decoder_accepts_256_and_refuses_257_by_codec() {
-    let named_at_limit = rmp_serde::to_vec_named(&named_deep_record(MAX_RAW_WIRE_DEPTH - 1))
-        .expect("named depth 256");
-    assert!(decode_db_response(&named_at_limit).is_err());
-    let named_over =
-        rmp_serde::to_vec_named(&named_deep_record(MAX_RAW_WIRE_DEPTH)).expect("named depth 257");
+    let named_at_limit = named_deep_record(MAX_RAW_WIRE_DEPTH - 1);
+    assert_eq!(measured_depth(&named_at_limit), MAX_RAW_WIRE_DEPTH);
+    assert!(matches!(
+        decode_db_response(&named_at_limit),
+        Err(ReplyDecodeError::NamedKindTag)
+    ));
+    let named_over = named_deep_record(MAX_RAW_WIRE_DEPTH);
     assert!(matches!(
         decode_db_response(&named_over),
         Err(ReplyDecodeError::Raw(RawCursorError::DepthExceeded))

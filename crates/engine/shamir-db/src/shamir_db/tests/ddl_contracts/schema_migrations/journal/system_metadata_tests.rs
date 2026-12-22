@@ -482,7 +482,15 @@ fn applied_tail_seeds_fence_without_entering_operation_recovery() {
                         let mut m = new_map();
                         m.insert("migration_id".into(), QueryValue::Str("alpha-001".into()));
                         m.insert("ordinal".into(), QueryValue::Int(1));
-                        m.insert("checksum".into(), QueryValue::Bin(digest.to_vec()));
+                        m.insert(
+                            "checksum".into(),
+                            QueryValue::List(
+                                digest
+                                    .iter()
+                                    .map(|byte| QueryValue::Int(i64::from(*byte)))
+                                    .collect(),
+                            ),
+                        );
                         m
                     })
                 );

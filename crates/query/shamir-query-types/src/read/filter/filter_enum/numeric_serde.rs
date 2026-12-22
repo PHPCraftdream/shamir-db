@@ -32,7 +32,11 @@ impl<'de, D: serde::Deserializer<'de>> serde::Deserializer<'de> for NumericKeys<
     type Error = D::Error;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
-        self.0.deserialize_any(NumericVisitor(visitor))
+        // Manual decoders calling `deserialize_any` strip numeric wrappers and
+        // wrap child payloads explicitly via `next_numeric_value`, while
+        // derived types use `deserialize_struct`/`deserialize_enum`/...; this
+        // keeps wrapper depth bounded.
+        self.0.deserialize_any(visitor)
     }
     fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
         self.0.deserialize_bool(visitor)
@@ -189,8 +193,9 @@ impl<'de, D: serde::Deserializer<'de>> serde::Deserializer<'de> for NumericKeys<
     }
 }
 
-/// Wraps visitors so nested map keys, values, sequences, and newtype payloads
-/// keep decoding through [`NumericKeys`] without adding context frames.
+/// Wraps visitors so immediate map keys, identifiers, struct field keys, and
+/// enum variant ids stay strictly numeric; child seeds and values are wrapped
+/// in `NumericKeys` / `NumericSeed` so nesting stays strictly numeric.
 struct NumericVisitor<V>(V);
 
 impl<'de, V: Visitor<'de>> Visitor<'de> for NumericVisitor<V> {
