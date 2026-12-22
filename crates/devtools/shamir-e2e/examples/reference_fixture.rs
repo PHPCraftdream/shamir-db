@@ -7,10 +7,9 @@
 //!
 //! The scenario contract's stored functions (`ref_wasm_fn`, `ref_lang_fn`)
 //! are installed out-of-band by the `reference_fixture_install` example,
-//! which the generator runs against the stopped data directory: function
-//! and module artifacts are refused on the network wire, so only the
-//! embedded executor can create them. This helper verifies both functions
-//! exist and behave (`ref_lang_fn(41) == 42`) through the live server.
+//! which the generator runs against the stopped data directory through the
+//! embedded executor. This helper verifies both functions exist and behave
+//! (`ref_lang_fn(41) == 42`) through the live server.
 //!
 //! CLI contract:
 //!
@@ -457,14 +456,12 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
     execute(client, batch, "index DDL").await?;
 
     // ── functions ────────────────────────────────────────────────
-    // `ref_wasm_fn` and `ref_lang_fn` are NOT created here: function and
-    // module artifacts are refused on the network wire (both the client
-    // encoder and the server decoder enforce the artifact refusal), so the
-    // scenario contract's functions are installed in-process by the
+    // `ref_wasm_fn` and `ref_lang_fn` are NOT created here: the scenario
+    // contract's functions are installed in-process by the
     // `reference_fixture_install` example, which the generator runs against
     // the stopped data directory before this helper's server boot. `verify`
-    // below still proves both functions exist and `ref_lang_fn(41) == 42`
-    // through the live server.
+    // below proves both functions exist and `ref_lang_fn(41) == 42` through
+    // the live server.
     Ok(())
 }
 

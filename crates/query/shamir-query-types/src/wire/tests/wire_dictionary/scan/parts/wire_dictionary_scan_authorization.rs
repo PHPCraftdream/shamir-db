@@ -340,36 +340,6 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "SchemaMigrationAppliedEntry",
     ),
     (
-        "admin::types::ddl::function_ops",
-        "serialize_artifact_refusal",
-        "CreateFunctionOp",
-    ),
-    (
-        "admin::types::ddl::function_ops",
-        "deserialize_artifact_refusal",
-        "CreateFunctionOp",
-    ),
-    (
-        "admin::types::ddl::function_ops",
-        "serialize_artifact_refusal",
-        "CheckFunctionSpec",
-    ),
-    (
-        "admin::types::ddl::function_ops",
-        "deserialize_artifact_refusal",
-        "CheckFunctionSpec",
-    ),
-    (
-        "admin::types::ddl::validator_ops",
-        "serialize_artifact_refusal",
-        "CreateValidatorOp",
-    ),
-    (
-        "admin::types::ddl::validator_ops",
-        "deserialize_artifact_refusal",
-        "CreateValidatorOp",
-    ),
-    (
         "ops::batch::ops::for_each_op",
         "reject_nested_scopes_de",
         "ForEachOp",

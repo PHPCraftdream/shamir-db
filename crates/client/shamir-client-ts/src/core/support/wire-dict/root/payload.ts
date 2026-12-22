@@ -20,24 +20,6 @@ import {
   writeTerminalValue,
 } from './common.js';
 
-/** Round numeric-fkts27: the artifact-refusal hook pair on the function /
- * validator `source`/`wasm` members (function_ops.rs 11-32,
- * validator_ops.rs 8-29). On the numeric wire path a PRESENT artifact is
- * refused with the Rust custom error text — the members are admitted ONLY
- * absent (`None`); the nil option path already returns before any artifact
- * check, so only a present value reaches the refusal. */
-const ARTIFACT_REFUSAL_SERIALIZE_WITH = 'serialize_artifact_refusal';
-const ARTIFACT_REFUSAL_DESERIALIZE_WITH = 'deserialize_artifact_refusal';
-
-function ridesArtifactRefusal(field: RootStructField, hook: string): boolean {
-  return (field.serde ?? []).some((fact) =>
-    fact[0] === (hook === ARTIFACT_REFUSAL_SERIALIZE_WITH ? 'serialize_with' : 'deserialize_with') && fact[1] === hook);
-}
-
-function artifactRefusalError(field: RootStructField): WireStrictError {
-  return new WireStrictError('decode', `${field.wire}: function/validator source and module artifacts are not admitted on the network`);
-}
-
 /**
  * The nested slice codec: reads and writes the value of a member whose type
  * names a slice type (a unit enum by its wire name, a transparent newtype by
@@ -305,15 +287,6 @@ export function readStructPayload(
     seen.add(key);
     const override = memberOverrides?.[field.wire];
     const value = override !== undefined ? override(reader, field) : readFieldValue(reader, field, codec, depth);
-    // Round numeric-fkts27: the artifact-refusal `deserialize_with` hook — a
-    // PRESENT `source`/`wasm` artifact is refused (`decode` class, the exact
-    // oracle of the shared `*-network-refused` reject vectors); the member is
-    // admitted only absent.
-    // The Rust hook deserialises `Option<String>` first and refuses only
-    // `Some`, so an explicit nil stays the admitted `None`.
-    if (ridesArtifactRefusal(field, ARTIFACT_REFUSAL_DESERIALIZE_WITH) && value !== null && value !== undefined) {
-      throw artifactRefusalError(field);
-    }
     values.set(key, value);
   }
   const out: Record<string, unknown> = {};
@@ -478,12 +451,6 @@ export function writeStructPayload(
     }
     if (skippedMember(field, raw)) {
       continue;
-    }
-    // Round numeric-fkts27: the artifact-refusal `serialize_with` hook — a
-    // PRESENT `source`/`wasm` artifact is refused on the write path too (the
-    // Rust serializer's custom error); the member is written only absent.
-    if (ridesArtifactRefusal(field, ARTIFACT_REFUSAL_SERIALIZE_WITH)) {
-      throw artifactRefusalError(field);
     }
     entries.push({ field, raw });
   }

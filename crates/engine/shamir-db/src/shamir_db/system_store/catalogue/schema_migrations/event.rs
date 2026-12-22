@@ -9,7 +9,7 @@ use crate::{DbError, DbResult};
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationBody, SchemaMigrationMetadata,
 };
-use shamir_query_types::wire::codec::{local_decode, local_encode};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 pub const JOURNAL_EVENT_VERSION: u16 = 1;
 pub const JOURNAL_RECORD_VERSION: u16 = 1;
@@ -232,7 +232,7 @@ impl JournalEvent {
 }
 
 pub(super) fn event_row(event: &JournalEvent) -> DbResult<crate::types::value::QueryValue> {
-    let bytes = local_encode(event)
+    let bytes = wire_encode(event)
         .map_err(|error| DbError::Internal(format!("encode schema migration event: {error}")))?;
     let mut row = crate::types::common::new_map();
     row.insert(
@@ -279,8 +279,8 @@ pub(super) fn decode_event_row(
 }
 
 fn decode_event(bytes: &[u8], row_id: &str) -> DbResult<JournalEvent> {
-    // Local numeric journal bytes (local_decode refuses trailing bytes internally).
-    match local_decode::<JournalEvent>(bytes) {
+    // Numeric journal bytes (wire_decode refuses trailing bytes internally).
+    match wire_decode::<JournalEvent>(bytes) {
         Ok(event) => {
             event.validate_envelope(row_id)?;
             return Ok(event);

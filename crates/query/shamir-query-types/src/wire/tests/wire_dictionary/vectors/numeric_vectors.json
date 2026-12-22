@@ -2126,20 +2126,18 @@
     "hex": "810080"
   },
   {
-    "name": "check-function-op-source-network-refused",
+    "name": "check-function-op-source",
     "family": "CheckFunctionOp",
     "type": "CheckFunctionOp",
-    "kind": "reject",
-    "hex": "81008102a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "81008102a178"
   },
   {
-    "name": "check-function-op-wasm-network-refused",
+    "name": "check-function-op-wasm",
     "family": "CheckFunctionOp",
     "type": "CheckFunctionOp",
-    "kind": "reject",
-    "hex": "81008101a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "81008101a178"
   },
   {
     "name": "check-function-op-metadata-only",
@@ -2156,20 +2154,18 @@
     "hex": "80"
   },
   {
-    "name": "check-function-spec-source-network-refused",
+    "name": "check-function-spec-source",
     "family": "CheckFunctionSpec",
     "type": "CheckFunctionSpec",
-    "kind": "reject",
-    "hex": "8102a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "8102a178"
   },
   {
-    "name": "check-function-spec-wasm-network-refused",
+    "name": "check-function-spec-wasm",
     "family": "CheckFunctionSpec",
     "type": "CheckFunctionSpec",
-    "kind": "reject",
-    "hex": "8101a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "8101a178"
   },
   {
     "name": "check-function-spec-metadata-only",
@@ -2186,20 +2182,18 @@
     "hex": "8200a16603c2"
   },
   {
-    "name": "create-function-source-network-refused",
+    "name": "create-function-op-source",
     "family": "CreateFunctionOp",
     "type": "CreateFunctionOp",
-    "kind": "reject",
-    "hex": "8200a16601a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "8300a16601a17803c2"
   },
   {
-    "name": "create-function-wasm-network-refused",
+    "name": "create-function-op-wasm",
     "family": "CreateFunctionOp",
     "type": "CreateFunctionOp",
-    "kind": "reject",
-    "hex": "8200a16602a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "8300a16602a17803c2"
   },
   {
     "name": "create-validator-op-canonical",
@@ -2209,20 +2203,18 @@
     "hex": "8200a17603c2"
   },
   {
-    "name": "create-validator-source-network-refused",
+    "name": "create-validator-op-source",
     "family": "CreateValidatorOp",
     "type": "CreateValidatorOp",
-    "kind": "reject",
-    "hex": "8200a17601a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "8300a17601a17803c2"
   },
   {
-    "name": "create-validator-wasm-network-refused",
+    "name": "create-validator-op-wasm",
     "family": "CreateValidatorOp",
     "type": "CreateValidatorOp",
-    "kind": "reject",
-    "hex": "8200a17602a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "8300a17602a17803c2"
   },
   {
     "name": "drop-function-op-canonical",
