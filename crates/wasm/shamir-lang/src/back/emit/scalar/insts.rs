@@ -352,21 +352,16 @@ pub(super) fn emit_inst(
             function.instruction(&Instruction::I32Load(mem32(4)));
             store_result(env, function, position)?;
         }
-        InstKind::CharLen(value) => {
-            let operands = [*value];
-            call_helper(env, function, position, env.plan.char_len_index, &operands)?;
-        }
-        InstKind::Concat { left, right } => {
-            let operands = [*left, *right];
-            call_helper(env, function, position, env.plan.concat_index, &operands)?;
-        }
-        InstKind::Slice { value, start, len } => {
-            let operands = [*value, *start, *len];
-            call_helper(env, function, position, env.plan.slice_index, &operands)?;
-        }
-        InstKind::CharAt { value, index } => {
-            let operands = [*value, *index];
-            call_helper(env, function, position, env.plan.char_at_index, &operands)?;
+        InstKind::GuestOp { op, args } => {
+            let helper = env
+                .plan
+                .guest_op_index(*op)
+                .ok_or(EmitError::Internal("missing guest helper"))?;
+            for &arg in args {
+                function.instruction(&Instruction::LocalGet(env.local_of(arg)?));
+            }
+            function.instruction(&Instruction::Call(helper));
+            store_result(env, function, position)?;
         }
         InstKind::BytesCompare { left, right } => {
             function.instruction(&Instruction::LocalGet(env.local_of(*left)?));
@@ -468,22 +463,6 @@ pub(super) fn emit_inst(
         InstKind::Drop(_) => {}
     }
     Ok(())
-}
-
-/// Calls a generated helper over the operand locals and stores its result.
-fn call_helper(
-    env: &EmitEnv,
-    function: &mut Function,
-    position: usize,
-    helper: Option<u32>,
-    operands: &[InstId],
-) -> Result<(), EmitError> {
-    let helper = helper.ok_or(EmitError::Internal("missing string helper"))?;
-    for &operand in operands {
-        function.instruction(&Instruction::LocalGet(env.local_of(operand)?));
-    }
-    function.instruction(&Instruction::Call(helper));
-    store_result(env, function, position)
 }
 
 /// Stores the result of a value-producing instruction into its dense local

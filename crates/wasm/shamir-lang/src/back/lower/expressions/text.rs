@@ -1,21 +1,30 @@
-//! Lowering of the string operations of the language.
+//! Lowering of `+` and string indexing.
 
 use crate::api::Span;
-use crate::back::ir::{InstId, InstKind, IrError, ValueKind};
+use crate::back::ir::{GuestOp, InstId, InstKind, IrError, ValueKind};
 use crate::front::ExprId;
+use crate::sem::TypeData;
 
 use super::super::ctx::LowerCtx;
 use super::super::expr::lower_expr;
 use super::super::stmt::{opens_blocks, reload, spill};
 
-/// `left + right` over two already lowered operands of the current block.
+/// `left + right` over two already lowered operands of the current block, of
+/// the string, bytes or list type `data`.
 pub(in crate::back::lower) fn lower_concat(
     ctx: &mut LowerCtx,
+    data: TypeData,
     left: InstId,
     right: InstId,
     span: Span,
 ) -> Result<InstId, IrError> {
-    ctx.builder.append(InstKind::Concat { left, right }, span)
+    let op = if matches!(data, TypeData::List(_)) {
+        GuestOp::ListJoin
+    } else {
+        GuestOp::Concat
+    };
+    let args = vec![left, right];
+    ctx.builder.append(InstKind::GuestOp { op, args }, span)
 }
 
 /// `value[index]` of a string.
@@ -37,28 +46,12 @@ pub(in crate::back::lower) fn lower_char_at(
         Some(slot) => reload(ctx, slot, span)?,
         None => value,
     };
-    ctx.builder.append(InstKind::CharAt { value, index }, span)
-}
-
-/// `slice(value, start, len)`: each argument is spilled, so all operands are
-/// reloaded in the block the last argument ended in.
-pub(in crate::back::lower) fn lower_slice(
-    ctx: &mut LowerCtx,
-    arguments: &[ExprId],
-    span: Span,
-) -> Result<InstId, IrError> {
-    let [value, start, len] = *arguments else {
-        return Err(IrError::Internal("lower: slice arity mismatch"));
-    };
-    let mut slots = [0; 3];
-    for (slot, argument) in slots.iter_mut().zip([value, start, len]) {
-        let lowered = lower_expr(ctx, argument)?;
-        *slot = spill(ctx, lowered, ValueKind::I32, ctx.expr_span(argument))?;
-    }
-    let [value, start, len] = slots;
-    let value = reload(ctx, value, span)?;
-    let start = reload(ctx, start, span)?;
-    let len = reload(ctx, len, span)?;
-    ctx.builder
-        .append(InstKind::Slice { value, start, len }, span)
+    let args = vec![value, index];
+    ctx.builder.append(
+        InstKind::GuestOp {
+            op: GuestOp::CharAt,
+            args,
+        },
+        span,
+    )
 }

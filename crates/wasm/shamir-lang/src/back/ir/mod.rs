@@ -14,7 +14,7 @@ pub(crate) use module::{
     TypeNodeKind,
 };
 pub(crate) use ops::{
-    cell_tag, inst_result_kind, ArithOp, CastOp, CmpOp, DbOp, FloatOp, InstKind, ValueKind,
+    cell_tag, inst_result_kind, ArithOp, CastOp, CmpOp, DbOp, FloatOp, GuestOp, InstKind, ValueKind,
 };
 #[cfg(test)]
 pub(crate) use ops::{BlockKind, Terminator};

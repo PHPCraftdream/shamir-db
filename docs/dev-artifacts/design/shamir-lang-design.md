@@ -149,7 +149,7 @@ Procedure entries may declare bare `-> null`, which the compiler emits as `proce
 
 `Batch`, `Request`, and `Response` are opaque stage-2 values. They cannot be optional, list elements, record fields, wire parameters, or generic entry values; only matching stage/effect builtins may produce/consume them. Functions may accept/return opaque values internally when their stage/effects permit it. `T?` admits implicit injection from `T` and `null` only; no numeric promotion.
 
-Typed output rejects non-finite floats (kind 3); finite negative zero is normalized. Runtime decoding is bounded to 32 containers as required by the SDK. `+` adds numbers, or joins two strings or two byte strings (section 2, "Strings"); list concatenation is absent. `len(string|bytes|list)` returns `i32`; a string's length is its count of Unicode code points. Empty list literals require an expected list type. There is no implicit numeric promotion. Integer literals default to i64; an explicit `i32` or `i64` suffix selects that type, and an expected type may select i32 when the unsuffixed literal is representable. No implicit conversion except injection `T -> T?` and `null -> T?`. Explicit conversions only: `i32 -> i64`, `i32 -> f64`, `i64 -> f64` via named cast builtins `to_i64(i32)->i64`, `to_f64_i32(i32)->f64`, `to_f64_i64(i64)->f64`; they are not implicit and i64 conversion may round. Reverse casts are checked builtins `to_i32(i64)->i32`, `to_i32_f64(f64)->i32`, `to_i64_f64(f64)->i64`; reject nonintegral, NaN, infinities, and values outside [-2^31,2^31) and [-2^63,2^63), with exclusive upper bounds. The exact negative MIN literal is accepted in unary context. Numeric `+` and `-` are supported; `%` is integers only; `!` is bool; conditions require bool. There are no implicit numeric promotions; common numeric operators require identical operand types. Equality of optional values is permitted only when underlying types support equality; `null` compares only against optional/null. Structural/list equality is deep and type-identical. Ordering exists only for same-type numeric values and strings (lexicographic UTF-8 bytes); bool, bytes, optional, list, record ordering is a type error.
+Typed output rejects non-finite floats (kind 3); finite negative zero is normalized. Runtime decoding is bounded to 32 containers as required by the SDK. `+` adds numbers, or joins two strings, two byte strings or two lists of one element type (section 2, "Strings" and "Lists"). `len(string|bytes|list)` returns `i32`; a string's length is its count of Unicode code points. Empty list literals require an expected list type. There is no implicit numeric promotion. Integer literals default to i64; an explicit `i32` or `i64` suffix selects that type, and an expected type may select i32 when the unsuffixed literal is representable. No implicit conversion except injection `T -> T?` and `null -> T?`. Explicit conversions only: `i32 -> i64`, `i32 -> f64`, `i64 -> f64` via named cast builtins `to_i64(i32)->i64`, `to_f64_i32(i32)->f64`, `to_f64_i64(i64)->f64`; they are not implicit and i64 conversion may round. Reverse casts are checked builtins `to_i32(i64)->i32`, `to_i32_f64(f64)->i32`, `to_i64_f64(f64)->i64`; reject nonintegral, NaN, infinities, and values outside [-2^31,2^31) and [-2^63,2^63), with exclusive upper bounds. The exact negative MIN literal is accepted in unary context. Numeric `+` and `-` are supported; `%` is integers only; `!` is bool; conditions require bool. There are no implicit numeric promotions; common numeric operators require identical operand types. Equality of optional values is permitted only when underlying types support equality; `null` compares only against optional/null. Structural/list equality is deep and type-identical. Ordering exists only for same-type numeric values and strings (lexicographic UTF-8 bytes); bool, bytes, optional, list, record ordering is a type error.
 
 ### Strings
 
@@ -162,9 +162,27 @@ The language has one string unit, the Unicode code point. This replaced the UTF-
 | `s[i]` | `string`, `i32` | `string` of the one code point at `i`; `i` outside `0..len(s)` raises kind 2 `bound` |
 | `slice(s, start, len)` | `string`, `i32`, `i32` | `string`; a `start` past the end is empty, a long `len` stops at the end, a negative argument raises kind 2 `range` (the rules of `strings::substring`, which takes `i64`) |
 
-Mixing families (`string + bytes`, `string + i64`, `string + string?`) is `T003`. `slice` is a reserved builtin name. A concatenation or any other computed string is never a literal table or alias (`T012`).
+Mixing families (`string + bytes`, `string + i64`, `string + string?`) is `T003`. `slice` and `reverse` also take lists (below); the builtin names of this and the next section are reserved. A concatenation or any other computed string is never a literal table or alias (`T012`).
 
 These run in the guest without a host import. Each is linear in the bytes it walks or copies, and every byte is paid for in fuel (the copies are loops, not `memory.copy`), so indexing inside a loop over the same string is quadratic in its length.
+
+### Lists
+
+Lists stay immutable: every operation returns a new list and leaves its arguments unchanged. An element is copied shallowly, which immutability makes safe.
+
+| Expression | Operands | Result |
+|---|---|---|
+| `a + b` | two `[T]` | the elements of `a`, then of `b` |
+| `push(a, v)` | `[T]`, `T` | `a` with `v` appended (`a + [v]`) |
+| `slice(a, start, len)` | `[T]`, `i32`, `i32` | the rules of the string `slice`: a `start` past the end is empty, a long `len` stops at the end, a negative argument raises kind 2 `range` |
+| `set_at(a, i, v)` | `[T]`, `i32`, `T` | a copy with element `i` replaced; `i` outside `0..len(a)` raises kind 2 `bound` |
+| `reverse(a)` | `[T]` | the elements in reverse order; `reverse(string)` reverses code points, as `strings::reverse` does |
+| `sort(a)` | `[T]`, `T` one of `i32`, `i64`, `f64`, `string` | ascending and stable; strings by UTF-8 bytes; NaN after every number, `-0.0` equal to `0.0`. Another element type is `T003`. More than 100,000 elements raises kind 2 `size` before anything is allocated |
+| `keys(r)` | a record | `[string]` of its field names in UTF-8 byte order, omitted optional fields included |
+
+The `T` of `v` follows the usual assignment rules (`i64` into `[i64?]`, `null` into an optional list). An empty list literal takes its type from the expected result or from the other operand on its left (`[] + a` needs an annotation, `a + []` does not).
+
+These run in the guest without a host import. The work is linear in the elements copied (`sort`: `O(n log n)`), paid in fuel by loops. List lengths have no cap of their own: allocation stops at the guest memory ceiling, where the call fails with the allocation trap, a compute error. A loop that rebuilds a list keeps every earlier version, so `a = push(a, v)` over `n` elements allocates `O(n^2)` cells.
 
 ### Definite initialization, returns, scope, and mutation
 
@@ -335,7 +353,7 @@ The compiler's checked-in signature table (`SCALAR_SIGNATURES`, `sem/check/built
 | `strings::pad_left(s, width, pad)`, `pad_right` | `string`, `i64`, `string` | `string`, at most 1 MiB; `width` counts code points; `pad` must be one code point |
 | `validate::is_email(s)`, `is_url`, `is_uuid`, `is_ipv4`, `is_phone` | `string` | `bool` |
 
-The five `validate` predicates match a fixed internal pattern with a linear-time engine over at most 1 MiB, so their work is bounded and their answer depends only on the input; `validate::matches` and the `strings` regex family take a pattern from the caller and stay excluded.
+The five `validate` predicates match a fixed internal pattern with a linear-time engine over at most 1 MiB, so their work is bounded and their answer depends only on the input. The exclusion of regular expressions covers patterns supplied by the caller: `validate::matches` and the `strings` regex family take one and stay excluded.
 
 Arguments are non-optional and never converted: a `T?` value must be unwrapped first (`unwrap` raises kind 2 on null), and the host refuses a nil argument of a hand-written module with kind 2 `null_argument`. No enabled function takes a `bool`; the kind exists in the ABI and both checkers. A variadic builtin (`strings::concat`) takes its fixed parameters and any number more of the last kind.
 

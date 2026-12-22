@@ -16,6 +16,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Lists in the `shamir` language (breaking)
+- `push`, `set_at`, `reverse`, `sort` and `keys` are reserved builtin names: a
+  source that declares one no longer compiles (`N002`).
+- New: `+` joins two lists of one element type, `push(a, v)`,
+  `slice(a, start, len)`, `set_at(a, i, v)`, `reverse` of a list or a string,
+  `sort` of numbers or strings (at most 100,000 elements) and `keys(record)`.
+  All return a new value. See
+  [the functions guide](docs/guide-docs/guide/05-functions.md).
+
 ### Strings in the `shamir` language (breaking)
 - `len(string)` now counts Unicode code points; before, it returned UTF-8
   bytes. A stored source that sized bytes with it must use

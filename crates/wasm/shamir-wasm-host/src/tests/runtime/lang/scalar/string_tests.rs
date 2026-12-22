@@ -1,14 +1,10 @@
 //! The string operations of the language (`+`, `len`, `s[i]`, `slice`) run
 //! against Rust's `char` iterator, over fixed and seeded random UTF-8.
 
-use std::sync::Arc;
-
-use shamir_lang::{compile, CompileOptions};
-use shamir_types::types::common::TMap;
 use shamir_types::types::value::QueryValue;
 
-use crate::{FnBatch, FnCtx, FunctionError, Params, ShamirFunction};
-use crate::{WasmEngine, WasmFunction, WasmLimits};
+use super::support::{answer, assert_compute, call, int, load, load_with, text, Prng};
+use crate::{FunctionError, WasmLimits};
 
 const MIB: usize = 1 << 20;
 /// One, two, three and four byte characters, combining marks and a NUL.
@@ -27,23 +23,11 @@ const ALPHABET: [&str; 12] = [
     "\u{10ffff}",
 ];
 
-/// Deterministic xorshift64*.
-struct Prng(u64);
-
-impl Prng {
-    fn below(&mut self, bound: u64) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % bound
-    }
-
-    fn text(&mut self, max_chars: u64) -> String {
-        let length = self.below(max_chars + 1);
-        (0..length)
-            .map(|_| ALPHABET[self.below(ALPHABET.len() as u64) as usize])
-            .collect()
-    }
+fn random_text(prng: &mut Prng, max_chars: u64) -> String {
+    let length = prng.below(max_chars + 1);
+    (0..length)
+        .map(|_| ALPHABET[prng.below(ALPHABET.len() as u64) as usize])
+        .collect()
 }
 
 fn vectors() -> Vec<String> {
@@ -62,56 +46,9 @@ fn vectors() -> Vec<String> {
     .to_vec();
     let mut prng = Prng(0x5eed_1234_abcd_0010);
     for _ in 0..32 {
-        vectors.push(prng.text(24));
+        vectors.push(random_text(&mut prng, 24));
     }
     vectors
-}
-
-fn load_with(source: &str, limits: WasmLimits) -> WasmFunction {
-    let module = compile(source, &CompileOptions::default())
-        .unwrap_or_else(|error| panic!("{source}: {error:?}"));
-    let engine = Arc::new(WasmEngine::new().expect("engine"));
-    WasmFunction::from_binary(engine, &module.wasm, limits).expect("module loads")
-}
-
-fn load(source: &str) -> WasmFunction {
-    load_with(source, WasmLimits::default())
-}
-
-async fn call(
-    function: &WasmFunction,
-    args: &[(&str, QueryValue)],
-) -> Result<QueryValue, FunctionError> {
-    let params: TMap<String, QueryValue> = args
-        .iter()
-        .map(|(key, value)| ((*key).to_string(), value.clone()))
-        .collect();
-    function
-        .call(&FnCtx::new(), &FnBatch::new(), &Params::from_map(params))
-        .await
-}
-
-async fn answer(function: &WasmFunction, args: &[(&str, QueryValue)]) -> QueryValue {
-    call(function, args)
-        .await
-        .unwrap_or_else(|error| panic!("{error}"))
-}
-
-async fn assert_compute(function: &WasmFunction, args: &[(&str, QueryValue)], marker: &str) {
-    let error = call(function, args).await.expect_err("must raise");
-    assert!(
-        matches!(&error, FunctionError::Compute(message)
-            if message.contains(&format!("guest invalid argument: {marker}"))),
-        "expected {marker}, got {error}"
-    );
-}
-
-fn text(value: &str) -> QueryValue {
-    QueryValue::Str(value.to_string())
-}
-
-fn int(value: i64) -> QueryValue {
-    QueryValue::Int(value)
 }
 
 #[tokio::test]
@@ -125,7 +62,7 @@ async fn concatenation_joins_strings_and_bytes() {
     let mut prng = Prng(0x5eed_1234_abcd_0011);
     for a in &vectors {
         let b = &vectors[prng.below(vectors.len() as u64) as usize];
-        let c = prng.text(9);
+        let c = random_text(&mut prng, 9);
         let expected = format!("{a}{b}{c}");
         assert_eq!(
             answer(&strings, &[("a", text(a)), ("b", text(b)), ("c", text(&c))]).await,
