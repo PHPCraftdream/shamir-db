@@ -173,7 +173,7 @@ fn encode_wire_buffer<T: serde::Serialize>(value: &T, context: &str) -> Result<B
 //
 // Instead, domain-level DB errors (`ClientError::Db { code, message }`) are
 // NOT thrown at the napi boundary. The Rust method returns `Ok(Buffer)` where
-// the buffer is a NUMERIC (wire-mode) msgpack `DbResponse::Error { fault }` —
+// the buffer is a NUMERIC msgpack `DbResponse::Error { fault }` —
 // the typed `WireFault` map with unsigned integer members only, member 1
 // (former DB prose) forbidden. The JS wrapper in `js/wrapper.js` decodes the
 // buffer and, if it detects the one-entry `{14: fault}` marker, throws a

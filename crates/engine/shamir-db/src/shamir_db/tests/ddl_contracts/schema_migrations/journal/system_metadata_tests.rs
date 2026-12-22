@@ -8,9 +8,9 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use super::helpers::{
-    body, checksum, context, field, find_journal_row, journal_table, on_big_stack, persistent_db,
-    predecessor, prepare_database, rows, run_apply, run_plan, run_status, str_field, submission,
-    wal_patch_journal_row,
+    body, checksum, checksum_value, context, field, find_journal_row, journal_table, on_big_stack,
+    persistent_db, predecessor, prepare_database, rows, run_apply, run_plan, run_status, str_field,
+    submission, wal_patch_journal_row,
 };
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::record_cow::RecordCow;
@@ -472,25 +472,14 @@ fn applied_tail_seeds_fence_without_entering_operation_recovery() {
                 let planned_migration = field(&planned, "migration");
                 assert_eq!(str_field(planned_migration, "id"), "alpha-002");
                 assert_eq!(field(planned_migration, "ordinal").as_i64(), Some(2));
-                assert_eq!(
-                    field(&planned, "checksum"),
-                    &QueryValue::Bin(checksum(&next).to_vec())
-                );
+                assert_eq!(field(&planned, "checksum"), &checksum_value(checksum(&next)));
                 assert_eq!(
                     field(&planned, "predecessor"),
                     &QueryValue::Map({
                         let mut m = new_map();
                         m.insert("migration_id".into(), QueryValue::Str("alpha-001".into()));
                         m.insert("ordinal".into(), QueryValue::Int(1));
-                        m.insert(
-                            "checksum".into(),
-                            QueryValue::List(
-                                digest
-                                    .iter()
-                                    .map(|byte| QueryValue::Int(i64::from(*byte)))
-                                    .collect(),
-                            ),
-                        );
+                        m.insert("checksum".into(), checksum_value(digest));
                         m
                     })
                 );

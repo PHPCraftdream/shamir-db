@@ -1,7 +1,7 @@
 //! Drift-proof oracles for `ExportCancelReceipt` (plain struct, field id 0).
 
 use crate::admin::types::migration_ops::ExportCancelReceipt;
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 const TRUE_NUMERIC: &[u8] = &[0x81, 0x00, 0xc3];
 const FALSE_NUMERIC: &[u8] = &[0x81, 0x00, 0xc2];
@@ -45,7 +45,6 @@ fn export_cancel_receipt_numeric_bytes_are_the_field_declaration_order() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -59,25 +58,20 @@ fn export_cancel_receipt_strict_decoder_rejects_bad_keys_and_values() {
         wire_decode::<ExportCancelReceipt>(&unknown_field_id),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportCancelReceipt>(&signed_marker),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportCancelReceipt>(&string_key),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportCancelReceipt>(&nil_bool_value),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportCancelReceipt>(&trailing),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
 }

@@ -7,7 +7,14 @@ use shamir_types::types::record_id::RecordId;
 use super::DatabaseIdentity;
 use crate::{DbError, DbResult};
 use shamir_query_types::admin::types::schema_migration::{
-    SchemaMigrationBody, SchemaMigrationMetadata,
+    SchemaMigrationBody, SchemaMigrationFunctionDependencies, SchemaMigrationMetadata,
+    SchemaMigrationOp,
+};
+use shamir_query_types::admin::{
+    AddSchemaRuleOp, AlterFunctionOp, BindValidatorOp, CheckFunctionOp, CreateFunctionOp,
+    CreateIndexOp, CreateTableOp, CreateValidatorOp, DropFunctionOp, DropIndexOp, DropTableOp,
+    DropValidatorOp, RemoveSchemaRuleOp, RenameFunctionOp, RenameIndexOp, RenameTableOp,
+    RenameValidatorOp, SetTableSchemaOp, UnbindValidatorOp,
 };
 use shamir_query_types::wire::codec::{local_decode, local_encode};
 
@@ -49,7 +56,7 @@ pub enum JournalEventKind {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct JournalEvent {
+pub struct JournalEvent<B = SchemaMigrationBody> {
     pub version: u16,
     pub event_id: String,
     pub database_identity: DatabaseIdentity,
@@ -57,7 +64,7 @@ pub struct JournalEvent {
     pub migration: SchemaMigrationMetadata,
     pub checksum: [u8; 32],
     pub kind: JournalEventKind,
-    pub body: Option<SchemaMigrationBody>,
+    pub body: Option<B>,
     pub timestamp_unix_micros: u64,
     pub actor: String,
     pub server_version: String,
@@ -66,6 +73,102 @@ pub struct JournalEvent {
     pub operation_identity: Option<String>,
     pub evidence: Option<String>,
     pub fence_generation: u64,
+}
+
+/// Body of a journal row written before the numeric conversion: its operations
+/// are stored as named `{operation, payload}` maps. Local stored history only;
+/// nothing on the network decodes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NamedJournalBody {
+    metadata: SchemaMigrationMetadata,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    function_dependencies: Vec<SchemaMigrationFunctionDependencies>,
+    operations: Vec<NamedJournalOp>,
+}
+
+/// Stored named spelling of [`SchemaMigrationOp`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "operation", content = "payload", rename_all = "snake_case")]
+enum NamedJournalOp {
+    CreateTable(Box<CreateTableOp>),
+    DropTable(Box<DropTableOp>),
+    RenameTable(Box<RenameTableOp>),
+    CreateIndex(Box<CreateIndexOp>),
+    DropIndex(Box<DropIndexOp>),
+    RenameIndex(Box<RenameIndexOp>),
+    SetTableSchema(Box<SetTableSchemaOp>),
+    AddSchemaRule(Box<AddSchemaRuleOp>),
+    RemoveSchemaRule(Box<RemoveSchemaRuleOp>),
+    CreateFunction(Box<CreateFunctionOp>),
+    DropFunction(Box<DropFunctionOp>),
+    RenameFunction(Box<RenameFunctionOp>),
+    CheckFunction(Box<CheckFunctionOp>),
+    AlterFunction(Box<AlterFunctionOp>),
+    CreateValidator(Box<CreateValidatorOp>),
+    DropValidator(Box<DropValidatorOp>),
+    RenameValidator(Box<RenameValidatorOp>),
+    BindValidator(Box<BindValidatorOp>),
+    UnbindValidator(Box<UnbindValidatorOp>),
+}
+
+impl From<NamedJournalOp> for SchemaMigrationOp {
+    fn from(operation: NamedJournalOp) -> Self {
+        match operation {
+            NamedJournalOp::CreateTable(op) => Self::CreateTable(op),
+            NamedJournalOp::DropTable(op) => Self::DropTable(op),
+            NamedJournalOp::RenameTable(op) => Self::RenameTable(op),
+            NamedJournalOp::CreateIndex(op) => Self::CreateIndex(op),
+            NamedJournalOp::DropIndex(op) => Self::DropIndex(op),
+            NamedJournalOp::RenameIndex(op) => Self::RenameIndex(op),
+            NamedJournalOp::SetTableSchema(op) => Self::SetTableSchema(op),
+            NamedJournalOp::AddSchemaRule(op) => Self::AddSchemaRule(op),
+            NamedJournalOp::RemoveSchemaRule(op) => Self::RemoveSchemaRule(op),
+            NamedJournalOp::CreateFunction(op) => Self::CreateFunction(op),
+            NamedJournalOp::DropFunction(op) => Self::DropFunction(op),
+            NamedJournalOp::RenameFunction(op) => Self::RenameFunction(op),
+            NamedJournalOp::CheckFunction(op) => Self::CheckFunction(op),
+            NamedJournalOp::AlterFunction(op) => Self::AlterFunction(op),
+            NamedJournalOp::CreateValidator(op) => Self::CreateValidator(op),
+            NamedJournalOp::DropValidator(op) => Self::DropValidator(op),
+            NamedJournalOp::RenameValidator(op) => Self::RenameValidator(op),
+            NamedJournalOp::BindValidator(op) => Self::BindValidator(op),
+            NamedJournalOp::UnbindValidator(op) => Self::UnbindValidator(op),
+        }
+    }
+}
+
+impl From<NamedJournalBody> for SchemaMigrationBody {
+    fn from(body: NamedJournalBody) -> Self {
+        Self {
+            metadata: body.metadata,
+            function_dependencies: body.function_dependencies,
+            operations: body.operations.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<JournalEvent<NamedJournalBody>> for JournalEvent {
+    fn from(event: JournalEvent<NamedJournalBody>) -> Self {
+        Self {
+            version: event.version,
+            event_id: event.event_id,
+            database_identity: event.database_identity,
+            sequence: event.sequence,
+            migration: event.migration,
+            checksum: event.checksum,
+            kind: event.kind,
+            body: event.body.map(Into::into),
+            timestamp_unix_micros: event.timestamp_unix_micros,
+            actor: event.actor,
+            server_version: event.server_version,
+            format_epoch: event.format_epoch,
+            operation_index: event.operation_index,
+            operation_identity: event.operation_identity,
+            evidence: event.evidence,
+            fence_generation: event.fence_generation,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -301,7 +404,7 @@ fn decode_event(bytes: &[u8], row_id: &str) -> DbResult<JournalEvent> {
     }
     // Legacy named bytes (pre-conversion journal rows).
     let mut decoder = rmp_serde::Deserializer::new(std::io::Cursor::new(bytes));
-    let event = JournalEvent::deserialize(&mut decoder).map_err(|error| {
+    let event = JournalEvent::<NamedJournalBody>::deserialize(&mut decoder).map_err(|error| {
         DbError::Internal(format!(
             "schema migration journal row {row_id}: event decode failed: {error}"
         ))
@@ -311,6 +414,7 @@ fn decode_event(bytes: &[u8], row_id: &str) -> DbResult<JournalEvent> {
             "schema migration journal row {row_id}: trailing bytes after event payload"
         )));
     }
+    let event: JournalEvent = event.into();
     event.validate_envelope(row_id)?;
     Ok(event)
 }

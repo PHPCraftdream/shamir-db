@@ -1,7 +1,7 @@
 //! Drift-proof oracles for `ExportStartReceipt` (plain struct, field id 0).
 
 use crate::admin::types::migration_ops::ExportStartReceipt;
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 const NUMERIC: &[u8] = &[0x81, 0x00, 0xa3, b'a', b'b', b'c'];
 const NAMED: &[u8] = &[
@@ -24,7 +24,6 @@ fn export_start_receipt_numeric_bytes_are_the_field_declaration_order() {
         rmp_serde::from_slice::<ExportStartReceipt>(NAMED).unwrap(),
         value
     );
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -38,25 +37,20 @@ fn export_start_receipt_strict_decoder_rejects_bad_keys_and_values() {
         wire_decode::<ExportStartReceipt>(&unknown_field_id),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportStartReceipt>(&signed_marker),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportStartReceipt>(&string_key),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportStartReceipt>(&nil_string_value),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportStartReceipt>(&trailing),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
 }

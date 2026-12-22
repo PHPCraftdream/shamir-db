@@ -177,7 +177,7 @@ pub struct ListIndexesReceipt {
 }
 
 // Private serde DTOs retain declaration-order numeric member IDs through IndexedKeys.
-// Keeping these separate prevents the public DTOs from being accidentally used in named mode.
+// The public DTOs have no serde layout of their own.
 mod numeric {
     use super::*;
 

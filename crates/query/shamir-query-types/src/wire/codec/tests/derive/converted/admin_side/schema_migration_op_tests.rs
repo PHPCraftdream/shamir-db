@@ -1,5 +1,3 @@
-use serde::{Deserialize, Serialize};
-
 use crate::admin::types::schema_migration::SchemaMigrationOp;
 use crate::admin::types::{
     AddSchemaRuleOp, AlterFunctionOp, BindValidatorOp, CheckFunctionOp, CheckFunctionSpec,
@@ -14,30 +12,6 @@ use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 fn id_path(value: u64) -> crate::read::IdPath {
     crate::read::IdPath::new(vec![crate::read::FieldId::new(value).unwrap()]).unwrap()
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "operation", content = "payload", rename_all = "snake_case")]
-enum SchemaMigrationOpTwin {
-    CreateTable(Box<CreateTableOp>),
-    DropTable(Box<DropTableOp>),
-    RenameTable(Box<RenameTableOp>),
-    CreateIndex(Box<CreateIndexOp>),
-    DropIndex(Box<DropIndexOp>),
-    RenameIndex(Box<RenameIndexOp>),
-    SetTableSchema(Box<SetTableSchemaOp>),
-    AddSchemaRule(Box<AddSchemaRuleOp>),
-    RemoveSchemaRule(Box<RemoveSchemaRuleOp>),
-    CreateFunction(Box<CreateFunctionOp>),
-    DropFunction(Box<DropFunctionOp>),
-    RenameFunction(Box<RenameFunctionOp>),
-    CheckFunction(Box<CheckFunctionOp>),
-    AlterFunction(Box<AlterFunctionOp>),
-    CreateValidator(Box<CreateValidatorOp>),
-    DropValidator(Box<DropValidatorOp>),
-    RenameValidator(Box<RenameValidatorOp>),
-    BindValidator(Box<BindValidatorOp>),
-    UnbindValidator(Box<UnbindValidatorOp>),
 }
 
 const DECLARATION_ORDER: &[(u8, &str)] = &[
@@ -64,16 +38,11 @@ const DECLARATION_ORDER: &[(u8, &str)] = &[
 
 macro_rules! case {
     ($name:literal, $variant:ident, $payload:expr) => {{
-        let payload = $payload;
-        (
-            $name,
-            SchemaMigrationOp::$variant(Box::new(payload.clone())),
-            SchemaMigrationOpTwin::$variant(Box::new(payload)),
-        )
+        ($name, SchemaMigrationOp::$variant(Box::new($payload)))
     }};
 }
 
-fn all_cases() -> Vec<(&'static str, SchemaMigrationOp, SchemaMigrationOpTwin)> {
+fn all_cases() -> Vec<(&'static str, SchemaMigrationOp)> {
     vec![
         case!(
             "CreateTable",
@@ -337,7 +306,7 @@ fn schema_migration_rejects_function_and_validator_artifacts_in_wire_mode() {
 fn schema_migration_op_named_forms_are_refused_and_numeric_roundtrips_cover_all_variants() {
     let cases = all_cases();
     assert_eq!(cases.len(), DECLARATION_ORDER.len());
-    for ((name, value, _twin), (index, expected_name)) in cases.iter().zip(DECLARATION_ORDER) {
+    for ((name, value), (index, expected_name)) in cases.iter().zip(DECLARATION_ORDER) {
         assert_eq!(name, expected_name);
         let named = rmp_serde::to_vec_named(value);
         assert!(wire_encode(value).is_ok(), "{name}: numeric serialization");
@@ -360,24 +329,13 @@ fn schema_migration_op_named_forms_are_refused_and_numeric_roundtrips_cover_all_
     }
 }
 
-fn assert_hand_oracle(
-    value: &SchemaMigrationOp,
-    twin: &SchemaMigrationOpTwin,
-    numeric: &[u8],
-    named: &[u8],
-) {
+fn assert_hand_oracle(value: &SchemaMigrationOp, numeric: &[u8]) {
     assert_eq!(wire_encode(value).unwrap(), numeric);
     assert_eq!(wire_decode::<SchemaMigrationOp>(numeric).unwrap(), *value);
-    assert_eq!(rmp_serde::to_vec_named(value).unwrap(), named);
-    assert_eq!(rmp_serde::to_vec_named(twin).unwrap(), named);
-    assert_eq!(
-        rmp_serde::from_slice::<SchemaMigrationOp>(named).unwrap(),
-        *value
-    );
 }
 
 #[test]
-fn schema_migration_op_has_five_complete_numeric_and_named_oracles() {
+fn schema_migration_op_has_five_complete_numeric_oracles() {
     // CreateTable includes Retention and converted FieldRuleDto; CreateIndex includes QueryValue;
     // DropIndex/RenameIndex include RecordId; SetTableSchema/AddSchemaRule include converted FieldRuleDto;
     // BindValidator includes WriteOp. Retention, QueryValue, RecordId, and WriteOp remain
@@ -388,72 +346,28 @@ fn schema_migration_op_has_five_complete_numeric_and_named_oracles() {
             if_exists: false,
             hmac: None,
         })),
-        &SchemaMigrationOpTwin::DropFunction(Box::new(DropFunctionOp {
-            drop_function: "f".into(),
-            if_exists: false,
-            hmac: None,
-        })),
         &[0x81, 0x0a, 0x81, 0x00, 0xa1, b'f'],
-        &[
-            0x82, 0xa9, b'o', b'p', b'e', b'r', b'a', b't', b'i', b'o', b'n', 0xad, b'd', b'r',
-            b'o', b'p', b'_', b'f', b'u', b'n', b'c', b't', b'i', b'o', b'n', 0xa7, b'p', b'a',
-            b'y', b'l', b'o', b'a', b'd', 0x81, 0xad, b'd', b'r', b'o', b'p', b'_', b'f', b'u',
-            b'n', b'c', b't', b'i', b'o', b'n', 0xa1, b'f',
-        ],
     );
     assert_hand_oracle(
         &SchemaMigrationOp::RenameFunction(Box::new(RenameFunctionOp {
             rename_function: "f".into(),
             to: "g".into(),
         })),
-        &SchemaMigrationOpTwin::RenameFunction(Box::new(RenameFunctionOp {
-            rename_function: "f".into(),
-            to: "g".into(),
-        })),
         &[0x81, 0x0b, 0x82, 0x00, 0xa1, b'f', 0x01, 0xa1, b'g'],
-        &[
-            0x82, 0xa9, b'o', b'p', b'e', b'r', b'a', b't', b'i', b'o', b'n', 0xaf, b'r', b'e',
-            b'n', b'a', b'm', b'e', b'_', b'f', b'u', b'n', b'c', b't', b'i', b'o', b'n', 0xa7,
-            b'p', b'a', b'y', b'l', b'o', b'a', b'd', 0x82, 0xaf, b'r', b'e', b'n', b'a', b'm',
-            b'e', b'_', b'f', b'u', b'n', b'c', b't', b'i', b'o', b'n', 0xa1, b'f', 0xa2, b't',
-            b'o', 0xa1, b'g',
-        ],
     );
     assert_hand_oracle(
         &SchemaMigrationOp::AlterFunction(Box::new(AlterFunctionOp {
             alter_function: "f".into(),
             optimize: "n".into(),
         })),
-        &SchemaMigrationOpTwin::AlterFunction(Box::new(AlterFunctionOp {
-            alter_function: "f".into(),
-            optimize: "n".into(),
-        })),
         &[0x81, 0x0d, 0x82, 0x00, 0xa1, b'f', 0x01, 0xa1, b'n'],
-        &[
-            0x82, 0xa9, b'o', b'p', b'e', b'r', b'a', b't', b'i', b'o', b'n', 0xae, b'a', b'l',
-            b't', b'e', b'r', b'_', b'f', b'u', b'n', b'c', b't', b'i', b'o', b'n', 0xa7, b'p',
-            b'a', b'y', b'l', b'o', b'a', b'd', 0x82, 0xae, b'a', b'l', b't', b'e', b'r', b'_',
-            b'f', b'u', b'n', b'c', b't', b'i', b'o', b'n', 0xa1, b'f', 0xa8, b'o', b'p', b't',
-            b'i', b'm', b'i', b'z', b'e', 0xa1, b'n',
-        ],
     );
     assert_hand_oracle(
         &SchemaMigrationOp::RenameValidator(Box::new(RenameValidatorOp {
             rename_validator: "v".into(),
             to: "w".into(),
         })),
-        &SchemaMigrationOpTwin::RenameValidator(Box::new(RenameValidatorOp {
-            rename_validator: "v".into(),
-            to: "w".into(),
-        })),
         &[0x81, 0x10, 0x82, 0x00, 0xa1, b'v', 0x01, 0xa1, b'w'],
-        &[
-            0x82, 0xa9, b'o', b'p', b'e', b'r', b'a', b't', b'i', b'o', b'n', 0xb0, b'r', b'e',
-            b'n', b'a', b'm', b'e', b'_', b'v', b'a', b'l', b'i', b'd', b'a', b't', b'o', b'r',
-            0xa7, b'p', b'a', b'y', b'l', b'o', b'a', b'd', 0x82, 0xb0, b'r', b'e', b'n', b'a',
-            b'm', b'e', b'_', b'v', b'a', b'l', b'i', b'd', b'a', b't', b'o', b'r', 0xa1, b'v',
-            0xa2, b't', b'o', 0xa1, b'w',
-        ],
     );
     assert_hand_oracle(
         &SchemaMigrationOp::UnbindValidator(Box::new(UnbindValidatorOp {
@@ -462,23 +376,9 @@ fn schema_migration_op_has_five_complete_numeric_and_named_oracles() {
             repo: "r".into(),
             table: "t".into(),
         })),
-        &SchemaMigrationOpTwin::UnbindValidator(Box::new(UnbindValidatorOp {
-            unbind_validator: "v".into(),
-            db: "d".into(),
-            repo: "r".into(),
-            table: "t".into(),
-        })),
         &[
             0x81, 0x12, 0x84, 0x00, 0xa1, b'v', 0x01, 0xa1, b'd', 0x02, 0xa1, b'r', 0x03, 0xa1,
             b't',
-        ],
-        &[
-            0x82, 0xa9, b'o', b'p', b'e', b'r', b'a', b't', b'i', b'o', b'n', 0xb0, b'u', b'n',
-            b'b', b'i', b'n', b'd', b'_', b'v', b'a', b'l', b'i', b'd', b'a', b't', b'o', b'r',
-            0xa7, b'p', b'a', b'y', b'l', b'o', b'a', b'd', 0x84, 0xb0, b'u', b'n', b'b', b'i',
-            b'n', b'd', b'_', b'v', b'a', b'l', b'i', b'd', b'a', b't', b'o', b'r', 0xa1, b'v',
-            0xa2, b'd', b'b', 0xa1, b'd', 0xa4, b'r', b'e', b'p', b'o', 0xa1, b'r', 0xa5, b't',
-            b'a', b'b', b'l', b'e', 0xa1, b't',
         ],
     );
 }

@@ -30,7 +30,6 @@ pub const REPL_CAP_IDENTITY_FENCE: &str = "identity_fence";
 /// R0 implements only Hello + Pull (§5.3); Stream/InternerSync/Status
 /// are later phases and are intentionally absent here.
 #[derive(Debug, Clone, PartialEq, Eq, WireCodec)]
-#[serde(remote = "Self", tag = "repl_op", rename_all = "snake_case")]
 #[wire_codec(crate = "crate")]
 pub enum ReplRequest {
     /// Handshake: advertise protocol version + node identity, learn the
@@ -103,7 +102,6 @@ pub struct ReplRepoInfo {
 /// (VR-style fencing, §5.2): the follower tracks the max epoch seen and
 /// drops a connection whose epoch regresses.
 #[derive(Debug, Clone, PartialEq, Eq, WireCodec)]
-#[serde(remote = "Self", tag = "repl_kind", rename_all = "snake_case")]
 #[wire_codec(crate = "crate")]
 pub enum ReplResponse {
     /// Reply to [`ReplRequest::Hello`]: the leader's epoch + the set of

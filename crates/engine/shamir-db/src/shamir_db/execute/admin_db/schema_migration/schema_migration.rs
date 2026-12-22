@@ -159,10 +159,7 @@ pub(super) fn schema_migration_state_code(
 }
 
 /// Wrap the assembled status outcome as the typed reply-record DTO (reply
-/// id 7). The carrier's mode-aware serializer selects the numeric envelope,
-/// while its named serializer preserves the pre-existing status projection
-/// byte-for-byte (bin checksums, snake_case verdicts and error codes,
-/// additive `fence_generation` / `applied` keys).
+/// id 7); it serializes as the numeric `{reply_type_id: payload}` envelope.
 fn typed_status(outcome: StatusOutcome<'_>) -> QueryResult {
     let (last_applied_id, last_applied_ordinal, last_applied_checksum, in_flight) =
         match outcome.history {

@@ -6,6 +6,7 @@ use super::super::wire_dictionary_scan_typegraph::{
     scan_definition_at, snapshot_pinned_path_result, source_impl_kind_at, SourceImplKind,
 };
 use super::serde_flags::SerdeFlags;
+use super::variant_wire;
 
 /// The canonical attribute PAIR set shape shared by the scanner's
 /// `SerdeFlags::canonical()` and the snapshot's structured serde objects.
@@ -145,9 +146,56 @@ fn check_classified_type(
             source_kind.label()
         ));
     }
-    if source_kind.pins_declaration_order() {
+    if source_kind == SourceImplKind::WireCodecDerived {
+        let retired = retired_keys(&rec.container);
+        if !retired.is_empty() {
+            mism.push(format!(
+                "wire type {name}: WireCodec source carries retired serde container \
+                 attributes {retired:?}"
+            ));
+        }
+        check_one_type(name, snap, &with_retired_attrs(snap, rec), mism);
+    } else if source_kind.pins_declaration_order() {
         check_one_type(name, snap, rec, mism);
     }
+}
+
+/// Container serde keys that only shaped the removed named form.
+fn retired_keys(flags: &SerdeFlags) -> Vec<String> {
+    flags
+        .canonical()
+        .into_iter()
+        .map(|(key, _)| key)
+        .filter(|key| {
+            matches!(key.as_str(), "remote" | "tag" | "content" | "untagged")
+                || (key.starts_with("rename_all") && !key.starts_with("rename_all_fields"))
+        })
+        .collect()
+}
+
+/// The snapshot keeps the named layout of the enums converted under
+/// `remote = "Self"`, which their numeric-only source no longer declares:
+/// restore it before the compare. Every other attribute stays source-owned.
+fn with_retired_attrs(snap: &SnapshotType, rec: &ScanEntry) -> ScanEntry {
+    let mut restored = rec.clone();
+    if !snap.serde.iter().any(|attr| attr.name == "remote") {
+        return restored;
+    }
+    for attr in &snap.serde {
+        match attr.name.as_str() {
+            "remote" => restored.container.remote = attr.value.clone(),
+            "tag" => restored.container.tag = attr.value.clone(),
+            "content" => restored.container.content = attr.value.clone(),
+            "untagged" => restored.container.untagged = true,
+            "rename_all" => restored.container.rename_all = attr.value.clone(),
+            _ => {}
+        }
+    }
+    let rule = restored.container.rename_all.clone();
+    for variant in &mut restored.variants {
+        variant.wire = variant_wire(&variant.name, variant.flags.rename(), rule.as_deref());
+    }
+    restored
 }
 
 fn fail(mism: &mut Vec<String>, type_name: &str, position: &str, expected: &str, actual: &str) {

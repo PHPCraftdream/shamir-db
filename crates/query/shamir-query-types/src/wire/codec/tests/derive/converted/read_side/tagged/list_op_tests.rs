@@ -1,56 +1,14 @@
 use crate::admin::ListOp;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
-use serde::{Deserialize, Serialize};
-
-fn default_repo() -> String {
-    "main".to_string()
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "list", deny_unknown_fields)]
-enum ListOpTwin {
-    #[serde(rename = "databases")]
-    Databases,
-    #[serde(rename = "repos")]
-    Repos,
-    #[serde(rename = "tables")]
-    Tables {
-        #[serde(default = "default_repo")]
-        repo: String,
-    },
-    #[serde(rename = "indexes")]
-    Indexes {
-        table: String,
-        #[serde(default = "default_repo")]
-        repo: String,
-    },
-    #[serde(rename = "users")]
-    Users,
-    #[serde(rename = "functions")]
-    Functions {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        folder: Option<String>,
-    },
-    #[serde(rename = "validators")]
-    Validators,
-    #[serde(rename = "function_folders")]
-    FunctionFolders {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        parent: Option<String>,
-    },
-}
 
 #[test]
-fn list_op_variants_have_exact_numeric_and_named_bytes() {
+fn list_op_variants_have_exact_numeric_bytes() {
     let cases = [
-        (ListOp::Databases, ListOpTwin::Databases, vec![0x00]),
-        (ListOp::Repos, ListOpTwin::Repos, vec![0x01]),
+        (ListOp::Databases, vec![0x00]),
+        (ListOp::Repos, vec![0x01]),
         (
             ListOp::Tables {
-                repo: "tables-repo".to_string(),
-            },
-            ListOpTwin::Tables {
                 repo: "tables-repo".to_string(),
             },
             vec![
@@ -63,27 +21,16 @@ fn list_op_variants_have_exact_numeric_and_named_bytes() {
                 table: "orders-table".to_string(),
                 repo: "indexes-repo".to_string(),
             },
-            ListOpTwin::Indexes {
-                table: "orders-table".to_string(),
-                repo: "indexes-repo".to_string(),
-            },
             vec![
                 0x81, 0x03, 0x82, 0x00, 0xac, b'o', b'r', b'd', b'e', b'r', b's', b'-', b't', b'a',
                 b'b', b'l', b'e', 0x01, 0xac, b'i', b'n', b'd', b'e', b'x', b'e', b's', b'-', b'r',
                 b'e', b'p', b'o',
             ],
         ),
-        (ListOp::Users, ListOpTwin::Users, vec![0x04]),
-        (
-            ListOp::Functions { folder: None },
-            ListOpTwin::Functions { folder: None },
-            vec![0x81, 0x05, 0x80],
-        ),
+        (ListOp::Users, vec![0x04]),
+        (ListOp::Functions { folder: None }, vec![0x81, 0x05, 0x80]),
         (
             ListOp::Functions {
-                folder: Some("analytics-folder".to_string()),
-            },
-            ListOpTwin::Functions {
                 folder: Some("analytics-folder".to_string()),
             },
             vec![
@@ -91,17 +38,13 @@ fn list_op_variants_have_exact_numeric_and_named_bytes() {
                 b'-', b'f', b'o', b'l', b'd', b'e', b'r',
             ],
         ),
-        (ListOp::Validators, ListOpTwin::Validators, vec![0x06]),
+        (ListOp::Validators, vec![0x06]),
         (
             ListOp::FunctionFolders { parent: None },
-            ListOpTwin::FunctionFolders { parent: None },
             vec![0x81, 0x07, 0x80],
         ),
         (
             ListOp::FunctionFolders {
-                parent: Some("parent-folder".to_string()),
-            },
-            ListOpTwin::FunctionFolders {
                 parent: Some("parent-folder".to_string()),
             },
             vec![
@@ -111,37 +54,12 @@ fn list_op_variants_have_exact_numeric_and_named_bytes() {
         ),
     ];
 
-    for (value, twin, golden) in cases {
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-        assert_eq!(rmp_serde::from_slice::<ListOp>(&named).unwrap(), value);
+    for (value, golden) in cases {
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(wire_decode::<ListOp>(&golden).unwrap(), value);
     }
 
-    // Literal named string-key map: {"list":"tables","repo":"tables-repo"}.
-    assert_eq!(
-        rmp_serde::to_vec_named(&ListOp::Tables {
-            repo: "tables-repo".to_string(),
-        })
-        .unwrap(),
-        [
-            0x82, 0xa4, b'l', b'i', b's', b't', 0xa6, b't', b'a', b'b', b'l', b'e', b's', 0xa4,
-            b'r', b'e', b'p', b'o', 0xab, b't', b'a', b'b', b'l', b'e', b's', b'-', b'r', b'e',
-            b'p', b'o',
-        ]
-    );
-
-    // Tables.repo's named serde default applies when the field is absent.
-    let tables_without_repo = [
-        0x81, 0xa4, b'l', b'i', b's', b't', 0xa6, b't', b'a', b'b', b'l', b'e', b's',
-    ];
-    assert_eq!(
-        rmp_serde::from_slice::<ListOp>(&tables_without_repo).unwrap(),
-        ListOp::Tables {
-            repo: "main".to_string(),
-        }
-    );
+    // Tables.repo's serde default applies when the field is absent.
     assert_eq!(
         wire_decode::<ListOp>(&[0x81, 0x02, 0x80]).unwrap(),
         ListOp::Tables {
@@ -156,6 +74,17 @@ fn assert_error(bytes: &[u8], expected: Expected) {
         typed_error_contract::matches(&error, expected),
         "{bytes:02x?} gave {error:?}, expected {expected:?}"
     );
+}
+
+#[test]
+fn list_op_refuses_the_named_frame() {
+    // {"list": "tables", "repo": "t"}
+    let named = [
+        0x82, 0xa4, b'l', b'i', b's', b't', 0xa6, b't', b'a', b'b', b'l', b'e', b's', 0xa4, b'r',
+        b'e', b'p', b'o', 0xa1, b't',
+    ];
+    assert_error(&named, Expected::InvalidIdentifier);
+    assert!(rmp_serde::from_slice::<ListOp>(&named).is_err());
 }
 
 #[test]

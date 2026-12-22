@@ -188,9 +188,8 @@ pub(crate) fn not_configured_refusal() -> DbResponse {
     )
 }
 
-/// Encode typed export results once as a typed record value; the carrier's
-/// mode-aware serializer selects the numeric envelope, while its named
-/// serializer preserves the pre-existing receipt projection.
+/// Encode typed export results once as a typed record value; it serializes as
+/// the numeric `{reply_type_id: payload}` envelope.
 pub(crate) fn typed_receipt(record: TypedReplyDto) -> QueryRecord {
     QueryRecord::TypedReply(Box::new(record))
 }

@@ -16,20 +16,17 @@ pub struct Data {
 crate::external_enum!(Source => Wire { Empty = 0, Data = 1 (Data) });
 
 #[test]
-fn generated_enum_rejects_named_entry_points_outside_wire_mode() {
-    let encode_error = rmp_serde::to_vec_named(&Wire::Empty).unwrap_err();
-    assert_eq!(
-        encode_error.to_string(),
-        crate::wire::codec::external_enum::EXTERNAL_ENUM_OUTSIDE_WIRE_MODE
-    );
+fn generated_enum_is_numeric_in_any_serializer_and_refuses_named_bodies() {
+    assert_eq!(rmp_serde::to_vec_named(&Wire::Empty).unwrap(), [0x00]);
 
     let named_payload = [
         0x81, 0xa4, b'k', b'i', b'n', b'd', 0xa5, b'E', b'm', b'p', b't', b'y',
     ];
-    let decode_error = rmp_serde::from_slice::<Wire>(&named_payload).unwrap_err();
-    assert_eq!(
-        decode_error.to_string(),
-        crate::wire::codec::external_enum::EXTERNAL_ENUM_OUTSIDE_WIRE_MODE
+    assert!(rmp_serde::from_slice::<Wire>(&named_payload).is_err());
+    let error = crate::wire::codec::wire_decode::<Wire>(&named_payload).unwrap_err();
+    assert!(
+        matches!(error, crate::wire::codec::StrictIdsError::InvalidIdentifier),
+        "{error:?}"
     );
 }
 

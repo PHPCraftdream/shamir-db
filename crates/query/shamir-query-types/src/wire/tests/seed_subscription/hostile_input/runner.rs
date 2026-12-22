@@ -41,8 +41,8 @@ pub(crate) enum Outcome {
     /// `matches!`-style name of the decoded root variant; `canonical` is the
     /// re-encoding of the decoded value (round-trip stability evidence);
     /// `json` is a best-effort serde_json snapshot of the decoded value for
-    /// the full-value oracle (`None` when a nested `BatchOp` makes JSON
-    /// capture impossible outside wire mode).
+    /// the full-value oracle (`None` when a nested value refuses a plain
+    /// serializer).
     Accepted {
         variant: &'static str,
         canonical: Vec<u8>,

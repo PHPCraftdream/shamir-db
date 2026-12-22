@@ -10,42 +10,7 @@ use super::external_enum::{
 use super::{indexed_keys::IndexedKeys, strict_ids::StrictIdsError};
 
 thread_local! {
-    static WIRE_MODE: Cell<bool> = const { Cell::new(false) };
     static NETWORK_ADMISSION: Cell<bool> = const { Cell::new(false) };
-}
-
-struct WireModeGuard {
-    previous: bool,
-}
-
-impl WireModeGuard {
-    fn install() -> Self {
-        let previous = WIRE_MODE.with(|mode| mode.replace(true));
-        Self { previous }
-    }
-}
-
-impl Drop for WireModeGuard {
-    fn drop(&mut self) {
-        WIRE_MODE.with(|mode| mode.set(self.previous));
-    }
-}
-
-struct NamedModeGuard {
-    previous: bool,
-}
-
-impl NamedModeGuard {
-    fn install() -> Self {
-        let previous = WIRE_MODE.with(|mode| mode.replace(false));
-        Self { previous }
-    }
-}
-
-impl Drop for NamedModeGuard {
-    fn drop(&mut self) {
-        WIRE_MODE.with(|mode| mode.set(self.previous));
-    }
 }
 
 struct NetworkAdmissionGuard {
@@ -65,27 +30,12 @@ impl Drop for NetworkAdmissionGuard {
     }
 }
 
-pub fn is_wire_mode() -> bool {
-    WIRE_MODE.with(Cell::get)
-}
-
 /// True only inside the network wire entry points (`wire_encode` /
 /// `wire_decode`). Local-document records use the same numeric grammar through
 /// `local_encode` / `local_decode`, where network-only admission rules (the
 /// function/validator artifact refusal) do not apply.
 pub fn is_network_admission() -> bool {
     NETWORK_ADMISSION.with(Cell::get)
-}
-
-/// Run `f` with the wire-mode flag OFF, restoring the previous value after.
-///
-/// Marker-map conversions (`$fn`/`$expr`/`$cond` write-slot operands) take
-/// NAMED-shape data even when they run inside a wire-mode encode/decode;
-/// this is the sanctioned way to decode such a tree consistently named
-/// without leaking the mode change to the caller's own serialization.
-pub fn with_named_mode<R>(f: impl FnOnce() -> R) -> R {
-    let _guard = NamedModeGuard::install();
-    f()
 }
 
 fn encode_indexed<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, rmp_serde::encode::Error> {
@@ -95,7 +45,6 @@ fn encode_indexed<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, rmp_serde
 }
 
 pub fn wire_encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, rmp_serde::encode::Error> {
-    let _guard = WireModeGuard::install();
     let _admission = NetworkAdmissionGuard::install(true);
     encode_indexed(value)
 }
@@ -103,7 +52,6 @@ pub fn wire_encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, rmp_serd
 /// Encode a LOCAL (non-network) record with the numeric grammar while the
 /// network artifact admission guard stays off. Pair with `local_decode`.
 pub fn local_encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, rmp_serde::encode::Error> {
-    let _guard = WireModeGuard::install();
     let _admission = NetworkAdmissionGuard::install(false);
     encode_indexed(value)
 }
@@ -140,7 +88,6 @@ fn decode_strict<T: DeserializeOwned>(
 pub fn wire_decode<T: DeserializeOwned>(
     bytes: &[u8],
 ) -> Result<T, StrictIdsError<rmp_serde::decode::Error>> {
-    let _guard = WireModeGuard::install();
     let _admission = NetworkAdmissionGuard::install(true);
     decode_strict(bytes)
 }
@@ -149,7 +96,6 @@ pub fn wire_decode<T: DeserializeOwned>(
 pub fn local_decode<T: DeserializeOwned>(
     bytes: &[u8],
 ) -> Result<T, StrictIdsError<rmp_serde::decode::Error>> {
-    let _guard = WireModeGuard::install();
     let _admission = NetworkAdmissionGuard::install(false);
     decode_strict(bytes)
 }

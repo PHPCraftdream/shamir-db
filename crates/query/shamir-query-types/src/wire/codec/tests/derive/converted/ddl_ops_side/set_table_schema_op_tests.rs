@@ -1,6 +1,6 @@
 use crate::admin::{ConstraintsDto, FieldRuleDto, SetTableSchemaOp};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 fn id_path(value: u64) -> crate::read::IdPath {
     crate::read::IdPath::new(vec![field_id(value)]).unwrap()
@@ -71,7 +71,6 @@ fn set_table_schema_minimal_has_exact_named_and_numeric_bytes() {
         wire_decode::<SetTableSchemaOp>(MINIMAL_NUMERIC).unwrap(),
         value
     );
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -86,7 +85,6 @@ fn set_table_schema_fully_populated_has_exact_named_and_numeric_bytes() {
         wire_decode::<SetTableSchemaOp>(FULL_NUMERIC).unwrap(),
         value
     );
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -115,5 +113,4 @@ fn set_table_schema_rejects_unknown_member_and_positional_payload() {
         matches!(error, StrictIdsError::PositionalStruct),
         "{error:?}"
     );
-    assert!(!is_wire_mode());
 }

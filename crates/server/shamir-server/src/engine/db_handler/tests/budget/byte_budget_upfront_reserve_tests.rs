@@ -480,7 +480,8 @@ async fn named_request_produces_no_stashed_reply() {
     .await;
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
-    let named_body = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode named ping");
+    // {"op": "ping"}
+    let named_body = [0x81, 0xa2, b'o', b'p', 0xa4, b'p', b'i', b'n', b'g'];
     run_with_guard_slot(async {
         let response = handler
             .handle(&session, &named_body, &conn)

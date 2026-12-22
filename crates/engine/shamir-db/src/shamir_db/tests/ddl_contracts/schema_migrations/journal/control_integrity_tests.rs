@@ -322,7 +322,7 @@ async fn sow_unattributable_damage(
         UnattributableDamage::EventPayloadIdentityContradictsKey => {
             // Envelope and key stay ALPHA-routed; only the payload's typed
             // `JournalEvent.database_identity` is mutated and re-serialized
-            // in the actual named format — no generic field round-trip.
+            // in the actual stored format — no generic field round-trip.
             let QueryValue::Bin(bytes) = envelope
                 .get("event")
                 .expect("event payload present")

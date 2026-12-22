@@ -2,17 +2,12 @@ use crate::admin::{ChgrpOp, ChmodOp, ChownOp};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
-use super::fixtures::{table_ref, wire_table_ref, CHGRP_FULL, CHMOD_FULL, CHOWN_FULL, REF19};
+use super::fixtures::{wire_table_ref, CHGRP_FULL, CHMOD_FULL, CHOWN_FULL, REF19};
 
 #[test]
-fn access_ops_full_frames_have_exact_bytes_round_trips_and_named_twins() {
+fn access_ops_full_frames_have_exact_bytes_and_round_trip() {
     let chgrp = ChgrpOp {
         chgrp: wire_table_ref(),
-        group: Some(3),
-        hmac: Some("ab".into()),
-    };
-    let chgrp_twin = super::fixtures::ChgrpOpTwin {
-        chgrp: table_ref(),
         group: Some(3),
         hmac: Some("ab".into()),
     };
@@ -21,45 +16,17 @@ fn access_ops_full_frames_have_exact_bytes_round_trips_and_named_twins() {
         owner: 7,
         hmac: Some("ab".into()),
     };
-    let chown_twin = super::fixtures::ChownOpTwin {
-        chown: table_ref(),
-        owner: 7,
-        hmac: Some("ab".into()),
-    };
     let chmod = ChmodOp {
         chmod: wire_table_ref(),
         mode: 448,
         hmac: Some("ab".into()),
     };
-    let chmod_twin = super::fixtures::ChmodOpTwin {
-        chmod: table_ref(),
-        mode: 448,
-        hmac: Some("ab".into()),
-    };
     assert_eq!(wire_encode(&chgrp).unwrap(), CHGRP_FULL);
     assert_eq!(wire_decode::<ChgrpOp>(CHGRP_FULL).unwrap(), chgrp);
-    let named = rmp_serde::to_vec_named(&chgrp).unwrap();
-    assert_eq!(named, rmp_serde::to_vec_named(&chgrp_twin).unwrap());
-    assert_eq!(
-        rmp_serde::from_slice::<super::fixtures::ChgrpOpTwin>(&named).unwrap(),
-        chgrp_twin
-    );
     assert_eq!(wire_encode(&chown).unwrap(), CHOWN_FULL);
     assert_eq!(wire_decode::<ChownOp>(CHOWN_FULL).unwrap(), chown);
-    let named = rmp_serde::to_vec_named(&chown).unwrap();
-    assert_eq!(named, rmp_serde::to_vec_named(&chown_twin).unwrap());
-    assert_eq!(
-        rmp_serde::from_slice::<super::fixtures::ChownOpTwin>(&named).unwrap(),
-        chown_twin
-    );
     assert_eq!(wire_encode(&chmod).unwrap(), CHMOD_FULL);
     assert_eq!(wire_decode::<ChmodOp>(CHMOD_FULL).unwrap(), chmod);
-    let named = rmp_serde::to_vec_named(&chmod).unwrap();
-    assert_eq!(named, rmp_serde::to_vec_named(&chmod_twin).unwrap());
-    assert_eq!(
-        rmp_serde::from_slice::<super::fixtures::ChmodOpTwin>(&named).unwrap(),
-        chmod_twin
-    );
 }
 
 #[test]

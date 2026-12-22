@@ -168,11 +168,17 @@ async fn predecessor_of(
         .get("checksum")
         .expect("applied entry carries its checksum")
     {
-        shamir_types::types::value::QueryValue::Bin(bytes) => bytes,
-        other => panic!("checksum is binary, got: {other:?}"),
+        shamir_types::types::value::QueryValue::List(bytes) => bytes,
+        other => panic!("checksum is an array of bytes, got: {other:?}"),
     };
+    assert_eq!(checksum.len(), 32, "checksum length");
     let mut digest = [0u8; 32];
-    digest.copy_from_slice(checksum);
+    for (slot, byte) in digest.iter_mut().zip(checksum) {
+        *slot = byte
+            .as_i64()
+            .and_then(|byte| u8::try_from(byte).ok())
+            .expect("checksum byte");
+    }
     SchemaMigrationPredecessor {
         migration_id: Some(id),
         ordinal: previous,

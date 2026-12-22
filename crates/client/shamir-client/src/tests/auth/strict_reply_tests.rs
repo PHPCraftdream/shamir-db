@@ -183,8 +183,10 @@ fn reply_depth_100000_is_refused_in_child_process() {
 
 #[test]
 fn reply_consumption_depth_and_kind_refusals_are_typed() {
-    let mut named_trailing = rmp_serde::to_vec_named(&DbResponse::Pong).expect("named Pong");
-    named_trailing.push(0xff);
+    // {"kind": "pong"} with a trailing byte.
+    let named_trailing = [
+        0x81, 0xa4, b'k', b'i', b'n', b'd', 0xa4, b'p', b'o', b'n', b'g', 0xff,
+    ];
     expect_decode_refusal(decode_db_response(&named_trailing));
 
     let mut numeric_trailing = wire_encode(&DbResponse::Pong).expect("numeric Pong");
@@ -283,11 +285,10 @@ fn realistic_builder_request_bodies_pass_shared_preflight() {
         batch: batch.build(),
     };
 
-    // The BatchOp payload now serializes numerically through any msgpack
-    // serializer, so a named-root frame still encodes — but the numeric-only
-    // preflight refuses any Named root at the boundary.
-    let named = rmp_serde::to_vec_named(&request)
-        .expect("named outer frame encodes with the numeric batch payload");
+    // {"op": "execute"}: the numeric-only preflight refuses any Named root.
+    let named = [
+        0x81, 0xa2, b'o', b'p', 0xa7, b'e', b'x', b'e', b'c', b'u', b't', b'e',
+    ];
     assert!(
         decode_db_request(&named).is_err(),
         "a named-root request frame must be refused by the numeric-only preflight"

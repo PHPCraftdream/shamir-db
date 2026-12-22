@@ -17,6 +17,7 @@ use crate::read::DdlOpKind;
 use crate::read::DdlOpState;
 use crate::read::DdlOpStatus;
 use crate::read::QueryResult;
+use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::DbRequest;
 use crate::wire::DbResponse;
 
@@ -71,32 +72,36 @@ fn rv_query_types_a984dfed_query_result_op_id_is_base58_str() {
     );
 }
 
+fn ddl_status_response() -> DbResponse {
+    DbResponse::DdlOpStatus {
+        status: Some(DdlOpStatus {
+            op_id: fixed_id(),
+            kind: DdlOpKind::Other,
+            state: DdlOpState::InProgress,
+        }),
+    }
+}
+
+/// `op_id` inside the numeric `{24: {0: {0: op_id, 1: kind, 2: state}}}` frame.
+fn ddl_status_op_id(frame: &mut rmpv::Value) -> &mut rmpv::Value {
+    let mut node = frame;
+    for _ in 0..3 {
+        let rmpv::Value::Map(entries) = node else {
+            panic!("expected a map");
+        };
+        node = &mut entries[0].1;
+    }
+    node
+}
+
 #[test]
 fn rv_query_types_a984dfed_ddl_op_status_envelope_is_base58_str() {
-    let status = DdlOpStatus {
-        op_id: fixed_id(),
-        kind: DdlOpKind::Other,
-        state: DdlOpState::InProgress,
-    };
-    let response = DbResponse::DdlOpStatus {
-        status: Some(status),
-    };
-    let expected = fixmap(&[
-        ("kind", fixstr("ddl_op_status")),
-        (
-            "status",
-            fixmap(&[
-                ("op_id", fixstr(&fixed_id().to_string())),
-                // `DdlOpKind::Other` is a unit variant of a plain
-                // externally-tagged enum (`read/clause/ddl.rs`), so the named
-                // envelope serializes it as the bare string "other", not a
-                // payload map.
-                ("kind", fixstr("other")),
-                ("state", fixstr("in_progress")),
-            ]),
-        ),
-    ]);
-    assert_eq!(encoded(&response), expected);
+    let bytes = wire_encode(&ddl_status_response()).expect("encode");
+    let mut frame = rmpv::decode::read_value(&mut &bytes[..]).expect("numeric MessagePack");
+    assert_eq!(
+        ddl_status_op_id(&mut frame).as_str(),
+        Some(fixed_id().to_string().as_str())
+    );
 }
 
 #[test]
@@ -176,22 +181,14 @@ fn rv_query_types_a984dfed_decode_rejects_bin_and_non_canonical() {
     ]);
     assert!(rmp_serde::from_slice::<DropIndexOp>(&bytes).is_err());
 
-    // Same strictness through the internally tagged DbResponse envelope
-    // (hand-built: rmp_serde::to_vec_named cannot emit a bin8 here). The
-    // envelope decodes kind first, then DdlOpStatus.op_id hits the strict
-    // visitor and the whole DbResponse decode errs.
-    let bytes = fixmap(&[
-        ("kind", fixstr("ddl_op_status")),
-        (
-            "status",
-            fixmap(&[
-                ("op_id", bin8(canonical_bytes)),
-                ("kind", fixmap(&[("other", Vec::new())])),
-                ("state", fixstr("in_progress")),
-            ]),
-        ),
-    ]);
-    assert!(rmp_serde::from_slice::<DbResponse>(&bytes).is_err());
+    // Same strictness through the numeric DbResponse envelope: the encoder's own
+    // frame decodes, the same frame with a bin op_id does not.
+    let good = wire_encode(&ddl_status_response()).expect("encode");
+    assert!(wire_decode::<DbResponse>(&good).is_ok());
+    let mut frame = rmpv::decode::read_value(&mut &good[..]).expect("numeric MessagePack");
+    *ddl_status_op_id(&mut frame) = rmpv::Value::Binary(canonical_bytes.to_vec());
+    let bytes = rmp_serde::to_vec(&frame).expect("tampered frame");
+    assert!(wire_decode::<DbResponse>(&bytes).is_err());
 
     // Canonical string round-trips: from_str(s).to_string() == s.
     assert_eq!(
@@ -255,8 +252,8 @@ fn rv_query_types_a984dfed_poll_by_response_string_round_trip() {
         table: "t".to_string(),
         op_id: mirror.op_id,
     };
-    let request_bytes = encoded(&request);
-    let back: DbRequest = rmp_serde::from_slice(&request_bytes).unwrap();
+    let request_bytes = wire_encode(&request).expect("encode");
+    let back: DbRequest = wire_decode(&request_bytes).expect("decode");
     match back {
         DbRequest::GetDdlOpStatus { op_id, .. } => assert_eq!(op_id, fixed_id().to_string()),
         other => panic!("expected GetDdlOpStatus, got {other:?}"),

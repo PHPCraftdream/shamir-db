@@ -11,6 +11,7 @@
 //! refusal probes.
 //! There is no cross-routing and no codec retry.
 use shamir_collections::new_map;
+use shamir_types::mpack;
 
 use crate::admin::DropDbOp;
 use crate::batch::{BatchLimits, BatchOp, BatchResponse, QueryEntry};
@@ -213,37 +214,64 @@ pub(crate) fn encoder_seeds_numeric() -> Vec<TypedSeed> {
     ]
 }
 
-/// Frames built by the crate's NAMED form encoder (`rmp_serde::to_vec_named`),
-/// including the same non-unit NESTED samples.
+/// The retired `{"kind": "batch", ...}` named body of [`nested_batch_response`].
+#[derive(serde::Serialize)]
+struct NamedBatchReply {
+    kind: &'static str,
+    response: BatchResponse,
+}
+
+fn named_batch_reply() -> NamedBatchReply {
+    let DbResponse::Batch { response } = nested_batch_response() else {
+        unreachable!()
+    };
+    NamedBatchReply {
+        kind: "batch",
+        response,
+    }
+}
+
+/// The retired named bodies of the same samples, including the non-unit NESTED
+/// ones: refusal stimuli, spelled by name.
 pub(crate) fn encoder_seeds_named() -> Vec<TypedSeed> {
     vec![
         typed_seed(
             "encoder/named/DbRequest::Ping",
-            &DbRequest::Ping,
+            &mpack!({"op": "ping"}),
             Codec::Named,
             RootTy::Request,
         ),
         typed_seed(
             "encoder/named/DbRequest::Status",
-            &DbRequest::Status,
+            &mpack!({"op": "status"}),
             Codec::Named,
             RootTy::Request,
         ),
         typed_seed(
             "encoder/named/DbRequest::WaitForVisibility/nested",
-            &wait_for_visibility(),
+            &mpack!({
+                "op": "wait_for_visibility",
+                "query_version": 1,
+                "db": "db0",
+                "repo": "main",
+                "version": 42,
+                "visibility_wait": {
+                    "mode": "bounded",
+                    "timeout_ms": 250
+                }
+            }),
             Codec::Named,
             RootTy::Request,
         ),
         typed_seed(
             "encoder/named/DbResponse::Pong",
-            &DbResponse::Pong,
+            &mpack!({"kind": "pong"}),
             Codec::Named,
             RootTy::Response,
         ),
         typed_seed(
             "encoder/named/DbResponse::Batch/nested",
-            &nested_batch_response(),
+            &named_batch_reply(),
             Codec::Named,
             RootTy::Response,
         ),
@@ -322,8 +350,9 @@ pub(crate) fn deep_response_frames(codec: Codec, depth: usize) -> Vec<Vec<u8>> {
     if codec == Codec::Named {
         // The refusal probe is independently serializable; it does not carry
         // the numeric-only recursive QueryResult value fixture.
-        return vec![rmp_serde::to_vec_named(&nested_batch_response())
-            .expect("named refusal stimulus encode")];
+        return vec![
+            rmp_serde::to_vec_named(&named_batch_reply()).expect("named refusal stimulus encode")
+        ];
     }
 
     let mut root_response = nested_batch_response();

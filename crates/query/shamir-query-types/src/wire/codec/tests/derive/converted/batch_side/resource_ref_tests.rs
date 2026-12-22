@@ -1,19 +1,5 @@
-use serde::{Deserialize, Serialize};
-
 use crate::admin::ResourceRef;
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
-
-// This plain Serde twin is the pre-conversion contract for the named path.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum ResourceRefTwin {
-    Database { database: String },
-    Store { store: [String; 2] },
-    Table { table: [String; 3] },
-    Function { function: String },
-    FunctionFolder { function_folder: Vec<String> },
-    FunctionNamespace { function_namespace: bool },
-}
 
 const VARIANT_INDEX_NAME: [(u8, &str); 6] = [
     (0, "Database"),
@@ -25,14 +11,11 @@ const VARIANT_INDEX_NAME: [(u8, &str); 6] = [
 ];
 
 #[test]
-fn resource_ref_has_exact_numeric_and_named_bytes() {
+fn resource_ref_has_exact_numeric_bytes() {
     let cases = [
         (
             "Database",
             ResourceRef::Database {
-                database: "db".into(),
-            },
-            ResourceRefTwin::Database {
                 database: "db".into(),
             },
             &[0x81, 0x00, 0x81, 0x00, 0xa2, b'd', b'b'][..],
@@ -42,9 +25,6 @@ fn resource_ref_has_exact_numeric_and_named_bytes() {
             ResourceRef::Store {
                 store: ["db".into(), "main".into()],
             },
-            ResourceRefTwin::Store {
-                store: ["db".into(), "main".into()],
-            },
             &[
                 0x81, 0x01, 0x81, 0x00, 0x92, 0xa2, b'd', b'b', 0xa4, b'm', b'a', b'i', b'n',
             ][..],
@@ -52,9 +32,6 @@ fn resource_ref_has_exact_numeric_and_named_bytes() {
         (
             "Table",
             ResourceRef::Table {
-                table: ["db".into(), "main".into(), "users".into()],
-            },
-            ResourceRefTwin::Table {
                 table: ["db".into(), "main".into(), "users".into()],
             },
             &[
@@ -67,17 +44,11 @@ fn resource_ref_has_exact_numeric_and_named_bytes() {
             ResourceRef::Function {
                 function: "fn".into(),
             },
-            ResourceRefTwin::Function {
-                function: "fn".into(),
-            },
             &[0x81, 0x03, 0x81, 0x00, 0xa2, b'f', b'n'][..],
         ),
         (
             "FunctionFolder",
             ResourceRef::FunctionFolder {
-                function_folder: vec!["team".into(), "fn".into()],
-            },
-            ResourceRefTwin::FunctionFolder {
                 function_folder: vec!["team".into(), "fn".into()],
             },
             &[
@@ -89,23 +60,16 @@ fn resource_ref_has_exact_numeric_and_named_bytes() {
             ResourceRef::FunctionNamespace {
                 function_namespace: true,
             },
-            ResourceRefTwin::FunctionNamespace {
-                function_namespace: true,
-            },
             &[0x81, 0x05, 0x81, 0x00, 0xc3][..],
         ),
     ];
 
     assert_eq!(VARIANT_INDEX_NAME.len(), cases.len());
-    for ((name, value, twin, golden), (index, indexed_name)) in
-        cases.into_iter().zip(VARIANT_INDEX_NAME)
+    for ((name, value, golden), (index, indexed_name)) in cases.into_iter().zip(VARIANT_INDEX_NAME)
     {
         assert_eq!(indexed_name, name);
         assert_eq!(golden[1], index);
 
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap(), "{name}");
-        assert_eq!(rmp_serde::from_slice::<ResourceRef>(&named).unwrap(), value);
         assert_eq!(wire_encode(&value).unwrap(), golden, "{name}");
         assert_eq!(wire_decode::<ResourceRef>(golden).unwrap(), value, "{name}");
     }

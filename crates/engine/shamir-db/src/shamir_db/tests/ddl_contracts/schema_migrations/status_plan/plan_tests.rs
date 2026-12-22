@@ -59,7 +59,7 @@ use shamir_query_types::admin::types::schema_migration::{
 use shamir_query_types::WriteOp;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 
-use super::helpers::{body, checksum, context, persistent_db};
+use super::helpers::{body, checksum, checksum_value, context, persistent_db};
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::shamir_db::system_store::{
@@ -256,21 +256,13 @@ async fn plan_returns_the_typed_plan_for_the_next_migration() {
     let migration = field(&value, "migration");
     assert_eq!(str_field(migration, "id"), "alpha-002");
     assert_eq!(field(migration, "ordinal").as_i64(), Some(2));
-    assert_eq!(
-        field(&value, "checksum"),
-        &QueryValue::Bin(next_checksum.to_vec())
-    );
+    assert_eq!(field(&value, "checksum"), &checksum_value(next_checksum));
     let planned_predecessor = field(&value, "predecessor");
     assert_eq!(str_field(planned_predecessor, "migration_id"), "alpha-001");
     assert_eq!(field(planned_predecessor, "ordinal").as_i64(), Some(1));
     assert_eq!(
         field(planned_predecessor, "checksum"),
-        &QueryValue::List(
-            applied_digest
-                .iter()
-                .map(|byte| QueryValue::Int(i64::from(*byte)))
-                .collect()
-        )
+        &checksum_value(applied_digest)
     );
     let operations = match field(&value, "operations") {
         QueryValue::List(operations) => operations,

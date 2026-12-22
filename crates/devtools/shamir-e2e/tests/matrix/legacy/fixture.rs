@@ -3,9 +3,8 @@
 //! # Provenance (how the fixture was produced)
 //!
 //! `fixtures/captured_named_ping_body.bin` holds exactly the bytes the
-//! named encoder emits for `DbRequest::Ping` —
-//! `rmp_serde::to_vec_named(&DbRequest::Ping)`, the internally tagged
-//! `{"op":"ping"}` form:
+//! retired named encoder emitted for `DbRequest::Ping`, the internally
+//! tagged `{"op":"ping"}` form:
 //!
 //! ```text
 //! 0x81                              fixmap1

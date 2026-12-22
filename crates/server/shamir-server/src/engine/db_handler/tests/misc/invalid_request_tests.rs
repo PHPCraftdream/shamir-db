@@ -326,7 +326,8 @@ async fn named_ping_is_refused_by_numeric_entrance() {
     let handler = ShamirDbHandler::new(Arc::new(db));
     let session = session();
 
-    let body = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode named ping");
+    // {"op": "ping"}
+    let body = [0x81, 0xa2, b'o', b'p', 0xa4, b'p', b'i', b'n', b'g'];
     let response = handler
         .handle_with_request_id(&session, &body, &ConnectionServices::without_push(0), None)
         .await
@@ -420,19 +421,11 @@ async fn named_body_is_refused_by_numeric_entrance() {
 
     let session = session();
 
-    let mut b = Batch::new();
-    b.id(0);
-    b.try_query("all", Query::from("items"))
-        .expect("query registers");
-    // The batch payload serializes numerically through any msgpack
-    // serializer, so a named-root frame still encodes — but the numeric-only
-    // entrance refuses it before any decode runs.
-    let named = rmp_serde::to_vec_named(&DbRequest::Execute {
-        query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "prod".into(),
-        batch: b.build(),
-    })
-    .expect("named-root request encodes");
+    // {"op": "execute", "db": "prod"}
+    let named = [
+        0x82, 0xa2, b'o', b'p', 0xa7, b'e', b'x', b'e', b'c', b'u', b't', b'e', 0xa2, b'd', b'b',
+        0xa4, b'p', b'r', b'o', b'd',
+    ];
     let response = handler
         .handle_with_request_id(&session, &named, &ConnectionServices::without_push(0), None)
         .await

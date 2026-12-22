@@ -2,6 +2,7 @@ use crate::admin::types::schema_migration::protocol::*;
 use crate::admin::types::schema_migration::{
     SchemaMigrationAdminOp, SchemaMigrationBody, SchemaMigrationMetadata,
 };
+use crate::wire::codec::{wire_decode, wire_encode};
 use serde::{Deserialize, Serialize};
 use shamir_collections::TFxSet;
 use shamir_types::types::record_id::RecordId;
@@ -203,8 +204,8 @@ fn admin_operations_are_typed_and_not_batchop_variants() {
         },
     });
     let wrapped = StrictOperation { operation };
-    let encoded = serde_json::to_vec(&wrapped).unwrap();
-    let decoded: StrictOperation = serde_json::from_slice(&encoded).unwrap();
+    let encoded = wire_encode(&wrapped).unwrap();
+    let decoded: StrictOperation = wire_decode(&encoded).unwrap();
     assert_eq!(decoded, wrapped);
 }
 

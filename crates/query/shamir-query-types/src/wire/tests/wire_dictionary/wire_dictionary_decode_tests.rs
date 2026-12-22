@@ -3,10 +3,9 @@
 //! Current numeric-wire tests use `wire_decode`; historical mixed-name and
 //! tombstoned-member frames are explicit refusal probes, never valid examples.
 //!
-//! Internally tagged enums with an integer TAG key (the tag must stay a
-//! string — negative case below) and `#[serde(flatten)]` fields (integer
-//! keys are buffered and never match the inner struct — negative case
-//! below) are not proven as integer-keyed field decoding.
+//! `#[serde(flatten)]` fields (integer keys are buffered and never match the
+//! inner struct — negative case below) are not proven as integer-keyed field
+//! decoding.
 //!
 //! Hand-written type coverage (direct typed decode exercised here):
 //! `TableRef` occurs in these DTO payloads.
@@ -24,7 +23,7 @@ fn field_id(value: u64) -> crate::read::FieldId {
 }
 
 use crate::admin::{CreateIndexOp, CreateTableOp};
-use crate::batch::{BatchLimits, BatchRequest, IsolationLevel, QueryEntry};
+use crate::batch::{BatchLimits, BatchRequest, QueryEntry};
 use crate::ops::subscribe::DeliverMode;
 use crate::validator::WriteOp;
 use crate::wire::codec::{wire_decode, wire_encode};
@@ -39,27 +38,6 @@ use crate::TableRef;
 /// Encode a value in the NAMED form (the equality oracle's input).
 fn named_bytes<T: serde::Serialize>(value: &T) -> Vec<u8> {
     rmp_serde::to_vec_named(value).expect("named msgpack encoding succeeds")
-}
-
-fn assert_indexed_matches_named_debug<T>(indexed: &[u8], expected: &T)
-where
-    T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug,
-{
-    let from_indexed: T = rmp_serde::from_slice(indexed)
-        .unwrap_or_else(|e| panic!("integer-keyed decode failed: {e}"));
-    let from_named: T =
-        rmp_serde::from_slice(&named_bytes(expected)).expect("named decode succeeds");
-    let indexed_debug = format!("{from_indexed:?}");
-    let named_debug = format!("{from_named:?}");
-    assert_eq!(
-        indexed_debug, named_debug,
-        "indexed decode diverges from the named decode of the same value"
-    );
-    let expected_debug = format!("{expected:?}");
-    assert_eq!(
-        indexed_debug, expected_debug,
-        "decoded value differs from expected; decoded = {indexed_debug}; expected = {expected_debug}"
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -333,116 +311,37 @@ fn db_request_execute_with_create_table_and_index_roundtrips() {
 //    when present. rename_all does NOT change the u64 mapping.
 // ---------------------------------------------------------------------------
 
-/// DbRequest::TxBegin indices: 0 query_version (default = 0 when absent,
-/// `rename_all = "snake_case"` on the container renames only the TAG
-/// string, never the index), 1 db, 2 repo, 3 isolation (`default` +
-/// `skip_serializing_if` + `deserialize_with` =
-/// `deserialize_optional_field`, ops/batch/req/options/deserialization.rs:4-15,
-/// which is a transparent `Option::<T>::deserialize`).
-///
-/// (a) NEGATIVE: a bare integer as the `isolation` VALUE cannot decode.
-/// DbRequest is internally tagged, so the payload is buffered as serde
-/// `Content` and the enum reaches `ContentDeserializer::deserialize_enum`
-/// (serde-1.0.229/src/private/de.rs:1429-1459), which accepts a STRING or a
-/// single-entry MAP only. Assert the concrete error class only: serde's
-/// generated error is surfaced as `Error::Syntax`.
+/// DbRequest::TxBegin is variant 4; its member indices are 0 query_version
+/// (default = 0 when absent), 1 db, 2 repo, 3 isolation (`default` +
+/// `skip_serializing_if` + `deserialize_with`). `write_nil` for isolation is the
+/// Option's own `None` form.
 #[test]
-fn tx_begin_bare_integer_isolation_value_is_syntax_error() {
-    let mut buf = Vec::new();
-    write_map_len(&mut buf, 4).unwrap();
-    write_str(&mut buf, "op").unwrap(); // tag stays a STRING
-    write_str(&mut buf, "tx_begin").unwrap();
-    write_uint(&mut buf, 1).unwrap(); // 1: db
-    write_str(&mut buf, "app").unwrap();
-    write_uint(&mut buf, 2).unwrap(); // 2: repo
-    write_str(&mut buf, "main").unwrap();
-    write_uint(&mut buf, 3).unwrap(); // 3: isolation
-    write_uint(&mut buf, 2).unwrap(); // bare integer — NOT a legal enum value here
-    let err = rmp_serde::from_slice::<DbRequest>(&buf)
-        .expect_err("a bare integer isolation value must not decode through the buffered enum");
-    // KIND: serde-generated error → Error::Syntax
-    // (rmp-serde-1.3.1/src/decode.rs:82-86 `de::Error::custom`).
-    match &err {
-        rmp_serde::decode::Error::Syntax(_) => {}
-        other => panic!("expected Error::Syntax for the bare integer enum value, got {other:?}"),
+fn tx_begin_integer_keyed_fields_fill_defaults() {
+    for query_version in [None, Some(7_u64)] {
+        let mut buf = Vec::new();
+        write_map_len(&mut buf, 1).unwrap();
+        write_uint(&mut buf, 4).unwrap(); // TxBegin
+        write_map_len(&mut buf, 3 + u32::from(query_version.is_some())).unwrap();
+        if let Some(version) = query_version {
+            write_uint(&mut buf, 0).unwrap(); // 0: query_version
+            write_uint(&mut buf, version).unwrap();
+        }
+        write_uint(&mut buf, 1).unwrap(); // 1: db
+        write_str(&mut buf, "app").unwrap();
+        write_uint(&mut buf, 2).unwrap(); // 2: repo
+        write_str(&mut buf, "main").unwrap();
+        write_uint(&mut buf, 3).unwrap(); // 3: isolation
+        write_nil(&mut buf).unwrap();
+        let expected = DbRequest::TxBegin {
+            // key 0 ABSENT: default_query_version() = 0 fills query_version.
+            query_version: query_version.map_or(0, |version| version as u32),
+            db: "app".to_string(),
+            repo: "main".to_string(),
+            isolation: None,
+        };
+        let decoded: DbRequest = wire_decode(&buf).expect("integer-keyed decode");
+        assert_eq!(format!("{decoded:?}"), format!("{expected:?}"));
     }
-}
-
-/// (b) NIL: `write_nil` for isolation → `Option::None`. Fine — nil is the
-/// Option's own form, the enum is never reached.
-#[test]
-fn tx_begin_integer_keyed_fields_fill_defaults_and_match_named_decode() {
-    // key 0 ABSENT: default_query_version() = 0 fills query_version.
-    let mut buf = Vec::new();
-    write_map_len(&mut buf, 4).unwrap();
-    write_str(&mut buf, "op").unwrap(); // tag stays a STRING
-    write_str(&mut buf, "tx_begin").unwrap(); // snake_case renamed tag
-    write_uint(&mut buf, 1).unwrap(); // 1: db
-    write_str(&mut buf, "app").unwrap();
-    write_uint(&mut buf, 2).unwrap(); // 2: repo
-    write_str(&mut buf, "main").unwrap();
-    write_uint(&mut buf, 3).unwrap(); // 3: isolation
-    write_nil(&mut buf).unwrap(); // isolation: None (skip_serializing_if form)
-    let expected = DbRequest::TxBegin {
-        query_version: 0,
-        db: "app".to_string(),
-        repo: "main".to_string(),
-        isolation: None,
-    };
-    assert_indexed_matches_named_debug(&buf, &expected);
-
-    // key 0 PRESENT as an integer: decoded value wins over the default.
-    let mut buf = Vec::new();
-    write_map_len(&mut buf, 5).unwrap();
-    write_str(&mut buf, "op").unwrap();
-    write_str(&mut buf, "tx_begin").unwrap();
-    write_uint(&mut buf, 0).unwrap(); // 0: query_version
-    write_uint(&mut buf, 7).unwrap();
-    write_uint(&mut buf, 1).unwrap();
-    write_str(&mut buf, "app").unwrap();
-    write_uint(&mut buf, 2).unwrap();
-    write_str(&mut buf, "main").unwrap();
-    write_uint(&mut buf, 3).unwrap();
-    write_nil(&mut buf).unwrap(); // isolation: None
-    let expected = DbRequest::TxBegin {
-        query_version: 7,
-        db: "app".to_string(),
-        repo: "main".to_string(),
-        isolation: None,
-    };
-    assert_indexed_matches_named_debug(&buf, &expected);
-}
-
-/// (c) POSITIVE control for (a): the enum-via-single-entry-map form DOES
-/// decode in the buffered context. serde-1.0.229/src/private/de.rs:1429-1459:
-/// `ContentDeserializer::deserialize_enum` takes a single-entry
-/// `Content::Map` and hands its first pair to `EnumDeserializer` — the key
-/// `Content::U64(2)` becomes the variant identifier (`visit_u64` → variant
-/// index 2 = Pessimistic, snake_case rename_all only affects tag NAMES),
-/// the value `Content::Nil` is the unit-variant payload. rmp-serde hands
-/// the whole field value to serde as one buffered map entry, so this form
-/// survives the internally-tagged buffering that kills the bare integer.
-#[test]
-fn tx_begin_isolation_variant_index_via_map_form_decodes() {
-    let mut buf = Vec::new();
-    write_map_len(&mut buf, 4).unwrap();
-    write_str(&mut buf, "op").unwrap();
-    write_str(&mut buf, "tx_begin").unwrap();
-    write_uint(&mut buf, 1).unwrap(); // 1: db
-    write_str(&mut buf, "app").unwrap();
-    write_uint(&mut buf, 2).unwrap(); // 2: repo
-    write_str(&mut buf, "main").unwrap();
-    write_uint(&mut buf, 3).unwrap(); // 3: isolation
-    write_map_len(&mut buf, 1).unwrap(); // externally-tagged form: {index: payload}
-    write_uint(&mut buf, 2).unwrap(); // IsolationLevel variant index 2 = Pessimistic
-    write_nil(&mut buf).unwrap(); // unit-variant payload
-    let expected = DbRequest::TxBegin {
-        query_version: 0,
-        db: "app".to_string(),
-        repo: "main".to_string(),
-        isolation: Some(IsolationLevel::Pessimistic),
-    };
-    assert_indexed_matches_named_debug(&buf, &expected);
 }
 
 // ---------------------------------------------------------------------------
@@ -577,48 +476,6 @@ fn query_entry_named_insert_payload_is_refused() {
     }))
     .unwrap();
     assert!(rmp_serde::from_slice::<QueryEntry>(&named).is_err());
-}
-
-/// 4c. DbRequest is internally tagged (tag = "op"): the TAG must be the
-/// STRING "op". An integer tag key (0) is buffered, never matches, and
-/// surfaces as a missing-field error for `op`.
-#[test]
-fn db_request_integer_tag_key_is_missing_field_error() {
-    let mut buf = Vec::new();
-    write_map_len(&mut buf, 1).unwrap();
-    write_uint(&mut buf, 0).unwrap(); // integer key 0 instead of "op"
-    write_str(&mut buf, "ping").unwrap();
-    let err = rmp_serde::from_slice::<DbRequest>(&buf)
-        .expect_err("the internally tagged key must be the string \"op\"");
-    // KIND: serde-generated error → Error::Syntax
-    // (rmp-serde-1.3.1/src/decode.rs:82-86 `de::Error::custom`).
-    let message = match &err {
-        rmp_serde::decode::Error::Syntax(message) => message.clone(),
-        other => panic!("expected Error::Syntax for the integer tag key, got {other:?}"),
-    };
-    // TEXT (single mechanism distinguisher): "missing field" proves the
-    // integer tag key was buffered and never matched — NOT a type error on
-    // the tag value.
-    assert!(
-        message.contains("missing field") && message.contains("op"),
-        "expected a missing-field `op` error, got: {message}"
-    );
-}
-
-/// 4c positive control: the STRING tag decodes — minimal Ping case
-/// (DbRequest::Ping is a unit variant, wire/db_message.rs:62-64; internally
-/// tagged tag = "op", value "ping" via rename_all = "snake_case").
-#[test]
-fn db_request_string_tag_ping_decodes() {
-    let mut buf = Vec::new();
-    write_map_len(&mut buf, 1).unwrap();
-    write_str(&mut buf, "op").unwrap();
-    write_str(&mut buf, "ping").unwrap();
-    let decoded: DbRequest = rmp_serde::from_slice(&buf).expect("string tag decodes");
-    assert!(
-        matches!(decoded, DbRequest::Ping),
-        "expected DbRequest::Ping, got {decoded:?}"
-    );
 }
 
 /// 4d. Externally tagged indexed enums: the variant identifier visitor

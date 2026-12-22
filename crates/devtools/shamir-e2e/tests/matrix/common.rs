@@ -329,14 +329,14 @@ pub const NUM_PING: &[u8] = &[0x00];
 /// Numeric `Pong`: `Pong` also owns numeric id 0, so the reply body is
 /// the single byte [0x00]. Recount (1): 1 byte. Recount (2): 1 byte.
 pub const NUM_PONG: &[u8] = &[0x00];
-/// Named `Ping`: `rmp_serde::to_vec_named(&DbRequest::Ping)` — internally
+/// Named `Ping`, as the retired named encoder wrote it: internally
 /// tagged `{"op":"ping"}`: fixmap1(0x81), "op"(0xa2 6f 70), "ping"(0xa4
 /// 70 69 6e 67). Recount (1): 1 + (1+2) + (1+4) = 9 bytes. Recount (2):
 /// map header 1, key `op` = 1 marker + 2 chars = 3, value `ping` = 1
 /// marker + 4 chars = 5; 1 + 3 + 5 = 9. Also confirmed against the
 /// sniff-test sample in `shamir-query-types`.
 pub const NAMED_PING: &[u8] = &[0x81, 0xa2, 0x6f, 0x70, 0xa4, 0x70, 0x69, 0x6e, 0x67];
-/// Named `Pong`: `rmp_serde::to_vec_named(&DbResponse::Pong)` —
+/// Named `Pong`, the retired named reply form:
 /// `{"kind":"pong"}`: fixmap1(0x81), "kind"(0xa4 6b 69 6e 64), "pong"
 /// (0xa4 70 6f 6e 67). Recount (1): 1 + 5 + 5 = 11. Recount (2):
 /// map header 1, key `kind` = 1+4 = 5, value `pong` = 1+4 = 5; 11.
@@ -353,8 +353,8 @@ pub const INVALID_NUMERIC: &[u8] = &[0x81, 0x63, 0xc0];
 /// (1): 1 byte. Recount (2): 1 byte.
 pub const UNCLASSIFIABLE: &[u8] = &[0x80];
 
-/// `rmp_serde::to_vec_named(&DbResponse::Error { code:
-/// "invalid_request", message: "invalid_request" })` — the named error
+/// `DbResponse::Error { code: "invalid_request", message:
+/// "invalid_request" }` in the retired named form — the named error
 /// body every refusal through a classified-named path returns (REST
 /// 400 for an unclassifiable body, native reply for an unclassifiable
 /// body). Shape: fixmap3(0x83), "kind"(0xa4 6b 69 6e 64) "error"(0xa5

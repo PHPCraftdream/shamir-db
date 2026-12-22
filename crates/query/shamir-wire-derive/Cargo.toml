@@ -3,7 +3,7 @@ name = "shamir-wire-derive"
 version = "0.1.0-alpha.1"
 publish = false
 edition = "2021"
-description = "Derive macro for mode-aware tagged wire codecs."
+description = "Derive macro for numeric tagged wire codecs."
 license = "MIT OR Apache-2.0"
 
 [lib]

@@ -13,15 +13,15 @@ fn rust_sources(root: &std::path::Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn mode_guard_is_private_and_constructed_only_in_the_entry_file() {
+fn admission_guard_is_private_and_constructed_only_in_the_entry_file() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut sources = Vec::new();
     rust_sources(&manifest, &mut sources);
     let entry = manifest.join("wire/codec/entry.rs");
-    let guard_identifier = ["WireMode", "Guard"].concat();
+    let guard_identifier = ["NetworkAdmission", "Guard"].concat();
     let install_call = [guard_identifier.as_str(), "::install"].concat();
     let declaration = ["struct ", guard_identifier.as_str()].concat();
-    let install = "fn install()";
+    let install = "fn install(";
     let entry_text = fs::read_to_string(&entry).unwrap();
     assert_private_declaration(&entry_text, &declaration);
     assert_private_declaration(&entry_text, install);

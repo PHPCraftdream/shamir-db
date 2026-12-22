@@ -112,7 +112,6 @@ fn tx_execute_full_body_matches_exact_numeric_bytes_and_refuses_named_bytes() {
         wire_decode::<DbRequest>(&named),
         Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
     ));
-    assert!(rmp_serde::from_slice::<DbRequest>(&numeric).is_err());
 }
 
 #[test]

@@ -6,15 +6,14 @@
 //! The sample table is reproduced from the root-oracle
 //! `wire/codec/tests/derive/converted/roots_side/request_tests.rs` (private
 //! module, hence the local copy). All failures are aggregated into a single
-//! assertion message; every entry-point call is followed by a wire-mode
-//! restoration check.
+//! assertion message.
 
 use super::super::request_decode::{decode_db_request, RequestDecodeError};
 use crate::auth::auth_key::AuthKeyAlgorithm;
 use crate::auth::SecretString;
 use crate::batch::{BatchOp, BatchRequest, IsolationLevel, QueryEntry, VisibilityWait};
 use crate::read::{ReadQuery, ScopeTable, Select};
-use crate::wire::codec::{is_wire_mode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_encode, StrictIdsError};
 use crate::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use crate::wire::preflight::raw_cursor::RawCursorError;
 use crate::wire::preflight::root_sniff::{BodyCodec, RootSniffError};
@@ -425,10 +424,6 @@ fn decode_db_request_parity_all_23_variants_named_and_numeric() {
                 }
             }
         }
-
-        if is_wire_mode() {
-            failures.push(format!("[{name}/mode-leak] wire mode left installed"));
-        }
     }
 
     // Explicit named rejection control. Numeric parity never asks named serde
@@ -464,11 +459,6 @@ fn decode_db_request_does_not_retry_under_the_other_codec() {
             "numeric malformed payload: expected NumericDecode(InvalidIdentifier), got {other:?}"
         )),
     }
-    if is_wire_mode() {
-        failures.push(
-            "no-retry: wire mode left installed after numeric malformed payload decode".to_string(),
-        );
-    }
 
     // Named-classified body: the named grammar is retired, so the body is
     // refused before any parsing with a fixed generic diagnostic — never a
@@ -484,12 +474,6 @@ fn decode_db_request_does_not_retry_under_the_other_codec() {
             "named body: expected NamedDecode refusal, got {other:?}"
         )),
     }
-    if is_wire_mode() {
-        failures.push(
-            "no-retry: wire mode left installed after named malformed op payload decode"
-                .to_string(),
-        );
-    }
 
     assert!(
         failures.is_empty(),
@@ -501,7 +485,7 @@ fn decode_db_request_does_not_retry_under_the_other_codec() {
 /// The token request ids 13-16 are permanent tombstones: historical numeric
 /// frames — both the bare `[id]` unit form and the `{id: nil}` map form — are
 /// refused with `RequestDecodeError::NumericDecode(StrictIdsError::
-/// InvalidIdentifier)` (wire mode restored after every attempt).
+/// InvalidIdentifier)`.
 #[test]
 fn decode_db_request_refuses_historical_numeric_token_request_frames() {
     for id in 13u8..=16 {
@@ -516,7 +500,6 @@ fn decode_db_request_refuses_historical_numeric_token_request_frames() {
                 ),
                 "historical request id {id} frame {bytes:02x?} must be NumericDecode(InvalidIdentifier)"
             );
-            assert!(!is_wire_mode(), "wire mode left installed after refusal");
         }
     }
 }
@@ -537,9 +520,6 @@ fn expect_error(
             "{name} {bytes:02x?}: expected {expected:?}, got {error:?}"
         )),
         Ok(_) => failures.push(format!("{name} {bytes:02x?}: unexpectedly decoded")),
-    }
-    if is_wire_mode() {
-        failures.push(format!("{name}: wire mode left installed"));
     }
 }
 
@@ -589,9 +569,6 @@ fn expect_numeric_decode_class(
             expected_class.label()
         )),
         Ok(_) => failures.push(format!("{name} {bytes:02x?}: unexpectedly decoded")),
-    }
-    if is_wire_mode() {
-        failures.push(format!("{name}: wire mode left installed"));
     }
 }
 
@@ -772,9 +749,6 @@ fn numeric_alias_cap_exceeded_before_strict_decode() {
             "numeric over-cap Execute: expected NumericCaps(AliasCapExceeded(Queries)), got {other:?}"
         )),
     }
-    if is_wire_mode() {
-        failures.push("numeric over-cap: wire mode left installed".to_string());
-    }
 
     assert!(
         failures.is_empty(),
@@ -797,7 +771,6 @@ fn named_alias_cap_exceeded_preflight_before_typed_decode() {
     }
     over_cap.push(0xa0);
     assert!(decode_db_request(&over_cap).is_err());
-    assert!(!is_wire_mode(), "named over-cap: wire mode left installed");
 }
 
 #[test]
@@ -815,9 +788,6 @@ fn numeric_depth_exceeded_before_typed_construction() {
         other => failures.push(format!(
             "numeric depth bomb: expected NumericDepth(DepthExceeded), got {other:?}"
         )),
-    }
-    if is_wire_mode() {
-        failures.push("numeric depth bomb: wire mode left installed".to_string());
     }
 
     assert!(
