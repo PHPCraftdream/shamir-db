@@ -122,8 +122,8 @@ impl ReadCacheBudget {
         }
 
         let target = self.max_bytes() - self.max_bytes() / 10;
-        // The longest idle first.
-        members.sort_by_key(|state| state.last_read());
+        // The longest idle first; cached, because reads move the key meanwhile.
+        members.sort_by_cached_key(|state| state.last_read());
         let mut busy = Vec::new();
         for state in members {
             if self.held_bytes() <= target {

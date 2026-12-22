@@ -421,13 +421,11 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
     // durable `started` event would strand the journal in doubt. §5.2:
     // authorization of every underlying DDL target through the normal access
     // path — the migration-level `Manage` never replaces the DDL checks.
-    // What a refused run of this ordinal already applied is not run again; a
-    // resume reads that from its own journal.
-    let carried: &[Option<String>] = if resume {
-        &[]
-    } else {
-        on_heap(|| carried_operations(executor, &history, expected_ordinal, &body.operations)).await
-    };
+    // What a refused run of this ordinal already applied is not run again. A
+    // resume needs it too: its own journal may end before the last of them.
+    let carried =
+        on_heap(|| carried_operations(executor, &history, expected_ordinal, &body.operations))
+            .await;
     let last_intent = if resume {
         history
             .current_run()
@@ -500,7 +498,8 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         .filter_map(|event| event.operation_index)
         .map(|index| index as usize + 1)
         .max()
-        .unwrap_or(carried.len());
+        .unwrap_or(0)
+        .max(carried.len());
     let pending = body.operations.get(completed..).unwrap_or_default();
     on_heap(|| authorize_schema_rule_operations(executor, pending)).await?;
     with_journaled_rules(
@@ -563,11 +562,13 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         // foreign binding holder of its distinct rename sources under this
         // replication-control scope, before the fence's first journal write;
         // the guard is released with the run (`FencedRun::rename`).
-        let rename_migration = if body.operations[carried.len()..]
+        // A resume may still have to finish a rename it was interrupted in.
+        let unproven = if resume { 0 } else { carried.len() };
+        let rename_migration = if body.operations[unproven..]
             .iter()
             .any(|operation| matches!(operation, SchemaMigrationOp::RenameValidator(_)))
         {
-            let sources: Vec<String> = body.operations[carried.len()..]
+            let sources: Vec<String> = body.operations[unproven..]
                 .iter()
                 .filter_map(|operation| match operation {
                     SchemaMigrationOp::RenameValidator(op) => Some(op.rename_validator.clone()),
