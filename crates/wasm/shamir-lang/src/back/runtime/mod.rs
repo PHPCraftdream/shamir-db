@@ -22,7 +22,8 @@ pub(crate) use codec::{
 pub(crate) use error::emit_error_raiser;
 pub use error::RuntimeError;
 pub(crate) use list::{
-    emit_list_join, emit_list_reverse, emit_list_set, emit_list_slice, emit_sort, SortKey,
+    emit_filter, emit_fold, emit_list_join, emit_list_push, emit_list_reverse, emit_list_set,
+    emit_list_slice, emit_map, emit_sort, SortKey,
 };
 pub(crate) use mem::alloc::emit_allocator;
 pub(crate) use mem::cell::{Cell, CellTag};

@@ -28,6 +28,14 @@ pub enum BinaryOp {
     Or,
 }
 
+/// One lambda parameter; its type comes from the builtin that takes the
+/// lambda.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LambdaParameter {
+    pub name: String,
+    pub span: Span,
+}
+
 /// Expression node structure. All child references are flat arena IDs.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {
@@ -76,6 +84,12 @@ pub enum ExprKind {
     Index {
         target: ExprId,
         index: ExprId,
+    },
+    /// `|a, b| body`; valid only as a direct argument of `map`, `filter`,
+    /// `fold` and `sort_by`.
+    Lambda {
+        parameters: Vec<LambdaParameter>,
+        body: ExprId,
     },
 }
 

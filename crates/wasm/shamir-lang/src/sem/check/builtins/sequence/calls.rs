@@ -112,7 +112,7 @@ pub(in crate::sem::check::builtins) fn check_sequence_call(
 }
 
 /// The list type an expected result asks for, if it asks for one.
-fn list_of(c: &Checker, expected: Option<TypeId>) -> Option<TypeId> {
+pub(super) fn list_of(c: &Checker, expected: Option<TypeId>) -> Option<TypeId> {
     let expected = expected?;
     let list = c.types.underlying_optional(expected).unwrap_or(expected);
     matches!(c.types.data(list), Some(TypeData::List(_))).then_some(list)

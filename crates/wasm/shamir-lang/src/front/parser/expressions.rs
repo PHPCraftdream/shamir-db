@@ -1,7 +1,7 @@
 use crate::api::Diagnostic;
 use crate::front::{IntegerLiteral, Keyword, Operator, Punctuation, TokenKind};
 
-use super::super::ast::{BinaryOp, Expr, ExprId, ExprKind, UnaryOp, ValueField};
+use super::super::ast::{BinaryOp, Expr, ExprId, ExprKind, LambdaParameter, UnaryOp, ValueField};
 use super::parse::{join_span, Parser};
 
 /// Parses one expression with conditional as the lowest precedence form.
@@ -345,6 +345,7 @@ fn parse_primary(parser: &mut Parser<'_>, allow_min_candidate: bool) -> Result<E
         });
     }
     match parser.current().map(|token| &token.kind) {
+        Some(TokenKind::Operator(Operator::Pipe | Operator::OrOr)) => parse_lambda(parser, span),
         Some(TokenKind::Punctuation(Punctuation::LeftParen)) => {
             parser.reserve_expr(span)?;
             parser.advance()?;
@@ -367,6 +368,45 @@ fn parse_primary(parser: &mut Parser<'_>, allow_min_candidate: bool) -> Result<E
         Some(TokenKind::Punctuation(Punctuation::LeftBrace)) => parse_record(parser, span),
         _ => Err(parser.syntax("expected an expression")),
     }
+}
+
+/// `|a, b| body`; `||` is the empty parameter list. In operator position both
+/// tokens keep their meaning, so this is only reached where a value starts.
+fn parse_lambda(parser: &mut Parser<'_>, start: crate::api::Span) -> Result<ExprId, Diagnostic> {
+    parser.reserve_expr(start)?;
+    let mut parameters = Vec::new();
+    if !parser.take_operator(Operator::OrOr)? {
+        parser.expect_operator(Operator::Pipe, "'|'")?;
+        if !parser.take_operator(Operator::Pipe)? {
+            loop {
+                if parameters.len() >= parser.limits.max_parameters {
+                    return Err(parser.bound_error(
+                        "lambda parameter count",
+                        parser.limits.max_parameters,
+                        parser.current_span(),
+                    ));
+                }
+                parser.reserve_parameter(parser.current_span())?;
+                let (name, span) = parser.identifier()?;
+                parameters.push(LambdaParameter { name, span });
+                if !parser.take_punctuation(Punctuation::Comma)? {
+                    parser.expect_operator(Operator::Pipe, "'|'")?;
+                    break;
+                }
+            }
+        }
+    }
+    parser.enter(start)?;
+    let body = parse_expression(parser);
+    parser.leave();
+    let body = body?;
+    let span = join_span(start, expr_span(parser, body));
+    let depth = child_depth(parser, &[body]).saturating_add(1);
+    parser.add_reserved_expr(Expr {
+        kind: ExprKind::Lambda { parameters, body },
+        span,
+        depth,
+    })
 }
 
 /// The folder of a `folder::name` form at the cursor; `null` is a keyword

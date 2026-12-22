@@ -58,12 +58,21 @@ const LISTS: &str = r#"@entry scalar s(x: [i64], w: [string], i: i32) -> [string
     return keys(r) + push(w, reverse("ab"));
 }"#;
 
-const CORPUS: [&str; 7] = [
-    SCALAR, VALIDATOR, PROCEDURE, BUILDER, LITERALS, STRINGS, LISTS,
+const LAMBDAS: &str = r#"@entry scalar s(x: [i64], w: [string], i: i32) -> [string] {
+    let a: [i64] = [];
+    for (n in x) { a = push(a, n); }
+    const k = to_i64(i);
+    let b = sort_by(filter(map(a, |v| v + k), |v| v > 0 || v < k), |l, r| l < r ? -1 : 1);
+    let t = fold(b, "", |acc, v| fold(w, acc, |a, s| a + s));
+    return push(map(w, |s| s + t), t);
+}"#;
+
+const CORPUS: [&str; 8] = [
+    SCALAR, VALIDATOR, PROCEDURE, BUILDER, LITERALS, STRINGS, LISTS, LAMBDAS,
 ];
 
 /// Fragments that steer mutations toward the grammar's sharp edges.
-const SPLICES: [&str; 36] = [
+const SPLICES: [&str; 40] = [
     "{",
     "}",
     "(",
@@ -100,6 +109,10 @@ const SPLICES: [&str; 36] = [
     "[0]",
     "::",
     "slice(",
+    "|",
+    "|a|",
+    "map(",
+    "fold(",
 ];
 
 /// xorshift64*: a fixed seed gives the same mutation sequence on every run.

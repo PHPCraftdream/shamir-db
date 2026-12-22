@@ -1,6 +1,6 @@
 use wasm_encoder::{Function, Instruction, ValType};
 
-use super::region::{alloc_region, elements, finish_list, AUX, CELL_SHIFT};
+use super::super::region::{alloc_region, elements, finish_list, AUX, CELL_SHIFT};
 use crate::back::runtime::mem::copy::emit_copy;
 
 /// `(left list, right list) -> cell`: the elements of both. Its size is bounded

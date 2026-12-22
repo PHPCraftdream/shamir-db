@@ -5,10 +5,12 @@ use crate::front::{BinaryOp, ExprId, ExprKind, UnaryOp};
 use crate::sem::{BuiltinId, ResolvedTarget, TypeData, TypeId};
 
 use super::ctx::LowerCtx;
-use super::expressions::list::{is_sequence_builtin, lower_sequence_builtin};
 use super::expressions::record::lower_record;
 use super::expressions::scalar::lower_scalar_call;
-use super::expressions::text::{lower_char_at, lower_concat};
+use super::expressions::sequence::{
+    is_combinator, is_sequence_builtin, lower_char_at, lower_combinator, lower_concat,
+    lower_sequence_builtin,
+};
 use super::stmt::{lower_conditional, opens_blocks, reload, short_circuit, spill};
 use super::types::{convert, eq_shape_for, is_scalar, to_slot, value_kind};
 
@@ -65,6 +67,7 @@ pub(crate) fn lower_expr(ctx: &mut LowerCtx, id: ExprId) -> Result<InstId, IrErr
         }
         ExprKind::Index { target, index } => lower_index(ctx, *target, *index, span),
         ExprKind::Qualified { .. } => Err(IrError::Internal("lower: builtin name is not a value")),
+        ExprKind::Lambda { .. } => Err(IrError::Internal("lower: a lambda is not a value")),
     }
 }
 
@@ -75,6 +78,7 @@ fn lower_identifier(
 ) -> Result<InstId, IrError> {
     match ctx.typed.resolved.get(id.0 as usize).copied().flatten() {
         Some(ResolvedTarget::Parameter(slot)) | Some(ResolvedTarget::Local(slot)) => {
+            let slot = ctx.local_slot(slot);
             ctx.builder.append(InstKind::LocalGet(slot), span)
         }
         // Bare function/builtin names are only legal as call targets.
@@ -689,6 +693,9 @@ fn lower_builtin(
     arguments: &[ExprId],
     span: crate::api::Span,
 ) -> Result<InstId, IrError> {
+    if is_combinator(builtin) {
+        return lower_combinator(ctx, builtin, arguments, span);
+    }
     if is_sequence_builtin(builtin) {
         return lower_sequence_builtin(ctx, builtin, arguments, span);
     }

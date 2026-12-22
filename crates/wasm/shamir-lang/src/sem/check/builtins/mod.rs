@@ -13,4 +13,4 @@ pub(in crate::sem::check) use scalar::{check_scalar_call, reject_scalar_value, r
 pub use scalar::{
     ScalarLedgerGroup, ScalarSignature, ScalarStatus, ScalarType, SCALAR_LEDGER, SCALAR_SIGNATURES,
 };
-pub(in crate::sem::check) use sequence::{check_concat, concatenates, element_type};
+pub(in crate::sem::check) use sequence::{check_concat, concatenates, element_type, reject_lambda};

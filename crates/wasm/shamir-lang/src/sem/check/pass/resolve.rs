@@ -1,11 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::front::{ExprId, ExprKind, FunctionId, StatementId, StatementKind};
+use crate::api::Span;
+use crate::front::{ExprId, ExprKind, FunctionId, LambdaParameter, StatementId, StatementKind};
 use crate::sem::effects::builtin_by_name;
-use crate::sem::tables::{Callee, ResolvedCall, ResolvedTarget};
+use crate::sem::tables::{Callee, LambdaInfo, ResolvedCall, ResolvedTarget};
 
 use super::super::builtins;
 use super::entry::{expr_span, report, CallEdge, Checker};
+
+/// Deepest lambda nesting: each level adds two frames to the guest stack.
+const MAX_LAMBDA_NESTING: usize = 8;
 
 /// Resolves every name, call target and binding slot for all functions.
 pub(in crate::sem::check) fn resolve_module(c: &mut Checker) {
@@ -30,9 +34,13 @@ pub(in crate::sem::check) fn resolve_module(c: &mut Checker) {
             next_slot: param_count,
             scopes: vec![BTreeMap::new()],
             locals_capped: false,
+            lambdas: Vec::new(),
+            assigned: BTreeSet::new(),
+            captured: Vec::new(),
         };
         resolver.register_parameters(c);
         resolver.walk_statement(c, func.body, 0);
+        resolver.reject_reassigned_captures(c);
     }
 }
 
@@ -43,6 +51,18 @@ struct FnResolver {
     next_slot: u32,
     scopes: Vec<BTreeMap<String, u32>>,
     locals_capped: bool,
+    /// Lambdas being resolved, outermost first.
+    lambdas: Vec<LambdaScope>,
+    /// Locals that some statement assigns again.
+    assigned: BTreeSet<u32>,
+    /// Every read of a captured slot: the slot and the reading expression.
+    captured: Vec<(u32, ExprId)>,
+}
+
+/// The lambda being resolved: slots from `first_slot` on are its own.
+struct LambdaScope {
+    first_slot: u32,
+    captures: Vec<u32>,
 }
 
 impl FnResolver {
@@ -114,6 +134,11 @@ impl FnResolver {
             }
             StatementKind::Assign { target, value } => {
                 self.resolve_expression(c, target, depth);
+                if let Some(Some(ResolvedTarget::Local(slot))) =
+                    c.resolved.get(target.0 as usize).copied()
+                {
+                    self.assigned.insert(slot);
+                }
                 self.resolve_expression(c, value, depth);
             }
             StatementKind::If {
@@ -160,14 +185,24 @@ impl FnResolver {
 
     /// Declares one binding in the current scope; reports duplicates.
     fn declare_local(&mut self, c: &mut Checker, stmt: StatementId, name: String, mutable: bool) {
-        if builtin_by_name(&name).is_some() {
-            let span = c
-                .module
-                .statement(stmt)
-                .map(|stmt| stmt.span)
-                .unwrap_or(c.module.span);
-            report(c, "N002", format!("local name {name} is reserved"), span);
+        let span = c
+            .module
+            .statement(stmt)
+            .map(|stmt| stmt.span)
+            .unwrap_or(c.module.span);
+        let Some(slot) = self.bind(c, name, span, mutable) else {
             return;
+        };
+        if let Some(slot_entry) = c.binding_slots.get_mut(stmt.0 as usize) {
+            *slot_entry = Some(slot);
+        }
+    }
+
+    /// Binds `name` to the next slot of the function, in the current scope.
+    fn bind(&mut self, c: &mut Checker, name: String, span: Span, mutable: bool) -> Option<u32> {
+        if builtin_by_name(&name).is_some() {
+            report(c, "N002", format!("local name {name} is reserved"), span);
+            return None;
         }
         let duplicate = self
             .scopes
@@ -175,13 +210,8 @@ impl FnResolver {
             .map(|scope| scope.contains_key(&name))
             .unwrap_or(true);
         if duplicate {
-            let span = c
-                .module
-                .statement(stmt)
-                .map(|stmt| stmt.span)
-                .unwrap_or(c.module.span);
             report(c, "N002", format!("duplicate local {name}"), span);
-            return;
+            return None;
         }
         let locals_after = self
             .next_slot
@@ -201,11 +231,79 @@ impl FnResolver {
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, slot);
         }
-        if let Some(slot_entry) = c.binding_slots.get_mut(stmt.0 as usize) {
-            *slot_entry = Some(slot);
-        }
         if let Some(mutability) = c.slot_mutability.get_mut(self.fid.0 as usize) {
             mutability.push(mutable);
+        }
+        Some(slot)
+    }
+
+    /// Resolves a lambda body in a scope of its parameters and records the
+    /// parameter slots and the slots it captures.
+    fn resolve_lambda(
+        &mut self,
+        c: &mut Checker,
+        id: ExprId,
+        parameters: &[LambdaParameter],
+        body: ExprId,
+        depth: u32,
+    ) {
+        if self.lambdas.len() >= MAX_LAMBDA_NESTING {
+            let span = expr_span(c, id);
+            let message = format!("lambda nesting exceeds the limit ({MAX_LAMBDA_NESTING})");
+            report(c, "B001", message, span);
+            return;
+        }
+        self.scopes.push(BTreeMap::new());
+        self.lambdas.push(LambdaScope {
+            first_slot: self.next_slot,
+            captures: Vec::new(),
+        });
+        let slots = parameters
+            .iter()
+            .filter_map(|parameter| self.bind(c, parameter.name.clone(), parameter.span, false))
+            .collect();
+        self.resolve_expression(c, body, depth.saturating_add(1));
+        self.scopes.pop();
+        let Some(scope) = self.lambdas.pop() else {
+            return;
+        };
+        if let Some(entry) = c.lambdas.get_mut(id.0 as usize) {
+            *entry = Some(LambdaInfo {
+                parameters: slots,
+                captures: scope.captures,
+            });
+        }
+    }
+
+    /// Records a read of `slot` by every enclosing lambda that declares it not.
+    fn capture(&mut self, slot: u32, site: ExprId) {
+        let mut captured = false;
+        for lambda in &mut self.lambdas {
+            if slot < lambda.first_slot {
+                captured = true;
+                if !lambda.captures.contains(&slot) {
+                    lambda.captures.push(slot);
+                }
+            }
+        }
+        if captured {
+            self.captured.push((slot, site));
+        }
+    }
+
+    /// A captured value never changes: reading a local that is assigned again
+    /// from a lambda is `T001`.
+    fn reject_reassigned_captures(&self, c: &mut Checker) {
+        for &(slot, site) in &self.captured {
+            if self.assigned.contains(&slot) {
+                let span = expr_span(c, site);
+                report(
+                    c,
+                    "T001",
+                    "a lambda cannot capture a local that is assigned again".to_string(),
+                    span,
+                );
+            }
         }
     }
 
@@ -233,6 +331,9 @@ impl FnResolver {
             ExprKind::Identifier(name) => {
                 let target = self.resolve_identifier(c, id, &name);
                 self.store_resolved(c, id, target);
+            }
+            ExprKind::Lambda { parameters, body } => {
+                self.resolve_lambda(c, id, &parameters, body, depth)
             }
             ExprKind::Integer { .. }
             | ExprKind::Float(_)
@@ -293,14 +394,18 @@ impl FnResolver {
 
     /// Resolves a bare name to a parameter, local, function or builtin.
     fn resolve_identifier(&mut self, c: &mut Checker, id: ExprId, name: &str) -> ResolvedTarget {
-        for scope in self.scopes.iter().rev() {
-            if let Some(&slot) = scope.get(name) {
-                return if slot < self.param_count {
-                    ResolvedTarget::Parameter(slot)
-                } else {
-                    ResolvedTarget::Local(slot)
-                };
-            }
+        let bound = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).copied());
+        if let Some(slot) = bound {
+            self.capture(slot, id);
+            return if slot < self.param_count {
+                ResolvedTarget::Parameter(slot)
+            } else {
+                ResolvedTarget::Local(slot)
+            };
         }
         if let Some(&fid) = c.by_name.get(name) {
             return ResolvedTarget::Function(fid);
@@ -354,6 +459,7 @@ impl FnResolver {
                 | ExprKind::Call { .. }
                 | ExprKind::Field { .. }
                 | ExprKind::Index { .. }
+                | ExprKind::Lambda { .. }
                 | ExprKind::Qualified { .. } => None,
             },
             None => None,
@@ -390,6 +496,9 @@ impl FnResolver {
     }
 
     fn record_edge(&mut self, c: &mut Checker, callee: FunctionId, site: ExprId) {
+        if !self.lambdas.is_empty() {
+            c.lambda_calls.push((callee, site));
+        }
         c.edges.push(CallEdge {
             caller: self.fid,
             callee,

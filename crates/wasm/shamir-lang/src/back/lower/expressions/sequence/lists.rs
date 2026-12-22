@@ -6,10 +6,10 @@ use crate::back::ir::{cell_tag, GuestOp, InstId, InstKind, IrError, ValueKind};
 use crate::front::ExprId;
 use crate::sem::{BuiltinId, TypeData};
 
-use super::super::ctx::LowerCtx;
-use super::super::expr::lower_expr;
-use super::super::stmt::{reload, spill};
-use super::super::types::to_slot;
+use super::super::super::ctx::LowerCtx;
+use super::super::super::expr::lower_expr;
+use super::super::super::stmt::{reload, spill};
+use super::super::super::types::to_slot;
 
 /// True iff `lower_sequence_builtin` lowers `builtin`.
 pub(in crate::back::lower) fn is_sequence_builtin(builtin: BuiltinId) -> bool {
@@ -61,16 +61,7 @@ pub(in crate::back::lower) fn lower_sequence_builtin(
         args.push(reload(ctx, slot, span)?);
     }
     let op = match (builtin, data) {
-        (BuiltinId::Push, TypeData::List(_)) => {
-            // `push` joins the list with the one-element list of the value
-            let element = args
-                .pop()
-                .ok_or(IrError::Internal("lower: builtin arity mismatch"))?;
-            let tail = build_list(ctx, &[element], span)?;
-            // the list was reloaded before the tail was built; same block
-            args.push(tail);
-            GuestOp::ListJoin
-        }
+        (BuiltinId::Push, TypeData::List(_)) => GuestOp::ListPush,
         (BuiltinId::SetAt, TypeData::List(_)) => GuestOp::ListSet,
         (BuiltinId::Slice, TypeData::String) => GuestOp::Slice,
         (BuiltinId::Slice, TypeData::List(_)) => GuestOp::ListSlice,

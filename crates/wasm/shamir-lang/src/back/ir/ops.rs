@@ -108,6 +108,38 @@ pub enum GuestOp {
     SortFloat,
     /// `(list)` of string cells, in UTF-8 byte order.
     SortText,
+    /// `(list, element cell)`: the list with one more element, written into
+    /// spare capacity when this value is its longest user.
+    ListPush,
+    /// `(list, captures)`: the lambda applied to every element.
+    Map {
+        lambda: u32,
+        element: ValueShape,
+        result: ValueShape,
+    },
+    /// `(list, captures)`: the elements the lambda keeps.
+    Filter { lambda: u32, element: ValueShape },
+    /// `(list, initial cell, captures)`: the result cell of the fold; with
+    /// `ValueShape::Cell` the accumulator itself.
+    Fold {
+        lambda: u32,
+        element: ValueShape,
+        acc: ValueShape,
+    },
+    /// `(list, captures)`: sorted by a comparator lambda.
+    SortBy { lambda: u32, element: ValueShape },
+}
+
+/// How a value sits in a 16-byte cell and which wasm value a lambda takes or
+/// returns for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ValueShape {
+    I32,
+    I64,
+    Bool,
+    F64,
+    /// An aggregate or optional value: the lambda sees the cell pointer.
+    Cell,
 }
 
 impl GuestOp {
@@ -120,8 +152,25 @@ impl GuestOp {
             | GuestOp::SortInt
             | GuestOp::SortFloat
             | GuestOp::SortText => 1,
-            GuestOp::Concat | GuestOp::CharAt | GuestOp::ListJoin => 2,
-            GuestOp::Slice | GuestOp::ListSlice | GuestOp::ListSet => 3,
+            GuestOp::Concat
+            | GuestOp::CharAt
+            | GuestOp::ListJoin
+            | GuestOp::ListPush
+            | GuestOp::Map { .. }
+            | GuestOp::Filter { .. }
+            | GuestOp::SortBy { .. } => 2,
+            GuestOp::Slice | GuestOp::ListSlice | GuestOp::ListSet | GuestOp::Fold { .. } => 3,
+        }
+    }
+
+    /// The IR function index of the lambda the helper calls, if it calls one.
+    pub fn lambda(self) -> Option<u32> {
+        match self {
+            GuestOp::Map { lambda, .. }
+            | GuestOp::Filter { lambda, .. }
+            | GuestOp::Fold { lambda, .. }
+            | GuestOp::SortBy { lambda, .. } => Some(lambda),
+            _ => None,
         }
     }
 
@@ -129,7 +178,11 @@ impl GuestOp {
     pub fn checks_size(self) -> bool {
         matches!(
             self,
-            GuestOp::Concat | GuestOp::SortInt | GuestOp::SortFloat | GuestOp::SortText
+            GuestOp::Concat
+                | GuestOp::SortInt
+                | GuestOp::SortFloat
+                | GuestOp::SortText
+                | GuestOp::SortBy { .. }
         )
     }
 }

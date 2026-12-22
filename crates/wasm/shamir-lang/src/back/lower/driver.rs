@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::api::CompileLimits;
 use crate::back::ir::{
@@ -6,10 +6,11 @@ use crate::back::ir::{
 };
 use crate::front::budget::CompileBudget;
 use crate::front::EntryKind;
-use crate::front::Module;
+use crate::front::{FunctionId, Module};
 use crate::sem::{TypeData, TypedFunction, TypedModule};
 
 use super::ctx::LowerCtx;
+use super::expressions::sequence::lower_lambda;
 use super::stmt::lower_stmt;
 use super::types::{node_for, value_kind};
 
@@ -56,12 +57,23 @@ pub(crate) fn lower(
         error_cap_cell: None,
         type_nodes: Vec::new(),
         batch_statics: None,
+        source: FunctionId(0),
+        slot_map: BTreeMap::new(),
+        pending_lambdas: VecDeque::new(),
+        next_lambda: u32::try_from(typed.call_order.len())
+            .map_err(|_| IrError::Internal("lower: function index overflow"))?,
+        lambda_recursive: Vec::new(),
     };
     for fid in &typed.call_order {
         let function = typed
             .function(*fid)
             .ok_or(IrError::Internal("lower: missing typed function"))?;
+        ctx.source = *fid;
         lower_function(&mut ctx, function)?;
+    }
+    // lambdas follow the source functions; a nested one joins the queue
+    while let Some(pending) = ctx.pending_lambdas.pop_front() {
+        lower_lambda(&mut ctx, pending)?;
     }
     let mut ir = ctx.builder.finish()?;
     // Validator entries share the scalar emission path; the wrapper selects
@@ -77,6 +89,7 @@ pub(crate) fn lower(
                 .copied()
                 .unwrap_or(false)
         })
+        .chain(ctx.lambda_recursive.iter().copied())
         .collect();
     check_recursive_frames(&ir, typed, limits)?;
     for (index, function) in ir.functions.iter_mut().enumerate() {

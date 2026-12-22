@@ -1,6 +1,8 @@
 use wasm_encoder::{BlockType, Function, Instruction, ValType};
 
-use super::region::{alloc_region, copy_cell, element, elements, finish_list, AUX, CELL_SHIFT};
+use super::super::region::{
+    alloc_region, copy_cell, element, elements, finish_list, AUX, CELL_SHIFT,
+};
 use crate::back::runtime::error::emit_raise;
 use crate::back::runtime::mem::copy::emit_copy;
 

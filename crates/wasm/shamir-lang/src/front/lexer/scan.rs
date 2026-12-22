@@ -789,6 +789,7 @@ impl Scanner<'_> {
                 Some(b'/') => (TokenKind::Operator(Operator::Slash), 1),
                 Some(b'%') => (TokenKind::Operator(Operator::Percent), 1),
                 Some(b'!') => (TokenKind::Operator(Operator::Bang), 1),
+                Some(b'|') => (TokenKind::Operator(Operator::Pipe), 1),
                 Some(b'<') => (TokenKind::Operator(Operator::Less), 1),
                 Some(b'>') => (TokenKind::Operator(Operator::Greater), 1),
                 Some(b'(') => (TokenKind::Punctuation(Punctuation::LeftParen), 1),
