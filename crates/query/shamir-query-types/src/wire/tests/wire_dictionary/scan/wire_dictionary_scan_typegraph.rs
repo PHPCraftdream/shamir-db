@@ -88,10 +88,6 @@ pub(in crate::wire::tests::wire_dictionary) fn source_impl_kind_at(
 pub(in crate::wire::tests::wire_dictionary) enum SourceImplKind {
     PlainDerived,
     WireCodecDerived,
-    /// The numeric half is derived and the named half is a hand-written module: the named keys
-    /// of the snapshot are not the variant names, so the generic name comparison does not apply
-    /// and the type keeps its explicit oracle (for `BatchOp`, the pinned `ops` array).
-    WireCodecNamedWith,
     HandWritten,
     /// `#[derive(Serialize)]` only (no `derive(Deserialize)`), a hand-written
     /// `impl Deserialize` for the type, no `impl Serialize`, no `WireCodec`,
@@ -112,7 +108,6 @@ impl SourceImplKind {
         match self {
             Self::PlainDerived => "plain-derived",
             Self::WireCodecDerived => "WireCodec-derived",
-            Self::WireCodecNamedWith => "WireCodec named_with",
             Self::HandWritten => "hand-written",
             Self::DerivedSerializeManualDeserialize => "derived-serialize/manual-deserialize",
             Self::Mixed => "mixed/incomplete",
@@ -144,7 +139,6 @@ struct SourceImplFinder<'a> {
     derive_serialize: bool,
     derive_deserialize: bool,
     derive_wire_codec: bool,
-    wire_codec_named_with: bool,
     remote_value: Option<String>,
     impl_serialize: bool,
     impl_deserialize: bool,
@@ -157,12 +151,11 @@ impl SourceImplFinder<'_> {
         if has_derive && has_impl {
             // Exactly this shape, checked BEFORE the generic Mixed branch:
             // derive(Serialize) only, a hand-written Deserialize impl, no
-            // Serialize impl, no WireCodec (derive or named_with), and no
+            // Serialize impl, no WireCodec derive, and no
             // serde(remote). Every other derive+impl combination stays Mixed.
             if self.derive_serialize
                 && !self.derive_deserialize
                 && !self.derive_wire_codec
-                && !self.wire_codec_named_with
                 && self.remote_value.is_none()
                 && self.impl_deserialize
                 && !self.impl_serialize
@@ -172,12 +165,9 @@ impl SourceImplFinder<'_> {
             }
             return SourceImplKind::Mixed;
         }
+        // Retired named-form attributes on such a type are CHECK 1 mismatches.
         if self.derive_wire_codec {
-            return match self.remote_value.as_deref() {
-                Some("Self") if !self.wire_codec_named_with => SourceImplKind::WireCodecDerived,
-                None if self.wire_codec_named_with => SourceImplKind::WireCodecNamedWith,
-                _ => SourceImplKind::Mixed,
-            };
+            return SourceImplKind::WireCodecDerived;
         }
         if self.derive_serialize && self.derive_deserialize {
             return if self.remote_value.is_none() {
@@ -221,18 +211,6 @@ impl SourceImplFinder<'_> {
             );
             if let Ok(paths) = parsed {
                 self.inspect_derive_paths(&paths);
-            }
-        } else if list.path.is_ident("wire_codec") {
-            let parsed = list.parse_args_with(
-                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-            );
-            if let Ok(metas) = parsed {
-                self.wire_codec_named_with |= metas.iter().any(|meta| {
-                    matches!(meta, syn::Meta::NameValue(value)
-                        if value.path.is_ident("named_with")
-                            && matches!(&value.value, syn::Expr::Lit(expr)
-                                if matches!(&expr.lit, syn::Lit::Str(_))))
-                });
             }
         } else if list.path.is_ident("serde") {
             let parsed = list.parse_args_with(

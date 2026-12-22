@@ -2,7 +2,7 @@
 //! 0-6; the `skip_serializing_if` optionals keep ids 5 and 6 when absent).
 
 use crate::admin::types::migration_ops::{ExportFailure, ExportPhase, ExportStatusReceipt};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 // Ids 0-4 present, ids 5 and 6 skipped (None): map len 5.
 const ABSENT_NUMERIC: &[u8] = &[
@@ -83,7 +83,6 @@ fn export_status_receipt_skipped_optionals_keep_ids_five_and_six() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -97,7 +96,6 @@ fn export_status_receipt_nil_optionals_decode_to_none_on_ids_five_and_six() {
         wire_decode::<ExportStatusReceipt>(&nil_optionals).unwrap(),
         absent()
     );
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -115,25 +113,20 @@ fn export_status_receipt_strict_decoder_rejects_bad_keys_and_values() {
         wire_decode::<ExportStatusReceipt>(&unknown_field_id),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportStatusReceipt>(&signed_marker),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportStatusReceipt>(&string_key),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportStatusReceipt>(&nil_string_value),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportStatusReceipt>(&trailing),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
 }

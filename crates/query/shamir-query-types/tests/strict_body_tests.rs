@@ -158,7 +158,8 @@ fn both_request_codecs_reject_trailing_bytes_with_typed_refusal() {
     // The named grammar is retired: a named body is refused at the
     // numeric-only gate with the fixed refusal, and the trailing byte is
     // never reached by any named depth walk.
-    let mut named_trailing = rmp_serde::to_vec_named(&DbRequest::Ping).expect("named Ping");
+    // The retired named Ping body `{"op": "ping"}`.
+    let mut named_trailing = vec![0x81, 0xa2, b'o', b'p', 0xa4, b'p', b'i', b'n', b'g'];
     named_trailing.push(0xff);
     assert!(matches!(
         decode_db_request(&named_trailing),
@@ -282,7 +283,10 @@ fn shared_reply_decoder_accepts_256_and_refuses_257_by_codec() {
 
 #[test]
 fn shared_reply_decoder_rejects_trailing_bytes_and_wrong_named_kind() {
-    let mut named_trailing = rmp_serde::to_vec_named(&DbResponse::Pong).expect("named Pong");
+    // The retired named Pong body `{"kind": "pong"}`.
+    let mut named_trailing = vec![
+        0x81, 0xa4, b'k', b'i', b'n', b'd', 0xa4, b'p', b'o', b'n', b'g',
+    ];
     named_trailing.push(0xff);
     assert!(matches!(
         decode_db_response(&named_trailing),

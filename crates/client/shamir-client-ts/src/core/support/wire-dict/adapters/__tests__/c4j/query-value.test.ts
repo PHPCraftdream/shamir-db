@@ -101,9 +101,9 @@ describe('round C4j: the QueryValue data-terminal adapter', () => {
 });
 
 describe('round C4j: the InsertedRecord data-terminal adapter', () => {
-  // Rust `ops/write/inserted_record.rs`: BOTH `Serialize` (lines 32-36) and
-  // `Deserialize` (lines 89-95) return `Err(custom("InsertedRecord requires
-  // numeric wire encoding"))` whenever `is_wire_mode()` — the numeric wire
+  // Rust `ops/write/inserted_record.rs`: BOTH `Serialize` and `Deserialize`
+  // always return `Err(custom("InsertedRecord requires numeric wire
+  // encoding"))` — the numeric wire
   // has NO InsertedRecord form, so every read AND write is the `decode`
   // class. The shared JSON rows `insertedrecord-map` / `insertedrecord-scalar`
   // pin the refusal.

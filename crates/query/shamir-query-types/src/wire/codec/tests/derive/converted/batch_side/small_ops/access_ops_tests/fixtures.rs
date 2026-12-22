@@ -1,54 +1,7 @@
 //! Shared fixtures for the ChgrpOp / ChmodOp / ChownOp access-op oracles:
-//! plain-Serde twins (identical attributes keep the named form pinned),
-//! canonical sample builders, and the reusable nested ResourceRef golden.
-
-use serde::{Deserialize, Serialize};
+//! the canonical sample builder and the reusable nested ResourceRef golden.
 
 use crate::admin::access::ResourceRef;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ChgrpOpTwin {
-    pub chgrp: ResourceRefTwin,
-    pub group: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hmac: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ChmodOpTwin {
-    pub chmod: ResourceRefTwin,
-    pub mode: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hmac: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ChownOpTwin {
-    pub chown: ResourceRefTwin,
-    pub owner: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hmac: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub(super) enum ResourceRefTwin {
-    Database { database: String },
-    Store { store: [String; 2] },
-    Table { table: [String; 3] },
-    Function { function: String },
-    FunctionFolder { function_folder: Vec<String> },
-    FunctionNamespace { function_namespace: bool },
-}
-
-pub(super) fn table_ref() -> ResourceRefTwin {
-    ResourceRefTwin::Table {
-        table: ["db".into(), "main".into(), "users".into()],
-    }
-}
 
 pub(super) fn wire_table_ref() -> ResourceRef {
     ResourceRef::Table {

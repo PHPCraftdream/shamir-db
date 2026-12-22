@@ -184,9 +184,8 @@ pub(super) fn plain(message: String) -> BatchError {
 }
 
 /// Wrap the confirmed apply outcome as the typed reply-record DTO (reply
-/// id 5). The carrier's mode-aware serializer selects the numeric envelope,
-/// while its named serializer preserves the pre-existing apply projection
-/// byte-for-byte. Everything trusted (actor, time, binary version, format
+/// id 5); it serializes as the numeric `{reply_type_id: payload}` envelope.
+/// Everything trusted (actor, time, binary version, format
 /// epoch) was derived server-side when the journal events were written;
 /// nothing comes from the request beyond the echoed migration identity.
 pub(super) fn applied_value(

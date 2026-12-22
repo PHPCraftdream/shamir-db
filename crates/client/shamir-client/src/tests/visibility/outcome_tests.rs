@@ -25,11 +25,11 @@ fn pending_decode_is_committed_and_retains_durability_warning() {
         ),
     )
     .with_visibility(visibility);
-    let bytes = rmp_serde::to_vec_named(&DbResponse::TxCommitted {
+    let bytes = wire_encode(&DbResponse::TxCommitted {
         transaction: transaction.clone(),
     })
     .unwrap();
-    let decoded: DbResponse = rmp_serde::from_slice(&bytes).unwrap();
+    let decoded: DbResponse = wire_decode(&bytes).unwrap();
     let DbResponse::TxCommitted { transaction: info } = decoded else {
         panic!("wrong response: {decoded:?}");
     };
@@ -102,11 +102,11 @@ fn typed_errors_use_wire_fields_not_message_parsing() {
         ),
         "{result:?}",
     );
-    let bytes = rmp_serde::to_vec_named(&DbResponse::Error {
+    let bytes = wire_encode(&DbResponse::Error {
         fault: Box::new(WireFault::code(WireFaultCode::Internal)),
     })
     .unwrap();
-    let decoded: DbResponse = rmp_serde::from_slice(&bytes).unwrap();
+    let decoded: DbResponse = wire_decode(&bytes).unwrap();
     let mapped = crate::visibility::map_response(decoded).unwrap_err();
     assert!(matches!(
         mapped,
@@ -143,11 +143,11 @@ fn rv_wal_3b29232e_indeterminate_keeps_error_classification() {
     assert_eq!(outcome.status, TransactionStatus::Indeterminate);
     assert_eq!(outcome.commit_version, Some(9));
 
-    let bytes = rmp_serde::to_vec_named(&DbResponse::TxCommitted {
+    let bytes = wire_encode(&DbResponse::TxCommitted {
         transaction: info.clone(),
     })
     .unwrap();
-    let decoded: DbResponse = rmp_serde::from_slice(&bytes).unwrap();
+    let decoded: DbResponse = wire_decode(&bytes).unwrap();
     let DbResponse::TxCommitted { transaction } = decoded else {
         panic!("wrong response");
     };

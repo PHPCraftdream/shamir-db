@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
@@ -16,7 +16,7 @@ use crate::hmac::{
     canonical_batch_op, canonical_db_request, compute_tag_hex, derive_session_hmac_key,
     sign_batch_op, supplied_hmac, verify_tag_hex,
 };
-use crate::wire::codec::{is_wire_mode, wire_encode};
+use crate::wire::codec::wire_encode;
 use crate::wire::db_message::CURRENT_QUERY_LANG_VERSION;
 use crate::wire::preflight::{decode_db_request, BodyCodec, DecodedRequest, RequestDecodeError};
 use crate::wire::DbRequest;
@@ -570,7 +570,10 @@ fn named_surface_refused_numeric_execute_decodes_to_the_signed_canonical() {
     let (db, op) = drop_table_op(&v, None);
     let request = single_op_request(&db, op);
 
-    let named = rmp_serde::to_vec_named(&request).expect("named body stimulus");
+    // Typed requests serialize numerically now: the named stimulus is written
+    // by hand.
+    let named =
+        rmp_serde::to_vec_named(&BTreeMap::from([("op", "execute")])).expect("named body stimulus");
     assert!(
         matches!(
             decode_db_request(&named),
@@ -593,7 +596,6 @@ fn named_surface_refused_numeric_execute_decodes_to_the_signed_canonical() {
     let signed_tag = compute_tag_hex(&key, &canonical);
     assert_eq!(signed_tag, v.tag_hex, "HMAC");
     assert!(verify_tag_hex(&key, &canonical, &v.tag_hex), "verifier");
-    assert!(!is_wire_mode(), "wire mode must be restored after decode");
 }
 
 #[test]

@@ -1,71 +1,32 @@
-//! `WireCodec` generates mode-aware Serde implementations for internally tagged, adjacently tagged
-//! and untagged enums, preserving their named path through serde's `remote = "Self"` derive. Direct self-recursive newtype payloads
-//! (including `Box<Self>` and `Option<Self>`) are rejected. An indirect cycle through another type
-//! can still make serde's `TaggedSerializer` recurse without bound; CI compile-and-bytes coverage
-//! and later migration CI are responsible for catching that class.
+//! `WireCodec` generates numeric Serde implementations for enums: a unit variant is its id, any
+//! other variant a one-entry `{id: payload}` map, whatever serializer carries it. The only serde
+//! container attribute left is `deny_unknown_fields`, which applies to struct-variant payloads.
+//! Direct self-recursive newtype payloads (including `Box<Self>` and `Option<Self>`) are rejected.
 //!
-//! Enums with `#[wire_codec(named_with = "module_path")]` use that module's handwritten
-//! Serde functions when wire mode is off; their numeric path remains derived by `WireCodec`.
 //! `#[wire_codec(explicit_ids)]` opts into `#[wire_codec(id = N)]` variant ids, with
 //! `#[wire_codec(reserved(...))]` ids refused by decode.
 
 use proc_macro::TokenStream;
-use syn::{parse_macro_input, DeriveInput};
+use quote::{format_ident, quote};
+use syn::{parse::Parser, punctuated::Punctuated, DeriveInput, Fields, Meta, Token};
 
 mod analyze;
 
-/// Derive mode-aware Serde traits for an internally tagged, adjacently tagged or untagged enum. Use
-/// `#[wire_codec(named_with = "module_path")]` for a type whose named serde implementation is
-/// handwritten; otherwise the named path is generated from `remote = "Self"`.
+/// Derive numeric Serde traits for an enum.
 #[proc_macro_derive(WireCodec, attributes(serde, wire_codec))]
 pub fn derive_wire_codec(input: TokenStream) -> TokenStream {
-    match analyze::analyze(parse_macro_input!(input as DeriveInput)) {
+    match analyze::analyze(syn::parse_macro_input!(input as DeriveInput)) {
         Ok(model) => expand(model).into(),
         Err(error) => error.into_compile_error().into(),
     }
 }
 
 fn expand(model: analyze::Model) -> proc_macro2::TokenStream {
-    use quote::{format_ident, quote};
-    use syn::{parse::Parser, punctuated::Punctuated, Fields, Meta, Token};
-
     let name = &model.name;
     let crate_path = &model.crate_path;
     // Reserved ids have no arms and fall through to the `_` invalid-identifier error.
     let _ = &model.reserved_ids;
-    let remote = format_ident!("__WireCodecRemote{}", name);
-    let remote_name = syn::LitStr::new(&name.to_string(), name.span());
     let name_lit = syn::LitStr::new(&name.to_string(), name.span());
-    let remote_attrs = &model.remote_attrs;
-    // The hidden remote enum keeps only serde and doc attributes of a variant: another attribute,
-    // such as the `#[default]` of a `derive(Default)`, is valid on the original item only.
-    let variants: Vec<syn::Variant> = model
-        .variants
-        .iter()
-        .cloned()
-        .map(|mut variant| {
-            variant
-                .attrs
-                .retain(|attr| attr.path().is_ident("serde") || attr.path().is_ident("doc"));
-            variant
-        })
-        .collect();
-    let named_with = &model.named_with;
-    let named_serialize = named_with.as_ref().map_or_else(
-        || quote!(#remote::serialize(self, serializer)),
-        |path| quote!(#path::serialize(self, serializer)),
-    );
-    let named_deserialize = named_with.as_ref().map_or_else(
-        || quote!(#remote::deserialize(deserializer)),
-        |path| quote!(#path::deserialize(deserializer)),
-    );
-    let remote_definition = named_with.is_none().then(|| {
-        quote! {
-            #[derive(::serde::Serialize, ::serde::Deserialize)]
-            #[serde(remote = #remote_name, #(#remote_attrs),*)]
-            enum #remote { #(#variants,)* }
-        }
-    });
     let payloads = model.variants.iter().filter_map(|variant| {
         let variant_name = &variant.ident;
         let Fields::Named(fields) = &variant.fields else {
@@ -221,18 +182,15 @@ fn expand(model: analyze::Model) -> proc_macro2::TokenStream {
         .collect();
 
     quote! {
-        #remote_definition
         #(#payloads)*
         impl ::serde::Serialize for #name {
             fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                if !#crate_path::wire::codec::is_wire_mode() { return #named_serialize; }
                 use ::serde::ser::SerializeMap as _;
                 match self { #(#encode_arms)* }
             }
         }
         impl<'de> ::serde::Deserialize<'de> for #name {
             fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                if !#crate_path::wire::codec::is_wire_mode() { return #named_deserialize; }
                 struct Id(u64);
                 impl<'de> ::serde::Deserialize<'de> for Id {
                     fn deserialize<D: ::serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {

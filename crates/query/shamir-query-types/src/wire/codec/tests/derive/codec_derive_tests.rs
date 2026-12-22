@@ -4,12 +4,7 @@ use shamir_wire_derive::WireCodec;
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(
-    remote = "Self",
-    tag = "op",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(deny_unknown_fields)]
 #[wire_codec(crate = "crate")]
 enum Recursive {
     Stop,
@@ -26,31 +21,8 @@ enum Recursive {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum RecursiveTwin {
-    Stop,
-    Wrap {
-        inner: Box<RecursiveTwin>,
-    },
-    Pair {
-        left: Box<RecursiveTwin>,
-        children: Vec<RecursiveTwin>,
-        #[serde(default)]
-        count: u8,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        note: Option<String>,
-    },
-}
-
 #[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(
-    remote = "Self",
-    tag = "kind",
-    content = "value",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(deny_unknown_fields)]
 #[wire_codec(crate = "crate")]
 enum Adjacent {
     Unit,
@@ -58,26 +30,8 @@ enum Adjacent {
     Named { text: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    content = "value",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
-enum AdjacentTwin {
-    Unit,
-    Value(u8),
-    Named { text: String },
-}
-
 #[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(
-    remote = "Self",
-    tag = "kind",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(deny_unknown_fields)]
 #[wire_codec(crate = "crate")]
 enum AttributeCoverage {
     #[serde(rename = "unit_alias")]
@@ -98,25 +52,6 @@ enum AttributeCoverage {
 
 fn deserialize_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
     u8::deserialize(d)
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum AttributeCoverageTwin {
-    #[serde(rename = "unit_alias")]
-    Unit,
-    #[serde(rename = "new_alias")]
-    Newtype(Option<Vec<u8>>),
-    Struct {
-        #[serde(default, skip_serializing_if = "Option::is_none", alias = "legacy")]
-        optional: Option<u8>,
-        #[serde(default)]
-        bytes: Vec<u8>,
-        #[serde(with = "serde_bytes")]
-        blob: Vec<u8>,
-        #[serde(deserialize_with = "deserialize_number")]
-        amount: u8,
-    },
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -148,15 +83,28 @@ fn assert_error<T: serde::de::DeserializeOwned + std::fmt::Debug>(
 }
 
 #[test]
-fn recursive_derive_named_equivalence_bytes_and_depth_8() {
+fn plain_serializers_see_only_the_numeric_enum_form() {
+    for (value, golden) in [
+        (Adjacent::Unit, vec![0x00]),
+        (Adjacent::Value(7), vec![0x81, 0x01, 0x07]),
+    ] {
+        assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), golden);
+        assert_eq!(rmp_serde::from_slice::<Adjacent>(&golden).unwrap(), value);
+    }
+    // "Unit" and {"Value": 7}: the variant names are not identifiers.
+    let unit = [0xa4, b'U', b'n', b'i', b't'];
+    let newtype = [0x81, 0xa5, b'V', b'a', b'l', b'u', b'e', 0x07];
+    assert!(rmp_serde::from_slice::<Adjacent>(&unit).is_err());
+    assert!(rmp_serde::from_slice::<Adjacent>(&newtype).is_err());
+}
+
+#[test]
+fn recursive_derive_bytes_and_depth_8() {
     let values = [
-        (Recursive::Stop, RecursiveTwin::Stop, vec![0x00]),
+        (Recursive::Stop, vec![0x00]),
         (
             Recursive::Wrap {
                 inner: Box::new(Recursive::Stop),
-            },
-            RecursiveTwin::Wrap {
-                inner: Box::new(RecursiveTwin::Stop),
             },
             vec![0x81, 0x01, 0x81, 0x00, 0x00],
         ),
@@ -167,20 +115,11 @@ fn recursive_derive_named_equivalence_bytes_and_depth_8() {
                 count: 3,
                 note: None,
             },
-            RecursiveTwin::Pair {
-                left: Box::new(RecursiveTwin::Stop),
-                children: vec![],
-                count: 3,
-                note: None,
-            },
             // `note` is None and skipped, so the payload map has three entries, not four.
             vec![0x81, 0x02, 0x83, 0x00, 0x00, 0x01, 0x90, 0x02, 0x03],
         ),
     ];
-    for (value, twin, golden) in values {
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-        assert_eq!(rmp_serde::from_slice::<Recursive>(&named).unwrap(), value);
+    for (value, golden) in values {
         assert_eq!(crate::wire::codec::wire_encode(&value).unwrap(), golden);
         assert_eq!(round_trip(value.clone()), value);
     }
@@ -191,23 +130,15 @@ fn recursive_derive_named_equivalence_bytes_and_depth_8() {
 }
 
 #[test]
-fn adjacent_derive_named_equivalence_bytes_and_depth_8() {
-    for (value, twin, golden) in [
-        (Adjacent::Unit, AdjacentTwin::Unit, vec![0x00]),
-        (
-            Adjacent::Value(7),
-            AdjacentTwin::Value(7),
-            vec![0x81, 0x01, 0x07],
-        ),
+fn unit_newtype_and_struct_derive_bytes_and_depth_8() {
+    for (value, golden) in [
+        (Adjacent::Unit, vec![0x00]),
+        (Adjacent::Value(7), vec![0x81, 0x01, 0x07]),
         (
             Adjacent::Named { text: "x".into() },
-            AdjacentTwin::Named { text: "x".into() },
             vec![0x81, 0x02, 0x81, 0x00, 0xa1, b'x'],
         ),
     ] {
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-        assert_eq!(rmp_serde::from_slice::<Adjacent>(&named).unwrap(), value);
         assert_eq!(crate::wire::codec::wire_encode(&value).unwrap(), golden);
         assert_eq!(round_trip(value.clone()), value);
     }
@@ -218,25 +149,13 @@ fn adjacent_derive_named_equivalence_bytes_and_depth_8() {
 }
 
 #[test]
-fn observed_combinations_have_named_and_numeric_behavior() {
+fn observed_combinations_have_numeric_behavior() {
     let value = AttributeCoverage::Struct {
         optional: Some(2),
         bytes: vec![3],
         blob: vec![4, 5],
         amount: 6,
     };
-    let twin = AttributeCoverageTwin::Struct {
-        optional: Some(2),
-        bytes: vec![3],
-        blob: vec![4, 5],
-        amount: 6,
-    };
-    let named = rmp_serde::to_vec_named(&value).unwrap();
-    assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-    assert_eq!(
-        rmp_serde::from_slice::<AttributeCoverage>(&named).unwrap(),
-        value
-    );
     assert_eq!(
         crate::wire::codec::wire_encode(&value).unwrap(),
         [
@@ -250,6 +169,51 @@ fn observed_combinations_have_named_and_numeric_behavior() {
         round_trip(AttributeCoverage::Newtype(Some(vec![7]))),
         AttributeCoverage::Newtype(Some(vec![7]))
     );
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ToyBatch {
+    items: Vec<ToyEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ToyEntry {
+    op: ToyOp,
+}
+
+#[derive(Debug, Clone, PartialEq, WireCodec)]
+#[wire_codec(crate = "crate")]
+enum ToyOp {
+    Leaf(u64),
+    Nested(ToyBatch),
+}
+
+#[test]
+fn derive_supports_indirect_recursive_serde_struct_cycles() {
+    let value = ToyOp::Nested(ToyBatch {
+        items: vec![ToyEntry {
+            op: ToyOp::Nested(ToyBatch {
+                items: vec![ToyEntry { op: ToyOp::Leaf(7) }],
+            }),
+        }],
+    });
+
+    // Derivation: Nested=1, Batch.items=0, one Entry, Entry.op=0; then another Nested
+    // batch and finally Leaf=0 carrying 7.
+    let numeric = [
+        0x81, 0x01, 0x81, 0x00, 0x91, 0x81, 0x00, 0x81, 0x01, 0x81, 0x00, 0x91, 0x81, 0x00, 0x81,
+        0x00, 0x07,
+    ];
+    assert_eq!(crate::wire::codec::wire_encode(&value).unwrap(), numeric);
+    assert_eq!(
+        crate::wire::codec::wire_decode::<ToyOp>(&numeric).unwrap(),
+        value
+    );
+    // A newtype struct payload in positional form is refused.
+    assert!(matches!(
+        crate::wire::codec::wire_decode::<ToyOp>(&[0x81, 0x01, 0x91, 0x90]),
+        Err(crate::wire::codec::StrictIdsError::PositionalStruct)
+    ));
 }
 
 #[test]

@@ -8,7 +8,7 @@ fn default_repo() -> String {
 
 /// List databases / repos / tables / indexes / functions / validators / function_folders.
 #[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(remote = "Self", tag = "list", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 #[wire_codec(crate = "crate")]
 pub enum ListOp {
     #[serde(rename = "databases")]

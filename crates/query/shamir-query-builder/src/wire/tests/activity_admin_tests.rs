@@ -14,6 +14,7 @@ use shamir_query_types::admin::activity::{
     RequestExecId,
 };
 use shamir_query_types::batch::BatchOp;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbResponse};
 
 fn populated_request() -> ListActivityReq {
@@ -31,13 +32,12 @@ fn list_activity_golden_flat_discriminator_shape() {
     // FK1: the named BatchOp surface is removed; the golden travels only
     // under the numeric wire codec. Every request member must survive the
     // round trip (equivalent to the old flat-map key set).
-    let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("operation encodes");
+    let bytes = wire_encode(&op).expect("operation encodes");
     assert_eq!(
         rmp_serde::to_vec_named(&op).expect("BatchOp serializes numerically"),
         bytes
     );
-    let decoded: BatchOp =
-        shamir_query_types::wire::codec::wire_decode(&bytes).expect("golden decodes");
+    let decoded: BatchOp = wire_decode(&bytes).expect("golden decodes");
     assert_eq!(decoded, op, "every request member survives the round trip");
 }
 
@@ -52,13 +52,12 @@ fn list_activity_absent_options_are_omitted_not_null() {
     let op = list_activity(request);
     // FK1: absence must survive as None after the numeric round trip —
     // a null placeholder would decode as Some(None-shaped garbage).
-    let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("operation encodes");
+    let bytes = wire_encode(&op).expect("operation encodes");
     assert_eq!(
         rmp_serde::to_vec_named(&op).expect("BatchOp serializes numerically"),
         bytes
     );
-    let decoded: BatchOp =
-        shamir_query_types::wire::codec::wire_decode(&bytes).expect("golden decodes");
+    let decoded: BatchOp = wire_decode(&bytes).expect("golden decodes");
     assert_eq!(decoded, op, "absent options stay absent, not null");
 }
 
@@ -81,9 +80,9 @@ fn list_activity_round_trips_via_msgpack_batch() {
 }
 
 /// Golden for the REPLY side (the builder itself only produces the
-/// request): a `Request` row's `session_handle` renders as a plain number
-/// when present and is OMITTED entirely when absent (never null), matching
-/// the DTO's `skip_serializing_if` / `default` serde contract.
+/// request): a `Request` row's `session_handle` is member 1 when present and
+/// is OMITTED entirely when absent (never nil), matching the DTO's
+/// `skip_serializing_if` / `default` serde contract.
 fn request_row(session_handle: Option<u64>) -> ActivityRow {
     ActivityRow::Request {
         request_exec_id: RequestExecId(42),
@@ -96,31 +95,37 @@ fn request_row(session_handle: Option<u64>) -> ActivityRow {
     }
 }
 
-fn page_value(row: ActivityRow) -> serde_json::Value {
+/// The row's numeric bytes, after checking that its page reply round trips.
+fn row_bytes(row: ActivityRow) -> Vec<u8> {
     let response = DbResponse::ActivityPage {
-        page: ActivityPage::new(vec![row], None),
+        page: ActivityPage::new(vec![row.clone()], None),
     };
-    let bytes = rmp_serde::to_vec_named(&response).expect("response encodes");
-    rmp_serde::from_slice(&bytes).expect("golden decodes")
+    let bytes = wire_encode(&response).expect("response encodes");
+    let decoded: DbResponse = wire_decode(&bytes).expect("golden decodes");
+    let DbResponse::ActivityPage { page } = decoded else {
+        panic!("expected ActivityPage, got {decoded:?}");
+    };
+    assert_eq!(page.rows, std::slice::from_ref(&row));
+    wire_encode(&row).expect("row encodes")
 }
 
 #[test]
 fn activity_page_request_row_present_session_handle_is_rendered() {
-    let value = page_value(request_row(Some(1)));
-    let rows = value["page"]["rows"].as_array().expect("rows array");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["kind"], "request");
-    assert_eq!(rows[0]["session_handle"], 1);
+    // {Request: {0: exec id 42, 1: handle 1, 2: "alice", ..}}, seven members.
+    let bytes = row_bytes(request_row(Some(1)));
+    assert!(
+        bytes.starts_with(&[0x81, 0x01, 0x87, 0x00, 0x2a, 0x01, 0x01, 0x02, 0xa5]),
+        "{bytes:02x?}"
+    );
 }
 
 #[test]
 fn activity_page_request_row_absent_session_handle_is_omitted() {
-    let value = page_value(request_row(None));
-    let rows = value["page"]["rows"].as_array().expect("rows array");
-    assert_eq!(rows[0]["kind"], "request");
+    // Six members: member 1 is a hole, not nil.
+    let bytes = row_bytes(request_row(None));
     assert!(
-        rows[0].get("session_handle").is_none(),
-        "absent handle must be omitted, not null: {rows:?}"
+        bytes.starts_with(&[0x81, 0x01, 0x86, 0x00, 0x2a, 0x02, 0xa5]),
+        "{bytes:02x?}"
     );
 }
 
@@ -143,13 +148,12 @@ fn cancel_request_builds_one_typed_nontransactional_operation() {
 fn cancel_tx_golden_flat_discriminator_shape() {
     let op = cancel_tx(42);
     // FK1: numeric wire codec only; the named frame is refused on decode.
-    let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("operation encodes");
+    let bytes = wire_encode(&op).expect("operation encodes");
     assert_eq!(
         rmp_serde::to_vec_named(&op).expect("BatchOp serializes numerically"),
         bytes
     );
-    let decoded: BatchOp =
-        shamir_query_types::wire::codec::wire_decode(&bytes).expect("golden decodes");
+    let decoded: BatchOp = wire_decode(&bytes).expect("golden decodes");
     assert_eq!(decoded, op, "exactly the cancel_tx discriminator survives");
 }
 
@@ -157,13 +161,12 @@ fn cancel_tx_golden_flat_discriminator_shape() {
 fn cancel_cursor_admin_golden_flat_discriminator_shape() {
     let op = cancel_cursor_admin(CursorId(9));
     // FK1: numeric wire codec only; the named frame is refused on decode.
-    let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("operation encodes");
+    let bytes = wire_encode(&op).expect("operation encodes");
     assert_eq!(
         rmp_serde::to_vec_named(&op).expect("BatchOp serializes numerically"),
         bytes
     );
-    let decoded: BatchOp =
-        shamir_query_types::wire::codec::wire_decode(&bytes).expect("golden decodes");
+    let decoded: BatchOp = wire_decode(&bytes).expect("golden decodes");
     assert_eq!(
         decoded, op,
         "exactly the cancel_cursor_admin discriminator survives"

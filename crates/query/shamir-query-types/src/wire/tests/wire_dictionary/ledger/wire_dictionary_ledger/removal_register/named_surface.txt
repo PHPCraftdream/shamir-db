@@ -38,7 +38,7 @@
 acceptor	3
 emitter	4
 fixture	2
-selector	4
+selector	3
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
 [identities]
 acceptor	client-mux	SessionEnvelope	s2c	-	classify_frame	-	rust-mux	crates/client/shamir-client/src/client/session/mux/reader.rs	classify_frame	retired
@@ -132,23 +132,18 @@ selector	replication-factory-selector	-	-	build_prod_factory_with_codec	-	-	repl
 selector	root-sniff	-	-	sniff_root	-	-	every-dial	crates/query/shamir-query-types/src/wire/preflight/root_sniff.rs	pub fn sniff_root	live
 selector	ts-body-codec-option	-	-	bodyCodec	-	-	ts-sdk	crates/client/shamir-client-ts/src/core/types/connection.ts	bodyCodec?:	retired
 selector	ts-client-codec-default	-	-	_bodyCodec	-	-	ts-sdk	crates/client/shamir-client-ts/src/core/client/client.ts	_bodyCodec	retired
-selector	wire-mode-global	-	-	is_wire_mode	-	-	local-conversions	crates/query/shamir-query-types/src/wire/codec/entry.rs	is_wire_mode	live
+selector	wire-mode-global	-	-	is_wire_mode	-	-	local-conversions	crates/query/shamir-query-types/src/wire/codec/entry.rs	is_wire_mode	retired
 [tokens]
 engine/shamir-db	BodyCodec::Named	1
-engine/shamir-db	to_vec_named	12
-engine/shamir-engine	to_vec_named	7
-engine/shamir-engine-table	to_vec_named	1
+engine/shamir-db	to_vec_named	7
+engine/shamir-engine	to_vec_named	6
 foundation/shamir-types	to_vec_named	2
 index/shamir-index	to_vec_named	2
 index/shamir-index-core	to_vec_named	1
 net/shamir-connect	to_vec_named	1
-query/shamir-query-builder	to_vec_named	6
 query/shamir-query-types	BodyCodec::Named	7
-query/shamir-query-types	to_vec_named	2
-query/shamir-wire-derive	named_with	41
-server/shamir-server	BodyCodec::Named	2
-server/shamir-server	to_vec_named	12
-server/shamir-server-security	to_vec_named	24
+server/shamir-server	BodyCodec::Named	1
+server/shamir-server	to_vec_named	9
+server/shamir-server-security	to_vec_named	19
 server/shamir-sync	to_vec_named	8
 server/shamir-sync	write_named	1
-wasm/shamir-sdk	to_vec_named	1

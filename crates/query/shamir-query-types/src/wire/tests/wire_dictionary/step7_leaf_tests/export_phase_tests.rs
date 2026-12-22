@@ -6,7 +6,7 @@
 //! derive; a unit variant reads the nil payload), so that is pinned here.
 
 use crate::admin::types::migration_ops::ExportPhase;
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 const WAITING_FOR_GATE_NAMED: &[u8] = &[
     0xb0, b'w', b'a', b'i', b't', b'i', b'n', b'g', b'_', b'f', b'o', b'r', b'_', b'g', b'a', b't',
@@ -61,7 +61,6 @@ fn export_phase_bare_ids_are_the_declaration_indexes_and_round_trip() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -71,13 +70,11 @@ fn export_phase_nil_id_map_form_is_decodable_per_the_root_grammar() {
         wire_decode::<ExportPhase>(&[0x81, 0x00, 0xc0]).unwrap(),
         ExportPhase::WaitingForGate
     );
-    assert!(!is_wire_mode());
     // An unknown id inside the map form is still rejected.
     assert!(matches!(
         wire_decode::<ExportPhase>(&[0x81, 0x06, 0xc0]),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -91,25 +88,20 @@ fn export_phase_strict_decoder_rejects_bad_identifiers_and_trailing_bytes() {
         wire_decode::<ExportPhase>(&unknown_id),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportPhase>(&signed_marker),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportPhase>(&string_identifier),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportPhase>(&string_enum_tag),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportPhase>(&trailing),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
 }

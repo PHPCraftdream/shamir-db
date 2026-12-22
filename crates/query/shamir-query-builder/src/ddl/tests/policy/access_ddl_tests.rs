@@ -6,8 +6,6 @@ use shamir_query_types::admin::{GroupRef, ResourceRef};
 use shamir_query_types::batch::BatchOp;
 #[cfg(feature = "crypto")]
 use shamir_query_types::hmac;
-use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
 
 use crate::ddl;
 
@@ -436,42 +434,59 @@ fn revoke_role_with_hmac() {
 // res helpers
 // ============================================================================
 
-fn res_to_wire<T: serde::Serialize>(r: &T) -> QueryValue {
-    let bytes = rmp_serde::to_vec_named(r).expect("serialize");
-    rmp_serde::from_slice(&bytes).expect("decode")
-}
-
 #[test]
 fn res_database() {
     let r = ddl::res::database("mydb");
-    assert_eq!(res_to_wire(&r), mpack!({"database": "mydb"}));
+    assert_eq!(
+        r,
+        ResourceRef::Database {
+            database: "mydb".into()
+        }
+    );
 }
 
 #[test]
 fn res_store() {
     let r = ddl::res::store("mydb", "main");
-    assert_eq!(res_to_wire(&r), mpack!({"store": ["mydb", "main"]}));
+    assert_eq!(
+        r,
+        ResourceRef::Store {
+            store: ["mydb".into(), "main".into()]
+        }
+    );
 }
 
 #[test]
 fn res_table() {
     let r = ddl::res::table("mydb", "main", "users");
     assert_eq!(
-        res_to_wire(&r),
-        mpack!({"table": ["mydb", "main", "users"]})
+        r,
+        ResourceRef::Table {
+            table: ["mydb".into(), "main".into(), "users".into()]
+        }
     );
 }
 
 #[test]
 fn res_function() {
     let r = ddl::res::function("my_fn");
-    assert_eq!(res_to_wire(&r), mpack!({"function": "my_fn"}));
+    assert_eq!(
+        r,
+        ResourceRef::Function {
+            function: "my_fn".into()
+        }
+    );
 }
 
 #[test]
 fn res_function_namespace() {
     let r = ddl::res::function_namespace();
-    assert_eq!(res_to_wire(&r), mpack!({"function_namespace": true}));
+    assert_eq!(
+        r,
+        ResourceRef::FunctionNamespace {
+            function_namespace: true
+        }
+    );
 }
 
 // ============================================================================

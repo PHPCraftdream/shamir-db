@@ -1,5 +1,4 @@
 use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
 
 use crate::batch::{
     IsolationLevel, TransactionInfo, VisibilityPendingReason, VisibilityState, VisibilityWait,
@@ -17,14 +16,32 @@ fn hex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-fn to_qv<T: serde::Serialize>(v: &T) -> QueryValue {
-    let bytes = rmp_serde::to_vec_named(v).unwrap();
-    rmp_serde::from_slice(&bytes).unwrap()
+/// `(variant id, payload)` of a numeric `{id: payload}` enum frame.
+fn numeric_variant<T: serde::Serialize>(value: &T) -> (u64, rmpv::Value) {
+    let bytes = wire_encode(value).expect("numeric encode");
+    let root = rmpv::decode::read_value(&mut &bytes[..]).expect("numeric MessagePack");
+    let (id, payload) = root.as_map().expect("enum envelope")[0].clone();
+    (id.as_u64().expect("variant id"), payload)
 }
 
-fn from_qv<T: serde::de::DeserializeOwned>(qv: QueryValue) -> T {
-    let bytes = rmp_serde::to_vec_named(&qv).unwrap();
-    rmp_serde::from_slice(&bytes).unwrap()
+/// Member `id` of a numeric struct map.
+fn member(payload: &rmpv::Value, id: u64) -> Option<&rmpv::Value> {
+    payload
+        .as_map()?
+        .iter()
+        .find_map(|(key, value)| (key.as_u64() == Some(id)).then_some(value))
+}
+
+fn number(payload: &rmpv::Value, id: u64) -> Option<u64> {
+    member(payload, id).and_then(rmpv::Value::as_u64)
+}
+
+fn text(payload: &rmpv::Value, id: u64) -> Option<&str> {
+    member(payload, id).and_then(rmpv::Value::as_str)
+}
+
+fn round_trip<T: serde::Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
+    wire_decode(&wire_encode(value).expect("numeric encode")).expect("numeric decode")
 }
 
 #[test]
@@ -167,27 +184,23 @@ fn tx_begin_request_roundtrip_and_tag() {
         repo: "main".into(),
         isolation: Some(IsolationLevel::Serializable),
     };
-    let v = to_qv(&req);
-    assert_eq!(v.get("op").and_then(QueryValue::as_str), Some("tx_begin"));
-    assert_eq!(v.get("repo").and_then(QueryValue::as_str), Some("main"));
-    assert_eq!(
-        v.get("isolation").and_then(QueryValue::as_str),
-        Some("serializable")
-    );
+    let (id, payload) = numeric_variant(&req);
+    assert_eq!(id, 4);
+    assert_eq!(text(&payload, 2), Some("main"));
 
-    let back: DbRequest = from_qv(v);
-    assert!(matches!(back, DbRequest::TxBegin { repo, .. } if repo == "main"));
+    let back = round_trip(&req);
+    assert!(matches!(
+        back,
+        DbRequest::TxBegin { repo, isolation: Some(IsolationLevel::Serializable), .. }
+            if repo == "main"
+    ));
 }
 
 #[test]
 fn tx_begin_isolation_optional_and_query_version_defaults() {
-    // Minimal payload — no isolation, no query_version (older/min client).
-    let v = mpack!({
-        "op": "tx_begin",
-        "db": "app",
-        "repo": "main"
-    });
-    let req: DbRequest = from_qv(v);
+    // Minimal payload {4: {1: "app", 2: "main"}}: no isolation, no query_version.
+    let bytes = hex(concat!("8104", "82", "01a3617070", "02a46d61696e"));
+    let req: DbRequest = wire_decode(&bytes).expect("numeric decode");
     match req {
         DbRequest::TxBegin {
             query_version,
@@ -239,43 +252,29 @@ fn tx_execute_request_roundtrip() {
 
 #[test]
 fn tx_commit_and_rollback_request_tags() {
-    let commit = to_qv(&DbRequest::TxCommit {
+    let (id, commit) = numeric_variant(&DbRequest::TxCommit {
         query_version: CURRENT_QUERY_LANG_VERSION,
         visibility_wait: None,
         db: "app".into(),
         tx_handle: 7,
     });
-    assert_eq!(
-        commit.get("op").and_then(QueryValue::as_str),
-        Some("tx_commit")
-    );
-    assert_eq!(
-        commit.get("tx_handle").and_then(QueryValue::as_i64),
-        Some(7)
-    );
+    assert_eq!(id, 6);
+    assert_eq!(number(&commit, 3), Some(7));
 
-    let rollback = to_qv(&DbRequest::TxRollback {
+    let (id, rollback) = numeric_variant(&DbRequest::TxRollback {
         db: "app".into(),
         tx_handle: 7,
     });
-    assert_eq!(
-        rollback.get("op").and_then(QueryValue::as_str),
-        Some("tx_rollback")
-    );
-    assert_eq!(
-        rollback.get("tx_handle").and_then(QueryValue::as_i64),
-        Some(7)
-    );
+    assert_eq!(id, 7);
+    assert_eq!(number(&rollback, 1), Some(7));
 }
 
 #[test]
 fn visibility_commit_override_roundtrip_and_legacy_version() {
-    // Wire-format subject: old TxCommit never declared visibility support.
-    let legacy: DbRequest = from_qv(mpack!({
-        "op": "tx_commit",
-        "db": "app",
-        "tx_handle": 7_i64
-    }));
+    // Wire-format subject: old TxCommit never declared visibility support;
+    // {6: {2: "app", 3: 7}}.
+    let bytes = hex(concat!("8106", "82", "02a3617070", "0307"));
+    let legacy: DbRequest = wire_decode(&bytes).expect("numeric decode");
     assert!(matches!(
         legacy,
         DbRequest::TxCommit {
@@ -294,7 +293,7 @@ fn visibility_commit_override_roundtrip_and_legacy_version() {
             db: "app".into(),
             tx_handle: 7,
         };
-        let back: DbRequest = from_qv(to_qv(&request));
+        let back = round_trip(&request);
         assert!(matches!(
             back,
             DbRequest::TxCommit {
@@ -314,16 +313,12 @@ fn tx_opened_response_roundtrip_and_tag() {
         snapshot_version: 1234,
         isolation: "snapshot".into(),
     };
-    let v = to_qv(&resp);
-    assert_eq!(
-        v.get("kind").and_then(QueryValue::as_str),
-        Some("tx_opened")
-    );
-    assert_eq!(v.get("tx_handle").and_then(QueryValue::as_i64), Some(99));
+    let (id, payload) = numeric_variant(&resp);
+    assert_eq!(id, 15);
+    assert_eq!(number(&payload, 0), Some(99));
 
-    let back: DbResponse = from_qv(v);
     assert!(matches!(
-        back,
+        round_trip(&resp),
         DbResponse::TxOpened { snapshot_version, .. } if snapshot_version == 1234
     ));
 }
@@ -332,17 +327,13 @@ fn tx_opened_response_roundtrip_and_tag() {
 fn tx_committed_response_carries_transaction_info() {
     let info = TransactionInfo::committed(5, 100, 105, true);
     let resp = DbResponse::TxCommitted { transaction: info };
-    let v = to_qv(&resp);
-    assert_eq!(
-        v.get("kind").and_then(QueryValue::as_str),
-        Some("tx_committed")
-    );
-    let tx = v.get("transaction").expect("transaction key");
-    assert_eq!(tx.get("status").and_then(QueryValue::as_i64), Some(0));
+    let (id, payload) = numeric_variant(&resp);
+    assert_eq!(id, 17);
+    let tx = member(&payload, 0).expect("transaction member");
+    assert_eq!(number(tx, 1), Some(0), "status Committed");
 
-    let back: DbResponse = from_qv(v);
     assert!(matches!(
-        back,
+        round_trip(&resp),
         DbResponse::TxCommitted { transaction } if transaction.is_committed()
     ));
 }
@@ -388,12 +379,9 @@ fn tx_committed_with_error_response_roundtrip() {
 
 #[test]
 fn tx_rolled_back_response_tag() {
-    let v = to_qv(&DbResponse::TxRolledBack { tx_handle: 3 });
-    assert_eq!(
-        v.get("kind").and_then(QueryValue::as_str),
-        Some("tx_rolled_back")
-    );
-    assert_eq!(v.get("tx_handle").and_then(QueryValue::as_i64), Some(3));
+    let (id, payload) = numeric_variant(&DbResponse::TxRolledBack { tx_handle: 3 });
+    assert_eq!(id, 18);
+    assert_eq!(number(&payload, 0), Some(3));
 }
 
 #[test]
@@ -427,16 +415,15 @@ fn create_scram_user_wire_roundtrip_preserves_password_and_shape() {
     // The wire shape is unchanged: `password` still serializes as a plain
     // string, not a wrapped object — `SecretString`'s Serialize impl is a
     // transparent pass-through.
-    let v = to_qv(&req);
+    let (id, payload) = numeric_variant(&req);
+    assert_eq!(id, 3);
     assert_eq!(
-        v.get("password").and_then(QueryValue::as_str),
+        text(&payload, 1),
         Some("hunter2"),
         "password must serialize as a plain string on the wire"
     );
 
-    let bytes = rmp_serde::to_vec_named(&req).unwrap();
-    let back: DbRequest = rmp_serde::from_slice(&bytes).unwrap();
-    match back {
+    match round_trip(&req) {
         DbRequest::CreateScramUser {
             name,
             password,
@@ -561,14 +548,13 @@ fn fetch_next_request_roundtrip_and_tag() {
         cursor_id: CursorId(42),
         page_size: Some(10),
     };
-    let v = to_qv(&req);
-    assert_eq!(v.get("op").and_then(QueryValue::as_str), Some("fetch_next"));
-    assert_eq!(v.get("cursor_id").and_then(QueryValue::as_i64), Some(42));
-    assert_eq!(v.get("page_size").and_then(QueryValue::as_i64), Some(10));
+    let (id, payload) = numeric_variant(&req);
+    assert_eq!(id, 18);
+    assert_eq!(number(&payload, 0), Some(42));
+    assert_eq!(number(&payload, 1), Some(10));
 
-    let back: DbRequest = from_qv(v);
     assert!(matches!(
-        back,
+        round_trip(&req),
         DbRequest::FetchNext { cursor_id, page_size }
             if cursor_id == CursorId(42) && page_size == Some(10)
     ));
@@ -585,13 +571,12 @@ fn fetch_next_request_page_size_none_roundtrips() {
         cursor_id: CursorId(42),
         page_size: None,
     };
-    let v = to_qv(&req);
-    assert_eq!(v.get("op").and_then(QueryValue::as_str), Some("fetch_next"));
-    assert_eq!(v.get("cursor_id").and_then(QueryValue::as_i64), Some(42));
+    let (id, payload) = numeric_variant(&req);
+    assert_eq!(id, 18);
+    assert_eq!(number(&payload, 0), Some(42));
 
-    let back: DbRequest = from_qv(v);
     assert!(matches!(
-        back,
+        round_trip(&req),
         DbRequest::FetchNext { cursor_id, page_size }
             if cursor_id == CursorId(42) && page_size.is_none()
     ));
@@ -599,15 +584,12 @@ fn fetch_next_request_page_size_none_roundtrips() {
 
 #[test]
 fn fetch_next_request_page_size_omitted_on_wire_defaults_to_none() {
-    // A minimal wire payload that never mentions `page_size` at all (e.g. an
+    // A minimal payload {18: {0: 42}} that never mentions `page_size` (e.g. an
     // older/minimal client) must decode to `None`, mirroring the
     // `#[serde(default)]` behavior `tx_begin_isolation_optional_and_query_version_defaults`
     // already exercises for `TxBegin::isolation`.
-    let v = mpack!({
-        "op": "fetch_next",
-        "cursor_id": 42,
-    });
-    let back: DbRequest = from_qv(v);
+    let bytes = hex(concat!("8112", "81", "002a"));
+    let back: DbRequest = wire_decode(&bytes).expect("numeric decode");
     assert!(matches!(
         back,
         DbRequest::FetchNext { cursor_id, page_size }
@@ -620,16 +602,12 @@ fn cancel_cursor_request_roundtrip_and_tag() {
     let req = DbRequest::CancelCursor {
         cursor_id: CursorId(7),
     };
-    let v = to_qv(&req);
-    assert_eq!(
-        v.get("op").and_then(QueryValue::as_str),
-        Some("cancel_cursor")
-    );
-    assert_eq!(v.get("cursor_id").and_then(QueryValue::as_i64), Some(7));
+    let (id, payload) = numeric_variant(&req);
+    assert_eq!(id, 19);
+    assert_eq!(number(&payload, 0), Some(7));
 
-    let back: DbRequest = from_qv(v);
     assert!(matches!(
-        back,
+        round_trip(&req),
         DbRequest::CancelCursor { cursor_id } if cursor_id == CursorId(7)
     ));
 }
@@ -638,8 +616,8 @@ fn cancel_cursor_request_roundtrip_and_tag() {
 fn cursor_id_serializes_as_bare_integer_not_wrapped_object() {
     // `#[serde(transparent)]` — must round-trip as a plain integer on the
     // wire, not `{ "0": 42 }`.
-    let v = to_qv(&CursorId(42));
-    assert_eq!(v.as_i64(), Some(42));
+    let bytes = wire_encode(&CursorId(42)).expect("numeric encode");
+    assert_eq!(bytes, [0x2a]);
 }
 
 #[test]
@@ -649,17 +627,16 @@ fn cursor_page_response_roundtrip_and_tag() {
         page: Box::new(crate::read::QueryResult::records_only(vec![])),
         has_more: true,
     };
-    let v = to_qv(&resp);
+    let (id, payload) = numeric_variant(&resp);
+    assert_eq!(id, 22);
+    assert_eq!(number(&payload, 0), Some(5));
     assert_eq!(
-        v.get("kind").and_then(QueryValue::as_str),
-        Some("cursor_page")
+        member(&payload, 2).and_then(rmpv::Value::as_bool),
+        Some(true)
     );
-    assert_eq!(v.get("cursor_id").and_then(QueryValue::as_i64), Some(5));
-    assert_eq!(v.get("has_more").and_then(QueryValue::as_bool), Some(true));
 
-    let back: DbResponse = from_qv(v);
     assert!(matches!(
-        back,
+        round_trip(&resp),
         DbResponse::CursorPage { cursor_id, has_more, .. }
             if cursor_id == CursorId(5) && has_more
     ));
@@ -670,16 +647,12 @@ fn cursor_closed_response_roundtrip_and_tag() {
     let resp = DbResponse::CursorClosed {
         cursor_id: CursorId(11),
     };
-    let v = to_qv(&resp);
-    assert_eq!(
-        v.get("kind").and_then(QueryValue::as_str),
-        Some("cursor_closed")
-    );
-    assert_eq!(v.get("cursor_id").and_then(QueryValue::as_i64), Some(11));
+    let (id, payload) = numeric_variant(&resp);
+    assert_eq!(id, 23);
+    assert_eq!(number(&payload, 0), Some(11));
 
-    let back: DbResponse = from_qv(v);
     assert!(matches!(
-        back,
+        round_trip(&resp),
         DbResponse::CursorClosed { cursor_id } if cursor_id == CursorId(11)
     ));
 }
@@ -906,29 +879,6 @@ fn auth_key_response_variants_numeric_roundtrip() {
         let bytes = wire_encode(&response).expect("numeric encode");
         assert_eq!(&bytes[..2], &[0x81, id], "prefix for id {id}");
         let decoded = wire_decode::<DbResponse>(&bytes).expect("numeric decode");
-        assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
-    }
-}
-
-#[test]
-fn auth_key_response_variants_named_roundtrip() {
-    let cases: [DbResponse; 4] = [
-        DbResponse::AuthKeysListed {
-            keys: vec![auth_key_view(None)],
-        },
-        DbResponse::AuthKeyEnrollmentChallenge {
-            challenge_id: "ch-1".into(),
-            nonce: vec![7, 8, 9],
-            expires_at_ns: 5000,
-        },
-        DbResponse::AuthKeyAdded {
-            key: auth_key_view(Some(42)),
-        },
-        DbResponse::AuthKeyRevoked { kid: "k-1".into() },
-    ];
-    for response in cases {
-        let bytes = rmp_serde::to_vec_named(&response).expect("named encode");
-        let decoded: DbResponse = rmp_serde::from_slice(&bytes).expect("named decode");
         assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
     }
 }

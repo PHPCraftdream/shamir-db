@@ -197,7 +197,7 @@ fn ddl_op_kind_variants_have_exact_numeric_and_named_bytes() {
     ];
 
     assert_eq!(cases.len(), 11);
-    // Generic local (non-wire-mode) named serialization of these plain
+    // Generic local named serialization of these plain
     // serde values is allowed and stays byte-equal to the plain twin; only
     // the numeric wire bytes and roundtrip are pinned on the numeric
     // contract.

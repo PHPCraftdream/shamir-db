@@ -1,7 +1,7 @@
 use crate::admin::{ChgrpOp, ChmodOp, ChownOp};
 use crate::wire::codec::{wire_decode, wire_encode};
 
-use super::fixtures::{table_ref, wire_table_ref, REF19};
+use super::fixtures::{wire_table_ref, REF19};
 
 #[test]
 fn chmod_u16_boundaries_exact_frames_and_round_trips() {
@@ -107,15 +107,6 @@ fn chgrp_group_none_is_nil_and_defaults_to_none_when_absent() {
     ];
     assert_eq!(wire_encode(&group_none).unwrap(), &bytes[..]);
     assert_eq!(wire_decode::<ChgrpOp>(&bytes).unwrap(), group_none);
-    let named = rmp_serde::to_vec_named(&group_none).unwrap();
-    assert_eq!(
-        rmp_serde::from_slice::<super::fixtures::ChgrpOpTwin>(&named).unwrap(),
-        super::fixtures::ChgrpOpTwin {
-            chgrp: table_ref(),
-            group: None,
-            hmac: Some("ab".into()),
-        }
-    );
     // A correctly-sized two-entry map omitting field id 1 decodes with
     // group defaulting to None (serde field default).
     // 25 bytes; recount 1: 1 + 1 + 19 + 1 key + 3 (hmac); recount 2: token count.

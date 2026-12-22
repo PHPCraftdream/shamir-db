@@ -15,20 +15,10 @@ use shamir_types::access::ResourcePath;
 /// Wire-encodable reference to a securable resource that maps to
 /// [`ResourcePath`].
 ///
-/// # Shapes
-///
-/// ```text
-/// { "database": "mydb" }
-/// { "store": ["mydb", "main"] }
-/// { "table": ["mydb", "main", "users"] }
-/// { "function": "my_fn" }
-/// { "function_namespace": true }
-/// { "compiler": true }
-/// ```
-///
-/// Each variant is a single-key object so the discriminator is unambiguous.
+/// On the wire each variant is `{variant_id: {0: value}}`; the field names
+/// below are Rust names only.
 #[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(remote = "Self", untagged, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 #[wire_codec(crate = "crate")]
 pub enum ResourceRef {
     /// A database by name.
@@ -71,12 +61,9 @@ impl ResourceRef {
 
 /// Reference to a group — either by name or by numeric id.
 ///
-/// ```text
-/// { "name": "devs" }
-/// { "id": 3 }
-/// ```
+/// On the wire: `{variant_id: {0: value}}`.
 #[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(remote = "Self", untagged, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 #[wire_codec(crate = "crate")]
 pub enum GroupRef {
     Name { name: String },

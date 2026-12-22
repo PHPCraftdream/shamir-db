@@ -13,7 +13,7 @@ use shamir_query_types::admin::types::schema_migration::{
 use shamir_query_types::read::OpSlot;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 
-use super::helpers::{body, checksum, context, rows};
+use super::helpers::{body, checksum, checksum_value, context, rows};
 use crate::shamir_db::system_store::{
     DatabaseIdentity, JournalEventKind, SchemaMigrationStep, SystemStoreConfig,
 };
@@ -147,7 +147,7 @@ async fn status_after_applied_events_reports_last_applied_and_valid_checksum() {
     assert_eq!(field(&value, "last_applied_ordinal").as_i64(), Some(1));
     assert_eq!(
         field(&value, "last_applied_checksum"),
-        &QueryValue::Bin(digest.to_vec())
+        &checksum_value(digest)
     );
     assert_eq!(str_field(&value, "checksum_validation"), "valid");
     assert!(value.get("in_flight").is_none());
@@ -161,10 +161,7 @@ async fn status_after_applied_events_reports_last_applied_and_valid_checksum() {
     assert_eq!(entries.len(), 1);
     assert_eq!(str_field(&entries[0], "id"), "alpha-001");
     assert_eq!(field(&entries[0], "ordinal").as_i64(), Some(1));
-    assert_eq!(
-        field(&entries[0], "checksum"),
-        &QueryValue::Bin(digest.to_vec())
-    );
+    assert_eq!(field(&entries[0], "checksum"), &checksum_value(digest));
 }
 
 #[tokio::test]

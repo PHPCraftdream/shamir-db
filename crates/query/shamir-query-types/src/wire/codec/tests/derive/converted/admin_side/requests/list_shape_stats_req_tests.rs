@@ -22,13 +22,11 @@ fn value(limit: Option<u32>) -> ListShapeStatsReq {
 }
 
 fn assert_error(bytes: &[u8], expected: typed_error_contract::Expected) {
-    assert!(!crate::wire::codec::is_wire_mode());
     let error = wire_decode::<ListShapeStatsReq>(bytes).unwrap_err();
     assert!(
         typed_error_contract::matches(&error, expected),
         "{bytes:02x?} gave {error:?}, expected {expected:?}"
     );
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
@@ -48,7 +46,6 @@ fn list_shape_stats_req_uses_numeric_payload_and_refuses_named_form() {
         wire_decode::<ListShapeStatsReq>(&wire_encode(&with_limit).unwrap()).unwrap(),
         with_limit
     );
-    assert!(!crate::wire::codec::is_wire_mode());
 
     let without_limit = value(None);
     assert!(rmp_serde::from_slice::<ListShapeStatsReq>(NAMED_WITHOUT_LIMIT).is_err());
@@ -62,7 +59,6 @@ fn list_shape_stats_req_uses_numeric_payload_and_refuses_named_form() {
         wire_decode::<ListShapeStatsReq>(&wire_encode(&without_limit).unwrap()).unwrap(),
         without_limit
     );
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
@@ -96,12 +92,10 @@ fn list_shape_stats_req_rejects_invalid_numeric_payloads() {
     assert_error(&[0xc0], typed_error_contract::Expected::Decode);
 
     let positional = [0x92, 0xa4, b'm', b'a', b'i', b'n', 0x40];
-    assert!(!crate::wire::codec::is_wire_mode());
     assert!(matches!(
         wire_decode::<ListShapeStatsReq>(&positional),
         Err(StrictIdsError::PositionalStruct)
     ));
-    assert!(!crate::wire::codec::is_wire_mode());
 
     let trailing = [0x81, 0x00, 0xa4, b'm', b'a', b'i', b'n', 0xff];
     assert_error(&trailing, typed_error_contract::Expected::Decode);

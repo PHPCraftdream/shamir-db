@@ -238,11 +238,11 @@ fn added_named_alias_fails_the_surface_ratchet() {
     );
     // The same pair at a HIGHER count is growth as well, not just a new pair.
     let mut grown = parsed.tokens().clone();
-    let key = (
-        "query/shamir-query-types".to_string(),
-        "to_vec_named".to_string(),
-    );
-    let recorded = *grown.get(&key).expect("recorded baseline pair");
+    let (key, recorded) = grown
+        .iter()
+        .next()
+        .map(|(key, recorded)| (key.clone(), *recorded))
+        .expect("recorded baseline pair");
     grown.insert(key, recorded + 7);
     let error = parsed
         .validate_tokens(&grown)

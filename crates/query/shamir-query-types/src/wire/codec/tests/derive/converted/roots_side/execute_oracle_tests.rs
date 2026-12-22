@@ -8,10 +8,10 @@
 //! and the per-segment byte tally.
 //!
 //! Merged-code grammar facts used (all read in this tree):
-//! - `DbRequest` is `WireCodec` + `serde(remote = "Self", tag = "op")`
-//!   (`wire/db_message.rs`): numeric root = one-entry map `{id: payload}`,
-//!   `Execute` id 2 with payload fields 0 `query_version`, 1 `db`,
-//!   2 `batch`; named root = internally tagged `{"op":"execute",..}`.
+//! - `DbRequest` is `WireCodec` (`wire/db_message.rs`): root = one-entry map
+//!   `{id: payload}`, `Execute` id 2 with payload fields 0 `query_version`,
+//!   1 `db`, 2 `batch`; the internally tagged `{"op":"execute",..}` frame is
+//!   refused.
 //! - `BatchRequest` is a manual numeric struct (`ops/batch/req/batch_request.rs`):
 //!   numeric member ids 0 id, 1 name (design-FORBIDDEN, never written),
 //!   2 transactional, 3 isolation(skip), 4 durability(skip),
@@ -787,14 +787,12 @@ fn execute_where_filter_frame_matches_full_numeric_and_named_bytes() {
         "numeric frame must decode as Execute"
     );
 
-    // Refusal oracles on the legacy named fixture: the strict numeric decoder
-    // rejects its string identifiers; the legacy named codec rejects the
-    // numeric bytes.
+    // Refusal oracle on the legacy named fixture: the strict numeric decoder
+    // rejects its string identifiers.
     assert!(matches!(
         wire_decode::<DbRequest>(&named),
         Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
     ));
-    assert!(rmp_serde::from_slice::<DbRequest>(&numeric).is_err());
 }
 
 #[test]
@@ -851,12 +849,10 @@ fn execute_when_filter_frame_matches_full_numeric_and_named_bytes() {
         "numeric frame must decode as Execute"
     );
 
-    // Refusal oracles on the legacy named fixture: the strict numeric decoder
-    // rejects its string identifiers; the legacy named codec rejects the
-    // numeric bytes.
+    // Refusal oracle on the legacy named fixture: the strict numeric decoder
+    // rejects its string identifiers.
     assert!(matches!(
         wire_decode::<DbRequest>(&named),
         Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
     ));
-    assert!(rmp_serde::from_slice::<DbRequest>(&numeric).is_err());
 }

@@ -4,7 +4,7 @@
 //! variant string, unchanged.
 
 use crate::admin::types::migration_ops::ExportFailure;
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 const TIMED_OUT_NAMED: &[u8] = &[0xa9, b't', b'i', b'm', b'e', b'd', b'_', b'o', b'u', b't'];
 const UNSUPPORTED_CONTENT_NAMED: &[u8] = &[
@@ -63,7 +63,6 @@ fn export_failure_bare_ids_are_the_declaration_indexes_and_round_trip() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -72,12 +71,10 @@ fn export_failure_nil_id_map_form_is_decodable_per_the_root_grammar() {
         wire_decode::<ExportFailure>(&[0x81, 0x00, 0xc0]).unwrap(),
         ExportFailure::TimedOut
     );
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportFailure>(&[0x81, 0x05, 0xc0]),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -90,20 +87,16 @@ fn export_failure_strict_decoder_rejects_bad_identifiers_and_trailing_bytes() {
         wire_decode::<ExportFailure>(&unknown_id),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportFailure>(&signed_marker),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportFailure>(&string_identifier),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ExportFailure>(&trailing),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
 }

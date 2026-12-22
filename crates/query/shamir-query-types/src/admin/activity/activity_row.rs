@@ -7,9 +7,8 @@
 use crate::wire::codec::WireCodec;
 use serde::{Deserialize, Serialize};
 
-/// One rendered activity-view row; tagged by `kind` on the wire.
+/// One rendered activity-view row; a numeric variant id on the wire.
 #[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(remote = "Self", tag = "kind", rename_all = "snake_case")]
 #[wire_codec(crate = "crate")]
 pub enum ActivityRow {
     /// A live client session (identity is the minted numeric handle, D3).

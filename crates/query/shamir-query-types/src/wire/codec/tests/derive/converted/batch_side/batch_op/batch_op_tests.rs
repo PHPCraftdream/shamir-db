@@ -1,11 +1,12 @@
-//! BatchOp numeric/named wire oracles, table driven from the snapshot `ops` array.
+//! BatchOp numeric wire oracles, table driven from the snapshot `ops` array.
 
 use crate::admin::types::schema_migration::{
     SchemaMigrationAdminOp, SchemaMigrationStatusRequest, SchemaMigrationTarget,
 };
 use crate::admin::{
-    AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, InternerDumpOp, InternerTouchOp,
-    RemoveSchemaRuleOp, RequestExecId,
+    AddGroupMemberOp, AddSchemaRuleOp, ChgrpOp, ChmodOp, ChownOp, ConstraintsDto, CreateIndexOp,
+    DropGroupOp, FieldRuleDto, GroupRef, InternerDumpOp, InternerTouchOp, ListOp,
+    RemoveGroupMemberOp, RemoveSchemaRuleOp, RenameGroupOp, RequestExecId, ResourceRef,
 };
 
 /// Opaque 16-byte dictionary incarnation used by the numeric samples.
@@ -327,6 +328,48 @@ fn sample_request() -> BatchRequest {
 fn typed_sample(variant: &str) -> Option<BatchOp> {
     Some(match variant {
         "Read" => BatchOp::Read(ReadQuery::new("x")),
+        "List" => BatchOp::List(ListOp::Databases),
+        "Chmod" => BatchOp::Chmod(ChmodOp {
+            chmod: ResourceRef::Database {
+                database: "x".into(),
+            },
+            mode: 1,
+            hmac: None,
+        }),
+        "Chown" => BatchOp::Chown(ChownOp {
+            chown: ResourceRef::Database {
+                database: "x".into(),
+            },
+            owner: 1,
+            hmac: None,
+        }),
+        "Chgrp" => BatchOp::Chgrp(ChgrpOp {
+            chgrp: ResourceRef::Database {
+                database: "x".into(),
+            },
+            group: None,
+            hmac: None,
+        }),
+        "DropGroup" => BatchOp::DropGroup(DropGroupOp {
+            drop_group: GroupRef::Id { id: 1 },
+            if_exists: false,
+            hmac: None,
+        }),
+        "RenameGroup" => BatchOp::RenameGroup(RenameGroupOp {
+            rename_group: GroupRef::Id { id: 1 },
+            to: "x".into(),
+            hmac: None,
+        }),
+        "AddGroupMember" => BatchOp::AddGroupMember(AddGroupMemberOp {
+            add_group_member: GroupRef::Id { id: 1 },
+            user: 1,
+            hmac: None,
+        }),
+        "RemoveGroupMember" => BatchOp::RemoveGroupMember(RemoveGroupMemberOp {
+            remove_group_member: GroupRef::Id { id: 1 },
+            user: 1,
+            hmac: None,
+        }),
         "Update" => BatchOp::Update(UpdateOp {
             update: TableRef::new("x"),
             where_clause: None,
@@ -409,7 +452,7 @@ fn typed_sample(variant: &str) -> Option<BatchOp> {
 /// (field-id-wire §§3/§14: the enum has no named surface), so the samples
 /// decode each payload struct directly with its own named serde form and
 /// wrap it in the numeric dispatch enum. Numeric-only payloads (nested
-/// `IdPath`/`FilterValue`/`Select` DTOs) are built by [`typed_sample`];
+/// `IdPath`/`FilterValue`/`Select` DTOs and derived enums) are built by [`typed_sample`];
 /// `Insert` keeps its dedicated typed construction.
 fn payload_sample(variant: &str, json: &str) -> Result<BatchOp, String> {
     fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, String> {
@@ -431,7 +474,6 @@ fn payload_sample(variant: &str, json: &str) -> Result<BatchOp, String> {
         "SetBufferConfig" => BatchOp::SetBufferConfig(parse(json)?),
         "GetBufferConfig" => BatchOp::GetBufferConfig(parse(json)?),
         "AlterBufferConfig" => BatchOp::AlterBufferConfig(parse(json)?),
-        "List" => BatchOp::List(parse(json)?),
         "StartMigration" => BatchOp::StartMigration(parse(json)?),
         "CommitMigration" => BatchOp::CommitMigration(parse(json)?),
         "RollbackMigration" => BatchOp::RollbackMigration(parse(json)?),
@@ -440,14 +482,7 @@ fn payload_sample(variant: &str, json: &str) -> Result<BatchOp, String> {
         "DropUser" => BatchOp::DropUser(parse(json)?),
         "GrantRole" => BatchOp::GrantRole(parse(json)?),
         "RevokeRole" => BatchOp::RevokeRole(parse(json)?),
-        "Chmod" => BatchOp::Chmod(parse(json)?),
-        "Chown" => BatchOp::Chown(parse(json)?),
-        "Chgrp" => BatchOp::Chgrp(parse(json)?),
         "CreateGroup" => BatchOp::CreateGroup(parse(json)?),
-        "DropGroup" => BatchOp::DropGroup(parse(json)?),
-        "RenameGroup" => BatchOp::RenameGroup(parse(json)?),
-        "AddGroupMember" => BatchOp::AddGroupMember(parse(json)?),
-        "RemoveGroupMember" => BatchOp::RemoveGroupMember(parse(json)?),
         "AccessTree" => BatchOp::AccessTree(parse(json)?),
         "CreateFunction" => BatchOp::CreateFunction(parse(json)?),
         "DropFunction" => BatchOp::DropFunction(parse(json)?),
@@ -697,7 +732,7 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
         );
         // The BatchOp serializer is manual numeric, so a plain serializer
         // never emits the retired flattened payload body; it either refuses
-        // (payload type still gated on wire mode) or emits the same numeric
+        // (a payload type that refuses plain serializers) or emits the same numeric
         // `{id: payload}` envelope as the wire codec (checked below). The
         // dedicated retired-legacy-frame refusal oracle lives in
         // `batch_op_numeric_refuses_each_retired_named_variant_frame`.

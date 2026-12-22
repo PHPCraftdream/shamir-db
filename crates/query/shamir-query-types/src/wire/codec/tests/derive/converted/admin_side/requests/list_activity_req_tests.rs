@@ -23,22 +23,18 @@ fn value(limit: Option<u32>, continuation: Option<&str>) -> ListActivityReq {
 }
 
 fn assert_error(bytes: &[u8], expected: typed_error_contract::Expected) {
-    assert!(!crate::wire::codec::is_wire_mode());
     let error = wire_decode::<ListActivityReq>(bytes).unwrap_err();
     assert!(
         typed_error_contract::matches(&error, expected),
         "{bytes:02x?} gave {error:?}, expected {expected:?}"
     );
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 fn assert_positional_error(bytes: &[u8]) {
-    assert!(!crate::wire::codec::is_wire_mode());
     assert!(matches!(
         wire_decode::<ListActivityReq>(bytes),
         Err(StrictIdsError::PositionalStruct)
     ));
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
@@ -57,7 +53,6 @@ fn list_activity_req_uses_numeric_payload_and_refuses_named_form() {
         wire_decode::<ListActivityReq>(&wire_encode(&with_options).unwrap()).unwrap(),
         with_options
     );
-    assert!(!crate::wire::codec::is_wire_mode());
 
     let without_options = value(None, None);
     assert_eq!(
@@ -90,7 +85,6 @@ fn list_activity_req_uses_numeric_payload_and_refuses_named_form() {
         wire_decode::<ListActivityReq>(NUMERIC_WITHOUT_CONTINUATION).unwrap(),
         without_continuation
     );
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]
@@ -121,7 +115,6 @@ fn list_activity_req_nested_enum_ids_follow_declaration_order() {
         assert_eq!(wire_encode(&request).unwrap(), expected);
         assert_eq!(wire_decode::<ListActivityReq>(&expected).unwrap(), request);
     }
-    assert!(!crate::wire::codec::is_wire_mode());
 }
 
 #[test]

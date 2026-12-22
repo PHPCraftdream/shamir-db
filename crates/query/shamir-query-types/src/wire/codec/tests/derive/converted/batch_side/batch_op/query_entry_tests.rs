@@ -102,7 +102,7 @@ fn query_entry_numeric_ids_keep_gaps_of_omitted_optionals() {
 }
 
 #[test]
-fn query_entry_numeric_rejects_unknown_ids_and_restores_wire_mode() {
+fn query_entry_numeric_rejects_unknown_ids() {
     let mut unknown = vec![0x83u8, 0x00];
     unknown.extend_from_slice(&numeric_op_bytes());
     unknown.extend_from_slice(&[0x01, 0xc3, 0x05, 0xc0]); // id 5 does not exist

@@ -5,12 +5,6 @@ use super::SchemaMigrationError;
 
 /// Closed admitted schema-migration operation subset; it intentionally does not store `BatchOp`.
 #[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(
-    remote = "Self",
-    tag = "operation",
-    content = "payload",
-    rename_all = "snake_case"
-)]
 #[wire_codec(crate = "crate")]
 pub enum SchemaMigrationOp {
     CreateTable(Box<crate::admin::types::table_ops::CreateTableOp>),

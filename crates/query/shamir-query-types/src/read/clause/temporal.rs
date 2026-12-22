@@ -19,12 +19,7 @@ pub enum At {
 
 /// Temporal selector on a [`super::ReadQuery`]. `Latest` = today's read.
 #[derive(Debug, Clone, PartialEq, Eq, WireCodec, Default)]
-#[serde(
-    remote = "Self",
-    tag = "kind",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(deny_unknown_fields)]
 #[wire_codec(crate = "crate")]
 pub enum Temporal {
     /// Today's read — the default path, byte-identical to pre-temporal

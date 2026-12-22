@@ -178,32 +178,20 @@ fn shape_stats_page_serializes_rows_and_other_fold() {
 
 #[test]
 fn db_response_shape_stats_variants_round_trip() {
-    // mutant: a wrong serde tag (`kind` name) or a dropped payload.
+    // mutant: a wrong variant id or a dropped payload.
     let page = sample_page();
     let response = DbResponse::ShapeStatsPage { page: page.clone() };
-    let bytes = rmp_serde::to_vec_named(&response).expect("encode");
-    let decoded: DbResponse = rmp_serde::from_slice(&bytes).expect("decode");
+    let bytes = crate::wire::codec::wire_encode(&response).expect("encode");
+    let decoded: DbResponse = crate::wire::codec::wire_decode(&bytes).expect("decode");
     match &decoded {
         DbResponse::ShapeStatsPage { page: decoded_page } => assert_eq!(decoded_page, &page),
         _ => panic!("expected ShapeStatsPage variant"),
     }
-    assert_eq!(
-        serde_json::to_value(&decoded).expect("serialize"),
-        json!({"kind": "shape_stats_page", "page": value_of(page)})
-    );
 
     let reset = DbResponse::ShapeStatsReset;
-    let bytes = rmp_serde::to_vec_named(&reset).expect("encode");
-    let decoded: DbResponse = rmp_serde::from_slice(&bytes).expect("decode");
+    let bytes = crate::wire::codec::wire_encode(&reset).expect("encode");
+    let decoded: DbResponse = crate::wire::codec::wire_decode(&bytes).expect("decode");
     assert!(matches!(decoded, DbResponse::ShapeStatsReset));
-    assert_eq!(
-        serde_json::to_value(&decoded).expect("serialize"),
-        json!({"kind": "shape_stats_reset"})
-    );
-}
-
-fn value_of(page: ShapeStatsPage) -> Value {
-    serde_json::to_value(page).expect("serialize page")
 }
 
 #[test]

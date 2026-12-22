@@ -3,7 +3,8 @@ use super::helpers::{
     rows, wal_patch_journal_row,
 };
 use crate::shamir_db::system_store::{
-    DatabaseIdentity, FormatEpoch, JournalEventKind, SchemaMigrationStep, SystemStoreConfig,
+    DatabaseIdentity, FormatEpoch, JournalEvent, JournalEventKind, NamedJournalBody,
+    SchemaMigrationStep, SystemStoreConfig,
 };
 use crate::shamir_db::ShamirDb;
 use crate::types::value::QueryValue;
@@ -766,9 +767,11 @@ async fn frozen_legacy_started_event_reopens_with_exact_event_bytes() {
     assert_eq!(event.body.as_ref(), Some(&expected_body));
     assert_eq!(event.checksum, checksum(&expected_body));
 
-    // Byte guard: re-encoding the decoded event reproduces the frozen
+    // Byte guard: the stored-history reader type round-trips the frozen
     // pre-conversion bytes exactly.
-    let reencoded = rmp_serde::to_vec_named(event).unwrap();
+    let stored: JournalEvent<NamedJournalBody> =
+        rmp_serde::from_slice(&frozen_bytes(FROZEN_EVENT_BIN_HEX)).unwrap();
+    let reencoded = rmp_serde::to_vec_named(&stored).unwrap();
     assert_eq!(reencoded, frozen_bytes(FROZEN_EVENT_BIN_HEX));
 }
 

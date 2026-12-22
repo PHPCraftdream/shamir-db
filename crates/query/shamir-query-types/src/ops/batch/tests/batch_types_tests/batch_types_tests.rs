@@ -700,7 +700,7 @@ fn nested_batch_dispatch_by_batch_key() {
     assert_eq!(op, back);
 
     // Named mode is retired: a named-form `BatchOp::Batch` payload must
-    // refuse; nested batch decoding requires numeric wire mode.
+    // refuse; nested batch decoding requires the numeric form.
     let bytes = rmp_serde::to_vec_named(&mpack!({"batch": {"id": 1_i64, "queries": {}}})).unwrap();
     let decoded = rmp_serde::from_slice::<BatchOp>(&bytes);
     assert!(decoded.is_err(), "named-form nested batch must refuse");

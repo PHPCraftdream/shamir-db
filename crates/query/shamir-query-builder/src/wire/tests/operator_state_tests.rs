@@ -10,6 +10,7 @@
 
 use shamir_query_builder::wire::admin::{get_record, status};
 use shamir_query_types::read::ScopeTable;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{
     DbRequest, DbResponse, OperatorStatus, StatusRole, StatusStampOutcome,
 };
@@ -33,7 +34,7 @@ fn status_builds_the_typed_request() {
 }
 
 #[test]
-fn status_roundtrips_named_msgpack() {
+fn status_roundtrips_plain_msgpack() {
     let request = status();
     let bytes = rmp_serde::to_vec_named(&request).expect("status encodes");
     let decoded: DbRequest = rmp_serde::from_slice(&bytes).expect("status decodes");
@@ -41,12 +42,9 @@ fn status_roundtrips_named_msgpack() {
 }
 
 #[test]
-fn status_roundtrips_json() {
-    let request = status();
-    let text = serde_json::to_string(&request).expect("status encodes as JSON");
-    assert!(text.contains("\"status\""), "discriminator in {text}");
-    let decoded: DbRequest = serde_json::from_str(&text).expect("status decodes");
-    assert!(matches!(decoded, DbRequest::Status), "got {decoded:?}");
+fn status_named_json_is_refused() {
+    let named = r#"{"op":"status"}"#;
+    assert!(serde_json::from_str::<DbRequest>(named).is_err());
 }
 
 #[test]
@@ -71,7 +69,7 @@ fn get_record_builds_the_typed_request_fields() {
 }
 
 #[test]
-fn get_record_roundtrips_named_msgpack() {
+fn get_record_roundtrips_plain_msgpack() {
     let request = get_record("main", "analytics", "events", test_key(), [0x02; 16]);
     let bytes = rmp_serde::to_vec_named(&request).expect("get_record encodes");
     let decoded: DbRequest = rmp_serde::from_slice(&bytes).expect("get_record decodes");
@@ -82,20 +80,18 @@ fn get_record_roundtrips_named_msgpack() {
 
 #[test]
 fn get_record_roundtrips_json() {
-    // FK1: the named JSON surface is removed — the numeric wire codec is
-    // the only decode path, so the named JSON frame must be refused.
+    // FK1: the numeric wire codec is the only decode path, so the JSON
+    // rendering of the request must be refused.
     let request = get_record("main", "analytics", "events", test_key(), [0x02; 16]);
     let text = serde_json::to_string(&request).expect("get_record encodes as JSON");
     assert!(
         serde_json::from_str::<DbRequest>(&text).is_err(),
-        "named JSON decode must be refused: {text}"
+        "JSON decode must be refused: {text}"
     );
-    let bytes = shamir_query_types::wire::codec::wire_encode(&request).expect("get_record encodes");
-    let decoded: DbRequest =
-        shamir_query_types::wire::codec::wire_decode(&bytes).expect("get_record decodes");
+    let bytes = wire_encode(&request).expect("get_record encodes");
+    let decoded: DbRequest = wire_decode(&bytes).expect("get_record decodes");
     // `DbRequest` has no `PartialEq`: compare the canonical re-encode.
-    let re_encoded =
-        shamir_query_types::wire::codec::wire_encode(&decoded).expect("decoded re-encodes");
+    let re_encoded = wire_encode(&decoded).expect("decoded re-encodes");
     assert_eq!(re_encoded, bytes, "round trip preserves the request");
 }
 
@@ -107,13 +103,13 @@ fn get_record_roundtrips_json() {
 #[test]
 fn get_record_short_key_is_a_typed_decode_error() {
     let request = get_record("main", "analytics", "events", test_key(), [0x02; 16]);
-    let bytes = rmp_serde::to_vec_named(&request).expect("get_record encodes");
+    let bytes = wire_encode(&request).expect("get_record encodes");
 
     // Locate the key: bin8 header (0xC4, 0x10) followed by 16 x 0xAB.
     let start = bytes
         .windows(3)
         .position(|w| w == [0xC4, 0x10, 0xAB])
-        .expect("bin8-encoded 16-byte key present in the named msgpack form");
+        .expect("bin8-encoded 16-byte key present in the numeric form");
 
     // Rewrite the key as bin8 of 15 bytes: header len 0x10 -> 0x0F and
     // drop the last key byte.
@@ -121,7 +117,7 @@ fn get_record_short_key_is_a_typed_decode_error() {
     malformed[start + 1] = 0x0F;
     malformed.remove(start + 2 + 15);
 
-    let decoded: Result<DbRequest, _> = rmp_serde::from_slice(&malformed);
+    let decoded: Result<DbRequest, _> = wire_decode(&malformed);
     assert!(
         decoded.is_err(),
         "a 15-byte key must be a decode error, got {decoded:?}"
@@ -147,7 +143,7 @@ fn status_fixture() -> OperatorStatus {
 }
 
 #[test]
-fn status_reply_roundtrips_named_msgpack() {
+fn status_reply_roundtrips_plain_msgpack() {
     let response = DbResponse::Status {
         status: status_fixture(),
     };
@@ -159,18 +155,18 @@ fn status_reply_roundtrips_named_msgpack() {
 }
 
 #[test]
-fn status_reply_roundtrips_json() {
+fn status_reply_json_rendering_is_refused_on_decode() {
     let response = DbResponse::Status {
         status: status_fixture(),
     };
-    let text = serde_json::to_string(&response).expect("reply encodes as JSON");
-    let decoded: DbResponse = serde_json::from_str(&text).expect("reply decodes");
-    let re_encoded = serde_json::to_string(&decoded).expect("decoded re-encodes");
-    assert_eq!(re_encoded, text, "round trip preserves the reply");
+    let text = serde_json::to_string(&response).expect("numeric keys encode as JSON strings");
+    assert!(
+        serde_json::from_str::<DbResponse>(&text).is_err(),
+        "JSON reply decode must be refused: {text}"
+    );
 }
 
-/// Numeric record row fixture (tag 24, non-map DVal): serializable on the
-/// named reply path (field_value → `{24: {0: 1}}`) and on the wire.
+/// Numeric record row fixture (tag 24, non-map DVal).
 fn numeric_record_reply() -> DbResponse {
     DbResponse::Record {
         record: shamir_query_types::read::QueryRecord::Result(
@@ -181,7 +177,7 @@ fn numeric_record_reply() -> DbResponse {
 }
 
 #[test]
-fn record_reply_roundtrips_named_msgpack() {
+fn record_reply_roundtrips_plain_msgpack() {
     let response = numeric_record_reply();
     let bytes = rmp_serde::to_vec_named(&response).expect("reply encodes");
     let decoded: DbResponse = rmp_serde::from_slice(&bytes).expect("reply decodes");
@@ -192,18 +188,17 @@ fn record_reply_roundtrips_named_msgpack() {
 #[test]
 fn record_reply_roundtrips_json() {
     // FK1: JSON encode succeeds (integer row keys stringify as "24"/"0"),
-    // but the named JSON record row is not a numeric row, so the decode is
-    // refused. The positive path travels under the numeric wire codec.
+    // but string keys are not numeric identifiers, so the decode is refused.
+    // The positive path travels under the numeric wire codec.
     let response = numeric_record_reply();
     let text = serde_json::to_string(&response).expect("numeric keys encode as JSON strings");
     assert!(text.contains("\"24\""), "stringified row tag in {text}");
     assert!(
         serde_json::from_str::<DbResponse>(&text).is_err(),
-        "named JSON record decode must be refused: {text}"
+        "JSON record decode must be refused: {text}"
     );
-    let bytes = shamir_query_types::wire::codec::wire_encode(&response).expect("wire encode");
-    let decoded: DbResponse =
-        shamir_query_types::wire::codec::wire_decode(&bytes).expect("wire decode");
+    let bytes = wire_encode(&response).expect("wire encode");
+    let decoded: DbResponse = wire_decode(&bytes).expect("wire decode");
     assert!(
         matches!(decoded, DbResponse::Record { .. }),
         "numeric wire round trip preserves the reply"
@@ -213,8 +208,7 @@ fn record_reply_roundtrips_json() {
 // ── Hand-written msgpack frames ──────────────────────────────────────
 //
 // FK1: decode is numeric-only. The legacy NAMED frames below survive as
-// refusal stimuli; the positive path pins the numeric frame derived from
-// the encoder (see `get_record_decodes_from_hand_written_msgpack`).
+// refusal stimuli; the positive paths use the encoder's numeric frames.
 
 // Wire-format test: hand-written msgpack is the subject under test (the builder-only rule covers query construction, not codec shape).
 
@@ -339,10 +333,8 @@ const GET_RECORD_SCOPED_FRAME: &[u8] = &[
 #[test]
 fn get_record_decodes_from_hand_written_msgpack() {
     let request = get_record("main", "analytics", "events", test_key(), [0x02; 16]);
-    let canonical = shamir_query_types::wire::codec::wire_encode(&request)
-        .expect("numeric get_record frame encodes");
-    let decoded: DbRequest = shamir_query_types::wire::codec::wire_decode(&canonical)
-        .expect("numeric get_record frame decodes");
+    let canonical = wire_encode(&request).expect("numeric get_record frame encodes");
+    let decoded: DbRequest = wire_decode(&canonical).expect("numeric get_record frame decodes");
     match decoded {
         DbRequest::GetRecord {
             db,
@@ -371,15 +363,19 @@ fn get_record_decodes_from_hand_written_msgpack() {
     let mut corrupted = canonical.clone();
     corrupted[key_header + 1] ^= 0xFF;
     assert!(
-        shamir_query_types::wire::codec::wire_decode::<DbRequest>(&corrupted).is_err(),
+        wire_decode::<DbRequest>(&corrupted).is_err(),
         "a corrupted frame must be a decode refusal"
     );
 }
 
 #[test]
 fn status_decodes_from_hand_written_msgpack() {
-    let decoded: DbRequest =
-        rmp_serde::from_slice(STATUS_FRAME).expect("hand-written status frame decodes");
+    assert!(
+        rmp_serde::from_slice::<DbRequest>(STATUS_FRAME).is_err(),
+        "the legacy named status frame must be refused"
+    );
+    // The numeric status request is the bare variant id 21.
+    let decoded: DbRequest = wire_decode(&[0x15]).expect("numeric status frame decodes");
     assert!(matches!(decoded, DbRequest::Status), "got {decoded:?}");
 }
 
@@ -393,15 +389,14 @@ fn record_reply_decodes_from_hand_written_msgpack() {
     );
     // Positive coverage: the numeric record reply derived from the encoder
     // decodes back to the typed Result row.
-    let canonical = shamir_query_types::wire::codec::wire_encode(&DbResponse::Record {
+    let canonical = wire_encode(&DbResponse::Record {
         record: shamir_query_types::read::QueryRecord::Result(
             shamir_query_types::write::DVal::Int(7),
             None,
         ),
     })
     .expect("numeric record reply encodes");
-    let decoded: DbResponse = shamir_query_types::wire::codec::wire_decode(&canonical)
-        .expect("numeric record reply decodes");
+    let decoded: DbResponse = wire_decode(&canonical).expect("numeric record reply decodes");
     let DbResponse::Record { record } = decoded else {
         panic!("expected Record, got {decoded:?}");
     };
@@ -417,17 +412,24 @@ fn record_reply_decodes_from_hand_written_msgpack() {
 
 #[test]
 fn status_reply_decodes_from_hand_written_msgpack() {
-    let decoded: DbResponse =
-        rmp_serde::from_slice(STATUS_REPLY_FRAME).expect("hand-written status reply decodes");
+    assert!(
+        rmp_serde::from_slice::<DbResponse>(STATUS_REPLY_FRAME).is_err(),
+        "the legacy named status reply frame must be refused"
+    );
+    let canonical = wire_encode(&DbResponse::Status {
+        status: status_fixture(),
+    })
+    .expect("numeric status reply encodes");
+    let decoded: DbResponse = wire_decode(&canonical).expect("numeric status reply decodes");
     let DbResponse::Status { status } = decoded else {
         panic!("expected Status, got {decoded:?}");
     };
-    assert_eq!(status.server_version, "0.1.0-wire");
+    assert_eq!(status.server_version, "0.1.0-test");
     assert_eq!(status.format_epoch, 4);
     assert_eq!(status.stamp_outcome, StatusStampOutcome::Unchanged);
-    assert_eq!(status.uptime_ms, 12);
+    assert_eq!(status.uptime_ms, 12_345);
     assert_eq!(status.role, StatusRole::Follower);
-    assert!(status.node_id.is_none());
+    assert_eq!(status.node_id.as_deref(), Some("node-7"));
     assert!(status.replication.is_empty());
     assert!(status.repositories.is_empty());
 }

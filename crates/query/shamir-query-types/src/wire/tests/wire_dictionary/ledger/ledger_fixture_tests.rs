@@ -92,9 +92,9 @@ fn scanner_detects_converted_types_from_source_ast_forms() {
         );
     }
     for source in [
-        "#[derive(prefix::WireCodec)] #[serde(remote = \"Self\")] struct Synthetic;",
+        "#[derive(prefix::WireCodec)] struct Synthetic;",
         "#[cfg_attr(feature=\"x\", derive(prefix::WireCodec))] \
-         #[serde(remote = \"Self\")] struct Synthetic;",
+         #[serde(deny_unknown_fields)] struct Synthetic;",
         "impl Serialize for Synthetic { fn serialize(&self){ module::is_wire_mode(); } } \
          impl Deserialize for Synthetic { fn deserialize(&self){ module::is_wire_mode(); } }",
         "const _: () = { impl Deserialize for Synthetic { fn deserialize(&self){ module::is_wire_mode(); } } }; \
@@ -122,8 +122,12 @@ fn scanner_detects_converted_types_from_source_ast_forms() {
 fn incomplete_conversion_halves_fail_closed_with_named_errors() {
     let fixtures = [
         (
-            "#[derive(Debug, WireCodec)] struct Synthetic;",
-            "remote Self",
+            "#[derive(Debug, WireCodec)] #[serde(remote = \"Self\")] struct Synthetic;",
+            "retired serde remote Self",
+        ),
+        (
+            "#[derive(Debug, WireCodec)] #[serde(tag = \"op\")] enum Synthetic { First }",
+            "retired serde tag",
         ),
         (
             "#[derive(Debug)] #[serde(remote = \"Self\")] struct Synthetic;",
@@ -149,8 +153,7 @@ fn incomplete_conversion_halves_fail_closed_with_named_errors() {
 #[test]
 fn unrelated_same_name_source_does_not_change_selected_conversion() {
     let selected = "struct Synthetic;";
-    let unrelated_derive = r##"#[derive(WireCodec)]
-        #[serde(remote = "Self")] struct Synthetic;"##;
+    let unrelated_derive = "#[derive(WireCodec)] struct Synthetic;";
     assert!(converted_types_from_source(unrelated_derive, "Synthetic")
         .expect("the unrelated source independently matches the derive"));
     let unrelated_macro = "external_enum!(Synthetic => SyntheticWire { Variant = 4 });";

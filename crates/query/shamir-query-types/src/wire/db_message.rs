@@ -72,7 +72,7 @@ fn default_query_version() -> u32 {
 /// variant.
 #[derive(Debug, Clone, WireCodec)]
 #[rustfmt::skip]
-#[serde(remote = "Self", tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 #[wire_codec(crate = "crate", explicit_ids, reserved(13, 14, 15, 16))]
 #[allow(clippy::large_enum_variant)] // dispatch enum: rarely on the stack; mirrors BatchOp::Read(ReadQuery)
 pub enum DbRequest {
@@ -454,7 +454,7 @@ pub enum DbRequest {
 /// bytes, by the numeric preflight walker (`wire::preflight::numeric_caps`
 /// refuses anything but bin-8 (`0xc4`) with exactly 16 payload bytes at
 /// `GetRecord.key`). This visitor keeps the length/type-shape rejection
-/// (STR, integer arrays, wrong widths) and the wire-mode decode stays
+/// (STR, integer arrays, wrong widths) and the numeric decode stays
 /// authoritative for everything else.
 mod record_id_wire {
     use super::RecordId;
@@ -656,10 +656,7 @@ mod scope_table_wire {
 /// (`{14: {…}}` around the fields), while FK1 §A.15 pins `Error` to the
 /// flat external form `{14: <WireFault>}` (e.g. internal Fault code 10 =
 /// `81 0e 81 00 0a`). Every non-`Error` arm below is byte-for-byte the
-/// shape the derive generated, and named mode is implemented BY HAND in
-/// `db_response_named` (the scanner rejects a hand-written
-/// `serde(remote)` mirror and unregistered `serde_bytes` helper
-/// attributes, so the named form is written out explicitly).
+/// shape the derive generated.
 #[derive(Debug, Clone)]
 pub enum DbResponse {
     /// Reply to [`DbRequest::Ping`].
@@ -896,16 +893,11 @@ pub struct SessionsEnded {
 // --- FW-3 (FK1 §A.15): hand-written WireCodec for `DbResponse`. ---
 // Implementation lives in private path modules to keep this file
 // under the 1000-line budget; paths resolve relative to
-// `db_message.rs`. No visibility or behavior change.
+// `db_message.rs`.
 #[path = "preflight/reply/db_response_codec.rs"]
 mod db_response_codec;
 #[path = "preflight/reply/db_response_payloads.rs"]
 mod db_response_payloads;
-
-// Named-mode codec for `DbResponse` (manual `serde(remote)`-equivalent,
-// tag = "kind", snake_case): reachable only when wire mode is OFF.
-#[path = "preflight/reply/db_response_named.rs"]
-mod db_response_named;
 
 /// Stable codes used by [`DbResponse::Error`].
 pub mod error_code {

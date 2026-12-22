@@ -19,13 +19,13 @@
 //! `CompareDto` / `ForeignKeyDto` (plain adapter-indexed structs),
 //! `FkAction` unit enum (derived snake_case; unit ids are declaration
 //! indices; `NoAction` skipped from the wire), DVal (numeric-only
-//! user-data, encodes identically in both modes).
+//! user-data, numeric-only).
 
 use crate::admin::{CompareDto, ConstraintsDto, FieldRuleDto, FkAction, ForeignKeyDto, NumDto};
 use crate::filter::FilterValue;
 use crate::ops::write::DVal;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use shamir_types::mpack;
 
 fn id_path(value: u64) -> crate::read::IdPath {
@@ -214,7 +214,6 @@ fn field_rule_named_fixture_is_refused() {
         typed_error_contract::matches(&error, Expected::InvalidIdentifier),
         "unexpected error: {error:?}"
     );
-    assert!(!is_wire_mode());
 }
 
 /// Fully populated rule: named payload decoding is refused.
@@ -225,7 +224,6 @@ fn field_rule_named_full_literal_is_refused() {
         typed_error_contract::matches(&error, Expected::InvalidIdentifier),
         "unexpected error: {error:?}"
     );
-    assert!(!is_wire_mode());
 }
 
 // ── B. numeric bytes hand-derived ───────────────────────────────────────────
@@ -377,9 +375,6 @@ fn field_rule_numeric_full_round_trip_and_absence() {
             "simple decode of {SIMPLE_NUMERIC:02x?} failed: {error:?}"
         )),
     }
-    if is_wire_mode() {
-        failures.push("wire mode must be false after the round trip".to_string());
-    }
 
     assert!(
         failures.is_empty(),
@@ -401,7 +396,6 @@ fn field_rule_numeric_decode_succeeds_and_named_decode_is_refused() {
         typed_error_contract::matches(&error, Expected::InvalidIdentifier),
         "unexpected error: {error:?}"
     );
-    assert!(!is_wire_mode());
 }
 
 // ── E. struct-specific malformed wire cases ─────────────────────────────────
@@ -536,13 +530,10 @@ fn field_rule_struct_specific_typed_error_cases() {
                 }
             }
         }
-        if is_wire_mode() {
-            failures.push(format!("{label}: wire mode still true after error"));
-        }
     }
 
     // Explicitly re-run the unknown id 21 case in the same collected pass,
-    // with its own category and wire-mode-restoration checks.
+    // with its own category check.
     match wire_decode::<FieldRuleDto>(&unknown_id) {
         Ok(_) => failures.push("unknown id 21 (explicit): unexpectedly decoded".to_string()),
         Err(StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message))) => {
@@ -557,14 +548,10 @@ fn field_rule_struct_specific_typed_error_cases() {
             "unknown id 21 (explicit): gave {error:?}, expected Decode(Syntax(_))"
         )),
     }
-    if is_wire_mode() {
-        failures.push("unknown id 21 (explicit): wire mode still true after error".to_string());
-    }
 
     assert!(
         failures.is_empty(),
         "struct-specific malformed-wire failures:\n{}",
         failures.join("\n")
     );
-    assert!(!is_wire_mode());
 }

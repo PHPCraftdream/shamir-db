@@ -1,5 +1,5 @@
-//! Payload structs of the struct variants of [`super::DbResponse`], shared by
-//! the numeric and the named codec.
+//! Payload structs of the struct variants of [`super::DbResponse`], used by
+//! the hand-written codec.
 
 use super::{
     ActivityPage, BatchResponse, CancelOutcome, CursorId, OperatorStatus, QueryRecord, QueryResult,

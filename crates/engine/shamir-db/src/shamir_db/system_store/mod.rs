@@ -6,6 +6,8 @@ mod store;
 mod validators;
 
 pub use catalogue::load_replay_scopes;
+#[cfg(test)]
+pub(crate) use catalogue::schema_migrations::NamedJournalBody;
 pub use catalogue::schema_migrations::{
     ensure_database_identity, DatabaseIdentity, FormatEpoch, JournalEvent, JournalEventKind,
     MigrationHistory, SchemaMigrationContext, SchemaMigrationStep, JOURNAL_EVENT_VERSION,

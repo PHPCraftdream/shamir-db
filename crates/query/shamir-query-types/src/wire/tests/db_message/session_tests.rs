@@ -4,7 +4,7 @@ use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::db_message::{DbRequest, DbResponse, SessionsEnded};
 
 #[test]
-fn session_end_variants_roundtrip_numeric_and_named() {
+fn session_end_variants_roundtrip_numeric() {
     let requests: [(u8, DbRequest); 2] = [
         (
             32,
@@ -32,9 +32,6 @@ fn session_end_variants_roundtrip_numeric_and_named() {
     let bytes = wire_encode(&response).expect("numeric encode");
     assert_eq!(&bytes[..2], &[0x81, 32]);
     let decoded = wire_decode::<DbResponse>(&bytes).expect("numeric decode");
-    assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
-    let named = rmp_serde::to_vec_named(&response).expect("named encode");
-    let decoded: DbResponse = rmp_serde::from_slice(&named).expect("named decode");
     assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
 }
 
@@ -82,15 +79,11 @@ fn rest_session_requests_numeric_roundtrip() {
 }
 
 #[test]
-fn rest_session_responses_round_trip_in_both_codecs() {
+fn rest_session_responses_numeric_roundtrip() {
     for (id, response) in rest_responses() {
         let bytes = wire_encode(&response).expect("numeric encode");
         assert_eq!(&bytes[..2], &[0x81, id], "prefix for id {id}");
         let decoded = wire_decode::<DbResponse>(&bytes).expect("numeric decode");
-        assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
-
-        let named = rmp_serde::to_vec_named(&response).expect("named encode");
-        let decoded: DbResponse = rmp_serde::from_slice(&named).expect("named decode");
         assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
     }
 }
