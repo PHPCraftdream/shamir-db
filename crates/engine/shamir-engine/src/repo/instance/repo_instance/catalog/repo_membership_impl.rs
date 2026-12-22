@@ -5,14 +5,95 @@
 //! mutated through `TableCatalog` while FK invalidation stays on `RepoCore`.
 
 use crate::repo::changelog_store::write_domain::RepoWritePermit;
+use crate::repo::repo_types::ReleaseProbe;
 use crate::table::{TableConfig, TableManager};
-use shamir_storage::error::DbResult;
+use shamir_collections::TFxSet;
+use shamir_storage::error::{DbError, DbResult};
+use shamir_storage::types::Repo;
 use std::sync::Arc;
 
 use super::super::RepoInstance;
 use crate::repo::instance::support::metrics::wire_table_index_metrics;
 
+/// What a dropped table leaves behind: its stores and whoever still uses them.
+pub struct ReleasedTable {
+    pub stores: Vec<String>,
+    pub probes: Vec<ReleaseProbe>,
+}
+
 impl RepoInstance {
+    /// Users of the backing database; `None` when nothing is kept on disk.
+    pub fn release_probe(&self) -> Option<ReleaseProbe> {
+        self.core.repo().release_probe()
+    }
+
+    /// Store names a configured table maps to; empty for an unknown table.
+    pub fn table_stores(&self, table_name: &str) -> Vec<String> {
+        self.core
+            .mapped_table_store_names(table_name)
+            .map(|(data, info, history)| vec![data, info, history])
+            .unwrap_or_default()
+    }
+
+    /// Admitted removal that also reports what the table leaves behind.
+    pub(crate) fn release_table_admitted(
+        &self,
+        table_name: &str,
+        permit: &RepoWritePermit,
+    ) -> DbResult<Option<ReleasedTable>> {
+        self.core
+            .durability_handle()
+            .write_domain
+            .debug_check_permit(permit);
+        self.check_table_rename_fence(table_name)?;
+        let stores = self.table_stores(table_name);
+        let probes = self
+            .core
+            .catalog()
+            .initialized_table(table_name)
+            .map(|table| table.release_probes())
+            .unwrap_or_default();
+        Ok(self
+            .remove_table(table_name, permit)
+            .then_some(ReleasedTable { stores, probes }))
+    }
+
+    fn configured_stores(&self) -> TFxSet<String> {
+        self.list_table_names()
+            .iter()
+            .flat_map(|table| self.table_stores(table))
+            .collect()
+    }
+
+    /// Delete a dropped table's store unless a table configured now maps to it.
+    pub async fn delete_unused_store(&self, store: &str) -> DbResult<()> {
+        let _permit = self
+            .write_domain()
+            .admit()
+            .await
+            .map_err(|error| DbError::Internal(error.to_string()))?;
+        if self.configured_stores().contains(store) {
+            return Ok(());
+        }
+        self.core.repo().store_delete(store).await?;
+        self.core.repo().persist_once().await
+    }
+
+    /// Table stores no configured table owns: left by an earlier drop or rename.
+    pub async fn unowned_table_stores(&self) -> DbResult<Vec<String>> {
+        let owned = self.configured_stores();
+        let stores = self.core.repo().stores_list().await?;
+        Ok(stores
+            .into_iter()
+            .filter(|store| {
+                ["__data__", "__info__", "__history__"]
+                    .iter()
+                    .any(|prefix| store.starts_with(prefix))
+                    && !owned.contains(store)
+            })
+            .collect())
+    }
+
     #[cfg(test)]
     pub(crate) fn add_table_for_test(&self, config: TableConfig) {
         self.add_table_inner(config);

@@ -60,7 +60,7 @@ use crate::shamir_db::system_store::{
 use super::super::ports::{PrincipalResolver, UserAdminPort};
 use super::super::repo_durability::durability_from_record;
 use super::super::system_store::{SystemStore, SystemStoreConfig};
-use super::db::{FunctionDdlLocks, FunctionState};
+use super::db::{FunctionDdlLocks, FunctionState, Reclaimer};
 
 /// Input source for [`ShamirDb::create_function_with_opts`].
 pub enum FunctionSource<'a> {
@@ -161,6 +161,8 @@ pub struct ShamirDb {
     pub(super) validators: Arc<ValidatorRegistry>,
     /// Base directory for durable repos (`None` for in-memory homes).
     pub(super) data_root: Option<std::path::PathBuf>,
+    /// Removes dropped data from disk once nothing uses it.
+    pub(super) reclaimer: Arc<Reclaimer>,
     /// Injected write-side user-administration port (task #559); `None`
     /// until `shamir-server` wires its directory-backed impl.
     pub(super) user_admin_port: Option<Arc<dyn UserAdminPort>>,
@@ -309,10 +311,13 @@ impl ShamirDb {
     ) -> DbResult<Self> {
         let durability = Self::resolve_durability(durability)?;
         // Derive data_root BEFORE `config` is moved into SystemStore::init.
-        let data_root: Option<std::path::PathBuf> = match &config {
+        let system_dir = match &config {
             SystemStoreConfig::InMemory => None,
-            SystemStoreConfig::Fjall(p) => p.parent().map(|d| d.to_path_buf()),
+            SystemStoreConfig::Fjall(p) => Some(p.clone()),
         };
+        let data_root = system_dir
+            .as_deref()
+            .and_then(|p| p.parent().map(Into::into));
 
         let system_store = SystemStore::init_with_durability(config, durability).await?;
 
@@ -342,6 +347,13 @@ impl ShamirDb {
 
         let validators = Arc::new(ValidatorRegistry::new());
 
+        let reclaimer = Reclaimer::new(
+            system_store.clone(),
+            Arc::clone(&dbs),
+            data_root.clone(),
+            system_dir,
+        );
+
         let shamir = Self {
             replication_control_lock: Arc::new(Mutex::new(())),
             replication_resume_probe: Arc::new(std::sync::RwLock::new(None)),
@@ -365,6 +377,7 @@ impl ShamirDb {
             repo_create_locks: Arc::new(DashMap::with_hasher(THasher::default())),
             validators,
             data_root,
+            reclaimer,
             user_admin_port: None,
             principal_resolver: None,
             experimental_migration_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -653,6 +666,9 @@ impl ShamirDb {
                 unresolved
             );
         }
+
+        // Removals a drop left unfinished, and data nothing owns.
+        Box::pin(shamir.reclaimer.finish_at_boot()).await;
 
         // S5c-X PR8b: rebuild the read-quarantine cache from the persisted
         // subscription rows — a `resync_required` quarantine survives restart.

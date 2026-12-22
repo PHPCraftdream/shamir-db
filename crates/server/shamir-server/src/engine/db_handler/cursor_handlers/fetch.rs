@@ -326,23 +326,11 @@ impl ShamirDbHandler {
         // change from making the ORDER matter, so keeping the two handlers
         // consistent is worth the pure reshuffle.
         //
-        // W-6 (#790, Wave D review) + read-refusal parity: a db dropped
-        // between `CreateCursor` and this `FetchNext` still surfaces through
-        // the TABLE check (not `unknown_db`) for a non-admin actor, but that
-        // table-level refusal is now the SAME typed `unknown_table` every
-        // read path answers for an absent/forbidden table — NOT
-        // `access_denied`, which would tell the caller the table exists.
-        // Verified mechanism (NOT resource_meta's fail-closed path —
-        // `ShamirDb::remove_db` only deletes the db's own catalogue row,
-        // which `resource_meta` treats as a plain not-found default-open,
-        // not a storage error): the TARGET TABLE's own real, still-
-        // persisted ACL (untouched by `remove_db`) denies a non-owner
-        // directly, under the NEW order, before `resolve_repo` ever gets a
-        // chance to run and return `unknown_db` for the now-missing db.
-        // Either way this is a deliberate, accepted consequence of
-        // authorizing before resolving, documented here since it was not
-        // explicitly called out when the reorder landed (CR-D5/N-9) — see
-        // `fetch_next_after_db_dropped_mid_scroll_surfaces_unknown_table_not_unknown_db`.
+        // W-6 (#790) + read-refusal parity: a CLOSED table answers the same
+        // typed `unknown_table` an absent one does, never `access_denied`,
+        // which would tell the caller the table exists. A dropped database
+        // takes its table ACLs with it and ends at `resolve_repo` below
+        // (`unknown_db`).
         //
         // Re-authorize on every FetchNext, not just at CreateCursor time: a
         // pinned snapshot only bounds WHAT DATA a cursor can see, not

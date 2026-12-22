@@ -1,5 +1,5 @@
 use super::super::table::{TableConfig, TableManager};
-use crate::repo::{DurabilityPolicy, RepoConfig, RepoInstance, RepoWritePermit};
+use crate::repo::{DurabilityPolicy, ReleasedTable, RepoConfig, RepoInstance, RepoWritePermit};
 use dashmap::DashMap;
 use shamir_funclib::scalar_resolver::UserScalarLayer;
 use shamir_storage::error::{DbError, DbResult};
@@ -319,6 +319,24 @@ impl DbInstance {
                 DbError::Internal(format!("repository write admission failed: {e}"))
             })?;
         repo.remove_table_admitted(table_name, &permit).await
+    }
+
+    /// `drop_table_checked` that reports what the table leaves behind.
+    pub async fn drop_table_releasing(
+        &self,
+        repo_name: &str,
+        table_name: &str,
+    ) -> DbResult<Option<ReleasedTable>> {
+        let repo = self
+            .repos
+            .get(repo_name)
+            .map(|r| r.clone())
+            .ok_or_else(|| DbError::NotFound(format!("Repository '{}' not found", repo_name)))?;
+        let permit =
+            repo.write_domain().admit().await.map_err(|e| {
+                DbError::Internal(format!("repository write admission failed: {e}"))
+            })?;
+        repo.release_table_admitted(table_name, &permit)
     }
 
     // ============================================================================

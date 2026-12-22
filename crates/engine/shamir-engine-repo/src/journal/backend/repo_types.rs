@@ -20,12 +20,16 @@ use shamir_collections::TFxSet;
 use shamir_storage::types::{AtomicBatch, Repo, Store};
 #[cfg(feature = "fjall")]
 use shamir_types::types::common::THasher;
+use std::any::Any;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 #[cfg(feature = "fjall")]
 use tokio::sync::OnceCell;
 #[cfg(feature = "fjall")]
 use tokio::task;
+
+/// Liveness of something dropped: dead once its last user is gone.
+pub type ReleaseProbe = Weak<dyn Any + Send + Sync>;
 
 #[derive(Clone)]
 pub enum BoxRepo {
@@ -362,6 +366,19 @@ impl Repo for BoxRepo {
 }
 
 impl BoxRepo {
+    /// Users of the on-disk database; `None` when nothing is kept on disk.
+    pub fn release_probe(&self) -> Option<ReleaseProbe> {
+        match self {
+            BoxRepo::InMemory(_) => None,
+            #[cfg(feature = "fjall")]
+            BoxRepo::Fjall(repo) => Some(repo.release_probe()),
+            BoxRepo::MemBuffer(c) => c.inner.release_probe(),
+            BoxRepo::Cached(c) => c.inner.release_probe(),
+            #[cfg(feature = "fjall")]
+            BoxRepo::Hybrid(c) => Some(c.disk.release_probe()),
+        }
+    }
+
     /// Validate repository-wide atomic batch support using the repository backend.
     pub fn validate_repo_wide_atomic_batch(&self, destination: &str) -> DbResult<()> {
         if self.supports_atomic_batch() {

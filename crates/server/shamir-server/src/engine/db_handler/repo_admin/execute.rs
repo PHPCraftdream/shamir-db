@@ -847,18 +847,15 @@ pub(in crate::engine::db_handler) fn persist_table_lifecycle(
 ) {
     let Some(reg) = registry else { return };
     for entry in batch.queries.values() {
-        match &entry.op {
-            BatchOp::CreateTable(op) => {
-                if let Err(e) = reg.add(db_name, &op.repo, &op.create_table) {
-                    tracing::warn!(?e, "tables_registry add failed");
-                }
-            }
-            BatchOp::DropTable(op) => {
-                if let Err(e) = reg.remove(db_name, &op.repo, &op.drop_table) {
-                    tracing::warn!(?e, "tables_registry remove failed");
-                }
-            }
-            _ => {}
+        let updated = match &entry.op {
+            BatchOp::CreateTable(op) => reg.add(db_name, &op.repo, &op.create_table),
+            BatchOp::DropTable(op) => reg.remove(db_name, &op.repo, &op.drop_table),
+            BatchOp::DropRepo(op) => reg.remove_repo(db_name, &op.drop_repo),
+            BatchOp::DropDb(op) => reg.remove_database(&op.drop_db),
+            _ => continue,
+        };
+        if let Err(e) = updated {
+            tracing::warn!(?e, "tables_registry update failed");
         }
     }
 }

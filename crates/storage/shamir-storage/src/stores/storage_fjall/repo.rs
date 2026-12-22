@@ -129,6 +129,12 @@ impl FjallRepo {
         Ok(Self { db: Arc::new(db) })
     }
 
+    /// Dead once this repo and every store it handed out are dropped.
+    pub fn release_probe(&self) -> std::sync::Weak<dyn std::any::Any + Send + Sync> {
+        let shared: Arc<dyn std::any::Any + Send + Sync> = self.db.clone();
+        Arc::downgrade(&shared)
+    }
+
     /// cfg(test): flush the named store's active memtable into persisted
     /// segments (see `FjallStore::persist_memtables_for_test`) so tests can
     /// exercise the persisted-table read path of `iter_range_stream`. Lives

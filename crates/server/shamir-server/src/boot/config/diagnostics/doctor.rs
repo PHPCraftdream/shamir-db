@@ -261,24 +261,7 @@ pub async fn run(config: &Config, args: &DoctorArgs) -> anyhow::Result<DoctorRep
     // disk but doctor cannot see it (mirrors server_launcher/launch.rs boot path).
     let tables_registry =
         TablesRegistry::open(&config.data_dir).context("open wire_tables registry")?;
-    {
-        let snap = tables_registry.snapshot();
-        for (db_name, repo_name, table_name) in snap.iter_entries() {
-            if let Some(db) = shamir.get_db(db_name) {
-                if !db.has_table(repo_name, table_name) {
-                    if let Err(e) = db.create_table_checked(repo_name, table_name).await {
-                        tracing::warn!(
-                            db = db_name,
-                            repo = repo_name,
-                            table = table_name,
-                            ?e,
-                            "tables_registry replay: create_table failed"
-                        );
-                    }
-                }
-            }
-        }
-    }
+    tables_registry.replay(&shamir).await;
 
     // Collect all matching tables.
     let mut table_reports: Vec<TableReport> = Vec::new();

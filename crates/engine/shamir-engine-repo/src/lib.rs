@@ -27,7 +27,7 @@ pub use durability_policy::{DurabilityPolicy, RetentionOverflow, WalCommitTier};
 pub use durability_policy::{checkpoint_allocation_floor_for, install_empty_coverage};
 pub use journal::backend::durability_handle::DurabilityHandle;
 pub use journal::bounded_journal_read::BoundedJournalRead;
-pub use repo_types::{BoxRepo, BoxRepoFactory, RepoFactory};
+pub use repo_types::{BoxRepo, BoxRepoFactory, ReleaseProbe, RepoFactory};
 pub use seed::hold::SeedHold;
 pub use seed_install::{SeedInstallState, SeedReceipt};
 
