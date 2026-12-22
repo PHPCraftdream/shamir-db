@@ -469,6 +469,35 @@ pub(in crate::read) fn contains_vector_similarity(
     }
 }
 
+/// Registered spelling of one field id (overlay ids through the snapshot).
+fn spelling(
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    id: u64,
+) -> DbResult<String> {
+    if id >= shamir_tx::OVERLAY_ID_BASE {
+        return overlay
+            .and_then(|o| o.get(&id).cloned())
+            .ok_or_else(|| DbError::Validation("field_not_registered".into()));
+    }
+    interner
+        .get_str(&InternerKey::new(id))
+        .map(|spelling| spelling.to_string())
+        .ok_or_else(|| DbError::Validation("field_not_registered".into()))
+}
+
+/// Registered spelling of the last segment of a path.
+fn last_spelling(
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    path: &IdPath,
+) -> DbResult<String> {
+    path.segments()
+        .last()
+        .map(|&id| spelling(interner, overlay, id.get()))
+        .unwrap_or_else(|| Err(DbError::Validation("field_not_registered".into())))
+}
+
 /// Derived output labels for every select item keyed by its output slot
 /// (`OutputSlot::get()`). Local twin of the grouped executor's label
 /// derivation: it resolves each default label through the repo dictionary
@@ -483,33 +512,6 @@ pub(crate) fn select_slot_keys(
     interner: &Interner,
     overlay: Option<&shamir_collections::TFxMap<u64, String>>,
 ) -> DbResult<TMap<u64, String>> {
-    fn spelling(
-        interner: &Interner,
-        overlay: Option<&shamir_collections::TFxMap<u64, String>>,
-        id: u64,
-    ) -> DbResult<String> {
-        if id >= shamir_tx::OVERLAY_ID_BASE {
-            return overlay
-                .and_then(|o| o.get(&id).cloned())
-                .ok_or_else(|| DbError::Validation("field_not_registered".into()));
-        }
-        interner
-            .get_str(&InternerKey::new(id))
-            .map(|spelling| spelling.to_string())
-            .ok_or_else(|| DbError::Validation("field_not_registered".into()))
-    }
-
-    fn last_spelling(
-        interner: &Interner,
-        overlay: Option<&shamir_collections::TFxMap<u64, String>>,
-        path: &IdPath,
-    ) -> DbResult<String> {
-        path.segments()
-            .last()
-            .map(|&id| spelling(interner, overlay, id.get()))
-            .unwrap_or_else(|| Err(DbError::Validation("field_not_registered".into())))
-    }
-
     fn path_spelling(
         interner: &Interner,
         overlay: Option<&shamir_collections::TFxMap<u64, String>>,
@@ -582,6 +584,40 @@ pub(crate) fn select_slot_keys(
     Ok(keys)
 }
 
+/// Output labels an ORDER BY can address: the select items plus, for a grouped
+/// query, the grouping fields that only GROUP BY declares (grouped rows carry
+/// every key). Two slots under one label would make the sort ambiguous, so
+/// ordering by such a grouping slot is refused.
+pub(crate) fn order_slot_keys(
+    query: &ReadQuery,
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+) -> DbResult<TMap<u64, String>> {
+    let mut keys = select_slot_keys(&query.select, interner, overlay)?;
+    let (Some(group_by), Some(order_by)) = (&query.group_by, &query.order_by) else {
+        return Ok(keys);
+    };
+    for (slot, field) in group_by.output_slots.iter().zip(&group_by.fields) {
+        let ordered = order_by
+            .items
+            .iter()
+            .any(|item| item.field == FieldTarget::Output(*slot));
+        if !ordered || keys.contains_key(&slot.0) {
+            continue;
+        }
+        let label = last_spelling(interner, overlay, field)?;
+        if keys.values().any(|existing| *existing == label) {
+            return Err(DbError::Validation(format!(
+                "ORDER BY output slot {} repeats the selected output {label:?}; order by the \
+                 selected slot",
+                slot.0
+            )));
+        }
+        keys.insert(slot.0, label);
+    }
+    Ok(keys)
+}
+
 /// Paginate projected QueryValues, optionally slicing row ids in lockstep.
 pub(in crate::read) fn paginate_ids(
     result_qv: Vec<QueryValue>,
@@ -618,7 +654,7 @@ pub(in crate::read) fn finalize_qvs(
     };
     if let Some(ref order_by) = query.order_by {
         let overlay = ctx.interner_overlay_reverse();
-        let slot_keys = select_slot_keys(&query.select, interner, overlay)?;
+        let slot_keys = order_slot_keys(query, interner, overlay)?;
         if keep_ids {
             shamir_engine_query::query::read::order::apply_order_by_qv_with_ids_with_overlay(
                 &mut result_qv,
