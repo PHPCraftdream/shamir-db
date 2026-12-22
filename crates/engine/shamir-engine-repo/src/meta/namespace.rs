@@ -23,6 +23,8 @@ pub enum MetaKey {
     Count,
     /// MemBuffer config persistence. Inline as system("buffer_config").
     BufferConfig,
+    /// Per-table history retention, stored in the info-twin.
+    Retention,
     /// SortedIndexManager registry. Inline as system("sorted_indexes").
     SortedIndexes,
     /// base_index IndexManager regular-index registry.
@@ -88,6 +90,7 @@ impl MetaKey {
             MetaKey::Internals => "internals",
             MetaKey::Count => "count",
             MetaKey::BufferConfig => "buffer_config",
+            MetaKey::Retention => "_m.ret",
             MetaKey::SortedIndexes => "sorted_indexes",
             MetaKey::BaseIndexIndexes => "indexes",
             MetaKey::BaseIndexIndexesUnique => "indexes_unique",

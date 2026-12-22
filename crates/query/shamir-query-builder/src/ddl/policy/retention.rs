@@ -6,7 +6,8 @@ use shamir_query_types::batch::BatchOp;
 use crate::batch::{IntoBatchOp, TryIntoBatchOp};
 use crate::write::BuilderError;
 
-/// Change a live table's history-retention policy. `repo` defaults to
+/// Change a live table's history-retention policy. The server stores it with
+/// the table; a replication follower keeps its own. `repo` defaults to
 /// `"main"`. Returns a builder (HMAC-gated, see [`SetRetention::hmac`]).
 pub fn set_retention(table: impl Into<String>, retention: Retention) -> SetRetention {
     SetRetention {

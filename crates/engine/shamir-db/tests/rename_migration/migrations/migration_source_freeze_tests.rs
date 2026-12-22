@@ -6,7 +6,7 @@ use shamir_db::engine::index::write_barrier_flags::INDEX2_CREATE;
 use shamir_db::engine::index2::build_index2_backend;
 use shamir_db::engine::migration::MigrationPhase;
 use shamir_db::engine::repo::repo_types::BoxRepoFactory;
-use shamir_db::engine::repo::RepoConfig;
+use shamir_db::engine::repo::{MvccRetention, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::query::batch::{BatchRequest, BatchResponse};
 use shamir_db::ShamirDb;
@@ -437,4 +437,30 @@ async fn cancelled_commit_waiter_does_not_steal_successors_freeze() {
     assert_eq!(coord.phase().await, MigrationPhase::Committed);
     exec(&db, insert(&db, "after concurrent commit").await).await;
     assert_eq!(rows(&db, "src").await.results[&OpSlot(0)].records.len(), 2);
+}
+
+#[tokio::test]
+async fn migration_destination_keeps_the_history_retention() {
+    let db = setup().await;
+    let source = db
+        .get_db("testdb")
+        .unwrap()
+        .get_table("src", "docs")
+        .await
+        .unwrap();
+    source
+        .set_retention(MvccRetention::keep_history())
+        .await
+        .unwrap();
+
+    start(&db).await;
+
+    let destination = db
+        .get_db("testdb")
+        .unwrap()
+        .get_table("dst", "docs")
+        .await
+        .unwrap();
+    let live = destination.mvcc_store().expect("MVCC-backed table");
+    assert_eq!(**live.retention(), MvccRetention::keep_history());
 }

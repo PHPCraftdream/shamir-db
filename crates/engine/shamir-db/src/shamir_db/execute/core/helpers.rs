@@ -311,13 +311,8 @@ pub(super) fn apply_patch(
     }
 }
 
-/// T3: look up a table's `MvccStore` and apply a retention policy.
-///
-/// `per_table_mvcc` is lazily populated on first `get_table()`, so we
-/// force table instantiation first, then resolve the store by token.
-/// If the table has no MvccStore entry (shouldn't happen for a real
-/// table), the policy is skipped gracefully — the next instantiation
-/// will pick up CurrentOnly (the `MvccStore::new` default).
+/// T3: persist a table's retention policy and apply it to its live
+/// `MvccStore`, both under one write admission.
 pub(super) async fn apply_table_retention(
     shamir: &super::super::shamir_db::ShamirDb,
     db_name: &str,
@@ -341,21 +336,19 @@ pub(super) async fn apply_table_retention(
         .admit()
         .await
         .map_err(|e| err(e.to_string()))?;
-    let _table = repo_instance
+    let table = repo_instance
         .get_table_admitted(table, &permit)
         .await
         .map_err(|e| err(e.to_string()))?;
-    let token = crate::engine::table::table_token_for(table);
-    if let Some(mvcc) = repo_instance.per_table_mvcc().get_sync(&token) {
-        mvcc.set_retention(policy).map_err(err)?;
-    }
-    Ok(())
+    table
+        .set_retention_admitted(policy, &permit)
+        .await
+        .map_err(db_error_to_batch)
 }
 
 /// T4-purge: resolve the live `MvccStore` for `(db, repo, table)`.
 ///
-/// Mirrors [`apply_table_retention`]'s lookup but RETURNS the store
-/// (needed so the caller can read its clock and run the purge). Forces
+/// Returns the store so the caller can read its clock and run the purge. Forces
 /// table instantiation first (`per_table_mvcc` is lazily populated on
 /// first `get_table`). Errors clearly on unknown db / repo / table or
 /// a table with no MvccStore entry.

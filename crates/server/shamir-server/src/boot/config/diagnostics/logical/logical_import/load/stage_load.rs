@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use shamir_db::access::{principal64, Actor, ResourceMeta, ResourcePath};
-use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
+use shamir_db::engine::repo::{to_mvcc_retention, BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::InternerManager;
 use shamir_db::storage::storage_membuffer::MemBufferConfig;
 use shamir_db::{ShamirDb, SystemStoreConfig};
@@ -294,6 +294,18 @@ async fn create_table(
                 item.repository, item.name
             ))
         })?;
+    // Before the records load, so that they are written under the policy.
+    if let Some(retention) = &item.retention {
+        table
+            .set_retention(to_mvcc_retention(retention))
+            .await
+            .map_err(|e| {
+                load(format!(
+                    "cannot set history retention for '{}/{}': {e}",
+                    item.repository, item.name
+                ))
+            })?;
+    }
     let Some(ttl) = item.buffer_ttl_ms else {
         return Ok(());
     };

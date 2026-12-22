@@ -162,6 +162,11 @@ Wire shape and semantics live in
   `vacuum_key` calls (which run inline on each write/update/delete). Old
   versions that are now over-retention are reclaimed lazily on the next
   write to the same key, or by an explicit `PurgeHistory`.
+* **Persistence:** the policy is stored with the table and loaded before the
+  table accepts writes; it survives a restart, a table rename, backup/restore
+  and logical export/import. An `in_memory` repository keeps nothing across a
+  restart, the policy included. A replication follower does not take the
+  leader's policy: set it on each node.
 * **The three knobs** (`retention.rs:18-28`): `max_age_secs` (age cap),
   `max_count` (version-count cap), `min_count` (always-keep floor). Caps
   intersect (tighter prunes); the floor overrides `max_age`.

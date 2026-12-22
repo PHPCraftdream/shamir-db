@@ -203,6 +203,7 @@ fn handcrafted_older_epoch_bytes(epoch: u32) -> Vec<u8> {
                 schema: LogicalValue::Null,
                 schema_validator: None,
                 buffer_ttl_ms: None,
+                retention: None,
                 owner: None,
                 group: None,
                 mode: 0o600,

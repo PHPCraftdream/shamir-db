@@ -8,6 +8,7 @@ use shamir_db::access::Actor;
 use shamir_db::access::ResourceMeta;
 use shamir_db::access::ResourcePath;
 use shamir_db::engine::repo::BoxRepoFactory;
+use shamir_db::engine::repo::MvccRetention;
 use shamir_db::engine::repo::RepoConfig;
 use shamir_db::ShamirDb;
 use shamir_db::SystemStoreConfig;
@@ -749,4 +750,52 @@ fn changed_access_settings_and_modes_round_trip() {
         export_waiting_for_locks(&target, &export_args("app", &again, false)),
     );
     assert_eq!(definition_items(&again), definition_items(&artifact));
+}
+
+/// The history retention travels with the table definition; a table without a
+/// stored policy gets none on the target.
+#[test]
+fn export_import_carries_the_history_retention() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let rt = runtime();
+    let fixture = rt.block_on(build_fixture(&root));
+    let policy = MvccRetention {
+        max_age_secs: Some(3_600),
+        max_count: Some(8),
+        min_count: Some(2),
+    };
+    stage_timeout(&rt, "set retention", async {
+        let db = fixture.home.get_db("app").unwrap();
+        let rows = db.get_table("main", "rows").await.unwrap();
+        rows.set_retention(policy).await.unwrap();
+    });
+    drop(fixture.home);
+    // The runtime goes too: its tasks may still hold the source's locks.
+    drop(rt);
+    let artifact = root.join("dump.mpack");
+    export_now(&root, &export_args("app", &artifact, false));
+
+    let carried: Vec<String> = artifact_items(&artifact)
+        .into_iter()
+        .filter_map(|item| match item {
+            PortableItem::Table(table) if table.retention.is_some() => Some(table.name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(carried, ["rows"]);
+
+    let target = root.join("target");
+    import_now(&import_args(&artifact, &target), CancellationToken::new()).unwrap();
+    stage_timeout(&runtime(), "read target", async {
+        let home = ShamirDb::init(SystemStoreConfig::Fjall(target.join("shamir_db_meta.redb")))
+            .await
+            .unwrap();
+        let db = home.get_db("app").unwrap();
+        let rows = db.get_table("main", "rows").await.unwrap();
+        let live = rows.mvcc_store().expect("MVCC-backed table");
+        assert_eq!(**live.retention(), policy);
+        let users = db.get_table("main", "users").await.unwrap();
+        assert_eq!(users.retention_config().await.unwrap(), None);
+    });
 }

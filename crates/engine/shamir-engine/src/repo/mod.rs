@@ -43,7 +43,7 @@ pub use shamir_engine_repo::durability_policy::{
 pub use shamir_engine_repo::BoundedJournalRead;
 pub(crate) use shamir_engine_repo::DurabilityHandle;
 pub use version_provider::repo_token;
-pub use version_provider::to_mvcc_retention;
+pub use version_provider::{from_mvcc_retention, to_mvcc_retention};
 
 /// Re-export the engine-internal retention policy so downstream crates
 /// (e.g. `shamir-db`) can reference it without a direct `shamir-tx` dep.

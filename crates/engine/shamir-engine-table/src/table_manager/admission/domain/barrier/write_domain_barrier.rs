@@ -19,6 +19,7 @@
 use std::sync::Arc;
 
 use crate::buffer_config;
+use crate::retention_config;
 use crate::support::model::table::Table;
 use crate::{InternerManager, PersistRegistry, RecordCounter};
 use shamir_engine_repo::{RepoWriteDomain, RepoWritePermit};
@@ -142,6 +143,12 @@ impl TableManager {
         mvcc: Option<Arc<shamir_tx::MvccStore>>,
     ) -> DbResult<Self> {
         write_domain.debug_check_permit(permit);
+        // The stored retention goes in first: nothing may purge under the default.
+        if let Some(mvcc) = &mvcc {
+            if let Some(policy) = retention_config::load(&info_store).await? {
+                mvcc.set_retention(policy).map_err(DbError::Validation)?;
+            }
+        }
         let interner = InternerManager::new(Arc::clone(&info_store));
         let counter = Arc::new(RecordCounter::new_with_domain(
             Arc::clone(&info_store),
