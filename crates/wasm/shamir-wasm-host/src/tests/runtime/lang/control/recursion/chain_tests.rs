@@ -9,7 +9,6 @@ use shamir_lang::{compile, CompileError, CompileOptions};
 use shamir_types::types::common::TMap;
 use shamir_types::types::value::QueryValue;
 
-use super::shapes::locals_answer;
 use crate::{
     FnBatch, FnCtx, Params, ShamirFunction, Tier, TierMode, WasmEngine, WasmFunction, WasmLimits,
 };
@@ -41,8 +40,35 @@ fn chain(length: usize) -> String {
     source
 }
 
+/// Locals of a [`plain_chain`] function: copies of `n`, little code for much
+/// stack, because the code of a module is capped at 64 KiB.
+const PLAIN: usize = 150;
+
+/// `probe` calls `length` functions in a chain, each with `PLAIN` locals; every
+/// function adds its first and its last one to what it calls.
+fn plain_chain(length: usize) -> String {
+    let mut source = String::new();
+    for index in 0..length {
+        source.push_str(&format!("fn f{index}(n: i64) -> i64 {{\n"));
+        for local in 0..PLAIN {
+            source.push_str(&format!("  let v{local}: i64 = n;\n"));
+        }
+        let next = if index + 1 == length {
+            "0".to_string()
+        } else {
+            format!("f{}(n)", index + 1)
+        };
+        source.push_str(&format!(
+            "  let s: i64 = {next};\n  return s + v0 + v{};\n}}\n",
+            PLAIN - 1
+        ));
+    }
+    source.push_str("@entry scalar probe(n: i64) -> i64 { return f0(n); }\n");
+    source
+}
+
 fn admits(length: usize) -> bool {
-    compile(&chain(length), &CompileOptions::default()).is_ok()
+    compile(&plain_chain(length), &CompileOptions::default()).is_ok()
 }
 
 /// 40 such frames are more than the Wasm stack holds on the baseline tier.
@@ -62,9 +88,15 @@ async fn the_longest_admitted_chain_runs_on_both_tiers() {
     let length = (1..40)
         .rev()
         .find(|&length| admits(length))
-        .expect("some chain compiles");
-    assert!(length >= 8, "{length} functions of {LIVE} locals");
-    let module = compile(&chain(length), &CompileOptions::default()).expect("admitted chain");
+        .unwrap_or_else(|| {
+            let single = compile(&plain_chain(1), &CompileOptions::default());
+            panic!(
+                "no chain compiles, not even one function: {:?}",
+                single.err()
+            )
+        });
+    assert!(length >= 8, "{length} functions of {PLAIN} locals");
+    let module = compile(&plain_chain(length), &CompileOptions::default()).expect("admitted chain");
     let engine = Arc::new(WasmEngine::new().expect("engine"));
     for (mode, tier) in [
         (TierMode::Never, Tier::Fast),
@@ -85,8 +117,7 @@ async fn the_longest_admitted_chain_runs_on_both_tiers() {
             .call(&FnCtx::new(), &FnBatch::new(), &Params::from_map(params))
             .await
             .unwrap_or_else(|error| panic!("{mode:?}, {length} functions: {error}"));
-        let expected = length as i64 * locals_answer(1, LIVE);
-        assert_eq!(value, QueryValue::Int(expected), "{mode:?}");
+        assert_eq!(value, QueryValue::Int(2 * length as i64), "{mode:?}");
     }
 }
 
