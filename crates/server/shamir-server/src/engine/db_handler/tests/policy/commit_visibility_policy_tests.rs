@@ -224,7 +224,7 @@ async fn pending_commit_consumes_handle_releases_snapshot_and_reconciles_over_wi
     assert_eq!(gate.visible_floor(), 0);
     assert!(
         matches!(send(&handler, &session, commit(handle, Some(STATUS))).await,
-        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest)
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound)
     );
     lower.commit();
     assert!(matches!(

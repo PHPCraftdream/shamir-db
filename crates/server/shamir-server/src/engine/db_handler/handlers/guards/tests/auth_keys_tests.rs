@@ -313,7 +313,7 @@ fn non_superuser_cannot_list_another_user() {
     let session = fresh_session(&env, alice_id, "alice", false);
     assert_eq!(
         fault_code_of(list_auth_keys(ctx(&env, &session), Some("bob".to_string()))),
-        WireFaultCode::AccessDenied,
+        WireFaultCode::PermissionDenied,
         "existence probe must be refused before the directory lookup"
     );
 }
@@ -354,7 +354,7 @@ async fn browser_channel_is_refused_even_for_self() {
     );
     assert_eq!(
         fault_code_of(list_auth_keys(ctx(&env, &session), None)),
-        WireFaultCode::AccessDenied
+        WireFaultCode::PermissionDenied
     );
     assert_eq!(
         fault_code_of(begin_enrollment(
@@ -364,7 +364,7 @@ async fn browser_channel_is_refused_even_for_self() {
             vec![0x77; 32],
             "laptop".to_string()
         )),
-        WireFaultCode::AccessDenied
+        WireFaultCode::PermissionDenied
     );
     assert_eq!(
         fault_code_of(
@@ -378,11 +378,11 @@ async fn browser_channel_is_refused_even_for_self() {
             )
             .await
         ),
-        WireFaultCode::AccessDenied
+        WireFaultCode::PermissionDenied
     );
     assert_eq!(
         fault_code_of(revoke_auth_key(ctx(&env, &session), None, None, "k-1".to_string()).await),
-        WireFaultCode::AccessDenied
+        WireFaultCode::PermissionDenied
     );
 }
 
@@ -394,7 +394,7 @@ fn stale_session_is_refused_fresh_is_allowed() {
     stale.created_at_ns = env.now.saturating_sub(10 * ns::MINUTE);
     assert_eq!(
         fault_code_of(list_auth_keys(ctx(&env, &stale), None)),
-        WireFaultCode::AccessDenied
+        WireFaultCode::PermissionDenied
     );
     let fresh = fresh_session(&env, alice_id, "alice", false);
     let DbResponse::AuthKeysListed { .. } = list_auth_keys(ctx(&env, &fresh), None) else {
