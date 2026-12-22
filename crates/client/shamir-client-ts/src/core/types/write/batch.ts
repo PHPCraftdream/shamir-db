@@ -26,6 +26,7 @@
 
 import type { ListActivityOp } from '../../builders/admin/activity/model.js';
 import type { VisibilityWait, VisibilityState } from '../../visibility/types.js';
+import type { FieldFault } from '../../support/errors.js';
 import type { WireValue } from './write.js';
 import type { ReadQuery, ExplainPlan } from '../read/query.js';
 import type { InsertOp, UpdateOp, SetOp, DeleteOp } from './write.js';
@@ -305,6 +306,8 @@ export interface TransactionInfo {
   status: 'committed' | 'aborted' | 'indeterminate';
   /** Human-readable abort reason (debug text; committed/indeterminate omit it). */
   reason?: string;
+  /** Per-field refusals behind `reason` (a validator abort). */
+  faults?: readonly FieldFault[];
   /**
    * Stable code of the operation that aborted the transaction (for example
    * `call_in_tx_not_supported` or `skip_aborted`). Absent when the abort has

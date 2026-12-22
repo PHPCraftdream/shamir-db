@@ -182,7 +182,7 @@ fn encode_wire_buffer<T: serde::Serialize>(value: &T, context: &str) -> Result<B
 // orphan rule blocks adding one — so the Rust-side custom-error-type approach
 // does NOT compile for async fns (verified by real compilation, task #519).
 //
-// Instead, domain-level DB errors (`ClientError::Db { code, message }`) are
+// Instead, domain-level DB errors (`ClientError::Db`) are
 // NOT thrown at the napi boundary. The Rust method returns `Ok(Buffer)` where
 // the buffer is a NUMERIC (wire-mode) msgpack `DbResponse::Error { fault }` —
 // the typed `WireFault` map with unsigned integer members only, member 1
@@ -323,6 +323,18 @@ fn fault_code(code: &str) -> Option<WireFaultCode> {
         "backup_invalid_destination" => WireFaultCode::BackupInvalidDestination,
         "backup_io_error" => WireFaultCode::BackupIoError,
         "nesting_too_deep" => WireFaultCode::NestingTooDeep,
+        "missing_required" => WireFaultCode::MissingRequired,
+        "type_mismatch" => WireFaultCode::TypeMismatch,
+        "out_of_range" => WireFaultCode::OutOfRange,
+        "not_in_enum" => WireFaultCode::NotInEnum,
+        "wrong_length" => WireFaultCode::WrongLength,
+        "too_short" => WireFaultCode::TooShort,
+        "too_long" => WireFaultCode::TooLong,
+        "null_not_allowed" => WireFaultCode::NullNotAllowed,
+        "bad_format" => WireFaultCode::BadFormat,
+        "compare_violation" => WireFaultCode::CompareViolation,
+        "fk_requires_index" => WireFaultCode::FkRequiresIndex,
+        "unique_requires_index" => WireFaultCode::UniqueRequiresIndex,
         _ => return None,
     })
 }
@@ -331,12 +343,13 @@ fn fault_code(code: &str) -> Option<WireFaultCode> {
 /// Buffer.
 ///
 /// The stable code spelling is narrowed back to the typed `WireFaultCode`
-/// locally and travels as the typed fault map `{0: code}` — never as a named
-/// field and never with server prose (member 1 is forbidden on the wire).
-/// A nesting refusal also keeps its bound (member 9).
+/// locally and travels as the typed fault map `{0: code}`, or as the server's
+/// whole `fault` (field path, nested faults) when the client kept it — never as
+/// a named field and never with server prose (member 1 is forbidden on the
+/// wire). A nesting refusal also keeps its bound (member 9).
 /// The JS wrapper renders the code name and the fault detail locally.
 ///
-fn encode_db_error(code: String, message: String) -> Result<Buffer> {
+fn encode_db_error(code: String, message: String, fault: Option<Box<WireFault>>) -> Result<Buffer> {
     let Some(fault_code) = fault_code(&code) else {
         return Err(Error::from_reason(format!("db error [{code}]: {message}")));
     };
@@ -344,9 +357,11 @@ fn encode_db_error(code: String, message: String) -> Result<Buffer> {
         .then(|| core::rendered_limit(&message))
         .flatten();
     let err = DbResponse::Error {
-        fault: Box::new(WireFault {
-            numeric_limit,
-            ..WireFault::code(fault_code)
+        fault: fault.unwrap_or_else(|| {
+            Box::new(WireFault {
+                numeric_limit,
+                ..WireFault::code(fault_code)
+            })
         }),
     };
     let bytes =

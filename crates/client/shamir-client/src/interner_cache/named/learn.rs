@@ -112,7 +112,7 @@ impl Client {
                     return Ok(self.resolution(db, repo, TFxMap::default()));
                 }
                 Ok(Fenced::Moved(message)) => moved = message,
-                Err(ClientError::Db { code, message }) if code == "dictionary_mismatch" => {
+                Err(ClientError::Db { code, message, .. }) if code == "dictionary_mismatch" => {
                     moved = message;
                 }
                 Err(ClientError::Db { code, .. }) if code == "access_denied" && reads_only => {

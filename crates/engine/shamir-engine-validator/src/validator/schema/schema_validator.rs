@@ -153,7 +153,7 @@ impl RecordValidator for SchemaValidator {
             match fields.present(&path_refs) {
                 // Field absent.
                 None if rule.constraints.required => {
-                    v.field_error(repo, &rule.path, WireFaultCode::Validation);
+                    v.field_error(repo, &rule.path, WireFaultCode::MissingRequired);
                 }
                 None => {
                     // Absent and not required — skip.
@@ -164,7 +164,7 @@ impl RecordValidator for SchemaValidator {
                     // semantics: a NULL foreign key is always valid).
                 }
                 Some(shamir_types::record_view::Kind::Null) => {
-                    v.field_error(repo, &rule.path, WireFaultCode::Validation);
+                    v.field_error(repo, &rule.path, WireFaultCode::NullNotAllowed);
                 }
                 // Field present with a value — run type + constraint checks.
                 Some(_) => {

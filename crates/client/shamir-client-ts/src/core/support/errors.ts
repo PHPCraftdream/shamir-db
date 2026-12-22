@@ -13,10 +13,12 @@
  * PLATFORM-AGNOSTIC.
  */
 
+import { wireFaultLabelFromCode } from './wire-dict/primitives/fault-codes.js';
+
 /**
  * Numeric WireFault contract (FK1 §15): the server error reply carries ONLY
- * the numeric fault code (0..=85) — the design forbids free text on the wire
- * (`wire/scalars/wire_fault.rs` has no `message` member). The SDK renders
+ * numeric members (code, field path, nested faults) — the design forbids free
+ * text on the wire (`wire/scalars/wire_fault.rs` has no `message`). The SDK renders
  * readable prose LOCALLY from this single code -> text table; no consumer
  * may rely on server-provided error text.
  */
@@ -107,6 +109,18 @@ export const FAULT_CODE_TEXT: Readonly<Record<string, string>> = Object.freeze({
   backup_invalid_destination: 'Invalid backup destination',
   backup_io_error: 'Backup I/O error',
   nesting_too_deep: 'The request is nested past a server limit; simplify it',
+  missing_required: 'Required field missing',
+  type_mismatch: 'Field type mismatch',
+  out_of_range: 'Value out of range',
+  not_in_enum: 'Value not in the allowed set',
+  wrong_length: 'Wrong length',
+  too_short: 'Value too short',
+  too_long: 'Value too long',
+  null_not_allowed: 'Null not allowed',
+  bad_format: 'Bad format',
+  compare_violation: 'Field comparison violated',
+  fk_requires_index: 'Foreign key requires an index',
+  unique_requires_index: 'Unique rule requires an index',
 });
 
 /** Local prose for a wire fault code; unknown labels render verbatim.
@@ -142,9 +156,11 @@ export type FaultClientAction =
   | 'retry_with_backoff'
   | 'check_privileges'
   | 'sign_request'
-  | 'simplify_request';
+  | 'simplify_request'
+  | 'correct_record'
+  | 'create_index';
 
-/** Required client action per dedicated fault label (codes 38..=85). */
+/** Required client action per dedicated fault label (codes 38 and up). */
 export const FAULT_CODE_CLIENT_ACTION: Readonly<Record<string, FaultClientAction>> = Object.freeze({
   unknown_db: 'correct_or_refresh_selection',
   unknown_repo: 'correct_or_refresh_selection',
@@ -194,6 +210,18 @@ export const FAULT_CODE_CLIENT_ACTION: Readonly<Record<string, FaultClientAction
   backup_invalid_destination: 'correct_or_refresh_selection',
   backup_io_error: 'check_availability',
   nesting_too_deep: 'simplify_request',
+  missing_required: 'correct_record',
+  type_mismatch: 'correct_record',
+  out_of_range: 'correct_record',
+  not_in_enum: 'correct_record',
+  wrong_length: 'correct_record',
+  too_short: 'correct_record',
+  too_long: 'correct_record',
+  null_not_allowed: 'correct_record',
+  bad_format: 'correct_record',
+  compare_violation: 'correct_record',
+  fk_requires_index: 'create_index',
+  unique_requires_index: 'create_index',
 });
 
 /** Required client recovery action for a fault label; undefined for codes 0..=37 and unknown labels. */
@@ -277,6 +305,44 @@ export function isCursorHandleLost(err: unknown): boolean {
 }
 
 /**
+ * One refusal of a refused write. `path` holds field ids of the dictionary of
+ * the repo at scope slot `repo`.
+ */
+export interface FieldFault {
+  readonly code: string;
+  readonly repo?: number | bigint;
+  readonly path?: readonly (number | bigint)[];
+}
+
+/**
+ * The field refusals a decoded wire fault carries: its nested faults, or the
+ * fault itself when it names a field. `code` may still be numeric.
+ */
+export function fieldFaults(fault: unknown): readonly FieldFault[] {
+  if (typeof fault !== 'object' || fault === null) return [];
+  const { faults, path } = fault as { faults?: unknown; path?: unknown };
+  const leaves = Array.isArray(faults) ? faults : path === undefined ? [] : [fault];
+  return (leaves as Record<string, unknown>[]).map((leaf) => ({
+    code: typeof leaf['code'] === 'number'
+      ? wireFaultLabelFromCode(leaf['code']) ?? 'unknown'
+      : String(leaf['code']),
+    ...(leaf['repo'] !== undefined && { repo: leaf['repo'] as number | bigint }),
+    ...(leaf['path'] !== undefined && { path: leaf['path'] as (number | bigint)[] }),
+  }));
+}
+
+/** Local prose for a refusal: the code text with its bound, then each field
+ * refusal. */
+export function faultDetail(code: string, faults: readonly FieldFault[], limit?: unknown): string {
+  const text = dbFaultDetail(code, limit);
+  if (faults.length === 0) return text;
+  const leaves = faults.map((fault) =>
+    fault.path === undefined ? fault.code : `${fault.code} path=[${fault.path.join(',')}]`,
+  );
+  return `${text}: ${leaves.join('; ')}`;
+}
+
+/**
  * A typed DB-layer error carrying the server's `code` and a `retryable`
  * classification. Thrown/rejected in place of a plain `Error` for every
  * `DbResponse::Error` the server returns.
@@ -293,14 +359,17 @@ export class ShamirDbError extends Error {
   readonly retryable: boolean;
   /** Required client recovery action, if this code has one (see {@link faultCodeClientAction}). */
   readonly clientAction: FaultClientAction | undefined;
+  /** Per-field refusals of a refused write; empty for any other error. */
+  readonly faults: readonly FieldFault[];
 
-  constructor(code: string, detail: string) {
+  constructor(code: string, detail: string, faults: readonly FieldFault[] = []) {
     super(`db error [${code}]: ${detail}`);
     this.name = 'ShamirDbError';
     this.code = code;
     this.detail = detail;
     this.retryable = isRetryableCode(code);
     this.clientAction = faultCodeClientAction(code);
+    this.faults = faults;
     // Restore prototype chain (TS target < ES2015 interop safety).
     Object.setPrototypeOf(this, ShamirDbError.prototype);
   }

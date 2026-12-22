@@ -1,5 +1,5 @@
 /**
- * Shared numeric `WireFaultCode` label table (0..=85) — TS mirror of
+ * Shared numeric `WireFaultCode` label table — TS mirror of
  * `crates/query/shamir-query-types/src/wire/scalars/wire_fault.rs`
  * `WireFaultCode::label`, indexed by wire code.
  */
@@ -53,12 +53,24 @@ export const WIRE_FAULT_CODE_LABELS: readonly string[] = Object.freeze([
   'backup_invalid_destination',
   'backup_io_error',
   'nesting_too_deep',
+  'missing_required',
+  'type_mismatch',
+  'out_of_range',
+  'not_in_enum',
+  'wrong_length',
+  'too_short',
+  'too_long',
+  'null_not_allowed',
+  'bad_format',
+  'compare_violation',
+  'fk_requires_index',
+  'unique_requires_index',
 ]);
 
-/** Highest registered fault code (0..=85). */
+/** Highest registered fault code. */
 export const MAX_WIRE_FAULT_CODE = WIRE_FAULT_CODE_LABELS.length - 1;
 
-/** Label for a numeric fault code; undefined outside 0..=85 or non-integer. */
+/** Label for a numeric fault code; undefined outside the table or for a non-integer. */
 export function wireFaultLabelFromCode(code: number): string | undefined {
   if (!Number.isInteger(code) || code < 0 || code > MAX_WIRE_FAULT_CODE) return undefined;
   return WIRE_FAULT_CODE_LABELS[code];

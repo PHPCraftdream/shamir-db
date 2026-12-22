@@ -331,15 +331,15 @@ async fn drop_guard_refuses_referenced_parent() {
             .build()
             .unwrap(),
     );
-    // The drop must be refused with drop_refused_fk. The refusal surfaces as a
+    // The drop must be refused with still_referenced. The refusal surfaces as a
     // top-level Err from `execute` (a coded BatchError).
     let resp = db
         .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .map_err(|e| e.to_string());
-    let refused = format!("{resp:?}").contains("drop_refused_fk");
+    let refused = format!("{resp:?}").contains("still_referenced");
     assert!(
         refused,
-        "drop-guard: dropping referenced parent should be refused (drop_refused_fk); got: {resp:?}"
+        "drop-guard: dropping referenced parent should be refused (still_referenced); got: {resp:?}"
     );
 }

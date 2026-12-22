@@ -358,7 +358,11 @@ impl ShamirClient {
                 Ok(response) => encode_batch_reply(response, &plans)
                     .map(Buffer::from)
                     .map_err(|error| Error::from_reason(format!("encode response: {error}"))),
-                Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
+                Err(core::ClientError::Db {
+                    code,
+                    message,
+                    fault,
+                }) => encode_db_error(code, message, fault),
                 Err(error) => Err(infra_error(error)),
             }
         })
@@ -388,7 +392,11 @@ impl ShamirClient {
             .await?;
             match result {
                 Ok(response) => encode_wire_buffer(&response, "encode repl response"),
-                Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
+                Err(core::ClientError::Db {
+                    code,
+                    message,
+                    fault,
+                }) => encode_db_error(code, message, fault),
                 Err(error) => Err(infra_error(error)),
             }
         })
@@ -417,7 +425,11 @@ impl ShamirClient {
             .await?;
             match result {
                 Ok(user_id) => Ok(Buffer::from(user_id)),
-                Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
+                Err(core::ClientError::Db {
+                    code,
+                    message,
+                    fault,
+                }) => encode_db_error(code, message, fault),
                 Err(error) => Err(infra_error(error)),
             }
         })
@@ -458,7 +470,11 @@ impl ShamirClient {
                     let bytes = encode_wire_buffer(&resp, "encode set_replicator response")?;
                     Ok(bytes)
                 }
-                Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
+                Err(core::ClientError::Db {
+                    code,
+                    message,
+                    fault,
+                }) => encode_db_error(code, message, fault),
                 Err(error) => Err(infra_error(error)),
             }
         })
@@ -500,7 +516,11 @@ impl ShamirClient {
                     &DbResponse::ChangePasswordOk,
                     "encode change_password response",
                 ),
-                Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
+                Err(core::ClientError::Db {
+                    code,
+                    message,
+                    fault,
+                }) => encode_db_error(code, message, fault),
                 Err(error) => Err(infra_error(error)),
             }
         })
@@ -533,9 +553,11 @@ impl ShamirClient {
             match core::bound_until(deadline, ending).await {
                 Ok(Some(Ok(Some(count)))) => encode_sessions_ended(count),
                 Ok(Some(Ok(None))) => Err(Error::from_reason("client closed")),
-                Ok(Some(Err(core::ClientError::Db { code, message }))) => {
-                    encode_db_error(code, message)
-                }
+                Ok(Some(Err(core::ClientError::Db {
+                    code,
+                    message,
+                    fault,
+                }))) => encode_db_error(code, message, fault),
                 Ok(Some(Err(error))) => Err(infra_error(error)),
                 Ok(None) => Err(request_timeout_error(timeout)),
                 Err(error) => Err(infra_error(error)),
@@ -562,7 +584,11 @@ impl ShamirClient {
             .await?;
             match result {
                 Ok(count) => encode_sessions_ended(count),
-                Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
+                Err(core::ClientError::Db {
+                    code,
+                    message,
+                    fault,
+                }) => encode_db_error(code, message, fault),
                 Err(error) => Err(infra_error(error)),
             }
         })

@@ -362,6 +362,42 @@ bound in its `reason` fault. Depth is refused before the recursion it guards.
 The dependency-chain bound stays `limits` and the foreign-key cascade bound
 stays `fk_violation`: neither is the nesting of a body.
 
+## Write refusals: field faults
+
+A write refused by a declarative schema arrives with the code of the violated
+rule, not a generic `validation`:
+
+| Code (number) | Refusal |
+|---|---|
+| `missing_required` (86) | required field absent |
+| `type_mismatch` (87) | wrong type, list element type included |
+| `out_of_range` (88) | `min`, `max` or `unsigned` violated |
+| `not_in_enum` (89) | value outside `one_of` |
+| `wrong_length` (90) | `len` violated (string or collection) |
+| `too_short` (91), `too_long` (92) | `min_len`, `max_len` violated |
+| `null_not_allowed` (93) | null on a field that is not nullable |
+| `bad_format` (94) | `format` violated |
+| `compare_violation` (95) | comparison with another field of the record |
+| `fk_violation` (8), `unique_violation` (7) | `foreign_key`, `unique` rules |
+| `validation` (6) | a custom scalar predicate, or a validator's own refusal |
+
+The DDL refusals that an index resolves are `fk_requires_index` (96) and
+`unique_requires_index` (97). Dropping a referenced table is
+`still_referenced` (44). None of 86..97 is retryable.
+
+One refusal travels as the fault itself: `{0: code, 2: repo, 3: path}`, where
+`repo` is the scope slot of the request and `path` holds field ids of that
+repository's dictionary. Several refusals of one write travel as nested faults
+(member 10, at most 32, each with its own path); the outer code is their common
+code, else `validation`. The same fault is the `reason` of an aborted
+`TransactionInfo`. A WASM validator can name only the codes of this table; any
+other spelling arrives as `validation`.
+
+## Rights of the dictionary operations
+
+`InternerDump` and `InternerTouch` need no superuser: the engine requires `Read`
+and `Write` on the repository, and refuses with `access_denied`.
+
 ### Post-execution response rejection
 
 `result_too_large` also comes directly from encoded Execute response enforcement,

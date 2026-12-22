@@ -137,6 +137,18 @@ pub enum TransactionAbortReason {
     BackupInvalidDestination = 83,
     BackupIoError = 84,
     NestingTooDeep = 85,
+    MissingRequired = 86,
+    TypeMismatch = 87,
+    OutOfRange = 88,
+    NotInEnum = 89,
+    WrongLength = 90,
+    TooShort = 91,
+    TooLong = 92,
+    NullNotAllowed = 93,
+    BadFormat = 94,
+    CompareViolation = 95,
+    FkRequiresIndex = 96,
+    UniqueRequiresIndex = 97,
 }
 
 impl TransactionAbortReason {
@@ -249,6 +261,18 @@ impl TransactionAbortReason {
             Self::BackupInvalidDestination => WireFaultCode::BackupInvalidDestination,
             Self::BackupIoError => WireFaultCode::BackupIoError,
             Self::NestingTooDeep => WireFaultCode::NestingTooDeep,
+            Self::MissingRequired => WireFaultCode::MissingRequired,
+            Self::TypeMismatch => WireFaultCode::TypeMismatch,
+            Self::OutOfRange => WireFaultCode::OutOfRange,
+            Self::NotInEnum => WireFaultCode::NotInEnum,
+            Self::WrongLength => WireFaultCode::WrongLength,
+            Self::TooShort => WireFaultCode::TooShort,
+            Self::TooLong => WireFaultCode::TooLong,
+            Self::NullNotAllowed => WireFaultCode::NullNotAllowed,
+            Self::BadFormat => WireFaultCode::BadFormat,
+            Self::CompareViolation => WireFaultCode::CompareViolation,
+            Self::FkRequiresIndex => WireFaultCode::FkRequiresIndex,
+            Self::UniqueRequiresIndex => WireFaultCode::UniqueRequiresIndex,
         }
     }
 
@@ -351,6 +375,18 @@ impl TransactionAbortReason {
             WireFaultCode::BackupInvalidDestination => Self::BackupInvalidDestination,
             WireFaultCode::BackupIoError => Self::BackupIoError,
             WireFaultCode::NestingTooDeep => Self::NestingTooDeep,
+            WireFaultCode::MissingRequired => Self::MissingRequired,
+            WireFaultCode::TypeMismatch => Self::TypeMismatch,
+            WireFaultCode::OutOfRange => Self::OutOfRange,
+            WireFaultCode::NotInEnum => Self::NotInEnum,
+            WireFaultCode::WrongLength => Self::WrongLength,
+            WireFaultCode::TooShort => Self::TooShort,
+            WireFaultCode::TooLong => Self::TooLong,
+            WireFaultCode::NullNotAllowed => Self::NullNotAllowed,
+            WireFaultCode::BadFormat => Self::BadFormat,
+            WireFaultCode::CompareViolation => Self::CompareViolation,
+            WireFaultCode::FkRequiresIndex => Self::FkRequiresIndex,
+            WireFaultCode::UniqueRequiresIndex => Self::UniqueRequiresIndex,
         }
     }
 

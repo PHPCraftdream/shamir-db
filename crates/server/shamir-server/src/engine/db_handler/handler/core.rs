@@ -886,6 +886,7 @@ pub(in crate::engine::db_handler) fn error_code(e: &BatchError) -> &str {
                 "query"
             }
         }
+        BatchError::Rejected { fault, .. } => fault.code.label(),
         BatchError::CrossRepoNotSupported { .. } => "tx_cross_repo_not_supported",
         BatchError::NestingTooDeep { .. } => "nesting_too_deep",
         // FG-5b: wire error codes for the cursor protocol.

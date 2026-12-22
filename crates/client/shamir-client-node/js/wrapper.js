@@ -174,6 +174,18 @@ const FAULT_CODE_NAMES = {
   83: 'backup_invalid_destination',
   84: 'backup_io_error',
   85: 'nesting_too_deep',
+  86: 'missing_required',
+  87: 'type_mismatch',
+  88: 'out_of_range',
+  89: 'not_in_enum',
+  90: 'wrong_length',
+  91: 'too_short',
+  92: 'too_long',
+  93: 'null_not_allowed',
+  94: 'bad_format',
+  95: 'compare_violation',
+  96: 'fk_requires_index',
+  97: 'unique_requires_index',
 };
 
 /** Local prose for the typed fault's optional numeric members. */
@@ -187,8 +199,26 @@ function renderFault(fault) {
   if (fault[7] !== undefined) detail += ` iteration=${fault[7]}`;
   if (fault[8] !== undefined) detail += ` member=${fault[8]}`;
   if (fault[9] !== undefined) detail += ` limit=${fault[9]}`;
-  if (fault[10] !== undefined) detail += ` leaves=${fault[10].length}`;
+  if (fault[10] !== undefined) {
+    const leaves = fault[10].map((leaf) => FAULT_CODE_NAMES[leaf[0]]
+      + (leaf[3] === undefined ? '' : ` path=[${leaf[3].join(',')}]`));
+    detail += ` leaves=[${leaves.join('; ')}]`;
+  }
   return detail;
+}
+
+/**
+ * The refusals of a refused write: the nested faults, or the one fault that
+ * names a field. `path` holds field ids of the dictionary of the repo at scope
+ * slot `repo`.
+ */
+function fieldFaults(fault) {
+  const leaves = fault[10] ?? (fault[3] === undefined ? [] : [fault]);
+  return leaves.map((leaf) => ({
+    code: FAULT_CODE_NAMES[leaf[0]],
+    ...(leaf[2] !== undefined && { repo: leaf[2] }),
+    ...(leaf[3] !== undefined && { path: leaf[3] }),
+  }));
 }
 
 /**
@@ -226,12 +256,13 @@ function isRetryableCode(code) {
  * logging continuity, but callers should branch on `.code` / `.retryable`.
  */
 class ShamirDbError extends Error {
-  constructor(code, detail) {
+  constructor(code, detail, faults = []) {
     super(`db error [${code}]: ${detail}`);
     this.name = 'ShamirDbError';
     this.code = code;
     this.detail = detail;
     this.retryable = isRetryableCode(code);
+    this.faults = faults;
   }
 }
 
@@ -312,7 +343,7 @@ function decodeOrThrow(buf) {
   if (isDbErrorMarker(decoded)) {
     const code = FAULT_CODE_NAMES[decoded[14][0]];
     if (code !== undefined) {
-      throw new ShamirDbError(code, renderFault(decoded[14]));
+      throw new ShamirDbError(code, renderFault(decoded[14]), fieldFaults(decoded[14]));
     }
   }
   return decoded;
@@ -393,7 +424,7 @@ function executorFor(client) {
 function ownError(error) {
   if (error instanceof ShamirDbError) return error;
   if (error?.name !== 'ShamirDbError' && error?.name !== 'VisibilityError') return error;
-  const own = new ShamirDbError(error.code, error.detail);
+  const own = new ShamirDbError(error.code, error.detail, error.faults);
   own.cause = error;
   return own;
 }

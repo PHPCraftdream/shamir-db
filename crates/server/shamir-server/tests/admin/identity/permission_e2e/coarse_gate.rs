@@ -431,10 +431,11 @@ async fn coarse_gate_access_tree_and_list_semantics() {
 /// refused with the structured `access_denied` instead of executing.
 /// (f) Every OTHER non-exempted `is_admin()` op remains superuser-only:
 /// `CreateDb`, `Chmod`, `CreateUser` (representative DML/DDL sample) plus
-/// explicitly the 8 ops the REJECTED `is_write()`-based relaxation would
+/// explicitly the ops the REJECTED `is_write()`-based relaxation would
 /// have silently exempted (`GetBufferConfig`, `MigrationStatus`,
-/// `InternerDump`, `ChangesSince`, `ListValidators`, `ListPublications`,
-/// `ListSubscriptions`, `ReplicationStatus`).
+/// `ChangesSince`, `ListValidators`, `ListPublications`,
+/// `ListSubscriptions`, `ReplicationStatus`). `InternerDump` is exempt: the
+/// engine checks `Read` on the repo.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn coarse_gate_non_exempted_ops_stay_superuser_only() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -554,7 +555,6 @@ async fn coarse_gate_non_exempted_ops_stay_superuser_only() {
             get_buffer_config_only_req(db_name, table_name),
         ),
         ("MigrationStatus", migration_status_only_req(db_name)),
-        ("InternerDump", interner_dump_only_req(db_name)),
         ("ChangesSince", changes_since_only_req(db_name)),
         (
             "ListValidators",
@@ -582,6 +582,20 @@ async fn coarse_gate_non_exempted_ops_stay_superuser_only() {
             ),
         }
     }
+
+    // The dictionary dump passes the coarse gate; `main` is open to eve.
+    let resp = roundtrip(
+        &interner_dump_only_req(db_name),
+        eve_sid,
+        &mut eve_rid,
+        &mut eve_w,
+        &mut eve_r,
+    )
+    .await;
+    assert!(
+        matches!(resp, DbResponse::Batch { .. }),
+        "InternerDump: {resp:?}"
+    );
 
     cleanup(&mut eve_w, &mut eve_r).await;
     cleanup(&mut admin_w, &mut admin_r).await;

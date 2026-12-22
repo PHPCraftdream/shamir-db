@@ -68,6 +68,8 @@ impl FieldRule {
     /// that bypass `SchemaValidator` (direct `FieldRule::check` in tests)
     /// stay correct, just without the amortized-set speedup.
     ///
+    /// Returns `false` on a type mismatch: no further check of the rule applies.
+    ///
     /// `pub(crate)` (narrowed from `pub` alongside `check_extended` when
     /// `one_of_set: Option<&OneOfSet>` was added) — `OneOfSet` itself is
     /// `pub(crate)`, and a `pub` method may not expose a less-visible type
@@ -84,11 +86,11 @@ impl FieldRule {
         repo: u64,
         one_of_set: Option<&OneOfSet>,
         v: &mut Validation,
-    ) {
+    ) -> bool {
         // ── Type assertion ──────────────────────────────────────────────
         if !self.type_matches(fields, path) {
-            v.field_error(repo, &self.path, WireFaultCode::Validation);
-            return; // no point checking constraints on wrong type
+            v.field_error(repo, &self.path, WireFaultCode::TypeMismatch);
+            return false; // no point checking constraints on wrong type
         }
 
         // ── Constraints ─────────────────────────────────────────────────
@@ -107,6 +109,7 @@ impl FieldRule {
 
         // one_of applies to any type (it compares materialised values).
         self.check_one_of(fields, path, repo, one_of_set, v);
+        true
     }
 
     /// Public test-only entry point for a downstream crate's test harness
@@ -125,7 +128,7 @@ impl FieldRule {
         repo: u64,
         v: &mut Validation,
     ) {
-        self.check(fields, path, repo, None, v);
+        let _ = self.check(fields, path, repo, None, v);
     }
 
     // ── Type matching ───────────────────────────────────────────────────
@@ -184,18 +187,18 @@ impl FieldRule {
         };
 
         if self.constraints.unsigned && val < 0 {
-            v.field_error(repo, &self.path, WireFaultCode::Validation);
+            v.field_error(repo, &self.path, WireFaultCode::OutOfRange);
         }
 
         if let Some(Num::Int(min)) = self.constraints.min {
             if val < min {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::OutOfRange);
             }
         }
 
         if let Some(Num::Int(max)) = self.constraints.max {
             if val > max {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::OutOfRange);
             }
         }
     }
@@ -214,13 +217,13 @@ impl FieldRule {
 
         if let Some(Num::F64(min)) = self.constraints.min {
             if val < min {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::OutOfRange);
             }
         }
 
         if let Some(Num::F64(max)) = self.constraints.max {
             if val > max {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::OutOfRange);
             }
         }
     }
@@ -243,19 +246,19 @@ impl FieldRule {
 
         if let Some(exact) = self.constraints.len {
             if char_len != exact {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::WrongLength);
             }
         }
 
         if let Some(max) = self.constraints.max_len {
             if char_len > max {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::TooLong);
             }
         }
 
         if let Some(min) = self.constraints.min_len {
             if char_len < min {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::TooShort);
             }
         }
     }
@@ -283,19 +286,19 @@ impl FieldRule {
 
         if let Some(exact) = self.constraints.len {
             if item_count != exact {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::WrongLength);
             }
         }
 
         if let Some(max) = self.constraints.max_len {
             if item_count > max {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::TooLong);
             }
         }
 
         if let Some(min) = self.constraints.min_len {
             if item_count < min {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::TooShort);
             }
         }
 
@@ -330,7 +333,7 @@ impl FieldRule {
                 TypeTag::Any => true,
             };
             if !matches {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::TypeMismatch);
                 return; // one error per rule, not per element
             }
         }
@@ -351,13 +354,13 @@ impl FieldRule {
             // with a BORROWED scalar — no `materialize_as_qv` allocation.
             if let Some(sr) = fields.scalar(path) {
                 if !set.contains_scalar(sr) {
-                    v.field_error(repo, &self.path, WireFaultCode::Validation);
+                    v.field_error(repo, &self.path, WireFaultCode::NotInEnum);
                 }
                 return;
             }
             if let Some(value) = fields.borrowed_value(path) {
                 if !set.contains_materialized(value) {
-                    v.field_error(repo, &self.path, WireFaultCode::Validation);
+                    v.field_error(repo, &self.path, WireFaultCode::NotInEnum);
                 }
                 return;
             }
@@ -365,11 +368,11 @@ impl FieldRule {
             match fields.materialize(path) {
                 Some(iv) => {
                     if !set.contains_materialized(&inner_to_qv(iv)) {
-                        v.field_error(repo, &self.path, WireFaultCode::Validation);
+                        v.field_error(repo, &self.path, WireFaultCode::NotInEnum);
                     }
                 }
                 None => {
-                    v.field_error(repo, &self.path, WireFaultCode::Validation);
+                    v.field_error(repo, &self.path, WireFaultCode::NotInEnum);
                 }
             }
             return;
@@ -394,13 +397,13 @@ impl FieldRule {
                 _ => false,
             });
             if !matches {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::NotInEnum);
             }
             return;
         }
         if let Some(actual) = fields.borrowed_value(path) {
             if !allowed.contains(actual) {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::NotInEnum);
             }
             return;
         }
@@ -410,13 +413,13 @@ impl FieldRule {
         let actual = match actual {
             Some(qv) => qv,
             None => {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::NotInEnum);
                 return;
             }
         };
 
         if !allowed.contains(&actual) {
-            v.field_error(repo, &self.path, WireFaultCode::Validation);
+            v.field_error(repo, &self.path, WireFaultCode::NotInEnum);
         }
     }
 
@@ -479,8 +482,10 @@ impl FieldRule {
         one_of_set: Option<&OneOfSet>,
         v: &mut Validation,
     ) {
-        // Phase A pure checks.
-        self.check(fields, path, repo, one_of_set, v);
+        // Phase A pure checks. A wrong type is one fault, not one per check.
+        if !self.check(fields, path, repo, one_of_set, v) {
+            return;
+        }
 
         // Phase B — format (pure, no ctx needed).
         if let Some(fmt) = self.constraints.format {
@@ -520,12 +525,12 @@ impl FieldRule {
             Some(s) => s,
             None => {
                 // Non-string value where a format is required.
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::BadFormat);
                 return;
             }
         };
         if !fmt.matches(s) {
-            v.field_error(repo, &self.path, WireFaultCode::Validation);
+            v.field_error(repo, &self.path, WireFaultCode::BadFormat);
         }
     }
 
@@ -581,10 +586,10 @@ impl FieldRule {
         match cmp.check(fields, path) {
             CrossFieldResult::Ok => {}
             CrossFieldResult::Violated => {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::CompareViolation);
             }
             CrossFieldResult::TypeMismatch => {
-                v.field_error(repo, &self.path, WireFaultCode::Validation);
+                v.field_error(repo, &self.path, WireFaultCode::CompareViolation);
             }
             CrossFieldResult::Skipped => {
                 // Either path absent — silently skip (a `required` rule on

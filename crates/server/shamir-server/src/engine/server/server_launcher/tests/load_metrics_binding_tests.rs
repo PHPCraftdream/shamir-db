@@ -314,7 +314,7 @@ async fn run(guard: &FlakeGuard) {
     .await
     .expect("bounded wire create_scram_user")
     .expect_err("wire create_scram_user must be refused while the pool is busy");
-    let shamir_client::ClientError::Db { code, message } = wire_error else {
+    let shamir_client::ClientError::Db { code, message, .. } = wire_error else {
         panic!("wire refusal must be a typed Db error")
     };
     assert_eq!(code, "server_busy", "wire busy code");

@@ -191,7 +191,7 @@ impl ShamirAdminExecutor {
             .reject_drop_if_fk_reference(&self.db_name, &op.repo, &op.drop_table)
             .await
             .map_err(|e| match e {
-                crate::DbError::Validation(message) => err_code("drop_refused_fk", message),
+                crate::DbError::Validation(message) => err_code("still_referenced", message),
                 other => err(other.to_string()),
             })?;
         if op.cascade {

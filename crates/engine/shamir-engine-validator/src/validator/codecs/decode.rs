@@ -29,10 +29,7 @@ use crate::validator::ValidationOutcome;
 /// so a well-formed guest can never legitimately send it and decoding it
 /// without metadata would fabricate a lossy fault.
 fn typed_code(guest: &str) -> Result<WireFaultCode, ValidatorDecodeError> {
-    let matched = (0u64..)
-        .map_while(WireFaultCode::from_number)
-        .find(|code| code.label() == guest);
-    match matched {
+    match WireFaultCode::from_label(guest) {
         Some(WireFaultCode::AmbiguousOutput) => Err(ValidatorDecodeError::UnrepresentableFault),
         Some(code) => Ok(code),
         None => Ok(RULE_FAULT),

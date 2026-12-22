@@ -317,6 +317,22 @@ fn every_code_round_trips_number_label_and_serde() {
         ),
         (84, "backup_io_error", WireFaultCode::BackupIoError),
         (85, "nesting_too_deep", WireFaultCode::NestingTooDeep),
+        (86, "missing_required", WireFaultCode::MissingRequired),
+        (87, "type_mismatch", WireFaultCode::TypeMismatch),
+        (88, "out_of_range", WireFaultCode::OutOfRange),
+        (89, "not_in_enum", WireFaultCode::NotInEnum),
+        (90, "wrong_length", WireFaultCode::WrongLength),
+        (91, "too_short", WireFaultCode::TooShort),
+        (92, "too_long", WireFaultCode::TooLong),
+        (93, "null_not_allowed", WireFaultCode::NullNotAllowed),
+        (94, "bad_format", WireFaultCode::BadFormat),
+        (95, "compare_violation", WireFaultCode::CompareViolation),
+        (96, "fk_requires_index", WireFaultCode::FkRequiresIndex),
+        (
+            97,
+            "unique_requires_index",
+            WireFaultCode::UniqueRequiresIndex,
+        ),
     ];
     for &(n, label, code) in TABLE {
         assert_eq!(code as u64, n, "code {label}");
@@ -337,6 +353,7 @@ fn every_code_round_trips_number_label_and_serde() {
         assert_eq!(bytes, expected, "encoding {label}");
         assert_eq!(wire_decode::<WireFault>(&bytes).unwrap(), fault);
     }
-    assert_eq!(WireFaultCode::from_number(86), None);
-    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 86]).is_err());
+    assert_eq!(WireFaultCode::from_number(98), None);
+    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 98]).is_err());
+    assert_eq!(WireFaultCode::all().count(), TABLE.len());
 }

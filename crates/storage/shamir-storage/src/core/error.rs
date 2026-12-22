@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+use super::rejected_fault::{RejectedFault, Summary};
 use shamir_types::codecs::CodecError;
 use shamir_types::core::interner::{InternerError, InternerQuotaKind};
 
@@ -97,11 +98,9 @@ pub enum DbError {
     Function(String),
 
     /// One or more validators rejected the write with structured,
-    /// field-bound errors (S3). The inner string is a semicolon-separated
-    /// list of `"field.path: code"` entries (record-level errors omit the
-    /// field path). Example: `"_prev_hash: stale; : required"`.
-    #[error("Validator rejected: {0}")]
-    ValidatorRejected(String),
+    /// field-bound faults (S3).
+    #[error("Validator rejected: {}", Summary(.0))]
+    ValidatorRejected(Vec<RejectedFault>),
 
     /// A validator could not be invoked (missing from registry, WASM
     /// trap, undecodable return). Fail-closed: operator/deploy fault.

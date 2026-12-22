@@ -44,7 +44,7 @@ async fn setup(matrix: &Matrix, db: &str) -> (Client, Rc<dyn FieldResolver>) {
 
 fn assert_refused(result: Result<BatchResponse, ClientError>, limit: u64, case: &str) {
     let error = result.expect_err(case);
-    let ClientError::Db { code, message } = &error else {
+    let ClientError::Db { code, message, .. } = &error else {
         panic!("{case}: expected a typed refusal, got {error:?}")
     };
     assert_eq!(code, "nesting_too_deep", "{case}: {message}");
@@ -276,7 +276,8 @@ async fn filters_and_expressions_are_bounded_at_64() {
     };
     // Within the bound only the depth verdict is asserted.
     for depth in [63, 64] {
-        if let Err(ClientError::Db { code, message }) = client.execute(db, subscribed(depth)).await
+        if let Err(ClientError::Db { code, message, .. }) =
+            client.execute(db, subscribed(depth)).await
         {
             assert_ne!(code, "nesting_too_deep", "{message}");
         }
@@ -452,7 +453,7 @@ async fn migration_schema_defaults_are_bounded_at_64() {
 
     for levels in [63, 64] {
         let result = plan_default(&client, db, target, levels).await;
-        let Err(ClientError::Db { code, message }) = result else {
+        let Err(ClientError::Db { code, message, .. }) = result else {
             panic!("the dummy checksum must be refused: {result:?}")
         };
         assert_ne!(code, "nesting_too_deep", "{message}");

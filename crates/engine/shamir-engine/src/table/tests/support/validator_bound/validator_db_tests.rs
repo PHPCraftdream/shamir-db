@@ -447,7 +447,7 @@ async fn fk_final_staged_state_matrix() {
                         )),
                         Err(err) => {
                             assert!(
-                                matches!(&err, DbError::ValidatorRejected(code) if code == "8"),
+                                matches!(&err, DbError::ValidatorRejected(faults) if faults.len() == 1 && faults[0].code == 8),
                                 "{cell}: {err:?}"
                             );
                             assert!(!tx.write_set.contains_key(&child.table_token()));
@@ -533,7 +533,7 @@ async fn fk_control_missing_parent_is_rejected_through_execute_insert_tx() {
             "indexed={indexed}: a child without any parent must be rejected (validator not run?)"
         ));
         assert!(
-            matches!(&err, DbError::ValidatorRejected(code) if code == "8"),
+            matches!(&err, DbError::ValidatorRejected(faults) if faults.len() == 1 && faults[0].code == 8),
             "indexed={indexed}: {err:?}"
         );
         drop(tx);

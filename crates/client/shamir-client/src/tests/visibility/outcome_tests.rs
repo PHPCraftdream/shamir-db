@@ -110,7 +110,7 @@ fn typed_errors_use_wire_fields_not_message_parsing() {
     let mapped = crate::visibility::map_response(decoded).unwrap_err();
     assert!(matches!(
         mapped,
-        ClientError::Db { code, message }
+        ClientError::Db { code, message, .. }
             if code == "internal" && message == "an internal server error occurred (internal)"
     ));
 

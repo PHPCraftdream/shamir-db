@@ -25,7 +25,7 @@ const RETRYABLE: [&str; 12] = [
 ];
 
 /// `FAULT_CODE_CLIENT_ACTION` of TypeScript.
-const ACTIONS: [(&str, &str); 47] = [
+const ACTIONS: [(&str, &str); 60] = [
     ("unknown_db", "correct_or_refresh_selection"),
     ("unknown_repo", "correct_or_refresh_selection"),
     ("unknown_table", "refresh_schema_or_correct_table"),
@@ -89,20 +89,32 @@ const ACTIONS: [(&str, &str); 47] = [
     ("backup_invalid_destination", "correct_or_refresh_selection"),
     ("backup_io_error", "check_availability"),
     ("nesting_too_deep", "simplify_request"),
+    ("missing_required", "correct_record"),
+    ("type_mismatch", "correct_record"),
+    ("out_of_range", "correct_record"),
+    ("not_in_enum", "correct_record"),
+    ("wrong_length", "correct_record"),
+    ("too_short", "correct_record"),
+    ("too_long", "correct_record"),
+    ("null_not_allowed", "correct_record"),
+    ("bad_format", "correct_record"),
+    ("compare_violation", "correct_record"),
+    ("fk_requires_index", "create_index"),
+    ("unique_requires_index", "create_index"),
 ];
 
 fn db(code: &str) -> ClientError {
     ClientError::Db {
         code: code.into(),
         message: String::new(),
+        fault: None,
     }
 }
 
 #[test]
 fn every_wire_code_follows_the_typescript_tables() {
-    let codes: Vec<WireFaultCode> = (0..).map_while(WireFaultCode::from_number).collect();
-    assert!(codes.len() >= 86, "closed code space");
-    for code in codes {
+    assert!(WireFaultCode::all().count() >= 98, "closed code space");
+    for code in WireFaultCode::all() {
         let label = code.label();
         let error = db(label);
         assert_eq!(error.is_retryable(), RETRYABLE.contains(&label), "{label}");

@@ -377,6 +377,9 @@ let client = Client::connect_key_ws_browser(
 | `is_retryable()` | тот же запрос (после отменённого `commit` — вся транзакция) может пройти со второй попытки |
 | `client_action()` | что делать приложению: `ClientAction`, имена как у TypeScript (`as_str()`) |
 | `is_outcome_unknown()` | запись могла быть применена; сначала сверьте состояние |
+| `field_faults()` | отказы по полям отклонённой записи: код и путь из номеров полей |
+
+Запись, не прошедшая схему, приходит с кодом нарушенного правила (`missing_required`, `type_mismatch`, `out_of_range`, `fk_violation`, …), а при разных нарушениях — `validation` со списком в `field_faults()`. Для создания `foreign_key` или `unique` без индекса — `fk_requires_index` и `unique_requires_index`.
 
 Код `nesting_too_deep` означает «упростите запрос» (фильтр, вложенные батчи, документ), а не ошибку клиента: не повторяется, `client_action()` — `simplify_request`, предел называет текст ошибки (`limit=<n>`).
 

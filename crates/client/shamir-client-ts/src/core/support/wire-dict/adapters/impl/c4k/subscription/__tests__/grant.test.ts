@@ -146,7 +146,7 @@ describe('subscription grant union (tags 9/10)', () => {
     expect(encodeGrant(value)).toEqual(hex(GRANT_ACTIVE_HEX));
   });
 
-  it('accepts fault codes 34..=85 in a grant refusal and refuses 86', () => {
+  it('accepts fault codes 34..=97 in a grant refusal and refuses 98', () => {
     const cases: readonly (readonly [number, string])[] = [
       [34, '22'], [35, '23'], [36, '24'], [37, '25'], [38, '26'], [39, '27'],
       [40, '28'], [41, '29'], [42, '2a'], [43, '2b'], [44, '2c'], [45, '2d'],
@@ -157,6 +157,8 @@ describe('subscription grant union (tags 9/10)', () => {
       [70, '46'], [71, '47'], [72, '48'], [73, '49'], [74, '4a'], [75, '4b'],
       [76, '4c'], [77, '4d'], [78, '4e'], [79, '4f'], [80, '50'], [81, '51'],
       [82, '52'], [83, '53'], [84, '54'], [85, '55'],
+      [86, '56'], [87, '57'], [88, '58'], [89, '59'], [90, '5a'], [91, '5b'],
+      [92, '5c'], [93, '5d'], [94, '5e'], [95, '5f'], [96, '60'], [97, '61'],
     ];
     for (const [code, byte] of cases) {
       const frame = hex(`81098300c30101038100${byte}`);
@@ -165,17 +167,17 @@ describe('subscription grant union (tags 9/10)', () => {
       expect(value.grant.error).toEqual({ code });
       expect(encodeGrant(value)).toEqual(frame);
     }
-    expect(() => decodeGrant(hex('81098300c3010103810056'))).toThrow(); // code 86 out of range
+    expect(() => decodeGrant(hex('81098300c3010103810062'))).toThrow(); // code 98 out of range
   });
 
-  it('writeWireFault/readWireFault cover fault code 85 and refuse 86', () => {
+  it('writeWireFault/readWireFault cover fault code 97 and refuse 98', () => {
     const writer = new WireWriter();
-    writeWireFault(writer, { code: 85 }, 0);
+    writeWireFault(writer, { code: 97 }, 0);
     const bytes = writer.finish();
-    expect(Array.from(bytes).map((byte) => byte.toString(16).padStart(2, '0')).join('')).toBe('810055');
-    expect(() => writeWireFault(new WireWriter(), { code: 86 }, 0)).toThrow(TypeError);
+    expect(Array.from(bytes).map((byte) => byte.toString(16).padStart(2, '0')).join('')).toBe('810061');
+    expect(() => writeWireFault(new WireWriter(), { code: 98 }, 0)).toThrow(TypeError);
     const reader = new StrictReader(bytes);
-    expect(readWireFault(reader, 0)).toEqual({ code: 85 });
+    expect(readWireFault(reader, 0)).toEqual({ code: 97 });
     reader.finish();
   });
 });

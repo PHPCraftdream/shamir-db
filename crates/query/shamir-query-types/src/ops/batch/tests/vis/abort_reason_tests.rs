@@ -533,6 +533,78 @@ fn abort_reason_enum_ids_are_the_stable_wire_fault_codes() {
             TransactionAbortReason::NestingTooDeep,
             WireFaultCode::NestingTooDeep,
         ),
+        (
+            86,
+            "missing_required",
+            TransactionAbortReason::MissingRequired,
+            WireFaultCode::MissingRequired,
+        ),
+        (
+            87,
+            "type_mismatch",
+            TransactionAbortReason::TypeMismatch,
+            WireFaultCode::TypeMismatch,
+        ),
+        (
+            88,
+            "out_of_range",
+            TransactionAbortReason::OutOfRange,
+            WireFaultCode::OutOfRange,
+        ),
+        (
+            89,
+            "not_in_enum",
+            TransactionAbortReason::NotInEnum,
+            WireFaultCode::NotInEnum,
+        ),
+        (
+            90,
+            "wrong_length",
+            TransactionAbortReason::WrongLength,
+            WireFaultCode::WrongLength,
+        ),
+        (
+            91,
+            "too_short",
+            TransactionAbortReason::TooShort,
+            WireFaultCode::TooShort,
+        ),
+        (
+            92,
+            "too_long",
+            TransactionAbortReason::TooLong,
+            WireFaultCode::TooLong,
+        ),
+        (
+            93,
+            "null_not_allowed",
+            TransactionAbortReason::NullNotAllowed,
+            WireFaultCode::NullNotAllowed,
+        ),
+        (
+            94,
+            "bad_format",
+            TransactionAbortReason::BadFormat,
+            WireFaultCode::BadFormat,
+        ),
+        (
+            95,
+            "compare_violation",
+            TransactionAbortReason::CompareViolation,
+            WireFaultCode::CompareViolation,
+        ),
+        (
+            96,
+            "fk_requires_index",
+            TransactionAbortReason::FkRequiresIndex,
+            WireFaultCode::FkRequiresIndex,
+        ),
+        (
+            97,
+            "unique_requires_index",
+            TransactionAbortReason::UniqueRequiresIndex,
+            WireFaultCode::UniqueRequiresIndex,
+        ),
     ];
     for (id, label, reason, code) in table {
         assert_eq!(reason.as_u64(), id);
@@ -544,7 +616,7 @@ fn abort_reason_enum_ids_are_the_stable_wire_fault_codes() {
         assert_eq!(TransactionAbortReason::from(code), reason);
         assert_eq!(reason.fault(), WireFault::code(code));
     }
-    assert_eq!(TransactionAbortReason::from_number(86), None);
+    assert_eq!(TransactionAbortReason::from_number(98), None);
     assert_eq!(TransactionAbortReason::from_number(u64::MAX), None);
 }
 
