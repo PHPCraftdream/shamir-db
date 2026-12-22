@@ -259,6 +259,14 @@ impl TableCatalog {
     /// (`get_record`, steps 5 and 7); contract tests live in
     /// `crates/engine/shamir-engine-table/src/tests/table_core/manager/catalog_registration_tests.rs`.
     pub fn table_registration(&self, name: &str) -> Option<TableRegistration> {
+        // A cell that already exists is read under the shard READ lock, which
+        // excludes the same two mutations and allocates nothing.
+        if let Some(cell) = self.tables.get(name) {
+            return self
+                .configs
+                .contains_key(name)
+                .then(|| TableRegistration::of(Arc::clone(cell.value())));
+        }
         let entry = self.tables.entry(name.to_string());
         if !self.configs.contains_key(name) {
             return None;

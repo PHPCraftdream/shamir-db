@@ -282,6 +282,9 @@ impl<'a> QueryRunner<'a> {
                         code: Some("table_not_found".to_string()),
                     });
                 }
+                if !self.resolver.name_still_authorized(&src.table) {
+                    self.resolver.authorize_moved_name(&src.table).await?;
+                }
             }
 
             let unique_repos: TFxSet<&str> =
@@ -358,6 +361,12 @@ impl<'a> QueryRunner<'a> {
                 });
             }
         };
+
+        // The name was authorized before it resolved: a table that took it in
+        // between was authorized by nobody.
+        if !self.resolver.name_still_authorized(table_ref) {
+            self.resolver.authorize_moved_name(table_ref).await?;
+        }
 
         let interner =
             on_heap(|| table.interner().get())

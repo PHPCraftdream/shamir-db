@@ -1,16 +1,13 @@
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use futures::FutureExt;
-use shamir_collections::TFxMap;
-use shamir_storage::types::RecordKey;
-use shamir_tx::{IsolationLevel, MvccStore, TxContext};
-use shamir_types::types::common::THasher;
+use shamir_tx::TxContext;
 use tokio::runtime::Handle;
 
+use super::lock_release::LockSnapshot;
 use crate::tx::commit::core::RepoCore;
 use crate::tx::commit::TxError;
 use crate::tx::TxOutcome;
@@ -109,46 +106,6 @@ impl Drop for CommitDriver {
                     }
                 }
             }));
-        }
-    }
-}
-
-/// Owns cleanup stores independently of the sole foreground repo clone.
-struct LockSnapshot {
-    tx_version: u64,
-    tables: Vec<(Arc<MvccStore>, Vec<RecordKey>)>,
-}
-
-impl LockSnapshot {
-    fn capture(tx: &TxContext, repo: &RepoCore) -> Option<Self> {
-        if tx.isolation != IsolationLevel::Pessimistic {
-            return None;
-        }
-        // Accepted O(number of locks) cost ONLY for Level-3's owned panic snapshot.
-        // No scc length scan; no bucket guard survives into asynchronous cleanup.
-        let mut by_table: TFxMap<u64, Vec<RecordKey>> = TFxMap::with_hasher(THasher::default());
-        tx.locked_keys.iter_sync(|(token, key), _| {
-            by_table.entry(*token).or_default().push(key.clone());
-            true
-        });
-        let mut tables = Vec::with_capacity(by_table.len());
-        for (token, keys) in by_table {
-            let mvcc = repo
-                .per_table_mvcc()
-                .read_sync(&token, |_, mvcc| Arc::clone(mvcc));
-            if let Some(mvcc) = mvcc {
-                tables.push((mvcc, keys));
-            }
-        }
-        Some(Self {
-            tx_version: tx.tx_id.0,
-            tables,
-        })
-    }
-
-    async fn release(self) {
-        for (mvcc, keys) in self.tables {
-            mvcc.release_locks(self.tx_version, &keys).await;
         }
     }
 }

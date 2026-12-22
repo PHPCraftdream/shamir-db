@@ -12,6 +12,7 @@ use super::legacy_and_lockfree::{
 use crate::tx::ack::commit_tx_with_options;
 use crate::tx::commit::core::RepoCore;
 use crate::tx::commit::pipeline::admission::gate::leader_reopen_wait_cap;
+use crate::tx::commit::pipeline::driver::lock_release::TxLockGuard;
 use crate::tx::pre_commit::{pre_commit_prelock, PreLockResult};
 use crate::tx::tx_outcome::{MaterializationState, TxOutcome};
 
@@ -671,21 +672,26 @@ pub(in crate::tx) async fn commit_tx_inner(
     repo: &RepoCore,
     cancel: Option<Arc<CancelHandle>>,
 ) -> Result<TxOutcome, TxError> {
+    // Record locks are released even if this future is dropped while the commit
+    // waits to start; `CommitDriver` takes them over below.
+    let mut locks = TxLockGuard::new(&mut tx, repo);
+
     // Level-3 wound-wait: a tx wounded by an older (higher-priority) tx must
     // abort even if it finished all its statements. The check runs at commit
     // entry so a wounded tx can never commit. No-op for Snapshot / Serializable
     // (their wounded flag stays false — they never take locks).
-    if let Err(tx_version) = tx.ensure_not_wounded() {
-        release_pessimistic_locks(&tx, repo).await;
+    if let Err(tx_version) = locks.ensure_not_wounded() {
+        locks.release().await;
         return Err(TxError::Wounded { tx_version });
     }
 
     let max_tx_lifetime = effective_max_tx_lifetime();
-    if tx.is_expired(max_tx_lifetime) {
-        release_pessimistic_locks(&tx, repo).await;
+    if locks.is_expired(max_tx_lifetime) {
+        let elapsed = locks.elapsed();
+        locks.release().await;
         repo.tx_metrics().on_tx_aborted_expired();
         return Err(TxError::Expired {
-            elapsed: tx.elapsed(),
+            elapsed,
             max: max_tx_lifetime,
         });
     }
@@ -708,7 +714,7 @@ pub(in crate::tx) async fn commit_tx_inner(
     {
         Ok(lease) => lease,
         Err(_) => {
-            release_pessimistic_locks(&tx, repo).await;
+            locks.release().await;
             return Err(TxError::CommitAdmissionRefused);
         }
     };
@@ -722,31 +728,31 @@ pub(in crate::tx) async fn commit_tx_inner(
     let gate = match repo.tx_gate().await {
         Ok(g) => g,
         Err(e) => {
-            release_pessimistic_locks(&tx, repo).await;
+            locks.release().await;
             return Err(e.into());
         }
     };
     if gate.requires_reopen() {
-        release_pessimistic_locks(&tx, repo).await;
+        locks.release().await;
         return Err(TxError::WalRequiresReopen);
     }
     // PR2 S5c-X: retention refusal — the ENTIRE hot-path cost is this one
     // atomic load (plus the pre-existing lock release on the early exit).
     if repo.wal_retention_refuse_writes() {
-        release_pessimistic_locks(&tx, repo).await;
+        locks.release().await;
         return Err(TxError::WalRetentionExceeded);
     }
     let wal = match repo.repo_wal().await {
         Ok(w) => w,
         Err(e) => {
-            release_pessimistic_locks(&tx, repo).await;
+            locks.release().await;
             return Err(e.into());
         }
     };
 
     if wal.requires_reopen() {
         gate.set_requires_reopen();
-        release_pessimistic_locks(&tx, repo).await;
+        locks.release().await;
         return Err(TxError::WalRequiresReopen);
     }
 
@@ -761,14 +767,15 @@ pub(in crate::tx) async fn commit_tx_inner(
     let PreLockResult {
         uwl_guards,
         drain_guards,
-    } = match pre_commit_prelock(&mut tx, repo, cancel.as_deref()).await {
+    } = match pre_commit_prelock(&mut locks, repo, cancel.as_deref()).await {
         Ok(r) => r,
         Err(e) => {
-            release_pessimistic_locks(&tx, repo).await;
+            locks.release().await;
             return Err(e);
         }
     };
 
+    locks.disarm();
     // Own the foreground clone, tx and prelock guards before either downstream
     // body takes commit_lock / the serializable guard. No spawn or yield on
     // the happy path; backpressure remains in the caller-only wrapper.

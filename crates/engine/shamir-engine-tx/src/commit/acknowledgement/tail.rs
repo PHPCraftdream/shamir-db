@@ -12,7 +12,8 @@ use crate::repo::gate_visibility::{
     observe_gate_with_budget, query_ack_result, record_pending_kind,
 };
 use crate::tx::commit::core::RepoCore;
-use crate::tx::commit::{commit_tx_inner, release_pessimistic_locks, TxError};
+use crate::tx::commit::pipeline::driver::lock_release::TxLockGuard;
+use crate::tx::commit::{commit_tx_inner, TxError};
 use crate::tx::tx_outcome::{MaterializationState, TxOutcome};
 
 /// The budget covers only post-known-outcome observation and soft backpressure,
@@ -41,19 +42,21 @@ pub fn commit_tx_with_cancel(
 /// under `kind`, the write family only the caller knows (the shared
 /// acknowledgement tail serves explicit and implicit commits alike).
 pub async fn commit_tx_with_kind(
-    tx: TxContext,
+    mut tx: TxContext,
     repo: &RepoCore,
     wait: VisibilityWait,
     kind: PendingKind,
     cancel: Option<Arc<CancelHandle>>,
 ) -> Result<TxOutcome, TxError> {
+    // Covers the awaits ahead of `commit_tx_inner`, which arms its own guard.
+    let locks = TxLockGuard::new(&mut tx, repo);
     // Validate before entering the pipeline, never erase a known commit.
     if let VisibilityWait::Bounded { timeout_ms } = wait {
         if tokio::time::Instant::now()
             .checked_add(std::time::Duration::from_millis(timeout_ms))
             .is_none()
         {
-            release_pessimistic_locks(&tx, repo).await;
+            locks.release().await;
             return Err(DbError::VisibilityWaitInvalid {
                 reason: "visibility wait duration is not representable".into(),
             }
@@ -63,7 +66,7 @@ pub async fn commit_tx_with_kind(
     // Borrow the initialized gate: no new Arc RMW on the Strict/Visible path.
     if repo.initialized_tx_gate().is_none() {
         if let Err(error) = repo.tx_gate().await {
-            release_pessimistic_locks(&tx, repo).await;
+            locks.release().await;
             return Err(error.into());
         }
     }
@@ -74,6 +77,7 @@ pub async fn commit_tx_with_kind(
     let gate = repo
         .initialized_tx_gate()
         .expect("gate initialized before commit");
+    locks.disarm();
     let result = commit_tx_inner(tx, repo, cancel).await;
     let acknowledged =
         acknowledge_known_outcome(result, repo, gate, wait, MAX_UNDRAINED_VERSIONS).await;

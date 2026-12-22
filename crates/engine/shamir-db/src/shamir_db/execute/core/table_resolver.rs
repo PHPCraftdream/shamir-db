@@ -1,9 +1,9 @@
 //! `TableResolver` implementation for `ShamirDb`.
 
-use super::scope_pin::PinnedRepos;
+use super::scope_pin::{NamePins, PinnedRepos};
 use crate::engine::db_instance::db_instance::DbInstance;
 use crate::engine::table::TableManager;
-use crate::query::batch::{BatchResolver, TableResolver};
+use crate::query::batch::{BatchError, BatchResolver, TableResolver};
 use crate::query::TableRef;
 use crate::DbResult;
 use shamir_engine::repo::instance::support::metrics::QueryMetrics;
@@ -19,6 +19,8 @@ pub(super) struct DbTableResolver {
     pub(super) validators: std::sync::Arc<crate::engine::validator::ValidatorRegistry>,
     /// Instances of the request's declared scopes; they shadow `db`.
     pub(super) pinned: PinnedRepos,
+    /// What the table names held when the request was authorized.
+    pub(super) names: NamePins,
 }
 
 #[async_trait::async_trait]
@@ -76,6 +78,16 @@ impl BatchResolver for DbTableResolver {
             crate::DbError::NotFound(format!("Repository '{}' not found", repo_name))
         })?;
         Ok(repo.core().clone())
+    }
+
+    fn name_still_authorized(&self, table_ref: &TableRef) -> bool {
+        self.names.is_current(&table_ref.repo, &table_ref.table)
+    }
+
+    async fn authorize_moved_name(&self, table_ref: &TableRef) -> Result<(), BatchError> {
+        self.names
+            .reauthorize(&table_ref.repo, &table_ref.table)
+            .await
     }
 
     fn query_metrics(&self, repo_name: &str) -> Option<Arc<dyn QueryMetrics>> {

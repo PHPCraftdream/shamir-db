@@ -8,6 +8,7 @@ use shamir_types::mpack;
 
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::helpers::{admin_result, apply_table_retention};
+use super::scope_pin::NameHeld;
 
 impl ShamirAdminExecutor {
     pub(super) async fn handle_create_table(
@@ -134,6 +135,7 @@ impl ShamirAdminExecutor {
         // the distinguishable outcomes (silent {"existed": false} no-op vs
         // access_denied). This is a pre-auth existence oracle otherwise.
         // Mirrors #989's fix for handle_drop_index/handle_rename_index.
+        let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.drop_table);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -144,6 +146,7 @@ impl ShamirAdminExecutor {
             .map_err(err_access)?;
 
         let _control = self.shamir.lock_replication_control().await;
+        held.require(self.live_repo(&op.repo), &op.drop_table)?;
         if let Some(repo) = self
             .shamir
             .get_db(&self.db_name)
@@ -284,6 +287,7 @@ impl ShamirAdminExecutor {
 
         // Auth: Write on the source table (rename mutates the table's
         // identity). Mirrors the function/validator rename auth path.
+        let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.rename_table);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -298,6 +302,7 @@ impl ShamirAdminExecutor {
             .map_err(err_access)?;
 
         let _control = self.shamir.lock_replication_control().await;
+        held.require(self.live_repo(&op.repo), &op.rename_table)?;
         self.shamir
             .rename_table_as_locked(
                 &self.db_name,
@@ -337,6 +342,14 @@ impl ShamirAdminExecutor {
         let err_access =
             |e: shamir_types::access::AccessError| err_code("access_denied", e.to_string());
 
+        let held = NameHeld::observe(
+            &self.actor,
+            self.pinned
+                .get(&op.repo)
+                .cloned()
+                .or_else(|| self.live_repo(&op.repo)),
+            &op.table,
+        );
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -358,6 +371,7 @@ impl ShamirAdminExecutor {
             .get_table(&op.table)
             .await
             .map_err(|e| err(e.to_string()))?;
+        held.require(Some(repo.clone()), &op.table)?;
         // Inject the per-DB scalar resolver so create_index_v2 can validate
         // user-registered trusted_pure scalars for functional indexes.
         table
