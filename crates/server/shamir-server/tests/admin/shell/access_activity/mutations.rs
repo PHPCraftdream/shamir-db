@@ -726,5 +726,9 @@ fn client_error_code(error: &shamir_client::ClientError) -> String {
         Wire::HandshakeTimeout(..) => String::from("handshake_timeout"),
         Wire::PrimaryLoginRequired => String::from("primary_login_required"),
         Wire::InvalidCredential(_) => String::from("invalid_credential"),
+        Wire::InvalidPassword(_) => String::from("invalid_password"),
+        Wire::UnknownServer { .. } => String::from("unknown_server"),
+        Wire::RestStatus { .. } => String::from("rest_status"),
+        Wire::RestOutcomeUnknown { .. } => String::from("rest_outcome_unknown"),
     }
 }

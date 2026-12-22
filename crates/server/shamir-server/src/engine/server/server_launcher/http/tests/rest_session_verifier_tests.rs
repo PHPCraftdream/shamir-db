@@ -204,7 +204,7 @@ fn verify(
 }
 
 fn refused(result: Result<VerifiedRestSession, RestVerifyError>) -> RestVerifyError {
-    result.err().expect("request must be refused")
+    result.expect_err("request must be refused")
 }
 
 #[test]

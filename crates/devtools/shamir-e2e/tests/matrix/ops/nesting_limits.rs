@@ -86,7 +86,7 @@ fn filtered_request(dict: &Rc<dyn FieldResolver>, filter: Filter) -> BatchReques
 fn filter_of_depth(depth: usize) -> Filter {
     let leaf = Filter::ValueCompare {
         left: FilterValue::Int(1),
-        op: ValueCompareOp::Eq,
+        cmp: ValueCompareOp::Eq,
         right: FilterValue::Int(1),
     };
     (0..depth - 2).fold(leaf, |filter, _| Filter::Not {
@@ -112,7 +112,7 @@ fn body_of_depth(db: &str, dict: &Rc<dyn FieldResolver>, depth: usize) -> BatchR
         });
         let filter = Filter::ValueCompare {
             left: value,
-            op: ValueCompareOp::Eq,
+            cmp: ValueCompareOp::Eq,
             right: FilterValue::Int(1),
         };
         let request = filtered_request(dict, filter);
@@ -387,7 +387,7 @@ async fn plan_default(
     let default = (0..levels).fold(FilterValue::Int(1), |inner, _| {
         FilterValue::Array(vec![inner])
     });
-    let operation = SchemaMigrationOp::SetTableSchema(SetTableSchemaOp {
+    let operation = SchemaMigrationOp::SetTableSchema(Box::new(SetTableSchemaOp {
         set_table_schema: "items".to_string(),
         repo: "main".to_string(),
         schema: vec![FieldRuleDto {
@@ -400,7 +400,7 @@ async fn plan_default(
             keyset_safe: false,
         }],
         expected_version: None,
-    });
+    }));
     let request = SchemaMigrationPlanRequest {
         protocol_version: 1,
         target,

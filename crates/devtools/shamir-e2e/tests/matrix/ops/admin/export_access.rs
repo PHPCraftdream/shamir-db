@@ -9,7 +9,6 @@ use std::time::Duration;
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl::{self, res, RepoEngine};
 use shamir_client::{Client, ConnectOptions};
-use shamir_connect::server::admin::UserDirectory;
 use shamir_db::access::{principal64, Actor, ResourceMeta, ResourcePath};
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_query_types::admin::ExportPhase;
