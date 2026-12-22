@@ -293,83 +293,39 @@ module.exports = async function (ctx) {
       'server code preserved verbatim');
     assertEq(identProbeErr.retryable, false, 'identity mismatch is never retryable');
 
-    // IN-DOUBT through REAL PUBLIC BUILDERS ONLY, no crash seam (fresh
-    // database inside this test): the migration's table already exists, so
-    // the handler's `if_not_exists` succeeds silently while the exact
-    // created-from-absent postcondition FAILS — the server records
-    // started + operation intent + in_doubt with no completion, exactly
-    // like the shamir-db crash seam
-    // (apply_execution_tests.rs `a_failed_postcondition_leaves_started_and_
-    // intent_without_completion_and_is_reported`) but over the real wire.
-    const indoubtDb = await setupDurableDb(client, 'node_mig_indoubt');
-    await bounded(client.execute(indoubtDb,
-      Batch.create(`ct-${indoubtDb}`)
+    // A create over an existing table is refused before anything is
+    // journaled, `if_not_exists` or not; the database is not fenced.
+    const takenDb = await setupDurableDb(client, 'node_mig_taken');
+    await bounded(client.execute(takenDb,
+      Batch.create(`ct-${takenDb}`)
         .add('ct', ddl.createTable('items_rt', { repo: 'main' }))
         .build()));
-    const indoubtSet = new ApplicationMigrationSet([
-      tableBody('node-mig-in-doubt', 1, 'conflicting create', 'items_rt',
+    const takenSet = new ApplicationMigrationSet([
+      tableBody('node-mig-taken', 1, 'create an existing table', 'items_rt',
         { repo: 'main', if_not_exists: true }),
     ]);
-    const indoubtIdentity = await discoverIdentity(client, indoubtSet, indoubtDb);
-    const indoubtMigrations = new ApplicationMigrationClient(
+    const takenIdentity = await discoverIdentity(client, takenSet, takenDb);
+    const takenMigrations = new ApplicationMigrationClient(
       client,
-      { database_identity: indoubtIdentity },
-      indoubtSet,
+      { database_identity: takenIdentity },
+      takenSet,
     );
-    let postcondErr = null;
+    let takenErr = null;
     try {
-      await bounded(indoubtMigrations.applyNext(indoubtDb));
+      await bounded(takenMigrations.applyNext(takenDb));
     } catch (e) {
-      postcondErr = e;
+      takenErr = e;
     }
-    assert(postcondErr, 'the conflicting create must be refused');
-    assert(isMigrationError(postcondErr, 'schema_migration_postcondition_failed'),
-      `expected typed postcondition failure, got ${postcondErr && postcondErr.code}`);
-    assertEq(postcondErr.retryable, false, 'postcondition failure is never retryable');
-
-    // Status reports the typed in-doubt: the stable `server_error` code,
-    // the unresolved in-flight entry with its status, operation index and
-    // the recorded postcondition evidence, and an EMPTY applied prefix.
-    const indoubtSt = await bounded(indoubtMigrations.status(indoubtDb));
-    assertEq(indoubtSt.server_error, 'schema_migration_in_doubt',
-      'status fails closed with the stable in-doubt code');
-    const flight = indoubtSt.in_flight;
-    assert(flight, 'the unresolved in-flight entry is reported');
-    assertEq(flight.migrationId, 'node-mig-in-doubt', 'in-flight id');
-    assertEq(BigInt(flight.ordinal), 1n, 'in-flight ordinal');
-    assertEq(flight.status, 'in_doubt', 'in-flight status');
-    assertEq(BigInt(flight.operationIndex), 0n, 'in-flight operation index');
-    // The evidence text stays in the server's journal: the wire carries a
-    // fault code (the postcondition failure is the refusal code above).
-    assertEq(flight.inDoubtReason, 'internal', 'the recorded evidence is reported');
-    assert(Array.isArray(indoubtSt.applied) && indoubtSt.applied.length === 0,
+    assert(takenErr, 'a create over an existing table must be refused');
+    assert(isMigrationError(takenErr, 'server'),
+      `expected a server refusal, got ${takenErr && takenErr.code}`);
+    assertEq(takenErr.serverCode, 'exists', 'server code preserved verbatim');
+    const takenSt = await bounded(takenMigrations.status(takenDb));
+    assert(!takenSt.server_error, 'no journal error after the refusal');
+    assert(takenSt.in_flight === undefined || takenSt.in_flight === null,
+      'nothing was journaled');
+    assert(Array.isArray(takenSt.applied) && takenSt.applied.length === 0,
       'nothing was applied');
-
-    // PLAN REFUSAL during the unresolved window: the real server refuses
-    // every plan while the journal is unresolved with the top-level
-    // `DbResponse::Error` envelope carrying the stable
-    // `schema_migration_in_doubt` code (plan.rs unresolved check).
-    const emptyPredecessor = { ordinal: 0, checksum: new Array(32).fill(0) };
-    const indoubtPlanBatch = Batch.create(PLAN_ALIAS)
-      .add(PLAN_ALIAS, applicationSchemaPlan(
-        { database_identity: indoubtIdentity },
-        emptyPredecessor,
-        indoubtSet.entries.map(({ body, checksum }) =>
-          schemaMigrationSubmission(body, checksum)),
-      ))
-      .build();
-    // The wrapper maps that envelope to `ShamirDbError` with the stable
-    // code.
-    let indoubtTypedErr = null;
-    try {
-      await bounded(client.execute(indoubtDb, indoubtPlanBatch));
-    } catch (e) {
-      indoubtTypedErr = e;
-    }
-    assert(indoubtTypedErr instanceof ShamirDbError,
-      `expected ShamirDbError, got ${indoubtTypedErr && indoubtTypedErr.name}`);
-    assertEq(indoubtTypedErr.code, 'schema_migration_in_doubt',
-      'typed stable in-doubt code from the error envelope');
 
     // Honest boundary: the unsupported-operation code cannot be PROVOKED
     // here — it requires an OLD REAL PEER server or a SCRIPTED TLS PEER,

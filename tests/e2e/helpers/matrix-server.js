@@ -39,8 +39,8 @@ const ANSI_RE = /\x1b\[[0-9;]*m/g;
  * Log shape: `local_addr=127.0.0.1:PORT kind=Tcp profile=Some(TlsExporter)`.
  */
 function readBoundListeners(logs, ipcAddr) {
-  const lines = logs.replace(ANSI_RE, '').split('\n');
-  const complete = lines.slice(0, -1).filter((l) => /listener bound/i.test(l));
+  const lines = logs.replace(ANSI_RE, '').split('\n').slice(0, -1);
+  const complete = lines.filter((l) => /listener bound/i.test(l));
   const ipcBound = complete.some((l) => /kind="?unix"?/i.test(l) && l.includes(ipcAddr));
   const tcp = [];
   const ws = [];
@@ -62,7 +62,7 @@ function readBoundListeners(logs, ipcAddr) {
   const wsTls = ws.find((e) => e.profile === 'tlsexporter');
   const wsBrowser = ws.find((e) => e.profile === 'tlsnoexport');
   // The REST line is logged before the stream listeners bind.
-  const rest = /REST endpoint ready.*local_addr=\S*:(\d+)/.exec(complete.join('\n'));
+  const rest = /REST endpoint ready.*local_addr=\S*:(\d+)/.exec(lines.join('\n'));
   if (!ipcBound || !tcpTls || !tcpPlain || !wsTls || !wsBrowser || !rest) return undefined;
   return {
     rest: Number(rest[1]),
