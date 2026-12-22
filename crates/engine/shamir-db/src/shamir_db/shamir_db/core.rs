@@ -317,7 +317,8 @@ impl ShamirDb {
         };
         let data_root = system_dir
             .as_deref()
-            .and_then(|p| p.parent().map(Into::into));
+            .and_then(|p| p.parent())
+            .map(std::path::Path::to_path_buf);
 
         let system_store = SystemStore::init_with_durability(config, durability).await?;
 
