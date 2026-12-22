@@ -10,12 +10,15 @@
 import { CURRENT_QUERY_LANG_VERSION } from '../../../protocol/scram.js';
 import { validateTransactionVisibility } from '../../../visibility/positions.js';
 import { responseError } from '../../../visibility/errors.js';
+import { ShamirDbError } from '../../errors.js';
 import {
+  BridgeUnsupportedError,
   decodeDbReply,
   deriveGrantExpectations,
   lowerDbRequest,
 } from '../../wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import { sliceCodec } from '../../wire-dict/adapters/slice-codec.js';
+import { WireStrictError } from '../../wire-dict/primitives/errors.js';
 import { REQUEST_DEPTH_BUDGET } from '../../wire-dict/primitives/slice-depth.js';
 import { WireWriter } from '../../wire-dict/primitives/writer.js';
 import '../../wire-dict/root/request.js';
@@ -44,6 +47,21 @@ export function lowerForWire(cache: DictionaryCache, req: object, absent?: Absen
   return lowerDbRequest(prepared.request as { op: string }, prepared.ctx);
 }
 
+/** The bytes of one batch; a batch that cannot be written is refused before anything is sent. */
+function batchBytes(cache: DictionaryCache, req: object, absent: AbsentNames): Uint8Array {
+  try {
+    const lowered = lowerForWire(cache, req, absent) as { op: string; batch?: unknown };
+    const writer = new WireWriter();
+    sliceCodec().write(writer, 'BatchRequest', lowered.batch, REQUEST_DEPTH_BUDGET);
+    return writer.finish();
+  } catch (error) {
+    if (error instanceof WireStrictError || error instanceof BridgeUnsupportedError) {
+      throw new ShamirDbError('validation', error.message);
+    }
+    throw error;
+  }
+}
+
 /**
  * Dictionaries are learned on demand through `transport`; pass `dictionaries`
  * to seed them with what the authorization delivered.
@@ -54,10 +72,8 @@ export function createNumericExecutor(
 ): NumericExecutor {
   const roundtrip = async (req: object, absent: AbsentNames): Promise<Record<string, unknown>> => {
     const { db, batch } = req as { db: string; batch: object };
-    const lowered = lowerForWire(dictionaries, req, absent) as { op: string; batch?: unknown };
-    const writer = new WireWriter();
-    sliceCodec().write(writer, 'BatchRequest', lowered.batch, REQUEST_DEPTH_BUDGET);
-    const reply = decodeDbReply(await transport.execute(db, writer.finish()), deriveGrantExpectations(batch));
+    const bytes = batchBytes(dictionaries, req, absent);
+    const reply = decodeDbReply(await transport.execute(db, bytes), deriveGrantExpectations(batch));
     if (reply['kind'] !== 'batch') throw responseError(reply);
     return reply;
   };

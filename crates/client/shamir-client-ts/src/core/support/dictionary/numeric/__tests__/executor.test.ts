@@ -2,6 +2,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { createNumericExecutor, decodeReplResponse, encodeReplRequest } from '../../../../../numeric.js';
+import { filter } from '../../../../builders/read/filter.js';
+import { Query } from '../../../../builders/read/query.js';
 import { sliceCodec } from '../../../wire-dict/adapters/slice-codec.js';
 import { StrictReader } from '../../../wire-dict/primitives/reader.js';
 import { WireWriter } from '../../../wire-dict/primitives/writer.js';
@@ -42,6 +44,24 @@ describe('createNumericExecutor', () => {
       execute: async () => encodeDbResponse({ kind: 'error', code: 'access_denied' } as never),
     });
     await expect(executor.execute('app', { id: 1, queries: {} })).rejects.toThrow('access_denied');
+  });
+});
+
+describe('a batch the lowering refuses', () => {
+  it('is a validation error and the batch is not sent', async () => {
+    let sent = 0;
+    const executor = createNumericExecutor({
+      // Only the dictionary dump reaches the transport.
+      async execute() {
+        sent += 1;
+        return response([{ typedReply: 21, '0': 60, '1': INC, '2': 1n, '3': [[1n, 'age']] }]);
+      },
+    });
+    const where = filter.eq('age', filter.queryRef('@gone', '[0].id'));
+    // Joined by hand: `Batch.build` would refuse this reference itself.
+    const batch = { id: 1, queries: { r: Query.from('users').where(where).build() } };
+    await expect(executor.execute('app', batch)).rejects.toMatchObject({ code: 'validation' });
+    expect(sent).toBe(1);
   });
 });
 

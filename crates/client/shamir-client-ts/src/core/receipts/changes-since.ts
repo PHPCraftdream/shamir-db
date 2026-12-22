@@ -76,7 +76,7 @@ function decodeEvent(raw: unknown): ChangesSinceEvent {
 
 /** The reply ID of the typed changes-since record (the Rust
  * `ReplyTypeId::ChangesSinceResponse`). The wire-dict adapter now DECODES
- * ID 4 into exactly this envelope (`c4k/changes-since-reply.ts`, task
+ * ID 4 into exactly this envelope (`c4k/replies/changes-since-reply.ts`, task
  * #454); the member names are the declaration names the named projection
  * already uses, and the optional members (`gap_at` / `visible_through`)
  * normalize present-nil to the same `null` the named form decodes to. */

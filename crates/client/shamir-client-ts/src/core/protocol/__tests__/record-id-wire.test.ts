@@ -144,3 +144,16 @@ describe('getDdlOpStatus over a fake transport', () => {
     expect(await pending).toBeNull();
   });
 });
+
+describe('the RecordId of a numeric row', () => {
+  const row = (id: string) => ({ kind: 'record', record: { rowKind: 'result', value: 7, id } });
+
+  it('accepts every base58 character, "i" and "o" among them', () => {
+    const id = '8C2kCzsB2fJy9MiZos1mS';
+    expect(decodeDbResponse(encodeDbResponse(row(id))).record).toMatchObject({ id });
+  });
+
+  it('refuses "l", which base58 does not have', () => {
+    expect(() => decodeDbResponse(encodeDbResponse(row('8C2kCzsB2fJy9Ml')))).toThrow(/base58/);
+  });
+});

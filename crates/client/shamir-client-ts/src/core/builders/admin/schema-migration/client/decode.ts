@@ -45,6 +45,7 @@ import {
   MigrationError,
   type MigrationErrorCode,
 } from './error.js';
+import { wireFaultLabel } from '../../../../support/wire-dict/primitives/fault-codes.js';
 import type {
   SchemaMigrationAppliedEntryResult as AppliedEntry,
   SchemaMigrationApplyResult,
@@ -428,8 +429,9 @@ function inFlight(
       'unresolved in-flight event without an explicit fence_generation',
     );
   }
+  // The typed reply carries the `WireFault`; its public form is the label.
   const inDoubtReason = optionalString(
-    flight,
+    { in_doubt_reason: wireFaultLabel(flight.in_doubt_reason) ?? flight.in_doubt_reason },
     'in_doubt_reason',
     `${where}.in_flight`,
   );
@@ -671,7 +673,7 @@ export function decodeMigrationPlan(
     warnings = warningsRaw as readonly SchemaMigrationWarning[];
   }
   if (warnings !== undefined && warnings.length === 0) warnings = undefined;
-  const recoverySummary = optionalString(value, 'recovery_summary', where);
+  const recoverySummary = optionalStringArray(value, 'recovery_summary', where);
   const fence = value.requires_server_wide_fence;
   if (fence !== undefined && fence !== null && typeof fence !== 'boolean') {
     throw shapeError(`${where}.requires_server_wide_fence`, 'a boolean or absence');

@@ -521,7 +521,7 @@ export function writeFunctionValidatorReply(writer: WireWriter, value: Record<st
 
 const BUFFER_CONFIG_OP_KIND_NAMES: readonly string[] = ['get', 'set', 'alter'];
 
-const BUFFER_CONFIG_FIELDS: readonly ReplyField[] = [
+export const BUFFER_CONFIG_FIELDS: readonly ReplyField[] = [
   { index: 0, wire: 'max_bytes', kind: 'u64Big', req: true },
   { index: 1, wire: 'max_entries', kind: 'u64Big', req: true },
   { index: 2, wire: 'ttl_ms', kind: 'optU64Big', req: false },

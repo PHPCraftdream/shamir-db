@@ -94,8 +94,24 @@ export function adminRecord(op: string, request: Rec, values: readonly unknown[]
 
 const DIRECTORY_REPLY = 26;
 
+/** The public members of a user's `interner_dump` / `interner_touch`, kept
+ * beside the raw receipt members the dictionary transport reads. */
+function dictionaryRecord(record: Rec, request: Rec): Rec {
+  const payload = record['3'] as unknown[];
+  if (Number(record['0']) === 60) {
+    return { ...record, interner_dump: request['interner_dump'], epoch: record['2'], entries: payload };
+  }
+  const names = (request['names'] ?? []) as unknown[];
+  return {
+    ...record,
+    interner_touch: request['interner_touch'],
+    epoch: record['2'],
+    mappings: payload.map((id, i) => [names[i], id]),
+  };
+}
+
 /** The named form of a typed reply; ids with their own consumer stay typed. */
-export function typedRecord(record: Rec): Rec {
+export function typedRecord(record: Rec, request: Rec): Rec {
   const { typedReply: id, ...body } = record;
   switch (id) {
     case 11:
@@ -123,6 +139,8 @@ export function typedRecord(record: Rec): Rec {
       const { op_kind: _kind, ...rest } = body;
       return rest;
     }
+    case 21:
+      return dictionaryRecord(record, request);
     case DIRECTORY_REPLY:
       return { [String(body['target'])]: body['entries'] };
     default:

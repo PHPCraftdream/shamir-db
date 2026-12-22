@@ -107,7 +107,8 @@ describe.skipIf(!SERVER_AVAILABLE)('Phase D.1 — ON DELETE RESTRICT', () => {
       );
       expect.fail('should have thrown fk_restrict');
     } catch (e: unknown) {
-      expect((e as Error).message).toContain('fk_restrict');
+      // A RESTRICT refusal is an FK violation on the wire.
+      expect((e as Error).message).toContain('fk_violation');
     }
   });
 

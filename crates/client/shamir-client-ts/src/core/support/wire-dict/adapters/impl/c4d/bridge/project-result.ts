@@ -141,6 +141,12 @@ export function projectRecord(value: unknown): unknown {
   return projectData(value);
 }
 
+/** A struct whose absent members are skipped: drop the decoder's `null`s. */
+function withoutNulls(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== null));
+}
+
 /**
  * Project one decoded `QueryResult`: `records` rows and the `value` leaf
  * become public data, and a skipped `Option` member is dropped so the public
@@ -180,7 +186,8 @@ export function projectQueryResult(value: unknown): unknown {
       out[field.wire] = projectExternalEnum(raw);
       continue;
     }
-    out[field.wire] = raw;
+    // Every `Option` member of these two is skipped on the named side.
+    out[field.wire] = field.wire === 'pagination' || field.wire === 'explain' ? withoutNulls(raw) : raw;
   }
   return out;
 }
@@ -224,12 +231,14 @@ function projectBatchResponse(value: unknown): unknown {
   return out;
 }
 
-/** `ActivityPage`: each row's `kind` tag is an internally tagged enum. */
+/** `ActivityPage`: each row's `kind` tag is an internally tagged enum;
+ * `continuation` and `session_handle` are skipped when absent. */
 function projectActivityPage(value: unknown): unknown {
   if (!isRecord(value)) return value;
   const rows = value['rows'];
   if (!Array.isArray(rows)) return value;
-  return { ...value, rows: rows.map((row) => projectTaggedEnum('kind', row)) };
+  const page = withoutNulls(value) as Record<string, unknown>;
+  return { ...page, rows: rows.map((row) => withoutNulls(projectTaggedEnum('kind', row))) };
 }
 
 /** `DdlOpStatus`: `kind` and `state` are externally tagged enums. */

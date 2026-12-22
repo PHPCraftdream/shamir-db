@@ -33,15 +33,15 @@
  * (the named record members) — followed by the members.
  */
 
-import { MAX_SKIP_DEPTH } from '../../../primitives/reader.js';
-import type { StrictReader } from '../../../primitives/reader.js';
-import { WireStrictError } from '../../../primitives/errors.js';
-import type { WireWriter } from '../../../primitives/writer.js';
-import { normalizeInt } from '../../../root/common.js';
+import { MAX_SKIP_DEPTH } from '../../../../primitives/reader.js';
+import type { StrictReader } from '../../../../primitives/reader.js';
+import { WireStrictError } from '../../../../primitives/errors.js';
+import type { WireWriter } from '../../../../primitives/writer.js';
+import { normalizeInt } from '../../../../root/common.js';
 import {
   decodeError, invalidIdentifier, readFieldMap, readSignedI64, writeFieldMap,
   type ReplyField,
-} from './typed-reply-shared.js';
+} from '../typed-reply-shared.js';
 
 export const INSTALLATION_STATE_NAMES: readonly string[] = [
   'ordinary', 'installing', 'complete',

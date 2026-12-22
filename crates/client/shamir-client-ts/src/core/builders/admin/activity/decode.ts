@@ -1,6 +1,10 @@
 import { DB_RESPONSE_IDS } from '../../../support/wire-dict/ids/generated/ids.gen.js';
 import { ActivityProtocolError } from './error.js';
-import type { ActivityPage, ActivityRow } from './model.js';
+import type { ActivityPage, ActivityRequestState, ActivityRow } from './model.js';
+
+const REQUEST_STATES: ReadonlySet<unknown> = new Set<ActivityRequestState>([
+  'running', 'done', 'committing', 'cancelled', 'waiting_lock', 'waiting_visibility', 'waiting_budget',
+]);
 
 /**
  * The wire variant id of the Rust `ActivityPage` root variant
@@ -87,14 +91,14 @@ function decodeRow(value: unknown): ActivityRow {
       };
     case 'request': {
       const state = own(row, 'state');
-      if (state !== 'running' && state !== 'done') mismatch('request state');
+      if (!REQUEST_STATES.has(state)) mismatch('request state');
       const result: ActivityRow = {
         kind,
         request_exec_id: u64(own(row, 'request_exec_id'), 'request_exec_id'),
         user: text(own(row, 'user'), 'user'),
         db: text(own(row, 'db'), 'db'),
         op_kind: text(own(row, 'op_kind'), 'op_kind'),
-        state,
+        state: state as ActivityRequestState,
         elapsed_ns: u64(own(row, 'elapsed_ns'), 'elapsed_ns'),
       };
       if (Object.hasOwn(row, 'session_handle')) result.session_handle = u64(row.session_handle, 'session_handle');
