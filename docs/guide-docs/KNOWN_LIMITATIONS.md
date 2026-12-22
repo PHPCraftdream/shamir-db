@@ -1287,16 +1287,20 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 
 ## 8. `ttl_ms`
 
-- **`ttl_ms` governs the in-memory write-back buffer, not
-  data-expiration.** `MemBufferConfig::ttl_ms` (in
-  `crates/storage/shamir-storage/src/storage_membuffer.rs:104-105`) controls how
-  long an entry stays in the RAM cache in front of the durable backend
-  before `moka`'s eviction listener flushes it to the inner store — see
-  the durability/eviction contract documented at
-  `crates/storage/shamir-storage/src/storage_membuffer.rs:48-60`. It is **not** a
-  data-expiration/TTL-eviction feature: there is no automatic deletion of
-  "expired" records: an evicted entry is written to the durable backend,
-  never dropped.
+- **`ttl_ms` governs the in-memory read cache, not data expiration.**
+  `MemBufferConfig::ttl_ms` controls how long an entry stays cached in RAM in
+  front of the storage engine; the next read after that goes to the engine.
+  Nothing is deleted: pending writes are held apart from the cache.
+
+- **The buffer configuration needs a buffered repository.** Repositories made
+  by `CREATE REPO` have no write buffer, so `set`/`alter` of a table's buffer
+  configuration there are refused (`buffer_config_no_effect`). Record writes
+  go through any buffer, so `flush_interval_ms` and `flush_batch_size` cannot
+  be changed from their defaults.
+
+- **A logical export carries only `ttl_ms` of the buffer configuration.** An
+  import leaves `max_bytes` and `max_entries` at their defaults; set them
+  again.
 
 - **History retention is per node and needs a durable repository.** A
   replication follower (seeded or not) does not take the leader's
@@ -1386,7 +1390,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 - **`hybrid` repo engine — residual scope (F-33, #840).** `CREATE REPO
   ... ENGINE 'hybrid'` is a working feature: table configuration
   (index/sorted-index/functional-index definitions, schema validators,
-  buffer config, the field-name interner) durably mirrors to disk while
+  the field-name interner) durably mirrors to disk while
   table data stays fully ephemeral in-memory (wiped on every restart).
   Two residuals to be aware of:
   - **Not yet a supported `dst_engine` for `MigrateRepo`/

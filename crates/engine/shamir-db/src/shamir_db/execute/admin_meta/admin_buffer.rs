@@ -1,12 +1,65 @@
 //! Admin handlers: GetBufferConfig, SetBufferConfig, AlterBufferConfig.
 
 use crate::access::{Action, ResourcePath};
+use crate::engine::table::TableManager;
 use crate::query::batch::BatchError;
 use crate::query::read::QueryResult;
+use crate::storage::storage_membuffer::MemBufferConfig;
 
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::helpers::{admin_typed_result, apply_patch, dto_from_storage, storage_from_dto};
 use shamir_query_types::read::receipts::{BufferConfigOpKind, BufferConfigReceipt, TypedReplyDto};
+
+/// Refuse a change that would have no effect on the records of `table`.
+///
+/// Without a write buffer no member acts. With one, record writes go through
+/// to the storage engine, so the two write-back members stay at their default
+/// (or at the value an earlier release stored).
+async fn refuse_ineffective_change(
+    table: &TableManager,
+    flush_interval_ms: Option<u64>,
+    flush_batch_size: Option<usize>,
+) -> Result<(), BatchError> {
+    let refuse = |message: String| BatchError::QueryError {
+        alias: String::new(),
+        message,
+        code: Some("buffer_config_no_effect".to_string()),
+    };
+    if !table.records_are_buffered() {
+        return Err(refuse(
+            "the records of this table have no write buffer (no repository made by CREATE REPO \
+             has one), so a buffer configuration would have no effect"
+                .to_string(),
+        ));
+    }
+    let default = MemBufferConfig::default();
+    let stored = table
+        .get_buffer_config()
+        .await
+        .map_err(|e| BatchError::QueryError {
+            alias: String::new(),
+            message: e.to_string(),
+            code: None,
+        })?
+        .unwrap_or_default();
+    let fixed = |member: &str, value: u64| {
+        refuse(format!(
+            "{member} has no effect on records, which are written through: \
+             leave it at {value} (or omit it in an alter)"
+        ))
+    };
+    if flush_interval_ms
+        .is_some_and(|v| v != default.flush_interval_ms && v != stored.flush_interval_ms)
+    {
+        return Err(fixed("flush_interval_ms", stored.flush_interval_ms));
+    }
+    if flush_batch_size
+        .is_some_and(|v| v != default.flush_batch_size && v != stored.flush_batch_size)
+    {
+        return Err(fixed("flush_batch_size", stored.flush_batch_size as u64));
+    }
+    Ok(())
+}
 
 impl ShamirAdminExecutor {
     pub(super) async fn handle_get_buffer_config(
@@ -100,6 +153,12 @@ impl ShamirAdminExecutor {
             .await
             .map_err(|e| err(e.to_string()))?;
         let storage_cfg = storage_from_dto(&op.config);
+        refuse_ineffective_change(
+            &table,
+            Some(storage_cfg.flush_interval_ms),
+            Some(storage_cfg.flush_batch_size),
+        )
+        .await?;
         table
             .set_buffer_config(&storage_cfg)
             .await
@@ -152,6 +211,7 @@ impl ShamirAdminExecutor {
             .await
             .map_err(|e| err(e.to_string()))?;
         let patch = op.patch.clone();
+        refuse_ineffective_change(&table, patch.flush_interval_ms, patch.flush_batch_size).await?;
         let updated = table
             .alter_buffer_config(|c| apply_patch(c, &patch))
             .await

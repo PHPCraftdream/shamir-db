@@ -229,6 +229,12 @@ export interface Retention {
 /**
  * Full per-table buffer config (admin/types.rs `BufferConfigDto`).
  * `ttl_ms` is skip-if-none; the rest are required.
+ *
+ * `max_bytes`, `max_entries` and `ttl_ms` size and age the read cache of the
+ * records and of the table's service store. The `flush_*` members pace only
+ * the latter, so the server refuses a value other than the default (500 ms,
+ * 256). A table whose repository has no write buffer (every one made by
+ * `createRepo`) refuses every change with `buffer_config_no_effect`.
  */
 export interface BufferConfigDto {
   max_bytes: number;

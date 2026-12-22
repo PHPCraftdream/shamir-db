@@ -253,6 +253,12 @@ pub trait Store: Send + Sync {
         Ok(())
     }
 
+    /// Whether [`Self::apply_buffer_config`] has a layer to act on. Wrappers
+    /// report their inner store; raw backends have none.
+    fn accepts_buffer_config(&self) -> bool {
+        false
+    }
+
     /// Return the unwrapped underlying backend, bypassing any wrapper
     /// layers (MemBuffer, Cached).
     ///

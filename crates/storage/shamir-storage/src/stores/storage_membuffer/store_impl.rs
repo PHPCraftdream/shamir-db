@@ -320,6 +320,10 @@ impl Store for MemBufferStore {
         self.inner.apply_buffer_config(config).await
     }
 
+    fn accepts_buffer_config(&self) -> bool {
+        true
+    }
+
     async fn raw_backend(&self) -> Option<Arc<dyn Store>> {
         Some(Arc::clone(&self.inner))
     }

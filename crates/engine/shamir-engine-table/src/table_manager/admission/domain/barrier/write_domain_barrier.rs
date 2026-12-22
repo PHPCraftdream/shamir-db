@@ -297,11 +297,10 @@ impl TableManager {
         }
 
         // Hot-load persisted buffer config (if any) and apply
-        // it to both stores. If no DDL has set one, the stores
-        // keep whatever default the factory wrapped them with.
+        // it to the records store and `__info__`. If no DDL has set one, the
+        // stores keep whatever default the factory wrapped them with.
         if let Some(cfg) = buffer_config::load(&mgr.info_store).await? {
-            mgr.table.data_store().apply_buffer_config(&cfg).await?;
-            mgr.info_store.apply_buffer_config(&cfg).await?;
+            mgr.apply_buffer_config_to_stores(&cfg).await?;
         }
 
         // Restore index2 backends from persisted metadata.

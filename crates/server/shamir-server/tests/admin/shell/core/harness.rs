@@ -570,6 +570,15 @@ pub fn write_profile(fixture: &ShellFixture) -> PathBuf {
 /// Like [`write_profile`] but with a caller-supplied pin hex — for
 /// mismatch/no-pin refusal tests. An empty pin string omits the field.
 pub fn write_profile_with_pin(fixture: &ShellFixture, pin_hex: &str) -> PathBuf {
+    write_profile_to(fixture, pin_hex, DB_NAME)
+}
+
+/// The profile of [`write_profile`], routed to another database.
+pub fn write_profile_on(fixture: &ShellFixture, database: &str) -> PathBuf {
+    write_profile_to(fixture, &fixture.pin_hex(), database)
+}
+
+fn write_profile_to(fixture: &ShellFixture, pin_hex: &str, database: &str) -> PathBuf {
     let dir = profiles_dir(fixture);
     std::fs::create_dir_all(dir.parent().expect("profiles parent")).expect("create config root");
     create_private_dir(&dir).expect("create private profiles dir");
@@ -579,7 +588,7 @@ pub fn write_profile_with_pin(fixture: &ShellFixture, pin_hex: &str) -> PathBuf 
         "tls-tcp",
         &format!("127.0.0.1:{}", fixture.tls_addr.port()),
         Some("localhost"),
-        Some(DB_NAME),
+        Some(database),
     );
     let text = if pin_hex.is_empty() {
         super::ktav_edit::remove_setting(&profile, "pin")
