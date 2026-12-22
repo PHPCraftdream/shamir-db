@@ -379,7 +379,7 @@ impl ShamirDb {
     async fn move_validator_scope(&self, from: &str, to: &str) -> DbResult<()> {
         let moved = |table: &str| table.strip_prefix(from).map(|rest| format!("{to}{rest}"));
         self.validators()
-            .rekey(&moved, |name| moved_schema_validator_name(name, from, to));
+            .rekey(moved, |name| moved_schema_validator_name(name, from, to));
         self.rekey_validator_bound_in_catalogue(moved).await
     }
 
@@ -449,7 +449,7 @@ impl ShamirDb {
         let old = Self::table_ref_str(db_name, repo_name, from);
         let new = Self::table_ref_str(db_name, repo_name, to);
         let moved = |table: &str| (table == old).then(|| new.clone());
-        self.validators().rekey(&moved, |_| None);
+        self.validators().rekey(moved, |_| None);
         self.rekey_validator_bound_in_catalogue(moved).await
     }
 }
