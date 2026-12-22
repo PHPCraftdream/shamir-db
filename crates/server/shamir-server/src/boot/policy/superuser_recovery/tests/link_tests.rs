@@ -89,7 +89,7 @@ fn a_reparse_point_below_a_store_is_refused() {
         let nested = temp.path().join(store).join("nested");
         std::fs::create_dir(&nested).expect("dir");
         link_dir(elsewhere.path(), &nested.join("link"));
-        let before = snapshot(&temp.path().join("users").join("nested"));
+        let before = snapshot(&temp.path().join("users"));
 
         let refused = run(temp.path(), &args("root"), &kdf_config(), || true);
 
@@ -97,7 +97,7 @@ fn a_reparse_point_below_a_store_is_refused() {
             matches!(refused, Err(RecoveryError::Link(_))),
             "{store}: {refused:?}"
         );
-        assert_eq!(snapshot(&temp.path().join("users").join("nested")), before);
+        assert_eq!(snapshot(&temp.path().join("users")), before);
         assert!(!temp.path().join(".shamir.lock").exists());
     }
 }

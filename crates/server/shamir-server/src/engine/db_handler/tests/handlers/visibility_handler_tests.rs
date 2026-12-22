@@ -85,7 +85,7 @@ async fn visibility_wire_authorization_overrides_and_legacy_gate() {
     }
     assert!(matches!(
         send(&handler, &owner, legacy).await,
-        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest,
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnsupportedQueryVersion,
     ));
     assert!(matches!(
         send(

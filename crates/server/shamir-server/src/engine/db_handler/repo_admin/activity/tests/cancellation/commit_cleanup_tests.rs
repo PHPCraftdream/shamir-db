@@ -677,7 +677,7 @@ async fn begin_binds_the_repository_it_opened_on() {
                 },
             )
             .await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxWrongRepo
         ));
         assert!(matches!(
             wire(

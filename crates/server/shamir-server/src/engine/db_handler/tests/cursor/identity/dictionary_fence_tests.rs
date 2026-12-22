@@ -205,7 +205,7 @@ async fn field_ids_without_their_scope_are_refused_before_anything_runs() {
     );
     assert_fault(
         execute(&handler, read.build()).await,
-        WireFaultCode::InvalidRequest,
+        WireFaultCode::UnknownRepoScope,
     );
 
     let mut writes = Batch::new();
@@ -218,7 +218,7 @@ async fn field_ids_without_their_scope_are_refused_before_anything_runs() {
     writes.scopes([scope]);
     assert_fault(
         execute(&handler, writes.build()).await,
-        WireFaultCode::InvalidRequest,
+        WireFaultCode::UnknownRepoScope,
     );
     assert_eq!(rows(&handler, "main").await, 0);
 }

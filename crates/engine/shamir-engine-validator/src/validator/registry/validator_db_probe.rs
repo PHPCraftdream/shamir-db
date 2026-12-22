@@ -11,6 +11,9 @@ use shamir_types::types::value::QueryValue;
 /// ids, never de-interned names (§C).
 #[async_trait]
 pub trait ValidatorDbProbe: Send + Sync {
+    /// Repository of the written table, when the write path names it.
+    fn repo_name(&self) -> Option<&str>;
+
     async fn exists_in(
         &self,
         table: &TableRef,

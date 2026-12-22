@@ -60,14 +60,23 @@ async fn setup() -> ShamirDb {
 }
 
 async fn insert(db: &ShamirDb, table: &str, record: QueryValue) -> Result<(), String> {
-    let scope = field_scope(db, DB, REPO, &record_field_names(&record)).await;
+    insert_in(db, REPO, table, record).await
+}
+
+async fn insert_in(
+    db: &ShamirDb,
+    repo: &str,
+    table: &str,
+    record: QueryValue,
+) -> Result<(), String> {
+    let scope = field_scope(db, DB, repo, &record_field_names(&record)).await;
     let mut b = Batch::new();
     b.id(3);
     b.transactional();
     b.scopes([scope.scope.clone()]);
     b.try_insert(
         "ins",
-        Insert::with_repo(REPO, table).row(record_doc(&record, scope.resolver.as_ref())),
+        Insert::with_repo(repo, table).row(record_doc(&record, scope.resolver.as_ref())),
         scope.resolver.as_ref(),
     )
     .expect("insert builds");
@@ -128,4 +137,27 @@ async fn a_referenced_table_is_neither_renamed_nor_dropped() {
     insert(&db, "employees", mpack!({ "dept_id": 1 }))
         .await
         .expect("the parent row is found through its own dictionary");
+}
+
+/// The parent is the table of that name in the child's repository, also when
+/// `main` has a table of the same name.
+#[tokio::test]
+async fn a_table_of_the_same_name_in_main_is_not_the_parent() {
+    let db = setup().await;
+    db.add_repo(DB, RepoConfig::new("main", BoxRepoFactory::in_memory()))
+        .await
+        .expect("add_repo");
+    let mut b = Batch::new();
+    b.id(6);
+    b.create_table("other", ddl::create_table("departments").repo("main"));
+    db.execute(DB, &b.try_build().expect("batch request encoding"))
+        .await
+        .expect("a namesake");
+    insert_in(&db, "main", "departments", mpack!({ "dept_id": 2 }))
+        .await
+        .expect("namesake row");
+
+    insert(&db, "employees", mpack!({ "dept_id": 2 }))
+        .await
+        .expect_err("the namesake row is not a parent");
 }

@@ -2,6 +2,9 @@
 //! preflight, target and lock contract checks — each proves the typed
 //! variant and that nothing is published and no lock or stage is left.
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
 use shamir_server::logical_import::LogicalImportError;
 use shamir_sync::replication_seed::{DatabaseItem, LogicalValue, SettingItem, SettingKey};
 use tokio_util::sync::CancellationToken;
@@ -150,9 +153,20 @@ fn empty_existing_target_is_preserved_until_publish() {
     );
     let target = root.join("target");
     std::fs::create_dir(&target).unwrap();
+    // A data directory holds keys and verifiers: the published one is its
+    // owner's alone, whatever mode the empty target had.
+    #[cfg(unix)]
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(not(unix))]
     let before = std::fs::metadata(&target).unwrap().permissions();
     import_now(&import_args(&valid, &target), CancellationToken::new()).unwrap();
     assert!(target.join(".logical-import-receipt.json").exists());
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    #[cfg(not(unix))]
     assert_eq!(std::fs::metadata(&target).unwrap().permissions(), before);
 
     let empty_target = root.join("empty-target");

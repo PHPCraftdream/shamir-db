@@ -352,6 +352,7 @@ impl TableManager {
                         tx,
                         ValidatorFkCtx {
                             repo,
+                            repo_name: Some(op.update.repo.as_str()),
                             resolver,
                             fk_cache: Some(&update_fk_cache),
                         },

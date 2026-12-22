@@ -201,6 +201,7 @@ impl TableManager {
                         tx,
                         ValidatorFkCtx {
                             repo,
+                            repo_name: Some(op.delete_from.repo.as_str()),
                             resolver,
                             // Deletes never gain FK parents; no batch cache.
                             fk_cache: None,

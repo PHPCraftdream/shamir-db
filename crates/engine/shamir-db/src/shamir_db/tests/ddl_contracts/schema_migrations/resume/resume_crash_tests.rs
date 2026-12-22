@@ -287,6 +287,13 @@ fn resume_accepts_a_created_table_only_with_the_rules_of_its_operation() {
         for with_rules in [true, false] {
             let (dir, db) = persistent_owner_db_fjall_repo().await;
             let scope = field_scope(&db, "testdb", "main", &["name"]).await;
+            // A client's touch is durable before it replies; so must this id be.
+            db.resolve_repo_interner("testdb", "main")
+                .await
+                .expect("interner")
+                .persist()
+                .await
+                .expect("durable ids");
             let rule = ddl::field(["name"])
                 .string()
                 .build(scope.resolver.as_ref())

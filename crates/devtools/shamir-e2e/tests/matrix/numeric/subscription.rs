@@ -15,7 +15,9 @@ use shamir_connect::common::push_envelope::PushKind as ConnectPushKind;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
 use shamir_query_types::read::OpSlot;
-use shamir_query_types::subscription_wire::{check_grant, ExpectedGrant, SubscriptionResultValue};
+use shamir_query_types::subscription_wire::{
+    check_grant, ExpectedGrant, PushKind, SubscriptionPush, SubscriptionResultValue,
+};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::wire::preflight::{sniff_root, BodyCodec};
@@ -32,7 +34,7 @@ use crate::numeric::wire_matrix::grant_splice::decode_with_grants;
 
 use super::subscription_frames::{
     assert_control_frame, assert_event_frame, assert_numeric_reply, count_occurrences,
-    grant_prefix, next_frame, next_push, next_reply, Frame, Stash,
+    grant_prefix, next_frame, next_push, next_reply, reply_past_pushes, Frame, Stash,
 };
 
 /// Bound for every await in this module.
@@ -541,6 +543,33 @@ fn numeric_grant_wire_fixture_rejects_legacy_map_shape() {
     let legacy_bytes = shamir_query_types::wire::codec::wire_encode(&legacy_value)
         .expect("legacy string-key grant value fixture");
     assert!(shamir_query_types::subscription_wire::decode_grant(&legacy_bytes).is_err());
+}
+
+/// A push may overtake the reply of the request behind it.
+#[test]
+fn a_reply_behind_a_push_is_read_past_it() {
+    let push = SubscriptionPush {
+        kind: PushKind::Ready,
+        sub: 1,
+        seq: 0,
+        data: None,
+        gap_at: None,
+    };
+    let reply = Frame::Reply {
+        rid: 2,
+        res: vec![7],
+    };
+    let mut wire = [Frame::Push(push), reply].into_iter();
+    let mut stash: Stash = Vec::new();
+
+    let res = reply_past_pushes(
+        || Ok((Vec::new(), wire.next().ok_or("wire drained")?)),
+        &mut stash,
+        2,
+    );
+
+    assert_eq!(res, Ok(vec![7]));
+    assert_eq!(stash.len(), 1);
 }
 
 /// Leg 4: Numeric requests interleaved on ONE connection and

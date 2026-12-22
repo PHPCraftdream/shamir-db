@@ -187,7 +187,7 @@ fn tx_execute_explicit_wrong_existing_repo_consumes_handle() {
         match execute(&handler, &session, handle, read_from_repo("other")).await {
             DbResponse::Error { fault } => {
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request");
+                assert_eq!(code, "tx_wrong_repo");
             }
             other => panic!("expected explicit repository refusal, got {other:?}"),
         }
@@ -219,7 +219,7 @@ fn tx_execute_explicit_wrong_missing_repo_consumes_handle() {
         match execute(&handler, &session, handle, read_from_repo("missing_repo")).await {
             DbResponse::Error { fault } => {
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request");
+                assert_eq!(code, "tx_wrong_repo");
             }
             other => panic!("expected explicit repository refusal, got {other:?}"),
         }
@@ -292,7 +292,7 @@ fn tx_execute_wrong_repo_refusal_preserves_unrelated_transaction() {
         match execute(&handler, &session, refused, read_from_repo("other")).await {
             DbResponse::Error { fault } => {
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request")
+                assert_eq!(code, "tx_wrong_repo")
             }
             other => panic!("expected wrong-repo refusal, got {other:?}"),
         }
@@ -340,7 +340,7 @@ fn tx_execute_refuses_when_bound_repository_name_no_longer_resolves() {
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request");
+                assert_eq!(code, "tx_wrong_repo");
             }
             other => panic!("expected repository binding refusal, got {other:?}"),
         }
@@ -406,7 +406,7 @@ fn tx_execute_refuses_replacement_repo_and_unchanged_repo_control_works() {
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request");
+                assert_eq!(code, "tx_wrong_repo");
             }
             other => panic!("expected replacement binding refusal, got {other:?}"),
         }
@@ -694,7 +694,7 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
             let response: DbResponse = wire_decode(&reply).unwrap();
             assert!(matches!(
                 response,
-                DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+                DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnsupportedQueryVersion
             ));
             for request in [
                 DbRequest::TxBegin {
@@ -715,7 +715,7 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
                 let response: DbResponse = wire_decode(&reply).unwrap();
                 assert!(matches!(
                     response,
-                    DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+                    DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnsupportedQueryVersion
                 ));
             }
         }
@@ -746,7 +746,7 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
             let response: DbResponse = wire_decode(&reply).unwrap();
             assert!(matches!(
                 response,
-                DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+                DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnsupportedQueryVersion
             ));
             assert!(handler
                 .tx_registry

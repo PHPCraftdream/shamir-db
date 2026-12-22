@@ -255,6 +255,7 @@ impl TableManager {
                         tx,
                         ValidatorFkCtx {
                             repo,
+                            repo_name: Some(op.set.repo.as_str()),
                             resolver,
                             // SET (upsert) handles one record per call — no
                             // batch-scoped FK membership cache to share.
@@ -322,6 +323,7 @@ impl TableManager {
                     tx,
                     ValidatorFkCtx {
                         repo,
+                        repo_name: Some(op.set.repo.as_str()),
                         resolver,
                         // SET (upsert) handles one record per call — no
                         // batch-scoped FK membership cache to share.
