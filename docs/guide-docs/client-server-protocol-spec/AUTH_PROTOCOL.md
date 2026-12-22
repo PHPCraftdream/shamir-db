@@ -480,6 +480,8 @@ struct SessionPermissions {
 - Если **все 16 active** (last_activity < 1 минуты назад) → reject: соединение закрывается без activation grant, сессия не открывается. Проверка идёт после подтверждённого пароля и активации.
 - Audit event `session_evicted{reason="max_sessions_lru"}` или `auth_failed{reason="max_sessions"}` (только во внутренний log, наружу generic).
 
+**Вытесненная и истёкшая сессия** завершается сразу: сервер закрывает её соединение, не дожидаясь следующего запроса, подписки, курсоры и интерактивная транзакция пропадают. Простой считается от последнего принятого запроса; `Ping` — тоже запрос.
+
 7.5. **Per-request session validity check** [NORMATIVE]:
 
 **На каждом** request в активной сессии (после auth_ok) сервер проверяет **до** обработки запроса:
@@ -692,12 +694,9 @@ identity_sig_bootstrap = Ed25519::sign(priv,
 
 ### 11.4. Recovery
 
-Lost admin → `shamir-server --regen-bootstrap --confirm` (требует stop сервера + физический/SSH доступ + флаг `--confirm`):
-- Server reads stdin для confirmation phrase
-- Generate новый `bootstrap_token`, `superuser_ever_existed` остаётся `true`
-- Output token per `--bootstrap-token-*` config
-- Audit event `bootstrap_regen` записан
-- Старые admin'ы НЕ удаляются автоматически — operator делает manual cleanup после re-bootstrap
+Lost admin password: команды выпуска нового bootstrap-токена нет, и пока есть
+хоть один superuser, перезапуск не создаёт новых учётных записей. Что работает
+и что восстановить нельзя — IMPLEMENTATION_GUIDE.md §5.6.
 
 ---
 

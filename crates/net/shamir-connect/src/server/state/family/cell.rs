@@ -269,6 +269,11 @@ impl SessionFamilyCell {
         self.last_activity_ns.fetch_max(now_ns, Ordering::Relaxed);
     }
 
+    #[cfg(feature = "test-util")]
+    pub(crate) fn backdate_activity(&self, by_ns: u64) {
+        self.last_activity_ns.fetch_sub(by_ns, Ordering::AcqRel);
+    }
+
     pub(crate) fn active_admissions(&self) -> usize {
         self.active_admissions.load(Ordering::Acquire)
     }
@@ -330,7 +335,6 @@ impl SessionFamilyCell {
             return Err(FamilyError::UnknownHandle);
         }
 
-        self.touch_activity(now_ns);
         Ok(AdmissionPermit {
             counter: Arc::clone(&self.active_admissions),
             snapshot,

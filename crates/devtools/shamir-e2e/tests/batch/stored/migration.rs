@@ -10,7 +10,7 @@ use shamir_client::{Client, QueryValue};
 use shamir_query_types::write::DVal;
 use shamir_types::types::record_id::RecordId;
 
-use super::fixture::{assert_refused, module_returning, run_as, Fixture};
+use super::fixture::{assert_refused, module_returning, run_as, Fixture, TABLE};
 
 /// The mismatch echo names the serving database identity.
 async fn serving_target(
@@ -192,5 +192,61 @@ async fn migration_checks_and_creates_artifacts_over_the_network() {
         DVal::String(module)
     );
 
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn database_manager_cannot_unbind_a_validator_through_a_migration() {
+    let fixture = Fixture::boot("managerunbind").await;
+    let (manager, principal) = fixture.ordinary_user().await;
+    for resource in [
+        ddl::res::database(&fixture.db),
+        ddl::res::store(&fixture.db, "main"),
+        ddl::res::table(&fixture.db, "main", TABLE),
+    ] {
+        fixture
+            .client
+            .chown(&fixture.db, resource, principal)
+            .await
+            .expect("hand the database, its repo and table to the manager");
+    }
+    fixture
+        .admin(
+            ddl::create_validator("guard")
+                .wasm(module_returning(b"\xc0"))
+                .build()
+                .expect("validator builder"),
+        )
+        .await;
+    fixture
+        .admin(
+            ddl::bind_validator("guard", TABLE)
+                .db(fixture.db.as_str())
+                .ops([ddl::WriteOp::Insert])
+                .build(),
+        )
+        .await;
+
+    let unbind = SchemaMigration::new("mig-unbind", 1, "drop the guard of a table")
+        .op(ddl::unbind_validator("guard", TABLE)
+            .db(fixture.db.as_str())
+            .build())
+        .expect("unbind is admitted")
+        .build()
+        .expect("migration body validates");
+    let set = ApplicationMigrationSet::new(vec![unbind]).expect("migration set");
+    let target = serving_target(&manager, &fixture.db, &set).await;
+
+    assert_needs_superuser(manager.plan(&fixture.db, target, &set).await);
+    assert_needs_superuser(manager.apply_next(&fixture.db, target, &set).await);
+    // Nothing was journaled or removed: a superuser applies the same ordinal.
+    let applied = fixture
+        .client
+        .apply_next(&fixture.db, target, &set)
+        .await
+        .expect("a superuser unbinds");
+    assert_eq!(applied.status, "applied");
+
+    manager.close().await;
     fixture.shutdown().await;
 }

@@ -7,6 +7,10 @@ use std::time::Duration;
 
 use shamir_types::types::value::QueryValue;
 use tempfile::TempDir;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::net::TcpStream;
+use tokio_rustls::client::TlsStream;
+use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
@@ -27,6 +31,7 @@ use shamir_server::config::{
 };
 use shamir_server::server::{BootstrapMode, ServerHandle, ServerLauncher};
 use shamir_test_diag::FlakeGuard;
+use shamir_transport_tcp::tls::{make_client_config_app_authenticated, AppLayerServerAuth};
 
 pub const USERNAME: &str = "admin";
 pub const PASSWORD: &[u8] = b"correct horse battery staple";
@@ -218,6 +223,26 @@ pub async fn boot() -> Matrix {
         _temp: temp,
         cert_pem,
     }
+}
+
+pub async fn tls_connect(addr: SocketAddr) -> TlsStream<TcpStream> {
+    let config = make_client_config_app_authenticated(AppLayerServerAuth::exporter_bound())
+        .expect("client TLS config");
+    let name = rustls::pki_types::ServerName::try_from("localhost").expect("server name");
+    let tcp = TcpStream::connect(addr).await.expect("TCP connect");
+    TlsConnector::from(config)
+        .connect(name, tcp)
+        .await
+        .expect("TLS handshake")
+}
+
+/// The server closes `connection` without being sent anything more.
+pub async fn assert_disconnected<R: AsyncRead + Unpin>(connection: &mut R) {
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(30), connection.read(&mut byte))
+        .await
+        .expect("the server closes the connection");
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
 }
 
 pub fn options(addr: SocketAddr) -> ConnectOptions {

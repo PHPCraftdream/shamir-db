@@ -7,13 +7,13 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
-use tokio_rustls::TlsConnector;
 
 use shamir_client::{Client, ClientError};
 use shamir_connect::common::credential::HolderSigner;
 use shamir_connect::common::crypto::sha256;
 use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_connect::common::handle::SessionHandle;
+use shamir_connect::common::time::{ns, UnixNanos};
 use shamir_connect::server::rest_nonce::layout::{
     encode_authorization_header, encode_request_id_header, encode_rest_proof_header,
     HEADER_AUTHORIZATION, HEADER_SHAMIR_PROOF, HEADER_SHAMIR_REQUEST_ID, HEADER_SHAMIR_REST_NONCE,
@@ -28,26 +28,13 @@ use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::decode_db_response;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_scram_test_support::{v2_scram_exchange, HeldSession};
-use shamir_transport_tcp::tls::{
-    extract_tls_exporter, make_client_config_app_authenticated, AppLayerServerAuth,
-};
+use shamir_transport_tcp::tls::extract_tls_exporter;
 
 use super::fixture::{boot, Settings};
-use crate::common::{options, PASSWORD, USERNAME};
+use crate::common::{assert_disconnected, options, tls_connect, PASSWORD, USERNAME};
 
 /// Hang bound of one awaited step.
 const BOUND: Duration = Duration::from_secs(60);
-
-async fn tls_connect(addr: SocketAddr) -> TlsStream<TcpStream> {
-    let config = make_client_config_app_authenticated(AppLayerServerAuth::exporter_bound())
-        .expect("client TLS config");
-    let name = rustls::pki_types::ServerName::try_from("localhost").expect("server name");
-    let tcp = TcpStream::connect(addr).await.expect("TCP connect");
-    TlsConnector::from(config)
-        .connect(name, tcp)
-        .await
-        .expect("TLS handshake")
-}
 
 /// A hand-held stream session, the control connection of its REST session.
 struct Control {
@@ -232,6 +219,38 @@ async fn the_proof_binds_what_is_sent() {
     let request = message(&good, &body);
     assert_eq!(exchange(authority, &request).await, Some(200));
     assert_eq!(exchange(authority, &request).await, Some(401), "replay");
+
+    fixture.handle.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unproven_request_does_not_keep_the_session_alive() {
+    let fixture = boot(Settings::default()).await;
+    let authority = fixture.authority.as_str();
+    let mut control = Control::connect(fixture.tcp).await;
+    let grant = control.open_rest(authority).await;
+    let nonce = control.nonce().await;
+    let signer = control.session.signer();
+    let body = wire_encode(&DbRequest::Ping).expect("encode ping");
+    let canonical = fields(&grant, authority, nonce, &body);
+    let mut made_up = canonical.clone();
+    made_up.request_nonce = [0x17; 32];
+
+    fixture.handle.age_sessions(14 * ns::MINUTE);
+    for signed in [made_up, canonical] {
+        let request = head(authority, &grant.handle, &signed, &signer, 1);
+        // Not the body the proof covers.
+        let got = exchange(authority, &message(&request, &[0x01])).await;
+        assert_eq!(got, Some(401));
+    }
+    // Sixteen idle minutes in all: the sweep ends the session and its
+    // control connection.
+    fixture.handle.age_sessions(2 * ns::MINUTE);
+    fixture
+        .handle
+        .session_families()
+        .gc_expired(UnixNanos::now().as_u64());
+    assert_disconnected(&mut control.tls).await;
 
     fixture.handle.shutdown().await;
 }

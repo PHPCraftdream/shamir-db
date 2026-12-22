@@ -1,19 +1,27 @@
-//! `Client::logout` and `Client::kick_sessions` against a live server: what
-//! ends and what they leave alone.
+//! `Client::logout`, `Client::kick_sessions`, the per-user session cap and
+//! expiry against a live server: what ends and what they leave alone.
 
 use futures::StreamExt;
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::{doc, Query};
 use shamir_client::{Client, ClientError, ConnectOptions};
+use shamir_connect::common::admit::ACTIVE_WINDOW_NS;
+use shamir_connect::common::time::{ns, UnixNanos};
+use shamir_connect::server::family::snapshot::MAX_FAMILIES_PER_USER;
 use shamir_query_types::admin::activity::{
     ActivityKind, ActivityRow, ActivityScope, ListActivityReq,
 };
 use shamir_query_types::read::ScopeTable;
+use shamir_scram_test_support::v2_scram_exchange;
+use shamir_transport_tcp::tls::extract_tls_exporter;
+use tokio::net::TcpStream;
+use tokio_rustls::client::TlsStream;
 use zeroize::Zeroizing;
 
 use crate::common::{
-    boot, create_db_and_items, options, reconnect_options, repo_field_dict, Matrix,
+    assert_disconnected, boot, create_db_and_items, options, reconnect_options, repo_field_dict,
+    tls_connect, Matrix, USERNAME,
 };
 
 const OPERATOR: &str = "operator";
@@ -241,6 +249,120 @@ async fn kick_is_for_superusers_only() {
     admin.ping().await.expect("nothing ended");
 
     viewer.close().await;
+    admin.close().await;
+    matrix.shutdown().await;
+}
+
+/// A hand-held session of the bootstrap superuser that never sends a request,
+/// so only the server can end its connection.
+async fn silent_session(matrix: &Matrix) -> TlsStream<TcpStream> {
+    let mut tls = tls_connect(matrix.tcp).await;
+    let exporter = extract_tls_exporter(&tls).expect("TLS exporter");
+    v2_scram_exchange(&mut tls, USERNAME, crate::common::PASSWORD, exporter).await;
+    tls
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_session_cap_disconnects_the_idle_session_it_drops() {
+    let matrix = boot().await;
+    // The first of the user's sessions is the least recently active one.
+    let mut oldest = silent_session(&matrix).await;
+    let mut others = Vec::new();
+    for _ in 1..MAX_FAMILIES_PER_USER {
+        others.push(
+            Client::connect(options(matrix.tcp))
+                .await
+                .expect("login below the cap"),
+        );
+    }
+    matrix.handle.age_sessions(ACTIVE_WINDOW_NS);
+
+    let newest = Client::connect(options(matrix.tcp))
+        .await
+        .expect("login at the cap");
+
+    assert_disconnected(&mut oldest).await;
+    newest.ping().await.expect("the new session serves");
+    for client in &others {
+        client.ping().await.expect("the other sessions stay");
+    }
+
+    newest.close().await;
+    for client in others {
+        client.close().await;
+    }
+    matrix.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn expiry_disconnects_a_session_and_leaves_nothing_behind() {
+    let matrix = boot().await;
+    let admin = admin_with_accounts(&matrix).await;
+    let db = "expiry_state";
+    create_db_and_items(&admin, db).await;
+    let dict = repo_field_dict(&admin, db, "main", &["sku", "qty"]).await;
+    let mut seed = Batch::new();
+    seed.id(20);
+    for (alias, sku) in [("a", "a"), ("b", "b")] {
+        seed.try_upsert(
+            alias,
+            upsert("items")
+                .scoped(dict.clone())
+                .key(doc! { "sku" => sku })
+                .value(doc! { "sku" => sku, "qty" => 1 }),
+        )
+        .expect("upsert op builds");
+    }
+    admin
+        .execute(db, seed.build())
+        .await
+        .expect("seed two rows");
+
+    let mut silent = silent_session(&matrix).await;
+    let operator = session(&matrix, OPERATOR).await;
+    let dict = repo_field_dict(&operator, db, "main", &["sku", "qty"]).await;
+    let transaction = operator.transaction(db, "main", None).await.expect("begin");
+    let (incarnation, _) = operator.repo_dictionary(db, "main").expect("dictionary");
+    let query = Query::from("items")
+        .with_scope(dict)
+        .build()
+        .expect("query build");
+    let scope = ScopeTable {
+        repo: "main".into(),
+        incarnation: incarnation.to_vec(),
+    };
+    let mut cursor = operator.stream_cursor(db, query, 1, vec![scope]);
+    cursor.next().await.expect("first row").expect("first page");
+    for kind in [ActivityKind::Transactions, ActivityKind::Cursors] {
+        assert_eq!(operator_rows(&admin, db, kind).await.len(), 1, "{kind:?}");
+    }
+
+    // What the periodic sweep does once the idle time has passed.
+    let later = UnixNanos::now().as_u64() + 16 * ns::MINUTE;
+    matrix.handle.session_families().gc_expired(later);
+
+    assert_disconnected(&mut silent).await;
+    assert!(operator.ping().await.is_err());
+    refuses_reconnect(&matrix, &operator).await;
+    // Every session expired, this observer's too: it logs in again.
+    let observer = Client::connect(options(matrix.tcp))
+        .await
+        .expect("login after the sweep");
+    for kind in [
+        ActivityKind::Sessions,
+        ActivityKind::Transactions,
+        ActivityKind::Cursors,
+    ] {
+        assert!(
+            operator_rows(&observer, db, kind).await.is_empty(),
+            "{kind:?}"
+        );
+    }
+
+    drop(cursor);
+    drop(transaction);
+    operator.close().await;
+    observer.close().await;
     admin.close().await;
     matrix.shutdown().await;
 }

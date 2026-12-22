@@ -1478,11 +1478,10 @@ each a single unrepeated run) and are a floor, not a promise.
   group ACL.
 - Over the network, function and validator DDL needs a superuser, including
   inside an application schema migration: create, replace, check, rename and
-  alter of a function, and create, replace and rename of a validator, are
-  refused with `permission_denied` at plan and apply. Opening `compiler://` or
-  `fn://` does not lift this; those rights matter to embedded use. A database
-  manager's migration may still unbind a validator from its own tables. Drops
-  need an HMAC tag and are refused inside a migration for everybody.
+  alter of a function, and create, replace, rename, bind and unbind of a
+  validator, are refused with `permission_denied` at plan and apply. Opening
+  `compiler://` or `fn://` does not lift this; those rights matter to embedded
+  use. Drops need an HMAC tag and are refused inside a migration for everybody.
 - Functions and validators that a database manager created through a migration
   on an earlier version stay registered and keep running; review them.
 - A stored function that returns a map can be called over the network only if

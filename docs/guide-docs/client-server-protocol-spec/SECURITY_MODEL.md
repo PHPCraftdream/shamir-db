@@ -61,7 +61,7 @@ retain their own meanings.
 | DoS — Argon2id flood | A10 | Login proof-verify выполняет NO server-side Argon2id (нет permit; burst ограничен connection cap + per-subnet rate limit). Проверка `binding_mode` идёт ДО challenge, но она не является защитой от password KDF: даже при совпавшем login сервер не запускает KDF. Semaphore (`argon2_concurrent_max`, configured) применяется только к privileged user-creation derivation |
 | DoS — slowloris pre-proof | A10 | Pre-state GC через 10s |
 | DoS — frame flood after auth | A10 | PER_SESSION_MEM=64 MB |
-| DoS — admin lockout | A10 | Lockout per (subnet, user). Emergency `--regen-bootstrap` |
+| DoS — admin lockout | A10 | Lockout per (subnet, user), истекает сам. Потерянный пароль администратора: IMPLEMENTATION_GUIDE §5.6 |
 | Restart-replay window | A2 | Warmup rate limit `/4` первые 60s |
 | Audit log truncation | A3 | Periodic `last_audit_hmac` checkpoint в server_meta + startup verify |
 | **Browser TLS MITM → session hijack** | A2, A12 | TLS exporter недоступен в browser → relay attack возможен. SCRAM защищает password, но `session_id` может быть hijacked. См. §4.9 + recommend native client для admin operations. |

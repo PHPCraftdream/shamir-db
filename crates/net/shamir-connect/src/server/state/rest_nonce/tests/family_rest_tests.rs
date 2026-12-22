@@ -173,20 +173,26 @@ fn a_claimed_nonce_serves_one_request() {
     let first = families.admit(&grant.handle, NOW).expect("admit");
     let second = families.admit(&grant.handle, NOW).expect("admit");
 
-    let claim = nonces.claim(&first, &nonce, AUDIENCE, NOW).expect("claim");
+    let claim = nonces
+        .claim(first.snapshot(), &nonce, AUDIENCE, NOW)
+        .expect("claim");
     assert_eq!(
-        nonces.claim(&second, &nonce, AUDIENCE, NOW).unwrap_err(),
+        nonces
+            .claim(second.snapshot(), &nonce, AUDIENCE, NOW)
+            .unwrap_err(),
         RestNonceError::UnknownOrUsed
     );
     // A request that fails before consuming gives the nonce back.
     drop(claim);
     let claim = nonces
-        .claim(&second, &nonce, AUDIENCE, NOW)
+        .claim(second.snapshot(), &nonce, AUDIENCE, NOW)
         .expect("claim again");
     claim.consume(NOW).expect("consume");
     assert_eq!(nonces.outstanding_for_family(&identity), 0);
     assert_eq!(
-        nonces.claim(&first, &nonce, AUDIENCE, NOW).unwrap_err(),
+        nonces
+            .claim(first.snapshot(), &nonce, AUDIENCE, NOW)
+            .unwrap_err(),
         RestNonceError::UnknownOrUsed
     );
 }
@@ -201,7 +207,9 @@ fn a_nonce_expires_between_claim_and_consume() {
         .expect("open");
     let nonce = issue_one(&families, &nonces, &identity);
     let permit = families.admit(&grant.handle, NOW).expect("admit");
-    let claim = nonces.claim(&permit, &nonce, AUDIENCE, NOW).expect("claim");
+    let claim = nonces
+        .claim(permit.snapshot(), &nonce, AUDIENCE, NOW)
+        .expect("claim");
     assert_eq!(
         claim.consume(NOW + nonces.nonce_ttl_ns() + 1),
         Err(RestNonceError::Expired)

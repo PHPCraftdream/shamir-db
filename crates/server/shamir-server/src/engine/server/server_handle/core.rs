@@ -228,6 +228,13 @@ pub struct ServerHandle {
     /// task (told to end through `shutdown_token`) has dropped its handler
     /// context and, with it, its references to the stores.
     pub(in crate::engine::server) conn_tasks: crate::connection::ConnTasks,
+    /// The live session families, see [`ServerHandle::session_families`].
+    #[cfg(feature = "test-util")]
+    pub(in crate::engine::server) session_families:
+        Arc<shamir_connect::server::family::store::SessionFamilyStore>,
+    /// The session rows, aged together with the families.
+    #[cfg(feature = "test-util")]
+    pub(in crate::engine::server) session_rows: Arc<shamir_connect::server::session::SessionStore>,
     /// Outcome of the boot-time format-stamp check (release-1 R1a,
     /// design 3.2): what the check did to `data_dir` before any store
     /// opened (created / adopted / unchanged / version-updated).
@@ -306,6 +313,26 @@ pub(in crate::engine::server) fn report_unsubmitted_release_probe_for_owner(
 }
 
 impl ServerHandle {
+    /// Test seam: the session families of this server, to expire them.
+    #[cfg(feature = "test-util")]
+    #[doc(hidden)]
+    pub fn session_families(
+        &self,
+    ) -> &Arc<shamir_connect::server::family::store::SessionFamilyStore> {
+        &self.session_families
+    }
+
+    /// Test seam: make every session look idle `by_ns` longer.
+    #[cfg(feature = "test-util")]
+    #[doc(hidden)]
+    pub fn age_sessions(&self, by_ns: u64) {
+        self.session_families.backdate_activity(by_ns);
+        self.session_rows.for_each(|_, row| {
+            row.last_activity_ns
+                .fetch_sub(by_ns, std::sync::atomic::Ordering::AcqRel);
+        });
+    }
+
     /// What the boot-time format-stamp check did to `data_dir`.
     pub fn format_stamp(&self) -> shamir_sync::format_stamp::StampOutcome {
         self.format_stamp
