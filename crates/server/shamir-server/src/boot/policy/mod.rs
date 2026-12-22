@@ -1,6 +1,7 @@
 //! Static runtime policy: protocol versions and transaction commit policy.
 
-pub(crate) mod maintenance_lock;
+pub mod offline_access;
+pub(crate) use offline_access::maintenance_lock;
 
 pub mod quarantine_release;
 pub mod service;

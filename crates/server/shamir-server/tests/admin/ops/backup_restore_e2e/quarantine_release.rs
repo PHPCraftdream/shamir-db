@@ -10,6 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
 use shamir_connect::server::admin::UserDirectory;
+use shamir_server::audit_appender::FjallAuditAppender;
 use shamir_server::backup;
 use shamir_server::quarantine_release::{self, QuarantineReleaseArgs, ReleaseError};
 use shamir_server::restore;
@@ -195,4 +196,13 @@ async fn restore_quarantine_refuses_login_until_offline_release() {
         "release must be audited: {audit:?}"
     );
     drop(directory);
+    // The server's chain takes it too; the boots above verified the chain the
+    // release was appended to.
+    let entries = FjallAuditAppender::read_log_for_verify(&data_dir).expect("server audit log");
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.event == "release_quarantine" && entry.user == "admin"),
+        "release must be in the server audit log"
+    );
 }

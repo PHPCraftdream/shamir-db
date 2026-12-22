@@ -160,6 +160,9 @@ pub enum Subcmd {
     /// so no session issued before the restore point can resume, and
     /// quarantines every restored credential: restored passwords and keys do
     /// not work again. `release-quarantine` gives each account a new password.
+    /// Run as root, it works as whoever controls the parent of `data_dir`;
+    /// where only root does, the restored data is given to the owner of the
+    /// data it replaces.
     Restore {
         /// Snapshot directory to restore from (e.g. `<to>/YYYYMMDD_HHMMSS`
         /// from a prior `backup --to`).
@@ -179,7 +182,7 @@ pub enum Subcmd {
     /// password (hidden prompt on a terminal, else one line of stdin; never
     /// argv) and revokes the account's keys, which must be enrolled again. The
     /// release is audited in the user directory (`ReleaseQuarantine`, actor =
-    /// `--actor`).
+    /// `--actor`) and in the server audit log (`release_quarantine`).
     ReleaseQuarantine {
         /// Account to release.
         #[arg(long, value_name = "NAME")]
@@ -194,7 +197,8 @@ pub enum Subcmd {
     /// or an elevated Administrator (Windows). Prints a new one-time bootstrap
     /// token (24 h) once, revokes that account's keys and sessions and lets it
     /// set its own password again. Other accounts are not touched. Audited in
-    /// the user directory (`RecoverSuperuser`, actor = `--actor`).
+    /// the user directory (`RecoverSuperuser`, actor = `--actor`) and in the
+    /// server audit log (`recover_superuser`).
     RecoverSuperuser {
         /// Superuser account to recover.
         #[arg(long, value_name = "NAME")]

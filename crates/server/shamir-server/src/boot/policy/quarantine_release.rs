@@ -4,11 +4,14 @@
 //! (refusing when a live server holds it), asks for a new password and
 //! delegates the audited release to
 //! [`shamir_server_security::auth_keys::release_restored_quarantine`]. The
-//! password and keys of the snapshot never come back.
+//! password and keys of the snapshot never come back. The release is audited
+//! in the user directory (`ReleaseQuarantine`) and in the server's audit log
+//! (`release_quarantine`).
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use shamir_connect::common::error::Error;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::password::validate_password;
@@ -19,7 +22,8 @@ use zeroize::Zeroizing;
 
 use crate::bootstrap::{password_verifier, BOOTSTRAP_TOKEN_FILE};
 use crate::config::KdfConfig;
-use crate::server_meta::ServerMetaStore;
+use crate::offline_access::{AuditRecordError, OfflineAudit};
+use crate::server_meta::{open_existing, ServerMetaStore};
 
 /// Arguments for one offline quarantine release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +71,15 @@ pub enum ReleaseError {
     /// The audited directory release failed.
     #[error("credential release: {0}")]
     Release(#[from] shamir_server_security::auth_keys::QuarantineReleaseError),
+    /// The server's audit log did not verify or did not take the entry.
+    #[error("server audit log: {0}")]
+    Audit(#[from] AuditRecordError),
+}
+
+/// Details of the server audit entry.
+#[derive(Serialize)]
+struct ReleaseDetails<'a> {
+    actor: &'a str,
 }
 
 /// Release the post-restore credential quarantine of `args.user` in the
@@ -93,6 +106,7 @@ pub fn run(
         parallelism: kdf.parallelism,
         argon2_version: kdf.argon2_version,
     };
+    let mut audit = None;
     let released = shamir_server_security::auth_keys::release_restored_quarantine(
         &data_dir.join("users"),
         &args.user,
@@ -108,13 +122,31 @@ pub fn run(
             // Before the release: a crash in between leaves the account
             // quarantined, never with a password the next boot replaces.
             forget_bootstrap_token(data_dir, &args.user, now_ns.0)?;
+            // Verified before the release: a broken history refuses.
+            audit = open_audit(data_dir)?;
             Ok(verifier)
         },
     )?;
+    if let Some(audit) = audit.filter(|_| released) {
+        let details = ReleaseDetails { actor: &args.actor };
+        audit.append("release_quarantine", &args.user, &details, now_ns.0)?;
+    }
     Ok(QuarantineReleaseReport {
         user: args.user.clone(),
         released,
     })
+}
+
+/// The server's audit log; a data directory without server metadata has no
+/// key for one.
+fn open_audit(data_dir: &Path) -> Result<Option<OfflineAudit>, ReleaseError> {
+    let meta_dir = data_dir.join("server_meta");
+    if !meta_dir.exists() {
+        tracing::warn!("release: no server metadata, the server audit log is not written");
+        return Ok(None);
+    }
+    let meta = open_existing(meta_dir).map_err(AuditRecordError::from)?;
+    Ok(Some(OfflineAudit::open(data_dir, meta)?))
 }
 
 /// A snapshot taken before the first token login brings the unused token

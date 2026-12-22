@@ -43,6 +43,7 @@ use shamir_server::backup::BackupError as Failure;
 use shamir_server::config::Config;
 use shamir_server::doctor;
 use shamir_server::logging::sink_mode_for;
+use shamir_server::offline_access::OfflineAccess;
 use shamir_server::quarantine_release::ReleaseError;
 use shamir_server::server::{BootstrapMode, Cli, Subcmd};
 use shamir_server::service::ServiceAction;
@@ -167,6 +168,7 @@ fn run_main() -> anyhow::Result<u8> {
                 );
             }
         }
+        let _access = enter_data_dir(cli.command.as_ref(), &config)?;
         shamir_server::migrate::run(&config, args)?;
         return Ok(0);
     }
@@ -220,6 +222,16 @@ fn run_main() -> anyhow::Result<u8> {
         rt.shutdown_timeout(shamir_server::runtime::EXIT_RUNTIME_SHUTDOWN_TIMEOUT);
     }
     result.map(|(code, _)| code)
+}
+
+/// Root's rights (Unix) or unchecked reparse points (Windows) end here for a
+/// command that works in a data directory.
+fn enter_data_dir(command: Option<&Subcmd>, config: &Config) -> anyhow::Result<OfflineAccess> {
+    let access = shamir_server::offline_access::enter_for_command(command, &config.data_dir)?;
+    if let Some(notice) = access.notice() {
+        eprintln!("{notice}");
+    }
+    Ok(access)
 }
 
 /// Fixed usage line for the standalone `backup-verify` command (stderr; the
@@ -370,6 +382,9 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
         sink_mode_for(offline),
     )?;
 
+    // Before any command opens the data directory.
+    let access = enter_data_dir(cli.command.as_ref(), &config)?;
+
     // Subcommand dispatch — `backup` / `access-tree` exit without booting
     // the server.
     match cli.command {
@@ -406,6 +421,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
                     operation.await?
                 }
             };
+            access.finish()?;
             println!(
                 "logical-import {} published: {} items, {} bytes, access settings [{}]{}",
                 report.database,
@@ -478,6 +494,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
         }
         Some(Subcmd::Restore { from, force }) => {
             let report = shamir_server::restore::restore(&from, &config.data_dir, force)?;
+            access.finish()?;
             println!(
                 "restore ok: {} files, {} bytes restored → {}, {} user(s) had sessions invalidated",
                 report.files_restored,

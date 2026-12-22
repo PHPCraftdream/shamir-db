@@ -314,6 +314,8 @@ Audit-line (одна запись на строку, no inner whitespace в prod
 
 **Rotation:** `rotate_server_identity`, `rotate_server_secret`, `rotate_audit_chain_key`.
 
+**Офлайн-команды** (сервер остановлен, transport `offline`, записываются в `audit.log`): `recover_superuser`, `release_quarantine`.
+
 **Audit integrity:** `audit_chain_verify_failed` (startup truncation/tamper detection).
 
 ### 3.3. HMAC chaining + truncation defence (NORMATIVE v1)
@@ -537,11 +539,14 @@ shamir-server --config <config> recover-superuser --user <name> [--actor <кто
   не только root. Файлы, оставшиеся от root
   (`.shamir.lock` или файлы хранилищ после офлайн-команд, запущенных от root),
   дают «permission denied»: сначала `chown -R` на служебную учётную запись;
-- Windows: права не понижаются. Отказ, если `users/`, `server_meta/` или
-  `.shamir.lock` — reparse point (симлинк, junction); на время работы `users/`
-  и `server_meta/` нельзя переименовать или заменить. Ссылки глубже внутри этих
-  каталогов не проверяются: запускайте команду, только если доверяете их
-  содержимому.
+- Windows: права не понижаются. Отказ, если reparse point (симлинк, junction)
+  есть где угодно внутри `users/`, `server_meta/` или `audit_checkpoint/`, или
+  это `.shamir.lock` либо файл `audit.log`; на время работы каталоги внутри
+  этих трёх нельзя переименовать или заменить. Ссылку, добавленную уже после
+  проверки, это не исключает.
+
+Остальные офлайн-команды с правами root / Administrator ведут себя так же:
+guide/07-operations.md, «Офлайн-команды, запущенные от root или Administrator».
 
 Что делает команда:
 
@@ -552,7 +557,10 @@ shamir-server --config <config> recover-superuser --user <name> [--actor <кто
 - отзывает все ключи входа этой учётной записи и завершает её сессии;
 - не меняет остальные учётные записи;
 - пишет событие `recover_superuser` в аудит ключей каталога пользователей
-  (actor — значение `--actor`, по умолчанию `operator`).
+  (actor — значение `--actor`, по умолчанию `operator`) и в аудит сервера
+  `audit.log` (transport `offline`; actor и число отозванных ключей — в
+  details). Цепочка аудита проверяется до изменения учётной записи: не прошла —
+  отказ.
 
 Дальше: запустить сервер и войти обычным SCRAM с токеном в роли пароля. Эта
 сессия может один раз задать собственный пароль (`changePassword`, старый пароль —

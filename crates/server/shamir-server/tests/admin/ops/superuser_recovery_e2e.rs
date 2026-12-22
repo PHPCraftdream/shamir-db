@@ -11,6 +11,7 @@ use shamir_client::{Client, ConnectOptions, CredentialKey, KeyConnectOptions};
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::server::admin::UserDirectory;
 use shamir_query_types::wire::ActiveKeysChoice;
+use shamir_server::audit_appender::FjallAuditAppender;
 use shamir_server::superuser_recovery::{self, RecoveryError, SuperuserRecoveryArgs};
 use shamir_server::user_directory::{derive_scram_record, FjallUserDirectory};
 
@@ -133,4 +134,10 @@ async fn recovery_gives_the_superuser_a_new_way_in() {
     assert!(connect(addr, "admin", token).await.is_none());
 
     handle.shutdown().await;
+
+    // Written between two server runs, and the second one still booted on it.
+    let entries = FjallAuditAppender::read_log_for_verify(temp.path()).expect("server audit log");
+    assert!(entries
+        .iter()
+        .any(|entry| entry.event == "recover_superuser" && entry.user == "admin"));
 }
