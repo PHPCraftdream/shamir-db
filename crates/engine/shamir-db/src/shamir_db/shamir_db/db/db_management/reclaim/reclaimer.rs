@@ -193,6 +193,8 @@ impl Reclaimer {
     /// compaction: at least `least`, and twice what the last one left.
     pub(super) fn compaction_due(&self, route: (&str, &str), len: usize, least: usize) -> bool {
         let key = (route.0.to_string(), route.1.to_string());
+        // A list shorter than what was left is not the one that was compacted.
+        self.compacted.remove_if(&key, |_, left| len < *left);
         let left = self.compacted.get(&key).map_or(0, |left| *left);
         len >= least.max(left.saturating_mul(2))
     }
@@ -261,6 +263,9 @@ impl Reclaimer {
     pub(in crate::shamir_db) async fn forget_dropped_rows(&self, repos: &[(String, String)]) {
         if repos.is_empty() {
             return;
+        }
+        for repo in repos {
+            self.compacted.remove(repo);
         }
         let _ordered = self.pending.lock().await;
         let result = match self.dropped_rows().await {

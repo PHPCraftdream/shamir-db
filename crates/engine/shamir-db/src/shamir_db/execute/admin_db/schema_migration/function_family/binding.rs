@@ -15,6 +15,7 @@ use crate::query::batch::BatchError;
 use crate::types::value::QueryValue;
 
 use super::super::super::admin_dispatch::ShamirAdminExecutor;
+use super::super::apply::later::table_moved;
 use super::super::plan::coded;
 use super::{admission, registration};
 
@@ -22,6 +23,8 @@ struct Target<'a> {
     repo: &'a str,
     table: &'a str,
     validator: &'a str,
+    /// The table and validator names the intent was recorded under.
+    recorded: (&'a str, &'a str),
     bind: Option<(&'a [WriteOp], u16)>,
 }
 
@@ -46,17 +49,29 @@ pub(super) async fn capture_intent(
     Ok(format!("binding-v1:{}:{original}", observed.identity))
 }
 
+/// `current` is `operation` under the names `later` left.
 pub(super) async fn verify(
     executor: &ShamirAdminExecutor,
     operation: &SchemaMigrationOp,
+    current: &SchemaMigrationOp,
+    later: &[SchemaMigrationOp],
     intent: Option<&str>,
 ) -> Result<String, BatchError> {
-    let target = target(executor, operation)?;
+    let recorded = target(executor, operation)?.recorded;
+    let mut target = target(executor, current)?;
+    target.recorded = recorded;
     let (identity, original) = parse_intent(intent)?;
     let observed = observe(executor, &target, true).await?;
-    check_identity(&observed, identity)?;
-    if effect_proven(&observed, original) {
-        Ok(effect_evidence(&observed))
+    // A renamed table has a new store: the recorded identity cannot be
+    // recomputed, and the binding itself is what is left to check.
+    let proven = if table_moved(later, target.repo, recorded.0) {
+        observed.matches_effect
+    } else {
+        check_identity(&observed, identity)?;
+        effect_proven(&observed, original)
+    };
+    if proven {
+        Ok(effect_evidence(identity, &observed))
     } else {
         Err(postcondition(
             "intended validator binding metadata not proven",
@@ -74,7 +89,7 @@ pub(super) async fn reconcile(
     let observed = observe(executor, &target, true).await?;
     check_identity(&observed, identity)?;
     if effect_proven(&observed, original) {
-        return Ok(Some(effect_evidence(&observed)));
+        return Ok(Some(effect_evidence(identity, &observed)));
     }
     // Only Unbind can replay, and only against the exact original binding.
     if target.bind.is_none() && observed.binding.as_deref() == Some(original) {
@@ -99,6 +114,7 @@ fn target<'a>(
                 repo: &op.repo,
                 table: &op.table,
                 validator: &op.bind_validator,
+                recorded: (&op.table, &op.bind_validator),
                 bind: Some((&op.ops, op.priority)),
             })
         }
@@ -106,6 +122,7 @@ fn target<'a>(
             repo: &op.repo,
             table: &op.table,
             validator: &op.unbind_validator,
+            recorded: (&op.table, &op.unbind_validator),
             bind: None,
         }),
         _ => Err(postcondition("expected a validator binding operation")),
@@ -226,9 +243,9 @@ async fn observe(
         QueryValue::Str("schema-migration-binding-target-v1".into()),
         QueryValue::Str(db.clone()),
         QueryValue::Str(target.repo.into()),
-        QueryValue::Str(target.table.into()),
+        QueryValue::Str(target.recorded.0.into()),
         QueryValue::Str(store_id.to_string()),
-        QueryValue::Str(target.validator.into()),
+        QueryValue::Str(target.recorded.1.into()),
         QueryValue::Str(id.to_string()),
         QueryValue::Str(registration.fingerprint()?),
     ]))
@@ -348,9 +365,9 @@ fn effect_proven(observed: &Observation, original: &str) -> bool {
     observed.matches_effect && (observed.saved || original == "never-saved")
 }
 
-fn effect_evidence(observed: &Observation) -> String {
+fn effect_evidence(identity: &str, observed: &Observation) -> String {
     let result = observed.binding.as_deref().unwrap_or("absent");
-    format!("binding-v1:{}:{result}", observed.identity)
+    format!("binding-v1:{identity}:{result}")
 }
 
 fn postcondition(message: &str) -> BatchError {

@@ -3228,11 +3228,13 @@ is followed:
 | schema rules | a nested path carries a default | `nested_path_transform_not_supported` |
 
 A resumed run is not judged this way: part of its effects is in place already.
-`if_not_exists` does not pass: a migration's create must be the operation that
-creates the object. One thing is still found only at the end of a run: a body
-that creates a table or an index and renames it in a later step fails its final
-check (`schema_migration_postcondition_failed`) and leaves the database fenced,
-so write the final name in the create.
+`if_not_exists` does not pass, nor does `if_exists` of `rename_index`: a
+migration's create must create the object, and its rename must rename it.
+
+A later step may rename, alter or rewrite what an earlier step of the body made:
+the check at the end of a run (and of a resumed run) looks for each effect where
+the later steps left it, so `create_table` followed by `rename_table`, or
+`set_table_schema` followed by `add_schema_rule`, applies.
 
 ### A migration and an online backup
 
@@ -3242,15 +3244,16 @@ leave the database fenced.
 
 * While a backup copies, `apply` (fresh or resumed) is refused with
   `tx_conflict` before anything is journaled. Repeat it when the backup ends.
-* A backup started while a migration or a catalogue change runs waits for it.
+* A backup started while a migration, a catalogue change or a removal of
+  dropped data runs waits for it.
   `backup_status` shows `running: true` and the stage `Preparing`, with no
   per-repository progress and no error; after 5 s the server log says what it
   waits for. Further migrations are refused meanwhile. `cancel_backup` ends the
   wait.
 * The wait is limited to 600 s. Then the backup fails: `last_error` contains
-  `a schema migration or catalogue change was still running after 600 s; start
-  the backup again once it ends` (a scheduled run records
-  `preparing: changes-running`).
+  `a schema migration, catalogue change or removal of dropped data was still
+  running after 600 s; start the backup again once it ends` (a scheduled run
+  records `preparing: changes-running`).
 
 ### `status`, `plan`, `apply_next`
 

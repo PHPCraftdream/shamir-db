@@ -111,10 +111,8 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
                 if !may_on_table(executor, repo, table, Action::Write).await {
                     continue;
                 }
+                // `if_exists` too: the end check wants the renamed index.
                 if !index_exists(executor, repo, table, from).await {
-                    if op.if_exists {
-                        continue;
-                    }
                     require_table(repo, table)?;
                     return Err(rename_index_refusal(format!(
                         "index '{from}' not found on this table"

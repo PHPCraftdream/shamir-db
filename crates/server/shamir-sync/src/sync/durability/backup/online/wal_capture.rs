@@ -61,8 +61,8 @@ pub enum PortError {
     #[error("system store flush failed")]
     SystemStore(#[from] std::io::Error),
     #[error(
-        "a schema migration or catalogue change was still running after {waited_secs} s; \
-         start the backup again once it ends"
+        "a schema migration, catalogue change or removal of dropped data was still running \
+         after {waited_secs} s; start the backup again once it ends"
     )]
     ChangesRunning { waited_secs: u64 },
 }
