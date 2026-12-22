@@ -233,7 +233,7 @@ export class Tx {
   constructor(
     private readonly client: ShamirClient,
     private readonly db: string,
-    private readonly handle: number,
+    private readonly handle: number | bigint,
   ) {}
 
   private get ctx(): ExecCtx {

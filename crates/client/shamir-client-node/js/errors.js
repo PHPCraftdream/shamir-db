@@ -1,0 +1,174 @@
+// The errors of the session, the envelope, the deadline and the REST listener,
+// and the parser of the exact reasons `infra_error` in `src/lib.rs` writes for them.
+
+'use strict';
+
+/**
+ * A SCRAM login met a server with no `trustedPin` and without `acceptNewHost`:
+ * it stopped before any password-derived byte was sent. Show `presentedPin`
+ * (`SHA256(server_pub_key)`, 32 bytes) to the user, then retry with it as
+ * `trustedPin`. Mirrors the TS SDK's `UnknownServerError`.
+ */
+class UnknownServerError extends Error {
+  constructor(presentedPin) {
+    super('unknown server: no trustedPin and acceptNewHost is not set');
+    this.name = 'UnknownServerError';
+    this.code = 'unknown_server';
+    this.retryable = false;
+    this.presentedPin = presentedPin;
+  }
+}
+
+/**
+ * The client's password change succeeded, so the server ended every session of
+ * the account. Log in again with the new password.
+ */
+class PasswordChangedError extends Error {
+  constructor() {
+    super(
+      'password changed: the server ended every session of this account; log in with the new password',
+    );
+    this.name = 'PasswordChangedError';
+    this.code = 'password_changed';
+    this.retryable = false;
+  }
+}
+
+/**
+ * The connection is over. What a request in flight did on the server is
+ * unknown, so this is never retryable as it stands.
+ */
+class ConnectionClosedError extends Error {
+  constructor(cause) {
+    super(`connection closed (${cause})`);
+    this.name = 'ConnectionClosedError';
+    this.code = 'connection_closed';
+    this.cause = cause;
+    this.retryable = false;
+  }
+}
+
+/** The server refused the request envelope; `code` is the server's. */
+class ServerEnvelopeError extends Error {
+  constructor(code) {
+    super(`server error [${code}]`);
+    this.name = 'ServerEnvelopeError';
+    this.code = code;
+    this.retryable = false;
+  }
+}
+
+/** The session cannot be continued: log in again. */
+class ReconnectRequiredError extends Error {
+  constructor() {
+    super('primary login required');
+    this.name = 'ReconnectRequiredError';
+    this.code = 'reconnect_required';
+    this.requiresPrimaryLogin = true;
+    this.retryable = false;
+  }
+}
+
+/**
+ * The server announced a signed change of its identity key. It is not
+ * accepted by itself: verify the new pin out of band, then pass it as
+ * `trustedPin`.
+ */
+class IdentityRotationPendingError extends Error {
+  constructor(previousPin, newPin, transitionUntilNs) {
+    super(`server identity rotation pending: transition until ${transitionUntilNs}`);
+    this.name = 'IdentityRotationPendingError';
+    this.code = 'identity_rotation_pending';
+    this.retryable = false;
+    this.previousPin = previousPin;
+    this.newPin = newPin;
+    this.transitionUntilNs = transitionUntilNs;
+  }
+}
+
+/**
+ * No reply within `requestTimeoutMs`. The server may still apply the request:
+ * the outcome is unknown and a blind retry could apply it twice.
+ */
+class RequestTimeoutError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'RequestTimeoutError';
+    this.code = 'client_timeout';
+    this.phase = 'request';
+    this.retryable = false;
+    this.acknowledgement = 'unknown';
+  }
+}
+
+/** The REST listener refused a request. A 500 does not prove a write was not applied. */
+class RestHttpError extends Error {
+  constructor(status) {
+    super(`REST request failed (HTTP ${status})`);
+    this.name = 'RestHttpError';
+    this.code = 'rest_status';
+    this.status = status;
+    this.retryable = status === 408 || status === 429 || status === 503;
+  }
+}
+
+/**
+ * The REST request was sent and no usable reply arrived. A write may have been
+ * applied: never resend it.
+ */
+class RestUnknownOutcomeError extends Error {
+  constructor(detail) {
+    super(`REST outcome unknown: ${detail}`);
+    this.name = 'RestUnknownOutcomeError';
+    this.code = 'rest_unknown_outcome';
+    this.unknownOutcome = true;
+    this.retryable = false;
+  }
+}
+
+const REASONS = [
+  [/^unknown_server:([0-9a-f]{64})$/, ([, pin]) => new UnknownServerError(Buffer.from(pin, 'hex'))],
+  [/^password_changed$/, () => new PasswordChangedError()],
+  [/^connection_closed:(.*)$/s, ([, cause]) => new ConnectionClosedError(cause)],
+  [/^server_error:(.*)$/s, ([, code]) => new ServerEnvelopeError(code)],
+  [/^reconnect_required$/, () => new ReconnectRequiredError()],
+  [/^identity_rotation_pending:([0-9a-f]{64}):([0-9a-f]{64}):(\d+)$/,
+    ([, previous, next, until]) => new IdentityRotationPendingError(
+      Buffer.from(previous, 'hex'), Buffer.from(next, 'hex'), BigInt(until))],
+  [/^request_timeout:(.*)$/s, ([, message]) => new RequestTimeoutError(message)],
+  [/^rest_status:(\d+)$/, ([, status]) => new RestHttpError(Number(status))],
+  [/^rest_unknown_outcome:(.*)$/s, ([, detail]) => new RestUnknownOutcomeError(detail)],
+];
+
+function typedError(error) {
+  if (!(error instanceof Error)) return error;
+  for (const [pattern, build] of REASONS) {
+    const match = pattern.exec(error.message);
+    if (match !== null) return build(match);
+  }
+  return error;
+}
+
+async function typed(pending) {
+  try {
+    return await pending;
+  } catch (error) {
+    throw typedError(error);
+  }
+}
+
+module.exports = {
+  errorClasses: {
+    UnknownServerError,
+    PasswordChangedError,
+    ConnectionClosedError,
+    ServerEnvelopeError,
+    ReconnectRequiredError,
+    IdentityRotationPendingError,
+    RequestTimeoutError,
+    RestHttpError,
+    RestUnknownOutcomeError,
+  },
+  typed,
+  typedError,
+};

@@ -42,6 +42,7 @@ use crate::subscriptions::push::{
     encode_outer_frame, make_deliver_data, push_required_gated, try_push_event_gated,
 };
 use crate::subscriptions::registry::SubscriptionRegistry;
+use crate::subscriptions::rights::SourceRights;
 use crate::subscriptions::target_match::{
     any_target_interested_indexed, build_target_index, matches_any_indexed,
 };
@@ -283,6 +284,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
         // Authorization is rechecked at activation in case ACLs changed
         // after Authorized preflight. Any unavailable source fails the whole
         // activation; never filter it out and continue with a partial stream.
+        let rights = SourceRights::new(&db, &db_name, &actor, &sources).await;
         for source in &sources {
             let member = db
                 .get_db(&db_name)
@@ -450,6 +452,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                 let query_limits = &query_limits;
                 let push = &push;
                 let seq = &seq;
+                let rights = &rights;
                 async move {
                     if let Some(liveness) = liveness.as_ref() {
                         if !liveness.is_live() {
@@ -469,6 +472,13 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                     // Any page may have been read before quarantine. A closed gate
                     // aborts before examining or accepting page contents.
                     if gate.closed_now() {
+                        return false;
+                    }
+                    if !rights.hold().await {
+                        tracing::info!(
+                            sub_id,
+                            "subscription closed: a source is no longer readable"
+                        );
                         return false;
                     }
                     for (change_idx, change) in event.changes.iter().enumerate() {
@@ -841,6 +851,9 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                             return;
                                         }
                                         if delivery_gates[ri].closed_now() || watch.is_replaced() {
+                                            return;
+                                        }
+                                        if !rights.hold().await {
                                             return;
                                         }
                                         if !try_push_event_gated(

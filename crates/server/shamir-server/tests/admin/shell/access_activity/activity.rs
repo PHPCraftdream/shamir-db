@@ -23,7 +23,7 @@ use super::state_data_common::{data, refusal, scram_profile, Relay, BOUND};
 // ── Local shape helpers ──────────────────────────────────────────────
 
 /// Top-level fields of a projected listing (`project_page` in
-/// `shell/commands/activity.rs`).
+/// `shell/commands/views/activity.rs`).
 const PAGE_FIELDS: &[&str] = &["kind", "scope", "rows", "rows_returned", "rows_truncated"];
 
 /// Fields of one projected session row (`project_session`).

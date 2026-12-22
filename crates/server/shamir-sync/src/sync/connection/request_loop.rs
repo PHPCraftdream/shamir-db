@@ -22,8 +22,9 @@
 //!   must correlate by `request_id` (rid). `max_in_flight = 1` gives
 //!   lock-step ordering identical to the old sequential loop.
 //!
-//! A logout or kick of the session stops the reading; requests already
-//! admitted get up to `ENDED_WORK_TIMEOUT` to answer before the teardown.
+//! A logout, kick or revocation of the session stops the reading; requests
+//! already admitted get up to `ENDED_WORK_TIMEOUT` to answer, then the client
+//! gets `ENDED_CLOSE_LINGER` to close first.
 //!
 //! Teardown on any exit path (client EOF/error, writer death, panic in
 //! dispatch, or post-auth idle timeout — task #616 pt.3):
@@ -51,7 +52,7 @@ use shamir_connect::server::dispatch::{dispatch_request_view, DispatchOutcome};
 use shamir_connect::server::family::cell::Detach;
 
 use super::flow::request::{
-    check_family_admission, validate_request_frame, ConnectionSession, RequestSequence,
+    drop_session, validate_request_frame, ConnectionSession, RequestSequence,
 };
 use super::in_flight_guard::InFlightGuard;
 use super::session::writer_task::run_writer_task;
@@ -65,8 +66,10 @@ use crate::framer::{CloseIntent, FrameReader, FrameWriter};
 use crate::subscriptions::SubscriptionRegistry;
 
 const WRITER_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long admitted requests of a logged-out or kicked session may still run.
+/// How long admitted requests of an ended session may still run.
 const ENDED_WORK_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long an ended session's client may take to close its side first.
+const ENDED_CLOSE_LINGER: Duration = Duration::from_secs(1);
 
 /// Serialize a positional numeric envelope directly into a length-prefixed buffer,
 /// avoiding the extra memcpy that `write_frame_into` does to prepend the
@@ -271,8 +274,8 @@ async fn run_request_loop<R, W>(
     let drain = scope.drain().clone().cancelled_owned();
     tokio::pin!(drain);
     // A reconnect detaches this connection: its subscriptions and in-flight
-    // requests are cancelled by the teardown below. A logout or kick also
-    // detaches it, but lets the admitted requests answer first.
+    // requests are cancelled by the teardown below. A logout, kick or
+    // revocation also detaches it, but lets the admitted requests answer first.
     let superseded = CancellationToken::new();
     let ended = CancellationToken::new();
     let (on_superseded, on_ended) = (superseded.clone(), ended.clone());
@@ -432,7 +435,7 @@ async fn run_request_loop<R, W>(
         let tx_clone = tx.clone();
         let close_flag = Arc::clone(&close_requested);
         let conn_clone = Arc::clone(&conn);
-        // A refusal after a logout or kick must not close ahead of the
+        // A refusal after the session ended must not close ahead of the
         // replies still being produced: the loop closes by itself.
         let ending = ended.clone();
         let dispatch = async move {
@@ -500,15 +503,13 @@ async fn run_request_loop<R, W>(
             }
 
             // Directory recheck: revoked users, quarantined credentials and
-            // stale epochs revoke the whole family immediately.
-            if check_family_admission(&ctx_clone, admission.snapshot()).is_none() {
-                ctx_clone
-                    .session
-                    .family_store
-                    .revoke_family(&admission.internal_identity());
-                let _ = ctx_clone
-                    .session_store
-                    .remove(admission.internal_identity().as_bytes());
+            // stale epochs end the session immediately.
+            if ctx_clone
+                .user_dir
+                .session_admission(admission.snapshot())
+                .is_none()
+            {
+                drop_session(&ctx_clone, &admission.internal_identity());
                 let rid = header.request_id;
                 let err = ErrorEnvelope::new(rid, "session_invalidated");
                 let ok = encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str()))
@@ -613,6 +614,19 @@ async fn run_request_loop<R, W>(
     if ended.is_cancelled() {
         let answered = async { while join_set.join_next().await.is_some() {} };
         let _ = tokio::time::timeout(ENDED_WORK_TIMEOUT, answered).await;
+        // The caller of the change closes once it has read its answer; a close
+        // from this side would race that as a lost connection. Whatever it
+        // still sends is dropped unread.
+        reader.set_reader_parked(false);
+        let peer_closed = async {
+            let mut discard = Vec::new();
+            while reader
+                .read_frame_into(MAX_FRAME_SIZE_DEFAULT, &mut discard)
+                .await
+                .is_ok()
+            {}
+        };
+        let _ = tokio::time::timeout(ENDED_CLOSE_LINGER, peer_closed).await;
     }
     // Cancel all in-flight dispatch tasks (they hold Arc<conn> + tx clones).
     join_set.abort_all();

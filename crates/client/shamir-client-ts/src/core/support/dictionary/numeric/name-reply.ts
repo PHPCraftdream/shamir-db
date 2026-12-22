@@ -1,5 +1,5 @@
 /**
- * Turns a decoded numeric batch reply into the public one: field ids to
+ * Turns a decoded numeric batch reply or push payload into the public one: field ids to
  * names, output slots to labels, admin arrays and typed replies to records.
  * Mutates the response in place (checked grants ride on it out of band).
  *
@@ -8,12 +8,15 @@
 
 import { ShamirDbError } from '../../errors.js';
 import { sliceCodec } from '../../wire-dict/adapters/slice-codec.js';
-import { projectQueryResult } from '../../wire-dict/adapters/impl/c4d/bridge/project-result.js';
+import { assignBodySlots } from '../../wire-dict/adapters/impl/c4d/bridge/lower-batch.js';
+import { projectDbReply, projectQueryResult } from '../../wire-dict/adapters/impl/c4d/bridge/project-result.js';
+import type { SubscriptionData } from '../../wire-dict/adapters/impl/c4k/subscription/data.js';
+import { wireFaultLabel } from '../../wire-dict/primitives/fault-codes.js';
 import { StrictReader, type WireValue } from '../../wire-dict/primitives/reader.js';
 import { REQUEST_DEPTH_BUDGET } from '../../wire-dict/primitives/slice-depth.js';
 import { WireWriter } from '../../wire-dict/primitives/writer.js';
 import type { DictionaryCache } from '../dictionary-cache.js';
-import type { AliasPlan, BatchPlan } from './request-plan.js';
+import { planBatch, type AliasPlan, type BatchPlan, type PushPlan } from './request-plan.js';
 import { adminRecord, typedRecord } from './service-records.js';
 
 type Rec = Record<string, unknown>;
@@ -185,6 +188,35 @@ export class ReplyNamer {
       out[alias] = result;
     }
     return out;
+  }
+
+  /** One decoded push payload of the subscription `plan` describes. */
+  async push(data: SubscriptionData, plan: PushPlan): Promise<Rec> {
+    if (data.variant === 'reactive-error') {
+      return { variant: data.variant, code: wireFaultLabel(data.error) ?? String(data.error.code) };
+    }
+    if (data.variant === 'reactive-success') {
+      const response = projectDbReply({ kind: 'batch', response: data.response })['response'] as Rec;
+      if (plan.reactive === undefined) return { variant: data.variant, response };
+      const { slotToAlias } = assignBodySlots(plan.reactive);
+      const results = Object.fromEntries(Object.entries(response['results'] as Rec)
+        .map(([slot, item]) => [slotToAlias.get(slot) ?? slot, item]));
+      await this.batch(planBatch(plan.reactive), results);
+      return { variant: data.variant, response: { ...response, results } };
+    }
+    const repo = plan.repos[Number(data.sourceOrdinal)];
+    if (repo === undefined) {
+      throw new ShamirDbError('decode', `push names the unknown source ${data.sourceOrdinal}`);
+    }
+    return {
+      variant: data.variant,
+      table: data.table,
+      op: data.op,
+      key: await this.value(repo, data.key),
+      ...(data.variant === 'records' && data.valuePresent ? { value: await this.value(repo, data.value) } : {}),
+      commitVersion: data.commitVersion,
+      sourceOrdinal: data.sourceOrdinal,
+    };
   }
 
   async batch(plan: BatchPlan, results: unknown): Promise<void> {

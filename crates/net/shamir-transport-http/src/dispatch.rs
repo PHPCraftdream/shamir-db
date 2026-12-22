@@ -147,8 +147,8 @@ impl RestReply {
 
 /// An admitted request waiting for its body.
 pub trait RestPendingRequest: Send {
-    /// Verify the proof over the transmitted body and consume the nonce
-    /// against the still-live session generation.
+    /// Verify the proof over the transmitted body, spend the request budget
+    /// and consume the nonce against the still-live session generation.
     fn verify(
         self: Box<Self>,
         body_sha256: [u8; 32],
@@ -159,8 +159,9 @@ pub trait RestPendingRequest: Send {
 /// Verifies session handle, proof transcript and one-use nonce.
 pub trait RestSessionVerifier: Send + Sync {
     /// Header and admission checks, before the body is read: the handle names
-    /// a live REST session, the nonce is outstanding and the session admits
-    /// one more request.
+    /// a live REST session, the nonce is outstanding and the session has a
+    /// free in-flight slot. Nothing is proven yet, so this must not count as
+    /// activity or spend the session's request budget.
     fn admit(
         &self,
         head: RestRequestHead,

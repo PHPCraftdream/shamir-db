@@ -39,7 +39,7 @@ use crate::framer::Framer;
 use crate::user_directory::UserDirectoryState;
 
 use super::request::{
-    audit_evicted, audit_login, binding_profile, drop_evicted, row_has_live_family,
+    audit_evicted, audit_login, binding_profile, drop_evicted, row_is_still_admitted,
     ConnectionSession,
 };
 
@@ -282,7 +282,7 @@ async fn exchange<F: Framer>(
                 return Err(HandshakeError::Admission);
             }
         }
-        if !row_has_live_family(ctx, &opened.handle, &opened.internal_identity) {
+        if !row_is_still_admitted(ctx, &opened.handle, &opened.internal_identity) {
             return Err(HandshakeError::Admission);
         }
 

@@ -1,11 +1,11 @@
 //! Node.js native binding for `shamir-client`.
 //!
-//! The Node API supports every Rust client entry point except subscriptions
-//! and cursors: TLS, WebSocket (native and browser-profile), plain-loopback
-//! and local (Unix socket / named pipe) password connects, Ed25519 key login
-//! and session reconnect over TLS, native WebSocket, plain loopback TCP and
-//! local IPC, batch execution, replication, SCRAM user administration,
-//! password change, logout and kick, and REST sessions.
+//! The Node API offers every capability of the server: password and Ed25519
+//! key login and session reconnect over TLS, WebSocket (native and
+//! browser-profile), plain loopback TCP and local IPC; batches, interactive
+//! transactions, cursors, subscriptions, point reads, operator status and
+//! cancellation, user, key and session administration, replication and REST
+//! sessions.
 //!
 //! The addon speaks the numeric wire only. `js/wrapper.js` is the package
 //! entry: it turns field names into ids and back with the executor of the
@@ -92,10 +92,19 @@ where
 }
 
 fn request_timeout_error(timeout: Option<Duration>) -> Error {
-    Error::from_reason(format!(
-        "request timed out after {:?}",
-        timeout.unwrap_or_default()
+    infra_error(core::ClientError::RequestTimeout(
+        timeout.unwrap_or_default(),
     ))
+}
+
+/// A `u64` JavaScript argument, refused when it does not fit.
+fn u64_argument(value: BigInt, name: &str) -> Result<u64> {
+    match value.get_u64() {
+        (_, value, true) => Ok(value),
+        _ => Err(Error::from_reason(format!(
+            "{name} must be an unsigned 64-bit integer"
+        ))),
+    }
 }
 
 /// Snapshot mutable Node-owned bytes before dispatching work to a Tokio
@@ -193,42 +202,87 @@ fn encode_wire_buffer<T: serde::Serialize>(value: &T, context: &str) -> Result<B
 // LOCALLY from the typed fault (FK1 §15: no server prose travels, and no
 // named fields cross the JS↔addon boundary).
 //
-// Infrastructure errors (connection closed, TLS, transport, timeout, …) stay
-// as plain napi `Error<Status>` → JS `Error` with only `.message`, which is
-// appropriate — these are not the `ShamirDbError`-parity case.
+// Infrastructure errors stay plain napi `Error<Status>`; the ones a caller
+// branches on carry a parseable reason (see `infra_error`).
 
 /// Map an **infrastructure** [`core::ClientError`] into a napi [`Error`].
 ///
-/// Callers that return `Buffer` (`execute`, `repl`, `create_scram_user`)
-/// route `ClientError::Db` through [`encode_db_error`] instead — this
-/// function is only reached for non-Db variants or from `connect` / `ping`
-/// where no structured-error surface is possible.
+/// Callers that return `Buffer` route refusals through [`error_reply`]
+/// instead — this function is only reached for other variants or from
+/// `connect` / `ping` where no structured-error surface is possible.
 ///
-/// Two outcomes are typed in JavaScript: `js/wrapper.js` recognises the exact
-/// reasons `unknown_server:<pin hex>` and `password_changed`.
+/// The session, envelope and deadline outcomes are typed in JavaScript:
+/// `js/errors.js` parses the exact reasons written here.
 fn infra_error(e: core::ClientError) -> Error {
-    match e {
+    let reason = match e {
         core::ClientError::UnknownServer { presented_pin } => {
-            let reason =
-                presented_pin
-                    .iter()
-                    .fold(String::from("unknown_server:"), |mut reason, byte| {
-                        let _ = write!(reason, "{byte:02x}");
-                        reason
-                    });
-            Error::from_reason(reason)
+            format!("unknown_server:{}", hex(&presented_pin))
         }
         core::ClientError::ConnectionClosed(core::CloseCause::PasswordChanged) => {
-            Error::from_reason("password_changed")
+            String::from("password_changed")
         }
-        // Reasons the JS wrapper turns into typed errors.
-        core::ClientError::RestStatus { status } => {
-            Error::from_reason(format!("rest_status:{status}"))
-        }
+        core::ClientError::RestStatus { status } => format!("rest_status:{status}"),
         core::ClientError::RestOutcomeUnknown { detail } => {
-            Error::from_reason(format!("rest_unknown_outcome:{detail}"))
+            format!("rest_unknown_outcome:{detail}")
         }
-        other => Error::from_reason(other.to_string()),
+        core::ClientError::ConnectionClosed(cause) => format!("connection_closed:{cause}"),
+        core::ClientError::Server { code } => format!("server_error:{code}"),
+        core::ClientError::PrimaryLoginRequired => String::from("reconnect_required"),
+        core::ClientError::IdentityRotationPending {
+            previous_pin,
+            new_pin,
+            transition_until_ns,
+        } => format!(
+            "identity_rotation_pending:{}:{}:{transition_until_ns}",
+            hex(&previous_pin),
+            hex(&new_pin)
+        ),
+        timeout @ core::ClientError::RequestTimeout(_) => format!("request_timeout:{timeout}"),
+        other => other.to_string(),
+    };
+    Error::from_reason(reason)
+}
+
+/// Lowercase hex of a server pin.
+fn hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+/// The reply of a request the server or the client core refused: a database
+/// refusal travels as its numeric reply, anything else is thrown.
+fn error_reply(error: core::ClientError) -> Result<Buffer> {
+    match error {
+        core::ClientError::Db {
+            code,
+            message,
+            fault,
+        } => encode_db_error(code, message, fault),
+        core::ClientError::AsOfVisibilityTimeout {
+            code,
+            message,
+            requested,
+            visible_through,
+            blocking_version,
+        } => {
+            let Some(code) = fault_code(&code) else {
+                return Err(Error::from_reason(message));
+            };
+            encode_wire_buffer(
+                &DbResponse::AsOfVisibilityTimeout {
+                    fault: Box::new(WireFault::code(code)),
+                    requested,
+                    visible_through,
+                    blocking_version,
+                },
+                "encode visibility timeout",
+            )
+        }
+        other => Err(infra_error(other)),
     }
 }
 

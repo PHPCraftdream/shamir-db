@@ -18,6 +18,7 @@ import * as ed from '@noble/ed25519';
 import { sha512 } from '@noble/hashes/sha512';
 import { sha256 } from '@noble/hashes/sha256';
 import { openScramSession, openSession, buildIdentityInput, IDENTITY_V1 } from '../open.js';
+import { ShamirClient } from '../../../client/client.js';
 import { browserWsBinding } from '../binding.js';
 import { ipcSocketOver, largeDictionaries } from '../../../../__tests__/connection/session-wire/session-peer.js';
 import type { DictionarySnapshot } from '../../../support/dictionary/dictionary-cache.js';
@@ -324,7 +325,7 @@ function validIdentitySig(): Uint8Array {
  * platform's key schedule (argon2 → "Server Key" HMAC → HMAC over the
  * auth_message) — the same computation protocol.test.ts performs.
  */
-function authOkBody(identitySig: Uint8Array): Uint8Array {
+function authOkBody(identitySig: Uint8Array, hints: unknown[] = []): Uint8Array {
   const authMessage = rebuildAuthMessage();
   const salted = fakeArgon2(
     new TextEncoder().encode(PASSWORD),
@@ -342,6 +343,7 @@ function authOkBody(identitySig: Uint8Array): Uint8Array {
     new Uint8Array(0),
     0,
     2,
+    ...hints,
   ]);
 }
 
@@ -636,6 +638,11 @@ describe('server identity pin (auth_ok identity_sig)', () => {
       expect(error).toBeInstanceOf(ServerIdentityChangedError);
       expect((error as ServerIdentityChangedError).reason).toBe('pin_mismatch');
       expect(new Uint8Array((error as ServerIdentityChangedError).presentedPin!)).toEqual(sha256(PUB));
+      // The signed transition is reported, so the caller can confirm the new pin.
+      const rotation = (error as ServerIdentityChangedError).rotation!;
+      expect(new Uint8Array(rotation.previousPin)).toEqual(sha256(previousPub));
+      expect(new Uint8Array(rotation.newPin)).toEqual(sha256(PUB));
+      expect(rotation.transitionUntilNs).toBe(transitionUntilNs);
       return undefined;
     });
 
@@ -674,6 +681,39 @@ describe('server identity pin (auth_ok identity_sig)', () => {
       expect(socket.closed).toBe(true);
     });
   }
+
+  it('exposes the rotation and KDF hints of auth_ok on the client', async () => {
+    const socket = new FakeSocket();
+    const { platform } = makeFakePlatform(socket);
+    const hint = [
+      new Uint8Array(32).fill(1),
+      new Uint8Array(64).fill(2),
+      EXPIRES,
+      new Uint8Array(64).fill(3),
+    ];
+    // The 11-slot layout the server writes: hints at 8 and 9, dictionaries at 10.
+    setup(socket, authOkBody(validIdentitySig(), [hint, true, []]));
+
+    const client = await ShamirClient.connect(platform, { ...TOFU });
+
+    expect(client.kdfUpgradeRequired()).toBe(true);
+    const rotation = client.rotationInProgress()!;
+    expect(new Uint8Array(rotation.previousPub)).toEqual(hint[0]);
+    expect(rotation.transitionUntilNs).toBe(EXPIRES);
+    await client.close();
+  });
+
+  it('reports no hints when auth_ok carries none', async () => {
+    const socket = new FakeSocket();
+    const { platform } = makeFakePlatform(socket);
+    setup(socket, authOkBody(validIdentitySig(), [null, null, []]));
+
+    const client = await ShamirClient.connect(platform, { ...TOFU });
+
+    expect(client.kdfUpgradeRequired()).toBe(false);
+    expect(client.rotationInProgress()).toBeUndefined();
+    await client.close();
+  });
 
   it('acceptNewHost:false with a trustedPin still connects', async () => {
     const socket = new FakeSocket();

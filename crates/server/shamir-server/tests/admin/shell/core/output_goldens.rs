@@ -5,7 +5,7 @@ use std::path::Path;
 #[test]
 fn catalogue_command_ids_have_frozen_payload_field_sets() {
     let source = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("shell/commands/catalogue.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("shell/commands/views/catalogue.rs"),
     )
     .expect("read catalogue source");
     // Parse only the id() region, excluding the separate op() match.

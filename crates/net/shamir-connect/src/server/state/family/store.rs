@@ -1,7 +1,7 @@
 //! In-memory session family store: open, admit, rotate, reconnect, revoke.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use scc::hash_map::Entry;
 use scc::HashMap;
@@ -46,6 +46,8 @@ impl Drop for NodeReservation<'_> {
     }
 }
 
+type ExpiryHook = Box<dyn Fn(&SessionIdentity) + Send + Sync>;
+
 /// In-memory store of session families keyed by internal identity.
 ///
 /// Lock order across the embedded maps is always
@@ -57,6 +59,7 @@ pub struct SessionFamilyStore {
     by_user: HashMap<[u8; 16], UserFamilies, THasher>,
     family_count: AtomicUsize,
     limits: FamilyLimits,
+    expiry_hook: OnceLock<ExpiryHook>,
 }
 
 impl core::fmt::Debug for SessionFamilyStore {
@@ -91,6 +94,7 @@ impl SessionFamilyStore {
             by_user: HashMap::with_hasher(THasher::default()),
             family_count: AtomicUsize::new(0),
             limits,
+            expiry_hook: OnceLock::new(),
         }
     }
 
@@ -127,6 +131,22 @@ impl SessionFamilyStore {
         Some(snapshot)
     }
 
+    /// `hook` runs for every family that expires, after its connection has
+    /// been told: it drops what is held for the session outside this store.
+    /// The first hook installed stays.
+    pub fn set_expiry_hook(&self, hook: impl Fn(&SessionIdentity) + Send + Sync + 'static) {
+        let _ = self.expiry_hook.set(Box::new(hook));
+    }
+
+    /// End an expired family; `true` when it was still there.
+    fn expire(&self, identity: &SessionIdentity) -> bool {
+        let ended = self.end_family(identity);
+        if let Some(hook) = self.expiry_hook.get().filter(|_| ended) {
+            hook(identity);
+        }
+        ended
+    }
+
     /// Drop the revoked and expired families of a user who is at the cap.
     fn prune_dead(&self, user_id: &[u8; 16], now_ns: u64) {
         if self.user_family_count(user_id) < self.limits.max_per_user {
@@ -144,7 +164,7 @@ impl SessionFamilyStore {
                 continue;
             };
             if cell.is_revoked() || cell.is_expired(&cell.load_snapshot(), now_ns, &self.limits) {
-                self.revoke_family(&identity);
+                self.expire(&identity);
             }
         }
     }
@@ -218,6 +238,7 @@ impl SessionFamilyStore {
         self.prune_dead(&new.user_id, now_ns);
 
         let mut evicted = Vec::new();
+        let mut displaced = None;
         match self.by_user.entry_sync(new.user_id) {
             Entry::Occupied(mut occupied) => {
                 let victim = if occupied.get().ids.len() >= self.limits.max_per_user {
@@ -243,6 +264,7 @@ impl SessionFamilyStore {
                         let digest = gone.load_snapshot().handle_digest;
                         self.by_handle.remove_if_sync(&digest, |id| *id == victim);
                         self.unindex_rest(victim, gone.swap_rest(None));
+                        displaced = Some(gone);
                     }
                     occupied.get_mut().ids.retain(|id| *id != victim);
                     evicted.push(victim);
@@ -262,6 +284,10 @@ impl SessionFamilyStore {
                 reservation.commit();
             }
         }
+        // Told outside the user's entry: the owner is a foreign callback.
+        if let Some(gone) = displaced {
+            gone.end();
+        }
         Ok(OpenedFamily {
             evicted,
             internal_identity: identity,
@@ -272,8 +298,8 @@ impl SessionFamilyStore {
     }
 
     /// Register the connection serving `handle`. `on_detach` runs once a
-    /// reconnect has moved the family to another connection, or a logout or
-    /// kick has ended it. `false` when `handle` is no longer live.
+    /// reconnect has moved the family to another connection, or the family has
+    /// been ended. `false` when `handle` is no longer live.
     pub fn bind_connection(
         &self,
         handle: &SessionHandle,
@@ -291,7 +317,7 @@ impl SessionFamilyStore {
         if live.connection_nonce != bound.connection_nonce {
             cell.supersede_owners_before(live.generation.as_u64());
         }
-        // So may a logout or a kick.
+        // So may the end of the family.
         if cell.is_ended() {
             cell.detach_ended();
         }
@@ -301,6 +327,19 @@ impl SessionFamilyStore {
     /// Admit one concurrent request against the live generation of `handle`.
     /// Stream and REST handles of a family share the slots.
     pub fn admit(
+        &self,
+        handle: &SessionHandle,
+        now_ns: u64,
+    ) -> Result<AdmissionPermit, FamilyError> {
+        let permit = self.admit_unproven(handle, now_ns)?;
+        self.note_proven_activity(&permit, now_ns);
+        Ok(permit)
+    }
+
+    /// [`Self::admit`] for a request whose proof is not checked yet: it takes a
+    /// slot without counting as activity. After the proof, call
+    /// [`Self::note_proven_activity`].
+    pub fn admit_unproven(
         &self,
         handle: &SessionHandle,
         now_ns: u64,
@@ -397,7 +436,8 @@ impl SessionFamilyStore {
         removed
     }
 
-    /// Revoke the family on logout or kick and tell its connection to stop.
+    /// Revoke the family on logout, kick or revocation and tell its connection
+    /// to stop.
     /// The connection is told first, so a request that finds the family
     /// revoked also finds that signal.
     pub fn end_family(&self, identity: &SessionIdentity) -> bool {
@@ -415,6 +455,12 @@ impl SessionFamilyStore {
         self.by_user
             .read_sync(user_id, |_, slot| slot.ids.iter().copied().collect())
             .unwrap_or_default()
+    }
+
+    /// The live generation of the family `identity`; `None` once it is gone.
+    pub fn snapshot_of(&self, identity: &SessionIdentity) -> Option<Arc<FamilyGenerationSnapshot>> {
+        self.families
+            .read_sync(identity, |_, cell| cell.load_snapshot())
     }
 
     /// Revoke the family behind `handle`; returns `true` when removed.
@@ -437,7 +483,8 @@ impl SessionFamilyStore {
         revoked
     }
 
-    /// Revoke revoked/expired families; returns the removed count.
+    /// End revoked and expired families and tell their connections; returns
+    /// the removed count.
     pub fn gc_expired(&self, now_ns: u64) -> usize {
         let mut victims = Vec::new();
         self.families.iter_sync(|identity, cell| {
@@ -449,7 +496,7 @@ impl SessionFamilyStore {
         });
         let mut removed = 0;
         for identity in victims {
-            if self.revoke_family(&identity) {
+            if self.expire(&identity) {
                 removed += 1;
             }
         }
@@ -604,6 +651,14 @@ impl SessionFamilyStore {
 
     pub(super) fn unindex_handle(&self, digest: &HandleDigest, identity: SessionIdentity) {
         self.by_handle.remove_if_sync(digest, |id| *id == identity);
+    }
+
+    #[cfg(feature = "test-util")]
+    pub(super) fn for_each_cell(&self, mut visit: impl FnMut(&SessionFamilyCell)) {
+        self.families.iter_sync(|_, cell| {
+            visit(cell);
+            true
+        });
     }
 
     fn lookup_any(

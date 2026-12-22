@@ -45,7 +45,7 @@ use crate::connection::ConnectionContext;
 use crate::framer::Framer;
 use crate::meta_port::TokenLogin;
 
-use super::request::{audit_evicted, drop_evicted, row_has_live_family, ConnectionSession};
+use super::request::{audit_evicted, drop_evicted, row_is_still_admitted, ConnectionSession};
 
 fn now_unix_nanos(
     ctx: &ConnectionContext,
@@ -577,7 +577,7 @@ pub(crate) async fn run<F: Framer>(
                 return Err(HandshakeError::Admission);
             }
         };
-        if !row_has_live_family(ctx, &opened.handle, &opened.internal_identity) {
+        if !row_is_still_admitted(ctx, &opened.handle, &opened.internal_identity) {
             return Err(HandshakeError::Admission);
         }
 

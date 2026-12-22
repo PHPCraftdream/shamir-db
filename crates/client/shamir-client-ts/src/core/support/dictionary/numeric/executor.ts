@@ -1,5 +1,5 @@
 /**
- * The numeric `execute` without a session: lower by the cached dictionaries,
+ * The numeric wire without a session: lower by the cached dictionaries,
  * encode, decode, name the reply. `ShamirClient` uses the same lowering,
  * decoding and `NumericSession` over its own envelope; the Node package
  * calls `createNumericExecutor` over its transport.
@@ -7,9 +7,14 @@
  * PLATFORM-AGNOSTIC.
  */
 
+import { getDdlOpStatus } from '../../../client/api/internals.js';
+import type { TxOpened } from '../../../client/api/internals.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../../../protocol/scram.js';
+import { commitTransaction } from '../../../visibility/commit.js';
 import { validateTransactionVisibility } from '../../../visibility/positions.js';
 import { responseError } from '../../../visibility/errors.js';
+import type { VisibilityState, VisibilityWait } from '../../../visibility/types.js';
+import { waitForVisibility } from '../../../visibility/wait.js';
 import { ShamirDbError } from '../../errors.js';
 import {
   BridgeUnsupportedError,
@@ -17,25 +22,45 @@ import {
   deriveGrantExpectations,
   lowerDbRequest,
 } from '../../wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
+import { decodeSubscriptionData } from '../../wire-dict/adapters/impl/c4k/subscription/data.js';
 import { sliceCodec } from '../../wire-dict/adapters/slice-codec.js';
 import { WireStrictError } from '../../wire-dict/primitives/errors.js';
 import { REQUEST_DEPTH_BUDGET } from '../../wire-dict/primitives/slice-depth.js';
 import { WireWriter } from '../../wire-dict/primitives/writer.js';
-import '../../wire-dict/root/request.js';
+import { encodeDbRequest } from '../../wire-dict/root/request.js';
 import { DictionaryCache } from '../dictionary-cache.js';
 import { prepareDictionaryRequest, wireDictionaryTransport } from '../dictionary-execute.js';
-import type { BatchResponse } from '../../../types/write/batch.js';
+import type { BatchResponse, DdlOpStatus, IsolationLevel, TransactionInfo } from '../../../types/write/batch.js';
+import { planSubscribe } from './request-plan.js';
 import { NumericSession, type AbsentNames } from './session.js';
 
-/** The one call the executor needs from its host. */
+type Rec = Record<string, unknown>;
+
+/** The calls the executor needs from its host. */
 export interface NumericTransport {
   /** `batchBytes` is a numeric `BatchRequest`; resolves a numeric `DbResponse`. */
   execute(db: string, batchBytes: Uint8Array): Promise<Uint8Array>;
+  /** A numeric `DbRequest`, answered by a numeric `DbResponse`; needed by every method but `execute`. */
+  request?(requestBytes: Uint8Array): Promise<Uint8Array>;
 }
 
 export interface NumericExecutor {
   /** A public (named) batch in, a public batch response out. */
   execute(db: string, batch: object): Promise<BatchResponse>;
+  /** Any public `DbRequest`, answered by its named `DbResponse`; a refusal is thrown. */
+  request(req: object): Promise<Rec>;
+  txBegin(db: string, repo: string, isolation?: IsolationLevel): Promise<TxOpened>;
+  txExecute(db: string, txHandle: number | bigint, batch: object): Promise<BatchResponse>;
+  txCommit(db: string, txHandle: number | bigint, visibilityWait?: VisibilityWait): Promise<TransactionInfo>;
+  txRollback(db: string, txHandle: number | bigint): Promise<void>;
+  waitForVisibility(db: string, repo: string, version: bigint, wait: VisibilityWait): Promise<VisibilityState>;
+  /** One record by its 16-byte id, without a cursor. */
+  getRecord(db: string, repo: string, table: string, key: Uint8Array): Promise<unknown>;
+  /** The operator status of the server (superuser). */
+  status(): Promise<unknown>;
+  ddlOpStatus(db: string, repo: string, table: string, opId: string): Promise<DdlOpStatus | null>;
+  /** Names the payloads of the pushes of the subscribe op `op` of a batch on `db`. */
+  subscription(db: string, op: object): (data: Uint8Array) => Promise<Rec>;
 }
 
 /** Lower one public `DbRequest` into the form the numeric codecs write. */
@@ -47,19 +72,31 @@ export function lowerForWire(cache: DictionaryCache, req: object, absent?: Absen
   return lowerDbRequest(prepared.request as { op: string }, prepared.ctx);
 }
 
-/** The bytes of one batch; a batch that cannot be written is refused before anything is sent. */
-function batchBytes(cache: DictionaryCache, req: object, absent: AbsentNames): Uint8Array {
+/** A request that cannot be written is refused before anything is sent. */
+function refusable(write: () => Uint8Array): Uint8Array {
   try {
-    const lowered = lowerForWire(cache, req, absent) as { op: string; batch?: unknown };
-    const writer = new WireWriter();
-    sliceCodec().write(writer, 'BatchRequest', lowered.batch, REQUEST_DEPTH_BUDGET);
-    return writer.finish();
+    return write();
   } catch (error) {
     if (error instanceof WireStrictError || error instanceof BridgeUnsupportedError) {
       throw new ShamirDbError('validation', error.message);
     }
     throw error;
   }
+}
+
+/** The bytes of one batch. */
+function batchBytes(cache: DictionaryCache, req: object, absent: AbsentNames): Uint8Array {
+  return refusable(() => {
+    const lowered = lowerForWire(cache, req, absent) as { op: string; batch?: unknown };
+    const writer = new WireWriter();
+    sliceCodec().write(writer, 'BatchRequest', lowered.batch, REQUEST_DEPTH_BUDGET);
+    return writer.finish();
+  });
+}
+
+function expect(reply: Rec, kind: string): Rec {
+  if (reply['kind'] !== kind) throw new Error(`unexpected DbResponse kind: ${String(reply['kind'])}, not ${kind}`);
+  return reply;
 }
 
 /**
@@ -70,11 +107,19 @@ export function createNumericExecutor(
   transport: NumericTransport,
   dictionaries: DictionaryCache = new DictionaryCache(),
 ): NumericExecutor {
-  const roundtrip = async (req: object, absent: AbsentNames): Promise<Record<string, unknown>> => {
+  const roundtrip = async (req: object, absent: AbsentNames): Promise<Rec> => {
     const { db, batch } = req as { db: string; batch: object };
     const bytes = batchBytes(dictionaries, req, absent);
     const reply = decodeDbReply(await transport.execute(db, bytes), deriveGrantExpectations(batch));
     if (reply['kind'] !== 'batch') throw responseError(reply);
+    return reply;
+  };
+  const whole = async (req: object, absent: AbsentNames): Promise<Rec> => {
+    if (transport.request === undefined) throw new Error('this transport carries batches only');
+    const bytes = refusable(() => encodeDbRequest(lowerForWire(dictionaries, req, absent) as never));
+    const batch = (req as { batch?: object }).batch ?? {};
+    const reply = decodeDbReply(await transport.request(bytes), deriveGrantExpectations(batch));
+    if (reply['kind'] === 'error' || reply['kind'] === 'as_of_visibility_timeout') throw responseError(reply);
     return reply;
   };
   const execute = async (db: string, batch: object): Promise<BatchResponse> => {
@@ -84,5 +129,43 @@ export function createNumericExecutor(
     return response;
   };
   const session: NumericSession = new NumericSession(dictionaries, wireDictionaryTransport(execute));
-  return { execute };
+  const request = (req: object): Promise<Rec> => session.send(req, whole);
+  return {
+    execute,
+    request,
+    async txBegin(db, repo, isolation) {
+      const reply = expect(await request({
+        op: 'tx_begin',
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db,
+        repo,
+        ...(isolation === undefined ? {} : { isolation }),
+      }), 'tx_opened');
+      return {
+        tx_handle: reply['tx_handle'] as number,
+        snapshot_version: reply['snapshot_version'] as number | bigint,
+        isolation: reply['isolation'] as string,
+      };
+    },
+    async txExecute(db, txHandle, batch) {
+      const req = { op: 'tx_execute', query_version: CURRENT_QUERY_LANG_VERSION, db, tx_handle: txHandle, batch };
+      return expect(await request(req), 'tx_batch')['response'] as BatchResponse;
+    },
+    txCommit: (db, txHandle, visibilityWait) => commitTransaction(request, db, txHandle as number, visibilityWait),
+    async txRollback(db, txHandle) {
+      expect(await request({ op: 'tx_rollback', db, tx_handle: txHandle }), 'tx_rolled_back');
+    },
+    waitForVisibility: (db, repo, version, wait) => waitForVisibility(request, db, repo, version, wait),
+    async getRecord(db, repo, table, key) {
+      return expect(await request({ op: 'get_record', db, repo, table, key }), 'record')['record'];
+    },
+    async status() {
+      return expect(await request({ op: 'status' }), 'status')['status'];
+    },
+    ddlOpStatus: (db, repo, table, opId) => getDdlOpStatus(db, repo, table, opId, request),
+    subscription(db, op) {
+      const plan = planSubscribe(op);
+      return (data) => session.namer(db).push(decodeSubscriptionData(data), plan);
+    },
+  };
 }

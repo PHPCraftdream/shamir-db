@@ -487,5 +487,5 @@ fn status_envelope<'a>(job: Option<&'a str>, routing: Option<&'a str>) -> Option
 }
 
 #[cfg(test)]
-#[path = "../tests/commands/maintenance/jobs_field_tests.rs"]
+#[path = "../../tests/commands/maintenance/jobs_field_tests.rs"]
 mod jobs_field_tests;

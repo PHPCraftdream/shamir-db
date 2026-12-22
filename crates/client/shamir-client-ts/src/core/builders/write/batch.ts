@@ -61,7 +61,7 @@ const DEFAULT_LIMITS: BatchLimits = {
 /** Minimal client interface needed by `.execute()`. */
 interface BatchClient {
   execute(db: string, batch: object): Promise<BatchResponse>;
-  executeWithTouch(db: string, batch: object): Promise<BatchResponse>;
+  executeWithTouch(db: string, batch: object, options?: { signal?: AbortSignal }): Promise<BatchResponse>;
 }
 
 /** Fluent builder for a `BatchRequest`. */
@@ -333,6 +333,11 @@ export class Batch {
       max_iterations:
         partial.max_iterations ?? DEFAULT_LIMITS.max_iterations,
     };
+    // Tree-wide bounds ride only when set; absent takes the server default.
+    for (const key of ['max_total_queries', 'max_total_work', 'max_page_size', 'max_offset'] as const) {
+      const bound = partial[key];
+      if (bound !== undefined) this.limitsValue[key] = bound;
+    }
     return this;
   }
 
@@ -388,8 +393,8 @@ export class Batch {
    * handles smart-write (id-on-wire) transparently on v2 servers and falls
    * back to plain execute on v1.
    */
-  execute(client: BatchClient, db: string): Promise<BatchResponse> {
-    return client.executeWithTouch(db, this.build());
+  execute(client: BatchClient, db: string, options?: { signal?: AbortSignal }): Promise<BatchResponse> {
+    return client.executeWithTouch(db, this.build(), options);
   }
 
   /** @internal Bind an execution context (set by `Db.batch()`). */

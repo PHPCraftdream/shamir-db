@@ -585,7 +585,7 @@ impl ShamirDbHandler {
             cursor,
             self.cursor_limits.max_cursors_per_session as u32,
         ) {
-            // A logout or kick ran while the cursor was opening.
+            // The session ended while the cursor was opening.
             Ok(_) if session.is_ended() => {
                 drop(
                     self.cursor_registry

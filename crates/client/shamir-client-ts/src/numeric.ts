@@ -2,8 +2,10 @@
  * `@shamir/client/numeric` — the numeric wire without the TypeScript session,
  * for a host with its own transport (the Node package).
  *
- * - `createNumericExecutor(transport)` — `execute(db, batch)` with public
- *   names on both sides.
+ * - `createNumericExecutor(transport)` — batches, transactions, cursors,
+ *   point reads and subscription pushes with public names on both sides.
+ * - `decodeDbReply` — a numeric `DbResponse` that carries no names.
+ * - `activityRequest` — the one request `@shamir/client` does not export.
  * - `encodeReplRequest` / `decodeReplResponse` — the replication pull frames,
  *   which carry no names to resolve.
  */
@@ -13,6 +15,8 @@ export {
   type NumericExecutor,
   type NumericTransport,
 } from './core/support/dictionary/numeric/executor.js';
+export { activityRequest } from './core/builders/admin/activity/wire.js';
+export { decodeDbReply } from './core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 export {
   decodeReplResponse,
   encodeReplRequest,

@@ -41,20 +41,19 @@
 | 5a | вход по ключу × TCP+TLS | да (тест: crates/server/shamir-server/tests/admin/identity/change_password_keys_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-key-login.test.ts) | невозможно: нет TCP |
 | 5b | вход по ключу × TCP без TLS (loopback) | да (тест: crates/server/shamir-server/tests/e2e/key_login_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (без e2e) | невозможно |
 | 5c | вход по ключу × WS native | да (тест: crates/server/shamir-server/tests/e2e/key_login_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-key-login.test.ts) | невозможно: нет exporter |
-| 5d | вход по ключу × WS, браузерный профиль | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_key_login.rs) | нет | да (без e2e) | да (без e2e) |
+| 5d | вход по ключу × WS, браузерный профиль | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_key_login.rs) | да (тест: tests/e2e/tests/26-node-parity.test.js) | да (без e2e) | да (без e2e) |
 | 5e | вход по ключу × IPC | да (тест: crates/server/shamir-server/tests/e2e/key_login_e2e.rs) | да (тест: tests/e2e/tests/23-key-login.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/auth/e2e-key-login.test.ts) | невозможно |
 | 6a | reconnect × TCP+TLS | да | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-native-transports.test.ts) | невозможно |
 | 6b | reconnect × WS native | да (тест: crates/devtools/shamir-e2e/tests/matrix/session/ws_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-native-transports.test.ts) | невозможно |
-| 6c | reconnect × WS, браузерный профиль | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_resume.rs) | нет | да | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-browser-resume.test.ts) |
+| 6c | reconnect × WS, браузерный профиль | да (тест: crates/devtools/shamir-e2e/tests/matrix/browser/ws_browser_resume.rs) | да (тест: tests/e2e/tests/26-node-parity.test.js) | да | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-browser-resume.test.ts) |
 | 6d | reconnect × TCP без TLS | да (тест: crates/devtools/shamir-e2e/tests/matrix/session/plain_resume.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-plain-ipc.test.ts) | невозможно |
 | 6e | reconnect × IPC | да (тест: crates/devtools/shamir-e2e/tests/smoke_local.rs) | да (тест: tests/e2e/tests/21-connection-matrix.test.js) | да (тест: crates/client/shamir-client-ts/src/__tests__/connection/session/e2e-plain-ipc.test.ts) | невозможно |
 
 Строки 7–10 (токен × REST, токен × WS native, токен × WS браузерный, вход по паролю → токен) удалены вместе с API-токенами.
 
 Примечания:
-- Открытые пробелы: в napi-клиенте нет входа по ключу (5d) и переподключения (6c) в браузерном профиле.
 - Ячейка меняет статус на **да** только в PR, где лежит e2e, который её доказывает.
-- Во всех сессиях TS-клиент проверяет личность сервера: подпись `identity_sig` (Ed25519) и пин `SHA256(pub_key)`. Передайте `trustedPin` — пин из доверенного источника или с прошлого соединения (`client.trustedPin()`). Несовпадение — типизированная ошибка `ServerIdentityChangedError`, в том числе при подписанной ротации ключа сервера (Rust- и Node-клиенты сообщают о ней ошибкой `server identity rotation pending`; сама собой она не принимается). Незнакомый сервер по умолчанию не принимается ни одним клиентом: вход по паролю без пина требует явного `acceptNewHost: true` (trust-on-first-use), вход по ключу и переподключение требуют пин всегда. Отказ называет предъявленный пин — см. таблицу ниже. Транспортное доверие (`rejectUnauthorized` по умолчанию true и опция `tls.ca`) остаётся без изменений.
+- Во всех сессиях TS-клиент проверяет личность сервера: подпись `identity_sig` (Ed25519) и пин `SHA256(pub_key)`. Передайте `trustedPin` — пин из доверенного источника или с прошлого соединения (`client.trustedPin()`). Несовпадение — типизированная ошибка `ServerIdentityChangedError`, в том числе при подписанной ротации ключа сервера (Rust- и Node-клиенты сообщают о ней ошибкой `server identity rotation pending`; сама собой она не принимается). TS-клиент кладёт проверенную подписанную смену ключа в `error.rotation` (прежний и новый пин, конец окна перехода). Незнакомый сервер по умолчанию не принимается ни одним клиентом: вход по паролю без пина требует явного `acceptNewHost: true` (trust-on-first-use), вход по ключу и переподключение требуют пин всегда. Отказ называет предъявленный пин — см. таблицу ниже. Транспортное доверие (`rejectUnauthorized` по умолчанию true и опция `tls.ca`) остаётся без изменений.
 
 ## Пароль и личность сервера
 
@@ -65,11 +64,88 @@
 | Пин сервера — отпечаток `SHA256(pub_key)`, годный для следующего соединения | `server_pub_key_pin()` | `serverPubKeyPin()` | `serverPubKeyPin()`, `trustedPin()` | поле `pin` профиля |
 | Незнакомый сервер: отказ с предъявленным пином | `ClientError::UnknownServer { presented_pin }` | `UnknownServerError.presentedPin` | `UnknownServerError.presentedPin` | stderr `server presented pin: …` |
 | Имя учётной записи сохраняется после reconnect | да | да (ядро Rust) | да (`reconnectState()`) | не требуется: оболочка не переподключает |
-| Регистрация ключа входа | да | нет | да | да: `key enroll` |
-| Выход: `logout`, с выбором «все сессии пользователя» | да: `logout` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session_end.rs) | да: `logout` (тест: tests/e2e/tests/25-logout.test.js) | да: `logout` (тест: crates/client/shamir-client-ts/src/__tests__/auth/session/e2e-logout.test.ts) | да: `logout [--others]` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
-| Завершение чужих сессий (superuser) | да: `kick_sessions` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session_end.rs) | да: `kickSessions` (тест: tests/e2e/tests/25-logout.test.js) | да: `kickSessions` (тест: crates/client/shamir-client-ts/src/__tests__/auth/session/e2e-logout.test.ts) | да: `kick` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
+| Ключи входа: список, регистрация, добавление, отзыв | да | да: `listAuthKeys`, `beginAuthKeyEnrollment`, `addAuthKey`, `revokeAuthKey` (тест: tests/e2e/tests/26-node-parity.test.js) | да | да: `key enroll` |
+| Подсказки входа по паролю: смена ключа сервера и обновление KDF | да: `rotation_in_progress()`, `kdf_upgrade_required()` | да: `rotationInProgress()`, `kdfUpgradeRequired()` | да: `rotationInProgress()`, `kdfUpgradeRequired()` (тест: crates/client/shamir-client-ts/src/core/protocol/session/__tests__/identity.test.ts) | нет |
+| Выход: `logout`, с выбором «все сессии пользователя» | да: `logout` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session/session_end.rs) | да: `logout` (тест: tests/e2e/tests/25-logout.test.js) | да: `logout` (тест: crates/client/shamir-client-ts/src/__tests__/auth/session/e2e-logout.test.ts) | да: `logout [--others]` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
+| Завершение чужих сессий (superuser) | да: `kick_sessions` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session/session_end.rs) | да: `kickSessions` (тест: tests/e2e/tests/25-logout.test.js) | да: `kickSessions` (тест: crates/client/shamir-client-ts/src/__tests__/auth/session/e2e-logout.test.ts) | да: `kick` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
+
+## Операции сервера и настройки вызова в TS-клиенте
+
+Таблица описывает только `shamir-client-ts` (Node и браузер). Тесты с настоящим сервером идут в ночном прогоне CI (`.github/workflows/ts-e2e-nightly.yml`), остальные — в CI каждого PR.
+
+| Возможность | Как вызвать | Тест |
+|---|---|---|
+| Отмена запроса, транзакции, чужого курсора | `cancelRequest`, `cancelTx`, `cancelCursorAdmin` | `__tests__/engine/surface/e2e-operator.test.ts` |
+| Статистика форм запросов | `listShapeStats`, `resetShapeStats` | там же |
+| Состояние сервера, чтение строки по `_id`, репликация | `operatorStatus`, `getRecord`, `repl(replHello(..) / replPull(..))` | там же |
+| Онлайн-бэкап и логический экспорт | `startBackup`, `backupStatus`, `cancelBackup`, `startExport`, `exportStatus`, `cancelExport` | там же (экспорт с настоящими квитанциями — `core/client/__tests__/parity/operator-calls.test.ts`) |
+| DDL репликации | `publication`, `subscription` (в том числе `paused`), `replicationProfile`, `drop*` с подписью | `__tests__/engine/surface/e2e-options.test.ts` |
+| Подпись опасных операций | `client.signOp(db, op)`; у `dropFunction`, `dropValidator`, `createFunction`, `createValidator` — `signer: client`; `canonicalBatchOp` для особых случаев | `core/client/__tests__/parity/signing.test.ts` |
+| Get-or-create | `write.insert(..).onConflictSelect([..])` | `__tests__/engine/surface/e2e-options.test.ts` |
+| Все поля `limits` пакета | `Batch.limits({...})` | там же |
+| Значения u64 без потерь | `tx_handle` и `asOfVersion` принимают `bigint` | `core/client/__tests__/parity/lost-replies.test.ts`, `core/builders/write/__tests__/options-on-wire.test.ts` |
+| Отмена ожидания вызова | `{ signal: AbortSignal }` | `core/client/__tests__/parity/lost-replies.test.ts` |
+| Размер страницы курсора на каждую выборку | `cursor.setPageSize(n)` | там же |
+| Типизированные ошибки; потерянный ответ на запись — неизвестный исход, не повторяется | `ShamirServerError`, `ConnectionLostError`, `ShamirTimeoutError`, `ShamirAbortError`, `isOutcomeUnknown` | там же |
+
+Пути тестов — относительно `crates/client/shamir-client-ts/src/`.
 
 Использование из Node: [`node-client.md`](./node-client.md), из Rust: [`rust-client.md`](./rust-client.md).
+
+## Возможности сервера в оболочке
+
+Оболочка `shamir-server shell` — клиент оператора на Rust SDK. Порядок работы, формы документов и подтверждения — в [руководстве по эксплуатации](./07-operations.md#административный-шелл-рабочий-маршрут-оператора).
+
+| Возможность сервера | Команды оболочки | Статус |
+|---|---|---|
+| Проверка связи, состояние, версия | `ping`, `status`, `version show`/`stamp` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/goldens.rs) |
+| Точечное чтение, подсчёт, первые строки | `data get`/`count`/`head` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/goldens.rs) |
+| Запросы: фильтр, порядок, лимит, агрегаты; чтение курсором | `data query [--page-size N]` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/data_ops.rs) |
+| Запись: вставка, изменение, удаление, upsert, пакет и транзакция пакетом | `data insert`/`update`/`delete`/`upsert`/`apply` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/data_ops.rs) |
+| Интерактивные транзакции | `tx begin`/`commit`/`rollback` (только интерактивный режим) | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/data_ops.rs) |
+| Подписка на изменения таблицы, журнал изменений, ожидание видимости | `data watch`, `changes`, `wait` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/data_ops.rs) |
+| Базы, хранилища, таблицы, индексы: создание, переименование, удаление | `db`, `repo`, `table`, `index` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/catalogue_ops.rs) |
+| Схема таблицы, буфер, хранение истории и её очистка | `schema set`, `table buffer`/`buffer-set`/`buffer-alter`/`retention`/`purge` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/catalogue_ops.rs); `schema add`/`remove`, `repo alter` — без e2e |
+| Функции, папки функций, валидаторы: из файла, проверка, замена, экспорт функции, удаление | `function`, `validator` | да (тест: crates/server/shamir-server/tests/admin/shell/state_data/catalogue_ops.rs) |
+| Учётные записи, роли, группы, superuser и replicator | `user`, `role`, `group` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/operator/accounts.rs) |
+| Права на ресурсы | `rights show`, `chmod`, `chown`, `chgrp`, `user list`, `group tree`/`members` | да (тест: crates/server/shamir-server/tests/admin/shell/access_activity/mutations.rs) |
+| Ключи входа, смена пароля, завершение сессий | `key`, `password change`, `logout`, `kick` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
+| Активность и отмена запроса | `activity sessions`/`requests`/`cancel` | да (тест: crates/server/shamir-server/tests/admin/shell/access_activity/activity.rs) |
+| Транзакции и курсоры узла, их отмена | `activity transactions`/`cursors`/`cancel-tx`/`cancel-cursor` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/operator/operate.rs); отмена — без e2e |
+| Статистика форм запросов, статус DDL-операции | `shapes list`/`reset`, `ddl status` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/operator/operate.rs) |
+| Миграции схемы приложения из файла | `schema-migration status`/`plan`/`apply --file` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/operator/operate.rs) |
+| Миграция таблицы на другой движок | `engine-migration start`/`status`/`commit`/`rollback` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/operator/operate.rs): только отказ сервера, у которого она выключена (по умолчанию) |
+| Репликация: профили, публикации, статус | `replication publications`/`status`/`publication-*`/`profile-*` | да (тест: crates/server/shamir-server/tests/admin/shell/secure/operator/operate.rs) |
+| Репликация: подписки, hello, pull | `replication subscription-*`/`hello`/`pull` | да (без e2e); список подписок — тест: crates/server/shamir-server/tests/admin/shell/state_data/subscriptions.rs |
+| Копии и онлайн-экспорт | `backup`, `export online` | да (тест: crates/server/shamir-server/tests/admin/shell/maintenance/backup.rs); экспорт — тест: crates/server/shamir-server/tests/admin/shell/maintenance/export_online.rs |
+
+Чего оболочка не предлагает:
+
+- под-пакеты, `for_each`, условия `when`/`after` и ссылки `$query` между операциями одного пакета;
+- `on_conflict` и `returning_fields` у записи; keyset-пагинацию `after`; вычисляемые фильтры и параметры векторного поиска;
+- у подписки — фильтры, маски событий, несколько источников, реактивный пакет или вызов, `from_version`;
+- экспорт валидатора: такой операции нет в протоколе сервера (`ExportFunction` есть только у функций).
+
+## Возможности сервера по клиентам
+
+Строки — запросы (`DbRequest`) и операции с отдельным ответом; все остальные `BatchOp` идут через `execute` у каждого клиента. Оболочка описана в своём руководстве.
+
+| Возможность | Rust `shamir-client` | napi `shamir-client-node` | TS `@shamir/client` |
+|---|---|---|---|
+| `ping`, батч (`execute`) | да | да | да |
+| Интерактивные транзакции: begin, execute, commit (с ожиданием видимости), rollback | да | да (тест: tests/e2e/tests/26-node-parity.test.js) | да |
+| Ожидание видимости версии | да | да: `waitForVisibility` | да |
+| Курсоры: размер страницы, свой размер на `fetch_next`, отмена | да | да: `streamCursor`, `createCursor`, `fetchNext`, `cancelCursor` | да |
+| Подписки с доставкой по именам | да: `named_subscription` | да: `subscribe` | да (данные push с id полей) |
+| Точечное чтение по id | да: `get_record` | да: `getRecord` | да: `getRecord` |
+| Статус оператора | да: `operator_status` | да: `operatorStatus` | да: `operatorStatus` |
+| Статус DDL-операции | да | да: `getDdlOpStatus` | да |
+| Активность | да: `list_activity` | да: `listActivity` | да |
+| Отмена запроса, транзакции, курсора; статистика форм запросов | да | да: `cancelRequest`, `cancelTx`, `cancelCursorAdmin`, `listShapeStats`, `resetShapeStats` | да |
+| Пользователи: создать, superuser, replicator | да | да | да |
+| Метка HMAC разрушающих операций | `sign_op`, `hmac_tag_hex` | `hmacTagHex` (билдеры берут клиента как подписанта) | `hmacTagHex` |
+| Репликация (`repl`) | да | да: `repl` | да: `repl` |
+| Подсказки входа: ротация ключа сервера, обновление KDF, версия языка запросов | да | да: `rotationInProgress`, `kdfUpgradeRequired`, `serverQueryVersion` | да: `rotationInProgress`, `kdfUpgradeRequired`, `serverQueryVersion` |
 
 ## REST
 

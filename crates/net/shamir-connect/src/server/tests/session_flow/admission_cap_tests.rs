@@ -524,3 +524,15 @@ fn rv_connect_0a42f42c_touch_ordering_and_monotonic_activity() {
     }
     assert!(store.snapshot_by_user(&u).contains(&sid(0)));
 }
+
+#[test]
+fn ending_a_replacement_reaches_holders_of_the_predecessor() {
+    let store = SessionStore::new();
+    let held = store.insert(sid(9), sess(uid(9), T));
+    let replacement = store.insert(sid(9), sess(uid(9), T + 1));
+    assert!(!held.is_ended());
+
+    replacement.mark_ended();
+
+    assert!(held.is_ended(), "a request on the old row must see the end");
+}

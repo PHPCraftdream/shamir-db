@@ -28,7 +28,7 @@ path = "src/main.rs"
 #   cargo bench -p shamir-server --features bench-sefer-tuned    # sefer + LargeCacheConfig
 #   cargo bench -p shamir-server                                 # system
 [features]
-test-util = ["shamir-db/test-util"]
+test-util = ["shamir-db/test-util", "shamir-connect/test-util"]
 bench-sefer       = []
 bench-sefer-tuned = []
 

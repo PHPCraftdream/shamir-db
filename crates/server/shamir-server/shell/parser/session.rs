@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 use shamir_client::CredentialKey;
 
 use super::grammar::{AuthKind, Mode, ShellArgs};
+use crate::shell::commands::data::OpenTx;
 use crate::shell::connect;
 use crate::shell::connect::{Profile, SessionClient};
 use crate::shell::output::ShellError;
@@ -35,6 +36,8 @@ pub(super) struct Session {
     /// `export online start`): the envelope database of its later
     /// `export online status` / `cancel` (`jobs.rs::status_envelope`).
     pub(super) job_database: Option<String>,
+    /// The interactive transaction this session holds open.
+    pub(super) tx: Option<OpenTx>,
 }
 
 /// Injectable environment behind [`super::run_scripted`]: injected input,
@@ -106,12 +109,14 @@ pub(super) fn with_session<'a>(
             auth,
             live: None,
             job_database: None,
+            tx: None,
         });
         let live = establish_profile(shell, mode, (auth, None), runtime, require_database, ctx)?;
         *session = Some(Session {
             auth,
             live: Some(live),
             job_database: None,
+            tx: None,
         });
     }
     let (profile, client) = session
@@ -206,6 +211,35 @@ pub(super) fn password_input(shell: &ShellArgs, mode: Mode) -> Result<PasswordIn
         Ok(PasswordInput::Stdin)
     } else {
         Err(ShellError::PasswordSource)
+    }
+}
+
+/// The password of a new account: the prompt asks twice, stdin gives one
+/// further line.
+pub(super) fn read_new_password(
+    input: PasswordInput,
+    ctx: &mut Ctx<'_>,
+) -> Result<Zeroizing<Vec<u8>>, ShellError> {
+    match input {
+        PasswordInput::Stdin => {
+            terminal::secret::read_secret_with_writer(SecretSource::Stdin, ctx.terminal, ctx.stderr)
+        }
+        PasswordInput::Prompt => {
+            let new = terminal::secret::read_password_prompt_with_writer(
+                ctx.terminal,
+                ctx.stderr,
+                b"new password: ",
+            )?;
+            let again = terminal::secret::read_password_prompt_with_writer(
+                ctx.terminal,
+                ctx.stderr,
+                b"repeat new password: ",
+            )?;
+            if *again != *new {
+                return Err(ShellError::PasswordMismatch);
+            }
+            Ok(new)
+        }
     }
 }
 

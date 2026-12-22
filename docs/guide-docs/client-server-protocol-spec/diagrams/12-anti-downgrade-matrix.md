@@ -64,11 +64,9 @@ INVARIANT (always):
   (corruption recovery: never auto-bootstrap if this flag is true,
    even if users пуст — manual investigate required)
 
-REGEN STATE:
-  shamir-server --regen-bootstrap --confirm
-  → bootstrap_token_hash != NULL  (fresh token)
-  → superuser_ever_existed remains true
-  → first existing superuser unaffected (operator manual cleanup if needed)
+LOST ADMIN:
+  команды выпуска нового токена нет; POST-BOOTSTRAP STATE не меняется
+  → восстановление доступа: IMPLEMENTATION_GUIDE §5.6
 ```
 
 ## Identity rotation invariants

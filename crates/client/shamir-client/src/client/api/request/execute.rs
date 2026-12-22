@@ -66,6 +66,18 @@ impl Client {
 }
 
 impl Client {
+    /// Send `request` as built and return its reply; a refusal is an error.
+    /// For bindings that lower requests themselves. The caller signs what the
+    /// server gates by HMAC, and does not use it for what changes this client's
+    /// own state ([`Client::change_password`], [`Client::logout`]).
+    ///
+    /// cancel-safe: NO — a cancelled call may still have been applied.
+    pub async fn send_request(&self, request: &DbRequest) -> Result<DbResponse, ClientError> {
+        self.roundtrip(request).await
+    }
+}
+
+impl Client {
     /// Run `batch` inside the open transaction `tx_handle` (see
     /// [`Client::tx_begin`]). Nothing is committed, so
     /// `BatchResponse::transaction` stays `None`. The server refuses

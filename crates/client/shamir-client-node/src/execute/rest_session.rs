@@ -12,7 +12,7 @@ use shamir_query_types::wire::codec::wire_decode;
 
 use super::batch_reply::{encode_batch_reply, value_plans};
 use crate::client::SharedState;
-use crate::{encode_db_error, infra_error, run_request, snapshot_bytes};
+use crate::{error_reply, infra_error, run_request, snapshot_bytes};
 
 /// REST session of a connected client: `ping` and stateless batches over
 /// HTTPS. It ends with the connection that opened it.
@@ -78,8 +78,7 @@ impl RestSession {
                 Ok(response) => encode_batch_reply(response, &plans)
                     .map(Buffer::from)
                     .map_err(|error| Error::from_reason(format!("encode response: {error}"))),
-                Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
-                Err(error) => Err(infra_error(error)),
+                Err(error) => error_reply(error),
             }
         })
     }

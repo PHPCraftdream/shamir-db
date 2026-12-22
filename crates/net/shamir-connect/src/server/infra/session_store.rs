@@ -170,9 +170,12 @@ impl SessionStore {
                 let inherited = occ.get().session_handle.load(Ordering::Relaxed);
                 arc.stamp_handle(inherited);
                 // Inherit the predecessor's shared in-flight counter: `arc`
-                // is exclusive (count 1); swap BEFORE publication.
+                // is exclusive (count 1); swap BEFORE publication. The ended
+                // mark is shared too: ending the replacement reaches the
+                // requests still holding the predecessor.
                 if let Some(s) = Arc::get_mut(&mut arc) {
                     s.in_flight_requests = Arc::clone(&occ.get().in_flight_requests);
+                    s.ended = Arc::clone(&occ.get().ended);
                 }
                 let old = occ.insert(Arc::clone(&arc));
                 projection_update(

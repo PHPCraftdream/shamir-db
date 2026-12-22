@@ -147,7 +147,7 @@ const BASE58_16_MAX_CHARS = 22;
 
 /** Strict canonical base58 decode to EXACTLY `BASE58_RECORD_ID_BYTES` bytes:
  * every rejection is the Rust adapter's `custom` error, the `decode` class. */
-function base58DecodeCanonical16(text: string): Uint8Array {
+export function base58DecodeCanonical16(text: string): Uint8Array {
   if (text.length > BASE58_16_MAX_CHARS) {
     throw new WireStrictError('decode', `record id text is longer than the ${BASE58_16_MAX_CHARS}-character maximum of a 16-byte base58 id`);
   }

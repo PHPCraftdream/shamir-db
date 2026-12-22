@@ -299,20 +299,19 @@ impl RestNonceStore {
         Ok(issued)
     }
 
-    /// Claim an outstanding nonce for the request holding `permit`, before
-    /// its body is read. While claimed, no second request can use it; a
+    /// Claim an outstanding nonce for a request of generation `snapshot`,
+    /// before its body is read. While claimed, no second request can use it; a
     /// claim dropped unconsumed frees it again.
     ///
     /// A nonce that is expired or bound to another audience or generation is
     /// burned.
     pub fn claim(
         &self,
-        permit: &AdmissionPermit,
+        snapshot: &FamilyGenerationSnapshot,
         nonce: &RestNonce,
         expected_audience: &str,
         now_ns: u64,
     ) -> Result<NonceClaim, RestNonceError> {
-        let snapshot = permit.snapshot();
         let bucket = self
             .per_family
             .read_sync(&snapshot.internal_identity, |_, b| Arc::clone(b))
@@ -374,7 +373,7 @@ impl RestNonceStore {
         now_ns: u64,
     ) -> Result<AdmissionPermit, RestNonceError> {
         let permit = families.admit(handle, now_ns)?;
-        self.claim(&permit, nonce, expected_audience, now_ns)?
+        self.claim(permit.snapshot(), nonce, expected_audience, now_ns)?
             .consume(now_ns)?;
         if families.is_live(&permit, now_ns) {
             Ok(permit)

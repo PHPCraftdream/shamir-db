@@ -11,7 +11,7 @@ import { sha512 } from '@noble/hashes/sha512';
 import { WsFramer } from '../framing.js';
 import { runHandshake } from '../protocol.js';
 import { normalizeUsername } from '../scram.js';
-import { withConnectTimeout } from '../../client/client-internals.js';
+import { withConnectTimeout } from '../../client/api/internals.js';
 import { DEFAULT_CONNECT_TIMEOUT_MS } from '../../types/connection.js';
 import type {
   ConnectOptions as ScramConnectOptions,
@@ -26,6 +26,7 @@ import {
   ServerIdentityChangedError,
   SessionAuthError,
   ShamirDbError,
+  type PendingRotation,
 } from '../../support/errors.js';
 import {
   SESSION_AUDIENCE,
@@ -150,6 +151,8 @@ export interface AuthIdentityInputs {
   binding: ChannelBinding;
   /** `undefined` = trust-on-first-use (the caller asked for `acceptNewHost`). */
   trustedPin?: Uint8Array;
+  /** The verified rotation from `trustedPin`, reported with a pin mismatch. */
+  rotation?: PendingRotation;
 }
 
 /**
@@ -184,7 +187,12 @@ export function verifyAuthOkIdentity(
   }
   const serverPin = platform.sha256(serverPubKey);
   if (inputs.trustedPin !== undefined && !platform.timingSafeEqual(inputs.trustedPin, serverPin)) {
-    throw new ServerIdentityChangedError('pin_mismatch', undefined, serverPin);
+    throw new ServerIdentityChangedError(
+      'pin_mismatch',
+      inputs.rotation === undefined ? undefined : 'server identity rotation pending',
+      serverPin,
+      inputs.rotation,
+    );
   }
   // (3) Ed25519 strict verify of identity_sig.
   const identityInput = buildIdentityInput(platform, {
@@ -257,6 +265,9 @@ export async function openSession(
       serverQueryVersion,
       authMessage,
       clientKey,
+      challengeRotation,
+      rotationInProgress,
+      kdfUpgradeRequired,
     } = await runHandshake(
       platform, framer, username, password, link.binding, undefined, policy.trustedPin,
       policy.acceptNewHost !== true,
@@ -270,6 +281,11 @@ export async function openSession(
       authMessage,
       binding: link.binding,
       trustedPin: policy.trustedPin,
+      rotation: policy.trustedPin === undefined || challengeRotation === undefined ? undefined : {
+        previousPin: policy.trustedPin,
+        newPin: platform.sha256(serverPubKey),
+        transitionUntilNs: challengeRotation.transitionUntilNs,
+      },
     });
     // The grant carries the dictionaries.
     raiseFrameLimit(link.socket);
@@ -317,6 +333,8 @@ export async function openSession(
       trustedPin,
       dictionaries,
       audience,
+      kdfUpgradeRequired,
+      ...(rotationInProgress === undefined ? {} : { rotationInProgress }),
       ...(policy.origin === undefined ? {} : { origin: policy.origin }),
     };
   } catch (e) {

@@ -51,6 +51,17 @@ class CollectingScopes extends Map<string, BridgeDictionary> {
   }
 }
 
+/** Single-repo reads fenced by that repo's scope table. */
+function isFenced(op: unknown): boolean {
+  return op === 'create_cursor' || op === 'get_record';
+}
+
+/** The one repo of a fenced request. */
+function fencedRepo(req: Rec): string | undefined {
+  if (req['op'] === 'get_record') return String(req['repo']);
+  return req['op'] === 'create_cursor' && isRec(req['query']) ? planRead(req['query']).repo : undefined;
+}
+
 /** Repos of the `SELECT *` history reads of a plan, at any depth. */
 function historyRepos(plan: BatchPlan): string[] {
   return [...plan.values()].flatMap((alias) => [
@@ -136,6 +147,11 @@ export class NumericSession {
     this.cache.applySnapshots([await this.control(() => this.transport.dump(db, repo))]);
   }
 
+  /** A namer of `db` whose refreshes queue with this session's dictionary work. */
+  namer(db: string): ReplyNamer {
+    return new ReplyNamer(db, this.cache, (repo) => this.serial(db, repo, () => this.dump(db, repo)));
+  }
+
   /** The control ops are the client's own: their refusal means the caller has no access to the names. */
   private async control<T>(op: () => Promise<T>): Promise<T> {
     try {
@@ -149,15 +165,13 @@ export class NumericSession {
   /** Repo -> every spelling this request needs (possibly none). */
   private wanted(req: Rec): Map<string, ReadonlySet<string>> {
     const op = req['op'];
-    if (typeof req['db'] !== 'string' || (op !== 'execute' && op !== 'tx_execute' && op !== 'create_cursor')) {
+    if (typeof req['db'] !== 'string' || (op !== 'execute' && op !== 'tx_execute' && !isFenced(op))) {
       return new Map();
     }
-    const wanted = new Map<string, ReadonlySet<string>>(wantedNames(req));
-    // A cursor needs the scope of its one repo even without field names.
-    if (op === 'create_cursor' && isRec(req['query'])) {
-      const repo = planRead(req['query']).repo;
-      if (!wanted.has(repo)) wanted.set(repo, new Set());
-    }
+    const wanted = new Map<string, ReadonlySet<string>>(op === 'get_record' ? [] : wantedNames(req));
+    // A fenced read needs the scope of its one repo even without field names.
+    const fenced = fencedRepo(req);
+    if (fenced !== undefined && !wanted.has(fenced)) wanted.set(fenced, new Set());
     // The server attaches history metadata only under registered ids (§14).
     for (const repo of historyRepos(planBatch(req['batch']))) {
       wanted.set(repo, new Set([...(wanted.get(repo) ?? []), '_version', '_ts']));
@@ -168,7 +182,7 @@ export class NumericSession {
   /** Repos to dump or touch before this request can be lowered. */
   private pending(req: Rec): Pending[] {
     const db = req['db'] as string;
-    const fenced = req['op'] === 'create_cursor' && isRec(req['query']) ? planRead(req['query']).repo : undefined;
+    const fenced = fencedRepo(req);
     const out: Pending[] = [];
     for (const [repo, names] of this.wanted(req)) {
       if (names.size === 0 && repo !== fenced) continue;
@@ -230,11 +244,11 @@ export class NumericSession {
 
   /**
    * Only refusals made before execution qualify: `dictionary_mismatch`, and a
-   * cursor's scope fence (`invalid_request`) once a dump shows a new Inc.
+   * fenced read's scope fence (`invalid_request`) once a dump shows a new Inc.
    */
   private async stale(req: Rec, error: unknown): Promise<boolean> {
     const code = codeOf(error);
-    const fence = code === 'invalid_request' && req['op'] === 'create_cursor';
+    const fence = code === 'invalid_request' && isFenced(req['op']);
     if (code !== 'dictionary_mismatch' && !fence) return false;
     const db = req['db'] as string;
     let moved = false;
@@ -259,6 +273,7 @@ export class NumericSession {
     let pending: Pending[];
     let plan: BatchPlan | undefined;
     let cursor: AliasPlan | undefined;
+    let point: AliasPlan | undefined;
     let retired: [string, string?][] = [];
     try {
       if (record['op'] === 'execute' || record['op'] === 'tx_execute') {
@@ -271,6 +286,8 @@ export class NumericSession {
         }
       } else if (record['op'] === 'create_cursor' && isRec(record['query'])) {
         cursor = planRead(record['query']);
+      } else if (record['op'] === 'get_record') {
+        point = { op: 'from', request: {}, repo: String(record['repo']) };
       } else if (record['op'] === 'fetch_next') {
         const open = this.cursors.get(String(record['cursor_id']));
         if (open !== undefined) ({ db, plan: cursor } = open);
@@ -283,9 +300,12 @@ export class NumericSession {
     const reply = pending.length === 0
       ? send(record, new Map())
       : this.learn(db, pending, plan ?? new Map()).then((absent) => send(record, absent));
-    if (plan === undefined && cursor === undefined) return reply;
+    if (plan === undefined && cursor === undefined && point === undefined) return reply;
     const named = reply.then(async (response) => {
-      const namer = new ReplyNamer(db, this.cache, (repo) => this.serial(db, repo, () => this.dump(db, repo)));
+      const namer = this.namer(db);
+      if (point !== undefined && response['kind'] === 'record') {
+        response['record'] = await namer.record(point, response['record']);
+      }
       if (plan !== undefined && isRec(response['response'])) {
         const batch = response['response'];
         await namer.batch(plan, batch['results']);

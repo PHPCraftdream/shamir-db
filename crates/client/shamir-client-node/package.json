@@ -5,7 +5,7 @@
   "main": "js/wrapper.js",
   "types": "js/wrapper.d.ts",
   "files": [
-    "js/wrapper.js",
+    "js/*.js",
     "js/wrapper.d.ts",
     "native/index.js",
     "native/index.d.ts",

@@ -33,7 +33,10 @@ const LEGACY_NAMED_BATCH_RESPONSE: &[u8] = &[
     b'n', b'_', b't', b'i', b'm', b'e', b'_', b'u', b's', 0x07,
 ];
 
-const CLIENT_RS: &str = include_str!("../client.rs");
+const CLIENT_BASE_RS: &str = include_str!("../client/base.rs");
+const CLIENT_OPS_RS: &str = include_str!("../client/ops.rs");
+const CLIENT_PUSH_RS: &str = include_str!("../client/push.rs");
+const CLIENT_REQUESTS_RS: &str = include_str!("../client/requests.rs");
 const CV_MOD_RS: &str = include_str!("../connect_variants/mod.rs");
 const CV_CONNECT_LOCAL_RS: &str = include_str!("../connect_variants/connect_local.rs");
 const CV_CONNECT_PLAIN_RS: &str = include_str!("../connect_variants/connect_plain.rs");
@@ -402,7 +405,10 @@ fn derive_lines_with_debug(source: &str) -> Vec<&str> {
 #[test]
 fn option_and_view_sources_never_derive_debug() {
     for (name, source) in [
-        ("client.rs", CLIENT_RS),
+        ("client/base.rs", CLIENT_BASE_RS),
+        ("client/ops.rs", CLIENT_OPS_RS),
+        ("client/push.rs", CLIENT_PUSH_RS),
+        ("client/requests.rs", CLIENT_REQUESTS_RS),
         ("connect_variants/mod.rs", CV_MOD_RS),
         ("connect_variants/connect_local.rs", CV_CONNECT_LOCAL_RS),
         ("connect_variants/connect_plain.rs", CV_CONNECT_PLAIN_RS),

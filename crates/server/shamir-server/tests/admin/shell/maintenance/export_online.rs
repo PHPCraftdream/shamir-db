@@ -2,7 +2,7 @@
 //! is covered by the server's R3 acceptance; this file pins shell-local gates,
 //! the privilege preflight and the fail-closed unavailable
 //! response. Batch `status`/`cancel` NEVER reach the server (the dispatcher's
-//! session-only gate, `shell/parser/dispatch.rs::jobs_outcome`, refuses them
+//! session-only gate, `shell/parser/dispatch/operate.rs::jobs_outcome`, refuses them
 //! before any dial), so no test here may expect a server outcome for them:
 //! that refusal is owned by `batch_status_cancel_are_session_only_refusals`.
 
@@ -488,7 +488,7 @@ const STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_mill
 /// the session must remember the started job's database, because the frozen
 /// server resolves the job by session handle AND the envelope database
 /// (`export_gate.rs` envelope-equality rule, read-only). Mutant: removing the
-/// `job_database` recording in `shell/parser/dispatch.rs::jobs_outcome` (or
+/// `job_database` recording in `shell/parser/dispatch/operate.rs::jobs_outcome` (or
 /// any precedence swap in `jobs.rs::status_envelope`) makes the later
 /// `status`/`cancel` address the routing database and answer
 /// `online_export_not_found` — exactly what these assertions reject.

@@ -99,7 +99,7 @@ impl UserFamilies {
 pub enum Detach {
     /// A reconnect moved the family elsewhere: stop at once.
     Superseded,
-    /// Logout or kick: nothing new is read; admitted work may finish.
+    /// Logout, kick or revocation: nothing new is read; admitted work may finish.
     Ended,
 }
 
@@ -159,7 +159,7 @@ impl SessionFamilyCell {
         }
     }
 
-    /// Mark the family logged out or kicked and detach its connection.
+    /// Mark the family ended and detach its connection.
     pub(crate) fn end(&self) {
         self.ended.store(true, Ordering::SeqCst);
         self.detach_ended();
@@ -269,6 +269,11 @@ impl SessionFamilyCell {
         self.last_activity_ns.fetch_max(now_ns, Ordering::Relaxed);
     }
 
+    #[cfg(feature = "test-util")]
+    pub(crate) fn backdate_activity(&self, by_ns: u64) {
+        self.last_activity_ns.fetch_sub(by_ns, Ordering::AcqRel);
+    }
+
     pub(crate) fn active_admissions(&self) -> usize {
         self.active_admissions.load(Ordering::Acquire)
     }
@@ -330,7 +335,6 @@ impl SessionFamilyCell {
             return Err(FamilyError::UnknownHandle);
         }
 
-        self.touch_activity(now_ns);
         Ok(AdmissionPermit {
             counter: Arc::clone(&self.active_admissions),
             snapshot,

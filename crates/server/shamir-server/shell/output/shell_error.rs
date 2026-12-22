@@ -144,6 +144,19 @@ pub(crate) enum ShellError {
     PasswordPolicy,
     /// A REST request was sent and its reply was lost: it may have applied.
     OutcomeUnknown,
+    /// A command document is not in the documented form; the reason is
+    /// printed on stderr.
+    InvalidDocument,
+    /// Interactive mode reads a document only from `--file`.
+    DocumentRequired,
+    /// The command needs the session of interactive mode.
+    InteractiveOnly,
+    /// The command does not fit the state of the interactive transaction.
+    TransactionState,
+    /// The transaction was not committed.
+    TransactionAborted,
+    /// An output file exists already or cannot be written.
+    OutputFile,
 }
 
 /// Obsolete profile field recognised by name; no value is ever echoed.
@@ -200,6 +213,12 @@ impl ShellError {
     pub(in crate::shell) fn code(self) -> &'static str {
         match self {
             ShellError::Usage => "usage",
+            ShellError::InvalidDocument => "invalid_document",
+            ShellError::DocumentRequired => "document_required",
+            ShellError::InteractiveOnly => "interactive_only",
+            ShellError::TransactionState => "transaction_state",
+            ShellError::TransactionAborted => "transaction_aborted",
+            ShellError::OutputFile => "output_file_refused",
             ShellError::ObsoleteProfileField(_) => "obsolete_profile_field",
             ShellError::PrimaryLoginRequired => "primary_login_required",
             ShellError::InvalidCredential => "invalid_credential",
@@ -287,6 +306,19 @@ impl ShellError {
     pub(in crate::shell) fn message(self) -> &'static str {
         match self {
             ShellError::Usage => "invalid command usage",
+            ShellError::InvalidDocument => {
+                "the document is not in the documented form; the reason is on stderr"
+            }
+            ShellError::DocumentRequired => "interactive mode reads a document only from --file",
+            ShellError::InteractiveOnly => {
+                "this command needs the session of interactive mode"
+            }
+            ShellError::TransactionState => {
+                "tx begin needs no open transaction; tx commit, tx rollback and data inside a \
+                 transaction need one open on the same database"
+            }
+            ShellError::TransactionAborted => "the transaction was not committed",
+            ShellError::OutputFile => "the output file exists already or cannot be written",
             ShellError::ObsoleteProfileField(field) => field.message(),
             ShellError::PrimaryLoginRequired => "the session is no longer valid; log in again",
             ShellError::InvalidCredential => "the private key is invalid",
@@ -465,7 +497,11 @@ impl ShellError {
             | ShellError::OutputVersion
             | ShellError::MissingTty
             | ShellError::InvalidRecordId
-            | ShellError::InvalidMode => 1,
+            | ShellError::InvalidMode
+            | ShellError::InvalidDocument
+            | ShellError::DocumentRequired
+            | ShellError::InteractiveOnly
+            | ShellError::TransactionState => 1,
             ShellError::ExportSessionOnly => 1,
             ShellError::Connection => 2,
             ShellError::Authentication
@@ -504,7 +540,8 @@ impl ShellError {
             | ShellError::BackupIo
             | ShellError::ExportBusy
             | ShellError::ExportUnavailable
-            | ShellError::ExportNotFound => 5,
+            | ShellError::ExportNotFound
+            | ShellError::TransactionAborted => 5,
             ShellError::Unsupported
             | ShellError::Plaintext
             | ShellError::Deferred
@@ -528,7 +565,8 @@ impl ShellError {
             | ShellError::ActiveKeysRequired
             | ShellError::PasswordSource
             | ShellError::PasswordMismatch
-            | ShellError::PasswordPolicy => 6,
+            | ShellError::PasswordPolicy
+            | ShellError::OutputFile => 6,
             #[cfg(windows)]
             ShellError::SecretFdWindows => 6,
             ShellError::Timeout | ShellError::HeadWallTime | ShellError::OutcomeUnknown => 7,
