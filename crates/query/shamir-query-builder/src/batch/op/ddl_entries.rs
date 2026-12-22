@@ -16,7 +16,7 @@ use crate::ddl::{
     AddSchemaRuleBuilder, CreateIndex, CreateIndexBuildError, CreateTable, RemoveSchemaRuleBuilder,
     SetTableSchemaBuilder,
 };
-use crate::dict::{DictError, FieldResolver};
+use crate::dict::{Detached, DictError, FieldResolver};
 use crate::write::BuilderError;
 
 impl Batch {
@@ -57,9 +57,9 @@ impl Batch {
     // ── DDL with field names ──────────────────────────────────────
     //
     // A built DDL op carries field ids and no dictionary, and a server refuses
-    // field ids of an undeclared repo (`unknown_repo_scope`). These entries
-    // lower and declare in one step; an op lowered beforehand needs
-    // [`Batch::scope_auto`].
+    // field ids of an undeclared repo (`unknown_repo_scope`). Terminals
+    // therefore refuse a repo dictionary; these entries lower and declare in
+    // one step.
 
     /// Register an op lowered through `scope` and declare that dictionary.
     fn add_lowered(&mut self, alias: String, op: BatchOp, scope: &dyn FieldResolver) -> Handle {
@@ -120,7 +120,26 @@ impl Batch {
         op: CreateIndex,
         scope: &dyn FieldResolver,
     ) -> Result<Handle, CreateIndexBuildError> {
-        let built = op.build(scope)?;
+        let built = op.build(&Detached(scope))?;
+        Ok(self.add_lowered(alias.into(), built, scope))
+    }
+
+    /// [`Batch::try_create_index`] for any terminal of the builder, the typed
+    /// ones included: `lower` gets the scope to pass to it, and this entry
+    /// declares that dictionary.
+    ///
+    /// ```ignore
+    /// batch.try_create_index_with("i", &dict, |scope| {
+    ///     create_index("by_email", "users").hash(scope, vec![vec!["email".into()]])
+    /// })?;
+    /// ```
+    pub fn try_create_index_with(
+        &mut self,
+        alias: impl Into<String>,
+        scope: &dyn FieldResolver,
+        lower: impl FnOnce(&dyn FieldResolver) -> Result<BatchOp, CreateIndexBuildError>,
+    ) -> Result<Handle, CreateIndexBuildError> {
+        let built = lower(&Detached(scope))?;
         Ok(self.add_lowered(alias.into(), built, scope))
     }
 
@@ -377,7 +396,7 @@ impl Batch {
         op: AddSchemaRuleBuilder,
         scope: &dyn FieldResolver,
     ) -> Result<Handle, BuilderError> {
-        let built = op.build(scope)?;
+        let built = op.build(&Detached(scope))?;
         Ok(self.add_lowered(alias.into(), built, scope))
     }
 
@@ -394,7 +413,7 @@ impl Batch {
         op: RemoveSchemaRuleBuilder,
         scope: &dyn FieldResolver,
     ) -> Result<Handle, DictError> {
-        let built = op.build(scope)?;
+        let built = op.build(&Detached(scope))?;
         Ok(self.add_lowered(alias.into(), built, scope))
     }
 

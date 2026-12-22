@@ -1,6 +1,6 @@
 //! Ending live sessions: their family and socket, REST nonces, session row,
-//! interactive transaction and cursors. Logout, kick and every revocation go
-//! through here.
+//! interactive transaction and cursors. Logout, kick, every revocation and
+//! family expiry go through here.
 
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -77,13 +77,18 @@ impl SessionCut {
 
     /// Revocations written to `directory` end sessions from here on.
     pub(in crate::engine::db_handler) fn watch(&self, directory: &FjallUserDirectory) {
-        directory.install_session_fence(Box::new(WatchedStores {
+        directory.install_session_fence(Box::new(self.watched()));
+    }
+
+    /// The same stores, held weakly.
+    fn watched(&self) -> WatchedStores {
+        WatchedStores {
             session_store: self.session_store.as_ref().map(Arc::downgrade),
             family_store: self.family_store.as_ref().map(Arc::downgrade),
             tx_registry: Arc::downgrade(&self.tx_registry),
             cursor_registry: Arc::downgrade(&self.cursor_registry),
             rest_control: Arc::downgrade(&self.rest_control),
-        }));
+        }
     }
 
     /// Whether `directory` still admits the session.
@@ -148,6 +153,20 @@ impl ShamirDbHandler {
             cursor_registry: Arc::clone(&self.cursor_registry),
             rest_control: Arc::clone(&self.rest_control),
         }
+    }
+
+    /// Drop what is held for a session outside `families` when its family
+    /// expires. The hook keeps no store alive.
+    pub(crate) fn drop_state_of_expired_sessions(&self, families: &SessionFamilyStore) {
+        let mut cut = self.session_cut();
+        // The family is already ended when the hook runs.
+        cut.family_store = None;
+        let watched = cut.watched();
+        families.set_expiry_hook(move |identity| {
+            if let Some(cut) = watched.cut() {
+                cut.end(identity);
+            }
+        });
     }
 
     /// Fence this handler's user directory with its session stores.

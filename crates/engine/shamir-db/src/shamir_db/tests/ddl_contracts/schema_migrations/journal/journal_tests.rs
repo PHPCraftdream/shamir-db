@@ -8,6 +8,15 @@ use crate::shamir_db::system_store::{
 };
 use crate::shamir_db::ShamirDb;
 use crate::types::value::QueryValue;
+use shamir_query_builder::ddl;
+use shamir_query_builder::dict::LocalFieldDictionary;
+use shamir_query_builder::SchemaMigration;
+use shamir_query_types::admin::types::schema_migration::canonical::{
+    canonical_body_checksum_with, MigrationDictionaries, PinnedFieldDictionary,
+};
+use shamir_query_types::admin::types::schema_migration::SchemaMigrationOp;
+use shamir_query_types::admin::NumDto;
+use shamir_query_types::read::FieldId;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_types::codecs::interned::query_value_to_inner;
 use shamir_types::types::common::new_map;
@@ -651,6 +660,11 @@ fn frozen_bytes(hex: &str) -> Vec<u8> {
 /// WAL-backed seams and reopen. The frozen row survives cold restart exactly
 /// like a row the pre-conversion writer committed.
 async fn frozen_legacy_journal(dir: &std::path::Path) -> ShamirDb {
+    frozen_journal_with(dir, FROZEN_EVENT_BIN_HEX).await
+}
+
+/// [`frozen_legacy_journal`] over the stored event bytes `event_hex`.
+async fn frozen_journal_with(dir: &std::path::Path, event_hex: &str) -> ShamirDb {
     let db = ShamirDb::init(SystemStoreConfig::Fjall(dir.join("system")))
         .await
         .unwrap();
@@ -695,7 +709,7 @@ async fn frozen_legacy_journal(dir: &std::path::Path) -> ShamirDb {
     );
     event_patch.insert(
         "event".to_string(),
-        QueryValue::Bin(frozen_bytes(FROZEN_EVENT_BIN_HEX)),
+        QueryValue::Bin(frozen_bytes(event_hex)),
     );
     wal_patch_journal_row(&db, &event_key, QueryValue::Map(event_patch)).await;
 
@@ -835,5 +849,107 @@ async fn frozen_legacy_event_refuses_wrong_route_and_trailing_bytes() {
     assert!(
         error.contains("trailing bytes after event payload"),
         "{error}"
+    );
+}
+
+/// The frozen event with schema rules and an index in their named form: field
+/// paths are names, `min`/`max` are plain numbers.
+const FROZEN_RULES_EVENT_BIN_HEX: &str = "de0010a776657273696f6e01a86576656e745f6964b031313131313131313131313131313131b164617461626173655f6964656e74697479b031313131313131313131313131313131a873657175656e636501a96d6967726174696f6e84a26964aa6c65676163792d303031a76f7264696e616c01ac646973706c61795f6e616d65ab6d6967726174696f6e2031b163616e6f6e6963616c5f76657273696f6e01a8636865636b73756ddc0020ccabccb70f70ccc3ccd9ccfdcce5ccb67235672c73ccc8461eccc556510543cc8617742c3d0a4745ccc938a46b696e64a773746172746564a4626f647982a86d6574616461746184a26964aa6c65676163792d303031a76f7264696e616c01ac646973706c61795f6e616d65ab6d6967726174696f6e2031b163616e6f6e6963616c5f76657273696f6e01aa6f7065726174696f6e739482a96f7065726174696f6eac6372656174655f7461626c65a77061796c6f616483ac6372656174655f7461626c65a76974656d735f31a47265706fa46d61696ea6736368656d619284a47061746891a3616765a474797065a3696e74a36d696e00a36d61787884a47061746891a5726174696fa474797065a3663634a36d696ecb3fe0000000000000a36d6178cb402300000000000082a96f7065726174696f6eaf6164645f736368656d615f72756c65a77061796c6f616483af6164645f736368656d615f72756c65a76974656d735f31a47265706fa46d61696ea472756c6585a47061746892a761646472657373a37a6970a474797065a3696e74a87265717569726564c3a36d696efba764656661756c740782a96f7065726174696f6eac6372656174655f696e646578a77061796c6f616487ac6372656174655f696e646578a669785f616765a57461626c65a76974656d735f31a66669656c64739191a3616765a6756e69717565c2a6736f72746564c3a47265706fa46d61696ea7696e636c7564659191a5726174696f82a96f7065726174696f6eb272656d6f76655f736368656d615f72756c65a77061796c6f616483b272656d6f76655f736368656d615f72756c65a76974656d735f31a47265706fa46d61696ea47061746891a3616765b574696d657374616d705f756e69785f6d6963726f73cf000649a4546a9800a56163746f72a653797374656dae7365727665725f76657273696f6ead302e312e302d616c7068612e31ac666f726d61745f65706f636881a56b6e6f776e07af6f7065726174696f6e5f696e646578c0b26f7065726174696f6e5f6964656e74697479c0a865766964656e6365c0b066656e63655f67656e65726174696f6e01";
+
+#[tokio::test]
+async fn frozen_legacy_schema_rules_reopen_with_their_names_and_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = frozen_journal_with(dir.path(), FROZEN_RULES_EVENT_BIN_HEX).await;
+    let identity = FROZEN_IDENTITY.parse::<DatabaseIdentity>().unwrap();
+    let history = db
+        .system_store()
+        .read_schema_migration_history(identity)
+        .await
+        .unwrap();
+    let event = &history.events[0];
+    let body = event.body.as_ref().unwrap();
+
+    let SchemaMigrationOp::CreateTable(create) = &body.operations[0] else {
+        panic!("expected create_table, got {:?}", body.operations[0]);
+    };
+    let rules = create.schema.as_deref().unwrap();
+    assert_eq!(rules[0].constraints.min, Some(NumDto::Int(0)));
+    assert_eq!(rules[0].constraints.max, Some(NumDto::Int(120)));
+    assert_eq!(rules[1].constraints.min, Some(NumDto::F64(0.5)));
+    assert_eq!(rules[1].constraints.max, Some(NumDto::F64(9.5)));
+
+    // The stored names spell the stand-in ids: the body canonicalizes like the
+    // same migration written through a real dictionary.
+    let names = [(11, "age"), (12, "ratio"), (13, "address"), (14, "zip")];
+    let fields = names.map(|(id, name)| (name, FieldId::new(id).unwrap()));
+    let dictionary = LocalFieldDictionary::from_pairs(fields).unwrap();
+    let mut pins = MigrationDictionaries::new();
+    let pairs = fields.map(|(name, id)| (id, name));
+    pins.pin("main", PinnedFieldDictionary::from_pairs(pairs).unwrap());
+    let age = ddl::field(["age"]).int().min(0).max(120);
+    let ratio = ddl::field(["ratio"]).f64_type().min_f64(0.5).max_f64(9.5);
+    let zip = ddl::field(["address", "zip"])
+        .int()
+        .required()
+        .min(-5)
+        .default(7_i64);
+    let expected = SchemaMigration::new("legacy-001", 1, "migration 1")
+        .op(ddl::create_table("items_1")
+            .schema([
+                age.build(&dictionary).unwrap(),
+                ratio.build(&dictionary).unwrap(),
+            ])
+            .build())
+        .unwrap()
+        .op(ddl::add_schema_rule("items_1")
+            .rule(zip.build(&dictionary).unwrap())
+            .build(&dictionary)
+            .unwrap())
+        .unwrap()
+        .op(ddl::create_index("ix_age", "items_1")
+            .field("age")
+            .sorted()
+            .include([vec!["ratio".to_string()]])
+            .build(&dictionary)
+            .unwrap())
+        .unwrap()
+        .op(ddl::remove_schema_rule("items_1", ["age"])
+            .build(&dictionary)
+            .unwrap())
+        .unwrap()
+        .build()
+        .unwrap();
+    let stored_names = event.named_fields.as_ref().expect("a named row");
+    assert_eq!(
+        canonical_body_checksum_with(body, stored_names).unwrap(),
+        canonical_body_checksum_with(&expected, &pins).unwrap(),
+    );
+
+    // Recovery resubmits the body with real ids: the stand-ins of the stored
+    // row must not make the two look like different migrations.
+    let checksum = event.checksum;
+    let generation = db
+        .system_store()
+        .acquire_schema_migration_fence(
+            identity,
+            1,
+            expected.metadata.clone(),
+            expected,
+            checksum,
+            true,
+            &context(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(generation, 2);
+    let recovered = db
+        .system_store()
+        .read_schema_migration_history(identity)
+        .await
+        .unwrap();
+    assert_eq!(recovered.events.len(), 2);
+    assert_eq!(
+        recovered.current_status,
+        Some(JournalEventKind::RecoveryAcquired)
     );
 }

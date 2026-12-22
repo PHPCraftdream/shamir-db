@@ -1,5 +1,8 @@
+use std::rc::Rc;
+
 use futures::StreamExt;
 use shamir_client::builder::batch::Batch;
+use shamir_client::builder::dict::Detached;
 use shamir_client::builder::doc;
 use shamir_client::builder::val::lit_u64;
 use shamir_client::builder::write::{delete, insert, update};
@@ -353,7 +356,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     let mut cursor = client.stream_cursor(
         db,
         Query::from("items")
-            .with_scope(dict.clone())
+            .with_scope(Rc::new(Detached(dict.clone())))
             .where_eq("sku", "a5-no-such-row")
             .build()
             .expect("query build"),

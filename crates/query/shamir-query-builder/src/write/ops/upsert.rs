@@ -10,7 +10,7 @@ use shamir_query_types::write::DVal;
 use shamir_query_types::write::SetOp;
 use shamir_query_types::TableRef;
 
-use crate::dict::{FieldResolver, LocalFieldDictionary};
+use crate::dict::{require_detached, Detached, FieldResolver, LocalFieldDictionary};
 use crate::write::builder_error::BuilderError;
 use crate::write::ops::doc::Doc;
 
@@ -77,10 +77,6 @@ impl Upsert {
         self
     }
 
-    /// Consume the builder and produce the wire DTO.
-    ///
-    /// Refuses if key/value were never set, a textual key could not be
-    /// resolved, or the record could not be encoded.
     /// Bind the dictionary scope used at `build` time.
     pub fn scoped(mut self, scope: Rc<dyn FieldResolver>) -> Self {
         self.scope = scope;
@@ -94,7 +90,20 @@ impl Upsert {
         self.scope.scope_tables()
     }
 
+    /// The same builder over a [`Detached`] scope, for a caller that declares
+    /// the repository itself.
+    pub(crate) fn detached(mut self) -> Self {
+        self.scope = Rc::new(Detached(Rc::clone(&self.scope)));
+        self
+    }
+
+    /// Consume the builder and produce the wire DTO.
+    ///
+    /// Refuses if key/value were never set, a textual key could not be
+    /// resolved, the record could not be encoded, or the bound scope declares
+    /// a repository (use [`crate::batch::Batch::try_upsert`]).
     pub fn build(self) -> Result<SetOp, BuilderError> {
+        require_detached(&*self.scope)?;
         let key = match self.key.ok_or(BuilderError::MissingKey)? {
             UpsertKey::Scalar(dval) => dval,
             UpsertKey::Doc(doc) => doc.build(&*self.scope)?,

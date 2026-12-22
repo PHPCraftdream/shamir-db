@@ -1,8 +1,11 @@
 //! `Client::logout`, `Client::kick_sessions`, the per-user session cap and
 //! expiry against a live server: what ends and what they leave alone.
 
+use std::rc::Rc;
+
 use futures::StreamExt;
 use shamir_client::builder::batch::Batch;
+use shamir_client::builder::dict::Detached;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::{doc, Query};
 use shamir_client::{Client, ClientError, ConnectOptions};
@@ -179,7 +182,7 @@ async fn kick_ends_transactions_cursors_and_reconnect() {
     let transaction = operator.transaction(db, "main", None).await.expect("begin");
     let (incarnation, _) = operator.repo_dictionary(db, "main").expect("dictionary");
     let query = Query::from("items")
-        .with_scope(dict)
+        .with_scope(Rc::new(Detached(dict)))
         .build()
         .expect("query build");
     let scope = ScopeTable {
@@ -337,7 +340,7 @@ async fn expiry_disconnects_a_session_and_leaves_nothing_behind() {
     let transaction = operator.transaction(db, "main", None).await.expect("begin");
     let (incarnation, _) = operator.repo_dictionary(db, "main").expect("dictionary");
     let query = Query::from("items")
-        .with_scope(dict)
+        .with_scope(Rc::new(Detached(dict)))
         .build()
         .expect("query build");
     let scope = ScopeTable {

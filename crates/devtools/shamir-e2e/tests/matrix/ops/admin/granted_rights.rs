@@ -7,7 +7,7 @@ use std::fmt::Debug;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl::{self, res};
-use shamir_client::builder::dict::FieldResolver;
+use shamir_client::builder::dict::{Detached, FieldResolver};
 use shamir_client::builder::{FilterValue, SchemaMigration};
 use shamir_client::schema_migration::{
     ApplicationMigrationSet, MigrationError, SchemaMigrationTarget,
@@ -156,12 +156,12 @@ async fn schema_rules_follow_ownership_of_their_table() {
     let add = || {
         ddl::add_schema_rule("items")
             .rule(rule.clone())
-            .build(dict.as_ref())
+            .build(&Detached(dict.as_ref()))
             .expect("add builds")
     };
     let remove = || {
         ddl::remove_schema_rule("items", ["name"])
-            .build(dict.as_ref())
+            .build(&Detached(dict.as_ref()))
             .expect("remove builds")
     };
     let clear = || ddl::set_table_schema("items").build();
@@ -386,7 +386,7 @@ async fn a_foreign_key_needs_ownership_of_the_referenced_table() {
         dict.as_ref(),
         ddl::create_index("victim_id", "victim")
             .field("id")
-            .build(dict.as_ref())
+            .build(&Detached(dict.as_ref()))
             .expect("index builds"),
     )
     .await
@@ -408,7 +408,7 @@ async fn a_foreign_key_needs_ownership_of_the_referenced_table() {
     let add = |parent: &str| {
         ddl::add_schema_rule("items")
             .rule(reference(parent))
-            .build(dict.as_ref())
+            .build(&Detached(dict.as_ref()))
             .expect("add builds")
     };
     let set_rules = |parent: &str| {

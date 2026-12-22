@@ -16,6 +16,27 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A repository dictionary can no longer be lost on the way into a batch (breaking)
+- Rust: a dictionary that declares a repository (`Client::repo_scope`,
+  `RepoDictionaryScope`) no longer yields bare wire values. `Query::build`, the
+  `Insert`, `Update`, `Upsert` and `Delete` builders, every terminal of
+  `create_index` (`hash`, `vector`, …) and the schema-rule builders refuse it
+  with `DictError::ScopeWouldBeDropped`; before, the batch lost the dictionary
+  silently and the server refused it. Register through the `Batch::try_*`
+  entries (new: `try_create_index_with` for the typed index constructors), or
+  lower through `dict::Detached` and declare the repository yourself.
+  `Batch::try_op` now declares the dictionary of an `Update`, `Upsert` or
+  `Delete`. The scopes of `execute_named` are unaffected: the client declares
+  them.
+
+### Stored migration history and convergence checks
+- A schema-migration journal row written before field ids could not be read
+  when it held a schema rule or an index: the whole history of its database was
+  unreadable. Such rows now load with their names and `min`/`max` bounds, and
+  an interrupted migration among them can be recovered.
+- The replication and seed convergence tests compare record ids, not only
+  fields.
+
 ### Client gaps: REST by name, keepalive, session places, refusal codes (breaking)
 - `close()` of the Rust, TypeScript and Node clients now ends the session, so
   its place (16 per account) is free at once. A client that reconnected, or

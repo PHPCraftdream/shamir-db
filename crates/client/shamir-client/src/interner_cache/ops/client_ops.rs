@@ -284,7 +284,8 @@ impl Client {
     /// the cache (FK1-D §4). `None` when no dictionary was delivered for
     /// the repo — the caller must dump via op 60 first (never lower against
     /// an empty scope). This is the low-level numeric path; the one-call
-    /// path is [`Client::execute_named`].
+    /// path is [`Client::execute_named`]. It declares a repository, so only
+    /// the `Batch::try_*` entries take it (a bare builder value is refused).
     pub fn repo_scope(
         &self,
         db: &str,

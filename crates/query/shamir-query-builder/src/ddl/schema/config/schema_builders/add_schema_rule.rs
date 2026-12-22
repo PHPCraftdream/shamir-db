@@ -1,4 +1,4 @@
-use crate::dict::FieldResolver;
+use crate::dict::{require_detached, FieldResolver};
 use crate::write::BuilderError;
 use shamir_query_types::admin::{AddSchemaRuleOp, FieldRuleDto};
 use shamir_query_types::batch::BatchOp;
@@ -62,8 +62,11 @@ impl AddSchemaRuleBuilder {
     ///
     /// Returns [`Err(BuilderError::MissingRule)`](BuilderError::MissingRule)
     /// if [`AddSchemaRuleBuilder::rule`] was never called, and
-    /// [`BuilderError::Dictionary`] if a textual path is unresolved.
+    /// [`BuilderError::Dictionary`] if a textual path is unresolved or `scope`
+    /// declares a repository (use
+    /// [`Batch::try_add_schema_rule`](crate::batch::Batch::try_add_schema_rule)).
     pub fn build(self, scope: &dyn FieldResolver) -> Result<BatchOp, BuilderError> {
+        require_detached(scope)?;
         let rule = match self.rule.ok_or(BuilderError::MissingRule)? {
             SchemaRule::Dto(rule) => rule,
             SchemaRule::Textual(builder) => builder.build(scope)?,

@@ -11,7 +11,7 @@ use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::query::QueryBuildError;
 use shamir_query_builder::write::BuilderError;
 use shamir_query_types::batch::BatchRequest;
-use shamir_query_types::read::{FieldId, ReadQuery, ScopeTable};
+use shamir_query_types::read::{FieldId, ReadQuery};
 
 use crate::error::ClientError;
 use crate::interner_cache::naming::{Declared, RepoNames};
@@ -63,6 +63,9 @@ struct State {
 /// Dictionary scopes of the batch being built by name, one per repository.
 /// Hand [`NameScopes::repo`] to every builder that takes a scope; see
 /// [`Client::execute_named`](crate::Client::execute_named).
+///
+/// These scopes declare no repository to the builder: the client declares
+/// every repository it lowered for, so a bare builder value is accepted.
 pub struct NameScopes {
     state: Rc<State>,
 }
@@ -143,21 +146,6 @@ impl FieldResolver for RepoScope {
         };
         id.and_then(FieldId::new)
             .ok_or_else(|| DictError::UnknownField(name.to_owned()))
-    }
-
-    fn scope_tables(&self) -> Vec<ScopeTable> {
-        let Repos::Resolve(repos) = &self.state.repos else {
-            return Vec::new();
-        };
-        repos
-            .get(&self.repo)
-            .and_then(|repo| repo.incarnation)
-            .map(|incarnation| ScopeTable {
-                repo: self.repo.clone(),
-                incarnation: incarnation.to_vec(),
-            })
-            .into_iter()
-            .collect()
     }
 
     fn declare_labels(&self, query: &ReadQuery, labels: &[Option<String>]) {

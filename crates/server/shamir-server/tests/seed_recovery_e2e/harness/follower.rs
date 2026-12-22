@@ -91,6 +91,8 @@ pub async fn read_refused_resync(home: &ShamirDb, table: &str) -> bool {
     )
 }
 
+/// Full row set of `table`, sorted by `id`, each row with its record id as
+/// `_id`, as a client reads it.
 pub async fn rows(home: &ShamirDb, table: &str) -> Vec<QueryValue> {
     let mut batch = Batch::new();
     batch.id(2);
@@ -119,7 +121,13 @@ pub async fn rows(home: &ShamirDb, table: &str) -> Vec<QueryValue> {
                 named_row(record, &names, &SlotLabels::default()).unwrap_or_else(|error| {
                     panic!("home row is not a named numeric row ({error}): {record:?}")
                 });
-            QueryValue::Map(fields)
+            let QueryRecord::Full(_, Some(id)) = record else {
+                panic!("home row carries no record id: {record:?}");
+            };
+            let mut row = new_map_wc(fields.len() + 1);
+            row.insert("_id".to_string(), QueryValue::Str(id.to_string()));
+            row.extend(fields);
+            QueryValue::Map(row)
         })
         .collect();
     wire::sort_rows(&mut rows);
