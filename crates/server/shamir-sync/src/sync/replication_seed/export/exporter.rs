@@ -191,9 +191,9 @@ async fn write_seed(request: SeedExport<'_>, artifact_id: [u8; 16]) -> Result<St
     // replica will have to pull.
     let floor = version.saturating_add(1);
     if hold_secs > 0 {
-        if SeedHold::sweep(&info, SeedHold::now_ms()).await?.len() >= SeedHold::MAX_PER_REPO {
+        if !SeedHold::room_for_export(&info, SeedHold::now_ms()).await? {
             return Err(invalid(format!(
-                "the repository already has {} journal holds; cancel one with \
+                "the repository already has {} export holds; cancel one with \
                  replication-seed-holds --release, or export with --hold-hours 0",
                 SeedHold::MAX_PER_REPO
             )));

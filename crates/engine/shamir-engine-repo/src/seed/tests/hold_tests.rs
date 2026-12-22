@@ -202,19 +202,63 @@ async fn a_hold_that_keeps_more_than_the_limit_is_given_up() {
     assert!(!own(&store, &ahead).await.unwrap().ended);
 }
 
+/// Fill the repository with follower holds, each account up to its bound.
+async fn fill_with_followers(store: &Arc<dyn Store>) {
+    for index in 0..SeedHold::MAX_PER_REPO {
+        let account = u8::try_from(index / SeedHold::MAX_PER_ACCOUNT).unwrap() + 1;
+        let replica = follower(account, &format!("f{index}"));
+        pull(store, &replica, None, 1, 50, 0).await;
+    }
+}
+
 #[tokio::test]
 async fn the_number_of_holds_is_bounded() {
     let store = store().await;
-    for index in 0..SeedHold::MAX_PER_REPO {
-        pull(&store, &follower(1, &format!("f{index}")), None, 1, 50, 0).await;
-    }
-    let extra = follower(1, "extra");
+    fill_with_followers(&store).await;
+    let extra = follower(200, "extra");
     pull(&store, &extra, None, 1, 50, 0).await;
     assert_eq!(own(&store, &extra).await, None);
     assert_eq!(
         SeedHold::sweep(&store, 0).await.unwrap().len(),
         SeedHold::MAX_PER_REPO
     );
+}
+
+#[tokio::test]
+async fn one_account_cannot_take_the_holds_of_the_others() {
+    let store = store().await;
+    for index in 0..=SeedHold::MAX_PER_ACCOUNT {
+        pull(&store, &follower(1, &format!("f{index}")), None, 1, 50, 0).await;
+    }
+    assert_eq!(
+        SeedHold::sweep(&store, 0).await.unwrap().len(),
+        SeedHold::MAX_PER_ACCOUNT
+    );
+    let other = follower(2, "f0");
+    pull(&store, &other, None, 1, 50, 0).await;
+    assert!(own(&store, &other).await.is_some());
+}
+
+#[tokio::test]
+async fn follower_holds_do_not_count_against_an_export() {
+    let store = store().await;
+    fill_with_followers(&store).await;
+    assert!(SeedHold::room_for_export(&store, 0).await.unwrap());
+    for index in 0..SeedHold::MAX_PER_REPO {
+        SeedHold::new(format!("export-{index}"), 1, 160, 0)
+            .save(&store)
+            .await
+            .unwrap();
+    }
+    assert!(!SeedHold::room_for_export(&store, 0).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_seeded_pull_that_names_no_follower_takes_no_hold() {
+    let store = store().await;
+    let export = export_hold(&store, 11, 160).await;
+    pull(&store, &follower(1, ""), Some(DIGEST), 11, 20, 1_000).await;
+    assert_eq!(SeedHold::list(&store).await.unwrap(), [export]);
 }
 
 #[tokio::test]

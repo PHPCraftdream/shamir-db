@@ -113,6 +113,12 @@ async fn prevalidate_subscriptions(
                 "a reactive delivery of admin ops requires superuser",
             )));
         }
+        if delivers_audited_ops(&op.deliver) {
+            return Some(Box::new(crate::db_handler::db_error_response(
+                "unsupported_operation",
+                "a reactive delivery may not run an audited operator action",
+            )));
+        }
         if let Err(refusal) = validate_subscribe(db, db_name, actor, op).await {
             return Some(refusal);
         }
@@ -161,6 +167,20 @@ fn delivers_admin_ops(deliver: &DeliverMode) -> bool {
     };
     BatchTreeVisitor::new(&sub.batch.queries)
         .any(|visit| visit.entry.op.is_admin() && !is_coarse_admin_gate_exempt(&visit.entry.op))
+}
+
+/// A delivery batch runs outside the request, so no audit observer sees what
+/// it does: the operations audited through that observer are refused in it.
+fn delivers_audited_ops(deliver: &DeliverMode) -> bool {
+    let DeliverMode::Batch(sub) = deliver else {
+        return false;
+    };
+    BatchTreeVisitor::new(&sub.batch.queries).any(|visit| {
+        matches!(
+            visit.entry.op,
+            BatchOp::AlterRepo(_) | BatchOp::CancelJournalHold(_)
+        )
+    })
 }
 
 fn has_subscribe_ops(queries: &TMap<OpSlot, QueryEntry>) -> bool {

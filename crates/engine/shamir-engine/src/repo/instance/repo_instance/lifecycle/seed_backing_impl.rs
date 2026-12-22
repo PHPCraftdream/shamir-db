@@ -31,8 +31,9 @@ impl RepoInstance {
         if from_version > head && SeedHold::load(&info, &follower.hold_id()).await?.is_none() {
             return Ok(());
         }
-        let gap = self.certified_gap_interval().await?;
         let _holds = self.core.durability_handle().seed_hold_mutex.lock().await;
+        // Under the lock: retention certifies a gap while holding it.
+        let gap = self.certified_gap_interval().await?;
         let pull = HoldPull {
             follower,
             seed_digest,

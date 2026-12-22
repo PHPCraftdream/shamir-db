@@ -75,7 +75,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   export's hold stays until it expires.
 - A hold is extended only while its follower advances, may keep at most four
   times `wal_retention_max_bytes` of WAL (past that it is given up: log line
-  and `shamir_journal_holds_given_up_total`), and a repository keeps at most 64.
+  and `shamir_journal_holds_given_up_total`). A repository keeps at most 64
+  export holds and 64 follower holds, at most 8 per account; follower holds
+  never count against an export, and a pull that names no follower takes none.
+- A reactive delivery batch of a subscription may no longer carry `alter_repo`
+  or `cancel_journal_hold`: both are audited, and a delivery is not.
 - `list_journal_holds` / `cancel_journal_hold` on a running server (superuser):
   Rust, TypeScript, Node and the shell (`holds list` / `holds cancel`).
   Cancellations, online and by `replication-seed-holds --release`, are written

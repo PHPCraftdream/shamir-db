@@ -7,12 +7,12 @@
 //! above its floor.
 //!
 //! An export leaves one hold, named by the manifest digest, for followers not
-//! seen yet; pulls never change it. Each follower gets its own hold with its
-//! first pull: from the export's hold, or, starting from version 0, on its
-//! own. A follower's hold is extended only while its position advances and is
-//! removed when it reaches the head. Holds are durable (the source restarts
-//! between export and catch-up), expire on their own, and are given up when
-//! they keep more WAL than the byte limit.
+//! seen yet; pulls never change it. Each follower that names itself gets its
+//! own hold with its first pull: from the export's hold, or, starting from
+//! version 0, on its own. A follower's hold is extended only while its
+//! position advances and is removed when it reaches the head. Holds are
+//! durable (the source restarts between export and catch-up), expire on their
+//! own, and are given up when they keep more WAL than the byte limit.
 //!
 //! Callers serialise writers: online through the repository's hold mutex,
 //! offline through the maintenance lock.
@@ -55,9 +55,12 @@ pub struct SeedHold {
 impl SeedHold {
     pub const DEFAULT_HOURS: u32 = 72;
     pub const MAX_HOURS: u32 = 720;
-    /// Holds in force per repository. At the bound an export fails and a new
-    /// follower pulls without a hold.
+    /// Holds in force per repository, counted separately for exports and for
+    /// followers. At its bound an export fails and a new follower pulls without
+    /// a hold.
     pub const MAX_PER_REPO: usize = 64;
+    /// Follower holds in force for one account.
+    pub const MAX_PER_ACCOUNT: usize = 8;
     /// A hold may keep this many times `wal_retention_max_bytes` of WAL.
     pub const KEPT_BYTES_PER_CAP: u64 = 4;
 
@@ -194,6 +197,13 @@ impl SeedHold {
         Ok(Some(hold))
     }
 
+    /// Whether an export may add its hold; followers' holds do not count.
+    pub async fn room_for_export(store: &Arc<dyn Store>, now_ms: u64) -> DbResult<bool> {
+        let holds = Self::sweep(store, now_ms).await?;
+        let exports = holds.iter().filter(|hold| hold.follower.is_none());
+        Ok(exports.count() < Self::MAX_PER_REPO)
+    }
+
     /// Apply one pull to the follower's own hold. No other hold changes.
     pub async fn track(store: &Arc<dyn Store>, pull: &HoldPull<'_>) -> DbResult<()> {
         let now_ms = pull.now_ms;
@@ -242,7 +252,8 @@ impl SeedHold {
         let gone = pull
             .gap_through
             .is_some_and(|through| through >= pull.from_version);
-        if pull.from_version > pull.head || gone {
+        // An ad-hoc pull names no follower, so there is nobody to hold for.
+        if pull.follower.follower_id.is_empty() || pull.from_version > pull.head || gone {
             return Ok(());
         }
         let exported = match pull.seed_digest {
@@ -255,16 +266,22 @@ impl SeedHold {
         };
         let ttl_secs = match exported {
             Some(hold) => hold.ttl_secs,
-            // From version 0, without a seed; an ad-hoc pull names no follower.
-            None if pull.from_version <= 1 && !pull.follower.follower_id.is_empty() => {
-                u64::from(Self::DEFAULT_HOURS) * 3600
-            }
+            // From version 0, without a seed.
+            None if pull.from_version <= 1 => u64::from(Self::DEFAULT_HOURS) * 3600,
             None => return Ok(()),
         };
-        if Self::sweep(store, pull.now_ms).await?.len() >= Self::MAX_PER_REPO {
+        let (mut followers, mut own) = (0, 0);
+        for hold in Self::sweep(store, pull.now_ms).await? {
+            if let Some(follower) = hold.follower {
+                followers += 1;
+                own += usize::from(follower.user_id == pull.follower.user_id);
+            }
+        }
+        if own >= Self::MAX_PER_ACCOUNT || followers >= Self::MAX_PER_REPO {
             log::warn!(
-                "journal hold {id} refused: the repository already has {} holds; \
-                 cancel one to hold the journal for this follower",
+                "journal hold {id} refused: {own} follower holds for this account (at most {}), \
+                 {followers} in the repository (at most {}); cancel one to make room",
+                Self::MAX_PER_ACCOUNT,
                 Self::MAX_PER_REPO
             );
             return Ok(());

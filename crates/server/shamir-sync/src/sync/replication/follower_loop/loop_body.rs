@@ -322,6 +322,10 @@ pub(super) async fn run_follower_loop_internal(
     let mut consecutive_failures: usize = 0;
     let mut prev_bookmark: Option<u64> = None;
     let mut stall_reported = false;
+    // Names this follower's journal hold on the leader: the local repository's
+    // lineage, which survives restarts. Read once per run, because reading it
+    // takes write admission and flushes.
+    let mut follower_id: Option<String> = None;
 
     loop {
         // Cancellation check — cheap and race-free (CancellationToken).
@@ -451,15 +455,15 @@ pub(super) async fn run_follower_loop_internal(
         // dropping the request is safe and the next start pulls again from the
         // durable bookmark.
         let pull = async {
-            // Names this follower's journal hold on the leader: the local
-            // repository's lineage survives restarts.
-            let follower_id = repo_instance
-                .repo_identity()
-                .await
-                .map(|identity| hex::encode(identity.lineage_id))
-                .unwrap_or_default();
+            if follower_id.is_none() {
+                follower_id = repo_instance
+                    .repo_identity()
+                    .await
+                    .ok()
+                    .map(|identity| hex::encode(identity.lineage_id));
+            }
             let claim = PullClaim {
-                follower_id: &follower_id,
+                follower_id: follower_id.as_deref().unwrap_or_default(),
                 node_id: &node_id,
                 seed_hold: seed_receipt
                     .as_ref()
