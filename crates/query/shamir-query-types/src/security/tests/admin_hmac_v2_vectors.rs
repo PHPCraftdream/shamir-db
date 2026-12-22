@@ -535,8 +535,8 @@ fn named_surface_refused_numeric_execute_decodes_to_the_signed_canonical() {
 
     // Typed requests serialize numerically now: the named stimulus is written
     // by hand.
-    let named = rmp_serde::to_vec_named(&BTreeMap::from([("op", "execute")]))
-        .expect("named body stimulus");
+    let named =
+        rmp_serde::to_vec_named(&BTreeMap::from([("op", "execute")])).expect("named body stimulus");
     assert!(
         matches!(
             decode_db_request(&named),
