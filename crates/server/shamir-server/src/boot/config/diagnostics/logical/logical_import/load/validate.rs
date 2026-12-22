@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use shamir_db::access::{Actor, ResourceMeta};
 use shamir_db::engine::db_instance::logical_export::{LogicalExport, MaintenanceGate};
 use shamir_db::{DbError, ShamirDb};
+use shamir_query_types::admin::Retention;
 use shamir_sync::replication_seed::{
     encode_canonical, from_query_value, DumpReader, LogicalValue, PortableItem,
 };
@@ -89,6 +90,7 @@ struct Expected {
 struct TableExpectation {
     enable_indexes: bool,
     ttl_ms: Option<u64>,
+    retention: Option<Retention>,
     meta: ResourceMeta,
 }
 
@@ -116,6 +118,7 @@ impl Expected {
                     TableExpectation {
                         enable_indexes: item.enable_indexes,
                         ttl_ms: item.buffer_ttl_ms,
+                        retention: item.retention.clone(),
                         meta: meta(&item.owner, item.mode),
                     },
                 )
@@ -235,6 +238,11 @@ async fn check_definitions(
                         if buffer.as_ref().and_then(|b| b.ttl_ms) != item.ttl_ms {
                             return Err(mismatch(format!(
                                 "table '{key}' buffer TTL does not match the artifact"
+                            )));
+                        }
+                        if view.retention().await? != item.retention {
+                            return Err(mismatch(format!(
+                                "table '{key}' history retention does not match the artifact"
                             )));
                         }
                         seen_tables.insert(key);

@@ -185,6 +185,11 @@ impl Inventory {
         }
         let key = format!("{}/{}", table.repository, table.name);
         check_mode(&key, table.mode)?;
+        if let Some(retention) = &table.retention {
+            retention
+                .validate()
+                .map_err(|e| refuse(format!("table '{key}': {e}")))?;
+        }
         if self.tables.insert(key.clone(), table).is_some() {
             return Err(refuse("duplicate table in artifact"));
         }

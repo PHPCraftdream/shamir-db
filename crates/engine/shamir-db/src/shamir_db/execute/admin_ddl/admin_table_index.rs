@@ -76,6 +76,11 @@ impl ShamirAdminExecutor {
                 ));
             }
         }
+        // Refused before the table exists: a table left behind by a refused
+        // create would keep no history.
+        if let Some(ref dto) = op.retention {
+            dto.validate().map_err(err)?;
+        }
         // Route through ShamirDb so the table is persisted to the
         // catalogue and survives a restart (I.2).
         self.shamir
@@ -92,7 +97,6 @@ impl ShamirAdminExecutor {
 
         // T3: apply per-table history retention at creation time.
         if let Some(ref dto) = op.retention {
-            dto.validate().map_err(err)?;
             apply_table_retention(
                 &self.shamir,
                 &self.db_name,

@@ -545,6 +545,7 @@ pub(crate) async fn write_live_export(ctx: LiveExport<'_>) -> Result<DumpReport>
                             schema: LogicalValue::Null,
                             schema_validator: None,
                             buffer_ttl_ms: buffer.and_then(|b| b.ttl_ms),
+                            retention: view.retention().await?,
                             owner,
                             group,
                             mode,

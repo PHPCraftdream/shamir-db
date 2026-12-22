@@ -133,7 +133,8 @@ export function migrationStatus(
 }
 
 /**
- * Change a live table's history-retention policy (HMAC-gated).
+ * Change a live table's history-retention policy (HMAC-gated). The server
+ * stores it with the table; a replication follower keeps its own.
  * canonical v2 encodes the complete operation DTO.
  */
 export function setRetention(

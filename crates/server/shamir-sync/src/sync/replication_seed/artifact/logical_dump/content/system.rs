@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use shamir_query_types::admin::Retention;
 
 use super::values::LogicalValue;
 
@@ -57,7 +58,8 @@ pub enum Durability {
     Relaxed,
 }
 
-/// Table configuration includes its buffer TTL verbatim and no buffer cache.
+/// Table configuration includes its buffer TTL and history retention verbatim
+/// and no buffer cache.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableItem {
@@ -68,6 +70,10 @@ pub struct TableItem {
     pub schema: LogicalValue,
     pub schema_validator: Option<String>,
     pub buffer_ttl_ms: Option<u64>,
+    /// Absent when the table has no stored policy, so such artifacts keep the
+    /// earlier bytes; older importers refuse an artifact that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention>,
     pub owner: Option<String>,
     pub group: Option<String>,
     pub mode: u16,

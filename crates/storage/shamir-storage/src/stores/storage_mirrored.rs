@@ -67,7 +67,7 @@ use std::sync::Arc;
 /// truncation included) rather than comparing strings directly.
 const ALLOWLIST: &[&str] = &[
     // MetaKey::BaseIndexIndexes / BaseIndexIndexesUnique / SortedIndexes /
-    // Validators / Internals / BufferConfig / Tables / Wal / Migrations
+    // Validators / Internals / BufferConfig / Retention / Tables / Wal / Migrations
     // / Indexes — static, hand-authored or admin-driven table
     // configuration. None of these are derived from row data, so they
     // are safe (and desirable) to survive a restart of a hybrid table.
@@ -78,6 +78,7 @@ const ALLOWLIST: &[&str] = &[
     // "_m.val" (`MetaKey::Validators`) is static table configuration;
     // binding metadata must remain available for existing-only reads.
     "_m.val",
+    "_m.ret",       // MetaKey::Retention — the table's history policy
     "buffer_confi", // MetaKey::BufferConfig, truncated from "buffer_config"
     "internals",
     "_m.tbl",

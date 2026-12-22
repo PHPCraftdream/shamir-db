@@ -186,6 +186,13 @@ impl ShamirAdminExecutor {
                 .replicate_index2_descriptors_from_admitted(&src_table, &dst_permit)
                 .await?;
 
+            // Step 3: the destination keeps the source's history retention.
+            if let Some(policy) = src_table.retention_config().await? {
+                dst_table
+                    .set_retention_admitted(policy, &dst_permit)
+                    .await?;
+            }
+
             // S5c-X: the shadow log, raw data-store handles, MVCC log seam
             // and source migration freeze are assembled engine-side by the
             // admitted coordinator factory (the facade only supplies state,

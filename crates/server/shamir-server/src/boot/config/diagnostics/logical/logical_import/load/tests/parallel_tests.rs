@@ -371,6 +371,7 @@ fn write_records(
                             schema: LogicalValue::Null,
                             schema_validator: None,
                             buffer_ttl_ms: None,
+                            retention: None,
                             owner: None,
                             group: None,
                             mode: 0o600,

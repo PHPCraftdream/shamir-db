@@ -52,12 +52,13 @@ pub async fn load(info_store: &Arc<dyn Store>) -> DbResult<Option<MemBufferConfi
 /// Write a buffer config to the info_store. Does NOT itself apply
 /// the config to any live store — the caller (TableManager) is
 /// responsible for invoking `Store::apply_buffer_config` on data
-/// and info stores if hot-reload is desired.
+/// and info stores if hot-reload is desired. Flushes: an acknowledged DDL
+/// change must not be lost with the write buffer.
 pub async fn save(info_store: &Arc<dyn Store>, cfg: &MemBufferConfig) -> DbResult<()> {
     let envelope = MetaEnvelope::new(cfg.clone());
     let bytes = envelope.encode().map_err(convert)?;
     info_store
         .set(buffer_config_key(), Bytes::from(bytes))
         .await?;
-    Ok(())
+    info_store.flush().await
 }

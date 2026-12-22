@@ -1293,6 +1293,12 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   "expired" records: an evicted entry is written to the durable backend,
   never dropped.
 
+- **History retention is per node and needs a durable repository.** A
+  replication follower (seeded or not) does not take the leader's
+  `set_retention` policy. An `in_memory` repository loses it on restart, like
+  its other table metadata. Releases that kept the policy in memory only wrote
+  nothing to disk: set it again after upgrading.
+
 ## 9. Backup / Restore durability
 
 - **fsync is applied to copied files, the manifest, each rename's

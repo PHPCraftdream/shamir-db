@@ -142,6 +142,11 @@ and checked bookmark-plus-one are required. Refusal leaves the subscription
 unchanged and returns a distinct `seed_*` code. Dropping/recreating a subscription
 does not remove the repository receipt or bypass these checks.
 
+History retention is a per-node storage setting: neither the seed image nor the
+change stream carries the leader's `set_retention` policy. A seeded table starts
+as current-only; set the policy on the follower, again after every new seed
+install, and before relying on the follower as a replacement for the leader.
+
 The follower fences Hello and every Pull's identity/schema metadata **before
 payload decoding or apply**. Missing identity, a new lineage/history epoch, or
 schema divergence is a terminal typed reason, persisted for status. DDL is not
