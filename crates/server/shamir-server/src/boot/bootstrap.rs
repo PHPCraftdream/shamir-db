@@ -115,7 +115,9 @@ pub fn ensure_superuser(
     policy: BootstrapPolicy<'_>,
     kdf: &KdfParams,
 ) -> Result<BootstrapOutcome, BootstrapError> {
-    if dir.lookup_by_name(name).is_some() {
+    // Existence, not password login: an account that is quarantined or uses
+    // keys only is hidden from `lookup_by_name`.
+    if dir.user_id(name).is_some() {
         return Ok(BootstrapOutcome::AlreadyExists);
     }
 

@@ -24,6 +24,28 @@ fn fast_kdf() -> KdfParams {
     }
 }
 
+/// A restored server boots with its admin still quarantined.
+#[test]
+fn quarantined_admin_still_counts_as_existing() {
+    let dir = TempDir::new().unwrap();
+    let user_dir = FjallUserDirectory::open(dir.path().join("users.redb")).unwrap();
+    let ensure = || {
+        ensure_superuser(
+            &user_dir,
+            dir.path(),
+            DEFAULT_BOOTSTRAP_NAME,
+            BootstrapPolicy::Password(b"hunter2"),
+            &fast_kdf(),
+        )
+    };
+    ensure().expect("create");
+    user_dir
+        .quarantine_all_credentials("restore", 1)
+        .expect("quarantine");
+    assert!(user_dir.lookup_by_name(DEFAULT_BOOTSTRAP_NAME).is_none());
+    assert!(matches!(ensure(), Ok(BootstrapOutcome::AlreadyExists)));
+}
+
 #[test]
 fn creates_then_idempotent() {
     let dir = TempDir::new().unwrap();
