@@ -133,3 +133,39 @@ describe('a word another writer registered', () => {
     expect(cache.fieldMap('app', 'main')?.getId('age')).toBe(1n);
   });
 });
+
+describe('a transaction aborted for its dictionary', () => {
+  it('is sent once more with the live one', async () => {
+    const cache = cacheWith(['a']);
+    const sent: [string, number][][] = [];
+    await new NumericSession(cache, serverAt(9, ['a'])).send(all, async (r) => {
+      sent.push(scopesOf(r, cache));
+      const transaction = { status: 'aborted', reason: 'dictionary_mismatch' };
+      return { kind: 'batch', response: { results: {}, ...(sent.length === 1 ? { transaction } : {}) } };
+    });
+    expect(sent).toEqual([[['main', 7]], [['main', 9]]]);
+  });
+});
+
+describe('the field paths of a refused write', () => {
+  const refusal = () => new ShamirDbError('validation', 'refused', [{ code: 'too_long', repo: 0, path: [1n] }]);
+
+  it('are named by the declared dictionary', async () => {
+    const session = new NumericSession(cacheWith(['a']), fakeServer(['a']));
+    const refused = session.send(all, async () => {
+      throw refusal();
+    });
+    await expect(refused).rejects.toMatchObject({ faults: [{ fields: ['a'] }] });
+  });
+
+  it('stay ids once another dictionary is cached', async () => {
+    const cache = cacheWith(['a']);
+    const error = refusal();
+    const refused = new NumericSession(cache, serverAt(9, ['b'])).send(all, async () => {
+      cache.applySnapshots([{ ...snapshot(['b']), incarnation: other }]);
+      throw error;
+    });
+    await expect(refused).rejects.toBe(error);
+    expect(error.faults[0]!.fields).toBeUndefined();
+  });
+});

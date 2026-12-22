@@ -12,6 +12,7 @@
 
 import { encode as rawEncode, decode as rawDecode } from '@msgpack/msgpack';
 import { isMigrationFloat } from '../builders/admin/schema-migration/model/float.js';
+import { LoginRefusedError } from '../support/errors.js';
 import type { Socket } from '../support/platform.js';
 
 /** Largest integer that `useBigInt64` still encodes as a msgpack int (uint32). */
@@ -289,6 +290,16 @@ export class WsFramer {
     this.closeErr = err;
     while (this.waiters.length > 0) {
       this.waiters.shift()!.reject(err);
+    }
+  }
+
+  /** The next login reply; a clean close there is the server refusing it. */
+  async recvLoginReply(stage: string): Promise<Uint8Array> {
+    try {
+      return await this.recv();
+    } catch (error) {
+      if (error instanceof CleanReceiveCloseError) throw new LoginRefusedError(stage);
+      throw error;
     }
   }
 

@@ -110,9 +110,22 @@ async fn logout_ends_the_family_and_leaves_the_other_sessions() {
     assert!(second.ping().await.is_err());
     refuses_reconnect(&matrix, &second).await;
 
-    // `close` drops only the socket: the family is still there to be ended.
-    session(&matrix, OPERATOR).await.close().await;
+    // `disconnect` drops only the socket: the family is still there to be
+    // ended. `close` ends it, so its place is free at once.
+    session(&matrix, OPERATOR).await.disconnect().await;
     assert_eq!(admin.kick_sessions(OPERATOR, None).await.expect("kick"), 1);
+    session(&matrix, OPERATOR).await.close().await;
+    assert_eq!(admin.kick_sessions(OPERATOR, None).await.expect("kick"), 0);
+    // A client that handed its session on leaves it to the successor.
+    let first = session(&matrix, OPERATOR).await;
+    let resumed = first
+        .reconnect(reconnect_options(matrix.tcp))
+        .await
+        .expect("reconnect");
+    first.close().await;
+    resumed.ping().await.expect("the successor serves");
+    resumed.close().await;
+    assert_eq!(admin.kick_sessions(OPERATOR, None).await.expect("kick"), 0);
 
     second.close().await;
     admin.close().await;

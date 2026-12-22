@@ -462,18 +462,24 @@ async fn absurd_kdf_budget_is_typed_handshake_refusal() {
 }
 
 #[tokio::test]
-async fn silent_close_after_proof_is_typed_transport_and_leaves_no_session() {
+async fn silent_close_after_proof_is_a_typed_refusal_and_leaves_no_session() {
     let (result, issued) = exchange(ChallengeTweak::None, Finish::CloseAfterProof).await;
     let err = match result {
         Err(err) => err,
         Ok(_) => panic!("a silently closed handshake must refuse"),
     };
+    let text = err.to_string();
     match err {
-        ClientError::Transport { context, .. } => {
-            assert_eq!(context, "read auth_ok", "exact wire phase");
+        ClientError::Handshake { context, .. } => {
+            assert!(
+                context.starts_with("login refused after the proof"),
+                "exact wire phase: {context}"
+            );
         }
-        other => panic!("expected Transport at read auth_ok, got {other}"),
+        other => panic!("expected a refused login, got {other}"),
     }
+    assert!(text.contains("16 sessions per account"), "{text}");
+    assert!(!text.contains("handshake version"), "{text}");
     assert!(
         issued.recv_timeout(Duration::from_secs(1)).is_err(),
         "a refused handshake must never issue a session"

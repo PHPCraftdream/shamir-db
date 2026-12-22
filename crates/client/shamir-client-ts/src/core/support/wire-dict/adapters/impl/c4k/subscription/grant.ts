@@ -19,7 +19,7 @@
  */
 
 import { WireStrictError } from '../../../../primitives/errors.js';
-import { MAX_WIRE_FAULT_CODE } from '../../../../primitives/fault-codes.js';
+import { MAX_WIRE_FAULT_CODE, namesAnOperation } from '../../../../primitives/fault-codes.js';
 import { MAX_SKIP_DEPTH, StrictReader } from '../../../../primitives/reader.js';
 import { WireWriter } from '../../../../primitives/writer.js';
 import { normalizeU64, type SubId } from './ids.js';
@@ -150,8 +150,9 @@ export function readWireFault(reader: StrictReader, depth: number): GrantWireFau
   if (faultCode === 13 && (!hasTrace || !hasColumn)) {
     throw decodeError('ambiguous output requires op trace and column');
   }
-  if (faultCode !== 13 && (hasTrace || hasColumn)) {
-    throw decodeError('op trace and column are only valid for ambiguous output');
+  if (faultCode !== 13 && hasColumn) throw decodeError('column is only valid for ambiguous output');
+  if (!namesAnOperation(faultCode) && hasTrace) {
+    throw decodeError('op trace is only valid where the fault names an operation');
   }
   if (faultCode === 13 && seen.has(3)) throw decodeError('ambiguous output has no field path');
   return {
@@ -194,8 +195,11 @@ export function writeWireFault(writer: WireWriter, fault: GrantWireFault, depth:
   if (fault.code === 13 && (fault.opTrace === undefined || fault.column === undefined)) {
     throw new TypeError('ambiguous output requires op trace and column');
   }
-  if (fault.code !== 13 && (fault.opTrace !== undefined || fault.column !== undefined)) {
-    throw new TypeError('op trace and column are only valid for ambiguous output');
+  if (fault.code !== 13 && fault.column !== undefined) {
+    throw new TypeError('column is only valid for ambiguous output');
+  }
+  if (!namesAnOperation(fault.code) && fault.opTrace !== undefined) {
+    throw new TypeError('op trace is only valid where the fault names an operation');
   }
   if (fault.code === 13 && fault.path !== undefined) {
     throw new TypeError('ambiguous output has no field path');

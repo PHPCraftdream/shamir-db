@@ -310,6 +310,8 @@ export async function openFakeSessionClient(opts: FakeClientOptions = {}): Promi
   const client = transport === 'ipc'
     ? await ShamirClient.reconnectLocal(platform, { ...common, addr: '\\\\.\\pipe\\shamir-test' })
     : await ShamirClient.reconnect(platform, { ...common, host: 'shamir.test', port: 443 });
+  // Kept for a resume, so `close` only closes: this peer answers no logout.
+  client.reconnectState();
 
   const verifier = holder.kind === 1
     ? { kind: 1 as const, publicKey: (holder as unknown as { publicKey: Uint8Array }).publicKey }

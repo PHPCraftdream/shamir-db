@@ -51,7 +51,7 @@ fn member_ten_and_fault_maps_refuse_invalid_forms() {
         &[0x82, 0x00, 0x0a, 0x00, 0x00, 0x06][..],
         &[0x81, 0x00, 0x0a, 0x00][..],
         // first unassigned fault code (FK1 §15 pins the closed namespace)
-        &[0x81, 0x00, 98][..],
+        &[0x81, 0x00, 111][..],
         &[0x82, 0x00, 0x0a, 0x0a, 0x90][..],
     ] {
         assert!(wire_decode::<WireFault>(bytes).is_err(), "{bytes:02x?}");
@@ -333,6 +333,43 @@ fn every_code_round_trips_number_label_and_serde() {
             "unique_requires_index",
             WireFaultCode::UniqueRequiresIndex,
         ),
+        (98, "rename_index_failed", WireFaultCode::RenameIndexFailed),
+        (
+            99,
+            "cross_family_collision",
+            WireFaultCode::CrossFamilyCollision,
+        ),
+        (
+            100,
+            "repository_replaced",
+            WireFaultCode::RepositoryReplaced,
+        ),
+        (
+            101,
+            "gateway_op_disallowed",
+            WireFaultCode::GatewayOpDisallowed,
+        ),
+        (102, "invalid_username", WireFaultCode::InvalidUsername),
+        (103, "tx_already_open", WireFaultCode::TxAlreadyOpen),
+        (104, "tx_wrong_db", WireFaultCode::TxWrongDb),
+        (105, "tx_wrong_repo", WireFaultCode::TxWrongRepo),
+        (106, "unknown_repo_scope", WireFaultCode::UnknownRepoScope),
+        (
+            107,
+            "buffer_config_no_effect",
+            WireFaultCode::BufferConfigNoEffect,
+        ),
+        (108, "cursor_id_conflict", WireFaultCode::CursorIdConflict),
+        (
+            109,
+            "unsupported_query_version",
+            WireFaultCode::UnsupportedQueryVersion,
+        ),
+        (
+            110,
+            "transaction_aborted",
+            WireFaultCode::TransactionAborted,
+        ),
     ];
     for &(n, label, code) in TABLE {
         assert_eq!(code as u64, n, "code {label}");
@@ -353,7 +390,7 @@ fn every_code_round_trips_number_label_and_serde() {
         assert_eq!(bytes, expected, "encoding {label}");
         assert_eq!(wire_decode::<WireFault>(&bytes).unwrap(), fault);
     }
-    assert_eq!(WireFaultCode::from_number(98), None);
-    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 98]).is_err());
+    assert_eq!(WireFaultCode::from_number(111), None);
+    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 111]).is_err());
     assert_eq!(WireFaultCode::all().count(), TABLE.len());
 }

@@ -146,7 +146,7 @@ describe('subscription grant union (tags 9/10)', () => {
     expect(encodeGrant(value)).toEqual(hex(GRANT_ACTIVE_HEX));
   });
 
-  it('accepts fault codes 34..=97 in a grant refusal and refuses 98', () => {
+  it('accepts fault codes 34..=110 in a grant refusal and refuses 111', () => {
     const cases: readonly (readonly [number, string])[] = [
       [34, '22'], [35, '23'], [36, '24'], [37, '25'], [38, '26'], [39, '27'],
       [40, '28'], [41, '29'], [42, '2a'], [43, '2b'], [44, '2c'], [45, '2d'],
@@ -159,6 +159,9 @@ describe('subscription grant union (tags 9/10)', () => {
       [82, '52'], [83, '53'], [84, '54'], [85, '55'],
       [86, '56'], [87, '57'], [88, '58'], [89, '59'], [90, '5a'], [91, '5b'],
       [92, '5c'], [93, '5d'], [94, '5e'], [95, '5f'], [96, '60'], [97, '61'],
+      [98, '62'], [99, '63'], [100, '64'], [101, '65'], [102, '66'], [103, '67'],
+      [104, '68'], [105, '69'], [106, '6a'], [107, '6b'], [108, '6c'], [109, '6d'],
+      [110, '6e'],
     ];
     for (const [code, byte] of cases) {
       const frame = hex(`81098300c30101038100${byte}`);
@@ -167,17 +170,17 @@ describe('subscription grant union (tags 9/10)', () => {
       expect(value.grant.error).toEqual({ code });
       expect(encodeGrant(value)).toEqual(frame);
     }
-    expect(() => decodeGrant(hex('81098300c3010103810062'))).toThrow(); // code 98 out of range
+    expect(() => decodeGrant(hex('81098300c301010381006f'))).toThrow(); // code 111 out of range
   });
 
-  it('writeWireFault/readWireFault cover fault code 97 and refuse 98', () => {
+  it('writeWireFault/readWireFault cover fault code 110 and refuse 111', () => {
     const writer = new WireWriter();
-    writeWireFault(writer, { code: 97 }, 0);
+    writeWireFault(writer, { code: 110 }, 0);
     const bytes = writer.finish();
-    expect(Array.from(bytes).map((byte) => byte.toString(16).padStart(2, '0')).join('')).toBe('810061');
-    expect(() => writeWireFault(new WireWriter(), { code: 98 }, 0)).toThrow(TypeError);
+    expect(Array.from(bytes).map((byte) => byte.toString(16).padStart(2, '0')).join('')).toBe('81006e');
+    expect(() => writeWireFault(new WireWriter(), { code: 111 }, 0)).toThrow(TypeError);
     const reader = new StrictReader(bytes);
-    expect(readWireFault(reader, 0)).toEqual({ code: 97 });
+    expect(readWireFault(reader, 0)).toEqual({ code: 110 });
     reader.finish();
   });
 });

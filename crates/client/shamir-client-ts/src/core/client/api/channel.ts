@@ -98,6 +98,8 @@ export class RequestChannel {
    * once, whatever `requestTimeoutMs` says.
    */
   private terminalError: Error | undefined;
+  /** Set once the socket is closed or lost. */
+  private closed = false;
   /** Dictionary learning and reply naming around every request. */
   private readonly numeric: NumericSession;
 
@@ -119,7 +121,18 @@ export class RequestChannel {
 
   /** Close the socket; pending requests reject as the close arrives. */
   close(): Promise<void> {
+    this.closed = true;
     return this.framer.close();
+  }
+
+  /** `true` once no further request can leave. */
+  get isClosed(): boolean {
+    return this.closed || this.terminalError !== undefined;
+  }
+
+  /** How many request frames were started; unchanged while the channel is quiet. */
+  get requestsSent(): number {
+    return this.nextRequestId;
   }
 
   /** Make the channel unusable (first cause wins) and close the socket. */
@@ -268,6 +281,7 @@ export class RequestChannel {
       try {
         frameBytes = await this.framer.recv();
       } catch (err) {
+        this.closed = true;
         this.rejectAll((slot) => new ConnectionLostError(err, lostWrite(slot)));
         return;
       }

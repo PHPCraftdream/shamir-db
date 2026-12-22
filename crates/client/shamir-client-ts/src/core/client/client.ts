@@ -119,6 +119,11 @@ import type {
 export type { TxOpened, ScramUserCreated, SuperuserSet, ReplicatorSet, LogoutOptions } from './api/internals.js';
 export type { CallOptions } from './api/channel.js';
 
+/** Quiet time before a ping; twice this is within the server's idle limits. */
+const DEFAULT_KEEPALIVE_MS = 180_000;
+/** How long `close` waits for the server to end the session. */
+const CLOSE_LOGOUT_MS = 5_000;
+
 /** The auth-key builders refuse unknown options: `signal` belongs to the call. */
 function withoutSignal<T extends CallOptions>(options: T | undefined): T | undefined {
   if (typeof options !== 'object' || options === null || !('signal' in options)) return options;
@@ -166,6 +171,9 @@ export class ShamirClient {
   private readonly _trustedPin: Uint8Array;
   private readonly _rotationInProgress: RotationInProgress | undefined;
   private readonly _kdfUpgradeRequired: boolean;
+  /** Whether `close` ends the session: not once what a reconnect needs was taken. */
+  private _endsOnClose = true;
+  private _keepalive: ReturnType<typeof setInterval> | undefined;
 
   /**
    * Optional hook called for decoded response/error frames that carry
@@ -208,6 +216,7 @@ export class ShamirClient {
       (db, batch) => this.execute(db, batch),
       (frame) => this.onUnroutedFrame?.(frame),
     );
+    this.setKeepalive(DEFAULT_KEEPALIVE_MS);
   }
 
   /** Open a WS connection, run SCRAM, and return an authenticated client. */
@@ -293,11 +302,13 @@ export class ShamirClient {
    * or rejected reconnect never silently falls back to primary login.
    */
   sessionHandle(): SessionHandle {
+    this._endsOnClose = false;
     return this._handle;
   }
 
   /** In-memory holder signer for `reconnect`; redacted debug output. */
   holderSigner(): HolderSigner {
+    this._endsOnClose = false;
     return this._holder;
   }
 
@@ -306,6 +317,7 @@ export class ShamirClient {
    * handle, holder signer, server pin and identity. Never persist or log it.
    */
   reconnectState(): ReconnectState {
+    this._endsOnClose = false;
     return { handle: this._handle, holder: this._holder, trustedPin: this._trustedPin, internalIdentity: this._internalIdentity, normalizedUser: this._normalizedUser };
   }
 
@@ -767,9 +779,11 @@ export class ShamirClient {
    * erased even when the request fails. Enrolled login keys are untouched.
    */
   async logout(options: LogoutOptions & CallOptions = {}): Promise<number> {
+    this._endsOnClose = false;
     try {
       return await logoutSession(options, this.sender(options));
     } finally {
+      this.setKeepalive(null);
       this.channel.fail(new LoggedOutError());
       for (const secret of [this._internalIdentity, this._generationNonce, this._connectionNonce]) secret.fill(0);
       this._handle.destroy();
@@ -782,8 +796,54 @@ export class ShamirClient {
     return kickSessions(user, session, this.sender(options), (canonical) => this.hmacTagHex(canonical));
   }
 
-  /** Close the WS (normal closure). Idempotent. The session stays reconnectable; see {@link logout}. */
+  /**
+   * How long the connection may send nothing before the client pings by itself
+   * (milliseconds), so that a session which only holds subscriptions is not
+   * dropped as idle; `null` or `0` switches it off. On by default, at three
+   * minutes. The timer never keeps a Node process running.
+   */
+  setKeepalive(quietMs: number | null): void {
+    if (this._keepalive !== undefined) clearInterval(this._keepalive);
+    this._keepalive = undefined;
+    if (quietMs === null || quietMs <= 0) return;
+    let seen = this.channel.requestsSent;
+    this._keepalive = setInterval(() => {
+      if (this.channel.isClosed) {
+        this.setKeepalive(null);
+        return;
+      }
+      // A lost ping is not an error of anyone's call.
+      if (this.channel.requestsSent === seen) void this.channel.send({ op: 'ping' }).catch(() => undefined);
+      seen = this.channel.requestsSent;
+    }, quietMs);
+    (this._keepalive as { unref?: () => void }).unref?.();
+  }
+
+  /**
+   * End the session, which gives its place back (an account has 16), and close.
+   * A client whose session is to be resumed (`reconnectState()`,
+   * `sessionHandle()` or `holderSigner()` was taken) only closes, as
+   * {@link disconnect}. Idempotent.
+   */
   async close(): Promise<void> {
+    if (this._endsOnClose && !this.channel.isClosed) {
+      this._endsOnClose = false;
+      try {
+        await this.channel.send({ op: 'logout', other_sessions: false }, { signal: AbortSignal.timeout(CLOSE_LOGOUT_MS) });
+      } catch {
+        // Unanswered, the session ends by the server's own rules.
+      }
+    }
+    await this.disconnect();
+  }
+
+  /**
+   * Close the connection only (normal closure): the session stays until the
+   * server ends it by its own rules and counts against the account meanwhile.
+   */
+  async disconnect(): Promise<void> {
+    this._endsOnClose = false;
+    this.setKeepalive(null);
     await this.channel.close();
   }
 }

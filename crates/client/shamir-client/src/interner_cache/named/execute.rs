@@ -1,17 +1,24 @@
 //! The one-call path: build by name, register unknown names, send, name the
 //! reply.
 
+use std::future::Future;
+
 use shamir_collections::{TFxMap, TFxSet};
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::{BatchRequest, BatchResponse, TransactionAbortReason};
 use shamir_query_types::read::ScopeTable;
+use shamir_query_types::wire::WireFault;
 
 use super::batch::{NamedBatch, NamedReply, ReplyNames};
 use super::learn::{analyze, HISTORY_NAMES};
 use super::scopes::{NameScopes, NamedBuildError};
+use crate::client::subscription::CheckedSlot;
 use crate::error::ClientError;
-use crate::interner_cache::naming::{pins_of, Absent, NamePlan};
+use crate::interner_cache::naming::{pins_of, Absent, NamePlan, RepoNames};
 use crate::Client;
+
+/// A reply, its checked grants and the scope table that was sent.
+type Sent = (BatchResponse, Vec<CheckedSlot>, Vec<ScopeTable>);
 
 impl Client {
     /// Send a batch written with field names and get its rows back keyed by
@@ -29,6 +36,9 @@ impl Client {
     /// again after a `dictionary_mismatch` (nothing was executed), which is
     /// retried once. It must build the same batch every time.
     ///
+    /// The message of a refused write also names its field paths
+    /// (`fields=[..]`), by the dictionaries the batch declared.
+    ///
     /// An error after the reply arrived (naming) means the batch did run.
     pub async fn execute_named<F, T>(
         &self,
@@ -38,6 +48,23 @@ impl Client {
     where
         F: Fn(&mut Batch, &NameScopes) -> Result<T, NamedBuildError>,
     {
+        self.execute_named_via(db, build, |request| self.execute_declared(db, request))
+            .await
+    }
+
+    /// [`Self::execute_named`] over `send`, which returns the reply, its grants
+    /// and the scope table it sent.
+    pub(crate) async fn execute_named_via<F, T, S, R>(
+        &self,
+        db: &str,
+        build: F,
+        send: S,
+    ) -> Result<NamedReply<T>, ClientError>
+    where
+        F: Fn(&mut Batch, &NameScopes) -> Result<T, NamedBuildError>,
+        S: Fn(BatchRequest) -> R,
+        R: Future<Output = Result<Sent, ClientError>>,
+    {
         let mut retried = false;
         loop {
             let NamedBatch {
@@ -45,7 +72,7 @@ impl Client {
                 mut names,
                 handles,
             } = self.prepare_named(db, &build).await?;
-            match self.execute_declared(db, request).await {
+            match send(request).await {
                 Err(error) => {
                     let code = match &error {
                         ClientError::Db { code, .. } => code.as_str(),
@@ -56,7 +83,7 @@ impl Client {
                         self.forget_reply_repos(&names);
                     }
                     if !mismatch || retried {
-                        return Err(error);
+                        return Err(self.with_field_names(&names, error).await);
                     }
                 }
                 Ok((response, grants, scopes)) => {
@@ -193,9 +220,73 @@ impl Client {
     ) -> Result<BatchResponse, ClientError> {
         let plan = NamePlan::of(&batch, &[])?;
         let mut names = self.reply_names(db, &batch, plan, Absent::default())?;
-        let (response, _, scopes) = self.execute_declared(db, batch).await?;
+        let (response, _, scopes) = match self.execute_declared(db, batch).await {
+            Ok(sent) => sent,
+            Err(error) => return Err(self.with_field_names(&names, error).await),
+        };
         names.pinned = pins_of(&scopes);
         self.name_reply(&names, response).await
+    }
+
+    /// The names of the field path of `fault`, a refusal in `reply` (the
+    /// reason of an aborted transaction, or one of its nested faults), by the
+    /// dictionary the batch declared for the fault's scope slot. `None` when
+    /// that dictionary no longer is the cached one or cannot spell every id.
+    pub async fn refused_field_names<T>(
+        &self,
+        reply: &NamedReply<T>,
+        fault: &WireFault,
+    ) -> Option<Vec<String>> {
+        self.declared_field_names(&reply.names, fault).await
+    }
+
+    async fn declared_field_names(
+        &self,
+        names: &ReplyNames,
+        fault: &WireFault,
+    ) -> Option<Vec<String>> {
+        let repo = names.scope_repos.get(usize::try_from(fault.repo?).ok()?)?;
+        let path = fault.path.as_ref()?;
+        let (_, pinned) = names.pinned.iter().find(|(name, _)| name == repo)?;
+        let spell = || -> Option<Vec<String>> {
+            let cached = self.dictionary_cache().incarnation_of(&names.db, repo);
+            if cached != Some(*pinned) {
+                return None;
+            }
+            let known = RepoNames::of(self, &names.db, repo);
+            path.segments()
+                .iter()
+                .map(|id| known.name_of(id.get()))
+                .collect()
+        };
+        if let Some(spelled) = spell() {
+            return Some(spelled);
+        }
+        // A rule's path can name a field another writer registered.
+        self.refresh_once(&names.db, repo).await.ok()?;
+        spell()
+    }
+
+    /// `error` with the field paths of its write refusals named in the message.
+    async fn with_field_names(&self, names: &ReplyNames, error: ClientError) -> ClientError {
+        let mut paths = Vec::new();
+        for fault in error.field_faults().to_vec() {
+            if let Some(path) = self.declared_field_names(names, &fault).await {
+                paths.push(path.join("."));
+            }
+        }
+        match error {
+            ClientError::Db {
+                code,
+                message,
+                fault,
+            } if !paths.is_empty() => ClientError::Db {
+                code,
+                message: format!("{message} fields=[{}]", paths.join(",")),
+                fault,
+            },
+            other => other,
+        }
     }
 
     /// Collect what naming needs and refuse clashing labels before the send.

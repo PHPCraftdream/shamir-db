@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use shamir_client::builder::batch::Batch;
+use shamir_client::builder::ddl;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::{doc, Query};
 use shamir_client::{Client, ClientError, ConnectOptions};
@@ -87,6 +88,55 @@ async fn a_rest_session_writes_and_reads() {
     let rows = &response.results.get(&OpSlot(1)).expect("rows").records;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get_value_str("sku"), Some("R1"));
+
+    client.close().await;
+    fixture.handle.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rest_takes_and_returns_names_and_forgets_what_its_ddl_retires() {
+    let fixture = boot(Settings::default()).await;
+    let client = connect(&fixture).await;
+    let db = "rest_named";
+    create_db_and_items(&client, db).await;
+    let rest = client
+        .open_rest_session(&fixture.authority)
+        .await
+        .expect("open the REST session");
+
+    let reply = rest
+        .execute_named(&client, db, |batch, names| {
+            let main = names.repo("main");
+            batch.try_upsert(
+                "w",
+                upsert("items")
+                    .scoped(main.clone())
+                    .key(doc! { "sku" => "N1" })
+                    .value(doc! { "sku" => "N1", "fresh" => 1 }),
+            )?;
+            Ok(batch.try_query("r", Query::from("items").with_scope(main))?)
+        })
+        .await
+        .expect("write and read by name over REST");
+    let rows = &reply
+        .response
+        .results
+        .get(&OpSlot(1))
+        .expect("rows")
+        .records;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get_value_str("sku"), Some("N1"));
+    assert!(client.repo_dictionary(db, "main").is_some());
+
+    // A DDL naming a repository retires what is cached under the name, as
+    // `Client::execute` does.
+    let mut batch = Batch::new();
+    batch.create_repo("repo", ddl::create_repo("main").if_not_exists());
+    rest.execute(&client, db, batch.build())
+        .await
+        .expect("DDL over REST");
+    assert!(client.repo_dictionary(db, "main").is_none());
+    assert!(client.resolve_field(db, "main", "sku").is_none());
 
     client.close().await;
     fixture.handle.shutdown().await;

@@ -700,7 +700,7 @@ describe('server identity pin (auth_ok identity_sig)', () => {
     const rotation = client.rotationInProgress()!;
     expect(new Uint8Array(rotation.previousPub)).toEqual(hint[0]);
     expect(rotation.transitionUntilNs).toBe(EXPIRES);
-    await client.close();
+    await client.disconnect();
   });
 
   it('reports no hints when auth_ok carries none', async () => {
@@ -712,7 +712,7 @@ describe('server identity pin (auth_ok identity_sig)', () => {
 
     expect(client.kdfUpgradeRequired()).toBe(false);
     expect(client.rotationInProgress()).toBeUndefined();
-    await client.close();
+    await client.disconnect();
   });
 
   it('acceptNewHost:false with a trustedPin still connects', async () => {

@@ -361,8 +361,20 @@ identity held in memory, and closes the client; later requests reject with
 `LoggedOutError`. The secrets are erased even when the server does not confirm.
 Login keys enrolled in the browser (IndexedDB) are not deleted.
 
-`close()` only closes the connection: the session stays resumable through
-`reconnect`. A session also ends
+`close()` ends the session too, so its place (16 per account) is free at once.
+A client whose session is to be resumed — `reconnectState()`, `sessionHandle()`
+or `holderSigner()` was taken — only closes, and `disconnect()` always does.
+
+The server drops a connection that sends nothing for 10 minutes and a session
+idle for 15, so the client pings by itself after three quiet minutes;
+`setKeepalive(ms)` changes the period and `setKeepalive(null)` switches it off.
+The timer never keeps a Node process running.
+
+A login the server closes without a reply throws `LoginRefusedError`: logins are
+throttled (10 per second per address range), locked out after repeated
+failures, and an account has at most 16 sessions.
+
+A session also ends
 with a password change, a revoked authentication key (every session of that
 user), a change of the user's superuser or replicator flag, a server restart,
 15 minutes without requests, or 8 hours after the primary login.

@@ -214,7 +214,7 @@ impl Client {
     pub async fn logout(self, other_sessions: bool) -> Result<u32, ClientError> {
         let req = shamir_query_builder::wire::admin::logout(other_sessions);
         let reply = self.roundtrip(&req).await;
-        self.close().await;
+        self.disconnect().await;
         sessions_ended(reply?)
     }
 

@@ -157,10 +157,16 @@ export declare class ShamirClient {
    */
   kickSessions(user: string, session?: bigint | undefined | null): Promise<Buffer>
   /**
-   * Close the TLS write half cleanly. Idempotent — second call is
-   * a no-op.
+   * End this session, which gives its place back, and close. A client that
+   * reconnected only closes: the successor carries the session. Idempotent:
+   * a second call is a no-op.
    */
   close(): Promise<void>
+  /**
+   * Close the connection only: the session stays on the server until its
+   * own limits end it and counts against the account meanwhile.
+   */
+  disconnect(): Promise<void>
   /**
    * Take the pushes of subscription `subId`, granted by an `execute` of
    * this client, the ones that arrived before included. At most 256 wait;
@@ -221,6 +227,12 @@ export declare class ShamirClient {
   kdfUpgradeRequired(): boolean
   /** The identity rotation the server announced at authorization, if any. */
   rotationInProgress(): RotationHint | null
+  /**
+   * How long the connection may send nothing before the client pings by
+   * itself (milliseconds); `null` or `0` switches it off. On by default, at
+   * three minutes. The pings never keep a Node process running.
+   */
+  setKeepalive(quietMs?: number | undefined | null): void
   /** The dictionaries the server delivered at authorization, as msgpack. */
   dictionarySnapshots(): Buffer
 }

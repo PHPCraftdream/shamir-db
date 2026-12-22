@@ -28,7 +28,9 @@ fn rv_connect_94e37810_to_wire_collapse_set_oracle() {
             Error::RateLimited { retry_after } => Error::RateLimited { retry_after },
             Error::ServerBusy { retry_after } => Error::ServerBusy { retry_after },
             Error::UnsupportedVersion => Error::UnsupportedVersion,
-            Error::HandshakeVersionMismatch | Error::ChallengeLayout => Error::AuthFailed,
+            Error::HandshakeVersionMismatch | Error::LoginRefused | Error::ChallengeLayout => {
+                Error::AuthFailed
+            }
             Error::BootstrapFailed => Error::BootstrapFailed,
             Error::Environment(_)
             | Error::ServerAuthFailed
@@ -60,6 +62,7 @@ fn rv_connect_94e37810_to_wire_collapse_set_oracle() {
     ));
     classify(Error::UnsupportedVersion);
     classify(Error::HandshakeVersionMismatch);
+    classify(Error::LoginRefused);
     classify(Error::ChallengeLayout);
     classify(Error::BootstrapFailed);
     classify(Error::Environment(EnvironmentError::Entropy));

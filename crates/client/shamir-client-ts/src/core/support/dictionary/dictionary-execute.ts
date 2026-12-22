@@ -322,7 +322,7 @@ function* walkEntries(
  * Every repo referenced by any data op of the batch at ANY depth (read +
  * write + subscribe-source table refs) — first-encounter order preserved.
  */
-function collectReposDeep(
+export function collectReposDeep(
   queries: Record<string, Record<string, unknown>>,
 ): Set<string> {
   const repos = new Set<string>();

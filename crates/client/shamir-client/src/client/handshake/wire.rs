@@ -1,4 +1,5 @@
 use serde::{ser::SerializeStruct, Deserialize, Serialize};
+use shamir_transport_tcp::framing::FrameError;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct WireAuthInit {
@@ -154,4 +155,20 @@ pub(crate) fn decode_auth_ok_envelope(
         server_pub_key: head.0,
         frame: bytes.to_vec(),
     })
+}
+
+/// A reply that was due during a login. A silent close there is the server
+/// refusing the login, at `stage`.
+pub(crate) fn login_reply_error(
+    what: &'static str,
+    stage: &'static str,
+    error: FrameError,
+) -> crate::error::ClientError {
+    match error {
+        FrameError::PeerEof | FrameError::PeerClose => crate::error::ClientError::handshake_with(
+            format!("login refused {stage}"),
+            shamir_connect::Error::LoginRefused,
+        ),
+        other => crate::error::ClientError::transport(what, other),
+    }
 }

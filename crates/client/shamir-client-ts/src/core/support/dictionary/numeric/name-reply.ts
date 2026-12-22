@@ -87,6 +87,18 @@ export class ReplyNamer {
     return name;
   }
 
+  /** The names of a refused field path, by the pinned dictionary only. */
+  async fields(repo: string, ids: readonly (number | bigint)[]): Promise<string[] | undefined> {
+    try {
+      const out: string[] = [];
+      for (const id of ids) out.push(await this.name(repo, BigInt(id)));
+      return out;
+    } catch {
+      // Replaced, unknown or not readable: the ids stay, the refusal matters.
+      return undefined;
+    }
+  }
+
   /** A decoded `DVal` tree in its public form. */
   private async value(repo: string, raw: unknown): Promise<unknown> {
     if (Array.isArray(raw)) {

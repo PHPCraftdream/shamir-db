@@ -87,6 +87,14 @@ pub enum Error {
     #[error("server may speak another handshake version")]
     HandshakeVersionMismatch,
 
+    /// The server closed a login where a reply was due: it refuses and
+    /// throttles logins without a body.
+    #[error(
+        "the server throttles logins (10 per second per address range), locks out repeated \
+         failures and keeps at most 16 sessions per account"
+    )]
+    LoginRefused,
+
     /// Challenge fields do not conform to the positional wire layout.
     #[error("invalid challenge layout")]
     ChallengeLayout,
@@ -166,6 +174,7 @@ impl Error {
             },
             Error::UnsupportedVersion => Error::UnsupportedVersion,
             Error::HandshakeVersionMismatch => Error::AuthFailed,
+            Error::LoginRefused => Error::AuthFailed,
             Error::ChallengeLayout => Error::AuthFailed,
             Error::BootstrapFailed => Error::BootstrapFailed,
             Error::AuthFailed => Error::AuthFailed,

@@ -8,8 +8,8 @@
 import { lowerDbRequest } from '../../wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import type { BridgeDictionary } from '../../wire-dict/adapters/impl/c4d/bridge/lower-schema.js';
 import type { DictionaryCache } from '../dictionary-cache.js';
-import { dbFaultDetail, ShamirDbError } from '../../errors.js';
-import type { DictionaryTransport } from '../dictionary-execute.js';
+import { dbFaultDetail, ShamirDbError, type FieldFault } from '../../errors.js';
+import { collectReposDeep, type DictionaryTransport } from '../dictionary-execute.js';
 import { ReplyNamer } from './name-reply.js';
 import { keyedReplyRepos, planBatch, planRead, type AliasPlan, type BatchPlan } from './request-plan.js';
 
@@ -126,6 +126,13 @@ function codeOf(error: unknown): string | undefined {
   if (error instanceof ShamirDbError) return error.code;
   const shaped = error as { name?: unknown; code?: unknown } | null | undefined;
   return shaped?.name === 'ShamirDbError' && typeof shaped.code === 'string' ? shaped.code : undefined;
+}
+
+/** A transaction aborted before anything ran because a dictionary was stale. */
+function abortedByDictionary(reply: Rec): boolean {
+  const transaction = isRec(reply['response']) ? reply['response']['transaction'] : undefined;
+  return isRec(transaction) && transaction['status'] === 'aborted'
+    && transaction['reason'] === 'dictionary_mismatch';
 }
 
 /** Repo -> spellings the request lowers through that repo's dictionary. */
@@ -303,14 +310,52 @@ export class NumericSession {
 
   /**
    * Stays synchronous up to `send` when nothing has to be learned. A request
-   * refused for a stale or undeclared dictionary is re-lowered and sent once
-   * more.
+   * refused for a stale or undeclared dictionary, or a transaction aborted for
+   * it, is re-lowered and sent once more.
    */
   send(req: object, send: Send): Promise<Rec> {
-    return this.attempt(req as Rec, send, false).catch(async (error: unknown) => {
-      if (!(await this.stale(req as Rec, error))) throw error;
-      return this.attempt(req as Rec, send, true);
+    const record = req as Rec;
+    // The abort or the refusal released a transaction on a replaced repository.
+    const again = (first: () => Rec) => this.attempt(record, send, true).catch((error: unknown) => {
+      if (codeOf(error) !== 'tx_not_found') throw error;
+      return first();
     });
+    return this.attempt(record, send, false).then(
+      async (reply) => {
+        const mismatch = new ShamirDbError('dictionary_mismatch', dbFaultDetail('dictionary_mismatch'));
+        if (!abortedByDictionary(reply) || !(await this.stale(record, mismatch))) return reply;
+        return again(() => reply);
+      },
+      async (error: unknown) => {
+        if (!(await this.stale(record, error))) throw error;
+        return again(() => {
+          throw error;
+        });
+      },
+    );
+  }
+
+  /** The scope table `req` is lowered with now, in slot order. */
+  private slots(req: Rec, db: string): [string, Uint8Array][] {
+    if (callerScopes(req) !== undefined) return [...this.declared(req, db)];
+    const queries = isRec(req['batch']) ? req['batch']['queries'] : undefined;
+    if (!isRec(queries)) return [];
+    return [...collectReposDeep(queries as Record<string, Rec>)].flatMap((repo): [string, Uint8Array][] => {
+      const incarnation = this.cache.incarnationOf(db, repo);
+      return incarnation === undefined ? [] : [[repo, incarnation]];
+    });
+  }
+
+  /** Name the field paths of refusals by the dictionaries `slots` declared. */
+  private async nameFaults(db: string, slots: [string, Uint8Array][], faults: unknown): Promise<void> {
+    if (!Array.isArray(faults)) return;
+    for (const fault of faults as FieldFault[]) {
+      if (fault.path === undefined || fault.repo === undefined) continue;
+      const slot = slots[Number(fault.repo)];
+      if (slot === undefined) continue;
+      const fields = await this.namer(db, new Map([slot])).fields(slot[0], fault.path);
+      if (fields !== undefined) fault.fields = fields;
+    }
   }
 
   /**
@@ -377,14 +422,20 @@ export class NumericSession {
       return Promise.reject(err);
     }
     if (record['op'] === 'cancel_cursor') this.cursors.delete(String(record['cursor_id']));
+    let slots: [string, Uint8Array][] = [];
     // `send` lowers synchronously: what is cached now is what it declares.
     const dispatch = (absent: AbsentNames) => {
       pins ??= this.declared(record, db);
+      if (plan !== undefined) slots = this.slots(record, db);
       return send(record, absent);
     };
-    const reply = pending.length === 0
+    const sent = pending.length === 0
       ? dispatch(new Map())
       : this.learn(db, pending, plan ?? new Map(), since).then(dispatch);
+    const reply = plan === undefined ? sent : sent.catch(async (error: unknown) => {
+      await this.nameFaults(db, slots, (error as { faults?: unknown } | null)?.faults);
+      throw error;
+    });
     if (plan === undefined && cursor === undefined && point === undefined) return reply;
     const named = reply.then(async (response) => {
       const namer = this.namer(db, pins);
@@ -393,6 +444,8 @@ export class NumericSession {
       }
       if (plan !== undefined && isRec(response['response'])) {
         const batch = response['response'];
+        const transaction = batch['transaction'];
+        if (isRec(transaction)) await this.nameFaults(db, slots, transaction['faults']);
         await namer.batch(plan, batch['results']);
         const id = (record['batch'] as Rec)['id'];
         if (id !== undefined) batch['id'] = id;

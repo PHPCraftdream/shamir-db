@@ -1,6 +1,8 @@
 //! Requests beyond a batch, operator calls, login keys and what the server said
 //! at authorization.
 
+use std::time::Duration;
+
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
@@ -240,6 +242,15 @@ impl ShamirClient {
                 previous_pub: Buffer::from(previous_pub.to_vec()),
                 transition_until_ns: BigInt::from(transition_until_ns),
             })
+    }
+
+    /// How long the connection may send nothing before the client pings by
+    /// itself (milliseconds); `null` or `0` switches it off. On by default, at
+    /// three minutes. The pings never keep a Node process running.
+    #[napi]
+    pub fn set_keepalive(&self, quiet_ms: Option<u32>) -> Result<()> {
+        let quiet = quiet_ms.map(|ms| Duration::from_millis(ms.into()));
+        self.with_client(|client| client.set_keepalive(quiet))
     }
 
     /// The dictionaries the server delivered at authorization, as msgpack.

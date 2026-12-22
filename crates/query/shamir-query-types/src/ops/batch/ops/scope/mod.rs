@@ -4,4 +4,4 @@
 mod field_usage;
 mod repos;
 
-pub use repos::{addressed_repos, field_id_repos, keyed_reply_repos};
+pub use repos::{addressed_repos, field_id_op, field_id_repos, keyed_reply_repos};

@@ -132,7 +132,9 @@ export async function openKeyLoginSession(
       sessionSigningKey: sessionKey.publicKey,
     };
     framer.send(encodeKeyLoginHello(hello, canonicalAuthority));
-    const challengeFrame: KeyLoginChallengeFrame = decodeKeyLoginChallengeFrame(await framer.recv());
+    const challengeFrame: KeyLoginChallengeFrame = decodeKeyLoginChallengeFrame(
+      await framer.recvLoginReply('before the challenge'),
+    );
     const profile = bindingProfileFor(link.binding);
     // Pin / rotation-chain / signature / expiry verification BEFORE any signing.
     const verified: VerifiedKeyLoginChallenge = verifyKeyLoginChallenge(platform, hello, challengeFrame, {
@@ -159,7 +161,7 @@ export async function openKeyLoginSession(
     raiseFrameLimit(link.socket);
     const proofs = await signKeyLoginProofs(platform, verified, hello, options.credentialKey, sessionKey);
     framer.send(encodeKeyLoginProofsFrame({ challengeId: challengeFrame.challenge.challengeId, proofs }));
-    const grantFrame = decodeKeyLoginGrantFrame(await framer.recv());
+    const grantFrame = decodeKeyLoginGrantFrame(await framer.recvLoginReply('after the proof'));
     verifyKeyLoginGrant(platform, { hello, verified, grantFrame });
     const session = grantFrame.session;
     const dictionaries = new DictionaryCache();

@@ -65,10 +65,29 @@ export const WIRE_FAULT_CODE_LABELS: readonly string[] = Object.freeze([
   'compare_violation',
   'fk_requires_index',
   'unique_requires_index',
+  'rename_index_failed',
+  'cross_family_collision',
+  'repository_replaced',
+  'gateway_op_disallowed',
+  'invalid_username',
+  'tx_already_open',
+  'tx_wrong_db',
+  'tx_wrong_repo',
+  'unknown_repo_scope',
+  'buffer_config_no_effect',
+  'cursor_id_conflict',
+  'unsupported_query_version',
+  'transaction_aborted',
 ]);
 
 /** Highest registered fault code. */
 export const MAX_WIRE_FAULT_CODE = WIRE_FAULT_CODE_LABELS.length - 1;
+
+/** Whether member 4 (`op_trace`) may name the refused operation: the
+ * ambiguous output, and the operation whose repository has no scope. */
+export function namesAnOperation(code: number): boolean {
+  return code === 13 || code === 106;
+}
 
 /** Label for a numeric fault code; undefined outside the table or for a non-integer. */
 export function wireFaultLabelFromCode(code: number): string | undefined {

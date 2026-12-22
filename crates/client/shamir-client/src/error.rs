@@ -349,6 +349,45 @@ fn code_words(code: WireFaultCode) -> &'static str {
         WireFaultCode::UniqueRequiresIndex => {
             "the field needs an index before it can be declared unique"
         }
+        WireFaultCode::RenameIndexFailed => {
+            "the index could not be renamed"
+        }
+        WireFaultCode::CrossFamilyCollision => {
+            "the index name exists in several index families; drop it first"
+        }
+        WireFaultCode::RepositoryReplaced => {
+            "the repository was replaced while the batch was running"
+        }
+        WireFaultCode::GatewayOpDisallowed => {
+            "a function may not run this operation"
+        }
+        WireFaultCode::InvalidUsername => {
+            "the username is not acceptable"
+        }
+        WireFaultCode::TxAlreadyOpen => {
+            "the session already has an open transaction"
+        }
+        WireFaultCode::TxWrongDb => {
+            "the transaction belongs to another database"
+        }
+        WireFaultCode::TxWrongRepo => {
+            "the transaction belongs to another repository"
+        }
+        WireFaultCode::UnknownRepoScope => {
+            "field ids were sent for a repository without its scope"
+        }
+        WireFaultCode::BufferConfigNoEffect => {
+            "the buffer configuration would have no effect"
+        }
+        WireFaultCode::CursorIdConflict => {
+            "the cursor id is already in use"
+        }
+        WireFaultCode::UnsupportedQueryVersion => {
+            "the server does not support this query language version"
+        }
+        WireFaultCode::TransactionAborted => {
+            "the transaction was aborted"
+        }
     }
 }
 

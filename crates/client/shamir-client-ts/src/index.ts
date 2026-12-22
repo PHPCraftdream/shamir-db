@@ -129,6 +129,7 @@ export {
   LoggedOutError,
   ChallengeLayoutError,
   HandshakeVersionMismatchError,
+  LoginRefusedError,
   SessionAuthError,
   ReconnectRequiredError,
   ConnectionLostError,

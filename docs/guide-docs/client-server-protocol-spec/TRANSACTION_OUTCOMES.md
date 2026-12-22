@@ -318,9 +318,28 @@ have their own code; the following arrive folded: `limits`,
 `pagination_too_large`, `work_budget_exceeded`,
 `too_many_iterations` and `invalid_page_size` as `validation`;
 `tx_cross_repo_not_supported` and `cursor_with_version_not_supported` as
-`unsupported_operation`; `query`, `tx_already_open`, `tx_wrong_db`,
-`tx_wrong_repo` and `tx_error` as `invalid_request`; `tx_forbidden` as
-`access_denied`.
+`unsupported_operation`; `query` as `invalid_request`; `tx_forbidden` as
+`access_denied`; `tx_error`, `cursor_error` and `interner_id_not_issued` as
+`internal`. A label a function or a validator invents arrives as
+`invalid_request`.
+
+Labels with a code of their own beside the ones named elsewhere on this page:
+
+| Code (number) | Refusal |
+|---|---|
+| `rename_index_failed` (98) | `RenameIndex` could not be completed |
+| `cross_family_collision` (99) | the index name exists in several index families; drop it first |
+| `repository_replaced` (100) | the repository was replaced while the batch was running; earlier operations may have run |
+| `gateway_op_disallowed` (101) | a function ran an operation its database gateway does not allow |
+| `invalid_username` (102) | the username is not acceptable |
+| `tx_already_open` (103) | the session already has an open transaction |
+| `tx_wrong_db` (104) | the handle belongs to another database |
+| `tx_wrong_repo` (105) | the handle belongs to another repository; the transaction was discarded |
+| `unknown_repo_scope` (106) | field ids were sent for a repository without its scope; `op_trace` (member 4) holds the slot of the operation that sends them |
+| `buffer_config_no_effect` (107) | the buffer configuration would have no effect |
+| `cursor_id_conflict` (108) | the cursor id is already in use; retry |
+| `unsupported_query_version` (109) | the server does not support the request's query language version |
+| `transaction_aborted` (110) | a sub-batch or loop body aborted |
 
 | Code | Source variant / meaning |
 |---|---|
