@@ -225,8 +225,9 @@ pub(super) fn resource(
     }
 }
 
-/// Stored-shape fidelity. Persisted Dec/Big are flattened to strings and
-/// persisted Set to lists, so the export emits what is stored: a stored string
+/// Stored-shape fidelity. An integer above `i64::MAX` is stored as a uint64
+/// and exported as `big`. Persisted Dec and any other Big are flattened to
+/// strings and persisted Set to lists, so the export emits what is stored: a stored string
 /// as `str`, a stored list as `list`, recursively inside nested maps and lists.
 /// The artifact round-trips the stored bytes exactly; the import accepts every
 /// envelope tag, so a future exporter tagging dec/big/set needs no import
@@ -286,6 +287,9 @@ fn convert_record(value: &QueryValue) -> Result<LogicalValue> {
                 .map(convert_record)
                 .collect::<Result<Vec<_>>>()?,
         ),
+        QueryValue::Big(v) if u64::try_from(v).is_ok_and(|n| n > i64::MAX as u64) => {
+            LogicalValue::Big(v.to_string())
+        }
         QueryValue::Dec(_) | QueryValue::Big(_) => bail!(
             "logical-export cannot prove Dec/Big fidelity from persisted storage; they are flattened to strings"
         ),

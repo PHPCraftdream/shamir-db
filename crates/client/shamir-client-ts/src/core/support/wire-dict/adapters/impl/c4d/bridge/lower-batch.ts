@@ -685,15 +685,9 @@ function rowOperandExt(record: Record<string, unknown>, lower: LowerFn, ctx: Bri
   return new OperandExt(frameWriter.finish());
 }
 
-/** The boxed float `{f64}`; a record with more members is data. */
-function isBoxedFloat(value: unknown): value is { f64: number } {
-  return typeof value === 'object' && value !== null
-    && typeof (value as { f64?: unknown }).f64 === 'number'
-    && Object.keys(value).length === 1;
-}
-
 /** Write one literal `DVal` value; data map keys are lowered to `K(F)` BINs,
- * an executable operand map becomes the ext-type-1 extension. */
+ * an executable operand map becomes the ext-type-1 extension. Every other
+ * object is data, `{ f64: 1 }` included, as in `update` and `upsert`. */
 function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDictionary, lower: LowerFn, ctx: BridgeContext): void {
   if (value === null || value === undefined) {
     writer.writeNil();
@@ -705,10 +699,6 @@ function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDic
   }
   if (typeof value === 'number' || typeof value === 'bigint') {
     writeDValNumber(writer, value);
-    return;
-  }
-  if (isBoxedFloat(value)) {
-    writer.writeF64(value.f64);
     return;
   }
   if (value instanceof Uint8Array) {
@@ -764,7 +754,6 @@ function collectRowSpellings(value: unknown, out: string[]): void {
     for (const item of value) collectRowSpellings(item, out);
     return;
   }
-  if (isBoxedFloat(value)) return; // the boxed float form carries no spellings
   requirePlainObject(value, 'a value');
   const record = value as Record<string, unknown>;
   if (isRowOperandMap(record)) return;

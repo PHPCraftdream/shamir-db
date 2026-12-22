@@ -188,6 +188,9 @@ async fn a_rule_nothing_can_enforce_is_refused_and_named() {
         (score().int().default(parameter), "parameter"),
         (score().int().default(expression), "$expr"),
         (score().int().default(unknown), "app/nothing"),
+        (score().dec(), "type dec"),
+        (score().set(), "type set"),
+        (score().list().array_of("dec"), "type dec"),
     ];
     for (rule, named) in refused {
         let error = set_rules(&db, &scope, vec![rule])

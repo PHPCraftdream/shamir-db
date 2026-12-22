@@ -3,7 +3,7 @@
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::types::value::QueryValue;
 
-use super::rule_fit::{constraint_fits, default_fault};
+use super::rule_fit::{constraint_fits, default_fault, unheld_type};
 use crate::query::filter::{query_value_to_filter_value, FilterValue};
 
 fn holds_null(member: &QueryValue) -> bool {
@@ -72,6 +72,11 @@ fn stored_default_fault(default: &QueryValue) -> Option<String> {
 /// Why the stored rule would be refused if it were set now.
 fn stored_fault(rule: &QueryValue) -> Option<String> {
     let ty = rule.get("type").and_then(QueryValue::as_str)?;
+    let elements = rule.get("array_of").and_then(QueryValue::as_str);
+    let types = [Some(ty), elements];
+    if let Some(fault) = types.into_iter().flatten().find_map(unheld_type) {
+        return Some(fault.into());
+    }
     rule.as_object()?.iter().find_map(|(key, value)| {
         let key = key.as_str();
         if key == "default" {

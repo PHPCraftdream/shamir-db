@@ -89,4 +89,13 @@ describe('bridge: a value that is no plain value', () => {
     // A two-entry map, not the float 2.
     expect(row![0]).toBe(0x82);
   });
+
+  it('a record whose only field is f64 stays a record', () => {
+    const [row] = lowered(insert('t', { f64: 2 }))['records_idmsgpack'] as Uint8Array[];
+    expect(row![0]).toBe(0x81);
+    const [nested] = lowered(insert('t', { a: { f64: 2 } }))['records_idmsgpack'] as Uint8Array[];
+    // A one-entry map under `a`: fixmap, key bin, fixmap, not the marker cb.
+    expect(nested![0]).toBe(0x81);
+    expect(nested!.includes(0xcb)).toBe(false);
+  });
 });

@@ -477,24 +477,33 @@ impl TableManager {
             let batch = batch_result?;
             for (id, cow) in batch {
                 let record = cow.into_inner()?;
-                let all_match = key_fields.iter().all(|(path, expected)| {
-                    // Stage 3: go through RecordRef::scalar_at + scalar_ref_cmp
-                    // instead of resolve_field + compare_values. The path is
-                    // &[u64]; scalar_at takes &[InternerKey]. Convert on the
-                    // stack (paths are 1-3 segments).
-                    let ipath: smallvec::SmallVec<[InternerKey; 4]> =
-                        path.iter().map(|&id| InternerKey::new(id)).collect();
-                    record
-                        .scalar_at(&ipath)
-                        .and_then(|s| scalar_ref_cmp(s, expected))
-                        == Some(std::cmp::Ordering::Equal)
-                });
+                let all_match = key_fields
+                    .iter()
+                    .all(|(path, expected)| holds_key(&record, path, expected));
                 if all_match {
                     return Ok(Some((id, record)));
                 }
             }
         }
         Ok(None)
+    }
+}
+
+/// Whether `record` holds the upsert key value `expected` at `path`.
+fn holds_key(record: &InnerValue, path: &[u64], expected: &InnerValue) -> bool {
+    // Stage 3: go through RecordRef::scalar_at + scalar_ref_cmp
+    // instead of resolve_field + compare_values. The path is
+    // &[u64]; scalar_at takes &[InternerKey]. Convert on the
+    // stack (paths are 1-3 segments).
+    let ipath: smallvec::SmallVec<[InternerKey; 4]> =
+        path.iter().map(|&id| InternerKey::new(id)).collect();
+    match record.scalar_at(&ipath) {
+        Some(s) => scalar_ref_cmp(s, expected) == Some(std::cmp::Ordering::Equal),
+        // A big integer is no borrowed scalar.
+        None => {
+            matches!(expected, InnerValue::Big(_))
+                && record.materialize_at(&ipath).as_ref() == Some(expected)
+        }
     }
 }
 
@@ -658,6 +667,10 @@ pub(super) fn dval_scalar_to_inner(
         DV::Null => InnerValue::Null,
         DV::Bool(v) => InnerValue::Bool(*v),
         DV::Int(v) => InnerValue::Int(*v),
+        DV::Uint(v) => match QueryValue::from(*v) {
+            QueryValue::Big(big) => InnerValue::Big(big),
+            _ => return Err("an unsigned key field must exceed i64::MAX".to_string()),
+        },
         DV::Float(v) => InnerValue::F64(*v),
         DV::String(v) => InnerValue::Str(v.clone()),
         DV::Binary(v) => InnerValue::Bin(v.clone()),

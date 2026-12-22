@@ -29,6 +29,15 @@ pub(super) fn constraint_fits(constraint: &str, ty: &str) -> bool {
     }
 }
 
+/// Why no value of type `ty` can be stored, or `None`.
+pub(super) fn unheld_type(ty: &str) -> Option<&'static str> {
+    match ty {
+        "dec" => Some("type dec: a record holds no decimal; use string, int or f64"),
+        "set" => Some("type set: a record holds no set; use list"),
+        _ => None,
+    }
+}
+
 /// Why a write would never stamp `default`, or `None`.
 pub(super) fn default_fault(default: &FilterValue) -> Option<String> {
     match default {
@@ -108,6 +117,10 @@ pub(crate) fn rule_fault(rule: &FieldRuleDto) -> Option<String> {
             "{name} does not apply to a field of type {}",
             rule.r#type
         ));
+    }
+    let types = [Some(rule.r#type.as_str()), array_of.as_deref()];
+    if let Some(fault) = types.into_iter().flatten().find_map(unheld_type) {
+        return Some(fault.into());
     }
     default.as_ref().and_then(default_fault)
 }

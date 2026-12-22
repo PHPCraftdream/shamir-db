@@ -74,7 +74,8 @@ impl FieldBuilder {
         self
     }
 
-    /// Set the type tag to `"dec"`.
+    /// Set the type tag to `"dec"`. The server refuses it in a new rule: a
+    /// record holds no decimal.
     pub fn dec(mut self) -> Self {
         self.ty = "dec".to_owned();
         self
@@ -110,7 +111,8 @@ impl FieldBuilder {
         self
     }
 
-    /// Set the type tag to `"set"`.
+    /// Set the type tag to `"set"`. The server refuses it in a new rule: a
+    /// record holds no set.
     pub fn set(mut self) -> Self {
         self.ty = "set".to_owned();
         self

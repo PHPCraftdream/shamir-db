@@ -16,6 +16,24 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### One stored form of a value (breaking)
+- Fixed: an integer above `i64::MAX` was a number after `insert` and a string
+  after `update` or upsert, so a bound, a comparison, an order, an index and a
+  `unique` check saw two values. Every write stores the number. Rows already
+  stored as strings are not converted; see "Integers above `i64::MAX`" in
+  `docs/guide-docs/guide/07-operations.md`. Sorted indexes of such columns
+  have to be created again.
+- Fixed: `$in`, `$nin`, `between`, sorted indexes, an upsert key and schema
+  `unique`/`foreign_key` checks did not match a stored integer above
+  `i64::MAX`. A filter with such a value as a string now finds it through a
+  hash or unique index too. `logical-export` accepts it.
+- An upsert refuses a computed default that gives a decimal, as an insert does.
+- A new schema rule of type `dec` or `set` is refused: a record holds neither.
+- Fixed: two transactions deleting one record, or one updating what the other
+  deleted, left the record count wrong.
+- TypeScript and Node: an insert row or nested value `{ f64: number }` is an
+  object, as in `update`; it was sent as a float.
+
 ### Exact counts, one bound for the read caches
 - Fixed: `count(*)` without a filter answered an old number, often 0, after a
   restart: the record counter was never saved. A schema rule bound then took an

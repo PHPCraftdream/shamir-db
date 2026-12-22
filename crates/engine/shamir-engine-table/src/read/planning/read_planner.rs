@@ -28,6 +28,30 @@ fn target_source_ids(field: &FieldTarget) -> Option<Vec<u64>> {
     }
 }
 
+/// The integer above `i64::MAX` a string literal also stands for: a filter
+/// carries one as text, and a record stores it as a number.
+fn large_integer(literal: &str) -> Option<InnerValue> {
+    match QueryValue::from(literal.parse::<u64>().ok()?) {
+        QueryValue::Big(big) => Some(InnerValue::Big(big)),
+        _ => None,
+    }
+}
+
+/// One lookup set per stored form an equality with `value` matches.
+fn equality_lookups(value: &FilterValue) -> Option<Vec<Vec<InnerValue>>> {
+    let literal = filter_value_to_inner(value)?;
+    let number = match &literal {
+        InnerValue::Str(text) => large_integer(text),
+        _ => None,
+    };
+    Some(
+        std::iter::once(literal)
+            .chain(number)
+            .map(|form| vec![form])
+            .collect(),
+    )
+}
+
 /// `try_plan_keyset_seek`'s eligibility result: `(index_name, encoded_key,
 /// seek_record_id, limit, direction)`.
 type KeysetSeekPlan = (
@@ -178,10 +202,10 @@ impl TableManager {
         match filter {
             // Simple Eq: one lookup
             Filter::Eq { field, value } | Filter::FieldEq { field, value } => {
-                let inner_val = filter_value_to_inner(value)?;
+                let sets = equality_lookups(value)?;
                 let field_path = target_source_ids(field)?;
                 let idx = self.find_single_field_index(&field_path)?;
-                Some((idx, vec![vec![inner_val]], None))
+                Some((idx, sets, None))
             }
 
             // In: multiple lookups, union results
@@ -191,8 +215,7 @@ impl TableManager {
 
                 let mut sets = Vec::with_capacity(values.len());
                 for v in values {
-                    let inner = filter_value_to_inner(v)?;
-                    sets.push(vec![inner]);
+                    sets.extend(equality_lookups(v)?);
                 }
                 if sets.is_empty() {
                     return None;
@@ -242,12 +265,12 @@ impl TableManager {
         for (i, f) in filters.iter().enumerate() {
             match f {
                 Filter::Eq { field, value } | Filter::FieldEq { field, value } => {
-                    if let Some(inner) = filter_value_to_inner(value) {
+                    if let Some(lookup_sets) = equality_lookups(value) {
                         if let Some(fp) = target_source_ids(field) {
                             items.push(IndexableItem {
                                 filter_idx: i,
                                 field_path: fp,
-                                lookup_sets: vec![vec![inner]],
+                                lookup_sets,
                             });
                         }
                     }
@@ -257,8 +280,8 @@ impl TableManager {
                         let mut sets = Vec::new();
                         let mut all_literal = true;
                         for v in values {
-                            if let Some(inner) = filter_value_to_inner(v) {
-                                sets.push(vec![inner]);
+                            if let Some(forms) = equality_lookups(v) {
+                                sets.extend(forms);
                             } else {
                                 all_literal = false;
                                 break;
@@ -642,6 +665,9 @@ pub(crate) fn encode_filter_value_for_sort(value: &FilterValue) -> Option<Vec<u8
     match value {
         FilterValue::Int(i) => sort_codec::encode_i64(&mut buf, *i),
         FilterValue::Float(f) => sort_codec::encode_f64(&mut buf, *f).ok()?,
+        // A large integer as text orders numbers by value and strings by
+        // bytes; no one index range holds both, so the table is scanned.
+        FilterValue::String(s) if large_integer(s).is_some() => return None,
         FilterValue::String(s) => sort_codec::encode_str(&mut buf, s),
         FilterValue::Bool(b) => sort_codec::encode_bool(&mut buf, *b),
         FilterValue::Null => sort_codec::encode_null(&mut buf),
