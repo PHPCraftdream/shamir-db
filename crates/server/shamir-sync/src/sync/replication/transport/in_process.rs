@@ -112,6 +112,24 @@ impl InProcessReplSource {
 
 #[async_trait]
 impl ReplSource for InProcessReplSource {
+    async fn pull_seeded(
+        &self,
+        db: &str,
+        repo: &str,
+        from_version: u64,
+        limit: u32,
+        wait_ms: Option<u32>,
+        seed_hold: Option<&str>,
+    ) -> Result<ReplResponse, ReplError> {
+        let instance = self.leader.get_db(db).and_then(|db| db.get_repo(repo));
+        if let (Some(instance), Some(hold)) = (instance, seed_hold) {
+            if let Err(error) = instance.renew_seed_hold(hold, from_version).await {
+                tracing::warn!("replication: seed hold renewal for {db}/{repo} failed: {error}");
+            }
+        }
+        self.pull(db, repo, from_version, limit, wait_ms).await
+    }
+
     async fn hello(&self, _node_id: &str) -> Result<ReplResponse, ReplError> {
         let mut repos = Vec::new();
         for db in self.leader.list_dbs() {

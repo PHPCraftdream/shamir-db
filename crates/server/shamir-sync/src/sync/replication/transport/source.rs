@@ -59,6 +59,22 @@ pub trait ReplSource: Send + Sync {
         limit: u32,
         wait_ms: Option<u32>,
     ) -> Result<ReplResponse, ReplError>;
+
+    /// [`Self::pull`] by a follower whose seed keeps the journal hold
+    /// `seed_hold` on the leader. Transports that reach a leader name it, so
+    /// that the leader renews and finally releases it.
+    async fn pull_seeded(
+        &self,
+        db: &str,
+        repo: &str,
+        from_version: u64,
+        limit: u32,
+        wait_ms: Option<u32>,
+        seed_hold: Option<&str>,
+    ) -> Result<ReplResponse, ReplError> {
+        let _ = seed_hold;
+        self.pull(db, repo, from_version, limit, wait_ms).await
+    }
 }
 
 /// Helper: extract `leader_epoch` from any [`ReplResponse`] variant.

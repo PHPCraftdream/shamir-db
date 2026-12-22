@@ -349,6 +349,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             | Subcmd::LogicalExport(_)
             | Subcmd::LogicalImport(_)
             | Subcmd::ReplicationSeedExport { .. }
+            | Subcmd::ReplicationSeedHolds { .. }
             | Subcmd::ReplicationSeedInstall { .. }
             | Subcmd::ReplicationSeedVerify { .. }
             | Subcmd::AccessTree { .. }
@@ -420,12 +421,46 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             );
             return Ok((0, false));
         }
-        Some(Subcmd::ReplicationSeedExport { db, repo, out }) => {
+        Some(Subcmd::ReplicationSeedExport {
+            db,
+            repo,
+            out,
+            hold_hours,
+        }) => {
             let digest = on_heap(|| {
-                shamir_server::replication_seed::export(&config.data_dir, &db, &repo, &out)
+                shamir_server::replication_seed::export(
+                    &config.data_dir,
+                    &db,
+                    &repo,
+                    &out,
+                    hold_hours,
+                )
             })
             .await?;
             println!("manifest sha256: {digest}");
+            println!("journal hold: {hold_hours} h");
+            return Ok((0, false));
+        }
+        Some(Subcmd::ReplicationSeedHolds { db, repo, release }) => {
+            let holds = on_heap(|| {
+                shamir_server::replication_seed::seed_holds(
+                    &config.data_dir,
+                    &db,
+                    &repo,
+                    release.as_deref(),
+                )
+            })
+            .await?;
+            let now = shamir_db::engine::repo::SeedHold::now_ms();
+            for hold in &holds {
+                println!(
+                    "hold {}: from version {}, expires in {} s",
+                    hold.id,
+                    hold.floor,
+                    hold.expires_at_ms.saturating_sub(now) / 1000
+                );
+            }
+            println!("journal holds: {}", holds.len());
             return Ok((0, false));
         }
         Some(Subcmd::ReplicationSeedInstall {

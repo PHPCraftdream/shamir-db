@@ -14,7 +14,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use shamir_client::Client;
-use shamir_query_types::wire::repl::{ReplRequest, ReplResponse, REPL_CAP_IDENTITY_FENCE};
+use shamir_query_types::wire::repl::{
+    ReplRequest, ReplResponse, REPL_CAP_IDENTITY_FENCE, REPL_CAP_SEED_HOLD_PREFIX,
+};
 
 use super::source::{hello_request, ReplSource};
 use crate::replication::error::ReplError;
@@ -54,16 +56,31 @@ impl ReplSource for WireReplSource {
         limit: u32,
         wait_ms: Option<u32>,
     ) -> Result<ReplResponse, ReplError> {
+        self.pull_seeded(db, repo, from_version, limit, wait_ms, None)
+            .await
+    }
+
+    async fn pull_seeded(
+        &self,
+        db: &str,
+        repo: &str,
+        from_version: u64,
+        limit: u32,
+        wait_ms: Option<u32>,
+        seed_hold: Option<&str>,
+    ) -> Result<ReplResponse, ReplError> {
+        // Mirror `hello_request`: the production follower runs the identity
+        // fence, so every request carries the capability (a `completed_reseed`
+        // leader re-checks it on every pull).
+        let mut capabilities = vec![REPL_CAP_IDENTITY_FENCE.to_string()];
+        capabilities.extend(seed_hold.map(|hold| format!("{REPL_CAP_SEED_HOLD_PREFIX}{hold}")));
         let req = ReplRequest::Pull {
             db: db.to_string(),
             repo: repo.to_string(),
             from_version,
             limit,
             wait_ms,
-            // Mirror `hello_request`: the production follower runs the
-            // identity fence, so every request carries the capability
-            // (a `completed_reseed` leader re-checks it on every pull).
-            capabilities: Some(vec![REPL_CAP_IDENTITY_FENCE.to_string()]),
+            capabilities: Some(capabilities),
         };
         self.client
             .repl(req)

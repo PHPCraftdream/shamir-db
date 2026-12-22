@@ -221,6 +221,21 @@ impl ReplSource for LazyWireSource {
             .pull(db, repo, from_version, limit, wait_ms)
             .await
     }
+
+    async fn pull_seeded(
+        &self,
+        db: &str,
+        repo: &str,
+        from_version: u64,
+        limit: u32,
+        wait_ms: Option<u32>,
+        seed_hold: Option<&str>,
+    ) -> Result<ReplResponse, ReplError> {
+        self.connected()
+            .await?
+            .pull_seeded(db, repo, from_version, limit, wait_ms, seed_hold)
+            .await
+    }
 }
 
 /// A [`ReplSource`] that can never connect — used as the boot-time stub when

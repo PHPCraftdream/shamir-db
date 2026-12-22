@@ -131,6 +131,15 @@ matching subscription is left unchanged, including if already active. Conflicts
 are refused. Durable publication is unsupported off Unix. Offline authorization
 is OS filesystem authority; protect seed artifacts as sensitive data.
 
+An interrupted install continues in the same data directory with the same
+artifact, verifying the rows already loaded; a newly exported artifact starts
+clean. `replication-seed-export --hold-hours N` (default 72, `0` = none) makes
+the source keep the catch-up journal for that replica: retention certifies no
+gap above the exported version until the replica reaches the head or the hold
+expires. A seeded follower names its hold on each pull with the capability
+`seed_hold:<manifest digest>`. Details, listing and cancelling:
+[`09-seed-recovery.md`](./09-seed-recovery.md) §3.2.
+
 Online `Resume` still requires root `Manage`. Before writing active state it
 contacts the real authenticated upstream using Hello and validates the named
 publication and local read-only pull profile as exactly the receipt's complete

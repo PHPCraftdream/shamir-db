@@ -6,6 +6,7 @@ use serde::Serialize;
 use sha2::Digest;
 use shamir_db::engine::meta::repo_identity::RepoIdentity;
 use shamir_db::engine::repo::prepare_seed::prepare_seed;
+use shamir_db::engine::repo::SeedHold;
 use shamir_db::ShamirDb;
 use shamir_types::core::interner::InternerKey;
 use shamir_types::types::value::QueryValue;
@@ -21,11 +22,15 @@ use crate::replication_seed::schema_as_names::schema_as_names;
 use crate::replication_seed::schema_digest::schema_digest;
 use crate::replication_seed::{Manifest, SeedError, TableRecord};
 
+/// Export a stopped repository. For `hold_hours` (0 = none) the source then
+/// certifies no recovery gap above the exported version, so that a replica
+/// loading this seed can still catch up; see [`SeedHold`].
 pub async fn export(
     data_dir: &Path,
     db: &str,
     repo: &str,
     out: &Path,
+    hold_hours: u32,
 ) -> Result<String, SeedError> {
     // Explicit durability contract: do not silently claim directory fsync on
     // platforms where the standard library cannot provide it.
@@ -34,8 +39,20 @@ pub async fn export(
             "durable seed publication is supported only on Unix",
         ));
     }
+    if hold_hours > SeedHold::MAX_HOURS {
+        return Err(invalid("journal hold exceeds its age bound"));
+    }
     let source = MaintenanceOpen::open(data_dir).await?;
-    export_open(&source.db, db, repo, out, CHUNK_LIMIT).await
+    export_held(SeedExport {
+        source: &source.db,
+        db_name: db,
+        repo_name: repo,
+        out,
+        chunk_limit: CHUNK_LIMIT,
+        index_metadata_limit: METADATA_LIMIT,
+        hold_secs: u64::from(hold_hours) * 3600,
+    })
+    .await
 }
 
 /// Only used under exclusive offline ownership (or isolated unit fixtures).
@@ -50,8 +67,6 @@ pub(crate) async fn export_open(
 }
 
 /// Shared export path; tests may lower (never raise) the descriptor-set budget.
-/// Inventory includes each descriptor's full Serialize shape, respecting its
-/// existing serde skips for transient fields. No stable-identity subset is used.
 pub(crate) async fn export_open_with_index_limit(
     source: &ShamirDb,
     db_name: &str,
@@ -60,6 +75,65 @@ pub(crate) async fn export_open_with_index_limit(
     chunk_limit: u64,
     index_metadata_limit: u64,
 ) -> Result<String, SeedError> {
+    export_held(SeedExport {
+        source,
+        db_name,
+        repo_name,
+        out,
+        chunk_limit,
+        index_metadata_limit,
+        hold_secs: u64::from(SeedHold::DEFAULT_HOURS) * 3600,
+    })
+    .await
+}
+
+#[derive(Clone, Copy)]
+struct SeedExport<'a> {
+    source: &'a ShamirDb,
+    db_name: &'a str,
+    repo_name: &'a str,
+    out: &'a Path,
+    chunk_limit: u64,
+    index_metadata_limit: u64,
+    hold_secs: u64,
+}
+
+/// A failed export cancels the journal hold it took.
+async fn export_held(request: SeedExport<'_>) -> Result<String, SeedError> {
+    let artifact_id = RepoIdentity::new_lineage_id()?;
+    let outcome = write_seed(request, artifact_id).await;
+    if outcome.is_err() {
+        // The export's own error is the one to report.
+        if let Err(error) = cancel_hold(request, &hex::encode(artifact_id)).await {
+            tracing::warn!("seed export: the journal hold stays until it expires: {error}");
+        }
+    }
+    outcome
+}
+
+async fn cancel_hold(request: SeedExport<'_>, id: &str) -> Result<(), SeedError> {
+    let repo = request
+        .source
+        .get_db(request.db_name)
+        .and_then(|db| db.get_repo(request.repo_name));
+    if let Some(repo) = repo {
+        SeedHold::release(&repo.tx_info_store().await?, id).await?;
+    }
+    Ok(())
+}
+
+/// Inventory includes each descriptor's full Serialize shape, respecting its
+/// existing serde skips for transient fields. No stable-identity subset is used.
+async fn write_seed(request: SeedExport<'_>, artifact_id: [u8; 16]) -> Result<String, SeedError> {
+    let SeedExport {
+        source,
+        db_name,
+        repo_name,
+        out,
+        chunk_limit,
+        index_metadata_limit,
+        hold_secs,
+    } = request;
     if db_name == "system" || db_name == "__system__" {
         return Err(invalid("system repository seeds are unsupported"));
     }
@@ -102,7 +176,27 @@ pub(crate) async fn export_open_with_index_limit(
             return Err(invalid("hybrid repositories are unsupported seed sources"));
         }
     }
-    let artifact_id = RepoIdentity::new_lineage_id()?;
+    let info = repo.tx_info_store().await?;
+    // The maintenance lock rules out a running export: an unfinished hold was
+    // left by a dead one.
+    for hold in SeedHold::list(&info).await? {
+        if hold.exporting {
+            SeedHold::release(&info, &hold.id).await?;
+        }
+    }
+    // Taken before the copy starts: everything after `version` is what the
+    // replica will have to pull.
+    let floor = version.saturating_add(1);
+    if hold_secs > 0 {
+        let mut hold = SeedHold::new(
+            hex::encode(artifact_id),
+            floor,
+            hold_secs,
+            SeedHold::now_ms(),
+        );
+        hold.exporting = true;
+        hold.save(&info).await?;
+    }
     let parent = out
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -391,6 +485,14 @@ pub(crate) async fn export_open_with_index_limit(
     fs::create_dir(out)?;
     fs::rename(&staging, out)?;
     sync_directory(parent)?;
+    if hold_secs > 0 {
+        // From here the replica names its hold by the manifest digest it
+        // trusts; the lifetime starts when the artifact is ready.
+        SeedHold::new(hash.clone(), floor, hold_secs, SeedHold::now_ms())
+            .save(&info)
+            .await?;
+        SeedHold::release(&info, &hex::encode(artifact_id)).await?;
+    }
     Ok(hash)
 }
 

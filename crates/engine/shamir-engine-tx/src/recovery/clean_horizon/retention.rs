@@ -1,11 +1,15 @@
 use shamir_storage::error::DbResult;
 
+use crate::repo::SeedHold;
 use crate::tx::commit::core::RepoCore;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetentionAction {
     NoOverflow,
     Refused,
+    /// Over the cap, but a replica's first load holds the range: no gap is
+    /// certified for it and writes are not refused.
+    Held,
 }
 
 pub async fn enforce_retention(repo: &RepoCore, safe_ceiling: u64) -> DbResult<RetentionAction> {
@@ -39,20 +43,30 @@ pub async fn enforce_retention(repo: &RepoCore, safe_ceiling: u64) -> DbResult<R
         }
     };
     let first = feed.clean_horizon().saturating_add(1);
-    let last = group.max_committed_version().min(safe_ceiling);
+    let reachable = group.max_committed_version().min(safe_ceiling);
+    let info = match repo.tx_info_store().await {
+        Ok(info) => info,
+        Err(error) => {
+            log::warn!(
+                "clean_horizon: recovery floor store unavailable; refusing eviction: {error}"
+            );
+            gate.record_refusal();
+            return Ok(RetentionAction::Refused);
+        }
+    };
+    let held_floor = match SeedHold::live_floor(&info, SeedHold::now_ms()).await {
+        Ok(floor) => floor,
+        Err(error) => {
+            log::warn!("clean_horizon: seed holds unreadable; refusing eviction: {error}");
+            gate.record_refusal();
+            return Ok(RetentionAction::Refused);
+        }
+    };
+    let last = held_floor.map_or(reachable, |floor| reachable.min(floor.saturating_sub(1)));
+    let held = last < reachable;
     if first <= last {
         // Persist a recovery allocation floor before certifying the durable GAP;
         // this makes the interval safe across restart before any WAL unlink.
-        let info = match repo.tx_info_store().await {
-            Ok(info) => info,
-            Err(error) => {
-                log::warn!(
-                    "clean_horizon: recovery floor store unavailable; refusing eviction: {error}"
-                );
-                gate.record_refusal();
-                return Ok(RetentionAction::Refused);
-            }
-        };
         if let Err(error) = super::recovery_floor::reserve_recovery_floor(repo, &info, last).await {
             log::warn!("clean_horizon: recovery floor flush failed; refusing eviction: {error}");
             gate.record_refusal();
@@ -90,6 +104,10 @@ pub async fn enforce_retention(repo: &RepoCore, safe_ceiling: u64) -> DbResult<R
             gate.clear_refuse_if_set();
             return Ok(RetentionAction::NoOverflow);
         }
+    }
+    // The held range leaves through the journal checkpoint, not through a gap.
+    if held {
+        return Ok(RetentionAction::Held);
     }
     // No covered retained range is currently safe to unlink; retry later.
     gate.record_refusal();

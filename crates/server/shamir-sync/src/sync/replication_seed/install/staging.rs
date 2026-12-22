@@ -11,6 +11,9 @@ use crate::replication_seed::codec::digest;
 use crate::replication_seed::error::invalid;
 use crate::replication_seed::SeedError;
 
+/// Marks an attempt that must never be continued.
+const DISCARDED: &str = ".seed-discard";
+
 pub(super) fn destination(root: &Path, db: &str, repo: &str) -> PathBuf {
     let key = digest(format!("{}:{db}{repo}", db.len()).as_bytes());
     root.join(format!("seed-{key}"))
@@ -60,13 +63,11 @@ pub(super) async fn completed(
     let backing = BoxRepoFactory::fjall_raw(path).create().await?;
     let info = backing.store_get("__tx__").await?;
     match SeedInstallState::load(&info).await? {
-        Some(SeedInstallState::Complete(_)) => {
+        Some(SeedInstallState::Complete(actual)) if published || actual == *receipt => {
             Ok(SeedInstallState::completed_retry(&info, receipt).await?)
         }
-        Some(SeedInstallState::Installing(actual)) if actual != *receipt => {
-            Err(invalid("conflicting incomplete seed receipt"))
-        }
         _ if published => Err(invalid("published seed is incomplete")),
+        // Abandoned, or another seed's (the source was re-seeded): start clean.
         _ => Ok(false),
     }
 }
@@ -79,6 +80,19 @@ pub(super) async fn find_complete(
         completed(target, receipt, true).await?;
         return Ok(Some(target.to_owned()));
     }
+    let mut complete = None;
+    for path in attempts(target)? {
+        if completed(&path, receipt, false).await? {
+            if complete.is_some() {
+                return Err(invalid("multiple completed seed attempts"));
+            }
+            complete = Some(path);
+        }
+    }
+    Ok(complete)
+}
+
+fn attempts(target: &Path) -> Result<Vec<PathBuf>, SeedError> {
     let prefix = format!(
         "{}-attempt-",
         target
@@ -101,16 +115,28 @@ pub(super) async fn find_complete(
         }
     }
     paths.sort();
-    let mut complete = None;
-    for path in paths {
-        if completed(&path, receipt, false).await? {
-            if complete.is_some() {
-                return Err(invalid("multiple completed seed attempts"));
-            }
-            complete = Some(path);
+    Ok(paths)
+}
+
+/// Attempts that may hold an interrupted install. The writer itself tells
+/// whether one belongs to this seed and can be continued.
+pub(super) fn resumable(target: &Path) -> Result<Vec<PathBuf>, SeedError> {
+    let mut paths = Vec::new();
+    for path in attempts(target)? {
+        if path.join(".seed-install").is_file()
+            && !path.join(DISCARDED).exists()
+            && !fs::symlink_metadata(&path)?.file_type().is_symlink()
+        {
+            paths.push(path);
         }
     }
-    Ok(complete)
+    Ok(paths)
+}
+
+/// The attempt's rows do not match its artifact: preserve it, never continue it.
+pub(super) fn discard(stage: &Path) -> Result<(), SeedError> {
+    write_new(&stage.join(DISCARDED), b"SEED-3")?;
+    sync_directory(stage)
 }
 
 pub(super) async fn open_image(path: &Path, name: &str) -> Result<RepoInstance, SeedError> {

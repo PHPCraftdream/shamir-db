@@ -13,6 +13,7 @@ pub(crate) use export::{schema_as_names, schema_digest};
 use verify::verifier;
 
 pub use error::SeedError;
+pub use export::holds::seed_holds;
 pub use export::maintenance_open::MaintenanceOpen;
 pub use exporter::export;
 pub use file_record::FileRecord;

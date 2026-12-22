@@ -453,12 +453,13 @@ pub(super) async fn run_follower_loop_internal(
         let pulled = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(()),
-            reply = source.pull(
+            reply = source.pull_seeded(
                 &db_name,
                 &repo,
                 from_version,
                 DEFAULT_PULL_LIMIT,
                 Some(poll_wait_ms),
+                seed_receipt.as_ref().map(|receipt| receipt.artifact_digest.as_str()),
             ) => reply,
         };
         let resp = match pulled {

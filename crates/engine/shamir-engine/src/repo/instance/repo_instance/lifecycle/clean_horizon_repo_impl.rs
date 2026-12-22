@@ -24,11 +24,18 @@ impl RepoInstance {
         self.core.set_wal_segment_bytes(bytes);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn disable_background_drainer_for_test(&self) {
         self.core
             .background_drainer_disabled
             .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Downstream tests that drive `drain_all` themselves.
+    #[cfg(feature = "test-util")]
+    #[doc(hidden)]
+    pub fn disable_background_drainer_for_test_support(&self) {
+        self.disable_background_drainer_for_test();
     }
 
     #[cfg(test)]

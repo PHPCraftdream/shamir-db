@@ -24,6 +24,20 @@ pub const CURRENT_REPL_PROTO_VER: u32 = 1;
 /// closed against legacy peers that cannot hold a completed-reseed lineage.
 pub const REPL_CAP_IDENTITY_FENCE: &str = "identity_fence";
 
+/// Prefix of the capability by which a seeded follower names, on every pull,
+/// the journal hold its first load keeps on the leader (the manifest digest).
+/// A leader that does not know it ignores it, as any unknown capability.
+pub const REPL_CAP_SEED_HOLD_PREFIX: &str = "seed_hold:";
+
+/// The manifest digest named by a [`REPL_CAP_SEED_HOLD_PREFIX`] capability;
+/// anything but 64 hex characters is ignored.
+pub fn seed_hold_of(capabilities: Option<&[String]>) -> Option<&str> {
+    capabilities?
+        .iter()
+        .find_map(|capability| capability.strip_prefix(REPL_CAP_SEED_HOLD_PREFIX))
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Privileged replication request (leader-facing). Carried as the single
 /// `DbRequest::Repl` variant so the replication protocol versions
 /// independently of the client query protocol (REPLICATION §5, PR5).
