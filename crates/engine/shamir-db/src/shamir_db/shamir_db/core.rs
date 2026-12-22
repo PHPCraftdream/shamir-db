@@ -315,10 +315,8 @@ impl ShamirDb {
             SystemStoreConfig::InMemory => None,
             SystemStoreConfig::Fjall(p) => Some(p.clone()),
         };
-        let data_root = system_dir
-            .as_deref()
-            .and_then(|p| p.parent())
-            .map(std::path::Path::to_path_buf);
+        let parent = system_dir.as_deref().and_then(|p| p.parent());
+        let data_root = parent.map(std::path::Path::to_path_buf);
 
         let system_store = SystemStore::init_with_durability(config, durability).await?;
 
