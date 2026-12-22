@@ -931,8 +931,9 @@ impl Client {
 
     /// Close the TLS write half cleanly and abort the reader task.
     ///
-    /// After this call the session is dead on the server side too
-    /// (TCP close → session evicted).
+    /// Closes this connection only; the server ends the session by its own
+    /// rules (password change, key revocation, restart, idle and absolute
+    /// limits). There is no logout request.
     pub async fn close(mut self) {
         // Terminal transition FIRST: every pending request fails with
         // `LocalClose` and every subscription handle ends BEFORE the reader

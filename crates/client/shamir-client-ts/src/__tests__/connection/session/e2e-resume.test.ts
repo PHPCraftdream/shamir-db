@@ -4,7 +4,7 @@
  *
  * Connects to a live shamir-server (full SCRAM handshake) as the admin
  * primary login, then reconnects against the SAME server with
- * `sessionHandle()` / `holderSigner()` to verify the real wire round-trip
+ * `reconnectState()` to verify the real wire round-trip
  * end-to-end: the reconnect challenge/proof exchange, the generation
  * increment, the preserved internal identity, and the fresh handle. A
  * STALE handle (already consumed by a later reconnect) and a bogus handle
@@ -34,16 +34,14 @@ describe.skipIf(!SERVER_AVAILABLE)(
   () => {
     let server: ServerHandle | null = null;
     let primary: ShamirClient | null = null;
-    let staleHandle: SessionHandle | null = null;
-    let staleHolder: ReturnType<ShamirClient['holderSigner']> | null = null;
+    let staleState: ReturnType<ShamirClient['reconnectState']> | null = null;
 
     beforeAll(async () => {
       server = await startServer();
       primary = await connectAdmin(HOST, server.port);
       // Capture BEFORE the live reconnect: after the reconnect succeeds the
       // server invalidates this handle, which is exactly the stale case.
-      staleHandle = primary.sessionHandle();
-      staleHolder = primary.holderSigner();
+      staleState = primary.reconnectState();
     }, 60_000);
 
     afterAll(async () => {
@@ -61,17 +59,15 @@ describe.skipIf(!SERVER_AVAILABLE)(
       expect(SERVER_BIN).toBeDefined();
     });
 
-    it('reconnects with the in-memory handle + holder over the same listener', async () => {
+    it('reconnects with the in-memory reconnect state over the same listener', async () => {
       const handle = primary!.sessionHandle();
-      const holder = primary!.holderSigner();
       const generationBefore = primary!.generation();
       const identityBefore = primary!.sessionId();
 
       const reconnected = await reconnect({
         host: HOST,
         port: server!.port,
-        handle,
-        holder,
+        ...primary!.reconnectState(),
         tls: { rejectUnauthorized: false },
         origin: ORIGIN,
       });
@@ -95,8 +91,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
         reconnect({
           host: HOST,
           port: server!.port,
-          handle: staleHandle!,
-          holder: staleHolder!,
+          ...staleState!,
           tls: { rejectUnauthorized: false },
           origin: ORIGIN,
         }),
@@ -105,13 +100,12 @@ describe.skipIf(!SERVER_AVAILABLE)(
 
     it('reconnect with a bogus/unknown handle requires primary login', async () => {
       const bogus = SessionHandle.fromBytes(new Uint8Array(32).fill(0xde));
-      const holder = primary!.holderSigner();
       await expect(
         reconnect({
           host: HOST,
           port: server!.port,
+          ...primary!.reconnectState(),
           handle: bogus,
-          holder,
           tls: { rejectUnauthorized: false },
           origin: ORIGIN,
         }),

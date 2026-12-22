@@ -491,7 +491,7 @@ if session.created_at_ns <= user.tickets_invalid_before_ns:
     return
 ```
 
-Это закрывает race между `updateUser`/`kickSession` и in-flight requests. Переподключение сохраняет `created_at_ns` первичного входа, поэтому отозванную сессию оно не оживляет:
+Это закрывает race между `updateUser` и in-flight requests. Переподключение сохраняет `created_at_ns` первичного входа, поэтому отозванную сессию оно не оживляет:
 - Если updateUser обновил `tickets_invalid_before_ns = now_ns_later` после создания этой сессии — следующий request от неё detected как invalid → kicked
 - Без этой проверки сессия escape'нула updateUser snapshot и жила до idle TTL
 
@@ -762,17 +762,15 @@ Response: { "ok": {} }
 ```
 Сбрасывает **И** `lockout_state` **И** `auth_failures` для всех subnet ключей данного user. Иначе пользователь застревает в высоком backoff после unlock.
 
-### 12.4. `kickSession`
+### 12.4. Завершение сессии
 
-```
-Request:  { "kickSession": {
-              "user": Option<String>,
-              "session_id_prefix": Option<bytes>     // hex prefix ≥4 bytes
-           }}
-Response: { "ok": { "killed_count": u32 } }
-```
+Операции `kickSession` и запроса выхода (logout) в протоколе нет. Закрытие соединения закрывает только соединение: сессию можно продолжить переподключением (SESSION_RESUMPTION.md). Сессия заканчивается:
 
-**Атомарно (single transaction):** kill matching sessions + update `user.tickets_invalid_before_ns = now_ns` для затронутых юзеров (защита от resumption через украденный ticket с устаревшими ролями).
+- при смене пароля пользователя;
+- при отзыве ключа входа (завершаются все сессии этого пользователя);
+- при изменении флага superuser или replicator;
+- при перезапуске сервера;
+- после 15 минут без запросов (idle) и через 8 часов после первичного входа (absolute).
 
 ### 12.5. `updateUser` (admin)
 

@@ -79,8 +79,12 @@ const client = await connect({
   port: 7333,
   username: 'admin',
   password: 'change-me-admin',
-  tls: { rejectUnauthorized: false }, // только для локальной разработки: TS-клиент не проверяет идентичность сервера
+  tls: { rejectUnauthorized: false }, // только для локальной разработки: сертификат не проверяется
   origin: 'https://127.0.0.1',
+  // Пин сервера (ключ Ed25519) проверяется всегда: без `trustedPin` незнакомый сервер
+  // отклоняется. Здесь локальный сервер принимается при первом подключении;
+  // в остальных случаях передавайте `trustedPin`.
+  acceptNewHost: true,
 });
 
 // Получаем bound-handle на нужную базу — дальше используем его

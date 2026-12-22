@@ -291,15 +291,37 @@ export class ServerIdentityChangedError extends Error {
   readonly code = 'server_identity_changed';
   readonly retryable = false;
   readonly reason: 'pin_mismatch' | 'identity_sig_invalid';
+  /** `SHA256(server_pub_key)` the server presented, when login refused it. */
+  readonly presentedPin: Uint8Array | undefined;
 
-  constructor(reason: 'pin_mismatch' | 'identity_sig_invalid', detail?: string) {
+  constructor(reason: 'pin_mismatch' | 'identity_sig_invalid', detail?: string, presentedPin?: Uint8Array) {
     super(`server identity changed (${reason})${detail === undefined ? '' : `: ${detail}`}`);
     this.name = 'ServerIdentityChangedError';
     this.reason = reason;
+    this.presentedPin = presentedPin;
     Object.setPrototypeOf(this, ServerIdentityChangedError.prototype);
   }
 }
 
+
+/**
+ * Password login met a server with no `trustedPin` and without
+ * `acceptNewHost`: it stops before any password-derived byte is sent. Show
+ * `presentedPin` (`SHA256(server_pub_key)`) to the user, then retry with it as
+ * `trustedPin`.
+ */
+export class UnknownServerError extends Error {
+  readonly code = 'unknown_server';
+  readonly retryable = false;
+  readonly presentedPin: Uint8Array;
+
+  constructor(presentedPin: Uint8Array) {
+    super('unknown server: no trustedPin and acceptNewHost is not set');
+    this.name = 'UnknownServerError';
+    this.presentedPin = presentedPin;
+    Object.setPrototypeOf(this, UnknownServerError.prototype);
+  }
+}
 
 /**
  * Session-layer authentication failure (key login / reconnect / request

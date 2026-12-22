@@ -65,7 +65,7 @@ auth_ok (binary message 4): verify server_signature, key continuity, and final i
   ▼
 [active session]
   ▼
-WS close 1000 ИЛИ logout
+WS close 1000
 ```
 
 ## 5. Session Frame Format
@@ -76,7 +76,7 @@ WS close 1000 ИЛИ logout
 
 | Code | Meaning |
 |---|---|
-| 1000 | Normal closure (logout / session ended) |
+| 1000 | Normal closure (client close / session ended) |
 | 1002 | Protocol error (malformed binary message) |
 | 1003 | Unsupported data (text frame received) |
 | 1008 | Policy violation (rate limit, lockout) |

@@ -37,6 +37,7 @@ const client = await connect({
   password: 'correct horse battery staple',
   tls: { rejectUnauthorized: false }, // self-signed certs
   origin: 'https://127.0.0.1',
+  acceptNewHost: true, // trust on first use; better: trustedPin (see Server identity)
 });
 
 // DDL: create database + table
@@ -72,7 +73,7 @@ await client.close();
 
 `connect()`, `connectWithKey()` and `reconnect()` accept `transport?: 'ws-browser' | 'tcp' | 'ws-native' | 'tcp-plain'`. The default stays `'ws-browser'` (the browser-profile WebSocket). `'tcp'` connects to a listener `kind: tcp, profile: tls_exporter`; `'ws-native'` connects to `wss://host:port/shamir/v1` (listener `kind: ws, profile: tls_exporter, path: /shamir/v1`, subprotocol `shamir-v1`, no Origin header). `'tcp-plain'` connects to a listener `kind: tcp, profile: plain` — plain TCP with no TLS, loopback only. A non-loopback host is refused client-side, before any socket is opened (same rule as the Rust `connect_plain`); `tls` options throw with this transport. The channel binding is `{ TCP, 0x00 }` with the zero exporter. For `'tcp'` and `'ws-native'` the channel binding is the real TLS exporter (label `EXPORTER-ShamirDB-AUTH-v1`). `changePassword` works over these sessions. `tls.ca` (PEM of the CA certificate to trust) is valid only for `'tcp'` and `'ws-native'`; `tls.rejectUnauthorized` defaults to `true`. Not supported in the browser entry.
 
-Trust model: TLS certificate verification (`rejectUnauthorized: true` plus `ca`) plus the server's Ed25519 identity. Every session handshake verifies `identity_sig`; pass `trustedPin` — the pin of a previous connection — to pin the server (recommended hardening); a mismatch throws `ServerIdentityChangedError` before any data flows. Without a pin the first server is accepted (trust-on-first-use, `acceptNewHost`, default `true`) and its pin is exposed for persistence. `reconnect` verifies the server's challenge signature, the pin/expected identity key, expiry, audience, binding mode and echoes before the holder proof is signed — see [Reconnect](#reconnect). See the [client matrix](../../../../docs/guide-docs/guide/client-matrix.md). Over `'tcp-plain'` and IPC (binding mode `0x00`) the channel binding enters the auth_message and activation transcript as the zero exporter; TLS-exporter transports (`'tcp'`, `'ws-native'`) bind the real exporter.
+Trust model: TLS certificate verification (`rejectUnauthorized: true` plus `ca`) plus the server's Ed25519 identity. Every session handshake verifies `identity_sig`; pass `trustedPin` — the pin of a previous connection — to pin the server (recommended hardening); a mismatch throws `ServerIdentityChangedError` before any data flows. No unknown server is trusted by default: without `trustedPin`, `connect` / `connectLocal` throw `UnknownServerError` before any password-derived byte is sent. Its `presentedPin` is the pin the server presented: show it to the user, then retry with `trustedPin: error.presentedPin`, or pass `acceptNewHost: true` for trust-on-first-use. Key login and reconnect require the pin and have no trust-on-first-use. `reconnect` verifies the server's challenge signature, the pin/expected identity key, expiry, audience, binding mode and echoes before the holder proof is signed — see [Reconnect](#reconnect). See the [client matrix](../../../../docs/guide-docs/guide/client-matrix.md). Over `'tcp-plain'` and IPC (binding mode `0x00`) the channel binding enters the auth_message and activation transcript as the zero exporter; TLS-exporter transports (`'tcp'`, `'ws-native'`) bind the real exporter.
 
 ```ts
 import { connect, reconnect } from '@shamir/client';
@@ -81,12 +82,15 @@ import { readFileSync } from 'node:fs';
 const host = '127.0.0.1';
 const port = 13760;
 const ca = readFileSync('server-cert.pem', 'utf8');
+// Pin of the server identity, SHA256(server_pub_key), 32 bytes, from a trusted source.
+const trustedPin = readFileSync('server.pin');
 
 // TCP + TLS 1.3
 const client = await connect({
   host, port, username: 'admin', password: 'correct horse battery staple',
   transport: 'tcp',
   tls: { ca },
+  trustedPin,
 });
 
 // Native WebSocket (wss://host:port/shamir/v1)
@@ -94,26 +98,38 @@ const wsClient = await connect({
   host, port, username: 'admin', password: 'correct horse battery staple',
   transport: 'ws-native',
   tls: { ca },
+  trustedPin,
 });
 
-// Reconnect with the in-memory session handle + holder (see Reconnect)
+// Reconnect with the in-memory session state (see Reconnect)
 const resumed = await reconnect({
   host, port, transport: 'tcp', tls: { ca },
-  handle: client.sessionHandle(),
-  holder: client.holderSigner(),
+  ...client.reconnectState(),
 });
 ```
 
-Pinning the server identity (recommended): capture the pin on first contact,
-then pass it on every later connection. A mismatch throws
-`ServerIdentityChangedError` and no session is established.
+### Server identity
+
+First contact without a pin is refused; the application decides whether to trust
+the server. A later mismatch throws `ServerIdentityChangedError` and no session
+is established.
 
 ```ts
-const pin = client.trustedPin(); // SHA256(server_pub_key)
-const pinned = await connect({
+import { connect, UnknownServerError } from '@shamir/client';
+
+const options = {
   host, port, username: 'admin', password: 'correct horse battery staple',
-  trustedPin: pin, transport: 'tcp', tls: { ca },
-});
+  transport: 'tcp' as const, tls: { ca },
+};
+let client;
+try {
+  client = await connect(options);
+} catch (err) {
+  if (!(err instanceof UnknownServerError)) throw err;
+  // Show err.presentedPin to the user; continue only after confirmation.
+  client = await connect({ ...options, trustedPin: err.presentedPin });
+}
+const pin = client.trustedPin(); // SHA256(server_pub_key): persist it
 ```
 
 ### Plain TCP (loopback only) and reconnect over local IPC
@@ -126,25 +142,24 @@ const plain = await connect({
   host: '127.0.0.1', port: 13761,
   username: 'admin', password: 'correct horse battery staple',
   transport: 'tcp-plain',
+  trustedPin,
 });
 
-// Reconnect over plain TCP (in-memory handle + holder, generation + 1)
+// Reconnect over plain TCP (in-memory session state, generation + 1)
 const r1 = await reconnect({
   host: '127.0.0.1', port: 13761,
-  handle: plain.sessionHandle(),
-  holder: plain.holderSigner(),
+  ...plain.reconnectState(),
   transport: 'tcp-plain',
 });
 
 // Reconnect over local IPC (Unix domain socket / Windows Named Pipe)
 const local = await reconnectLocal({
   addr: '/run/shamir/shamir.sock', // Windows: '\\\\.\\pipe\\shamir'
-  handle: plain.sessionHandle(),
-  holder: plain.holderSigner(),
+  ...r1.reconnectState(),
 });
 ```
 
-`reconnectLocal({ addr, handle, holder, ... })` is the Node-only IPC counterpart of `reconnect` — the same `ReconnectSessionOptions` as `reconnect` plus the IPC address.
+`reconnectLocal({ addr, handle, holder, trustedPin, ... })` is the Node-only IPC counterpart of `reconnect` — the same `ReconnectSessionOptions` as `reconnect` plus the IPC address.
 
 ---
 
@@ -168,9 +183,11 @@ completes.
    per-repo dictionary snapshots. **No tickets exist** — the session is
    established only after activation.
 
-The server identity is then verified (pin check, strict Ed25519 verify of
-`identity_sig`, trust-on-first-use capture) **before activation**; a failure
-throws `ServerIdentityChangedError`.
+The challenge signature and the pin are checked before the password is used
+(without a pin and without `acceptNewHost` the login stops there with
+`UnknownServerError`). The server identity is then verified (pin check, strict
+Ed25519 verify of `identity_sig`) **before activation**; a failure throws
+`ServerIdentityChangedError`.
 
 **Activation** is challenge → confirm → grant:
 
@@ -187,7 +204,8 @@ throws `ServerIdentityChangedError`.
 
 The **`audience`** option (default `'shamir-db'`) and the activation **`origin`**
 must match the server's `SessionSettings` (`audience`, `origin`). `origin` is
-the browser web origin (default `https://${host}`) and is bound into the
+the browser web origin (default: `location.origin` in a browser, else
+`https://${host}`) and is bound into the
 activation transcript for `ws-browser` only; it is absent for the native and
 IPC transports (`tcp`, `ws-native`, `tcp-plain`, `connectLocal`).
 
@@ -199,15 +217,16 @@ user's stored credential key handle, e.g. from
 `generateBrowserKeyCredential`), `canonicalAuthority` (defaults to
 `canonicalAuthorityFor(host, port)`, i.e. `host:port`; must match the server's
 `SessionSettings.canonical_authority` exactly), `origin`, `audience`,
-`trustedPin`, `transport`/`tls` (shared with `ConnectOptions`). The client
+`trustedPin` (required: key login never trusts on first use),
+`transport`/`tls` (shared with `ConnectOptions`). The client
 generates an ephemeral session signing key; the grant's holder is an Ed25519
 signer over that key.
 
-The server identity pin **and rotation chain are verified before any signing**:
-an invalid signature or pin mismatch throws `ServerIdentityChangedError`. A
-valid rotation chain attached to the challenge (previous public key +
-`rotationProof`, transition window within `ROTATION_MAX_TRANSITION_NS`) bridges
-a legitimately changed server key instead of failing the pin check.
+The server identity pin is **verified before any signing**: an invalid signature
+or pin mismatch throws `ServerIdentityChangedError`. As with password login, a
+signed rotation of the server key is not accepted silently: the login is refused
+and the error's `presentedPin` is the new key's pin. Confirm it through a
+trusted channel and retry with it.
 
 ### Browser key layer (`@shamir/client/browser`)
 
@@ -243,7 +262,7 @@ import {
 const support = await detectBrowserKeySupport();
 if (!support.ok) {
   // caller decides: fall back to password login explicitly
-  const client = await connect({ host, port, username, password });
+  const client = await connect({ host, port, username, password, trustedPin });
 } else {
   const generated = await generateBrowserKeyCredential({ id: 'laptop' });
   if (!generated.ok) throw new Error(generated.message);
@@ -254,6 +273,7 @@ if (!support.ok) {
     username: 'admin',
     kid,
     credentialKey: generated.credential,
+    trustedPin,
   });
 }
 ```
@@ -274,8 +294,10 @@ subscription pushes; the old role-0 request envelopes are gone.
 ### Reconnect
 
 `reconnect` (and the Node-only `reconnectLocal`) re-establish a connection from
-the **in-memory session handle plus holder proof** of a live `ShamirClient`
-(`client.sessionHandle()`, `client.holderSigner()`, `client.generation()`):
+the **in-memory session state** of a live `ShamirClient`:
+`client.reconnectState()` returns the session handle, the holder signer and the
+server pin (`trustedPin`). A call without the pin is refused before anything is
+sent.
 
 1. Send the reconnect request (handle, client nonce, audience, origin,
    binding profile, expected server identity version).
@@ -298,23 +320,27 @@ or `connectWithKey`); there is never an automatic fallback.
 ```ts
 import { connect, reconnect, ReconnectRequiredError } from '@shamir/client';
 
-let client = await connect({ host, port, username, password });
+let client = await connect({ host, port, username, password, trustedPin });
 
 // After a connection loss:
 try {
-  client = await reconnect({
-    host, port,
-    handle: client.sessionHandle(),
-    holder: client.holderSigner(),
-  });
+  client = await reconnect({ host, port, ...client.reconnectState() });
 } catch (err) {
   if (err instanceof ReconnectRequiredError) {
-    client = await connect({ host, port, username, password }); // primary login
+    client = await connect({ host, port, username, password, trustedPin }); // primary login
   } else {
     throw err; // e.g. ServerIdentityChangedError
   }
 }
 ```
+
+### Ending a session
+
+`close()` only closes the connection: the session stays resumable through
+`reconnect`. There is no logout or `kickSession` request yet. A session ends
+with a password change, a revoked authentication key (every session of that
+user), a change of the user's superuser or replicator flag, a server restart,
+15 minutes without requests, or 8 hours after the primary login.
 
 ### Admin HMAC and changePassword
 
@@ -463,16 +489,16 @@ const client = await connect({
   port: 443,
   username: 'reader',
   password: 's3cret',
-  // origin defaults to `https://${host}` (Origin header + activation transcript)
+  trustedPin, // pin of the server identity, shipped with the application
+  // origin defaults to location.origin (Origin header + activation transcript)
   // audience defaults to 'shamir-db' (must match the server's SessionSettings)
 });
 
 // Reconnect after a dropped socket uses the in-memory session material:
-//   `client.sessionHandle()` — the opaque rotating handle for `reconnect`;
-//   `client.holderSigner()`  — the holder signer (HMAC for SCRAM sessions);
-//   `client.generation()`    — increments by one per reconnect grant.
-// All are in-memory only: never persisted, never logged, redacted in debug
-// output. If the handle/holder is lost (page reload etc.) the caller must do
+//   `client.reconnectState()` — handle, holder signer and server pin;
+//   `client.generation()`     — increments by one per reconnect grant.
+// The secrets are in-memory only: never persisted, never logged, redacted in
+// debug output. If the handle/holder is lost (page reload etc.) the caller must do
 // a primary login (`connect` or `connectWithKey`) — never an automatic
 // fallback. The server identity pin for the next `connect` is
 //   `client.trustedPin()` — SHA256(server_pub_key), passed as `trustedPin`.
@@ -480,8 +506,7 @@ const client = await connect({
 const resumed = await reconnect({
   host: 'db.example.com',
   port: 443,
-  handle: client.sessionHandle(),
-  holder: client.holderSigner(),
+  ...client.reconnectState(),
 });
 ```
 
@@ -952,6 +977,7 @@ const bobClient = await connect({
   username: 'bob',
   password: 'password',
   tls: { rejectUnauthorized: false },
+  trustedPin: client.trustedPin(), // the same server
 });
 await bobClient.close();
 ```

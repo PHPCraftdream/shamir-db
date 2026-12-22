@@ -84,7 +84,7 @@ auth_ok (frame 4): verify server_signature, key continuity, and final identity_s
   ▼
 [active session — {sid, req} ↔ {rid, res}]
   ▼
-TCP close ИЛИ logout ИЛИ idle timeout
+TCP close ИЛИ idle timeout
 ```
 
 Один TCP = одна active session. Повторный auth_init → close.

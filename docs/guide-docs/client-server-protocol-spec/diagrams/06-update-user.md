@@ -75,4 +75,4 @@ Cost для §7.5 — один `u64 ≤` compare per request. Тривиальн
 ## Аналогичные операции
 
 Те же двухуровневые защиты применяются для:
-- `kickSession` (§12.4) — устанавливает `tickets_invalid_before_ns = now_ns`
+- смены пароля и изменения флагов superuser/replicator (§12.4)

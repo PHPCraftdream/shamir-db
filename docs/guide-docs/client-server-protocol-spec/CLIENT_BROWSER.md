@@ -232,13 +232,13 @@ import { ShamirClient } from '@shamir-db/browser';
 const client = new ShamirClient({
   url: 'wss://db.example.com/shamir/v1/browser',
   serverPin: 'base64url(SHA256(server_pub))',  // out-of-band, embedded in bundle
-  // OR acceptNewHost: true                     // TOFU (dev only)
+  // OR acceptNewHost: true                     // TOFU (dev only), password login only
 });
 
 await client.connect();
 await client.auth({ user: 'alice', password: '...' });
 const result = await client.query({ ... });
-await client.logout();
+await client.close(); // закрывает только соединение; запроса logout пока нет (AUTH_PROTOCOL.md §12.4)
 ```
 
 SDK responsibilities: Worker для Argon2id, lifecycle, переподключение в той же вкладке, error mapping, zeroize на `beforeunload`.

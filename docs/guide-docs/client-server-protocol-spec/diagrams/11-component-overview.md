@@ -53,7 +53,7 @@ flowchart TB
     subgraph "Session Layer"
         Sessions["sessions: DashMap<sid, Session><br/>per-request validity check (§7.5)"]
         Resume["Reconnect Handler<br/>(одно поколение —<br/>одно переподключение)"]
-        AdminCmds["Admin Commands<br/>updateUser / kickSession /<br/>rotateServerIdentity / etc"]
+        AdminCmds["Admin Commands<br/>updateUser /<br/>rotateServerIdentity / etc"]
     end
     
     subgraph "Defence Layer"

@@ -200,6 +200,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
         addr: server!.addr,
         username: ADMIN_USER,
         password: ADMIN_PASSWORD,
+        acceptNewHost: true,
       }));
     }, 60_000);
 
@@ -256,14 +257,12 @@ describe.skipIf(!SERVER_AVAILABLE)(
     // earlier test may run against the stale session afterwards.
     it('reconnectLocal over the unix transport keeps the identity and bumps the generation', async () => {
       const handle = client!.sessionHandle();
-      const holder = client!.holderSigner();
       const generationBefore = client!.generation();
       const identityBefore = client!.sessionId();
 
       const reconnected = await reconnectLocal({
         addr: server!.addr,
-        handle,
-        holder,
+        ...client!.reconnectState(),
       });
       try {
         expect(await reconnected.ping()).toBeDefined();

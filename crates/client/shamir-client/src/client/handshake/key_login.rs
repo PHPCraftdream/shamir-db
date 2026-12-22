@@ -225,6 +225,24 @@ where
         .verify_challenge(&challenge_frame.challenge, now_ns)
         .map_err(|e| ClientError::handshake_with(e.to_string(), e))?;
 
+    // Another key passes `verify_challenge` only over a signed rotation chain.
+    // As with password login it is not taken silently: the caller decides, and
+    // nothing has been signed yet.
+    let pinned_hash = sha256(&verified.server_identity_key);
+    if pinned_hash != req.trusted_pin {
+        if let Some(rotation) = challenge_frame.challenge.challenge_rotation.as_ref() {
+            return Err(ClientError::IdentityRotationPending {
+                previous_pin: req.trusted_pin,
+                new_pin: pinned_hash,
+                transition_until_ns: rotation.transition_until_ns,
+            });
+        }
+        return Err(ClientError::handshake_with(
+            "key login server identity changed",
+            shamir_connect::Error::ServerIdentityChanged,
+        ));
+    }
+
     let proofs = client
         .sign_verified(&verified, req.credential.keypair(), &session_keypair)
         .map_err(|e| ClientError::handshake_with(e.to_string(), e))?;
@@ -278,7 +296,6 @@ where
         ));
     }
 
-    let pinned_hash = sha256(&verified.server_identity_key);
     let outcome = KeyLoginOutcome {
         server_identity_version: grant.server_identity_version,
         grant: grant.session,

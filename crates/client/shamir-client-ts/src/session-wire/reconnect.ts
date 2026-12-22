@@ -353,7 +353,8 @@ export function verifyReconnectChallenge(
     if (!platform.timingSafeEqual(challenge.serverIdentityKey, policy.expectedServerIdentityKey)) {
       throw new ServerIdentityChangedError('pin_mismatch', 'server identity key mismatch');
     }
-  } else if (policy.trustedPin !== undefined) {
+  }
+  if (policy.trustedPin !== undefined) {
     if (!platform.timingSafeEqual(platform.sha256(challenge.serverIdentityKey), policy.trustedPin)) {
       throw new ServerIdentityChangedError('pin_mismatch', 'server identity pin mismatch');
     }

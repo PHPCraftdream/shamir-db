@@ -38,8 +38,7 @@ stateDiagram-v2
     
     ActiveSession --> [*]: idle_ttl_expired (15 min)
     ActiveSession --> [*]: max_age_expired (8h)
-    ActiveSession --> [*]: logout
-    ActiveSession --> [*]: kickSession admin
+    ActiveSession --> [*]: смена пароля, отзыв ключа, смена флагов
     ActiveSession --> [*]: updateUser (если this user) → §7.5 kicks
     ActiveSession --> [*]: identity_rotation (если client refuses pin update)
     ActiveSession --> [*]: server shutdown
@@ -57,8 +56,7 @@ stateDiagram-v2
 | `authentication_failed` | `auth_failed` (rate-limited) | Client checks password |
 | `idle_ttl_expired` | `session_evicted{reason="idle"}` | Full auth |
 | `max_age_expired` | `session_evicted{reason="max_age"}` | Full auth (24h limit absolute) |
-| `logout` | `session_evicted{reason="logout"}` | Explicit user action |
-| `kickSession admin` | `kick_session` | Admin action, full re-auth required |
+| смена пароля, отзыв ключа, смена superuser/replicator (§12.4) | `session_evicted{reason="invalidated"}` | Full auth |
 | `updateUser` (per §7.5) | `session_evicted{reason="invalidated"}` | Full re-auth с updated permissions |
 | `disconnect` | `session_evicted{reason="disconnect"}` | Reconnect, пока сессия жива, иначе full auth |
 | `max_sessions overflow` | `session_evicted{reason="max_sessions_lru"}` | Older session killed |

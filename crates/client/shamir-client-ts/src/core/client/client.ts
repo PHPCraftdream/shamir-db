@@ -46,6 +46,7 @@ import {
   type KeyLoginConnectOptions,
   type ReconnectOptions,
   type ReconnectLocalOptions,
+  type ReconnectState,
 } from '../protocol/session/index.js';
 import {
   SessionHandle,
@@ -245,7 +246,7 @@ export class ShamirClient {
   }
 
   /**
-   * Reconnect with the in-memory session handle + holder (fresh
+   * Reconnect with the in-memory {@link reconnectState} (fresh
    * challenge/proof exchange; no tickets). Throws `ReconnectRequiredError`
    * (primary login required) when rejected — never a silent fallback.
    */
@@ -279,10 +280,9 @@ export class ShamirClient {
   /**
    * `SHA256(server_pub_key)` (32 bytes) — the pin of the server identity this
    * session is bound to. Verified against `ConnectOptions.trustedPin` when one
-   * was supplied; on first contact (trust-on-first-use) this is the captured
-   * pin. Persist it and pass it back as `trustedPin` on later connections
-   * (recommended hardening). Companion to {@link serverPubKeyPin}, which
-   * returns the RAW 32-byte public key.
+   * was supplied; with `acceptNewHost` this is the captured pin. Persist it
+   * and pass it back as `trustedPin` on later connections. Companion to
+   * {@link serverPubKeyPin}, which returns the RAW 32-byte public key.
    */
   trustedPin(): Uint8Array {
     return this._trustedPin;
@@ -307,6 +307,14 @@ export class ShamirClient {
   /** In-memory holder signer for `reconnect`; redacted debug output. */
   holderSigner(): HolderSigner {
     return this._holder;
+  }
+
+  /**
+   * What `reconnect` / `reconnectLocal` need, spread into their options:
+   * handle, holder signer and server pin. Secrets: never persist or log it.
+   */
+  reconnectState(): ReconnectState {
+    return { handle: this._handle, holder: this._holder, trustedPin: this._trustedPin };
   }
 
   /** Session generation (incremented per reconnect grant). */

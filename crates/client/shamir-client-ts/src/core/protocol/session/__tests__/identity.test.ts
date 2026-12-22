@@ -27,7 +27,7 @@ import {
   decodeActivationConfirmFrame,
 } from '../../../../session-wire/activation.js';
 import { SessionHandle } from '../../../../session-wire/proof.js';
-import { ServerIdentityChangedError } from '../../../support/errors.js';
+import { ServerIdentityChangedError, UnknownServerError } from '../../../support/errors.js';
 import type { Socket, Platform, Argon2Params } from '../../../support/platform.js';
 
 if (ed.etc.sha512Sync === undefined) {
@@ -386,6 +386,54 @@ function setup(socket: FakeSocket, authOk: Uint8Array): void {
 
 describe('server identity pin (auth_ok identity_sig)', () => {
   const HOST = { host: 'h', port: 1, username: USERNAME, password: PASSWORD };
+  const TOFU = { ...HOST, acceptNewHost: true };
+
+  /** Records the buffers the handshake derives as ClientKey / ServerKey. */
+  function recordScramKeys(platform: Platform): { platform: Platform; keys: Uint8Array[] } {
+    const keys: Uint8Array[] = [];
+    const recording: Platform = {
+      ...platform,
+      hmacSha256: (key, data) => {
+        const out = platform.hmacSha256(key, data);
+        const label = new TextDecoder().decode(data);
+        if (label === 'Client Key' || label === 'Server Key') keys.push(out);
+        return out;
+      },
+    };
+    return { platform: recording, keys };
+  }
+
+  const goodAuthOk = (): Uint8Array => authOkBody(validIdentitySig());
+  const badServerSignature = (): Uint8Array => {
+    const body = goodAuthOk();
+    body[3] ^= 1; // first byte of server_signature (array marker + bin8 header)
+    return body;
+  };
+  const badIdentitySignature = (): Uint8Array => {
+    const sig = validIdentitySig();
+    sig[0] ^= 1;
+    return authOkBody(sig);
+  };
+  for (const [name, authOk, succeeds] of [
+    ['a successful login', goodAuthOk, true],
+    ['a wrong server signature', badServerSignature, false],
+    ['a wrong identity signature', badIdentitySignature, false],
+  ] as const) {
+    it(`wipes clientKey and serverKey after ${name}`, async () => {
+      const socket = new FakeSocket();
+      const { platform, keys } = recordScramKeys(makeFakePlatform(socket).platform);
+      setup(socket, authOk());
+
+      const opened = await openScramSession(platform, { ...TOFU }).then(
+        () => true,
+        () => false,
+      );
+
+      expect(opened).toBe(succeeds);
+      expect(keys).toHaveLength(2);
+      for (const key of keys) expect(key).toEqual(new Uint8Array(32));
+    });
+  }
 
   it('the identity oracle is real SHA-256 and the production tag is the Rust IDENTITY_V1', () => {
     const { platform } = makeFakePlatform(new FakeSocket());
@@ -433,12 +481,12 @@ describe('server identity pin (auth_ok identity_sig)', () => {
     expect(opened.trustedPin).toEqual(expectedPin);
   });
 
-  it('accepts first contact without a pin (trust-on-first-use default) and captures the pin', async () => {
+  it('accepts first contact without a pin when acceptNewHost asks for it, and captures the pin', async () => {
     const socket = new FakeSocket();
     const { platform } = makeFakePlatform(socket);
     setup(socket, authOkBody(validIdentitySig()));
 
-    const opened = await openScramSession(platform, { ...HOST });
+    const opened = await openScramSession(platform, { ...TOFU });
 
     expect(new Uint8Array(opened.trustedPin)).toEqual(sha256(PUB));
   });
@@ -448,7 +496,7 @@ describe('server identity pin (auth_ok identity_sig)', () => {
     const { platform } = makeFakePlatform(socket);
     setup(socket, authOkBody(validIdentitySig()));
 
-    const opened = await openScramSession(platform, { ...HOST });
+    const opened = await openScramSession(platform, { ...TOFU });
 
     expect(new Uint8Array(opened.trustedPin)).toEqual(sha256(PUB));
     // The transcript was signed over the hand-built bytes and production
@@ -465,7 +513,7 @@ describe('server identity pin (auth_ok identity_sig)', () => {
 
     let caught: unknown;
     try {
-      await openScramSession(platform, { ...HOST });
+      await openScramSession(platform, { ...TOFU });
     } catch (e) {
       caught = e;
     }
@@ -480,7 +528,7 @@ describe('server identity pin (auth_ok identity_sig)', () => {
     const socket = new FakeSocket();
     const { platform } = makeFakePlatform(socket);
     setup(socket, authOkBody(validIdentitySig()));
-    const opened = await openScramSession(platform, { ...HOST });
+    const opened = await openScramSession(platform, { ...TOFU });
     expect(new Uint8Array(opened.trustedPin)).toEqual(sha256(PUB));
     expect(opened.serverPubKey).toEqual(PUB);
     expect(socket.sent).toHaveLength(3);
@@ -494,7 +542,7 @@ describe('server identity pin (auth_ok identity_sig)', () => {
     const { platform } = makeFakePlatform(socket);
     const invalidSig = validIdentitySig(); invalidSig[0] ^= 1;
     setup(socket, authOkBody(invalidSig));
-    const opened = await openScramSession(platform, { ...HOST }).catch((error: unknown) => {
+    const opened = await openScramSession(platform, { ...TOFU }).catch((error: unknown) => {
       expect(error).toBeInstanceOf(ServerIdentityChangedError);
       return undefined;
     });
@@ -561,6 +609,7 @@ describe('server identity pin (auth_ok identity_sig)', () => {
     }).catch((error: unknown) => {
       expect(error).toBeInstanceOf(ServerIdentityChangedError);
       expect((error as ServerIdentityChangedError).reason).toBe('pin_mismatch');
+      expect(new Uint8Array((error as ServerIdentityChangedError).presentedPin!)).toEqual(sha256(PUB));
       return undefined;
     });
 
@@ -577,22 +626,28 @@ describe('server identity pin (auth_ok identity_sig)', () => {
     expect(socket.closed).toBe(true);
   });
 
-  it('refuses first contact without acceptNewHost before opening a socket', async () => {
-    const socket = new FakeSocket();
-    const { platform, dialCount } = makeFakePlatform(socket);
+  for (const [name, extra] of [
+    ['by default', {}],
+    ['with acceptNewHost:false', { acceptNewHost: false }],
+  ] as const) {
+    it(`refuses an unknown server ${name}, reporting its pin and sending no proof`, async () => {
+      const socket = new FakeSocket();
+      const { platform } = makeFakePlatform(socket);
+      setup(socket, authOkBody(validIdentitySig()));
 
-    await expect(
-      openScramSession(platform, {
-        host: 'h',
-        port: 1,
-        username: USERNAME,
-        password: PASSWORD,
-        acceptNewHost: false,
-      }),
-    ).rejects.toThrow(/refusing first contact/);
+      const caught = await openScramSession(platform, { ...HOST, ...extra }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
 
-    expect(dialCount()).toBe(0);
-  });
+      expect(caught).toBeInstanceOf(UnknownServerError);
+      expect((caught as UnknownServerError).code).toBe('unknown_server');
+      expect(new Uint8Array((caught as UnknownServerError).presentedPin)).toEqual(sha256(PUB));
+      // Only auth_init left the client: nothing derived from the password.
+      expect(socket.sent).toHaveLength(1);
+      expect(socket.closed).toBe(true);
+    });
+  }
 
   it('acceptNewHost:false with a trustedPin still connects', async () => {
     const socket = new FakeSocket();

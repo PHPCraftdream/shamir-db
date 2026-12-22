@@ -51,6 +51,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
           port: server!.browserPort,
           username: ADMIN_USER,
           password: ADMIN_PASSWORD,
+          acceptNewHost: true,
         });
         firstPin = first.trustedPin();
       });

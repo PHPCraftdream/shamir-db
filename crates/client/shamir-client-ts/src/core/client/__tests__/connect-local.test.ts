@@ -259,6 +259,8 @@ describe('ShamirClient.connectLocal', () => {
     addr: '/run/shamir/shamir-db.sock',
     username: USERNAME,
     password: PASSWORD,
+    // The subject is the IPC flow, not the server pin.
+    acceptNewHost: true,
   };
 
   it('throws immediately when the Platform has no openIpcSocket (e.g. BrowserPlatform)', async () => {

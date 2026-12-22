@@ -114,7 +114,7 @@ auth_ok (frame 4): verify server_signature, key continuity, and final identity_s
   ▼
 [active session — {sid, req} ↔ {rid, res}]
   ▼
-close / logout / idle timeout
+close / idle timeout
 ```
 
 One channel carries one active session. A repeated `auth_init` closes the

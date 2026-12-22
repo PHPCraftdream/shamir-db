@@ -7,17 +7,14 @@ use std::time::Duration;
 
 use tokio::io::{duplex, split, DuplexStream, ReadHalf};
 
-use shamir_connect::common::credential::{
-    verify_user_signature, CredentialAlgorithm, HolderKind, HolderVerifier,
-};
+use shamir_connect::common::credential::{CredentialAlgorithm, HolderKind, HolderVerifier};
 use shamir_connect::common::crypto::{sha256, Ed25519Keypair};
 use shamir_connect::common::handle::{
     ConnectionNonce, Generation, GenerationNonce, SessionHandle, SessionIdentity,
 };
 use shamir_connect::common::key_login::{
-    build_key_login_challenge_transcript, build_key_login_credential_proof_transcript,
-    build_key_login_hello_transcript, build_key_login_session_key_transcript, KeyLoginChallenge,
-    KeyLoginContext, KeyLoginGrant, KeyLoginHello,
+    build_key_login_challenge_transcript, build_key_login_hello_transcript, KeyLoginChallenge,
+    KeyLoginContext, KeyLoginHello,
 };
 use shamir_connect::common::rotation::build_rotation_proof_input;
 use shamir_connect::common::time::UnixNanos;
@@ -301,10 +298,10 @@ macro_rules! manual_server_challenge {
     }};
 }
 
-/// A VALID rotation chain (previous-key signature over the rotation input)
-/// is accepted and the session proceeds under the NEW identity pin.
+/// A VALID rotation chain is not taken silently: the key login stops before
+/// any proof and hands both pins to the caller, as password login does.
 #[tokio::test]
-async fn valid_rotation_chain_is_accepted() {
+async fn valid_rotation_chain_is_reported_to_the_caller_before_any_proof() {
     let new_identity = Ed25519Keypair::from_seed(&[0x61; 32]);
     let prev_identity = Ed25519Keypair::from_seed(&[0x62; 32]);
     let credential = CredentialKey::from_seed([0x41; 32]);
@@ -314,7 +311,6 @@ async fn valid_rotation_chain_is_accepted() {
     let expires_at_ns = now + 60 * 1_000_000_000;
     let server_nonce = [0x21u8; 32];
     let challenge_id = [0x22u8; 16];
-    let new_pin = sha256(&new_identity.public_bytes());
 
     let rotation_proof = prev_identity.sign(&build_rotation_proof_input(
         &prev_identity.public_bytes(),
@@ -346,7 +342,7 @@ async fn valid_rotation_chain_is_accepted() {
     };
 
     let server = async {
-        let (hello, challenge_transcript) = manual_server_challenge!(
+        let (_hello, _transcript) = manual_server_challenge!(
             &mut server_r,
             &mut server_w,
             &new_identity,
@@ -356,54 +352,25 @@ async fn valid_rotation_chain_is_accepted() {
             &challenge_id,
             expires_at_ns
         );
-        let bytes = read_frame(&mut server_r, MAX_PRE_AUTH_FRAME)
-            .await
-            .expect("proofs read");
-        let proofs = KeyLoginProofsFrame::decode(&bytes).expect("proofs decode");
-        assert!(verify_user_signature(
-            &credential.public_key(),
-            &build_key_login_credential_proof_transcript(&challenge_transcript),
-            &proofs.proofs.credential_proof,
-        ));
-        let session_verifier = HolderVerifier::Ed25519(hello.session_signing_key);
-        assert!(session_verifier.verify(
-            &build_key_login_session_key_transcript(&challenge_transcript),
-            &proofs.proofs.session_key_proof,
-        ));
-        let grant = KeyLoginGrant {
-            username: hello.username,
-            kid: hello.kid,
-            session_signing_key: hello.session_signing_key,
-            audience: hello.audience,
-            server_identity_key: new_identity.public_bytes(),
-            server_identity_version: 8,
-            challenge_transcript_hash: sha256(&challenge_transcript),
-        };
-        let session = session_grant(now);
-        let receipt = sign_key_login_receipt(
-            &new_identity,
-            &grant,
-            &session.handle,
-            &session.internal_identity,
-            session.generation.as_u64(),
-            session.generation_nonce.as_bytes(),
-        );
-        let bytes = KeyLoginGrantFrame::from_grant(&grant, receipt, session.clone())
-            .encode()
-            .expect("grant encode");
-        write_frame(&mut server_w, &bytes)
-            .await
-            .expect("write grant");
-        session
+        expect_no_proof(&mut server_r).await;
     };
 
-    let (result, session) = tokio::join!(client, server);
-    let outcome = result.expect("rotated key login");
-    assert_eq!(outcome.grant, session);
-    assert_eq!(outcome.pinned_hash, new_pin);
-    assert_eq!(outcome.server_identity_version, 8);
-    assert_eq!(outcome.grant.server_query_version, 5);
-    assert_eq!(outcome.holder.kind(), HolderKind::Ed25519);
+    let (result, ()) = tokio::join!(client, server);
+    let Err(error) = result else {
+        panic!("a rotated server identity must not be accepted silently");
+    };
+    match error {
+        ClientError::IdentityRotationPending {
+            previous_pin,
+            new_pin,
+            transition_until_ns: until,
+        } => {
+            assert_eq!(previous_pin, client_pin);
+            assert_eq!(new_pin, sha256(&new_identity.public_bytes()));
+            assert_eq!(until, transition_until_ns);
+        }
+        other => panic!("expected IdentityRotationPending, got {other:?}"),
+    }
 }
 
 /// A corrupted rotation-proof signature must be refused BEFORE any proof.

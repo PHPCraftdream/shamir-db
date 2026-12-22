@@ -9,6 +9,7 @@ import type {
   ReconnectOptions,
   ReconnectSessionOptions,
   ReconnectLocalOptions,
+  ReconnectState,
 } from './core/protocol/session/index.js';
 import { SessionHandle } from './session-wire/proof.js';
 import {
@@ -53,8 +54,8 @@ export async function connectWithKey(opts: KeyLoginConnectOptions): Promise<Sham
 }
 
 /**
- * Reconnect with the in-memory session handle + holder from a live
- * `ShamirClient` (`sessionHandle()` / `holderSigner()`). No resumption
+ * Reconnect with the in-memory session state of a live `ShamirClient`
+ * (`reconnectState()`: handle, holder, server pin). No resumption
  * tickets exist; a lost or rejected reconnect surfaces as
  * `ReconnectRequiredError` — primary login required, never an automatic
  * fallback.
@@ -91,6 +92,7 @@ export type {
   KeyLoginOpenOptions,
   ReconnectOptions,
   ReconnectSessionOptions,
+  ReconnectState,
 };
 export { VisibilityError } from './core/visibility/errors.js';
 export type { TransactionResult, TransactionOptions } from './core/visibility/types.js';
@@ -112,6 +114,7 @@ export {
   ShamirDbError,
   ShamirTimeoutError,
   ServerIdentityChangedError,
+  UnknownServerError,
   ChallengeLayoutError,
   HandshakeVersionMismatchError,
   SessionAuthError,

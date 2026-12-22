@@ -36,6 +36,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
           addr,
           username: ADMIN_USER,
           password: ADMIN_PASSWORD,
+          acceptNewHost: true,
         });
       } catch (e) {
         console.error('[e2e-change-password-ipc] connection failed. Server logs:\n' + server.logs());
