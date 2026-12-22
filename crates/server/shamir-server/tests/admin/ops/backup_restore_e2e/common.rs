@@ -190,6 +190,7 @@ pub(crate) async fn login(
 
     let ok_bytes = read_frame(&mut r, MAX_FRAME_SIZE_DEFAULT).await.unwrap();
     let ok_wire: WireAuthOk = rmp_serde::from_slice(&ok_bytes).unwrap();
+    assert!(ok_wire.dictionaries.is_empty(), "auth_ok stays small");
     let mut sig = [0u8; 32];
     sig.copy_from_slice(&ok_wire.server_signature);
     let mut pub32 = [0u8; 32];
@@ -215,7 +216,7 @@ pub(crate) async fn login(
         *pinned2.lock().unwrap() = Some(*p);
     })
     .unwrap();
-    let session = Activation::new(
+    let (session, dictionaries) = Activation::new(
         &derived.client_key,
         &am,
         session_id,
@@ -225,9 +226,9 @@ pub(crate) async fn login(
             exporter,
         },
     )
-    .run(&mut r, &mut w)
+    .run_with_dictionaries(&mut r, &mut w)
     .await;
-    (r, w, session, ok_wire.dictionaries)
+    (r, w, session, dictionaries)
 }
 
 pub(crate) async fn roundtrip<R, W>(

@@ -1,6 +1,6 @@
 //! Bounds of the handshake flows: the clock of an answer, the time limit of
 //! every write, work kept off the async workers, the audit of a failed
-//! activation and the cleanup of a refused admission.
+//! activation, the cleanup of a refused admission and the size of `auth_ok`.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,7 +13,9 @@ use shamir_connect::common::crypto::Ed25519Keypair;
 use shamir_connect::common::handle::SessionIdentity;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::transcript::SessionBindingProfile;
+use shamir_connect::common::types::limits::MAX_PRE_AUTH_FRAME;
 use shamir_connect::common::types::TransportKind;
+use shamir_connect::common::wire::RepoDictionarySnapshot;
 use shamir_connect::frames::activation::{ActivationChallengeFrame, ActivationConfirmFrame};
 use shamir_connect::frames::key_login::{KeyLoginChallengeFrame, KeyLoginGrantFrame};
 use shamir_connect::frames::reconnect::{
@@ -25,16 +27,18 @@ use shamir_connect::server::family::reconnect::{
 };
 use shamir_connect::server::family::snapshot::{NewFamily, MAX_FAMILIES_PER_USER};
 use shamir_connect::server::session::{Session, SessionPermissions};
+use shamir_db::access::Actor;
 use zeroize::Zeroizing;
 
 use crate::connection::handle_connection;
+use crate::connection::session::dict::DictionaryProvider;
 use crate::framer::{Framer, FramerError};
 
 use super::support::{
     duplex, enroll_key, expect_close, fixture_binding_profile, key_login, key_login_hello_frame,
-    key_login_proofs_frame, recv_frame, scram_scram_up_to_auth_ok, EchoHandler, FixtureCores,
-    PeerFramer, PeerHandle, PeerReader, PeerWriter, AUDIENCE, CREDENTIAL_SEED, FIXTURE_BINDING,
-    FIXTURE_EXPORTER, FIXTURE_PASSWORD, SESSION_SEED,
+    key_login_proofs_frame, recv_frame, scram_login, scram_scram_up_to_auth_ok, EchoHandler,
+    FixtureCores, PeerFramer, PeerHandle, PeerReader, PeerWriter, AUDIENCE, CREDENTIAL_SEED,
+    FIXTURE_BINDING, FIXTURE_EXPORTER, FIXTURE_PASSWORD, SESSION_SEED,
 };
 
 /// Past every 15 s challenge lifetime.
@@ -365,4 +369,44 @@ fn key_use_stamp_runs_off_the_async_workers() {
         blocker.await.expect("blocker");
         KeyLoginGrantFrame::decode(&recv_frame(&mut peer).await).expect("key login grant");
     });
+}
+
+/// One repository whose dictionary is larger than a pre-auth frame.
+struct LargeDictionary;
+
+#[async_trait::async_trait]
+impl DictionaryProvider for LargeDictionary {
+    async fn snapshots_for(&self, _actor: &Actor, _budget: usize) -> Vec<RepoDictionarySnapshot> {
+        vec![RepoDictionarySnapshot {
+            database: "main".to_owned(),
+            repo: "main".to_owned(),
+            incarnation: [0x21; 16],
+            watermark: 1_000,
+            complete: true,
+            entries: (1..=1_000).map(|id| (id, format!("field_{id}"))).collect(),
+        }]
+    }
+}
+
+/// Clients read `auth_ok` under the pre-auth frame ceiling, so a growing
+/// dictionary must not travel in it; the activation grant delivers it.
+#[tokio::test]
+async fn large_dictionaries_travel_in_the_grant_only() {
+    let (cores, _derived) = FixtureCores::open_with_stored_key();
+    let mut ctx = echo_context(&cores);
+    Arc::get_mut(&mut ctx)
+        .expect("unshared context")
+        .dictionary_provider = Some(Arc::new(LargeDictionary));
+
+    let (framer, mut peer) = duplex();
+    let _join = FixtureCores::spawn(Arc::clone(&ctx), framer);
+    let (_, _, auth_ok) = scram_scram_up_to_auth_ok(&mut peer, FIXTURE_PASSWORD.as_bytes()).await;
+    let frame = rmp_serde::to_vec(&auth_ok).expect("encode auth_ok");
+    assert!(frame.len() <= MAX_PRE_AUTH_FRAME, "{} bytes", frame.len());
+
+    let (framer, mut peer) = duplex();
+    let _join = FixtureCores::spawn(ctx, framer);
+    let granted = scram_login(&mut peer, FIXTURE_PASSWORD.as_bytes()).await;
+    assert_eq!(granted.grant.dictionaries.len(), 1);
+    assert_eq!(granted.grant.dictionaries[0].entries.len(), 1_000);
 }

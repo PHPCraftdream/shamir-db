@@ -13,6 +13,7 @@ use shamir_connect::common::handle::{HandleDigest, SessionIdentity};
 use shamir_connect::common::proof_envelope::{AuthenticatedRequestEnvelope, ProofRequestFrame};
 use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::{BindingMode, TransportKind};
+use shamir_connect::common::wire::RepoDictionarySnapshot;
 use shamir_connect::frames::activation::{
     ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
 };
@@ -87,14 +88,32 @@ impl Activation {
 
     /// Open the held session from the server's grant frame.
     pub fn grant(self, grant: &[u8]) -> HeldSession {
+        self.grant_with_dictionaries(grant).0
+    }
+
+    fn grant_with_dictionaries(self, grant: &[u8]) -> (HeldSession, Vec<RepoDictionarySnapshot>) {
         let grant = ActivationGrantFrame::decode(grant)
             .expect("decode activation grant")
             .session;
-        HeldSession::new(&grant, *self.holder_key)
+        let session = HeldSession::new(&grant, *self.holder_key);
+        (session, grant.dictionaries)
     }
 
     /// Run the exchange over a length-prefixed stream.
     pub async fn run<R, W>(self, reader: &mut R, writer: &mut W) -> HeldSession
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        self.run_with_dictionaries(reader, writer).await.0
+    }
+
+    /// Like [`Self::run`], keeping the dictionaries the grant delivered.
+    pub async fn run_with_dictionaries<R, W>(
+        self,
+        reader: &mut R,
+        writer: &mut W,
+    ) -> (HeldSession, Vec<RepoDictionarySnapshot>)
     where
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
@@ -104,7 +123,7 @@ impl Activation {
             .await
             .expect("write activation confirm");
         let grant = read_frame(reader).await.expect("read activation grant");
-        self.grant(&grant)
+        self.grant_with_dictionaries(&grant)
     }
 }
 

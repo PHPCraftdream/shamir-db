@@ -430,7 +430,6 @@ pub(crate) async fn run<F: Framer>(
         // Auth_ok wire emission (11-slot frame, always fully present).
         // Resumption tickets are no longer issued on this path.
         let (rotation_hint, kdf_hint) = auth_ok_hints(&hs, &auth_ok, &snapshot, kdf);
-        let dictionaries = auth_ok_dictionaries(ctx, &actor).await;
         let bytes = match rmp_serde::to_vec(&wire::AuthOk {
             server_signature: auth_ok.server_signature.to_vec(),
             server_pub_key: auth_ok.server_pub_key.to_vec(),
@@ -443,7 +442,9 @@ pub(crate) async fn run<F: Framer>(
                 .map_err(|_| HandshakeError::Io)?,
             rotation_in_progress: rotation_hint.map(|payload| (&payload).into()),
             kdf_upgrade_required: kdf_hint,
-            dictionaries: dictionaries.clone(),
+            // Clients read this frame under the 4 KiB pre-auth ceiling: the
+            // dictionaries travel in the activation grant.
+            dictionaries: Vec::new(),
         }) {
             Ok(b) => b,
             Err(_) => return Err(HandshakeError::Io),
@@ -493,6 +494,8 @@ pub(crate) async fn run<F: Framer>(
         let holder = activation
             .confirm(&confirm.challenge, &confirm.mac, answered_ns)
             .map_err(|_| reject_proof(ctx, pair, answered_ns, username.as_str(), subnet))?;
+
+        let dictionaries = auth_ok_dictionaries(ctx, &actor).await;
 
         // Open the session family (password family => empty credential_id).
         let credential_epoch = user_state.credential_epoch;
