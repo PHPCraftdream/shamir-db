@@ -13,6 +13,7 @@ use crate::tx::clean_horizon::repair_pending_drain::entry_interner_max_id;
 use crate::tx::commit::core::RepoCore;
 use crate::tx::drainer::orphan_repair;
 use crate::tx::materialize::interner_delta_safe_to_truncate;
+use crate::tx::recovery::{apply_interner_delta, StagedIncarnations};
 
 /// Test-only injection: when set to a non-zero `table_id`, the Phase B
 /// index-posting batch write for that table returns a synthetic error
@@ -212,6 +213,7 @@ impl Drainer {
             orphan_version = Some(entry.commit_version);
             self.orphan_replay_attempts_total
                 .fetch_add(1, Ordering::Relaxed);
+            let replaced = repo.replaced_tables(entry);
             for op in &entry.ops {
                 let token = match op {
                     WalOpV2::Put {
@@ -231,7 +233,7 @@ impl Drainer {
                     } => *table_id_interned,
                     _ => continue,
                 };
-                if token == 0 || orphan_tables.contains_key(&token) {
+                if token == 0 || replaced.contains(&token) || orphan_tables.contains_key(&token) {
                     continue;
                 }
                 match repo.table_by_token(token).await {
@@ -287,6 +289,7 @@ impl Drainer {
         // Per-entry: which table_ids does this entry touch (for Phase C gating).
         let mut entry_tables: Vec<(u64 /* commit_version */, Vec<u64> /* table_ids */)> =
             Vec::with_capacity(window_entries.len());
+        let mut staged = StagedIncarnations::default();
         // Track Phase A failure — stop accumulating and drain nothing.
         let mut phase_a_failed = false;
 
@@ -325,6 +328,12 @@ impl Drainer {
             // mirroring the existing Put/Delete data-op batching. Data ops
             // (Put/Delete) are handled by the second loop below, unchanged.
             let mut this_entry_index_tables: Vec<u64> = Vec::new();
+            // Writes for a table replaced since they were journaled are moot.
+            let replaced = repo.replaced_tables(entry);
+            for gone in staged.note(entry, &replaced) {
+                table_batches.remove(&gone);
+                index_batches.remove(&gone);
+            }
             for op in &entry.ops {
                 match op {
                     WalOpV2::Put { .. } | WalOpV2::Delete { .. } => {
@@ -336,7 +345,8 @@ impl Drainer {
                         value,
                         ..
                     } if *table_id_interned != 0 => {
-                        if self.index_applied_inline(v, *table_id_interned)
+                        if replaced.contains(table_id_interned)
+                            || self.index_applied_inline(v, *table_id_interned)
                             || self.posting_superseded(v, *table_id_interned, key)
                         {
                             continue;
@@ -352,7 +362,8 @@ impl Drainer {
                         key,
                         ..
                     } if *table_id_interned != 0 => {
-                        if self.index_applied_inline(v, *table_id_interned)
+                        if replaced.contains(table_id_interned)
+                            || self.index_applied_inline(v, *table_id_interned)
                             || self.posting_superseded(v, *table_id_interned, key)
                         {
                             continue;
@@ -363,7 +374,7 @@ impl Drainer {
                             .or_default()
                             .push((v, KvOp::Remove(key.clone().into())));
                     }
-                    WalOpV2::CounterDelta { .. } => {
+                    WalOpV2::CounterDelta { .. } | WalOpV2::TableIncarnation { .. } => {
                         // Orphan counters are best-effort in Phase C so a table
                         // lookup failure stops at this entry, not its prefix.
                     }
@@ -410,7 +421,9 @@ impl Drainer {
                     ),
                     _ => continue,
                 };
-                by_table.entry(table_id).or_default().push(kvop);
+                if !replaced.contains(&table_id) {
+                    by_table.entry(table_id).or_default().push(kvop);
+                }
             }
             for (table_id, ops) in by_table {
                 this_entry_tables.push(table_id);
@@ -460,6 +473,9 @@ impl Drainer {
                 repo.per_table_mvcc()
                     .read_sync(table_id, |_, m| Arc::clone(m))
             };
+            if staged.replaced_now(repo, *table_id) {
+                continue;
+            }
             if let Some(mvcc) = mvcc {
                 if let Err(e) = mvcc.write_committed_batch_to_history(published_pass).await {
                     log::warn!(
@@ -506,6 +522,7 @@ impl Drainer {
             } else {
                 repo.table_by_token(*table_id).await
             } {
+                Ok(Some(_)) if staged.replaced_now(repo, *table_id) => {}
                 Ok(Some(tbl)) => {
                     if let Some(mvcc) = tbl.mvcc_store() {
                         // Race: the table was attached to `per_table_mvcc`
@@ -609,6 +626,7 @@ impl Drainer {
             } else {
                 repo.table_by_token(table_id).await
             } {
+                Ok(Some(_)) if staged.replaced_now(repo, table_id) => {}
                 Ok(Some(tbl)) => {
                     // Exclude inline writers across check -> awaited transact ->
                     // record. Order: replay -> DDL admission -> raise intent ->
@@ -820,6 +838,7 @@ impl Drainer {
             // decides that. F6b uses `settle_and_truncate`'s ceiling, not
             // `durable_watermark` directly.
             if gate.is_orphaned_post_wal(*v) {
+                let replaced = repo.replaced_tables(entry);
                 for op in &entry.ops {
                     let WalOpV2::CounterDelta {
                         table_id_interned,
@@ -828,7 +847,9 @@ impl Drainer {
                     else {
                         continue;
                     };
-                    if self.counter_applied(*v, *table_id_interned) {
+                    if replaced.contains(table_id_interned)
+                        || self.counter_applied(*v, *table_id_interned)
+                    {
                         continue;
                     }
                     let Some(tbl) = orphan_tables.get(table_id_interned) else {
@@ -964,22 +985,4 @@ impl Drainer {
         }
         Ok(drained)
     }
-}
-
-/// A4-recovery keystone: apply an entry's interner delta BEFORE data ops.
-/// Extracted from `replay_v2_entry` (recovery.rs) for use in the drainer's
-/// Phase A. The interner is per-REPO (Stage I); the first u64 of each
-/// triple (scope constant) is ignored.
-async fn apply_interner_delta(entry: &shamir_wal::WalEntryV2, repo: &RepoCore) -> DbResult<()> {
-    let repo_interner = repo.repo_interner().await?;
-    let interner = repo_interner.get().await?;
-    for (_scope, name, id) in &entry.interner_delta {
-        interner.touch_with_id(name, *id).map_err(|e| {
-            DbError::Internal(format!(
-                "drain interner delta for tx {} failed: {}",
-                entry.txn_id, e
-            ))
-        })?;
-    }
-    Ok(())
 }

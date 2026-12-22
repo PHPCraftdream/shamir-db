@@ -12,7 +12,7 @@
 //!
 //! Per stage 7.1 plan in docs/dev-artifacts/pre-transactional/08-tests-landing.md.
 
-use shamir_collections::TFxMap;
+use shamir_collections::{TFxMap, TFxSet};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{KvOp, RecordKey};
 use shamir_tx::{CompletionState, RepoTxGate, RepoWalManager};
@@ -207,6 +207,8 @@ async fn replay_v2_op_admitted_inner(
             // already reconciles by full data-store scan.
             Ok(())
         }
+        // Read by the callers, which drop a replaced table's ops.
+        WalOpV2::TableIncarnation { .. } => Ok(()),
         WalOpV2::IndexPut {
             table_id_interned,
             idx_id,
@@ -693,6 +695,10 @@ async fn recover_entries(
 /// applied; ops are idempotent at the data layer so re-replay converges,
 /// but mid-flight cancellation is not atomic.
 ///
+/// Ops of a table whose incarnation the entry records and which no longer
+/// holds its name are skipped. A version 4 entry records none, so its ops
+/// apply to whatever holds the name.
+///
 /// Replay all ops in one WAL entry. Iterates ops in declared order
 /// (counter → interner → index → data per `wal_ops_from_tx` emission
 /// order, though replay order is logically commutative within one entry).
@@ -760,7 +766,15 @@ async fn replay_v2_entry_admitted_inner(
         }
     }
 
+    // Ops of a table dropped or renamed away since belong to no live table.
+    let replaced = repo.replaced_tables(entry);
     for op in &entry.ops {
+        if op
+            .table_token()
+            .is_some_and(|table| replaced.contains(&table))
+        {
+            continue;
+        }
         replay_v2_op_admitted(op, repo, permit, strict)
             .await
             .map_err(|e| match e {
@@ -772,7 +786,10 @@ async fn replay_v2_entry_admitted_inner(
                 e => DbError::Internal(format!("replay tx {} op failed: {}", entry.txn_id, e)),
             })?;
     }
-    Box::pin(seed_version_cache_for_entry(entry, repo, permit, strict)).await?;
+    Box::pin(seed_version_cache_for_entry(
+        entry, &replaced, repo, permit, strict,
+    ))
+    .await?;
     Ok(())
 }
 
@@ -816,6 +833,7 @@ async fn replay_v2_entry_admitted_inner(
 /// it, so F6 truncation cannot unlink the segment holding it.
 async fn seed_version_cache_for_entry(
     entry: &shamir_wal::WalEntryV2,
+    replaced: &TFxSet<u64>,
     repo: &RepoCore,
     permit: &RepoWritePermit,
     strict: bool,
@@ -852,7 +870,9 @@ async fn seed_version_cache_for_entry(
             ),
             _ => continue,
         };
-        by_table.entry(table_id).or_default().push(kvop);
+        if !replaced.contains(&table_id) {
+            by_table.entry(table_id).or_default().push(kvop);
+        }
     }
 
     // CRIT-1 (#435): a failed history write is FATAL to recovery — see the

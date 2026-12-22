@@ -80,13 +80,18 @@ impl BatchResolver for DbTableResolver {
         Ok(repo.core().clone())
     }
 
-    fn name_still_authorized(&self, table_ref: &TableRef) -> bool {
-        self.names.is_current(&table_ref.repo, &table_ref.table)
+    fn name_still_authorized(&self, table_ref: &TableRef, table: &TableManager) -> bool {
+        self.names
+            .is_current(&table_ref.repo, &table_ref.table, table)
     }
 
-    async fn authorize_moved_name(&self, table_ref: &TableRef) -> Result<(), BatchError> {
+    async fn authorize_moved_name(
+        &self,
+        table_ref: &TableRef,
+        table: &TableManager,
+    ) -> Result<(), BatchError> {
         self.names
-            .reauthorize(&table_ref.repo, &table_ref.table)
+            .reauthorize(&table_ref.repo, &table_ref.table, table)
             .await
     }
 

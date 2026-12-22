@@ -39,8 +39,10 @@ use shamir_server::logical_import::{self, ImportReport, LogicalImportArgs, Logic
 use shamir_server_security::user_directory::FjallUserDirectory;
 use shamir_sync::replication_seed::DumpReport;
 use shamir_types::types::common::new_map;
+use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 use shamir_types::types::value::Value;
+use shamir_wal::WalOpV2;
 use tokio::runtime::{Builder, Runtime};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -670,4 +672,14 @@ pub fn assert_no_stage_leftovers(root: &Path, target: &Path) {
         !stage_directory_present(root),
         "a stage directory was left behind"
     );
+}
+
+/// `ops` plus the per-table op a commit adds to a WAL entry; any 16-byte id
+/// encodes to the length of the table's own.
+pub fn with_incarnation(mut ops: Vec<WalOpV2>, token: u64) -> Vec<WalOpV2> {
+    ops.push(WalOpV2::TableIncarnation {
+        table_id_interned: token,
+        incarnation: RecordId([0; 16]),
+    });
+    ops
 }

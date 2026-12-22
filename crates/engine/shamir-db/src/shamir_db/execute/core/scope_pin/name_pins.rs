@@ -9,7 +9,7 @@ use shamir_collections::{TFxMap, THasher};
 use super::PinnedRepos;
 use crate::access::{Action, Actor, ResourcePath};
 use crate::engine::repo::RepoInstance;
-use crate::engine::table::TableRegistration;
+use crate::engine::table::{TableManager, TableRegistration};
 use crate::query::batch::{registration_changed, BatchError, BatchRequest};
 use crate::shamir_db::shamir_db::ShamirDb;
 
@@ -82,9 +82,9 @@ impl NamePins {
         }
     }
 
-    /// Whether the name still holds what was authorized. Reads memory only; a
-    /// name the batch never authorized (a cascade's child table) passes.
-    pub(crate) fn is_current(&self, repo: &str, table: &str) -> bool {
+    /// Whether `resolved` is the table authorized for the name. Reads memory
+    /// only; a name the batch never authorized (a cascade's child table) passes.
+    pub(crate) fn is_current(&self, repo: &str, table: &str, resolved: &TableManager) -> bool {
         let Some(inner) = &self.0 else {
             return true;
         };
@@ -94,13 +94,18 @@ impl NamePins {
         let Some(pin) = tables.get(table) else {
             return true;
         };
-        same_table(&pin.registration, &inner.live(repo, table))
+        holds(&pin.registration, resolved)
     }
 
     /// Settles a moved name. A batch without DDL is refused. A batch with DDL
     /// may have moved the name itself, so the table it holds now is authorized
-    /// for the same actions.
-    pub(crate) async fn reauthorize(&self, repo: &str, table: &str) -> Result<(), BatchError> {
+    /// for the same actions, and `resolved` must be that table.
+    pub(crate) async fn reauthorize(
+        &self,
+        repo: &str,
+        table: &str,
+        resolved: &TableManager,
+    ) -> Result<(), BatchError> {
         let Some(inner) = self.0.as_ref().filter(|inner| inner.runs_ddl) else {
             return Err(registration_changed());
         };
@@ -121,7 +126,7 @@ impl NamePins {
                 .map_err(|_| registration_changed())?;
         }
         let after = inner.live(repo, table);
-        if !same_table(&before, &after) {
+        if !same_table(&before, &after) || !holds(&after, resolved) {
             return Err(registration_changed());
         }
         if let Some(mut tables) = inner.tables.get_mut(repo) {
@@ -161,6 +166,11 @@ impl NameHeld {
 
 fn never_refused(actor: &Actor) -> bool {
     matches!(actor, Actor::System | Actor::Admin(_))
+}
+
+/// The observation holds a table, and `table` is its manager.
+fn holds(registration: &Option<TableRegistration>, table: &TableManager) -> bool {
+    registration.as_ref().is_some_and(|own| own.holds(table))
 }
 
 /// Both observations hold a table, and it is the same registration.

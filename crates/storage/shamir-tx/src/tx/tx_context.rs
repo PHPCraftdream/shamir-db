@@ -256,6 +256,11 @@ pub struct TxContext {
     /// emission and interner merge (Stage 5).
     pub table_tokens: TFxMap<u64, String>,
 
+    /// Token → incarnation (`store_id`) of the table the writes were staged
+    /// against, filled by the commit's identity check and carried into the WAL
+    /// entry. Absent for a table with no id.
+    pub table_incarnations: TFxMap<u64, RecordId>,
+
     /// Per-repo interner delta (Stage I — collapsed from per-table): entries
     /// genuinely new to the BASE interner that were merged during commit
     /// Phase 1. Each entry is `(field_name, base_id)`. Populated by
@@ -482,6 +487,7 @@ impl TxContext {
             read_set: scc::HashMap::with_hasher(THasher::default()),
             cas_set: scc::HashMap::with_hasher(THasher::default()),
             table_tokens: TFxMap::default(),
+            table_incarnations: TFxMap::default(),
             interner_deltas: Vec::new(),
             referenced_interner_ids: TFxMap::default(),
             version_provider: None,

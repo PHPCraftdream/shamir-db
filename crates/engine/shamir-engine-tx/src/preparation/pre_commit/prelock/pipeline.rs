@@ -1,3 +1,4 @@
+use shamir_collections::TFxMap;
 use shamir_tx::{CancelHandle, TxContext, WaitState};
 use std::sync::Arc;
 
@@ -379,30 +380,43 @@ pub(in crate::tx) async fn pre_commit_prelock(
     })
 }
 
-async fn validate_staging_table_identities(tx: &TxContext, repo: &RepoCore) -> Result<(), TxError> {
+/// Refuses staged writes whose table was dropped, re-created or renamed, and
+/// records the incarnation of each table that passes.
+async fn validate_staging_table_identities(
+    tx: &mut TxContext,
+    repo: &RepoCore,
+) -> Result<(), TxError> {
+    let mut incarnations = TFxMap::default();
     for (token, staging) in &tx.write_set {
         // Named table staging is created through TableManager and records the
         // table name in `table_tokens`; enforce incarnation identity there.
         // Unnamed direct `write_set` staging is the supported low-level commit
         // API and has no catalogue identity to validate. Do not infer one from
         // the token: those commits may target independent raw stores.
-        if !tx.table_tokens.contains_key(token) {
+        let Some(name) = tx.table_tokens.get(token) else {
             continue;
-        }
+        };
+        // Read before the identity check: passing it then proves this is the
+        // staged table's incarnation.
+        let incarnation = repo.table_incarnation(name);
         // Lock-free and without write-domain admission: this runs while the commit already
         // holds drain guards. A dormant (not yet instantiated) cell means another incarnation.
         let Some(current) = repo.table_by_token_if_live(*token).await else {
             return Err(TxError::MigrationFrozen {
-                table: tx.table_tokens[token].clone(),
+                table: name.clone(),
             });
         };
         let same_incarnation = Arc::ptr_eq(staging.base(), current.data_store());
         if !same_incarnation {
             return Err(TxError::MigrationFrozen {
-                table: tx.table_tokens[token].clone(),
+                table: name.clone(),
             });
         }
+        if let Some(incarnation) = incarnation {
+            incarnations.insert(*token, incarnation);
+        }
     }
+    tx.table_incarnations = incarnations;
     Ok(())
 }
 

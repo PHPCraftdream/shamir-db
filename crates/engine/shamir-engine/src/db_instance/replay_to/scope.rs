@@ -147,7 +147,7 @@ fn validate_op(
             }
             (table_id_interned, broadcast)
         }
-        WalOpV2::InternerOverlayMerge { .. } => return Ok(()),
+        WalOpV2::InternerOverlayMerge { .. } | WalOpV2::TableIncarnation { .. } => return Ok(()),
     };
     if tables.is_empty() {
         return Err(ReplayScopeError::EmptyTableScope { txn_id });
