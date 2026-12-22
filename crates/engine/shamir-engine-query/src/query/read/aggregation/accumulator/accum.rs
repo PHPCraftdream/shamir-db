@@ -286,10 +286,12 @@ impl AggAccum {
                         Some(OwnedExtreme::Scalar(cur)) => {
                             matches!(cur.cmp_scalar(s), Some(Ordering::Greater))
                         }
-                        // Existing extreme is a container; incoming is a
-                        // scalar — type-family mismatch, comparator returns
-                        // None → keep the existing extreme (mirrors pre-S4).
-                        Some(OwnedExtreme::Tree(_)) => false,
+                        // A `Big`/`Dec` extreme against a plain number; other
+                        // type families are not comparable and keep it.
+                        Some(OwnedExtreme::Tree(cur)) => {
+                            let incoming = OwnedScalar::from_scalar(s).to_inner();
+                            compare_values(cur, &incoming) == Some(Ordering::Greater)
+                        }
                     };
                     if take {
                         *current = Some(OwnedExtreme::Scalar(OwnedScalar::from_scalar(s)));
@@ -319,9 +321,9 @@ impl AggAccum {
                                 // container comparisons return None → keep existing.
                                 matches!(compare_values(cur, &v), Some(Ordering::Greater))
                             }
-                            // Existing is a scalar; incoming is a container
-                            // → mismatch → keep existing.
-                            Some(OwnedExtreme::Scalar(_)) => false,
+                            Some(OwnedExtreme::Scalar(cur)) => {
+                                compare_values(&cur.to_inner(), &v) == Some(Ordering::Greater)
+                            }
                         };
                         if take {
                             *current = Some(OwnedExtreme::Tree(v));
@@ -336,7 +338,12 @@ impl AggAccum {
                         Some(OwnedExtreme::Scalar(cur)) => {
                             matches!(cur.cmp_scalar(s), Some(Ordering::Less))
                         }
-                        Some(OwnedExtreme::Tree(_)) => false,
+                        // A `Big`/`Dec` extreme against a plain number; other
+                        // type families are not comparable and keep it.
+                        Some(OwnedExtreme::Tree(cur)) => {
+                            let incoming = OwnedScalar::from_scalar(s).to_inner();
+                            compare_values(cur, &incoming) == Some(Ordering::Less)
+                        }
                     };
                     if take {
                         *current = Some(OwnedExtreme::Scalar(OwnedScalar::from_scalar(s)));
@@ -359,7 +366,9 @@ impl AggAccum {
                             Some(OwnedExtreme::Tree(cur)) => {
                                 matches!(compare_values(cur, &v), Some(Ordering::Less))
                             }
-                            Some(OwnedExtreme::Scalar(_)) => false,
+                            Some(OwnedExtreme::Scalar(cur)) => {
+                                compare_values(&cur.to_inner(), &v) == Some(Ordering::Less)
+                            }
                         };
                         if take {
                             *current = Some(OwnedExtreme::Tree(v));
@@ -470,6 +479,19 @@ impl OwnedScalar {
             // Bin and cross-family pairs are non-comparable (mirrors
             // `compare_values` returning `None`).
             _ => None,
+        }
+    }
+
+    /// The same value as a tree leaf, to compare with a `Big`/`Dec` one.
+    #[inline]
+    fn to_inner(&self) -> InnerValue {
+        match self {
+            OwnedScalar::Null => InnerValue::Null,
+            OwnedScalar::Bool(b) => InnerValue::Bool(*b),
+            OwnedScalar::Int(i) => InnerValue::Int(*i),
+            OwnedScalar::F64(f) => InnerValue::F64(*f),
+            OwnedScalar::Str(s) => InnerValue::Str(s.as_ref().into()),
+            OwnedScalar::Bin(b) => InnerValue::Bin(b.as_ref().into()),
         }
     }
 

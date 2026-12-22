@@ -18,6 +18,7 @@ use shamir_engine_query::query::read::{
 
 use shamir_query_types::batch::ResultEncoding;
 use shamir_storage::error::{DbError, DbResult};
+use shamir_types::types::common::new_set;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
@@ -539,6 +540,9 @@ impl TableManager {
                     if let SelectItem::CountAll { alias: _ } = &query.select.items[0] {
                         let mut total: u64 = 0;
                         let mut index_usable = true;
+                        // Equal members (1, 1.0) share postings, so several
+                        // sets count their union.
+                        let mut union = new_set::<RecordId>();
                         for values in &lookup_sets {
                             // P0-3a (#1011): `None` = a DROP of this index is
                             // in its drain→sweep window — do NOT count it as 0
@@ -550,7 +554,8 @@ impl TableManager {
                                 .lookup_by_index(idx_name, values)
                                 .await?
                             {
-                                Some(ids) => total += ids.len() as u64,
+                                Some(ids) if lookup_sets.len() == 1 => total = ids.len() as u64,
+                                Some(ids) => union.extend(ids.iter().copied()),
                                 None => {
                                     index_usable = false;
                                     break;
@@ -565,6 +570,7 @@ impl TableManager {
                             let SelectItem::CountAll { alias } = &query.select.items[0] else {
                                 unreachable!("count shortcut guards a single CountAll item");
                             };
+                            total += union.len() as u64;
                             let row =
                                 aggregate_slot_row_qv(*alias, &QueryValue::Int(total as i64), ctx)?;
                             return Ok(QueryResult::with_stats(

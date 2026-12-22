@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use bytes::Bytes;
+
 use super::SortedIndexDefinition;
 use crate::durable_family::{
     self, FAMILY_SORTED_DEFS, FAMILY_SORTED_DROP, MAX_INDEX_METADATA_BYTES,
@@ -789,5 +791,75 @@ impl SortedIndexManager {
         );
 
         Ok(())
+    }
+}
+
+// Physical key layout shared by the planner and the readers.
+impl SortedIndexManager {
+    /// Build inclusive (lower, upper) physical-key bounds for one
+    /// sorted-index range query.
+    ///
+    /// - `start_encoded = None` → lower = `prefix` itself (start of
+    ///   the index's keyspace).
+    /// - `end_encoded = None` → upper = `prefix || [0xFF; 64]`,
+    ///   strictly greater than any real entry in this prefix and
+    ///   strictly less than the start of the next prefix
+    ///   (`name_interned + 1`), so it correctly bounds "everything in
+    ///   this index" without leaking into neighbours.
+    /// - Otherwise the bounds are `prefix || encoded[ || 0xFF×16]`.
+    pub(super) fn range_bounds(
+        &self,
+        prefix: &Bytes,
+        start_encoded: Option<&[u8]>,
+        end_encoded: Option<&[u8]>,
+    ) -> (Bytes, Bytes) {
+        let lower = match start_encoded {
+            Some(enc) => {
+                let mut k = Vec::with_capacity(prefix.len() + enc.len());
+                k.extend_from_slice(prefix);
+                k.extend_from_slice(enc);
+                Bytes::from(k)
+            }
+            None => prefix.clone(),
+        };
+        let upper = match end_encoded {
+            Some(enc) => {
+                let mut k = Vec::with_capacity(prefix.len() + enc.len() + 16);
+                k.extend_from_slice(prefix);
+                k.extend_from_slice(enc);
+                k.extend_from_slice(
+                    &shamir_types::core::sorted_index_layout::inclusive_hi_suffix(),
+                );
+                Bytes::from(k)
+            }
+            None => {
+                let mut k = Vec::with_capacity(prefix.len() + 64);
+                k.extend_from_slice(prefix);
+                k.extend_from_slice(&[0xFFu8; 64]);
+                Bytes::from(k)
+            }
+        };
+        (lower, upper)
+    }
+
+    /// Prefix common to every entry of one sorted index.
+    pub(super) fn entry_prefix(&self, name_interned: u64) -> Bytes {
+        Bytes::copy_from_slice(&shamir_types::core::sorted_index_layout::sorted_prefix(
+            name_interned,
+        ))
+    }
+
+    /// Full entry key for one (value, record_id) pair.
+    pub(super) fn build_entry_key(
+        &self,
+        name_interned: u64,
+        encoded_value: &[u8],
+        record_id: &RecordId,
+    ) -> Bytes {
+        Bytes::from(shamir_types::core::sorted_index_layout::sorted_posting_key(
+            name_interned,
+            encoded_value,
+            record_id.as_bytes(),
+        ))
     }
 }

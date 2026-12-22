@@ -482,6 +482,20 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `crates/index/shamir-index/src/backends/functional_backend.rs`,
   `crates/index/shamir-index/src/model/meta/persistence.rs`.
 
+- **A sorted index can answer differently from a scan around absent fields,
+  nulls and mixed types.** `ORDER BY` with a limit and keyset pages read from
+  the index leave out rows that lack the field and put nulls first ascending,
+  where a scan puts them last. `min` over an indexed field holding nulls answers
+  null, and `min`/`max` over numbers mixed with other types follow the index's
+  type order. Sources:
+  `crates/index/shamir-index/src/base_index/sorted_index_manager/scan/ordered.rs`,
+  `crates/engine/shamir-engine-table/src/read/execution/dispatch.rs`.
+- **A `Serializable` range read over a sorted field can miss a phantom of the
+  other numeric type.** The recorded key interval is that of the bound's own
+  type, so `x > 1.5` does not see a concurrent insert of an integer, and
+  `x < 5` or `between` integers does not see a float. Sources:
+  `crates/engine/shamir-engine-query/src/query/filter/evaluation/planning/index_range.rs`,
+  `crates/engine/shamir-engine-tx/src/preparation/predicate_range.rs`.
 - **`unique` and `sorted` are mutually exclusive on the same index.**
   Creating an index with both `unique: true` and `sorted: true` is
   rejected. See

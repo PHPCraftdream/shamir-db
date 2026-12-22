@@ -3255,8 +3255,8 @@ builders send it as a decimal string (`lit_u64`, `litU64`), and a shell filter
 takes it as a string. A filter compares that string with a stored number by
 value. A write that takes such a literal stores a string.
 
-A filter whose bound is such a string does not use a sorted index; the table is
-scanned.
+A filter whose bound is such a string can use a sorted index; it answers what a
+scan would.
 
 **Data written by an earlier version.**
 

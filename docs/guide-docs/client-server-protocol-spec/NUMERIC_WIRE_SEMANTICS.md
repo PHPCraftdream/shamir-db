@@ -48,7 +48,12 @@ The engine's cross-type comparison layer bridges `Big`↔`Str` in
 `FilterNode::Compare` / `Filter::ValueCompare` (`compare_values`, see below),
 `Between`, `In`/`NotIn` and the index planner: an equality with such a string
 looks up both the string and the number in a hash or unique index, and a range
-with it does not use a sorted index.
+with it reads both the strings and the large integers of a sorted index.
+
+A sorted index answers what a scan answers: integers and floats are ordered and
+bounded by value in ranges, `ORDER BY` with a limit, keyset pages, `min` and
+`max`, although their index keys sit apart. `count(*)` counts a row once when
+several members of an `In` match it.
 
 ## Filters and ORDER BY over a stored `uint64`
 

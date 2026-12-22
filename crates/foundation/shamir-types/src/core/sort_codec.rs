@@ -36,6 +36,10 @@
 
 #![allow(clippy::module_name_repetitions)]
 
+use std::cmp::Ordering;
+
+use num_bigint::{BigInt, Sign};
+
 const TAG_NULL: u8 = 0x10;
 const TAG_BOOL: u8 = 0x20;
 const TAG_I64: u8 = 0x30;
@@ -43,6 +47,14 @@ const TAG_U64: u8 = 0x35;
 const TAG_F64: u8 = 0x40;
 const TAG_STR: u8 = 0x50;
 const TAG_BYTES: u8 = 0x60;
+
+/// Every tag, ascending; the next byte after each is unused.
+const TAGS: [u8; 7] = [
+    TAG_NULL, TAG_BOOL, TAG_I64, TAG_U64, TAG_F64, TAG_STR, TAG_BYTES,
+];
+
+/// The smallest integer stored under [`TAG_U64`].
+const FIRST_BIG: u64 = 1 << 63;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SortCodecError {
@@ -147,4 +159,200 @@ pub fn encode_bytes(buf: &mut Vec<u8>, b: &[u8]) {
     buf.extend_from_slice(&b[start..]);
     buf.push(0x00);
     buf.push(0x00);
+}
+
+// ----------------------------------------------------------------------------
+// Numbers across tags
+//
+// The bytes order every signed integer before every unsigned one and both
+// before every float; values order by number. Readers use these helpers so a
+// key range answers what a comparison of the values answers.
+// ----------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum Number {
+    Int(i128),
+    Float(f64),
+}
+
+fn number(key: &[u8]) -> Option<Number> {
+    let (&tag, payload) = key.split_first()?;
+    let bits = u64::from_be_bytes(payload.try_into().ok()?);
+    match tag {
+        TAG_I64 => Some(Number::Int(i128::from((bits ^ (1 << 63)) as i64))),
+        TAG_U64 => Some(Number::Int(i128::from(bits))),
+        TAG_F64 => Some(Number::Float(f64::from_bits(if bits >> 63 == 1 {
+            bits ^ (1 << 63)
+        } else {
+            !bits
+        }))),
+        _ => None,
+    }
+}
+
+/// Exact order of an integer of at most 64 bits (or a saturated bound) and a
+/// non-NaN float.
+fn int_float(i: i128, f: f64) -> Ordering {
+    let floor = f.floor();
+    // `as` saturates, far outside every stored integer.
+    match i.cmp(&(floor as i128)) {
+        Ordering::Equal if f > floor => Ordering::Less,
+        order => order,
+    }
+}
+
+/// Whether an encoded key holds a number.
+pub fn is_number(key: &[u8]) -> bool {
+    number(key).is_some()
+}
+
+/// Whether keys under `tag` hold numbers.
+pub fn is_number_tag(tag: u8) -> bool {
+    matches!(tag, TAG_I64 | TAG_U64 | TAG_F64)
+}
+
+/// Order of two encoded values: numbers by value, everything else by bytes.
+pub fn compare_keys(a: &[u8], b: &[u8]) -> Ordering {
+    match (number(a), number(b)) {
+        (Some(Number::Int(x)), Some(Number::Int(y))) => x.cmp(&y),
+        (Some(Number::Int(x)), Some(Number::Float(y))) => int_float(x, y),
+        (Some(Number::Float(x)), Some(Number::Int(y))) => int_float(y, x).reverse(),
+        (Some(Number::Float(x)), Some(Number::Float(y))) => {
+            x.partial_cmp(&y).unwrap_or(Ordering::Equal)
+        }
+        _ => a.cmp(b),
+    }
+}
+
+/// The number a bound stands for against a stored integer above `i64::MAX`,
+/// which also compares with the text of an integer.
+fn big_bound(bound: &[u8]) -> Option<Number> {
+    if let Some(n) = number(bound) {
+        return Some(n);
+    }
+    let text = bound.strip_prefix(&[TAG_STR])?.strip_suffix(&[0, 0])?;
+    let n: BigInt = std::str::from_utf8(text).ok()?.parse().ok()?;
+    let saturated = if n.sign() == Sign::Minus {
+        i128::MIN
+    } else {
+        i128::MAX
+    };
+    Some(Number::Int(i128::try_from(&n).unwrap_or(saturated)))
+}
+
+/// Smallest unsigned-tag integer whose `f64` satisfies the monotone `past`.
+fn first_big(past: impl Fn(f64) -> bool) -> Option<u64> {
+    let (mut low, mut high) = (FIRST_BIG, u64::MAX);
+    if !past(high as f64) {
+        return None;
+    }
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if past(mid as f64) {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    Some(low)
+}
+
+fn unsigned_key(v: u64) -> Vec<u8> {
+    let mut key = Vec::with_capacity(9);
+    encode_u64(&mut key, v);
+    key
+}
+
+/// The outermost key of class `tag` on one side of `bound`; `None` when no
+/// value of the class can satisfy it.
+fn class_bound(tag: u8, bound: &[u8], lower: bool) -> Option<Vec<u8>> {
+    let whole = || vec![if lower { tag } else { tag + 1 }];
+    match tag {
+        TAG_I64 => {
+            let n = match number(bound)? {
+                Number::Int(n) => n,
+                Number::Float(f) => (if lower { f.ceil() } else { f.floor() }) as i128,
+            };
+            match i64::try_from(n) {
+                Ok(n) => {
+                    let mut key = Vec::with_capacity(9);
+                    encode_i64(&mut key, n);
+                    Some(key)
+                }
+                Err(_) => ((n < 0) == lower).then(whole),
+            }
+        }
+        TAG_U64 => match big_bound(bound)? {
+            Number::Int(n) => match u64::try_from(n) {
+                Ok(n) if n >= FIRST_BIG => Some(unsigned_key(n)),
+                Ok(_) => lower.then(whole),
+                Err(_) => ((n < 0) == lower).then(whole),
+            },
+            // A stored big integer compares with a float through `f64`.
+            Number::Float(f) if lower => first_big(|x| x >= f).map(unsigned_key),
+            Number::Float(f) => match first_big(|x| x > f) {
+                None => Some(whole()),
+                Some(FIRST_BIG) => None,
+                Some(past) => Some(unsigned_key(past - 1)),
+            },
+        },
+        TAG_F64 => {
+            let mut f = match number(bound)? {
+                Number::Float(f) => f,
+                Number::Int(n) => {
+                    let near = n as f64;
+                    match int_float(n, near) {
+                        Ordering::Greater if lower => near.next_up(),
+                        Ordering::Less if !lower => near.next_down(),
+                        _ => near,
+                    }
+                }
+            };
+            if f == 0.0 {
+                // Both zeros are one number.
+                f = if lower { -0.0 } else { 0.0 };
+            }
+            let mut key = Vec::with_capacity(9);
+            encode_f64(&mut key, f).ok()?;
+            Some(key)
+        }
+        _ => (bound.first() == Some(&tag)).then(|| bound.to_vec()),
+    }
+}
+
+/// Inclusive key ranges, ascending by tag, that hold exactly the values a
+/// comparison with these bounds can match. A missing side is open within the
+/// types the other side compares with; with neither, every class is listed.
+pub fn comparison_ranges(lower: Option<&[u8]>, upper: Option<&[u8]>) -> Vec<(Vec<u8>, Vec<u8>)> {
+    TAGS.iter()
+        .filter_map(|&tag| {
+            let low = match lower {
+                Some(bound) => class_bound(tag, bound, true)?,
+                None => vec![tag],
+            };
+            let high = match upper {
+                Some(bound) => class_bound(tag, bound, false)?,
+                None => vec![tag + 1],
+            };
+            (low <= high).then_some((low, high))
+        })
+        .collect()
+}
+
+/// Half-open key segments that list every value in order: the groups follow
+/// each other, and the segments of one group are merged by [`compare_keys`].
+/// `-0.0` and `0.0` differ in bytes, so each side of them is its own segment.
+pub fn ordered_segments() -> [Vec<(Vec<u8>, Vec<u8>)>; 3] {
+    let mut zero = Vec::with_capacity(9);
+    zero.push(TAG_F64);
+    zero.extend_from_slice(&FIRST_BIG.to_be_bytes());
+    [
+        vec![(Vec::new(), vec![TAG_I64])],
+        vec![
+            (vec![TAG_I64], vec![TAG_F64]),
+            (vec![TAG_F64], zero.clone()),
+            (zero, vec![TAG_F64 + 1]),
+        ],
+        vec![(vec![TAG_F64 + 1], vec![0xFF; 64])],
+    ]
 }

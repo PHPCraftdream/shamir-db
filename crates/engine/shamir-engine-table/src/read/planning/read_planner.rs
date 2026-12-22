@@ -420,29 +420,18 @@ impl TableManager {
             // Q2: strict-bound variants. We don't try to compute an
             // exclusive byte-suffix successor (encoding-dependent,
             // brittle); instead we use the inclusive Gte/Lte index
-            // window and add an `Ne(value)` residual filter to
-            // exclude the boundary at evaluation time. Cheap — the
-            // boundary value typically yields at most a handful of
-            // records to filter.
+            // window and keep the predicate itself as the residual.
             Filter::Gt { field, value } => {
                 let field_path = target_source_ids(field)?;
                 let def = mgr.find_by_field_ready(&field_path)?;
                 let lo = encode_filter_value_for_sort(value)?;
-                let residual = Filter::Ne {
-                    field: field.clone(),
-                    value: value.clone(),
-                };
-                Some((def.name_interned, Some(lo), None, Some(residual)))
+                Some((def.name_interned, Some(lo), None, Some(filter.clone())))
             }
             Filter::Lt { field, value } => {
                 let field_path = target_source_ids(field)?;
                 let def = mgr.find_by_field_ready(&field_path)?;
                 let hi = encode_filter_value_for_sort(value)?;
-                let residual = Filter::Ne {
-                    field: field.clone(),
-                    value: value.clone(),
-                };
-                Some((def.name_interned, None, Some(hi), Some(residual)))
+                Some((def.name_interned, None, Some(hi), Some(filter.clone())))
             }
             _ => None,
         }
@@ -480,7 +469,7 @@ impl TableManager {
                 self.try_plan_sorted_index_scan(conjunct, _interner)
             {
                 // Build the residual from remaining conjuncts + any range residual
-                // (e.g. Ne boundary from Gt/Lt).
+                // (the strict predicate of Gt/Lt).
                 let mut remaining: Vec<Filter> = filters
                     .iter()
                     .enumerate()
@@ -665,9 +654,6 @@ pub(crate) fn encode_filter_value_for_sort(value: &FilterValue) -> Option<Vec<u8
     match value {
         FilterValue::Int(i) => sort_codec::encode_i64(&mut buf, *i),
         FilterValue::Float(f) => sort_codec::encode_f64(&mut buf, *f).ok()?,
-        // A large integer as text orders numbers by value and strings by
-        // bytes; no one index range holds both, so the table is scanned.
-        FilterValue::String(s) if large_integer(s).is_some() => return None,
         FilterValue::String(s) => sort_codec::encode_str(&mut buf, s),
         FilterValue::Bool(b) => sort_codec::encode_bool(&mut buf, *b),
         FilterValue::Null => sort_codec::encode_null(&mut buf),

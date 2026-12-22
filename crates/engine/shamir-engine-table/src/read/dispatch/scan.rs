@@ -14,6 +14,7 @@ use shamir_engine_query::query::read::{
 
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::core::interner::Interner;
+use shamir_types::core::sort_codec::compare_keys;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -181,7 +182,14 @@ impl TableManager {
             .collect();
         let compare = |left: &[Vec<u8>], right: &[Vec<u8>]| {
             for ((a, b), item) in left.iter().zip(right).zip(&order.items) {
-                let cmp = a.cmp(b);
+                let cmp = if matches!(
+                    item.field,
+                    shamir_query_types::read::FieldTarget::RecordIdentity
+                ) {
+                    a.cmp(b)
+                } else {
+                    compare_keys(a, b)
+                };
                 let cmp = if item.direction == shamir_query_types::read::OrderDirection::Desc {
                     cmp.reverse()
                 } else {
