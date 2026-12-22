@@ -598,6 +598,21 @@ and `#[ignore]` changes are never declarable**.
   versions: breaking changes go to the job summary and the job passes; without a
   suffix they fail it; a tool error always fails. Policy and crate list:
   `scripts/ci/gates/compiled/semver_check.py`.
+* `ts-e2e` / `node-e2e` (full tier, ubuntu / windows-latest) — the live
+  client gate: the pure-TS client and the Node binding (`tests/e2e`) against
+  a real `shamir-server`. Selected by the matrix flag `live` (`run_live`):
+  the change reaches the server or binding build (normal/build dependency
+  closure of `shamir-server` / `shamir-client-node`), the TypeScript client,
+  a `live` edge in `edges.toml`, the whole workspace or the CI pipeline;
+  otherwise the jobs are skipped and the merge gate accepts that skip only
+  from the validated matrix. One definition per lane
+  (`.github/actions/live-ts`, `live-node`) shared with
+  `ts-e2e-nightly.yml` and `release.yml`, including the fail-closed
+  `--live-evidence` contract (a skipped test fails the lane). Each lane builds
+  the server once for its OS; only the gate sets
+  `CARGO_PROFILE_RELEASE_LTO=false` (the nightly and the release keep the
+  shipping fat-LTO profile). A master push with a proven-equal green PR tree
+  skips them like the other test jobs.
 * `merge-gate` — `merge gate (required)`, `if: always()`, `needs:` every
   gating job; the ONE required branch-protection check, decided by
   `scripts/ci/gates/merge_gate_check.py` from `toJSON(needs)`. Failure or

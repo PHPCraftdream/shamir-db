@@ -16,6 +16,8 @@ RELEASE = os.path.join(ROOT, ".github", "workflows", "release.yml")
 NIGHTLY = os.path.join(ROOT, ".github", "workflows", "ts-e2e-nightly.yml")
 OUTSIDE_THE_AGGREGATE = {"engine-features-fast", "merge-gate"}
 LIVE_EVIDENCE_JOBS = ("ts-e2e", "node-e2e")
+# The one definition of each lane, shared by the gate, nightly and release.
+LIVE_ACTIONS = {"ts-e2e": "live-ts", "node-e2e": "live-node"}
 LIVE_EVIDENCE_CONSUMERS = ("build", "sbom", "sign", "github-release")
 EXPECTED_TREE_SKIP_JOBS = frozenset(
     {
@@ -27,6 +29,8 @@ EXPECTED_TREE_SKIP_JOBS = frozenset(
         "node-binding",
         "test-discovery",
         "rust-guard-selftest",
+        "ts-e2e",
+        "node-e2e",
     }
 )
 
@@ -39,6 +43,10 @@ def read_ci():
 def read_workflow(path):
     with open(path, encoding="utf-8") as handle:
         return handle.read()
+
+
+def read_action(job):
+    return read_workflow(os.path.join(ROOT, ".github", "actions", LIVE_ACTIONS[job], "action.yml"))
 
 
 def job_keys(text):
@@ -183,29 +191,59 @@ class LiveEvidenceInventoryTests(unittest.TestCase):
     def test_live_lanes_fail_closed_on_their_own_evidence(self):
         for path in (RELEASE, NIGHTLY):
             text = read_workflow(path)
-            for job in LIVE_EVIDENCE_JOBS:
+            for job, action in LIVE_ACTIONS.items():
+                with self.subTest(workflow=os.path.basename(path), job=job):
+                    self.assertIn("uses: ./.github/actions/%s\n" % action, job_block(text, job))
+        for job in LIVE_EVIDENCE_JOBS:
+            action = read_action(job)
+            with self.subTest(job=job):
+                self.assertIn("scripts/ci/gates/merge_gate_check.py --live-evidence", action)
+                self.assertIn('--expected-sha "$GITHUB_SHA"', action)
+                self.assertIn('--actual-sha "$(git rev-parse HEAD)"', action)
+                self.assertIn('--server-binary "${SHAMIR_SERVER_BIN:-}"', action)
+                self.assertIn('--server-sha256 "${SHAMIR_SERVER_SHA256:-}"', action)
+                self.assertIn("--fixture crates/query/shamir-query-types", action)
+                self.assertIn("--fixture crates/devtools/shamir-e2e/tests/matrix/legacy", action)
+                self.assertRegex(action, r"(?m)^      if: always\(\)$")
+                self.assertNotIn("continue-on-error", action)
+
+    def test_gate_nightly_and_release_share_one_definition_per_lane(self):
+        for path in (CI, RELEASE, NIGHTLY):
+            text = read_workflow(path)
+            for job, action in LIVE_ACTIONS.items():
                 block = job_block(text, job)
                 with self.subTest(workflow=os.path.basename(path), job=job):
-                    self.assertIn("scripts/ci/gates/merge_gate_check.py --live-evidence", block)
-                    self.assertIn('--expected-sha "$GITHUB_SHA"', block)
-                    self.assertIn('--actual-sha "$(git rev-parse HEAD)"', block)
-                    self.assertIn('--server-binary "${SHAMIR_SERVER_BIN:-}"', block)
-                    self.assertIn('--server-sha256 "${SHAMIR_SERVER_SHA256:-}"', block)
-                    self.assertIn("--fixture crates/query/shamir-query-types", block)
-                    self.assertIn("--fixture crates/devtools/shamir-e2e/tests/matrix/legacy", block)
-                    self.assertRegex(block, r"(?m)^        if: always\(\)$")
+                    self.assertIn("uses: actions/checkout@", block)
+                    self.assertIn("uses: ./.github/actions/%s\n" % action, block)
+                    self.assertNotRegex(block, r"(?m)^\s+(- )?run:",
+                                        "a lane step outside the shared action is a second copy")
 
-    def test_nightly_lanes_keep_their_two_platforms(self):
-        text = read_workflow(NIGHTLY)
-        self.assertIn("runs-on: ubuntu-latest", job_block(text, "ts-e2e"))
-        self.assertIn("runs-on: windows-latest", job_block(text, "node-e2e"))
+    def test_lanes_keep_their_two_platforms(self):
+        for path in (CI, RELEASE, NIGHTLY):
+            text = read_workflow(path)
+            self.assertIn("runs-on: ubuntu-latest", job_block(text, "ts-e2e"))
+            self.assertIn("runs-on: windows-latest", job_block(text, "node-e2e"))
 
     def test_only_the_node_lane_declares_a_skip_allowance(self):
-        for path in (RELEASE, NIGHTLY):
-            text = read_workflow(path)
-            self.assertNotIn("--allow-skip", job_block(text, "ts-e2e"),
-                             "the pure-TS lane must run every suite")
-            self.assertIn("--allow-skip 'numeric connection: replication_status", job_block(text, "node-e2e"))
+        self.assertNotIn("--allow-skip", read_action("ts-e2e"),
+                         "the pure-TS lane must run every suite")
+        self.assertIn("--allow-skip 'numeric connection: replication_status", read_action("node-e2e"))
+
+    def test_gate_lanes_are_selected_full_tier_and_only_they_drop_fat_lto(self):
+        ci = read_workflow(CI)
+        for job in LIVE_EVIDENCE_JOBS:
+            block = job_block(ci, job)
+            with self.subTest(job=job):
+                self.assertIn(job, merge_gate_needs(ci))
+                self.assertEqual(job_needs(ci, job), ["plan", "affected"])
+                self.assertIn(
+                    "if: needs.plan.outputs.full == 'true' && needs.affected.outputs.run_live == 'true' "
+                    "&& needs.affected.outputs.tree_green != 'true'\n", block)
+                self.assertNotIn("continue-on-error", block)
+                self.assertIn('CARGO_PROFILE_RELEASE_LTO: "false"', block)
+                for path in (RELEASE, NIGHTLY):
+                    self.assertNotIn("CARGO_PROFILE_", job_block(read_workflow(path), job))
+        self.assertIn("run_live: ${{ steps.select.outputs.run_live }}", job_block(ci, "affected"))
 
     def test_no_macos_leg_is_added_to_a_pull_request_path(self):
         # macOS runs only on workflow_dispatch/schedule (owner decision

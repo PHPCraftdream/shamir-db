@@ -18,8 +18,8 @@ reason = "wasm-host's guest build workspace includes the sibling SDK macro crate
 paths = ["docs/guide-docs/client-server-protocol-spec/wire-dictionary.json"]
 crates = ["shamir-query-types", "shamir-client-node"]
 propagate = "tests"
-flags = ["ts"]
-reason = "Rust query-types tests and TypeScript wire-dictionary tests read the shared protocol dictionary; the Node binding's error_wire target pins the same wire bytes, so a dictionary change must run it too"
+flags = ["ts", "live"]
+reason = "Rust query-types tests and TypeScript wire-dictionary tests read the shared protocol dictionary; the Node binding's error_wire target pins the same wire bytes, so a dictionary change must run it too; it is the wire itself, so the live client lanes run as well"
 
 [[edge]]
 paths = ["crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json"]

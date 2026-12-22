@@ -28,6 +28,7 @@ def matrix(*, rows=None, flags=None, scope=None, args=None):
         "engine": False,
         "ts": False,
         "node": False,
+        "live": False,
         "wasm32": False,
         "deny": False,
         "pipeline": False,
@@ -85,6 +86,7 @@ def needs(**results):
                         "engine": True,
                         "ts": True,
                         "node": True,
+                        "live": True,
                         "wasm32": True,
                         "deny": True,
                         "pipeline": False,
@@ -122,6 +124,8 @@ FULL_OK = NEEDS(
     test__discovery="success",
     node__binding="success",
     semver="success",
+    ts__e2e="success",
+    node__e2e="success",
     matrix__self__check="success",
 )
 
@@ -146,6 +150,8 @@ DRAFT_OK = NEEDS(
     test__discovery="success",
     node__binding="skipped",
     semver="skipped",
+    ts__e2e="skipped",
+    node__e2e="skipped",
     matrix__self__check="success",
 )
 
@@ -181,6 +187,7 @@ class EvaluateTests(unittest.TestCase):
                 "engine": True,
                 "ts": True,
                 "node": True,
+                "live": True,
                 "wasm32": True,
                 "deny": True,
                 "pipeline": False,
@@ -199,7 +206,7 @@ class EvaluateTests(unittest.TestCase):
             {
                 "fmt", "clippy", "wasm32-guest-check", "test-build", "test",
                 "integration", "ts-unit", "cooldown", "deny", "loom-model",
-                "rustdoc", "engine-features", "node-binding", "semver",
+                "rustdoc", "engine-features", "node-binding", "semver", "ts-e2e", "node-e2e",
             },
         )
         for job in ("source-integrity", "test-discovery", "rust-guard-selftest"):
@@ -397,6 +404,8 @@ class EvaluateTests(unittest.TestCase):
             "engine-features",
             "node-binding",
             "semver",
+            "ts-e2e",
+            "node-e2e",
         ):
             data[job] = {"result": "skipped", "outcome": "skipped"}
         notices = []
@@ -414,6 +423,8 @@ class EvaluateTests(unittest.TestCase):
             "matrix skip: job engine-features (matrix engine flag is false)",
             "matrix skip: job node-binding (matrix node flag is false)",
             "matrix skip: job semver (matrix selected no public API crate)",
+            "matrix skip: job ts-e2e (matrix live flag is false)",
+            "matrix skip: job node-e2e (matrix live flag is false)",
         }
         self.assertEqual(set(notices), expected_notices)
 
@@ -562,6 +573,8 @@ class EvaluateTests(unittest.TestCase):
             ("loom-model", {"engine": True}),
             ("ts-unit", {"ts": True}),
             ("node-binding", {"node": True}),
+            ("ts-e2e", {"live": True}),
+            ("node-e2e", {"live": True}),
             ("deny", {"deny": True}),
         ]
         for job, flag in cases:
@@ -585,6 +598,8 @@ class EvaluateTests(unittest.TestCase):
             "rustdoc",
             "engine-features",
             "node-binding",
+            "ts-e2e",
+            "node-e2e",
         )
         for job in jobs:
             data[job] = {"result": "skipped", "outcome": "skipped"}
@@ -679,6 +694,21 @@ class EvaluateTests(unittest.TestCase):
         self.assertIn("job affected: failure", reasons)
         self.assertIn("job rustdoc unexpectedly skipped", reasons)
 
+    def test_selected_live_lanes_that_skip_fail_or_vanish_fail_the_gate(self):
+        for job in ("ts-e2e", "node-e2e"):
+            for result, expected in (
+                ("skipped", "job %s unexpectedly skipped"),
+                ("failure", "job %s: failure"),
+                ("cancelled", "job %s: cancelled"),
+            ):
+                with self.subTest(job=job, result=result):
+                    data = copy.deepcopy(FULL_OK)
+                    data[job] = {"result": result, "outcome": result}
+                    self.assertEqual(mgc.evaluate(data, **READY), [expected % job])
+            data = copy.deepcopy(FULL_OK)
+            del data[job]
+            self.assertEqual(mgc.evaluate(data, **READY), ["missing required job: %s" % job])
+
     def test_required_jobs_inventory_stays_explicit(self):
         self.assertEqual(
             set(mgc.REQUIRED_JOBS),
@@ -703,6 +733,8 @@ class EvaluateTests(unittest.TestCase):
                 "test-discovery",
                 "node-binding",
                 "semver",
+                "ts-e2e",
+                "node-e2e",
                 "matrix-self-check",
             },
         )
