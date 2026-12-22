@@ -16,6 +16,14 @@ use super::{
 };
 
 impl ShamirAdminExecutor {
+    /// The refusals of a rule set that the rules alone decide; a migration plan
+    /// asks them before anything is journaled.
+    pub(in crate::shamir_db::execute) fn check_rule_shapes(
+        rules: &[FieldRuleDto],
+    ) -> Result<(), BatchError> {
+        validate_nested_path_transforms(rules)
+    }
+
     /// The checks of a new table's rules that change nothing and look at no
     /// other table, and the stored and compiled forms of the rules. A new
     /// table has no index, so `unique` and a self reference are refused; it is

@@ -7,18 +7,34 @@ use base64::Engine as _;
 use std::future::Future;
 use std::time::Duration;
 
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::SchemaMigration;
 use shamir_query_builder::{batch::Batch, ddl};
+use shamir_query_types::admin::types::schema_migration::{
+    SchemaMigrationBody, SchemaMigrationSubmission,
+};
+use shamir_query_types::filter::FilterValue;
+use shamir_query_types::write::DVal;
 use shamir_query_types::WriteOp;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 
-use super::super::helpers::body;
+use super::super::helpers::{
+    body, checksum_value, checksum_with, dictionaries_with_fields, predecessor, run_plan,
+    run_status, wal_patch_journal_row,
+};
 use super::helpers::{
     apply_request, assert_code, empty_predecessor, grant_other_read_only, identity, journal_rows,
     persistent_owner_db, run_apply, run_apply_as, str_field, submission, submission_with_checksum,
 };
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
+use crate::shamir_db::dict_scope::field_scope;
+use crate::shamir_db::system_store::{
+    DatabaseIdentity, FormatEpoch, JournalEvent, JournalEventKind, NamedJournalBody,
+    SchemaMigrationContext, SchemaMigrationStep,
+};
+use crate::types::value::QueryValue;
+use crate::ShamirDb;
 use shamir_test_diag::FlakeGuard;
 
 /// Review finding 3 (84-fence-round3): the foreign database that binds the
@@ -403,5 +419,348 @@ async fn a_read_only_follower_node_refuses_apply() {
     assert!(
         after.len() > pristine.len(),
         "the primary applied the migration"
+    );
+}
+
+// Migrations applied before field ids. Frozen: the encoder of commit
+// 282c6e1d3^ computed the checksums; the bytes are the stored named body.
+const OLD_DEFAULTS_CHECKSUM: &str =
+    "706c680f444522077c942ca6bdfdb9360868bd2efc87708c927668e0fc61a563";
+const OLD_DEFAULTS_BODY: &str = "82a86d6574616461746184a26964a76f6c642d303031a76f7264696e616c01ac646973706c61795f6e616d65ac6f6c642064656661756c7473b163616e6f6e6963616c5f76657273696f6e01aa6f7065726174696f6e739282a96f7065726174696f6eac6372656174655f7461626c65a77061796c6f616483ac6372656174655f7461626c65a96f6c645f6974656d73a47265706fa46d61696ea6736368656d619283a47061746891a57469746c65a474797065a6737472696e67a764656661756c74a8756e7469746c656483a47061746891a4626c6f62a474797065a362696ea764656661756c74c40301020382a96f7065726174696f6eaf6164645f736368656d615f72756c65a77061796c6f616483af6164645f736368656d615f72756c65a96f6c645f6974656d73a47265706fa46d61696ea472756c6583a47061746891a474616773a474797065a46c697374a764656661756c7492a36e6577a56472616674";
+const OLD_CONSTRAINTS_CHECKSUM: &str =
+    "a671f820c031275b4165bf728d36ca72741661db6ec7f0185efa05a7fd4bde28";
+const OLD_CONSTRAINTS_BODY: &str = "82a86d6574616461746184a26964a76f6c642d303031a76f7264696e616c01ac646973706c61795f6e616d65ac6f6c642064656661756c7473b163616e6f6e6963616c5f76657273696f6e01aa6f7065726174696f6e739182a96f7065726174696f6eac6372656174655f7461626c65a77061796c6f616483ac6372656174655f7461626c65a96f6c645f6368696c64a47265706fa46d61696ea6736368656d619483a47061746891a9706172656e745f6964a474797065a3696e74ab666f726569676e5f6b657983a97265665f7461626c65aa6f6c645f706172656e74a97265665f6669656c64a26964a96f6e5f64656c657465a76361736361646583a47061746891a4636f6465a474797065a6737472696e67a6756e69717565c384a47061746891a57374617465a474797065a6737472696e67a66f6e655f6f6692a46f70656ea6636c6f736564a764656661756c74a46f70656e83a47061746891a56578747261a474797065a36d6170a66f6e655f6f669182a16201a16191c3";
+
+const OLD_DEFAULTS_FIELDS: [&str; 3] = ["title", "blob", "tags"];
+const OLD_CONSTRAINTS_FIELDS: [&str; 7] = ["parent_id", "code", "state", "extra", "id", "a", "b"];
+
+fn from_hex(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("fixture hex digit"))
+        .collect()
+}
+
+fn old_checksum(hex: &str) -> [u8; 32] {
+    from_hex(hex).try_into().expect("a 32-byte checksum")
+}
+
+/// The unchanged migration file behind [`OLD_DEFAULTS_BODY`]; `title` varies it.
+fn old_defaults_file(resolver: &dyn FieldResolver, title: &str) -> SchemaMigrationBody {
+    let rules = [
+        ddl::field(["title"])
+            .string()
+            .default(title)
+            .build(resolver)
+            .unwrap(),
+        ddl::field(["blob"])
+            .bin()
+            .default(FilterValue::Binary(vec![1, 2, 3]))
+            .build(resolver)
+            .unwrap(),
+    ];
+    let tags = ddl::field(["tags"])
+        .list()
+        .default(vec!["new", "draft"])
+        .build(resolver)
+        .unwrap();
+    SchemaMigration::new("old-001", 1, "old defaults")
+        .op(ddl::create_table("old_items").schema(rules).build())
+        .unwrap()
+        .op(ddl::add_schema_rule("old_items")
+            .rule(tags)
+            .build(resolver)
+            .unwrap())
+        .unwrap()
+        .build()
+        .unwrap()
+}
+
+/// The unchanged migration file behind [`OLD_CONSTRAINTS_BODY`].
+fn old_constraints_file(resolver: &dyn FieldResolver, parent: &str) -> SchemaMigrationBody {
+    let mut nested = shamir_types::types::common::TMap::default();
+    nested.insert(resolver.field("b").unwrap(), DVal::Int(1));
+    nested.insert(
+        resolver.field("a").unwrap(),
+        DVal::Array(vec![DVal::Bool(true)]),
+    );
+    let rules = [
+        ddl::field(["parent_id"])
+            .int()
+            .foreign_key_on_delete(parent, "id", shamir_query_types::admin::FkAction::Cascade)
+            .build(resolver)
+            .unwrap(),
+        ddl::field(["code"])
+            .string()
+            .unique()
+            .build(resolver)
+            .unwrap(),
+        ddl::field(["state"])
+            .string()
+            .one_of([DVal::String("open".into()), DVal::String("closed".into())])
+            .default("open")
+            .build(resolver)
+            .unwrap(),
+        ddl::field(["extra"])
+            .map()
+            .one_of([DVal::Map(nested)])
+            .build(resolver)
+            .unwrap(),
+    ];
+    SchemaMigration::new("old-001", 1, "old defaults")
+        .op(ddl::create_table("old_child").schema(rules).build())
+        .unwrap()
+        .build()
+        .unwrap()
+}
+
+/// Journal `file` as a server before field ids did: the old checksum on every
+/// event and the named body in the started row. `applied` runs it to the
+/// released fence; otherwise the run is interrupted before any operation.
+async fn journal_before_field_ids(
+    db: &ShamirDb,
+    target: DatabaseIdentity,
+    file: &SchemaMigrationBody,
+    stored_body: &str,
+    checksum: [u8; 32],
+    applied: bool,
+) {
+    let store = db.system_store();
+    let context = SchemaMigrationContext::new(Actor::System, FormatEpoch::Unknown);
+    let metadata = file.metadata.clone();
+    let generation = store
+        .acquire_schema_migration_fence(
+            target,
+            0,
+            metadata.clone(),
+            file.clone(),
+            checksum,
+            false,
+            &context,
+        )
+        .await
+        .unwrap();
+    if applied {
+        let mut steps = Vec::new();
+        for index in 0..file.operations.len() as u32 {
+            steps.push((JournalEventKind::OperationIntent, Some(index), None));
+            steps.push((
+                JournalEventKind::OperationComplete,
+                Some(index),
+                Some("done"),
+            ));
+        }
+        steps.push((JournalEventKind::Applied, None, Some("verified")));
+        for (kind, operation_index, evidence) in steps {
+            let step = SchemaMigrationStep {
+                kind,
+                operation_index,
+                evidence: evidence.map(str::to_owned),
+            };
+            store
+                .append_schema_migration_event(
+                    target,
+                    generation,
+                    metadata.clone(),
+                    checksum,
+                    step,
+                    &context,
+                )
+                .await
+                .unwrap();
+        }
+        store
+            .release_schema_migration_fence(target, generation, metadata, checksum, &context)
+            .await
+            .unwrap();
+    }
+    let started = store
+        .read_schema_migration_history(target)
+        .await
+        .unwrap()
+        .events
+        .remove(0);
+    let body: NamedJournalBody = rmp_serde::from_slice(&from_hex(stored_body)).unwrap();
+    let named = JournalEvent::<NamedJournalBody> {
+        version: started.version,
+        event_id: started.event_id,
+        database_identity: started.database_identity,
+        sequence: started.sequence,
+        migration: started.migration,
+        checksum: started.checksum,
+        kind: started.kind,
+        body: Some(body),
+        timestamp_unix_micros: started.timestamp_unix_micros,
+        actor: started.actor,
+        server_version: started.server_version,
+        format_epoch: started.format_epoch,
+        operation_index: started.operation_index,
+        operation_identity: started.operation_identity,
+        evidence: started.evidence,
+        fence_generation: started.fence_generation,
+        named_fields: None,
+    };
+    let mut patch = shamir_types::types::common::new_map();
+    patch.insert(
+        "event".to_string(),
+        QueryValue::Bin(rmp_serde::to_vec_named(&named).unwrap()),
+    );
+    wal_patch_journal_row(db, &format!("event/{target}/1"), QueryValue::Map(patch)).await;
+}
+
+/// Status and plan over an applied old migration: the unchanged file is the
+/// journaled one, a changed file is not.
+async fn assert_old_history_accepted(
+    db: &ShamirDb,
+    target: DatabaseIdentity,
+    file: &SchemaMigrationBody,
+    changed: (&SchemaMigrationBody, [u8; 32]),
+    checksum: [u8; 32],
+) {
+    let status = run_status(db, "testdb", &target).await.unwrap();
+    assert_eq!(str_field(&status, "checksum_validation"), "valid");
+    assert_eq!(
+        status.get("last_applied_checksum"),
+        Some(&checksum_value(checksum))
+    );
+    let next = body("next", 2);
+    let head = predecessor(Some("old-001"), 1, checksum);
+    let planned = run_plan(
+        db,
+        "testdb",
+        head.clone(),
+        vec![
+            SchemaMigrationSubmission::new(file, checksum),
+            submission(&next),
+        ],
+        &target,
+    )
+    .await
+    .expect("the unchanged applied file is accepted");
+    assert_eq!(str_field(&planned["migration"], "id"), "next");
+    let error = run_plan(
+        db,
+        "testdb",
+        head,
+        vec![
+            SchemaMigrationSubmission::new(changed.0, changed.1),
+            submission(&next),
+        ],
+        &target,
+    )
+    .await
+    .expect_err("a really different body is refused");
+    assert_code(error, "schema_migration_checksum_mismatch");
+}
+
+#[tokio::test]
+async fn an_applied_migration_with_old_default_checksum_stays_applied() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    let scope = field_scope(&db, "testdb", "main", &OLD_DEFAULTS_FIELDS).await;
+    let resolver = scope.resolver.as_ref();
+    let file = old_defaults_file(resolver, "untitled");
+    let old = old_checksum(OLD_DEFAULTS_CHECKSUM);
+    journal_before_field_ids(&db, target, &file, OLD_DEFAULTS_BODY, old, true).await;
+
+    let current = |body: &SchemaMigrationBody| {
+        let pins = dictionaries_with_fields(body, "main", resolver, &OLD_DEFAULTS_FIELDS);
+        checksum_with(body, &pins)
+    };
+    assert_ne!(current(&file), old, "the literal tags of the form changed");
+    let changed = old_defaults_file(resolver, "other");
+    assert_old_history_accepted(
+        &db,
+        target,
+        &file,
+        (&changed, current(&changed)),
+        current(&file),
+    )
+    .await;
+
+    let next = body("next", 2);
+    let applied = run_apply(
+        &db,
+        apply_request(
+            &target,
+            predecessor(Some("old-001"), 1, current(&file)),
+            2,
+            submission(&next),
+        ),
+    )
+    .await
+    .expect("the database migrates further");
+    assert_eq!(str_field(&applied, "status"), "applied");
+}
+
+#[tokio::test]
+async fn an_applied_migration_with_constraints_without_a_current_form_stays_applied() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    let scope = field_scope(&db, "testdb", "main", &OLD_CONSTRAINTS_FIELDS).await;
+    let resolver = scope.resolver.as_ref();
+    let file = old_constraints_file(resolver, "old_parent");
+    let old = old_checksum(OLD_CONSTRAINTS_CHECKSUM);
+    journal_before_field_ids(&db, target, &file, OLD_CONSTRAINTS_BODY, old, true).await;
+
+    let changed = old_constraints_file(resolver, "other_parent");
+    let pins = dictionaries_with_fields(&changed, "main", resolver, &OLD_CONSTRAINTS_FIELDS);
+    let changed_checksum =
+        shamir_query_types::admin::types::schema_migration::journaled_body_checksum_with(
+            &changed, &pins,
+        )
+        .unwrap();
+    assert_old_history_accepted(&db, target, &file, (&changed, changed_checksum), old).await;
+
+    // The same rules in a new migration are still refused, before the journal.
+    let mut anew = file.clone();
+    anew.metadata.id = "anew".to_owned();
+    anew.metadata.ordinal = 2;
+    let rows = journal_rows(&db).await;
+    let error = run_apply(
+        &db,
+        apply_request(
+            &target,
+            predecessor(Some("old-001"), 1, old),
+            2,
+            SchemaMigrationSubmission::new(&anew, old),
+        ),
+    )
+    .await
+    .expect_err("constraints without a current form are not applied anew");
+    assert!(error.to_string().contains("not admitted"), "{error}");
+    assert_eq!(journal_rows(&db).await, rows);
+}
+
+#[tokio::test]
+async fn an_interrupted_migration_with_old_default_checksum_resumes() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    let scope = field_scope(&db, "testdb", "main", &OLD_DEFAULTS_FIELDS).await;
+    let resolver = scope.resolver.as_ref();
+    let file = old_defaults_file(resolver, "untitled");
+    let old = old_checksum(OLD_DEFAULTS_CHECKSUM);
+    journal_before_field_ids(&db, target, &file, OLD_DEFAULTS_BODY, old, false).await;
+
+    let pins = dictionaries_with_fields(&file, "main", resolver, &OLD_DEFAULTS_FIELDS);
+    let current = checksum_with(&file, &pins);
+    let resumed = run_apply(
+        &db,
+        apply_request(
+            &target,
+            empty_predecessor(),
+            1,
+            SchemaMigrationSubmission::new(&file, current),
+        ),
+    )
+    .await
+    .expect("the unchanged file resumes its own interrupted run");
+    assert_eq!(str_field(&resumed, "status"), "applied");
+    assert!(db.get_db("testdb").unwrap().has_table("main", "old_items"));
+    let status = run_status(&db, "testdb", &target).await.unwrap();
+    assert_eq!(str_field(&status, "checksum_validation"), "valid");
+    assert_eq!(
+        status.get("last_applied_checksum"),
+        Some(&checksum_value(current))
     );
 }

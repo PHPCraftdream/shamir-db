@@ -8,7 +8,9 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::SchemaMigration;
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationBody;
+use shamir_query_types::batch::BatchOp;
 
+use super::super::helpers::run_plan;
 use super::helpers::{
     apply_request, assert_code, empty_predecessor, field, identity, journal_rows,
     persistent_owner_db, run_apply, str_field, submission, submission_with_fields, OWNER,
@@ -387,6 +389,16 @@ async fn a_migration_cannot_drop_or_rename_a_referenced_table() {
     .await
     .expect_err("a migration cannot confirm a drop");
     assert_code(error, "hmac_required");
+    let error = run_plan(
+        &db,
+        "testdb",
+        empty_predecessor(),
+        vec![submission(&drop_parent)],
+        &target,
+    )
+    .await
+    .expect_err("plan refuses what apply would");
+    assert_code(error, "hmac_required");
 
     let rename_parent = SchemaMigration::new("alpha-001", 1, "rename the parent")
         .op(ddl::rename_table("departments", "units")
@@ -405,8 +417,135 @@ async fn a_migration_cannot_drop_or_rename_a_referenced_table() {
         error.to_string().contains("referenced by a foreign key"),
         "got: {error}"
     );
-    assert_code(error, "schema_migration_in_doubt");
+    assert_code(error, "validation");
+    let error = run_plan(
+        &db,
+        "testdb",
+        empty_predecessor(),
+        vec![submission(&rename_parent)],
+        &target,
+    )
+    .await
+    .expect_err("plan refuses what apply would");
+    assert!(
+        error.to_string().contains("referenced by a foreign key"),
+        "got: {error}"
+    );
+    assert_code(error, "validation");
+    assert!(journal_rows(&db).await.is_empty(), "nothing was journaled");
+    assert!(db.schema_migration_gate_generation("testdb").is_none());
     let instance = db.get_db("testdb").unwrap();
     assert!(instance.has_table("app", "departments"));
     assert!(!instance.has_table("app", "units"));
+}
+
+/// What a DDL handler would refuse only during the run is refused by plan and
+/// apply with the handler's code, and no journal row fences the database.
+#[tokio::test]
+async fn refusals_of_a_run_are_known_before_anything_is_journaled() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    let scope = field_scope(&db, "testdb", "main", &["a", "b"]).await;
+    let resolver = scope.resolver.as_ref();
+    let rule = ddl::field(["a"]).int().build(resolver).expect("build rule");
+    let mut b = Batch::new();
+    b.scopes([scope.scope.clone()]);
+    b.create_table("items", ddl::create_table("items").schema([rule]));
+    b.create_table("plain", ddl::create_table("plain"));
+    b.create_table("taken", ddl::create_table("taken"));
+    db.execute_as(OWNER, "testdb", &b.try_build().unwrap())
+        .await
+        .expect("fixture tables");
+
+    let one = |operation: BatchOp| {
+        SchemaMigration::new("alpha-001", 1, "refused")
+            .op(operation)
+            .expect("typed operation is admitted")
+            .build()
+            .expect("test migration body is valid")
+    };
+    let nested = ddl::field(["a", "b"])
+        .int()
+        .default(1_i64)
+        .build(resolver)
+        .expect("build nested rule");
+    let index = ddl::create_index("ix_plain", "plain")
+        .field("a")
+        .sorted()
+        .unique()
+        .build(resolver)
+        .expect("build index");
+    let rename_twice = SchemaMigration::new("alpha-001", 1, "refused")
+        .op(ddl::create_table("fresh").build())
+        .unwrap()
+        .op(ddl::rename_table("fresh", "taken").build())
+        .unwrap()
+        .build()
+        .unwrap();
+    let cases = [
+        (
+            one(ddl::rename_table("items", "moved").build()),
+            Some("validation"),
+            "schema-bearing",
+        ),
+        (
+            one(ddl::rename_table("plain", "taken").build()),
+            Some("validation"),
+            "already exists",
+        ),
+        (
+            one(ddl::rename_table("ghost", "moved").build()),
+            None,
+            "not found",
+        ),
+        (
+            one(ddl::create_table("plain").build()),
+            Some("exists"),
+            "already exists",
+        ),
+        (
+            one(ddl::add_schema_rule("plain")
+                .rule(nested)
+                .build(resolver)
+                .expect("build add rule")),
+            Some("nested_path_transform_not_supported"),
+            "",
+        ),
+        (
+            one(ddl::set_table_schema("items").expected_version(99).build()),
+            Some("version_conflict"),
+            "99",
+        ),
+        (
+            one(ddl::rename_index("plain", "missing", "other").build()),
+            Some("rename_index_failed"),
+            "not found",
+        ),
+        (one(index), None, "both sorted and unique"),
+        (rename_twice, Some("validation"), "already exists"),
+    ];
+    for (migration, code, reason) in cases {
+        let submitted = submission_with_fields(&migration, "main", resolver, &["a", "b"]);
+        let plan = run_plan(
+            &db,
+            "testdb",
+            empty_predecessor(),
+            vec![submitted.clone()],
+            &target,
+        )
+        .await
+        .expect_err("plan refuses");
+        let apply = run_apply(
+            &db,
+            apply_request(&target, empty_predecessor(), 0, submitted),
+        )
+        .await
+        .expect_err("apply refuses");
+        for error in [plan, apply] {
+            assert_eq!(error.code(), code, "{error}");
+            assert!(error.to_string().contains(reason), "{reason}: {error}");
+        }
+        assert!(journal_rows(&db).await.is_empty(), "{reason}: journaled");
+        assert!(db.schema_migration_gate_generation("testdb").is_none());
+    }
 }

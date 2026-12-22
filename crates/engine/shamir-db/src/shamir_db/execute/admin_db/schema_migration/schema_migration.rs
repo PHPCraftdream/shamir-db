@@ -14,9 +14,10 @@
 //! storage-move errors.
 
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum_with, SchemaMigrationAdminOp, SchemaMigrationAppliedEntry,
-    SchemaMigrationChecksumValidation, SchemaMigrationErrorCode, SchemaMigrationInFlight,
-    SchemaMigrationStatusRequest, SchemaMigrationStatusResult, SchemaMigrationTarget,
+    canonical_body_checksum_with, journaled_body_checksum_with, SchemaMigrationAdminOp,
+    SchemaMigrationAppliedEntry, SchemaMigrationChecksumValidation, SchemaMigrationErrorCode,
+    SchemaMigrationInFlight, SchemaMigrationStatusRequest, SchemaMigrationStatusResult,
+    SchemaMigrationTarget,
 };
 use shamir_types::core::own_frame::on_heap;
 
@@ -218,11 +219,11 @@ async fn validate_last_applied_checksum(
     else {
         return SchemaMigrationChecksumValidation::MissingBody;
     };
-    let dictionaries = match &event.named_fields {
-        Some(named) => named.clone(),
-        None => body_dictionaries(shamir, db_name, body).await,
+    let recomputed = match &event.named_fields {
+        Some(named) => journaled_body_checksum_with(body, named),
+        None => canonical_body_checksum_with(body, &body_dictionaries(shamir, db_name, body).await),
     };
-    match canonical_body_checksum_with(body, &dictionaries) {
+    match recomputed {
         Ok(checksum) if checksum == applied.checksum => SchemaMigrationChecksumValidation::Valid,
         Ok(_) => SchemaMigrationChecksumValidation::Mismatch,
         Err(_) => SchemaMigrationChecksumValidation::UnknownVersion,

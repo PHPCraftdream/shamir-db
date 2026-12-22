@@ -462,12 +462,14 @@ describe('follow-up — own __proto__ map anywhere in the body is refused', () =
     expect(() =>
       schemaMigration('pos', 1n, 'clean map', [migrationDdl.setTableSchema('t', [rule])]),
     ).not.toThrow();
-    expect(() =>
-      new ApplicationMigrationSet(
-        [schemaMigration('pos', 1n, 'clean map', [migrationDdl.setTableSchema('t', [rule])])],
-        pinnedDicts('col'),
-      ),
-    ).toThrow(/one_of is not admitted in the canonical encoding/);
+    // A set may hold it as applied history; it is refused as a new migration.
+    const set = new ApplicationMigrationSet(
+      [schemaMigration('pos', 1n, 'clean map', [migrationDdl.setTableSchema('t', [rule])])],
+      pinnedDicts('col'),
+    );
+    expect(() => set.requireApplicable(1n)).toThrow(
+      /one_of is not admitted in the canonical encoding/,
+    );
   });
 });
 

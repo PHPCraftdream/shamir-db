@@ -1,10 +1,25 @@
 use crate::admin::types::schema_migration::canonical::{
     canonical_body, canonical_body_checksum, canonical_query_value, canonical_value,
 };
+#[cfg(feature = "crypto")]
+use crate::admin::types::schema_migration::canonical::{
+    canonical_body_checksum_before_field_ids, canonical_body_checksum_with,
+    journaled_body_checksum_with, MigrationDictionaries, PinnedFieldDictionary,
+};
 use crate::admin::types::schema_migration::{
     SchemaMigrationBody, SchemaMigrationFunctionDependencies, SchemaMigrationMetadata,
     SchemaMigrationOp,
 };
+#[cfg(feature = "crypto")]
+use crate::admin::types::{
+    AddSchemaRuleOp, ConstraintsDto, CreateTableOp, FieldRuleDto, FkAction, ForeignKeyDto,
+};
+#[cfg(feature = "crypto")]
+use crate::filter::FilterValue;
+#[cfg(feature = "crypto")]
+use crate::ops::write::DVal;
+#[cfg(feature = "crypto")]
+use crate::read::{FieldId, IdPath};
 use shamir_collections::new_map;
 use shamir_types::types::value::QueryValue;
 
@@ -271,5 +286,199 @@ fn path_bearing_operation_refuses_unpinned_and_encodes_pinned() {
     assert!(
         crate::admin::types::schema_migration::canonical_body_checksum_with(&body, &dictionaries,)
             .is_ok()
+    );
+}
+
+// Frozen: computed by the encoder of commit 282c6e1d3^, before field ids.
+#[cfg(feature = "crypto")]
+const OLD_DEFAULTS: &str = "706c680f444522077c942ca6bdfdb9360868bd2efc87708c927668e0fc61a563";
+#[cfg(feature = "crypto")]
+const OLD_CONSTRAINTS: &str = "a671f820c031275b4165bf728d36ca72741661db6ec7f0185efa05a7fd4bde28";
+// The same bodies with defaults in the current form.
+#[cfg(feature = "crypto")]
+const NEW_DEFAULTS: &str = "e4010e14a42358e2a4a5dcd33431bf178651ff0256b7b9bad0eba3f421557b4b";
+
+#[cfg(feature = "crypto")]
+const OLD_NAMES: [&str; 10] = [
+    "title",
+    "blob",
+    "tags",
+    "parent_id",
+    "code",
+    "state",
+    "extra",
+    "id",
+    "b",
+    "a",
+];
+
+#[cfg(feature = "crypto")]
+fn old_id(name: &str) -> FieldId {
+    let position = OLD_NAMES.iter().position(|known| *known == name).unwrap();
+    FieldId::new(position as u64 + 1).unwrap()
+}
+
+#[cfg(feature = "crypto")]
+fn old_dictionaries() -> MigrationDictionaries {
+    let mut dictionaries = MigrationDictionaries::new();
+    let pairs = OLD_NAMES.map(|name| (old_id(name), name));
+    dictionaries.pin("main", PinnedFieldDictionary::from_pairs(pairs).unwrap());
+    dictionaries
+}
+
+#[cfg(feature = "crypto")]
+fn old_rule(name: &str, r#type: &str, constraints: ConstraintsDto) -> FieldRuleDto {
+    FieldRuleDto {
+        path: IdPath::new(vec![old_id(name)]).unwrap(),
+        r#type: r#type.to_owned(),
+        constraints,
+        keyset_safe: false,
+    }
+}
+
+#[cfg(feature = "crypto")]
+fn old_body(operations: Vec<SchemaMigrationOp>) -> SchemaMigrationBody {
+    let mut body = empty_body();
+    body.metadata.id = "old-001".to_owned();
+    body.metadata.display_name = "old defaults".to_owned();
+    body.operations = operations;
+    body
+}
+
+#[cfg(feature = "crypto")]
+fn old_create_table(name: &str, rules: Vec<FieldRuleDto>) -> SchemaMigrationOp {
+    SchemaMigrationOp::CreateTable(Box::new(CreateTableOp {
+        create_table: name.to_owned(),
+        repo: "main".to_owned(),
+        if_not_exists: false,
+        retention: None,
+        schema: Some(rules),
+    }))
+}
+
+#[cfg(feature = "crypto")]
+fn defaulted(value: FilterValue) -> ConstraintsDto {
+    ConstraintsDto {
+        default: Some(value),
+        ..Default::default()
+    }
+}
+
+#[cfg(feature = "crypto")]
+fn old_defaults_body(title: &str) -> SchemaMigrationBody {
+    old_body(vec![
+        old_create_table(
+            "old_items",
+            vec![
+                old_rule(
+                    "title",
+                    "string",
+                    defaulted(FilterValue::String(title.to_owned())),
+                ),
+                old_rule("blob", "bin", defaulted(FilterValue::Binary(vec![1, 2, 3]))),
+            ],
+        ),
+        SchemaMigrationOp::AddSchemaRule(Box::new(AddSchemaRuleOp {
+            add_schema_rule: "old_items".to_owned(),
+            repo: "main".to_owned(),
+            rule: old_rule(
+                "tags",
+                "list",
+                defaulted(FilterValue::Array(vec![
+                    FilterValue::String("new".to_owned()),
+                    FilterValue::String("draft".to_owned()),
+                ])),
+            ),
+        })),
+    ])
+}
+
+#[cfg(feature = "crypto")]
+fn old_constraints_body() -> SchemaMigrationBody {
+    let foreign_key = ForeignKeyDto {
+        ref_table: "old_parent".to_owned(),
+        ref_field: IdPath::new(vec![old_id("id")]).unwrap(),
+        on_delete: FkAction::Cascade,
+        on_update: FkAction::NoAction,
+    };
+    let mut nested = shamir_types::types::common::TMap::default();
+    nested.insert(old_id("b"), DVal::Int(1));
+    nested.insert(old_id("a"), DVal::Array(vec![DVal::Bool(true)]));
+    old_body(vec![old_create_table(
+        "old_child",
+        vec![
+            old_rule(
+                "parent_id",
+                "int",
+                ConstraintsDto {
+                    foreign_key: Some(foreign_key),
+                    ..Default::default()
+                },
+            ),
+            old_rule(
+                "code",
+                "string",
+                ConstraintsDto {
+                    unique: Some(true),
+                    ..Default::default()
+                },
+            ),
+            old_rule(
+                "state",
+                "string",
+                ConstraintsDto {
+                    one_of: Some(vec![
+                        DVal::String("open".to_owned()),
+                        DVal::String("closed".to_owned()),
+                    ]),
+                    default: Some(FilterValue::String("open".to_owned())),
+                    ..Default::default()
+                },
+            ),
+            old_rule(
+                "extra",
+                "map",
+                ConstraintsDto {
+                    one_of: Some(vec![DVal::Map(nested)]),
+                    ..Default::default()
+                },
+            ),
+        ],
+    )])
+}
+
+#[cfg(feature = "crypto")]
+fn hex(checksum: [u8; 32]) -> String {
+    checksum.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(feature = "crypto")]
+#[test]
+fn the_form_before_field_ids_matches_the_frozen_checksums() {
+    let pins = old_dictionaries();
+    let defaults = old_defaults_body("untitled");
+    assert_eq!(
+        hex(canonical_body_checksum_before_field_ids(&defaults, &pins).unwrap()),
+        OLD_DEFAULTS
+    );
+    // The current form is unchanged and differs for these literals.
+    assert_eq!(
+        hex(canonical_body_checksum_with(&defaults, &pins).unwrap()),
+        NEW_DEFAULTS
+    );
+    assert_eq!(
+        hex(journaled_body_checksum_with(&defaults, &pins).unwrap()),
+        NEW_DEFAULTS
+    );
+    assert_ne!(
+        hex(canonical_body_checksum_before_field_ids(&old_defaults_body("other"), &pins).unwrap()),
+        OLD_DEFAULTS
+    );
+
+    let constraints = old_constraints_body();
+    assert!(canonical_body_checksum_with(&constraints, &pins).is_err());
+    assert_eq!(
+        hex(journaled_body_checksum_with(&constraints, &pins).unwrap()),
+        OLD_CONSTRAINTS
     );
 }

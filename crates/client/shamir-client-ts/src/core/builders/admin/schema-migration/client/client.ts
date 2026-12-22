@@ -496,6 +496,10 @@ export class ApplicationMigrationClient {
         'nothing to apply: every migration in the set is already applied',
       );
     }
+    // The server judges every unapplied body of the set.
+    for (let ordinal = next.ordinal; ordinal <= BigInt(this.set.length); ordinal++) {
+      this.set.requireApplicable(ordinal);
+    }
     const expectedPredecessor = checkedPredecessor(raw);
     // `SchemaMigrationSubmission::new` in wire form: metadata, operations
     // and (nonempty) function_dependencies copied, checksum as the fixed
@@ -602,6 +606,7 @@ export class ApplicationMigrationClient {
       // fence), never the blanket wire code.
       throw inFlightError(flight);
     } else {
+      this.set.requireApplicable(next.ordinal);
       if (raw.error !== undefined) {
         // An `in_doubt` code without an in-flight entry is an unknown
         // journal state; map it typed, never resume.
