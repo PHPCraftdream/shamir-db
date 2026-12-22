@@ -27,6 +27,7 @@ use super::super::helpers::{
 use super::helpers::{
     apply_request, assert_code, empty_predecessor, grant_other_read_only, identity, journal_rows,
     persistent_owner_db, run_apply, run_apply_as, str_field, submission, submission_with_checksum,
+    OWNER,
 };
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
