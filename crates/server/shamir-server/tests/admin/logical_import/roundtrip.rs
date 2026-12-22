@@ -2,6 +2,8 @@
 //! into a fresh target, and re-read the published directory through the
 //! engine read facade — keys, values, settings, TTL, indexes and ownership.
 
+use std::collections::BTreeMap;
+
 use shamir_connect::server::admin::UserDirectory;
 use shamir_db::access::principal64;
 use shamir_db::access::Actor;
@@ -10,6 +12,7 @@ use shamir_db::access::ResourcePath;
 use shamir_db::engine::repo::BoxRepoFactory;
 use shamir_db::engine::repo::MvccRetention;
 use shamir_db::engine::repo::RepoConfig;
+use shamir_db::storage::storage_membuffer::MemBufferConfig;
 use shamir_db::ShamirDb;
 use shamir_db::SystemStoreConfig;
 use shamir_query_builder::batch::Batch;
@@ -179,6 +182,102 @@ fn export_import_round_trip_preserves_records_definitions_and_ownership() {
     assert!(target.join("shamir_db_meta.redb").exists());
     assert!(target.join("shamir_db_app_main.redb").exists());
     assert!(artifact.exists(), "source artifact untouched");
+}
+
+/// Every member of a stored buffer configuration, in declaration order.
+fn members(config: Option<MemBufferConfig>) -> Option<(usize, usize, Option<u64>, u64, usize)> {
+    config.map(|c| {
+        (
+            c.max_bytes,
+            c.max_entries,
+            c.ttl_ms,
+            c.flush_interval_ms,
+            c.flush_batch_size,
+        )
+    })
+}
+
+/// A table's stored buffer configuration survives the round trip whole, and a
+/// stored default configuration stays stored.
+#[test]
+fn every_buffer_setting_survives_the_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let rt = runtime();
+    let sized = MemBufferConfig {
+        max_bytes: 8 << 20,
+        max_entries: 777,
+        ttl_ms: Some(9_000),
+        flush_interval_ms: 250,
+        flush_batch_size: 17,
+    };
+    let ttl_only = MemBufferConfig {
+        ttl_ms: Some(5_000),
+        ..MemBufferConfig::default()
+    };
+    let tables = [
+        ("sized", Some(sized)),
+        ("stored_default", Some(MemBufferConfig::default())),
+        ("ttl_only", Some(ttl_only)),
+        ("unset", None),
+    ];
+    stage_timeout(&rt, "fixture stage", async {
+        let home = ShamirDb::init(SystemStoreConfig::Fjall(root.join("shamir_db_meta.redb")))
+            .await
+            .unwrap();
+        home.create_db_as("app", Actor::System).await.unwrap();
+        home.add_repo_as_with_durability(
+            "app",
+            RepoConfig::new("main", BoxRepoFactory::fjall_raw(root.join("data_main"))),
+            Actor::System,
+            None,
+        )
+        .await
+        .unwrap();
+        for (name, config) in &tables {
+            home.add_table_as("app", "main", name, false, Actor::System)
+                .await
+                .unwrap();
+            let db = home.get_db("app").unwrap();
+            let table = db.get_table("main", name).await.unwrap();
+            if let Some(config) = config {
+                table.set_buffer_config(config).await.unwrap();
+            }
+        }
+        home.flush_all_waiting().await.unwrap();
+    });
+    let artifact = root.join("dump.mpack");
+    rt.block_on(export_waiting_for_locks(
+        &root,
+        &export_args("app", &artifact, false),
+    ));
+    let carried: BTreeMap<String, bool> = artifact_items(&artifact)
+        .into_iter()
+        .filter_map(|item| match item {
+            PortableItem::Table(table) => Some((table.name, table.buffer_settings.is_some())),
+            _ => None,
+        })
+        .collect();
+    assert!(carried["sized"] && carried["stored_default"]);
+    assert!(!carried["ttl_only"] && !carried["unset"]);
+
+    let target = root.join("target");
+    import_now(&import_args(&artifact, &target), CancellationToken::new()).unwrap();
+    // A retry validates the published target against the artifact again.
+    let retry = import_now(&import_args(&artifact, &target), CancellationToken::new()).unwrap();
+    assert!(!retry.published);
+    stage_timeout(&rt, "target read stage", async {
+        let home = ShamirDb::init(SystemStoreConfig::Fjall(target.join("shamir_db_meta.redb")))
+            .await
+            .unwrap();
+        home.check_seed_catalogue().await.unwrap();
+        let db = home.get_db("app").unwrap();
+        for (name, config) in &tables {
+            let table = db.get_table("main", name).await.unwrap();
+            let stored = table.get_buffer_config().await.unwrap();
+            assert_eq!(members(stored), members(config.clone()), "{name}");
+        }
+    });
 }
 
 /// Re-import of an already-published target with the same artifact is

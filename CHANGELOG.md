@@ -16,6 +16,16 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Logical dump and writes during shutdown
+- A logical dump carries a table's buffer configuration whole. A table with a
+  non-default `max_bytes`, `max_entries` or flush setting no longer makes the
+  export fail, and a stored default configuration is no longer dropped. Such a
+  dump has a new `buffer_settings` member; earlier versions refuse it.
+- Fixed: without `security.export_root`, a write ran on its connection's request
+  task, so shutdown or a disconnect could cut it half way, for example leaving
+  an index unbuilt or a new table without its retention policy. It now runs to a
+  safe point and shutdown waits for it.
+
 ### Renames survive a crash
 - `RENAME TABLE` removes the old stores once readers release them. Before, they
   stayed on disk.

@@ -235,6 +235,23 @@ class LiveEvidenceInventoryTests(unittest.TestCase):
                     self.assertNotRegex(block, r"(?m)^\s+(- )?run:",
                                         "a lane step outside the shared action is a second copy")
 
+    def test_the_gate_runs_the_offline_account_switch_and_requires_its_output(self):
+        block = job_block(read_ci(), "ts-e2e")
+        self.assertIn(
+            "offline_account_switch: ${{ steps.account.outputs.result }}\n", block)
+        self.assertRegex(
+            block,
+            r"(?m)^      - uses: \./\.github/actions/live-ts\n(?:      #.*\n)*"
+            r"      - id: account\n        uses: \./\.github/actions/offline-account-switch\n")
+        self.assertIn("offline_account_switch", mgc.REQUIRED_OUTPUTS["ts-e2e"])
+        folder = os.path.join(ROOT, ".github", "actions", "offline-account-switch")
+        action = read_workflow(os.path.join(folder, "action.yml"))
+        self.assertIn('"$GITHUB_ACTION_PATH/switch_check.py" "${SHAMIR_SERVER_BIN:?', action)
+        self.assertIn("value: ${{ steps.switch.outputs.result }}", action)
+        self.assertNotRegex(action, r"(?m)^\s+(if|continue-on-error):")
+        script = read_workflow(os.path.join(folder, "switch_check.py"))
+        self.assertEqual(script.count("result=passed\\n"), 1)
+
     def test_lanes_keep_their_two_platforms(self):
         for path in (CI, RELEASE, NIGHTLY):
             text = read_workflow(path)

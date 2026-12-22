@@ -32,8 +32,8 @@ pub use logical_dump::{
     IndexDescriptorKind, IndexOptions, LogicalDumpHeader, LogicalValue, PortableItem,
     PortableSchemaItem, RecordItem, RepositoryEngine, RepositoryItem, RepositoryVersion,
     ResourceRef, SchemaCompare, SchemaNumber, SchemaRule, SchemaValueKind, SectionInventory,
-    SectionKind, SectionRecord, SettingItem, SettingKey, TableItem, Trailer, TrailerSection,
-    ValidatorItem, ValidatorKind, VectorBackend, VectorMetric, Visibility,
+    SectionKind, SectionRecord, SettingItem, SettingKey, TableBufferSettings, TableItem, Trailer,
+    TrailerSection, ValidatorItem, ValidatorKind, VectorBackend, VectorMetric, Visibility,
 };
 // Stored-shape value conversion for the offline logical import stage
 // (consumed outside this crate); `logical_dump`'s root does not itself

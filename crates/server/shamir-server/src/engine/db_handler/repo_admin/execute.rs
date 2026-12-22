@@ -35,8 +35,8 @@ use super::subscribe_handler::{
 use super::subscribe_prevalidate as subpre;
 use super::ShamirDbHandler;
 
-/// Maintenance admission includes operations that can write durable state
-/// even when the protocol classifies them as reads.
+/// Whether an op can write durable state, even one the protocol classifies as
+/// a read: it runs on an owned task and takes maintenance admission.
 pub(super) fn op_needs_maintenance_admission(op: &BatchOp) -> bool {
     // Status and plan can backfill the migration identity, persisting the
     // system interner and WAL. Keep this separate from read-only policy.
@@ -50,8 +50,8 @@ pub(super) fn op_needs_maintenance_admission(op: &BatchOp) -> bool {
         )
 }
 
-/// Stateless Execute admits batches with a mutating leaf, except when every
-/// leaf is backup status/cancel. Cancel must remain callable while export
+/// Stateless Execute treats a batch with a mutating leaf as a write, except
+/// when every leaf is backup status/cancel. Cancel must remain callable while export
 /// drains an active backup. Container operations are not leaves, and export
 /// operations are dispatched before this check.
 fn batch_needs_maintenance_admission(batch: &BatchRequest) -> bool {
@@ -101,8 +101,8 @@ impl<'a> ExecuteCtx<'a> {
 }
 
 impl ShamirDbHandler {
-    /// Run the version and admin checks, then execute the batch. Only
-    /// maintenance-enrolled batches move execution to an owned task.
+    /// Run the version and admin checks, then execute the batch. A batch that
+    /// writes runs on a task shutdown waits for.
     ///
     /// R4b-1 — the batch is registered in the in-flight activity table
     /// (RAII) after every cheap fast-reject gate and BEFORE the RI-15
@@ -115,7 +115,8 @@ impl ShamirDbHandler {
     /// saturated work (or a registry row) even when its session has no
     /// in-flight slot left.
     ///
-    /// cancel-safe: NO — drive this future to completion once DB execution starts.
+    /// cancel-safe: a write goes on when this future is dropped (and is asked to
+    /// cancel); any other batch is dropped with it.
     pub(super) async fn execute_with_rid(
         &self,
         ctx: &ExecuteCtx<'_>,
@@ -361,12 +362,14 @@ impl ShamirDbHandler {
         }
 
         let actor = super::handler::session_actor(session);
-        let engine_batch =
-            match on_heap(|| scope_fence::prepare(&self.db, db_name, &actor, &batch)).await {
-                Ok(engine_batch) => engine_batch,
-                Err(refusal) => return *refusal,
-            };
-        let engine_batch = engine_batch.as_ref().unwrap_or(&batch);
+        let fenced = match on_heap(|| scope_fence::prepare(&self.db, db_name, &actor, &batch)).await
+        {
+            Ok(fenced) => fenced,
+            Err(refusal) => return *refusal,
+        };
+        // Shared, not copied, with the task that runs a write.
+        let batch = Arc::new(batch);
+        let engine_batch = fenced.map_or_else(|| Arc::clone(&batch), Arc::new);
 
         let reserve_bytes = batch
             .limits
@@ -473,23 +476,28 @@ impl ShamirDbHandler {
                     .audit
                     .as_ref()
                     .map(|audit| repo_audit::repo_audit_observer(audit.clone(), session));
-                let maintenance_enrolled =
-                    self.maintenance.is_some() && batch_needs_maintenance_admission(&batch);
-                let exec_result = if maintenance_enrolled {
+                // A write runs on a task shutdown waits for: the connection's
+                // request task is aborted on shutdown and on disconnect.
+                let exec_result = if batch_needs_maintenance_admission(&batch) {
                     // Acquire before spawning, then move the permits AND the
                     // in-flight activity guard (with its per-session request
                     // slot) into the detachable worker: on disconnect the
                     // waiter's future drops, and the worker must keep the
                     // request tracked and cancellable for its whole execution.
-                    let Ok(slot) = self.try_owned_mutation_slot() else {
-                        return server_busy_response();
+                    // The server-wide slot bounds what queues behind an export
+                    // freeze; without a gate the session slot bounds it.
+                    let slot = if self.maintenance.is_some() {
+                        let Ok(slot) = self.try_owned_mutation_slot() else {
+                            return server_busy_response();
+                        };
+                        Some(slot)
+                    } else {
+                        None
                     };
-                    let Some(maintenance) = on_heap(|| self.maintenance_admission()).await else {
-                        return server_busy_response();
-                    };
+                    let maintenance = on_heap(|| self.maintenance_admission()).await;
                     let db = self.db.clone();
                     let worker_db_name = db_name.to_owned();
-                    let worker_batch = (*engine_batch).clone();
+                    let worker_batch = Arc::clone(&engine_batch);
                     let worker_actor = actor.clone();
                     let worker_policy = self.execution_policy();
                     let worker_cancel = std::sync::Arc::clone(&cancel);
@@ -500,8 +508,8 @@ impl ShamirDbHandler {
                     };
                     let worker_in_flight = in_flight;
                     // Boot-replay registry (item 5): the lifecycle record
-                    // must happen INSIDE the owned, maintenance-admitted
-                    // operation — the reply side can be dropped by a
+                    // must happen INSIDE the owned operation — the reply
+                    // side can be dropped by a
                     // disconnect while the worker's DropTable already
                     // succeeded, which would leave the table in the
                     // registry and let a restart recreate it.
@@ -580,7 +588,7 @@ impl ShamirDbHandler {
                         self.db.execute_with_admin_options(
                             actor.clone(),
                             db_name,
-                            engine_batch,
+                            &engine_batch,
                             shamir_db::AdminExecOptions {
                                 policy: self.execution_policy(),
                                 repo_admin_observer: repo_observer,
@@ -617,19 +625,6 @@ impl ShamirDbHandler {
                                     request_exec_id = exec_id.0,
                                     client_rid = ?in_flight.client_rid(),
                                     "slow query",
-                                );
-                            }
-                            // Maintenance-enrolled batches already recorded
-                            // their table lifecycle inside the owned worker
-                            // (item 5); a dropped waiter must not double-run
-                            // (nor skip) the registry update.
-                            if !maintenance_enrolled {
-                                persist_table_lifecycle(
-                                    self.admin
-                                        .as_ref()
-                                        .and_then(|admin| admin.tables_registry.as_deref()),
-                                    db_name,
-                                    &batch,
                                 );
                             }
                             subpre::fill_subscribe_placeholders(&batch, &mut response);

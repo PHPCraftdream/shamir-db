@@ -58,8 +58,18 @@ pub enum Durability {
     Relaxed,
 }
 
-/// Table configuration includes its buffer TTL and history retention verbatim
-/// and no buffer cache.
+/// The buffer configuration beyond the TTL, as stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableBufferSettings {
+    pub max_bytes: u64,
+    pub max_entries: u64,
+    pub flush_interval_ms: u64,
+    pub flush_batch_size: u64,
+}
+
+/// Table configuration includes its buffer configuration and history retention
+/// verbatim and no buffer cache.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableItem {
@@ -70,6 +80,12 @@ pub struct TableItem {
     pub schema: LogicalValue,
     pub schema_validator: Option<String>,
     pub buffer_ttl_ms: Option<u64>,
+    /// Absent when the table has no stored buffer configuration or
+    /// `buffer_ttl_ms` alone says it (the other members at their defaults), so
+    /// such artifacts keep the earlier bytes; older importers refuse an
+    /// artifact that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer_settings: Option<TableBufferSettings>,
     /// Absent when the table has no stored policy, so such artifacts keep the
     /// earlier bytes; older importers refuse an artifact that has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

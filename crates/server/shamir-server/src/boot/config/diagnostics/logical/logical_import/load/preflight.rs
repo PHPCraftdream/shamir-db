@@ -17,6 +17,7 @@ use shamir_sync::replication_seed::{
 use shamir_types::access::{Mode, Perm, PermClass};
 use tokio_util::sync::CancellationToken;
 
+use super::super::super::buffer_settings;
 use super::super::error::LogicalImportError;
 use super::super::reader::CancelledRead;
 use super::super::LogicalImportArgs;
@@ -186,6 +187,8 @@ impl Inventory {
         }
         let key = format!("{}/{}", table.repository, table.name);
         check_mode(&key, table.mode)?;
+        buffer_settings::from_dump(table.buffer_ttl_ms, table.buffer_settings)
+            .map_err(|e| refuse(format!("table '{key}': {e}")))?;
         if let Some(retention) = &table.retention {
             retention
                 .validate()

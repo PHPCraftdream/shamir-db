@@ -613,6 +613,9 @@ and `#[ignore]` changes are never declarable**.
   `CARGO_PROFILE_RELEASE_LTO=false` (the nightly and the release keep the
   shipping fat-LTO profile). A master push with a proven-equal green PR tree
   skips them like the other test jobs.
+* `ts-e2e` also runs `.github/actions/offline-account-switch`: the offline
+  commands under `sudo` against data of an unprivileged account. The merge gate
+  fails a successful job that did not report `offline_account_switch=passed`.
 * `merge-gate` — `merge gate (required)`, `if: always()`, `needs:` every
   gating job; the ONE required branch-protection check, decided by
   `scripts/ci/gates/merge_gate_check.py` from `toJSON(needs)`. Failure or

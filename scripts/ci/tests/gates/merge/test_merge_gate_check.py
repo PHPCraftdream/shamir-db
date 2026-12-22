@@ -75,6 +75,8 @@ def needs(**results):
         job.replace("__", "-"): {"result": res, "outcome": res}
         for job, res in results.items()
     }
+    if "ts-e2e" in result:
+        result["ts-e2e"]["outputs"] = {"offline_account_switch": "passed"}
     result["affected"] = {
         "result": "success",
         "outcome": "success",
@@ -710,6 +712,20 @@ class EvaluateTests(unittest.TestCase):
             data = copy.deepcopy(FULL_OK)
             del data[job]
             self.assertEqual(mgc.evaluate(data, **READY), ["missing required job: %s" % job])
+
+    def test_a_live_lane_without_its_account_switch_check_fails(self):
+        self.assertEqual(
+            mgc.REQUIRED_OUTPUTS, {"ts-e2e": ("offline_account_switch", "passed")}
+        )
+        expected = ["job ts-e2e: offline_account_switch did not run"]
+        for outputs in (None, {}, {"offline_account_switch": ""},
+                        {"offline_account_switch": "failed"}):
+            with self.subTest(outputs=outputs):
+                data = copy.deepcopy(FULL_OK)
+                data["ts-e2e"] = {"result": "success", "outcome": "success"}
+                if outputs is not None:
+                    data["ts-e2e"]["outputs"] = outputs
+                self.assertEqual(mgc.evaluate(data, **READY), expected)
 
     def test_required_jobs_inventory_stays_explicit(self):
         self.assertEqual(

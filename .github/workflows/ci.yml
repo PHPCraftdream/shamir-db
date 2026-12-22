@@ -1650,6 +1650,9 @@ jobs:
   # lane builds the server once, for its own OS. Unlike those two, the gate
   # turns fat LTO off: same release profile, opt-level and target directory,
   # a fraction of the link time. The shipping profile runs nightly.
+  # The lane also runs the offline commands as root against another account's
+  # data, with the server binary it built: the one Linux job that has a
+  # release binary and runs whenever the server can have changed.
   ts-e2e:
     name: live ts client e2e (shamir-client-ts)
     runs-on: ubuntu-latest
@@ -1658,9 +1661,14 @@ jobs:
     if: needs.plan.outputs.full == 'true' && needs.affected.outputs.run_live == 'true' && needs.affected.outputs.tree_green != 'true'
     env:
       CARGO_PROFILE_RELEASE_LTO: "false"
+    outputs:
+      offline_account_switch: ${{ steps.account.outputs.result }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/actions/live-ts
+      # The merge gate fails a successful job without this step's output.
+      - id: account
+        uses: ./.github/actions/offline-account-switch
 
   node-e2e:
     name: live node binding e2e (tests/e2e)

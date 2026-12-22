@@ -127,7 +127,7 @@ pub(in crate::shell) const EXPLAINED: &[Explainer] = &[
         needs_config: true,
         os_rights: "OS ownership of the server data directory; the server must be stopped (offline only); run as root, it first takes the identity of the data owner, who must be able to create PATH",
         destructive_effects: "reads the stopped database and writes one dump artifact at --output; the data directory is not modified",
-        limits: "the documented initial lossless subset only: Fjall repositories with default durability, plain unbound and index-free tables, default buffer sizing plus TTL, unambiguous scalar and map records; indexes, stored schemas, functions, validators, groups, guest modules, in-memory or hybrid repositories, non-default durability overrides and non-default buffer or flusher settings are refused rather than omitted",
+        limits: "the documented initial lossless subset only: Fjall repositories with default durability, plain unbound and index-free tables, unambiguous scalar and map records; indexes, stored schemas, functions, validators, groups, guest modules, in-memory or hybrid repositories and non-default durability overrides are refused rather than omitted",
         caveats: "narrow the scope with --repo REPO and --table TABLE (--table requires --repo); --schema-only writes a schema-only artifact; the internal system database cannot be exported",
     },
     Explainer {
