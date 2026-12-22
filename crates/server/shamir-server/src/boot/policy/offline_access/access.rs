@@ -29,6 +29,7 @@ pub(crate) enum DataUse<'a> {
     Create(&'a Path),
 }
 
+#[cfg(unix)]
 impl<'a> DataUse<'a> {
     pub(crate) fn path(self) -> &'a Path {
         match self {
