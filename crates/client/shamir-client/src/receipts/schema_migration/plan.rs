@@ -77,6 +77,10 @@ impl Client {
             }
             return Err(MigrationError::NothingToApply);
         };
+        // The server judges every unapplied body of the set.
+        for unapplied in ordinal..=set.len() as u64 {
+            set.require_applicable(unapplied)?;
+        }
         let (bodies, checksums) = (set.bodies(), set.checksums());
         // The plan request carries ALL bodies including the applied prefix:
         // `SchemaMigrationPlanRequest::from_bodies` validates contiguity

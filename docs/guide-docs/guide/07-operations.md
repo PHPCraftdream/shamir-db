@@ -3158,8 +3158,8 @@ operation's normal DDL authorization (that server-side `Manage` separation is
 the server's, not the client's). Schema rules, server-global code and validator
 bindings keep the rule they have outside a migration. Rules in the `schema` of
 `create_table` are in force from the table's creation, and rules that cannot be
-stored are refused before anything is journaled; a migration body cannot carry
-`foreign_key` or `unique`. `set_table_schema`,
+stored are refused before anything is journaled; a new migration body cannot
+carry `foreign_key`, `unique` or `one_of`. `set_table_schema`,
 `add_schema_rule` and `remove_schema_rule` need `Manage` on the table (its
 owner, or a superuser); `plan` and `apply` (fresh or resumed) refuse anyone
 else with `access_denied` before anything is journaled, and the rules of a table the
@@ -3179,6 +3179,32 @@ bodies live in the server's durable system catalogue and survive restart;
 are read-only with respect to migrations (the server's own legacy identity
 backfill/persistence tail may run, but it never migrates anything on their
 behalf).
+
+### Refused before anything is journaled
+
+A migration that fails while it runs leaves the journal unresolved and the
+database fenced, so `plan` and a fresh `apply` refuse what the catalogue
+already decides, with the code the same DDL returns outside a migration.
+Operations are judged in order, so a table or index the body creates or renames
+is followed:
+
+| Operation | Refused | Code |
+|---|---|---|
+| any drop, or another HMAC-gated step | always | `hmac_required` |
+| `rename_table` | the table is referenced by a foreign key, carries a schema, or the new name is taken | `validation` |
+| `rename_table`, `create_index` | the table does not exist | none (message `not found`) |
+| `create_table` without `if_not_exists` | the table exists | `exists` |
+| `create_index` | the index exists | `exists` |
+| `create_index` | the options contradict each other | none |
+| `rename_index` | the index is missing, or the new name is taken | `rename_index_failed` |
+| schema rules | the table does not exist | `not_found` |
+| `set_table_schema` | `expected_version` is not the stored one | `version_conflict` |
+| schema rules | a nested path carries a default | `nested_path_transform_not_supported` |
+
+A resumed run is not judged this way: part of its effects is in place already.
+`create_table` / `create_index` with `if_not_exists` over an existing object
+still fails while running (`schema_migration_postcondition_failed`): a
+migration's create must be the operation that creates the object.
 
 ### `status`, `plan`, `apply_next`
 
@@ -3329,6 +3355,23 @@ assert_eq!(s1.fence_generation, 2);                    // next expected
 client.apply_next(db, target, &set).await?;            // acquires generation 3
 // Fully applied: a repeat call applies nothing and returns NothingToApply.
 ```
+
+### Migrations applied before field ids
+
+The canonical form changed with the numeric field ids: `default` literals that
+are a string, binary or list got other tags, and `foreign_key`, `unique` and
+`one_of` have no current form. A journal written before keeps the checksums of
+that time. Keep the migration files unchanged; nothing is rewritten on disk.
+
+* The server verifies the stored checksum against the stored body in the older
+  form. `status` then reports `valid` and the checksum your set computes, and an
+  interrupted run resumes with the same file.
+* A file with `foreign_key`, `unique` or `one_of` keeps the older checksum.
+  `ApplicationMigrationSet` accepts it as applied history; `plan` / `apply_next`
+  refuse it as a new migration with `MigrationError::Canonical` before any send.
+* A body that really differs is drift, as before.
+
+The server uses the older form only for journal rows written before field ids.
 
 ### Порядок эксплуатации: backup → status → plan → apply
 

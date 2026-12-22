@@ -149,6 +149,7 @@ impl Client {
                 ));
             }
             None => {
+                set.require_applicable(ordinal)?;
                 if let Some(code) = raw.error {
                     // An `in_doubt` code without an in-flight entry is an
                     // unknown journal state; map it typed, never resume.

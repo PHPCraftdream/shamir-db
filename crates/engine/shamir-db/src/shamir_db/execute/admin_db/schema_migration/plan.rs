@@ -13,32 +13,35 @@
 //! the follower refusal sits in the server's single `BatchOp::ApplicationSchema`
 //! gate (step 2b-1) plus the engine-side read-only flag (step 2b-3a).
 //!
-//! The admission helpers at the end of this file (`authorize_database_manage`,
+//! The admission helpers of this file (`authorize_database_manage`,
 //! `map_store_error`, `applied_head`, `submission_body`, `coded`,
-//! `operation_kind_and_target`, `preflight_new_table_schemas`) are shared
-//! with `apply.rs`.
+//! `refuse_hmac_gated`, `preflight_new_table_schemas`) are shared with
+//! `apply.rs`. What the DDL handlers would refuse only during a run is refused
+//! here and by apply alike (`apply/catalogue_preflight.rs`).
 
 use shamir_collections::{TFxMap, TFxSet};
 use shamir_query_types::admin::types::schema_migration::canonical::MigrationDictionaries;
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum_with, SchemaMigrationBody, SchemaMigrationError, SchemaMigrationOp,
-    SchemaMigrationOperationKind, SchemaMigrationPlanRequest, SchemaMigrationPlanResult,
-    SchemaMigrationPlannedOperation, SchemaMigrationPredecessor, SchemaMigrationRecoveryAdvice,
-    SchemaMigrationSubmission, SchemaMigrationWarning,
+    canonical_body_checksum_with, journaled_body_checksum_with, SchemaMigrationBody,
+    SchemaMigrationError, SchemaMigrationOp, SchemaMigrationOperationKind,
+    SchemaMigrationPlanRequest, SchemaMigrationPlanResult, SchemaMigrationPlannedOperation,
+    SchemaMigrationPredecessor, SchemaMigrationRecoveryAdvice, SchemaMigrationSubmission,
+    SchemaMigrationWarning,
 };
 use shamir_types::core::own_frame::on_heap;
 
 use crate::access::{Action, Actor, ResourcePath};
 use crate::query::admin::FieldRuleDto;
-use crate::query::batch::BatchError;
+use crate::query::batch::{BatchError, BatchOp};
 use crate::query::read::{QueryRecord, QueryResult};
 use crate::shamir_db::system_store::{DatabaseIdentity, MigrationHistory};
 
 use super::super::admin_dispatch::ShamirAdminExecutor;
+use super::apply::preflight_catalogue;
 use super::dictionaries::{live_dictionaries, submissions_repos};
 use super::function_family::admission::{
-    authorize_superuser_operations, is_function_family, preflight_checks, preflight_dependencies,
-    validate_binding_scope,
+    authorize_superuser_operations, family_batch_op, is_function_family, preflight_checks,
+    preflight_dependencies, validate_binding_scope,
 };
 
 /// §5.2 authorization for the plan arm: `Manage` on the database through the
@@ -181,6 +184,50 @@ pub(in crate::shamir_db::execute) async fn preflight_new_table_schemas(
     Ok(())
 }
 
+/// Refuse an HMAC-gated operation: a migration body cannot carry verifiable
+/// session tags, so no run could ever execute it.
+pub(in crate::shamir_db::execute) fn refuse_hmac_gated(
+    operations: &[SchemaMigrationOp],
+    migration_id: &str,
+) -> Result<(), BatchError> {
+    for operation in operations {
+        let Some(op) = fence_batch_op(operation) else {
+            continue;
+        };
+        if shamir_query_types::hmac::hmac_policy(&op)
+            == shamir_query_types::hmac::HmacPolicy::Required
+        {
+            return Err(coded(
+                "hmac_required",
+                format!(
+                    "operation '{}' of migration {migration_id} is HMAC-gated; migration \
+                     bodies cannot carry verifiable session-HMAC tags in this step, so the \
+                     migration is stopped before any intent is written",
+                    operation_kind_name(operation_kind_and_target(operation).0)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Convert an admitted migration operation to its `BatchOp` shape for the
+/// HMAC-policy preflight, delegating function and validator shapes.
+fn fence_batch_op(operation: &SchemaMigrationOp) -> Option<BatchOp> {
+    match operation {
+        SchemaMigrationOp::CreateTable(op) => Some(BatchOp::CreateTable((**op).clone())),
+        SchemaMigrationOp::DropTable(op) => Some(BatchOp::DropTable((**op).clone())),
+        SchemaMigrationOp::RenameTable(op) => Some(BatchOp::RenameTable((**op).clone())),
+        SchemaMigrationOp::CreateIndex(op) => Some(BatchOp::CreateIndex((**op).clone())),
+        SchemaMigrationOp::DropIndex(op) => Some(BatchOp::DropIndex((**op).clone())),
+        SchemaMigrationOp::RenameIndex(op) => Some(BatchOp::RenameIndex((**op).clone())),
+        SchemaMigrationOp::SetTableSchema(op) => Some(BatchOp::SetTableSchema((**op).clone())),
+        SchemaMigrationOp::AddSchemaRule(op) => Some(BatchOp::AddSchemaRule((**op).clone())),
+        SchemaMigrationOp::RemoveSchemaRule(op) => Some(BatchOp::RemoveSchemaRule((**op).clone())),
+        _ => family_batch_op(operation),
+    }
+}
+
 /// Validate the submitted set against the durable journal and encode the
 /// typed plan for the NEXT migration as the admin record. Writes nothing.
 pub(in crate::shamir_db::execute) async fn plan_application_schema(
@@ -255,9 +302,11 @@ pub(in crate::shamir_db::execute) async fn plan_application_schema(
     for operation in &next.operations {
         validate_binding_scope(&executor.db_name, operation)?;
     }
+    refuse_hmac_gated(&next.operations, &next.metadata.id)?;
     on_heap(|| authorize_schema_rule_operations(executor, &next.operations)).await?;
     on_heap(|| preflight_new_table_schemas(executor, &next.operations)).await?;
     on_heap(|| preflight_checks(executor, &next.operations)).await?;
+    on_heap(|| preflight_catalogue(executor, &next.operations)).await?;
     let dependencies_resolved =
         on_heap(|| preflight_dependencies(executor, &next.function_dependencies, false)).await?;
     let result = plan_result(
@@ -297,12 +346,19 @@ fn validate_submissions<'a>(
     for submission in &request.migrations {
         let body = submission_body(submission);
         body.validate().map_err(admission_refusal)?;
-        let recomputed = canonical_body_checksum_with(&body, dictionaries).map_err(|error| {
-            BatchError::QueryError {
-                alias: String::new(),
-                message: error.to_string(),
-                code: None,
-            }
+        let applied = history
+            .applied
+            .iter()
+            .find(|event| event.migration.ordinal == submission.metadata.ordinal);
+        // Applied history may predate the current canonical form.
+        let recomputed = match applied {
+            Some(_) => journaled_body_checksum_with(&body, dictionaries),
+            None => canonical_body_checksum_with(&body, dictionaries),
+        }
+        .map_err(|error| BatchError::QueryError {
+            alias: String::new(),
+            message: error.to_string(),
+            code: None,
         })?;
         if recomputed != submission.checksum {
             return Err(coded(
@@ -319,11 +375,7 @@ fn validate_submissions<'a>(
                 format!("duplicate migration id {}", submission.metadata.id),
             ));
         }
-        if let Some(applied) = history
-            .applied
-            .iter()
-            .find(|event| event.migration.ordinal == submission.metadata.ordinal)
-        {
+        if let Some(applied) = applied {
             if applied.migration.id != submission.metadata.id || applied.checksum != recomputed {
                 return Err(coded(
                     "schema_migration_checksum_mismatch",

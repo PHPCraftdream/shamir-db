@@ -47,6 +47,15 @@ reported checksum is never proof). A body is immutable once applied: changing
 it changes its checksum — drift, refused before any apply. Correct a released
 migration with a new **forward** migration, never by editing the old body.
 
+### Migrations applied before field ids
+
+A journal written before the numeric field ids keeps checksums of an older
+canonical form (other tags for string, binary and list `default`s). Keep the
+migration files unchanged: the server verifies the stored checksum and reports
+the one your set computes. A migration with `foreign_key`, `unique` or `one_of`
+rules has no current form: the set accepts it as applied history, and `plan` /
+`applyNext` refuse it as a new migration before any send.
+
 ### Functional indexes in migrations
 
 `migrationDdl.createIndex` admits functional indexes only with
@@ -217,6 +226,14 @@ code: `schema_migration_in_progress`, `_in_doubt`, `_checksum_mismatch`,
 (`serverCode` keeps the wire code). `message` is rendered locally; the server
 sends no prose and no ordinal, so read positions from `status`.
 
+## Refused before anything is journaled
+
+`plan` and a fresh `apply` refuse what the catalogue already decides, with the
+code of the same DDL outside a migration: renaming a table that is referenced by
+a foreign key or carries a schema (`validation`), a taken or missing name,
+contradicting index options, schema rules on a missing table or with a stale
+`expected_version`. Nothing is journaled, so the database is not fenced.
+
 ## Forward-only
 
 There is no down/rollback migration API, client- or server-side. To correct a
@@ -225,11 +242,11 @@ operator procedure outside this API.
 
 ## Known server limitation
 
-An HMAC-gated migration entry can be canonicalized and accepted, but the
-server currently **refuses to execute that step** (the engine cannot verify
-nested session tags on migration bodies). The failure surfaces as a typed
-server error; it is not a client-side format problem. Do not work around it
-with hand-built bodies.
+An HMAC-gated migration entry (every drop) can be canonicalized, but the
+server currently **refuses that step** (the engine cannot verify nested session
+tags on migration bodies): `plan` and `apply` answer `hmac_required` before
+anything is journaled. It is not a client-side format problem. Do not work
+around it with hand-built bodies.
 
 ## Node binding note
 

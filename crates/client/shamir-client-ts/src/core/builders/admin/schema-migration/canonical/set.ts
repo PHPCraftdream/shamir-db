@@ -13,6 +13,10 @@
  *
  * All construction failures are typed `MigrationError('invalid_set', …)`.
  *
+ * A migration with `foreign_key`, `unique` or `one_of` rules was applied before
+ * field ids: it keeps the checksum of that time, matches applied history only
+ * and is never sent as a new migration.
+ *
  * PLATFORM-AGNOSTIC.
  */
 
@@ -20,7 +24,11 @@ import type { SchemaMigrationBody } from '../../../../types/schema/migration-bod
 import { MigrationError } from '../client/error.js';
 import { cloneMigrationBody, validateMigrationBody } from '../model/index.js';
 import { assertBuilderMigrationOp } from '../model/operation-provenance.js';
-import { migrationBodyChecksumWith } from './body.js';
+import {
+  hasConstraintsWithoutCurrentForm,
+  journaledBodyChecksumWith,
+  migrationBodyChecksumWith,
+} from './body.js';
 import { MigrationDictionaries } from './dictionary.js';
 
 /** One validated migration at its one-based ordinal, with cached checksum. */
@@ -55,6 +63,8 @@ function toBigint(ordinal: number | bigint): bigint | undefined {
  */
 export class ApplicationMigrationSet {
   private readonly entries_: readonly MigrationSetEntry[];
+  /** Why the body of an ordinal cannot be applied anew. */
+  private readonly refusals_ = new Map<bigint, unknown>();
   /** The pinned per-repo dictionaries the checksums were computed over. */
   private readonly dictionaries_: MigrationDictionaries;
 
@@ -114,8 +124,15 @@ export class ApplicationMigrationSet {
       entries.push({
         ordinal,
         body: snapshot,
-        checksum: migrationBodyChecksumWith(snapshot, dictionaries),
+        checksum: journaledBodyChecksumWith(snapshot, dictionaries),
       });
+      if (hasConstraintsWithoutCurrentForm(snapshot)) {
+        try {
+          migrationBodyChecksumWith(snapshot, dictionaries);
+        } catch (refusal) {
+          this.refusals_.set(ordinal, refusal);
+        }
+      }
       previous = ordinal;
     }
     this.entries_ = Object.freeze(entries);
@@ -134,6 +151,15 @@ export class ApplicationMigrationSet {
    */
   get dictionaries(): MigrationDictionaries {
     return this.dictionaries_;
+  }
+
+  /**
+   * Throw the canonical refusal of the body at `ordinal` when it cannot be sent
+   * as a new migration.
+   */
+  requireApplicable(ordinal: bigint): void {
+    const refusal = this.refusals_.get(ordinal);
+    if (refusal !== undefined) throw refusal;
   }
 
   /**

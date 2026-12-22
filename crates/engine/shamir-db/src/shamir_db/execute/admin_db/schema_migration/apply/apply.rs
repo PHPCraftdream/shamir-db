@@ -38,6 +38,8 @@
 //!    authorization of every underlying DDL target through the
 //!    normal access path, plus read-only function checks before either fence;
 //!    authorization that depends on ordered effects is done by the runner;
+//!    refusals the catalogue already decides are judged under the step-10
+//!    reservation, before the fence CAS;
 //!    acquire the server-wide function-family gate before resolving declared
 //!    dependencies and before the durable CAS;
 //! 10. the durable fence CAS with `expected_fence_generation` (recovery
@@ -59,15 +61,15 @@
 
 use shamir_collections::TFxSet;
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum_with, SchemaMigrationApplyRequest, SchemaMigrationOp,
-    SchemaMigrationPredecessor,
+    canonical_body_checksum_with, journaled_body_checksum_with, SchemaMigrationApplyRequest,
+    SchemaMigrationOp, SchemaMigrationPredecessor,
 };
 use shamir_types::core::own_frame::on_heap;
 
 use std::collections::BTreeSet;
 
 use crate::access::{Action, ResourcePath};
-use crate::query::batch::{BatchError, BatchOp};
+use crate::query::batch::BatchError;
 use crate::query::read::QueryResult;
 use crate::shamir_db::system_store::{
     DatabaseIdentity, FormatEpoch, JournalEventKind, SchemaMigrationContext,
@@ -77,16 +79,17 @@ use super::super::super::admin_dispatch::ShamirAdminExecutor;
 use super::super::dictionaries::body_dictionaries;
 use super::super::fence::SchemaMigrationGateGuard;
 use super::super::function_family::admission::{
-    authorize_family_operation, authorize_superuser_operations, defer_bind, family_batch_op,
-    is_function_family, preflight_checks, preflight_dependencies, validate_binding_scope,
+    authorize_family_operation, authorize_superuser_operations, defer_bind, is_function_family,
+    preflight_checks, preflight_dependencies, validate_binding_scope,
 };
 use super::super::function_family::gate::FunctionFamilyGate;
 use super::super::plan::{
     admission_refusal, applied_head, authorize_schema_rule_operations, coded, map_store_error,
-    operation_kind_and_target, operation_kind_name, preflight_new_table_schemas, submission_body,
+    preflight_new_table_schemas, refuse_hmac_gated, submission_body,
 };
 use super::apply_journal::{applied_value, map_fence_error, plain};
 use super::apply_operations::{run_operations, FencedRun};
+use super::catalogue_preflight::preflight_catalogue;
 
 /// Test-only finding-1 rendezvous: a test scopes this task-local around the
 /// retry task; apply parks the task after its identity read and before the
@@ -187,8 +190,18 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
     // plan's typed-admission re-check.
     body.validate().map_err(admission_refusal)?;
     let dictionaries = on_heap(|| body_dictionaries(&executor.shamir, &db, &body)).await;
-    let recomputed = canonical_body_checksum_with(&body, &dictionaries)
-        .map_err(|error| plain(error.to_string()))?;
+    // A journaled migration may predate the current canonical form.
+    let journaled = history
+        .applied
+        .iter()
+        .chain(&history.unresolved)
+        .any(|event| event.migration.ordinal == submission.metadata.ordinal);
+    let recomputed = if journaled {
+        journaled_body_checksum_with(&body, &dictionaries)
+    } else {
+        canonical_body_checksum_with(&body, &dictionaries)
+    }
+    .map_err(|error| plain(error.to_string()))?;
     if recomputed != submission.checksum {
         return Err(coded(
             "schema_migration_checksum_mismatch",
@@ -397,24 +410,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         validate_binding_scope(&db, operation)?;
     }
     // HMAC-required operations cannot be verified engine-side.
-    for operation in &body.operations {
-        if let Some(op) = fence_batch_op(operation) {
-            if shamir_query_types::hmac::hmac_policy(&op)
-                == shamir_query_types::hmac::HmacPolicy::Required
-            {
-                return Err(coded(
-                    "hmac_required",
-                    format!(
-                        "operation '{}' of migration {} is HMAC-gated; migration bodies \
-                         cannot carry verifiable session-HMAC tags in this step, so the \
-                         migration is stopped before any intent is written",
-                        operation_kind_name(operation_kind_and_target(operation).0),
-                        submission.metadata.id
-                    ),
-                ));
-            }
-        }
-    }
+    refuse_hmac_gated(&body.operations, &submission.metadata.id)?;
 
     // (9) A body naming a repository the serving database instance does not
     // have is knowable at admission: refuse it here (the handlers' own
@@ -582,6 +578,19 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         };
         (gate, rename_migration)
     };
+    // Under the reservation no other migration moves the catalogue; one that
+    // already did advanced the journal, and the fence CAS answers that. A
+    // resume has effects in place already, which the runner reconciles.
+    if !resume {
+        let current = on_heap(|| store.read_schema_migration_history(serving))
+            .await
+            .map_err(map_store_error)?;
+        if current.last_sequence == history.last_sequence {
+            on_heap(|| preflight_catalogue(executor, &body.operations)).await?;
+        }
+    }
+    // The hold against online backups belongs here: fresh runs and resumes pass
+    // before their first journal write, and it lives until the run returns.
     let context = SchemaMigrationContext::new(executor.actor.clone(), FormatEpoch::Unknown);
     let mut observe_commit = |generation: Option<u64>| gate.observe_acquire_commit(generation);
     let generation = on_heap(|| {
@@ -659,23 +668,6 @@ fn validate_serving_identity(
             "schema_migration_identity_mismatch",
             format!("apply targets database identity {serving} but the serving database changed"),
         ))
-    }
-}
-
-/// Convert an admitted migration operation to its `BatchOp` shape for the
-/// HMAC-policy preflight, delegating function and validator shapes.
-fn fence_batch_op(operation: &SchemaMigrationOp) -> Option<BatchOp> {
-    match operation {
-        SchemaMigrationOp::CreateTable(op) => Some(BatchOp::CreateTable((**op).clone())),
-        SchemaMigrationOp::DropTable(op) => Some(BatchOp::DropTable((**op).clone())),
-        SchemaMigrationOp::RenameTable(op) => Some(BatchOp::RenameTable((**op).clone())),
-        SchemaMigrationOp::CreateIndex(op) => Some(BatchOp::CreateIndex((**op).clone())),
-        SchemaMigrationOp::DropIndex(op) => Some(BatchOp::DropIndex((**op).clone())),
-        SchemaMigrationOp::RenameIndex(op) => Some(BatchOp::RenameIndex((**op).clone())),
-        SchemaMigrationOp::SetTableSchema(op) => Some(BatchOp::SetTableSchema((**op).clone())),
-        SchemaMigrationOp::AddSchemaRule(op) => Some(BatchOp::AddSchemaRule((**op).clone())),
-        SchemaMigrationOp::RemoveSchemaRule(op) => Some(BatchOp::RemoveSchemaRule((**op).clone())),
-        _ => family_batch_op(operation),
     }
 }
 

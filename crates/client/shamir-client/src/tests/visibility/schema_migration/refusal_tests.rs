@@ -7,10 +7,20 @@
 //! status send — zero apply or plan sends. An invalid LOCAL set (a gap)
 //! fails at construction, before any client exists, emitting zero bytes.
 
-use shamir_query_types::admin::types::schema_migration::SchemaMigrationChecksumValidation;
+use shamir_query_builder::ddl;
+use shamir_query_builder::dict::{DictError, FieldResolver};
+use shamir_query_builder::wire::schema_migration::SchemaMigration;
+use shamir_query_types::admin::types::schema_migration::{
+    canonical_body_checksum_before_field_ids, SchemaMigrationBody,
+    SchemaMigrationChecksumValidation,
+};
+use shamir_query_types::admin::types::{MigrationDictionaries, PinnedFieldDictionary};
+use shamir_query_types::read::FieldId;
 use tokio::io::AsyncWriteExt;
 
-use crate::schema_migration::{MigrationError, MigrationStatus, PrefixCoverage};
+use crate::schema_migration::{
+    ApplicationMigrationSet, MigrationError, MigrationStatus, PrefixCoverage,
+};
 
 use super::harness::{
     body, bound, client_on, empty_journal_value, head_value, in_flight_value, is_status,
@@ -577,4 +587,67 @@ async fn rust_migration_result_too_large_after_apply_is_unknown_outcome_without_
         bound(read_request(&mut server_reader)).await.is_none(),
         "no replayed apply and no unexpected buffered send after the EOF"
     );
+}
+
+/// `parent_id` and `id` under ids derived from their lengths.
+struct ByLength;
+
+impl FieldResolver for ByLength {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        let id = name.len() as u64 + 1;
+        FieldId::new(id).ok_or(DictError::InvalidFieldId(id))
+    }
+}
+
+/// A migration applied before field ids, with a `foreign_key` rule.
+fn old_constraint_body() -> SchemaMigrationBody {
+    let rule = ddl::field(["parent_id"])
+        .int()
+        .foreign_key("parents", "id")
+        .build(&ByLength)
+        .expect("rule builds");
+    SchemaMigration::new("old_fk", 1, "old foreign key")
+        .op(ddl::create_table("children").schema([rule]).build())
+        .expect("create_table is an admitted migration operation")
+        .build()
+        .expect("the body validates")
+}
+
+fn by_length_pins() -> MigrationDictionaries {
+    let pairs = ["parent_id", "id"].map(|name| (ByLength.field(name).unwrap(), name));
+    let mut dictionaries = MigrationDictionaries::new();
+    dictionaries.pin("main", PinnedFieldDictionary::from_pairs(pairs).unwrap());
+    dictionaries
+}
+
+/// Such a file is applied history under the checksum of its time, and is
+/// refused before any send as a new migration.
+#[tokio::test]
+async fn rust_migration_older_constraint_body_is_history_but_never_applied_anew() {
+    let pins = by_length_pins();
+    let old = canonical_body_checksum_before_field_ids(&old_constraint_body(), &pins).unwrap();
+    let set = ApplicationMigrationSet::with_dictionaries(vec![old_constraint_body()], &pins)
+        .expect("the unchanged file stays in the set");
+    assert_eq!(set.checksums(), &[old][..]);
+
+    let target = super::harness::target();
+    for (status, applied) in [
+        (head_value("old_fk", 1, old), true),
+        (empty_journal_value(), false),
+    ] {
+        let (client_to_server, server_reader) = tokio::io::duplex(64 * 1024);
+        let (server_writer, client_reader) = tokio::io::duplex(64 * 1024);
+        let client = client_on(client_reader, client_to_server);
+        let peer = tokio::spawn(scripted_status_peer(server_writer, server_reader, status));
+        let error = bound(client.apply_next(DB, target, &set))
+            .await
+            .expect_err("nothing is sent either way");
+        if applied {
+            assert!(matches!(error, MigrationError::NothingToApply), "{error:?}");
+        } else {
+            assert!(matches!(error, MigrationError::Canonical(_)), "{error:?}");
+        }
+        drop(client);
+        bound(peer).await.expect("peer task");
+    }
 }
