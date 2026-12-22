@@ -8,9 +8,7 @@ use super::super::super::guest_ops;
 use super::super::FacadeDbGateway;
 use crate::access::{Actor, ResourceMeta, ResourcePath};
 use crate::engine::function::{DbGateway, DbGatewayError};
-use crate::engine::query::batch::{
-    BatchError, BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry,
-};
+use crate::engine::query::batch::{BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry};
 use crate::engine::query::read::{Pagination, ReadQuery, Select, Temporal};
 use crate::engine::query::write::InsertOp;
 use crate::engine::query::{Filter, FilterValue};
