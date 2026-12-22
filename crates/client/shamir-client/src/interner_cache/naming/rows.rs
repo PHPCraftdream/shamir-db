@@ -60,34 +60,31 @@ pub(super) fn dval_to_value(dval: &DVal, lookup: &Lookup<'_>) -> Result<QueryVal
 /// Outcome of de-interning one id-keyed record.
 pub(super) enum RowDeintern {
     Resolved(QueryValue),
-    Missing(u64),
+    /// A field id is not in the dictionary.
+    Missing,
 }
 
-/// De-intern one id-keyed record, reporting the first unknown field id instead
-/// of failing so the caller can refresh the dictionary once and retry.
+/// De-intern one id-keyed record, reporting an unknown field id instead of
+/// failing so the caller can refresh the dictionary once and retry.
 pub(super) fn deintern_id_bytes_row(
     bytes: &[u8],
     name_of: &dyn Fn(u64) -> Option<String>,
 ) -> Result<RowDeintern, ClientError> {
     let view = validated_row_view(bytes)?;
-    let missing = Cell::new(None);
+    let missing = Cell::new(false);
     let resolver = |id: u64| match name_of(id) {
         Some(name) => Some(name),
         None => {
-            if missing.get().is_none() {
-                missing.set(Some(id));
-            }
+            missing.set(true);
             None
         }
     };
     match record_view_deintern_with(&view, &resolver) {
         Ok(value) => Ok(RowDeintern::Resolved(value)),
-        Err(_) => match missing.get() {
-            Some(id) => Ok(RowDeintern::Missing(id)),
-            None => Err(ClientError::Protocol(
-                "de-intern: id-keyed row could not be resolved".into(),
-            )),
-        },
+        Err(_) if missing.get() => Ok(RowDeintern::Missing),
+        Err(_) => Err(ClientError::Protocol(
+            "de-intern: id-keyed row could not be resolved".into(),
+        )),
     }
 }
 
@@ -140,7 +137,7 @@ pub(crate) fn try_deintern_map(
 ) -> Result<Option<QueryValue>, ClientError> {
     match deintern_id_bytes_row(bytes, &|id| field_map.name_of(id))? {
         RowDeintern::Resolved(value) => Ok(Some(value)),
-        RowDeintern::Missing(_) => Ok(None),
+        RowDeintern::Missing => Ok(None),
     }
 }
 

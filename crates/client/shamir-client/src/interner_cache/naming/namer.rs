@@ -258,7 +258,7 @@ impl Naming<'_> {
         match deintern_id_bytes_row(bytes, &|id| self.spell(repo, None, id))? {
             RowDeintern::Resolved(value) => Ok(Some(value)),
             // `spell` has recorded it.
-            RowDeintern::Missing(_) => Ok(None),
+            RowDeintern::Missing => Ok(None),
         }
     }
 

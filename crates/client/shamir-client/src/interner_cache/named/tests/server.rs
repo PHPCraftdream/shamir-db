@@ -166,7 +166,7 @@ pub(super) fn rows(results: Vec<(u64, Vec<QueryRecord>)>) -> DbResponse {
 
 pub(super) fn refusal(code: WireFaultCode) -> DbResponse {
     DbResponse::Error {
-        fault: WireFault::code(code),
+        fault: Box::new(WireFault::code(code)),
     }
 }
 
