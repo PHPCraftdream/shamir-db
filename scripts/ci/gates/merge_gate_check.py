@@ -31,6 +31,11 @@ import re
 import sys
 from typing import Any
 
+# ``-I`` keeps the script directory off sys.path.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "compiled"))
+
+from semver_check import PUBLIC_API_CRATES  # noqa: E402
+
 REQUIRED_JOBS = [
     "plan",
     "affected",
@@ -51,6 +56,7 @@ REQUIRED_JOBS = [
     "engine-features",
     "test-discovery",
     "node-binding",
+    "semver",
     "matrix-self-check",
 ]
 
@@ -94,6 +100,7 @@ FULL_TIER_ONLY_JOBS = frozenset(
         "rustdoc",
         "engine-features",
         "node-binding",
+        "semver",
     }
 )
 
@@ -215,6 +222,8 @@ def _matrix_skip_reason(job: str, matrix: dict[str, Any]) -> str | None:
         return None
     if job == "clippy":
         return "matrix selected no crate rows" if not crates else None
+    if job == "semver" and not any(row["name"] in PUBLIC_API_CRATES for row in crates):
+        return "matrix selected no public API crate"
     has_lib = any(row["lib"] for row in crates)
     if job == "wasm32-guest-check" and not flags["wasm32"]:
         return "matrix wasm32 flag is false"

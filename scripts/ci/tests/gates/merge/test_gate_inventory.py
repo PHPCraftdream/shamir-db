@@ -106,6 +106,19 @@ class GateInventoryTests(unittest.TestCase):
         self.assertIn("test_matrix.py", block)
         self.assertIn("matrix-self-check", merge_gate_needs(text))
 
+    def test_semver_job_is_selected_full_tier_and_pins_the_tool(self):
+        text = read_ci()
+        block = job_block(text, "semver")
+        self.assertIn(
+            "if: needs.plan.outputs.full == 'true' && needs.affected.outputs.run_semver == 'true'\n",
+            block)
+        self.assertEqual(job_needs(text, "semver"), ["plan", "affected"])
+        self.assertIn("tool: cargo-semver-checks@0.51.0\n", block)
+        self.assertIn("fetch-depth: 0", block)
+        self.assertIn("scripts/ci/gates/compiled/semver_check.py", block)
+        self.assertNotIn("continue-on-error", block)
+        self.assertIn("run_semver: ${{ steps.select.outputs.run_semver }}", job_block(text, "affected"))
+
     def test_tree_skip_inventory_is_exact(self):
         self.assertEqual(mgc.TREE_SKIP_JOBS, EXPECTED_TREE_SKIP_JOBS)
         self.assertTrue(

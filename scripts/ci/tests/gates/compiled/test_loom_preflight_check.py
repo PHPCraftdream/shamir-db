@@ -1,4 +1,4 @@
-"""unittest suite for scripts/ci/gates/loom_preflight_check.py.
+"""unittest suite for scripts/ci/gates/compiled/loom_preflight_check.py.
 
 Pure ``count_matching_tests`` / ``main`` tests over nextest list JSON
 documents injected via the ``list_text`` keyword (same injection style as
@@ -16,8 +16,9 @@ import unittest
 sys.path.insert(
     0,
     os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
         "gates",
+        "compiled",
     ),
 )
 

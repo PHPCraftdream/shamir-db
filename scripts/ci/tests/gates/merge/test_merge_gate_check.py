@@ -121,6 +121,7 @@ FULL_OK = NEEDS(
     engine__features="success",
     test__discovery="success",
     node__binding="success",
+    semver="success",
     matrix__self__check="success",
 )
 
@@ -144,6 +145,7 @@ DRAFT_OK = NEEDS(
     engine__features="skipped",
     test__discovery="success",
     node__binding="skipped",
+    semver="skipped",
     matrix__self__check="success",
 )
 
@@ -197,7 +199,7 @@ class EvaluateTests(unittest.TestCase):
             {
                 "fmt", "clippy", "wasm32-guest-check", "test-build", "test",
                 "integration", "ts-unit", "cooldown", "deny", "loom-model",
-                "rustdoc", "engine-features", "node-binding",
+                "rustdoc", "engine-features", "node-binding", "semver",
             },
         )
         for job in ("source-integrity", "test-discovery", "rust-guard-selftest"):
@@ -394,6 +396,7 @@ class EvaluateTests(unittest.TestCase):
             "rustdoc",
             "engine-features",
             "node-binding",
+            "semver",
         ):
             data[job] = {"result": "skipped", "outcome": "skipped"}
         notices = []
@@ -410,6 +413,7 @@ class EvaluateTests(unittest.TestCase):
             "matrix skip: job rustdoc (matrix engine flag is false)",
             "matrix skip: job engine-features (matrix engine flag is false)",
             "matrix skip: job node-binding (matrix node flag is false)",
+            "matrix skip: job semver (matrix selected no public API crate)",
         }
         self.assertEqual(set(notices), expected_notices)
 
@@ -537,6 +541,18 @@ class EvaluateTests(unittest.TestCase):
         set_matrix(data, matrix(rows=[row(lib=True)], scope="bounded"))
         data["clippy"] = {"result": "skipped", "outcome": "skipped"}
         self.assertIn("job clippy unexpectedly skipped", mgc.evaluate(data, **READY))
+
+    def test_semver_skip_needs_a_matrix_without_public_crates(self):
+        data = copy.deepcopy(FULL_OK)
+        data["semver"] = {"result": "skipped", "outcome": "skipped"}
+        set_matrix(data, matrix(rows=[row("shamir-server", lib=True)]))
+        self.assertEqual(mgc.evaluate(data, **READY), [])
+        for selected in (
+            matrix(rows=[row("shamir-sdk", lib=True)]),
+            matrix(rows=[row("shamir-server", lib=True)], flags={"pipeline": True}),
+        ):
+            set_matrix(data, selected)
+            self.assertIn("job semver unexpectedly skipped", mgc.evaluate(data, **READY))
 
     def test_per_feature_flags_and_pipeline_canary_override(self):
         cases = [
@@ -686,6 +702,7 @@ class EvaluateTests(unittest.TestCase):
                 "engine-features",
                 "test-discovery",
                 "node-binding",
+                "semver",
                 "matrix-self-check",
             },
         )

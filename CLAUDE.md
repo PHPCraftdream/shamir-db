@@ -590,6 +590,13 @@ and `#[ignore]` changes are never declarable**.
   it into a clean consumer directory (require-smoke for `ShamirClient` /
   `ShamirDbError`), then `tsc --noEmit`-typechecks
   `tests/e2e/packaging/consumer.ts` against the published `.d.ts`.
+* `semver` (full tier, ubuntu) — `cargo-semver-checks` 0.51.0 on the public Rust
+  crates the matrix selected (`shamir-client`, `shamir-query-builder`,
+  `shamir-query-types`, `shamir-types`, `shamir-collections`, `shamir-sdk`),
+  against the newest ancestor `v*` tag, else the merge base. Pre-release
+  versions: breaking changes go to the job summary and the job passes; without a
+  suffix they fail it; a tool error always fails. Policy and crate list:
+  `scripts/ci/gates/compiled/semver_check.py`.
 * `merge-gate` — `merge gate (required)`, `if: always()`, `needs:` every
   gating job; the ONE required branch-protection check, decided by
   `scripts/ci/gates/merge_gate_check.py` from `toJSON(needs)`. Failure or

@@ -148,6 +148,19 @@ class ConsumeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown workspace crate"):
             filterset.consume(matrix([row("external-pkg", lib=True)]), data)
 
+    def test_semver_runs_only_for_public_crates_or_the_pipeline(self):
+        data = metadata()
+        data["packages"].append({"id": "shamir-sdk", "name": "shamir-sdk",
+                                 "targets": [{"name": "shamir_sdk", "kind": ["lib"]}]})
+        private = matrix([row("shamir-lib", lib=True)])
+        self.assertFalse(filterset.consume(private, data)["run_semver"])
+        public = matrix([row("shamir-sdk", lib=True)])
+        result = {"matrix_data": public, **filterset.consume(public, data)}
+        self.assertTrue(result["run_semver"])
+        self.assertIn("run_semver=true", filterset.github_output(result).splitlines())
+        private["flags"]["pipeline"] = True
+        self.assertTrue(filterset.consume(private, data)["run_semver"])
+
     def test_github_output_is_canonical_and_complete(self):
         source = matrix([row("shamir-lib", lib=True)])
         result = {"matrix_data": source, **filterset.consume(source, metadata())}
