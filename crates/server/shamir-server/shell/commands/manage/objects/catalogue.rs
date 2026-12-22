@@ -123,6 +123,7 @@ pub(in crate::shell) enum TableCli {
     },
     /// Show the buffer configuration.
     Buffer { repo: String, table: String },
+    /// Replace the buffer configuration (buffered repositories only).
     BufferSet {
         repo: String,
         table: String,
@@ -131,6 +132,7 @@ pub(in crate::shell) enum TableCli {
         #[arg(long)]
         yes: bool,
     },
+    /// Change part of it; the `flush_*` members keep their defaults.
     BufferAlter {
         repo: String,
         table: String,

@@ -4,7 +4,7 @@
 //! flush_interval_ms, flush_batch_size) are tunable per-table via
 //! DDL. The value is persisted under one system record in
 //! `info_store`; loaded on `TableManager::create`; applied
-//! hot-reload-style to the store stack via
+//! hot-reload-style to the records store and `__info__` via
 //! `Store::apply_buffer_config`.
 
 use shamir_engine_repo::meta::{MetaEnvelope, MetaError, MetaKey};
@@ -51,8 +51,8 @@ pub async fn load(info_store: &Arc<dyn Store>) -> DbResult<Option<MemBufferConfi
 
 /// Write a buffer config to the info_store. Does NOT itself apply
 /// the config to any live store — the caller (TableManager) is
-/// responsible for invoking `Store::apply_buffer_config` on data
-/// and info stores if hot-reload is desired. Flushes: an acknowledged DDL
+/// responsible for invoking `Store::apply_buffer_config` on the
+/// records and info stores if hot-reload is desired. Flushes: an acknowledged DDL
 /// change must not be lost with the write buffer.
 pub async fn save(info_store: &Arc<dyn Store>, cfg: &MemBufferConfig) -> DbResult<()> {
     let envelope = MetaEnvelope::new(cfg.clone());

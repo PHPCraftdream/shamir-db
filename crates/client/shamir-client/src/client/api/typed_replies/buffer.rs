@@ -63,6 +63,8 @@ impl Client {
     }
 
     /// Replace a table's buffer configuration (reply id 20, op-kind Set).
+    /// Refused with `buffer_config_no_effect` where it cannot act; see
+    /// [`BufferConfigDto`].
     pub async fn set_buffer_config(
         &self,
         db: &str,

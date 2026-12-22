@@ -2,8 +2,10 @@
 
 use serde_json::Value;
 
-use super::harness::{INDEXED_TABLE, INDEX_NAME, PLAIN_TABLE, REPO_NAME};
-use super::parity::{asks_first, file, ok, seeded};
+use super::harness::{
+    write_profile, write_profile_on, INDEXED_TABLE, INDEX_NAME, PLAIN_TABLE, REPO_NAME,
+};
+use super::parity::{asks_first, file, ok, run, seeded};
 
 /// A module whose call returns the given MessagePack bytes.
 fn module_returning(msgpack: &[u8]) -> Vec<u8> {
@@ -181,11 +183,19 @@ fn shell_changes_storage_settings() {
         r#"{
             "max_bytes": 1048576,
             "max_entries": 1000,
-            "flush_interval_ms": 100,
-            "flush_batch_size": 100
+            "flush_interval_ms": 500,
+            "flush_batch_size": 256
         }"#,
     );
-    let set = ["table", "buffer-set", REPO_NAME, PLAIN_TABLE, "--file"];
+    // A repository made over the wire has no write buffer to configure.
+    let refused = ["table", "buffer-set", REPO_NAME, PLAIN_TABLE, "--file"];
+    let refused = [&refused[..], &[config.as_str(), "--yes"]].concat();
+    assert_ne!(run(&fixture, &refused).exit_code, 0);
+
+    // The server's own `default.main` is buffered.
+    write_profile_on(&fixture, "default");
+    ok(&fixture, &["table", "create", "main", "buffered", "--yes"]);
+    let set = ["table", "buffer-set", "main", "buffered", "--file"];
     ok(&fixture, &[&set[..], &[config.as_str(), "--yes"]].concat());
     let patch = file(
         dir.path(),
@@ -194,10 +204,11 @@ fn shell_changes_storage_settings() {
             "max_entries": 2000
         }"#,
     );
-    let alter = ["table", "buffer-alter", REPO_NAME, PLAIN_TABLE, "--file"];
+    let alter = ["table", "buffer-alter", "main", "buffered", "--file"];
     ok(&fixture, &[&alter[..], &[patch.as_str(), "--yes"]].concat());
-    let buffer = ok(&fixture, &["table", "buffer", REPO_NAME, PLAIN_TABLE]);
+    let buffer = ok(&fixture, &["table", "buffer", "main", "buffered"]);
     assert_eq!(buffer["config"]["max_entries"], "2000");
+    write_profile(&fixture);
 
     let keep = ["table", "retention", REPO_NAME, PLAIN_TABLE];
     let capped = [&keep[..], &["--max-count", "3"]].concat();

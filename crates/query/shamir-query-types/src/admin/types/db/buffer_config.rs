@@ -13,6 +13,12 @@ fn default_repo() -> String {
 /// 1:1 — kept separate so the wire DTO doesn't drag the storage
 /// crate into clients. The executor maps
 /// this struct into the storage struct on its way in.
+///
+/// `max_bytes`, `max_entries` and `ttl_ms` size and age the read cache of the
+/// records and of the table's service store. The `flush_*` members pace only
+/// the latter: record writes go through, so the server refuses a value other
+/// than the default (500 ms, 256). A table whose repository has no write
+/// buffer refuses every change (`buffer_config_no_effect`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BufferConfigDto {

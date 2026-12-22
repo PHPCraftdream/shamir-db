@@ -304,6 +304,9 @@ pub struct MemBufferStore {
     pub(super) telemetry: Arc<BufferTelemetry>,
 }
 
+/// The longest TTL moka accepts; it panics on a longer one.
+const MAX_CACHE_TTL: Duration = Duration::from_secs(1_000 * 365 * 24 * 60 * 60);
+
 /// Build a fresh moka cache configured from `cfg`. Values are tagged
 /// `CacheEntry`s.
 pub(super) fn build_cache(cfg: &MemBufferConfig) -> MokaCache<RecordKey, CacheEntry, THasher> {
@@ -341,7 +344,7 @@ pub(super) fn build_cache(cfg: &MemBufferConfig) -> MokaCache<RecordKey, CacheEn
         },
     );
     if let Some(ttl) = cfg.ttl_ms {
-        builder = builder.time_to_live(Duration::from_millis(ttl));
+        builder = builder.time_to_live(Duration::from_millis(ttl).min(MAX_CACHE_TTL));
     }
     builder.build_with_hasher(THasher::default())
 }

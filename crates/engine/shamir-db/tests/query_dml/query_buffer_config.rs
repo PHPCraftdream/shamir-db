@@ -5,7 +5,7 @@
 use shamir_db::engine::repo::repo_types::BoxRepoFactory;
 use shamir_db::engine::repo::RepoConfig;
 use shamir_db::engine::table::TableConfig;
-use shamir_db::query::batch::BatchResponse;
+use shamir_db::query::batch::{BatchError, BatchResponse};
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
@@ -46,18 +46,51 @@ fn full_cfg_mem() -> MemBufferConfig {
         max_bytes: 1_048_576,
         max_entries: 500,
         ttl_ms: Some(7000),
-        flush_interval_ms: 333,
-        flush_batch_size: 48,
+        flush_interval_ms: 500,
+        flush_batch_size: 256,
     }
 }
 
-async fn setup_shamir() -> ShamirDb {
+async fn setup_with(factory: BoxRepoFactory) -> ShamirDb {
     let shamir = ShamirDb::init_memory().await.unwrap();
     let db = shamir.create_db("testdb").await.expect("create_db");
-    let repo_config =
-        RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("users"));
+    let repo_config = RepoConfig::new("main", factory).add_table(TableConfig::new("users"));
     db.add_repo(repo_config).await.unwrap();
     shamir
+}
+
+/// A repository whose records pass through a write buffer.
+async fn setup_shamir() -> ShamirDb {
+    setup_with(BoxRepoFactory::membuffer(
+        BoxRepoFactory::in_memory(),
+        MemBufferConfig::default(),
+    ))
+    .await
+}
+
+/// The refusal code of a batch holding one buffer-config change.
+async fn refusal_code(shamir: &ShamirDb, mut b: Batch) -> Option<String> {
+    b.id(9);
+    let request = b.try_build().expect("batch request encoding");
+    match shamir.execute("testdb", &request).await {
+        Err(BatchError::QueryError { code, .. }) => code,
+        other => panic!("the change must be refused, got {other:?}"),
+    }
+}
+
+fn set_batch(config: BufConfig) -> Batch {
+    let mut b = Batch::new();
+    b.set_buffer_config("set", ddl::set_buffer_config("users", config).repo("main"));
+    b
+}
+
+fn alter_batch(patch: BufPatch) -> Batch {
+    let mut b = Batch::new();
+    b.alter_buffer_config(
+        "alter",
+        ddl::alter_buffer_config("users", patch).repo("main"),
+    );
+    b
 }
 
 fn full_cfg() -> BufConfig {
@@ -65,9 +98,59 @@ fn full_cfg() -> BufConfig {
         max_bytes: 1_048_576,
         max_entries: 500,
         ttl_ms: Some(7000),
-        flush_interval_ms: 333,
-        flush_batch_size: 48,
+        flush_interval_ms: 500,
+        flush_batch_size: 256,
     }
+}
+
+#[tokio::test]
+async fn a_table_without_a_write_buffer_refuses_every_change() {
+    let shamir = setup_with(BoxRepoFactory::in_memory()).await;
+    let expected = Some("buffer_config_no_effect".to_string());
+
+    assert_eq!(refusal_code(&shamir, set_batch(full_cfg())).await, expected);
+    let patch = BufPatch {
+        max_entries: Some(10),
+        ..Default::default()
+    };
+    assert_eq!(refusal_code(&shamir, alter_batch(patch)).await, expected);
+
+    let table = shamir.get_table("testdb", "main", "users").await.unwrap();
+    assert!(table.get_buffer_config().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn write_back_members_cannot_be_changed() {
+    let shamir = setup_shamir().await;
+    let expected = Some("buffer_config_no_effect".to_string());
+
+    let slow = BufConfig {
+        flush_interval_ms: 1000,
+        ..full_cfg()
+    };
+    assert_eq!(refusal_code(&shamir, set_batch(slow)).await, expected);
+    let patch = BufPatch {
+        flush_batch_size: Some(8),
+        ..Default::default()
+    };
+    assert_eq!(refusal_code(&shamir, alter_batch(patch)).await, expected);
+    let table = shamir.get_table("testdb", "main", "users").await.unwrap();
+    assert!(table.get_buffer_config().await.unwrap().is_none());
+
+    // Naming the value in force changes nothing and is accepted.
+    let mut b = alter_batch(BufPatch {
+        flush_interval_ms: Some(500),
+        ..Default::default()
+    });
+    b.id(10);
+    let receipt = buffer_receipt(
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap_or_else(|e| panic!("the default value must be accepted: {e}")),
+        0,
+    );
+    assert_eq!(receipt.op_kind, BufferConfigOpKind::Alter);
 }
 
 #[tokio::test]
@@ -157,7 +240,7 @@ async fn alter_buffer_config_partial_update_via_ddl() {
     );
     assert_eq!(seed_receipt.op_kind, BufferConfigOpKind::Set);
 
-    // Alter ONE knob -- flush_interval_ms -- and clear ttl_ms via
+    // Alter ONE knob -- max_entries -- and clear ttl_ms via
     // explicit null. Other knobs must keep their seeded values.
     let mut b = Batch::new();
     b.id(2);
@@ -166,7 +249,7 @@ async fn alter_buffer_config_partial_update_via_ddl() {
         ddl::alter_buffer_config(
             "users",
             BufPatch {
-                flush_interval_ms: Some(1000),
+                max_entries: Some(1000),
                 ttl_ms: Some(None),
                 ..Default::default()
             },
@@ -196,14 +279,14 @@ async fn alter_buffer_config_partial_update_via_ddl() {
     );
     assert_eq!(get_receipt.op_kind, BufferConfigOpKind::Get);
     // Partial patch semantics, echoed in BOTH receipts and persisted: only
-    // flush_interval_ms changed and ttl_ms was cleared explicitly; every
+    // max_entries changed and ttl_ms was cleared explicitly; every
     // other knob keeps its seeded value.
     let patched = BufConfig {
         max_bytes: 1_048_576,
-        max_entries: 500,
+        max_entries: 1000,
         ttl_ms: None,
-        flush_interval_ms: 1000,
-        flush_batch_size: 48,
+        flush_interval_ms: 500,
+        flush_batch_size: 256,
     };
     assert_eq!(alter_receipt.config, Some(Some(patched.clone())));
     assert_eq!(get_receipt.config, Some(Some(patched)));
@@ -211,10 +294,10 @@ async fn alter_buffer_config_partial_update_via_ddl() {
         persisted_cfg(&shamir).await,
         MemBufferConfig {
             max_bytes: 1_048_576,
-            max_entries: 500,
+            max_entries: 1000,
             ttl_ms: None,
-            flush_interval_ms: 1000,
-            flush_batch_size: 48,
+            flush_interval_ms: 500,
+            flush_batch_size: 256,
         },
     );
 }
@@ -270,8 +353,8 @@ async fn alter_with_omitted_ttl_keeps_existing_ttl() {
             max_bytes: 1_048_576,
             max_entries: 9999,
             ttl_ms: Some(7000),
-            flush_interval_ms: 333,
-            flush_batch_size: 48,
+            flush_interval_ms: 500,
+            flush_batch_size: 256,
         }))
     );
     assert_cfg_eq(
@@ -280,8 +363,8 @@ async fn alter_with_omitted_ttl_keeps_existing_ttl() {
             max_bytes: 1_048_576,
             max_entries: 9999,
             ttl_ms: Some(7000),
-            flush_interval_ms: 333,
-            flush_batch_size: 48,
+            flush_interval_ms: 500,
+            flush_batch_size: 256,
         },
     );
 }
