@@ -822,7 +822,11 @@ export function readExternalEnum<T>(
   reader: StrictReader,
   variants: readonly ExternalEnumVariant<T>[],
   what = 'generic value',
-  options?: { readonly unknownUnsignedIdentifier?: 'decode' },
+  options?: {
+    readonly unknownUnsignedIdentifier?: 'decode';
+    /** Hand-written visitors that refuse a bare payload id as an identifier. */
+    readonly barePayloadIdentifier?: 'invalid-identifier';
+  },
 ): ExternalEnumValue<T> {
   const unknownId: () => never = () =>
     options?.unknownUnsignedIdentifier === 'decode'
@@ -859,6 +863,7 @@ export function readExternalEnum<T>(
       return { id, value: undefined };
     }
     if (payloadById.has(id)) {
+      if (options?.barePayloadIdentifier === 'invalid-identifier') unknownId();
       wrongEnumMapShape('a bare identifier cannot carry a payload variant');
     }
     unknownId();
