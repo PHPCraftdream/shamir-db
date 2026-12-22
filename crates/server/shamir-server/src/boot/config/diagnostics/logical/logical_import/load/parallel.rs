@@ -23,6 +23,7 @@ use std::time::Instant;
 use shamir_db::engine::db_instance::db_instance::DbInstance;
 use shamir_db::engine::table::InternerManager;
 use shamir_db::ShamirDb;
+use shamir_sync::backup::open_source_file;
 use shamir_sync::replication_seed::{DumpReader, LogicalValue, PortableItem, RecordItem};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -142,7 +143,7 @@ async fn run_inner(
     let db = home
         .get_db(db_name)
         .ok_or_else(|| record::load("database disappeared during load".to_string()))?;
-    let file = std::fs::File::open(artifact)?;
+    let file = open_source_file(artifact)?;
     let mut reader = DumpReader::new(CancelledRead::new(file, cancel.clone()))
         .map_err(|e| record::artifact_err(e, cancel))?;
     // The fixed pool: spawned up front, joined before this function returns

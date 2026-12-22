@@ -66,8 +66,8 @@ use shamir_db::ShamirDb;
 use thiserror::Error;
 
 use super::offline::{
-    self as backup, copy_dir_recursive, BackupError, CopyGateError, RestoreCopyLedger,
-    VerifiedManifest,
+    self as backup, copy_dir_recursive, describe_refusal, resolve_source, BackupError,
+    CopyGateError, RestoreCopyLedger, VerifiedManifest,
 };
 use super::online::manifest::{BackupKind, ManifestV2};
 use super::snapshot_lease;
@@ -96,8 +96,9 @@ pub enum RestoreError {
          or pass --force if you are certain it is not"
     )]
     ServerRunning(PathBuf),
-    #[error("snapshot manifest verification failed: {0}")]
-    ManifestVerification(#[from] BackupError),
+    /// Its message names no file, size or hash; see `describe_refusal`.
+    #[error("snapshot manifest verification failed: {}", describe_refusal(.0))]
+    ManifestVerification(BackupError),
     #[error("snapshot format stamp refused: {0}")]
     FormatStamp(#[from] crate::format_stamp::StampError),
     #[error(
@@ -175,31 +176,24 @@ pub enum RestoreError {
     /// walk found that the verified manifest does not list (outside the
     /// format's root control files). Manifest-relative path only.
     #[error(
-        "snapshot contains a file the verified manifest does not list: {0} — \
-         refusing to publish a restore that verification never covered"
+        "snapshot contains a file the verified manifest does not list — refusing to publish a \
+         restore that verification never covered"
     )]
     StagedFileUnmanifested(String),
     /// Finding 5 (round 2): the file IS present but its bytes differ from
     /// the verified manifest entry (size and/or sha256) — truthfully
     /// distinct from [`Self::StagedFileMissing`]. Manifest-relative only.
-    #[error(
-        "staged file differs from the verified manifest entry: {path} \
-         (expected sha256 {expected_sha256}, {expected_size_bytes} bytes; \
-         found sha256 {actual_sha256}, {actual_size_bytes} bytes)"
-    )]
+    #[error("a staged file differs from the verified manifest entry")]
     StagedFilePresentButDifferent {
         path: String,
         expected_sha256: String,
         expected_size_bytes: u64,
-        actual_sha256: String,
-        actual_size_bytes: u64,
     },
     /// Finding 5 (round 2): the manifest-listed name exists under the
     /// staged copy but the no-follow open refused it as a link / directory
     /// / other non-regular object — truthfully distinct from absence.
     #[error(
-        "staged copy holds a non-regular file where the verified manifest \
-         lists a regular file: {0}"
+        "staged copy holds a non-regular file where the verified manifest lists a regular one"
     )]
     StagedFileNotARegularFile(String),
     /// Restore step 0 (kind classification): the classifier's no-follow
@@ -214,6 +208,22 @@ pub enum RestoreError {
          point): {path} — refusing before any probe or copy runs"
     )]
     ControlFileNotRegular { path: String },
+}
+
+impl From<BackupError> for RestoreError {
+    /// What was found in a refused file does not leave the verifier.
+    fn from(mut error: BackupError) -> Self {
+        if let BackupError::ChecksumMismatch {
+            actual_sha256,
+            actual_size_bytes,
+            ..
+        } = &mut error
+        {
+            actual_sha256.clear();
+            *actual_size_bytes = 0;
+        }
+        Self::ManifestVerification(error)
+    }
 }
 
 /// Outcome of a successful restore.
@@ -313,17 +323,24 @@ where
     // this point refuses (a child that appears afterwards is never read
     // unleased by re-opening the original pathname), and every later read
     // consumes ONLY the resolved canonical path — no second lookup.
-    let (source, source_lease) = match snapshot_lease::read_snapshot(from)
-        .map_err(BackupError::Io)?
-    {
+    // Resolved once, through no link another account could have placed; a
+    // missing source is reported by the read below.
+    let from = &match resolve_source(from) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => from.to_path_buf(),
+        Err(error) => return Err(RestoreError::Io(error)),
+    };
+    let source_lease = match snapshot_lease::read_snapshot(from).map_err(BackupError::Io)? {
         snapshot_lease::SourceSnapshot::Missing => {
             return Err(RestoreError::ManifestVerification(
                 BackupError::ManifestMissing(from.join(backup::MANIFEST_FILE_NAME)),
             ));
         }
-        snapshot_lease::SourceSnapshot::Unmanaged { canonical } => (canonical, None),
-        snapshot_lease::SourceSnapshot::Managed { canonical, lease } => (canonical, Some(lease)),
+        snapshot_lease::SourceSnapshot::Unmanaged { .. } => None,
+        snapshot_lease::SourceSnapshot::Managed { lease, .. } => Some(lease),
     };
+    // The path that was checked, not a second resolution of it.
+    let source = from.clone();
 
     // ---- Step 0: classify the snapshot kind from the raw manifest (pure
     // read, FAIL-CLOSED). A recognized v1 or v2-offline header stays on the
@@ -481,14 +498,10 @@ where
                 path,
                 expected_sha256,
                 expected_size_bytes,
-                actual_sha256,
-                actual_size_bytes,
             } => RestoreError::StagedFilePresentButDifferent {
                 path,
                 expected_sha256,
                 expected_size_bytes,
-                actual_sha256,
-                actual_size_bytes,
             },
         });
     }

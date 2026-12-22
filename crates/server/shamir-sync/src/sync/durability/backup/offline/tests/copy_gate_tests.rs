@@ -82,11 +82,11 @@ fn matching_listed_bytes_pass_and_return_written_size_and_digest() {
 
 /// Kills the mutant that drops (or short-circuits) the per-entry digest
 /// comparison: changed bytes under a LISTED name must refuse with
-/// [`CopyGateError::ListedFileMismatch`] carrying BOTH the expected entry
-/// digest/size AND the actual computed ones — in the same pass, not at any
+/// [`CopyGateError::ListedFileMismatch`] carrying the expected entry
+/// digest/size and nothing of what was read — in the same pass, not at any
 /// later recheck.
 #[test]
-fn listed_bytes_changed_refuse_with_both_sides_of_the_mismatch() {
+fn listed_bytes_changed_refuse_with_the_expected_side_only() {
     let root = TempDir::new().expect("temp root");
     let ledger = ledger_listing_keeper(&root, false);
     // SAME LENGTH as the listed bytes (10): the size comparison cannot refuse,
@@ -97,19 +97,16 @@ fn listed_bytes_changed_refuse_with_both_sides_of_the_mismatch() {
     let gate = Some((&ledger, "payload/keeper.bin"));
     let error = stream_copy(&mut input, &mut output, opened_size, gate)
         .expect_err("changed listed bytes must refuse in-pass");
+    assert!(!format!("{error:?}").contains(&sha256_hex(tampered)));
     match error {
         CopyGateError::ListedFileMismatch {
             path,
             expected_sha256,
             expected_size_bytes,
-            actual_sha256,
-            actual_size_bytes,
         } => {
             assert_eq!(path, "payload/keeper.bin");
             assert_eq!(expected_sha256, sha256_hex(b"kept-bytes"));
             assert_eq!(expected_size_bytes, b"kept-bytes".len() as u64);
-            assert_eq!(actual_sha256, sha256_hex(tampered));
-            assert_eq!(actual_size_bytes, tampered.len() as u64);
         }
         other => panic!("expected ListedFileMismatch, got: {other:?}"),
     }
@@ -121,7 +118,7 @@ fn listed_bytes_changed_refuse_with_both_sides_of_the_mismatch() {
 /// truncated relative to the entry's `size_bytes`, so with the OLD order
 /// the generic `n != opened_size` check fires first and this test sees
 /// `CopyGateError::Io` — the fixed code must report the truthful
-/// [`CopyGateError::ListedFileMismatch`] with the actual (shorter) size.
+/// [`CopyGateError::ListedFileMismatch`].
 #[test]
 fn listed_file_length_changed_reports_entry_mismatch_not_generic_io() {
     let root = TempDir::new().expect("temp root");
@@ -142,12 +139,10 @@ fn listed_file_length_changed_reports_entry_mismatch_not_generic_io() {
         CopyGateError::ListedFileMismatch {
             path,
             expected_size_bytes,
-            actual_size_bytes,
             ..
         } => {
             assert_eq!(path, "payload/keeper.bin");
             assert_eq!(expected_size_bytes, b"kept-bytes".len() as u64);
-            assert_eq!(actual_size_bytes, truncated.len() as u64);
         }
         CopyGateError::Io(e) => panic!(
             "mutant: the generic opened-size check fired before the listed-\

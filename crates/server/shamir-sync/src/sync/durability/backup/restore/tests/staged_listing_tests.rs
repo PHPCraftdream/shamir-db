@@ -425,7 +425,7 @@ fn v1_restore_refuses_a_root_backup_meta_added_after_verification() {
 /// the recheck still passes here. The IN-PASS mutant is killed by the
 /// direct `copy_gate::stream_copy` unit tests in
 /// `offline/tests/copy_gate_tests.rs`
-/// (`listed_bytes_changed_refuse_with_both_sides_of_the_mismatch` and
+/// (`listed_bytes_changed_refuse_with_the_expected_side_only` and
 /// `listed_file_length_changed_reports_entry_mismatch_not_generic_io`),
 /// which run the gate with no recheck behind it.
 #[test]

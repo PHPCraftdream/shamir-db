@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use shamir_db::access::ResourcePath;
+use shamir_sync::backup::open_source_file;
 use shamir_sync::replication_seed::{
     verify_dump_file_with_diagnostics, AclItem, DatabaseItem, DumpReader, DumpReport, IdentityItem,
     IdentityKind, LogicalDumpHeader, LogicalValue, PortableItem, RecordItem, RecordOrderViolation,
@@ -83,7 +84,7 @@ impl Preflight {
             .map_err(|error| verification_error(error, cancel))?;
         check_header(&report.header, args)?;
         let mut inventory = Inventory::default();
-        let file = std::fs::File::open(input)?;
+        let file = open_source_file(input)?;
         let mut reader = DumpReader::new(CancelledRead::new(file, cancel.clone()))
             .map_err(|e| artifact(e, cancel))?;
         let mut records = 0u64;
