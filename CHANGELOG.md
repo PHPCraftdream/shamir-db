@@ -210,9 +210,27 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   follower that records nothing about a table takes it from that list once it
   is caught up. `ReplRepoInfo` has a new public field, `tables`.
 
+### Nothing of a table that left its name (security, breaking)
+- Fixed: once a source table of a live subscription was dropped or renamed, the
+  read check found no record, which reads as open, so the rest of the backlog
+  went to every subscriber, rows written after a revocation included. Only a
+  superuser is now given what such a table wrote and was not yet delivered.
+- Fixed: a resume (`from_version`) on a re-created table replayed the earlier
+  table's rows under the new table's rights. A subscriber that is not a
+  superuser now gets `unknown_table` at such a change, and also at a change the
+  journal records no table incarnation for (journals written before
+  incarnations were recorded).
+- Fixed: a dropped table ended a subscription over several repositories before
+  the others were delivered up to the drop.
+- Fixed: a cursor whose table was dropped or renamed kept paging when another
+  table took the name, reading it or reporting the end of the result; it now
+  answers `unknown_table`.
+- Fixed: a replica's note about tables taken on trust was lost at a restart. It
+  stays until the replica table is re-created or the replica is seeded anew.
+
 ### A table is followed, not its name (breaking)
 - A live subscription ends with `unknown_table` and `closed` as soon as a source
-  table is dropped or renamed, after delivering the changes made before; before,
+  table is dropped or renamed (for what is still delivered, see above); before,
   it stayed open and silent, or continued with a new table of the name.
 - A subscription whose repository or database is dropped or renamed ends with
   `unknown_table` instead of `dictionary_mismatch`, which now means that another

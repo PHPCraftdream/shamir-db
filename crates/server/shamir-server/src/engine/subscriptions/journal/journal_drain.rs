@@ -19,7 +19,7 @@ pub(crate) struct JournalDrain {
     progress: Option<u64>,
     retry: Option<Instant>,
     backoff: Duration,
-    /// The stream ends once the cursor reaches this.
+    /// The stream ends once every cursor has reached its own.
     end: Option<u64>,
 }
 
@@ -163,13 +163,14 @@ impl JournalDrain {
                     }
                 }
             }
-            if states
-                .iter()
-                .any(|state| state.end.is_some_and(|end| state.cursor >= end))
+            if !states.is_empty()
+                && states
+                    .iter()
+                    .all(|state| state.end.is_some_and(|end| state.cursor >= end))
             {
                 return Ok(());
             }
-            let open = states.iter().all(|state| state.end.is_none());
+            let open = states.iter().any(|state| state.end.is_none());
             let dirty = states.iter().any(|state| state.dirty);
             let pending = states
                 .iter()

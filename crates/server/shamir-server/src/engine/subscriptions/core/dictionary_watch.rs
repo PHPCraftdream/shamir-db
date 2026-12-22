@@ -1,7 +1,8 @@
 //! The repositories and tables a subscription delivers under. A repository that
 //! is dropped, renamed or replaced ends the stream at once. A source table that
-//! is dropped or renamed ends it after the changes made before have been
-//! delivered. Nothing of another table leaves under a source's name.
+//! is dropped or renamed ends it once every source repository has been drained
+//! to the version it then holds. Only a superuser is given changes of another
+//! table under a source's name, those written before the stream attached.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -40,6 +41,18 @@ impl Watched {
     }
 }
 
+/// What a stream does with one journaled change of a source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    Deliver,
+    /// Another table's change under the name of one that is gone: the stream is
+    /// ending.
+    Pass,
+    /// A change under the opened table's name that is not known to be its own:
+    /// the stream ends here.
+    End,
+}
+
 /// One source's table as the stream opened on it.
 struct OpenedTable {
     repo: String,
@@ -60,16 +73,11 @@ impl OpenedTable {
         let Some(instance) = db.get_db(db_name).and_then(|db| db.get_repo(&self.repo)) else {
             return false;
         };
-        match self.incarnation {
-            Some(opened) => {
-                instance
-                    .core()
-                    .table_incarnation(&self.table)
-                    .map(|id| id.0)
-                    == Some(opened)
-            }
-            None => instance.has_table(&self.table),
-        }
+        let live = instance
+            .core()
+            .table_incarnation(&self.table)
+            .map(|id| id.0);
+        self.found && instance.has_table(&self.table) && live == self.incarnation
     }
 }
 
@@ -186,34 +194,44 @@ impl DictionaryWatch {
             .find_map(|table| table.interner.clone())
     }
 
-    /// Whether what was written under `written`, at journal version `at`, may be
-    /// delivered for source `ordinal`: that is the table the stream opened on,
-    /// it was written before the stream attached, or the name still holds that
-    /// table. A refusal stops the stream. Memory only.
-    pub(crate) fn admits_table(
+    /// Whether the name of source `ordinal` still holds the table the stream
+    /// opened on. Memory only.
+    pub(crate) fn holds(&self, db: &ShamirDb, db_name: &str, ordinal: usize) -> bool {
+        self.tables
+            .get(ordinal)
+            .is_some_and(|table| table.is_held(db, db_name))
+    }
+
+    /// What to do with a change of source `ordinal` written under `written`, at
+    /// journal version `at`. It is the stream's when the opened table wrote it.
+    /// The rights to any other table's rows are unknown, so only an
+    /// `unrestricted` subscriber gets those written before the stream attached,
+    /// or without an incarnation while the name still holds the opened table.
+    /// Memory only.
+    pub(crate) fn admits_change(
         &self,
         db: &ShamirDb,
         db_name: &str,
         ordinal: usize,
         written: Option<[u8; 16]>,
-        at: Option<u64>,
-    ) -> bool {
+        at: u64,
+        unrestricted: bool,
+    ) -> Admission {
         let Some(table) = self.tables.get(ordinal) else {
-            return true;
+            return Admission::Pass;
         };
-        let Some(opened) = table.incarnation else {
-            return true;
-        };
-        if written == Some(opened)
-            || at.is_some_and(|at| at <= table.history_through.load(Ordering::Acquire))
-        {
-            return true;
+        if written == table.incarnation {
+            return Admission::Deliver;
         }
-        let holds = table.is_held(db, db_name);
-        if !holds {
+        let held = table.is_held(db, db_name);
+        if unrestricted && (held || at <= table.history_through.load(Ordering::Acquire)) {
+            return Admission::Deliver;
+        }
+        if held {
             self.refused.store(true, Ordering::Release);
+            return Admission::End;
         }
-        holds
+        Admission::Pass
     }
 
     /// Whether a source table of `repo` (of any repository for `None`) has left

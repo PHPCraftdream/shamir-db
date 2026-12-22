@@ -20,6 +20,7 @@ const ALL: &[MetaKey] = &[
     MetaKey::Validators,
     MetaKey::RepoIdentity,
     MetaKey::ReplicationSources,
+    MetaKey::ReplicationTrust,
 ];
 
 #[test]

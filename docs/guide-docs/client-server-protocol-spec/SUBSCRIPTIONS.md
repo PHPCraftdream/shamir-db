@@ -46,11 +46,20 @@ A repository that is dropped and created again under the name is a drop: the
 reason is `unknown_table`. A renamed table or repository is not followed under
 its new name; subscribe to that name.
 
-When a source table is dropped or renamed, the changes it made before are
-delivered first, a journal resume (`from_version`) still replaying them
-included, and then the stream ends. Nothing of another table under the name is
-delivered. A dropped or renamed repository or database ends the stream at once:
-its journal is gone from that name, and changes not yet delivered are lost.
+When a source table is dropped or renamed, the server drains every source
+repository to the version it holds at that moment, and then the stream ends.
+What the table that left its name wrote and the stream has not yet delivered
+goes to a superuser only; any other subscriber is given nothing more of it. Such
+a table has no record to check a read right against (a dropped one has none, a
+renamed one is another registration under another name), an absent record reads
+as open, and the last one read may predate a revocation. The other sources of
+the stream are delivered as usual, under their own rights. A dropped or renamed
+repository or database ends the stream at once: its journal is gone from that
+name, and changes not yet delivered are lost.
+
+So a subscriber that is not a superuser cannot rely on receiving the last
+changes before a drop or a rename: after `unknown_table` its copy of that table
+is not known to be complete.
 
 A `Subscribe` declares the dictionary of every repository it uses; a missing or
 stale scope is refused. See the fence in
@@ -58,10 +67,17 @@ stale scope is refused. See the fence in
 
 A subscription follows the table its source named at activation, not the name.
 A journal resume (`from_version`) that starts before that table took the name
-from an earlier one replays the changes of the earlier table too. Set
-`incarnations` to tell them apart: every record and key change then names the
-16-byte incarnation of its table, and a consumer keeps the value it applied last
-and compares.
+from an earlier one reaches changes of the earlier table:
+
+- a superuser gets them. Set `incarnations` to tell them apart: every record and
+  key change then names the 16-byte incarnation of its table, and a consumer
+  keeps the value it applied last and compares.
+- any other subscriber gets `unknown_table` and `closed` at the first such
+  change (the event mask selects it; the filter is not consulted): the rights to
+  the earlier table's rows are unknown. The same happens at a change the journal
+  records no incarnation for, which is what journals written before
+  incarnations were recorded hold. Resynchronize with `initial: true` and no
+  `from_version`, or resume from a version after that change.
 
 ### 1.1. Volatility contract (normative)
 

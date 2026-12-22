@@ -55,7 +55,7 @@ pub(crate) trait JournalSource: Sync {
     }
 
     /// `Some` once the stream has to end: what `repo` holds through that version
-    /// is delivered first.
+    /// is delivered first. A source that ends answers for every repository.
     fn end_cut(&self, _repo: &str) -> impl Future<Output = Option<u64>> + Send {
         std::future::ready(None)
     }

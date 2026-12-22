@@ -83,6 +83,9 @@ pub enum MetaKey {
 
     /// The source incarnation each replica table follows.
     ReplicationSources,
+
+    /// The replica tables that follow their source table on trust.
+    ReplicationTrust,
 }
 
 impl MetaKey {
@@ -111,6 +114,7 @@ impl MetaKey {
             MetaKey::ReplicationBookmark => "_t.rbm",
             MetaKey::ReplicationReceipt => "_t.rrc",
             MetaKey::ReplicationSources => "_t.rsr",
+            MetaKey::ReplicationTrust => "_t.rtr",
         }
     }
 

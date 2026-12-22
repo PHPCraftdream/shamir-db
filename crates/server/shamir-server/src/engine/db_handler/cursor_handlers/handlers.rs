@@ -542,6 +542,7 @@ impl ShamirDbHandler {
         // existing linearization point. Safe fields only — no bearer token,
         // prefix, query literal or row data ever enters `CursorActivity`.
         .with_dictionary(dictionary)
+        .with_table(authorized_config.store_id, authorized_registration)
         .with_activity(CursorActivity {
             session_handle: session.activity_handle(),
             user_id: session.user_id,

@@ -26,7 +26,7 @@ use shamir_query_builder::batch::subscribe::SourceBuilder;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{repl_scope, replication_profile, subscription};
 use shamir_query_builder::doc;
-use shamir_query_builder::write::insert;
+use shamir_query_builder::write::Insert;
 use shamir_query_types::admin::types::repl_ops::{ReplDirection, ReplMode};
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
@@ -169,8 +169,18 @@ pub(super) async fn bridge_database() -> Arc<ShamirDb> {
 /// Insert one `_id`-keyed user row and return the row's 16-byte RecordId
 /// bytes — the storage key the snapshot and journal payloads carry for it.
 pub(super) async fn write_user(db: &Arc<ShamirDb>, key: &str) -> Vec<u8> {
+    write_row(db, "main", "users", key).await
+}
+
+/// [`write_user`] into any table of `app`.
+pub(super) async fn write_row(
+    db: &Arc<ShamirDb>,
+    repo_name: &str,
+    table: &str,
+    key: &str,
+) -> Vec<u8> {
     let database = db.get_db("app").expect("db exists");
-    let repo = database.get_repo("main").expect("repo exists");
+    let repo = database.get_repo(repo_name).expect("repo exists");
     let permit = repo.write_domain().admit().await.expect("write admission");
     let fence = repo
         .dictionary_incarnation_admitted(&permit)
@@ -183,7 +193,7 @@ pub(super) async fn write_user(db: &Arc<ShamirDb>, key: &str) -> Vec<u8> {
     let id = shamir_query_types::read::FieldId::new(id_key.id()).expect("nonzero id");
     dict.touch("_id", id).expect("dictionary touch");
     let scope = shamir_query_types::read::ScopeTable {
-        repo: "main".to_string(),
+        repo: repo_name.to_string(),
         incarnation: fence.incarnation.to_vec(),
     };
     // Resolving the cold table in `execute_as` below admits this same
@@ -193,8 +203,12 @@ pub(super) async fn write_user(db: &Arc<ShamirDb>, key: &str) -> Vec<u8> {
     let mut b = Batch::new();
     b.id(key.len() as u64);
     b.scopes([scope]);
-    b.try_insert("u", insert("users").row(doc! { "_id" => key }), &dict)
-        .expect("insert builder");
+    b.try_insert(
+        "u",
+        Insert::with_repo(repo_name, table).row(doc! { "_id" => key }),
+        &dict,
+    )
+    .expect("insert builder");
     let response = db
         .execute_as(Actor::System, "app", &b.build())
         .await

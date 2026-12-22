@@ -392,6 +392,14 @@ impl ShamirDbHandler {
             drop(state);
             return table_unavailable_response();
         }
+        // The cursor's table was dropped or renamed and another took the name:
+        // the same refusal as for a name that holds none.
+        if !cursor.is_on_table(authorized_config.store_id, &authorized_registration) {
+            self.remove_cursor_identity_locked(cursor_id.0, &cursor)
+                .await;
+            drop(state);
+            return table_unavailable_response();
+        }
 
         // S5c-X PR8b: a cursor created BEFORE its repo was quarantined must
         // fail closed on the next fetch — the quarantine is re-probed on
