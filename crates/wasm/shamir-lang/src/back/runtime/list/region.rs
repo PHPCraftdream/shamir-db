@@ -19,6 +19,12 @@ pub(super) const PAYLOAD: MemArg = MemArg {
     align: 3,
     memory_index: 0,
 };
+/// The written-length word of a `push` region header.
+pub(super) const USED: MemArg = MemArg {
+    offset: 0,
+    align: 2,
+    memory_index: 0,
+};
 /// The two words of a cell.
 const WORDS: [MemArg; 2] = [
     MemArg {

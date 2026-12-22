@@ -1,6 +1,6 @@
 use wasm_encoder::{BlockType, Function, Instruction, ValType};
 
-use super::region::{alloc_region, copy_cell, element, elements, finish_list, AUX};
+use super::super::region::{alloc_region, copy_cell, element, elements, finish_list, AUX};
 
 /// `(list) -> cell`: the elements in reverse order.
 pub(crate) fn emit_list_reverse(alloc_index: u32) -> Function {

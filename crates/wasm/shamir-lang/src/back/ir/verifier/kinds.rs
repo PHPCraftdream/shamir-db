@@ -289,6 +289,16 @@ fn check_inst_kinds(
             for (position, arg) in args.iter().enumerate() {
                 want(kind(*arg), ValueKind::I32, format!("operand {}", position))?;
             }
+            if let Some(lambda) = op.lambda() {
+                if lambda >= module.functions.len() as u32 {
+                    return Err(out_of_range(
+                        function_index,
+                        block_index,
+                        inst_id,
+                        format!("lambda index {}", lambda),
+                    ));
+                }
+            }
         }
         InstKind::CellStoreAux { cell, value } => {
             want(kind(*cell), ValueKind::I32, String::from("cell operand"))?;

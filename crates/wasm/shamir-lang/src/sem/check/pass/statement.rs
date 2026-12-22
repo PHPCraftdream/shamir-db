@@ -28,6 +28,10 @@ pub(in crate::sem::check) struct FunctionFrame {
     pub(in crate::sem::check) kind: Option<EntryKind>,
     /// Set once a control-flow diagnostic (T005) was reported in this body.
     pub(in crate::sem::check) flow_reported: bool,
+    /// Lambdas enclosing the expression being checked; their bodies are pure.
+    pub(in crate::sem::check) lambda_depth: u32,
+    /// Lambda parameters by slot; they are locals of the enclosing function.
+    pub(in crate::sem::check) lambda_locals: BTreeMap<u32, TypedLocal>,
 }
 
 /// Walks every function body and assembles the typed functions.
@@ -77,10 +81,14 @@ pub(in crate::sem::check) fn check_all_bodies(c: &mut Checker) -> Vec<TypedFunct
             in_entry: kind.is_some(),
             kind,
             flow_reported: false,
+            lambda_depth: 0,
+            lambda_locals: BTreeMap::new(),
         };
         let mut locals: Vec<TypedLocal> = Vec::new();
         let body = func.body;
         check_statement(c, &mut frame, body, 0, &mut locals);
+        locals.extend(std::mem::take(&mut frame.lambda_locals).into_values());
+        locals.sort_by_key(|local| local.slot);
         let span = func.span;
         let name = func.name.clone();
         if !c.types.is_null_type(frame.return_ty)
@@ -485,6 +493,7 @@ fn check_assign(
         | Some(ExprKind::Binary { .. })
         | Some(ExprKind::Conditional { .. })
         | Some(ExprKind::Call { .. })
+        | Some(ExprKind::Lambda { .. })
         | Some(ExprKind::Qualified { .. }) => {
             report(
                 c,

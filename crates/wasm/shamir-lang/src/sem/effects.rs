@@ -42,6 +42,10 @@ pub enum BuiltinId {
     Reverse,
     Sort,
     Keys,
+    Map,
+    Filter,
+    Fold,
+    SortBy,
 }
 
 /// Classification driving capability checks and effect recording.
@@ -56,7 +60,7 @@ pub enum BuiltinCategory {
 }
 
 /// Number of reserved builtin names; kept in sync with `BUILTIN_TABLE`.
-pub const BUILTIN_NAME_COUNT: usize = 39;
+pub const BUILTIN_NAME_COUNT: usize = 43;
 
 /// Private const-ordered (name, identity) table scanned linearly.
 const BUILTIN_TABLE: [(&str, BuiltinId); BUILTIN_NAME_COUNT] = [
@@ -99,6 +103,10 @@ const BUILTIN_TABLE: [(&str, BuiltinId); BUILTIN_NAME_COUNT] = [
     ("reverse", BuiltinId::Reverse),
     ("sort", BuiltinId::Sort),
     ("keys", BuiltinId::Keys),
+    ("map", BuiltinId::Map),
+    ("filter", BuiltinId::Filter),
+    ("fold", BuiltinId::Fold),
+    ("sort_by", BuiltinId::SortBy),
 ];
 
 /// The exact source name of one builtin.
@@ -143,6 +151,10 @@ pub fn builtin_name(id: BuiltinId) -> &'static str {
         BuiltinId::Reverse => "reverse",
         BuiltinId::Sort => "sort",
         BuiltinId::Keys => "keys",
+        BuiltinId::Map => "map",
+        BuiltinId::Filter => "filter",
+        BuiltinId::Fold => "fold",
+        BuiltinId::SortBy => "sort_by",
     }
 }
 
@@ -163,7 +175,11 @@ pub fn builtin_category(id: BuiltinId) -> BuiltinCategory {
         | BuiltinId::SetAt
         | BuiltinId::Reverse
         | BuiltinId::Sort
-        | BuiltinId::Keys => BuiltinCategory::Pure,
+        | BuiltinId::Keys
+        | BuiltinId::Map
+        | BuiltinId::Filter
+        | BuiltinId::Fold
+        | BuiltinId::SortBy => BuiltinCategory::Pure,
         BuiltinId::Accept
         | BuiltinId::Reject
         | BuiltinId::RejectPath

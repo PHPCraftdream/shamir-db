@@ -7,8 +7,9 @@ use crate::back::emit::core::module::{EmissionPlan, EmitError};
 use crate::back::emit::scalar::RAISE_MESSAGES;
 use crate::back::ir::GuestOp;
 use crate::back::runtime::{
-    emit_char_at, emit_char_len, emit_concat, emit_list_join, emit_list_reverse, emit_list_set,
-    emit_list_slice, emit_slice, emit_sort, emit_text_reverse, SortKey,
+    emit_char_at, emit_char_len, emit_concat, emit_filter, emit_fold, emit_list_join,
+    emit_list_push, emit_list_reverse, emit_list_set, emit_list_slice, emit_map, emit_slice,
+    emit_sort, emit_text_reverse, SortKey,
 };
 
 /// Kind-2 message of a result or an input above its cap.
@@ -34,6 +35,12 @@ pub(crate) fn emit_guest_ops(
     let range_len = RAISE_MESSAGES[2].len() as u32;
     let bound_len = RAISE_MESSAGES[3].len() as u32;
     let sort = |key| emit_sort(key, alloc, raise, limits.size_message, size_len);
+    // a lambda is a user function, at its IR index past the user base
+    let function_of = |lambda: u32| {
+        plan.users_base
+            .checked_add(lambda)
+            .ok_or(EmitError::Internal("function index overflow"))
+    };
     let mut helpers = Vec::with_capacity(plan.guest_ops.len());
     for &(op, _) in &plan.guest_ops {
         let type_index = match op.arity() {
@@ -66,6 +73,24 @@ pub(crate) fn emit_guest_ops(
             GuestOp::SortFloat => sort(SortKey::Float),
             // the byte-compare helper is the first equality helper
             GuestOp::SortText => sort(SortKey::Text(plan.eq_base)),
+            GuestOp::ListPush => emit_list_push(alloc),
+            GuestOp::Map {
+                lambda,
+                element,
+                result,
+            } => emit_map(alloc, function_of(lambda)?, element, result),
+            GuestOp::Filter { lambda, element } => {
+                emit_filter(alloc, function_of(lambda)?, element)
+            }
+            GuestOp::Fold {
+                lambda,
+                element,
+                acc,
+            } => emit_fold(alloc, function_of(lambda)?, element, acc),
+            GuestOp::SortBy { lambda, element } => sort(SortKey::Lambda {
+                lambda: function_of(lambda)?,
+                element,
+            }),
         };
         helpers.push((type_index, function));
     }

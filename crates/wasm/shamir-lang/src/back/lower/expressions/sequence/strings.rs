@@ -5,9 +5,9 @@ use crate::back::ir::{GuestOp, InstId, InstKind, IrError, ValueKind};
 use crate::front::ExprId;
 use crate::sem::TypeData;
 
-use super::super::ctx::LowerCtx;
-use super::super::expr::lower_expr;
-use super::super::stmt::{opens_blocks, reload, spill};
+use super::super::super::ctx::LowerCtx;
+use super::super::super::expr::lower_expr;
+use super::super::super::stmt::{opens_blocks, reload, spill};
 
 /// `left + right` over two already lowered operands of the current block, of
 /// the string, bytes or list type `data`.

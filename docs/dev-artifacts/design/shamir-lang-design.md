@@ -59,7 +59,9 @@ field_suffix       = ".", identifier ;
 index_suffix       = "[", expression, "]" ;
 argument_list      = expression, { ",", expression }, [ "," ] ;
 primary            = identifier | qualified_name | integer | float | string | bytes | boolean
-                   | "null" | "(", expression, ")" | list_literal | record_literal ;
+                   | "null" | "(", expression, ")" | list_literal | record_literal
+                   | lambda ;
+lambda             = ( "||" | "|", [ identifier, { ",", identifier } ], "|" ), expression ;
 qualified_name     = ( identifier | "null" ), "::", identifier ;
 boolean            = "true" | "false" ;
 list_literal       = "[", [ argument_list ], "]" ;
@@ -117,7 +119,7 @@ Assignment is a statement, not an expression. Parentheses group. Calls are only 
 
 Simple statements, including `return`, `break`, `continue`, `throw`, declarations, assignments, and expression statements, end in `;`. `if`/`else`, `while`, and `for` require blocks. `else` accepts only a block or another `if`; it cannot directly contain an unbraced statement. A block itself may be a statement. `for (i in start..end)` is a half-open integer range: evaluate `start`, then `end`, exactly once, left-to-right, before entering the loop. For `for (i in start..end)`, range variable `i` is immutable and the half-open loop performs zero iterations when `start >= end`. Range bounds have identical i32 or i64 type; the loop increments by one, and continue executes that increment. Before increment, if current equals end minus one, exit instead; this prevents signed overflow at the upper bound. A list continue advances to the next element; a while continue rechecks its condition. Break exits only the innermost loop. Every condition is bool; operands and conditions evaluate left-to-right, with short-circuit logical operators. `for (item in list)` evaluates the list once, takes a lexical immutable snapshot/view, iterates in index order, and binds a fresh immutable item in a per-iteration scope; nested shadowing is legal. Lists are fixed-size immutable values, so iteration cannot be invalidated.
 
-**Deliberately absent:** closures/function values, classes, modules/imports, generics, type inference for function signatures, dynamic types/`any`, exceptions/try-catch, `do` expressions, switch, mutation of record/list elements, comprehensions, macros, recursion, indirect calls, arbitrary pointer operations, implicit casts, and mutable aggregates. `throw` is terminal and does not unwind/catch; it raises a user-visible error.
+**Deliberately absent:** function values and closures (a lambda is not a value: section 2, "Lambdas"), classes, modules/imports, generics, type inference for function signatures, dynamic types/`any`, exceptions/try-catch, `do` expressions, switch, mutation of record/list elements, comprehensions, macros, recursion, indirect calls, arbitrary pointer operations, implicit casts, and mutable aggregates. `throw` is terminal and does not unwind/catch; it raises a user-visible error.
 
 ## 2. Type system, flow analysis, and numeric semantics
 
@@ -182,7 +184,26 @@ Lists stay immutable: every operation returns a new list and leaves its argument
 
 The `T` of `v` follows the usual assignment rules (`i64` into `[i64?]`, `null` into an optional list). An empty list literal takes its type from the expected result or from the other operand on its left (`[] + a` needs an annotation, `a + []` does not).
 
-These run in the guest without a host import. The work is linear in the elements copied (`sort`: `O(n log n)`), paid in fuel by loops. List lengths have no cap of their own: allocation stops at the guest memory ceiling, where the call fails with the allocation trap, a compute error. A loop that rebuilds a list keeps every earlier version, so `a = push(a, v)` over `n` elements allocates `O(n^2)` cells.
+These run in the guest without a host import. The work is linear in the elements copied (`sort`: `O(n log n)`), paid in fuel by loops. List lengths have no cap of their own: allocation stops at the guest memory ceiling, where the call fails with the allocation trap, a compute error.
+
+`push` gives its result spare capacity (twice the length, at least 4) and keeps, in front of the region, the number of elements written into it. Appending to the longest list over a region with room writes in place and allocates only the list cell; appending to any shorter one, or to a full region, copies. A write only ever lands in a slot that no existing list reaches, so every version keeps its value, and a loop `a = push(a, v)` allocates `O(n)` cells in all (at most about 100 bytes an element, against about `8n^2` bytes when every push copied). Other operations, `a + [v]` among them, always copy.
+
+### Lambdas
+
+`|a, b| expression` is allowed only as a direct argument of the four builtins below; anywhere else, parentheses included, it is `T001`. It is not a value: it cannot be bound, returned, stored or passed on. Parameters have no annotations; they take their types from the builtin. The body extends as far as an expression can, and `||` or `| |` is the empty parameter list, which no builtin accepts (`T004`). In operator position `||` stays logical or; a single `|` is not an operator.
+
+| Call | Lambda | Result |
+|---|---|---|
+| `map(a, |x| y)` | `T -> U` | `[U]`; `U` is taken from the expected list type if there is one, and cannot be `null` or opaque |
+| `filter(a, |x| c)` | `T -> bool` | `[T]`, the elements for which `c` holds |
+| `fold(a, init, |acc, x| y)` | `(A, T) -> A` | `A`: the expected result type if `init` fits it (so `null` can start a `T?`), else the type of `init` |
+| `sort_by(a, |x, y| c)` | `(T, T) -> i32` | `[T]`; `c < 0` puts `x` before `y`. Stable; at most 100,000 elements, as `sort` |
+
+**Captures.** A body reads the bindings of the enclosing function and of enclosing lambdas. A captured binding never changes: reading a `let` that any statement of the function assigns again is `T001`. Nothing is mutated through a capture.
+
+**Purity.** A body may not call a database, batch, stored-call or validator builtin, nor a function with such effects (`T007`). Pure functions, funclib builtins and other combinators are fine. Lambdas nest at most 8 deep (`B001`).
+
+**Code.** A lambda is compiled to a function of its own, `(captures, parameters...) -> result`, and called directly by a generated helper that loops over the list; there is no function value, table or `call_indirect`. The captured values are copied once per call into one block of cells (an aggregate capture copies the 16-byte cell, not the data). `map` and `filter` allocate their result once; `sort_by` is the merge sort of `sort` with the lambda as its comparison. A comparison that is not a consistent order yields a fixed but unspecified permutation. Each lambda and its helper count against the 384 defined functions and the code budget (`B001`). Every element costs fuel. In a recursive function a lambda counts against the recursion depth of 128.
 
 ### Definite initialization, returns, scope, and mutation
 

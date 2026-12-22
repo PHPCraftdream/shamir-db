@@ -68,6 +68,7 @@ pub(in crate::sem::check) fn check_expression(
         ExprKind::Qualified { folder, name } => {
             builtins::reject_scalar_value(c, &folder, &name, span)
         }
+        ExprKind::Lambda { .. } => builtins::reject_lambda(c, span),
         ExprKind::Field { target, name } => {
             let target_span = expr_span(c, target);
             let t = check_expression(c, frame, None, target, next);
@@ -142,6 +143,8 @@ pub(in crate::sem::check) fn check_constant_expression(
         in_entry: false,
         kind: None,
         flow_reported: false,
+        lambda_depth: 0,
+        lambda_locals: BTreeMap::new(),
     };
     check_expression(c, &mut frame, expected, id, 0)
 }
@@ -479,6 +482,7 @@ fn check_unary(
                     | ExprKind::Call { .. }
                     | ExprKind::Field { .. }
                     | ExprKind::Index { .. }
+                    | ExprKind::Lambda { .. }
                     | ExprKind::Qualified { .. } => None,
                 },
                 None => None,

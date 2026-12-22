@@ -9,7 +9,7 @@ use super::super::ctx::LowerCtx;
 use super::super::expr::{load_element, lower_expr};
 use super::super::stmt::{reload, spill};
 use super::super::types::{is_scalar, node_for, to_slot};
-use super::list::build_list;
+use super::sequence::build_list;
 
 pub(in crate::back::lower) fn lower_scalar_call(
     ctx: &mut LowerCtx,

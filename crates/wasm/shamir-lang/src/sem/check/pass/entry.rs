@@ -6,7 +6,7 @@ use crate::front::{
     self, EntryKind, ExprId, FunctionId, PrimitiveType, TypeFieldId, TypeId as AstTypeId, TypeKind,
 };
 use crate::sem::effects::{builtin_by_name, Capability, EffectSet};
-use crate::sem::tables::{CheckedCall, ReferenceMarker, TypedModule};
+use crate::sem::tables::{CheckedCall, LambdaInfo, ReferenceMarker, TypedModule};
 use crate::sem::types::{TypeData, TypeId, TypeInterner};
 
 use super::{calls, declarations, resolve, statement};
@@ -63,6 +63,10 @@ pub(in crate::sem::check) struct Checker<'a> {
     pub(in crate::sem::check) own_effects: Vec<EffectSet>,
     pub(in crate::sem::check) by_name: BTreeMap<String, FunctionId>,
     pub(in crate::sem::check) edges: Vec<CallEdge>,
+    /// Lambda bindings by lambda expression id, filled by resolution.
+    pub(in crate::sem::check) lambdas: Vec<Option<LambdaInfo>>,
+    /// User-function calls made from inside a lambda, which must be pure.
+    pub(in crate::sem::check) lambda_calls: Vec<(FunctionId, ExprId)>,
     pub(in crate::sem::check) checked_calls: Vec<Option<CheckedCall>>,
     pub(in crate::sem::check) reference_markers: Vec<Option<ReferenceMarker>>,
     pub(in crate::sem::check) reference_sinks: Vec<Vec<ReferenceMarker>>,
@@ -200,6 +204,8 @@ pub(crate) fn check_scoped_with_catalog(
         own_effects: Vec::new(),
         by_name: BTreeMap::new(),
         edges: Vec::new(),
+        lambdas: vec![None; module.expressions.len()],
+        lambda_calls: Vec::new(),
         checked_calls: vec![None; module.expressions.len()],
         reference_markers: vec![None; module.expressions.len()],
         reference_sinks: vec![Vec::new(); module.expressions.len()],
@@ -229,6 +235,7 @@ pub(crate) fn check_scoped_with_catalog(
             typed.effects = *effects;
         }
     }
+    check_lambda_calls(&mut checker, &transitive);
     let entry_index = checker.entry_kinds.iter().position(|kind| kind.is_some());
     let recursive = checker.recursive.clone();
     let Some(entry_index) = entry_index else {
@@ -264,6 +271,7 @@ pub(crate) fn check_scoped_with_catalog(
         diags,
         resolved,
         calls,
+        lambdas,
         checked_calls,
         reference_markers,
         reference_sinks,
@@ -281,6 +289,7 @@ pub(crate) fn check_scoped_with_catalog(
         expr_types,
         resolved,
         calls,
+        lambdas,
         checked_calls,
         reference_markers,
         reference_sinks,
@@ -299,6 +308,23 @@ pub(crate) fn check_scoped_with_catalog(
         Ok(typed)
     } else {
         Err(diags)
+    }
+}
+
+/// A lambda is pure: a function it calls must have no effects (`T007`).
+fn check_lambda_calls(c: &mut Checker, effects: &[EffectSet]) {
+    for (callee, site) in std::mem::take(&mut c.lambda_calls) {
+        let effect = effects.get(callee.0 as usize).copied().unwrap_or_default();
+        if effect.validator_ctors() || effect.stage2() {
+            let name = c
+                .module
+                .function(callee)
+                .map(|func| func.name.clone())
+                .unwrap_or_default();
+            let span = expr_span(c, site);
+            let message = format!("a lambda may not call {name}, which has effects");
+            report(c, "T007", message, span);
+        }
     }
 }
 

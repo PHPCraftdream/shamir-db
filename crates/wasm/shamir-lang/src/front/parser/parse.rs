@@ -604,6 +604,7 @@ fn operator_name(value: Operator) -> &'static str {
         Operator::GreaterEqual => ">=",
         Operator::AndAnd => "&&",
         Operator::OrOr => "||",
+        Operator::Pipe => "|",
         Operator::Range => "..",
         Operator::Arrow => "->",
     }

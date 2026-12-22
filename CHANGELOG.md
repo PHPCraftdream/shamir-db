@@ -16,6 +16,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Lambdas in the `shamir` language (breaking)
+- `map`, `filter`, `fold` and `sort_by` are reserved builtin names: a source
+  that declares one no longer compiles (`N002`).
+- New: these four take a lambda, `|x| ...`, which reads immutable outer
+  bindings and calls no database or validator builtin. See
+  [the functions guide](docs/guide-docs/guide/05-functions.md).
+- `push` in a loop no longer copies the list each time; a list built this way
+  takes memory in proportion to its length.
+
 ### Lists in the `shamir` language (breaking)
 - `push`, `set_at`, `reverse`, `sort` and `keys` are reserved builtin names: a
   source that declares one no longer compiles (`N002`).
