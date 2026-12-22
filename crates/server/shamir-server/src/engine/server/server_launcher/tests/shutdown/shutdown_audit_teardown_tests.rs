@@ -62,7 +62,6 @@ use shamir_connect::server::audit_chain::{
 };
 use shamir_connect::server::lockout::InMemoryLockoutStore;
 use shamir_connect::server::rate_limit::InMemoryRateLimiter;
-use shamir_connect::server::resume::InMemoryConsumedCounters;
 use shamir_connect::server::rotation::ServerIdentityState;
 use shamir_connect::server::session::SessionStore;
 use shamir_db::ShutdownReport;
@@ -373,7 +372,6 @@ async fn run_scheduler_tick_never_returns() {
 
     let scheduler = Scheduler::spawn(
         SchedulerInputs {
-            counters: Arc::new(InMemoryConsumedCounters::new()),
             lockout: Arc::new(InMemoryLockoutStore::new()),
             rate_limit: Arc::new(InMemoryRateLimiter::new(0)),
             session_store: Arc::new(SessionStore::new()),
@@ -384,7 +382,6 @@ async fn run_scheduler_tick_never_returns() {
             identity: Arc::new(ServerIdentityState::fresh()),
         },
         SchedulerConfig {
-            counter_gc_period: Duration::from_secs(3600),
             lockout_gc_period: Duration::from_secs(3600),
             rate_limit_gc_period: Duration::from_secs(3600),
             session_gc_period: Duration::from_secs(3600),

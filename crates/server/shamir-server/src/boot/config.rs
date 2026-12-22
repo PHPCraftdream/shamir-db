@@ -250,6 +250,29 @@ pub struct SecurityConfig {
     /// with a typed "not configured" error.
     #[serde(default)]
     pub export_root: Option<PathBuf>,
+    /// Optional session-authenticated HTTPS REST listener. Disabled by
+    /// default; TLS is mandatory (the listener always serves the shared
+    /// `tls` material over TLS 1.3 with no plaintext mode and no login route).
+    #[serde(default)]
+    pub rest_listener: Option<RestListenerConfig>,
+}
+
+/// Optional session-authenticated HTTPS REST listener. Disabled by
+/// default; TLS is mandatory (the listener always serves the shared
+/// `tls` material over TLS 1.3 with no plaintext mode and no login route).
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RestListenerConfig {
+    /// Whether the REST listener is started. Default `false`.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Bind socket address (`host:port`); required when `enabled`.
+    #[serde(default)]
+    pub addr: String,
+    /// Canonical lowercase external authority (`host[:port]`) bound into
+    /// the REST session audience `rest:<authority>`; required when `enabled`.
+    #[serde(default)]
+    pub authority: String,
 }
 
 impl Default for SecurityConfig {
@@ -262,6 +285,7 @@ impl Default for SecurityConfig {
             auth_init_rate_per_second: default_auth_init_rate_per_second(),
             enable_experimental_migration_api: false,
             export_root: None,
+            rest_listener: None,
         }
     }
 }
@@ -607,6 +631,10 @@ impl Config {
             }
         }
 
+        if let Some(rest) = &self.security.rest_listener {
+            validate_rest_listener(rest)?;
+        }
+
         Ok(())
     }
 }
@@ -688,6 +716,32 @@ fn validate_listener(idx: usize, l: &ListenerConfig) -> Result<(), ConfigError> 
             l.browser_origin_allowlist.iter().cloned(),
         )
         .map_err(ConfigError::Validation)?;
+    }
+    Ok(())
+}
+
+/// Validate the optional REST listener section. A disabled section
+/// imposes nothing.
+fn validate_rest_listener(rest: &RestListenerConfig) -> Result<(), ConfigError> {
+    if !rest.enabled {
+        return Ok(());
+    }
+    if rest.addr.trim().is_empty() {
+        return Err(ConfigError::Validation(
+            "security.rest_listener.enabled requires a non-empty `addr`".into(),
+        ));
+    }
+    if let Err(e) = rest.addr.parse::<SocketAddr>() {
+        return Err(ConfigError::Validation(format!(
+            "security.rest_listener.addr `{}` is not a valid socket address: {e}",
+            rest.addr
+        )));
+    }
+    if shamir_transport_http::RestServerConfig::new(rest.authority.clone()).is_err() {
+        return Err(ConfigError::Validation(
+            "security.rest_listener.authority must be a canonical lowercase authority (no uppercase, no scheme or path)"
+                .into(),
+        ));
     }
     Ok(())
 }

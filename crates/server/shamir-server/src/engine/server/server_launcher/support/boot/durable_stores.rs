@@ -8,7 +8,6 @@ use zeroize::Zeroizing;
 
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::server::audit_chain::{AuditAppender, AuditChain};
-use shamir_connect::server::durable_counters::FjallConsumedCounters;
 use shamir_sync::format_stamp::{
     check_data_dir, inspect, EpochPolicy, IgnoreSet, StampError as FsStampError, StampMode,
     StampOutcome, StampState, CURRENT_FORMAT_EPOCH,
@@ -34,7 +33,6 @@ pub(super) struct DurableStores {
     pub(super) meta: Arc<ServerMetaStore>,
     pub(super) backup: Option<(ResolvedSchedule, String)>,
     pub(super) user_dir: Arc<FjallUserDirectory>,
-    pub(super) counters: Arc<FjallConsumedCounters>,
     pub(super) audit_appender: Arc<FjallAuditAppender>,
     pub(super) audit_chain: Arc<AuditChain>,
     pub(super) kdf_for_bootstrap: KdfParams,
@@ -126,10 +124,9 @@ pub(super) async fn open(
         FjallUserDirectory::open(config.data_dir.join("users"))
             .map_err(|e| BootError::UserDirectory(e.to_string()))?,
     );
-    let counters = Arc::new(
-        FjallConsumedCounters::open(config.data_dir.join("counters"))
-            .map_err(|e| BootError::Counters(e.to_string()))?,
-    );
+
+    // Obsolete `counters/` directories from older data dirs are ignored
+    // (never opened, never deleted).
 
     let audit_max_bytes = if config.audit.max_file_size_mb == 0 {
         None
@@ -307,7 +304,6 @@ pub(super) async fn open(
         meta,
         backup,
         user_dir,
-        counters,
         audit_appender,
         audit_chain,
         kdf_for_bootstrap,

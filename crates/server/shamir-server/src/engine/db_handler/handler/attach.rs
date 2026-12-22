@@ -48,6 +48,16 @@ impl ShamirDbHandler {
         self
     }
 
+    /// Share the process-local session family store with the connection
+    /// layer. Called once from the server boot path.
+    pub fn with_session_family_store(
+        mut self,
+        store: Arc<shamir_connect::server::family::store::SessionFamilyStore>,
+    ) -> Self {
+        self.family_store = Some(store);
+        self
+    }
+
     /// Attach operator boot metadata (launch instant, observed format
     /// epoch, stamp outcome, replication node id). Called once from the
     /// server boot path; `pub(crate)` so only the launcher can attach it.

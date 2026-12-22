@@ -25,7 +25,7 @@ pub(crate) use boot::maintenance_lock;
 pub(crate) use boot::transactions_config;
 pub use boot::{
     access_tree, backup_online, bootstrap, config, logical_dump, logical_import, observability,
-    restore, runtime, scheduler, service, version,
+    quarantine_release, restore, runtime, scheduler, service, version,
 };
 pub use connection::conn_limiter;
 pub use durability::{backup, tx_registry};

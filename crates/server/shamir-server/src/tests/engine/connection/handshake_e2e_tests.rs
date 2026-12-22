@@ -13,10 +13,12 @@ use tempfile::TempDir;
 
 use futures_util::{SinkExt, StreamExt};
 use shamir_connect::client::handshake::{ClientHandshake, HandshakeBuilder, ServerChallengeV2};
+use shamir_connect::common::credential::HolderVerifier;
 use shamir_connect::common::crypto::Ed25519Keypair;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::scram::DerivedKeys;
 use shamir_connect::common::time::UnixNanos;
+use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 use shamir_connect::server::argon2_semaphore::Argon2Semaphore;
@@ -26,9 +28,10 @@ use shamir_connect::server::audit_chain::{
 use shamir_connect::server::config::ServerSecrets;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::{HandlerFuture, RequestHandler};
+use shamir_connect::server::family::snapshot::NewFamily;
+use shamir_connect::server::family::store::SessionFamilyStore;
 use shamir_connect::server::lockout::InMemoryLockoutStore;
 use shamir_connect::server::rate_limit::InMemoryRateLimiter;
-use shamir_connect::server::resume::{InMemoryConsumedCounters, ResumeConfig};
 use shamir_connect::server::rotation::ServerIdentityState;
 use shamir_connect::server::session::{Session, SessionStore};
 use shamir_connect::server::user_record::UserRecord;
@@ -131,6 +134,7 @@ fn handshake_ctx_with_users(
         }
     }
     let appender = Arc::new(NoopAppender) as Arc<dyn AuditAppender>;
+    let family_store = Arc::new(SessionFamilyStore::new());
 
     crate::connection::ConnectionContext::new(
         Arc::new(identity),
@@ -142,8 +146,13 @@ fn handshake_ctx_with_users(
         Arc::new(InMemoryRateLimiter::new(0)),
         Arc::new(Argon2Semaphore::with_capacity(4)),
         Arc::new(AuditChainWriter::new(chain, appender)),
-        Arc::new(ResumeConfig::new([0x44u8; 32], None, false, false)),
-        Arc::new(InMemoryConsumedCounters::new()),
+        crate::connection::SessionSettings {
+            family_store,
+            audience: "shamir-db".to_owned(),
+            canonical_authority: "127.0.0.1:0".to_owned(),
+            origin: None,
+            listener_profile: "tcp".to_owned(),
+        },
         Arc::new(NoopHandler),
         BindingMode::TlsExporter,
         TransportKind::Tcp,
@@ -615,7 +624,39 @@ async fn rv_server_fe6b4c98_stalled_request_writer_is_aborted_before_shutdown_re
         entered: Some(entered_tx),
         _drop_flag: DropFlag(Arc::clone(&dropped)),
     };
-    let _conn = tasks.spawn(request_loop(ctx, DeadReader, writer, [7u8; 32]));
+    // Open a family on the context's process-local store so the request
+    // loop has a handle + connection nonce to bind.
+    let now = UnixNanos::try_now().expect("test clock").as_u64();
+    let opened = ctx
+        .session
+        .family_store
+        .open_family(
+            NewFamily {
+                user_id: [7u8; 16],
+                credential_id: "test-credential".to_owned(),
+                credential_epoch: 0,
+                audience: "shamir-db".to_owned(),
+                origin: None,
+                binding: SessionBindingProfile::new(
+                    "tcp".to_owned(),
+                    TransportKind::Tcp,
+                    BindingMode::TlsExporter,
+                    [0u8; 32],
+                ),
+                holder: HolderVerifier::Ed25519(
+                    shamir_connect::common::credential::UserPublicKey::from_bytes([7u8; 32]),
+                ),
+            },
+            now,
+        )
+        .expect("open fixture session family");
+    let conn_session = crate::connection::ConnectionSession::new(opened.handle, [7u8; 32]);
+    let _conn = tasks.spawn(request_loop(
+        ctx,
+        DeadReader,
+        writer,
+        Arc::new(conn_session),
+    ));
 
     drain_token.cancel();
     tokio::time::timeout(Duration::from_secs(5), entered_rx)

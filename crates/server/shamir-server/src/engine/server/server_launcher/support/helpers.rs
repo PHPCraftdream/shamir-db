@@ -18,7 +18,6 @@ use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::argon2_semaphore::Argon2Semaphore;
 use shamir_connect::server::audit_chain::AuditChainWriter;
 use shamir_connect::server::config::ServerSecrets;
-use shamir_connect::server::resume::{InMemoryConsumedCounters, ResumeConfig};
 use shamir_connect::server::session::SessionStore;
 
 use shamir_transport_ws::browser::BrowserOriginPolicy;
@@ -165,7 +164,7 @@ pub(super) fn build_ctx(
     rate_limit: Arc<dyn shamir_connect::server::rate_limit::RateLimiter>,
     argon2_sem: &Arc<Argon2Semaphore>,
     audit_writer: &Arc<AuditChainWriter>,
-    resume_config: &Arc<ResumeConfig>,
+    session: crate::connection::SessionSettings,
     handler: &Arc<dyn shamir_connect::server::dispatch::RequestHandler>,
     binding_mode: BindingMode,
     transport_kind: TransportKind,
@@ -193,8 +192,7 @@ pub(super) fn build_ctx(
         rate_limit,
         argon2_sem.clone(),
         audit_writer.clone(),
-        resume_config.clone(),
-        Arc::new(InMemoryConsumedCounters::new()),
+        session,
         handler.clone(),
         binding_mode,
         transport_kind,

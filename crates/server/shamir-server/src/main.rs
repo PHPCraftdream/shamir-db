@@ -316,6 +316,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
     let offline = match cli.command {
         Some(
             Subcmd::Restore { .. }
+            | Subcmd::ReleaseQuarantine { .. }
             | Subcmd::Backup { .. }
             | Subcmd::LogicalExport(_)
             | Subcmd::LogicalImport(_)
@@ -457,6 +458,22 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
                     pre.display()
                 );
             }
+            return Ok((0, false));
+        }
+        Some(Subcmd::ReleaseQuarantine { user, actor }) => {
+            let report = shamir_server::quarantine_release::run(
+                &config.data_dir,
+                &shamir_server::quarantine_release::QuarantineReleaseArgs { user, actor },
+            )?;
+            println!(
+                "quarantine release ok: {} → {}",
+                report.user,
+                if report.released {
+                    "credentials released"
+                } else {
+                    "already released"
+                }
+            );
             return Ok((0, false));
         }
         Some(Subcmd::AccessTree {

@@ -105,6 +105,8 @@ use super::super::config::{
 };
 use super::super::cursor_handlers::error_response;
 use super::super::cursor_support::{authorize_cursor_read, resolve_repo};
+use super::super::handlers::guards::auth_key_challenges::AuthKeyEnrollmentChallenges;
+use super::super::handlers::guards::key_admin_dispatch;
 use super::super::operator_state::table_unavailable_response;
 use super::super::repo_audit::CancelRefusalAudit;
 use super::OperatorBootContext;
@@ -225,6 +227,10 @@ pub struct ShamirDbHandler {
     /// restructuring `dispatch_request_view`'s signature or the
     /// `RequestHandler` trait.
     pub(in crate::engine::db_handler) session_store: Option<Arc<SessionStore>>,
+    /// Process-local session family store, shared with the connection layer.
+    /// `None` for handlers built outside the server boot path (unit tests).
+    pub(in crate::engine::db_handler) family_store:
+        Option<Arc<shamir_connect::server::family::store::SessionFamilyStore>>,
     /// R4b-1 — in-flight request table backing the activity view's
     /// `Requests` rows and the `shamir_active_requests` gauge. Shared
     /// across all clones of the handler (`Arc`). One checked id mint
@@ -267,6 +273,9 @@ pub struct ShamirDbHandler {
     /// admission audit has enrolled every mutation source in the shared
     /// gate. Shared across all clones of the handler (`Arc`).
     pub(in crate::engine::db_handler) online_export: Option<Arc<OnlineExport>>,
+    /// AUTH-KEY-IMPL — server-local single-use enrollment challenges for
+    /// key administration. Shared across all clones of the handler (`Arc`).
+    pub(in crate::engine::db_handler) auth_key_challenges: Arc<AuthKeyEnrollmentChallenges>,
     /// Operator boot metadata captured by `ServerLauncher` and attached
     /// via [`Self::with_operator_boot`]. `None` for handlers built
     /// outside the server boot path (unit tests).
@@ -343,6 +352,7 @@ impl ShamirDbHandler {
             cursor_limits: CursorLimitsCap::DEFAULT,
             next_cursor_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             session_store: None,
+            family_store: None,
             activity_requests: Arc::new(ActivityRequests::new()),
             cancel_counters: Arc::new(CancelCounters::new()),
             next_request_exec_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
@@ -353,6 +363,7 @@ impl ShamirDbHandler {
             owned_mutation_tasks: Arc::new(MutationTasks::new()),
             online_export: None,
             operator_boot: None,
+            auth_key_challenges: Arc::new(AuthKeyEnrollmentChallenges::new()),
             #[cfg(test)]
             shape_reset_pause: None,
             #[cfg(test)]
@@ -385,6 +396,7 @@ impl ShamirDbHandler {
             cursor_limits: CursorLimitsCap::DEFAULT,
             next_cursor_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             session_store: None,
+            family_store: None,
             activity_requests: Arc::new(ActivityRequests::new()),
             cancel_counters: Arc::new(CancelCounters::new()),
             next_request_exec_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
@@ -395,6 +407,7 @@ impl ShamirDbHandler {
             owned_mutation_tasks: Arc::new(MutationTasks::new()),
             online_export: None,
             operator_boot: None,
+            auth_key_challenges: Arc::new(AuthKeyEnrollmentChallenges::new()),
             #[cfg(test)]
             shape_reset_pause: None,
             #[cfg(test)]
@@ -658,7 +671,8 @@ impl ShamirDbHandler {
             }
             DbRequest::SetSuperuser { user, on, hmac } => {
                 let _maintenance = self.maintenance_admission().await;
-                set_superuser(
+                let user_clone = user.clone();
+                let response = set_superuser(
                     self.admin.as_ref(),
                     session,
                     user,
@@ -666,11 +680,15 @@ impl ShamirDbHandler {
                     hmac,
                     top_level_canonical,
                 )
-                .await
+                .await;
+                // The epoch changed: end the target's live sessions.
+                key_admin_dispatch::end_sessions_if_epoch_changed(self, &user_clone, &response);
+                response
             }
             DbRequest::SetReplicator { user, on, hmac } => {
                 let _maintenance = self.maintenance_admission().await;
-                set_replicator(
+                let user_clone = user.clone();
+                let response = set_replicator(
                     self.admin.as_ref(),
                     session,
                     user,
@@ -678,7 +696,10 @@ impl ShamirDbHandler {
                     hmac,
                     top_level_canonical,
                 )
-                .await
+                .await;
+                // The epoch changed: end the target's live sessions.
+                key_admin_dispatch::end_sessions_if_epoch_changed(self, &user_clone, &response);
+                response
             }
             // --- Phase B: interactive (multi-call) transactions ---
             DbRequest::TxBegin {
@@ -747,15 +768,14 @@ impl ShamirDbHandler {
                 )
                 .await
             }
-            // AUTH-KEY-IMPL: placeholder only — lane 5 replaces this with the
-            // real auth-key administration behaviour.
-            DbRequest::ListAuthKeys { .. }
+            // AUTH-KEY-IMPL — key administration (enrolled, like the other
+            // identity mutations).
+            request @ (DbRequest::ListAuthKeys { .. }
             | DbRequest::BeginAuthKeyEnrollment { .. }
             | DbRequest::AddAuthKey { .. }
-            | DbRequest::RevokeAuthKey { .. } => crate::db_handler::db_error_response(
-                "not_supported",
-                "auth key administration is not implemented",
-            ),
+            | DbRequest::RevokeAuthKey { .. }) => {
+                key_admin_dispatch::dispatch_key_admin(self, session, request).await
+            }
             // --- FG-5b: server-side result cursors ---
             // See `crate::cursor_registry` and `db_handler::cursor_handlers`
             // for the registry + snapshot-pinning + keyset-pagination

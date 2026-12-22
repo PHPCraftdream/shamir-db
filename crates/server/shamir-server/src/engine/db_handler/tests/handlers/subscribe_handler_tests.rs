@@ -43,6 +43,7 @@ fn activation_request<'a>(
         db_name: "test_db",
         batch,
         actor: Actor::System,
+        liveness: None,
     }
 }
 

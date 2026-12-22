@@ -212,6 +212,7 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
             db_name: "test_db",
             batch: &batch,
             actor: Actor::System,
+            liveness: None,
         },
         &mut response,
     )

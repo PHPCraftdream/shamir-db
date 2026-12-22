@@ -2,6 +2,7 @@
 
 pub(crate) mod maintenance_lock;
 
+pub mod quarantine_release;
 pub mod service;
 pub(crate) mod transactions_config;
 pub use shamir_sync::version;

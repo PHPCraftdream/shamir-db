@@ -3931,6 +3931,7 @@ dependencies = [
  "shamir-server-security",
  "shamir-sync",
  "shamir-test-diag",
+ "shamir-transport-http",
  "shamir-transport-ipc",
  "shamir-transport-tcp",
  "shamir-transport-ws",

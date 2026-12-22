@@ -156,7 +156,9 @@ pub enum Subcmd {
     /// sibling (preserved, not deleted — the explicit rollback path)
     /// before the restored snapshot takes its place. Finally invalidates
     /// every outstanding resumption ticket in the restored user directory
-    /// so no session issued before the restore point can resume.
+    /// so no session issued before the restore point can resume, and
+    /// quarantines every restored credential until `release-quarantine`
+    /// is run for each account.
     Restore {
         /// Snapshot directory to restore from (e.g. `<to>/YYYYMMDD_HHMMSS`
         /// from a prior `backup --to`).
@@ -169,6 +171,18 @@ pub enum Subcmd {
         /// running WILL corrupt the live database.
         #[arg(long)]
         force: bool,
+    },
+
+    /// Release the post-restore credential quarantine for one account (offline;
+    /// the server for this `data_dir` must be stopped). The release is audited
+    /// in the user directory (`ReleaseQuarantine`, actor = `--actor`).
+    ReleaseQuarantine {
+        /// Account whose restored credentials become usable again.
+        #[arg(long, value_name = "NAME")]
+        user: String,
+        /// Audit actor recorded with the release.
+        #[arg(long, value_name = "NAME", default_value = "operator")]
+        actor: String,
     },
 
     /// Render the Shomer access-control tree (resources + functions +

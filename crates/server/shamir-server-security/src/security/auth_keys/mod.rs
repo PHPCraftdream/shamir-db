@@ -3,6 +3,7 @@
 pub mod audit;
 pub mod policy;
 pub mod record;
+pub mod recovery;
 
 pub use audit::{AuthKeyAuditAction, AuthKeyAuditRecord};
 pub use policy::{
@@ -13,6 +14,7 @@ pub use record::{
     AuthKeyRevocationOutcome, ED25519_PUBLIC_KEY_BYTES, MAX_ACTIVE_AUTH_KEYS_PER_USER,
     MAX_AUTH_KEY_KID_BYTES, MAX_AUTH_KEY_LABEL_BYTES,
 };
+pub use recovery::{release_restored_quarantine, QuarantineReleaseError};
 
 #[cfg(test)]
 mod tests;

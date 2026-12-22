@@ -133,6 +133,7 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
             db_name,
             batch: &batch,
             actor: Actor::System,
+            liveness: None,
         },
         &mut response,
     )
