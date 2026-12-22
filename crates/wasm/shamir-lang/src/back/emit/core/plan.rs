@@ -103,6 +103,11 @@ pub(crate) struct EmissionPlan {
     pub filter_value_index: Option<u32>,
     pub query_slot_index: Option<u32>,
     pub batch_id_index: Option<u32>,
+    /// String helpers (`None` when the operation is unused).
+    pub concat_index: Option<u32>,
+    pub char_len_index: Option<u32>,
+    pub slice_index: Option<u32>,
+    pub char_at_index: Option<u32>,
     /// Static message/key addresses the builder helpers raise or look up
     /// (0 when the module has no builder instructions).
     pub msg_alias: u32,

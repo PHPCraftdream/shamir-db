@@ -98,18 +98,18 @@ pub(in crate::sem::check) fn check_expression(
             let i32_ty = primitive_type(c, "i32");
             let it = check_expression(c, frame, Some(i32_ty), index, next);
             if !c.types.is_error(it) && it != i32_ty {
-                report(c, "T001", "list index must be i32".to_string(), index_span);
+                report(c, "T001", "index must be i32".to_string(), index_span);
                 return error_type(c);
             }
             if c.types.is_error(t) {
                 error_type(c)
-            } else if let Some(TypeData::List(elem)) = c.types.data(t) {
+            } else if let Some(elem) = builtins::element_type(c, t) {
                 elem
             } else {
                 report(
                     c,
                     "T003",
-                    "list indexing requires a list".to_string(),
+                    "indexing requires a list or a string".to_string(),
                     target_span,
                 );
                 error_type(c)
@@ -590,6 +590,9 @@ fn check_arithmetic(
     let rt = check_expression(c, frame, Some(lt), right, depth);
     if c.types.is_error(lt) || c.types.is_error(rt) {
         return lt;
+    }
+    if op == BinaryOp::Add && builtins::concatenates(c, lt) {
+        return builtins::check_concat(c, lt, rt, right_span);
     }
     if !c.types.is_numeric(lt) {
         report(

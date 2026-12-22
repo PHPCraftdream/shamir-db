@@ -17,7 +17,8 @@ pub(in crate::back::lower) fn lower_scalar_call(
     arguments: &[ExprId],
     span: Span,
 ) -> Result<InstId, IrError> {
-    if arguments.len() != signature.params.len() {
+    let fixed = signature.params.len();
+    if arguments.len() < fixed || (!signature.variadic && arguments.len() != fixed) {
         return Err(IrError::Internal("lower: scalar-call arity mismatch"));
     }
     let count = i32::try_from(arguments.len())

@@ -7,7 +7,7 @@ mod args;
 mod dispatch;
 
 #[cfg(test)]
-pub(crate) use allowlist::{ScalarKind, ALLOWED_SCALARS};
+pub(crate) use allowlist::{ScalarKind, ALLOWED_SCALARS, MAX_ITEMS};
 pub(crate) use dispatch::{
     prepare_scalar, scalar_input_fuel, MAX_SCALAR_ARG_BYTES, MAX_SCALAR_NAME_BYTES,
 };

@@ -14,6 +14,7 @@ fn language_type(kind: ScalarKind) -> ScalarType {
         ScalarKind::Str => ScalarType::String,
         ScalarKind::Int => ScalarType::I64,
         ScalarKind::Bool => ScalarType::Bool,
+        ScalarKind::StrList => ScalarType::StringList,
     }
 }
 
@@ -22,18 +23,22 @@ fn sample(kind: ScalarType) -> QueryValue {
         ScalarType::String => QueryValue::Str("a".to_string()),
         ScalarType::I64 => QueryValue::Int(2),
         ScalarType::Bool => QueryValue::Bool(true),
+        ScalarType::StringList => QueryValue::List(vec![QueryValue::Str("a".to_string())]),
     }
 }
 
 /// A value the function must refuse in place of `kind`.
 fn wrong_sample(kind: ScalarType) -> QueryValue {
     match kind {
-        ScalarType::String => QueryValue::Int(1),
+        ScalarType::String | ScalarType::StringList => QueryValue::Int(1),
         ScalarType::I64 | ScalarType::Bool => QueryValue::Str("x".to_string()),
     }
 }
 
 fn has_kind(value: &QueryValue, kind: ScalarType) -> bool {
+    if let (ScalarType::StringList, QueryValue::List(items)) = (kind, value) {
+        return items.iter().all(|item| matches!(item, QueryValue::Str(_)));
+    }
     matches!(
         (kind, value),
         (ScalarType::String, QueryValue::Str(_))
@@ -75,12 +80,8 @@ fn enabled_entries_match_registry_arity_and_purity() {
             .unwrap_or_else(|| panic!("{} is not registered", signature.name));
         assert!(entry.pure && entry.deterministic, "{}", signature.name);
         assert_eq!(entry.min_args, signature.params.len(), "{}", signature.name);
-        assert_eq!(
-            entry.max_args,
-            Some(signature.params.len()),
-            "{}",
-            signature.name
-        );
+        let max_args = (!signature.variadic).then_some(signature.params.len());
+        assert_eq!(entry.max_args, max_args, "{}", signature.name);
     }
 }
 
@@ -103,16 +104,20 @@ fn impure_or_nondeterministic_functions_are_excluded() {
 
 #[test]
 fn host_allowlist_equals_the_compiler_table() {
-    let host: Vec<(&str, Vec<ScalarType>, ScalarType)> = ALLOWED_SCALARS
+    let host: Vec<(&str, Vec<ScalarType>, ScalarType, bool)> = ALLOWED_SCALARS
         .iter()
         .map(|entry| {
             let params = entry.params.iter().copied().map(language_type).collect();
-            (entry.name, params, language_type(entry.result))
+            let result = language_type(entry.result);
+            (entry.name, params, result, entry.variadic)
         })
         .collect();
-    let compiler: Vec<(&str, Vec<ScalarType>, ScalarType)> = SCALAR_SIGNATURES
+    let compiler: Vec<(&str, Vec<ScalarType>, ScalarType, bool)> = SCALAR_SIGNATURES
         .iter()
-        .map(|entry| (entry.name, entry.params.to_vec(), entry.result))
+        .map(|entry| {
+            let params = entry.params.to_vec();
+            (entry.name, params, entry.result, entry.variadic)
+        })
         .collect();
     assert_eq!(host, compiler);
 }
@@ -138,5 +143,49 @@ fn registry_behaviour_matches_the_declared_types() {
                 signature.name
             );
         }
+    }
+}
+
+/// Every registry category, with whether any of its names is exposed, staged
+/// or excluded: a new category, or a changed disposition, must be decided here.
+#[test]
+fn every_category_is_exposed_staged_or_excluded() {
+    let expected: [(&str, [bool; 3]); 13] = [
+        ("arrays", [false, true, false]),
+        ("cast", [false, true, false]),
+        ("crypto", [false, false, true]),
+        ("datetime", [false, true, true]),
+        ("encode", [false, true, false]),
+        ("gen", [false, false, true]),
+        ("math", [false, true, false]),
+        ("null", [false, true, false]),
+        ("object", [false, true, false]),
+        ("strings", [true, false, true]),
+        ("text", [false, true, true]),
+        ("validate", [true, true, true]),
+        ("value_nav", [false, false, true]),
+    ];
+    let registered: BTreeSet<&str> = builtin_scalars()
+        .names()
+        .into_iter()
+        .filter_map(|name| name.split_once('/').map(|(folder, _)| folder))
+        .collect();
+    let decided: Vec<&str> = expected.iter().map(|(folder, _)| *folder).collect();
+    assert_eq!(registered.into_iter().collect::<Vec<_>>(), decided);
+    for (folder, disposition) in expected {
+        let exposed = SCALAR_SIGNATURES
+            .iter()
+            .any(|entry| entry.name.split_once('/').is_some_and(|(f, _)| f == folder));
+        let listed = |status: ScalarStatus| {
+            SCALAR_LEDGER.iter().any(|group| {
+                group.folder == folder && group.status == status && !group.names.is_empty()
+            })
+        };
+        let observed = [
+            exposed,
+            listed(ScalarStatus::Staged),
+            listed(ScalarStatus::Excluded),
+        ];
+        assert_eq!(observed, disposition, "{folder}");
     }
 }

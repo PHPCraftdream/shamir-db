@@ -274,8 +274,22 @@ fn check_inst_kinds(
         | InstKind::CellIsNull(cell)
         | InstKind::CellPass(cell)
         | InstKind::CellUnwrap(cell)
-        | InstKind::CellLen(cell) => {
+        | InstKind::CellLen(cell)
+        | InstKind::CharLen(cell) => {
             want(kind(*cell), ValueKind::I32, String::from("cell operand"))?
+        }
+        InstKind::Concat { left, right } => {
+            want(kind(*left), ValueKind::I32, String::from("left operand"))?;
+            want(kind(*right), ValueKind::I32, String::from("right operand"))?;
+        }
+        InstKind::Slice { value, start, len } => {
+            want(kind(*value), ValueKind::I32, String::from("value operand"))?;
+            want(kind(*start), ValueKind::I32, String::from("start operand"))?;
+            want(kind(*len), ValueKind::I32, String::from("length operand"))?;
+        }
+        InstKind::CharAt { value, index } => {
+            want(kind(*value), ValueKind::I32, String::from("value operand"))?;
+            want(kind(*index), ValueKind::I32, String::from("index operand"))?;
         }
         InstKind::CellStoreAux { cell, value } => {
             want(kind(*cell), ValueKind::I32, String::from("cell operand"))?;

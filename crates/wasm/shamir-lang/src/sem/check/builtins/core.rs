@@ -284,6 +284,7 @@ fn check_pure(
                 }
             }
         }
+        BuiltinId::Slice => super::text::check_slice(c, frame, call_span, args, depth),
         // Validator constructors and stage-2 builtins never reach this branch.
         _ => error_type(c),
     }

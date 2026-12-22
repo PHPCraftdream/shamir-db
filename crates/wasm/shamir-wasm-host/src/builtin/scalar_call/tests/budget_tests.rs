@@ -4,7 +4,7 @@ use shamir_types::types::value::QueryValue;
 
 use super::support::{data, guest, module, run, wat_bytes, ARGS_AT, NAME_AT};
 use crate::builtin::scalar_call::{
-    prepare_scalar, scalar_input_fuel, MAX_SCALAR_ARG_BYTES, MAX_SCALAR_NAME_BYTES,
+    prepare_scalar, scalar_input_fuel, MAX_ITEMS, MAX_SCALAR_ARG_BYTES, MAX_SCALAR_NAME_BYTES,
 };
 use crate::{test_linker_and_store, FunctionError, WasmEngine, WasmLimits};
 
@@ -176,4 +176,99 @@ async fn an_unaffordable_result_exhausts_the_fuel() {
         .await
         .expect_err("the result costs more than the budget");
     assert!(matches!(error, FunctionError::FuelExhausted), "got {error}");
+}
+
+fn dispatch(name: &str, args: Vec<QueryValue>) -> Result<Vec<u8>, FunctionError> {
+    let args = QueryValue::List(args).to_bytes().expect("arguments encode");
+    prepare_scalar(name.as_bytes(), &args).and_then(|call| call.run())
+}
+
+fn decoded(name: &str, args: Vec<QueryValue>) -> QueryValue {
+    let bytes = dispatch(name, args).unwrap_or_else(|error| panic!("{name}: {error}"));
+    QueryValue::from_bytes(&bytes).expect("result decodes")
+}
+
+fn refused(name: &str, args: Vec<QueryValue>) {
+    let error = dispatch(name, args).expect_err("one above the ceiling");
+    assert!(
+        error.to_string().contains(&format!("{name}: out_of_range")),
+        "{error}"
+    );
+}
+
+fn string_of(length: usize) -> QueryValue {
+    QueryValue::Str("a".repeat(length))
+}
+
+fn length_of(value: QueryValue) -> usize {
+    match value {
+        QueryValue::Str(text) => text.len(),
+        other => panic!("not a string: {other:?}"),
+    }
+}
+
+#[test]
+fn built_strings_are_bounded_at_one_mebibyte() {
+    let half = MIB / 2;
+    let concat = |second: usize| vec![string_of(half), string_of(second)];
+    assert_eq!(
+        length_of(decoded("strings/concat", concat(half))),
+        MIB,
+        "concat"
+    );
+    refused("strings/concat", concat(half + 1));
+
+    // every `a` becomes four bytes
+    let replace = |count: usize| {
+        vec![
+            string_of(count),
+            string_of(1),
+            QueryValue::Str("bbbb".to_string()),
+        ]
+    };
+    assert_eq!(
+        length_of(decoded("strings/replace", replace(MIB / 4))),
+        MIB,
+        "replace"
+    );
+    refused("strings/replace", replace(MIB / 4 + 1));
+
+    for name in ["strings/pad_left", "strings/pad_right"] {
+        let pad = |width: usize| vec![string_of(1), QueryValue::Int(width as i64), string_of(1)];
+        assert_eq!(length_of(decoded(name, pad(MIB))), MIB, "{name}");
+        refused(name, pad(MIB + 1));
+        refused(
+            name,
+            vec![string_of(1), QueryValue::Int(i64::MAX), string_of(1)],
+        );
+    }
+
+    // `\u{390}` is two bytes and uppercases to six
+    let upper = |count: usize| vec![QueryValue::Str("\u{390}".repeat(count))];
+    assert_eq!(
+        length_of(decoded("strings/upper", upper(MIB / 6))),
+        MIB / 6 * 6,
+        "upper"
+    );
+    refused("strings/upper", upper(MIB / 6 + 1));
+}
+
+#[test]
+fn lists_and_variadic_arguments_are_bounded() {
+    let limit = MAX_ITEMS as usize;
+    let split = |pieces: usize| {
+        vec![
+            QueryValue::Str(",".repeat(pieces - 1)),
+            QueryValue::Str(",".to_string()),
+        ]
+    };
+    match decoded("strings/split", split(limit)) {
+        QueryValue::List(items) => assert_eq!(items.len(), limit),
+        other => panic!("not a list: {other:?}"),
+    }
+    refused("strings/split", split(limit + 1));
+
+    let concat = |count: usize| vec![string_of(1); count];
+    assert_eq!(length_of(decoded("strings/concat", concat(limit))), limit);
+    refused("strings/concat", concat(limit + 1));
 }

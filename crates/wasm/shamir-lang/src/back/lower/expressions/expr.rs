@@ -7,6 +7,7 @@ use crate::sem::{BuiltinId, ResolvedTarget, TypeData, TypeId};
 use super::ctx::LowerCtx;
 use super::expressions::record::lower_record;
 use super::expressions::scalar::lower_scalar_call;
+use super::expressions::text::{lower_char_at, lower_concat, lower_slice};
 use super::stmt::{lower_conditional, opens_blocks, reload, short_circuit, spill};
 use super::types::{convert, eq_shape_for, is_scalar, to_slot, value_kind};
 
@@ -312,6 +313,9 @@ fn lower_arith(
         return Err(IrError::Internal("lower: mixed arithmetic operand types"));
     }
     match (data, op) {
+        (TypeData::String | TypeData::Bytes, BinaryOp::Add) => {
+            lower_concat(ctx, left_inst, right_inst, span)
+        }
         (TypeData::I32, _) => {
             let arith = arith_op(op)?;
             ctx.builder.append(
@@ -684,6 +688,9 @@ fn lower_builtin(
     arguments: &[ExprId],
     span: crate::api::Span,
 ) -> Result<InstId, IrError> {
+    if builtin == BuiltinId::Slice {
+        return lower_slice(ctx, arguments, span);
+    }
     if crate::back::batch::is_batch_builtin(builtin) {
         return crate::back::batch::lower_batch_builtin(ctx, id, builtin, arguments, span);
     }
@@ -731,7 +738,13 @@ fn lower_builtin(
         return load_element(ctx, unwrapped, inner, span);
     }
     let kind = match builtin {
-        BuiltinId::Len => InstKind::CellLen(value),
+        BuiltinId::Len => {
+            if ctx.type_data(ctx.expr_type(argument)?)? == TypeData::String {
+                InstKind::CharLen(value)
+            } else {
+                InstKind::CellLen(value)
+            }
+        }
         BuiltinId::IsNull => InstKind::CellIsNull(value),
         BuiltinId::ToI64 => InstKind::Cast {
             op: CastOp::ToI64FromI32,
@@ -854,6 +867,9 @@ fn lower_index(
     index: ExprId,
     span: crate::api::Span,
 ) -> Result<InstId, IrError> {
+    if ctx.type_data(ctx.expr_type(target)?)? == TypeData::String {
+        return lower_char_at(ctx, target, index, span);
+    }
     let mut base = lower_expr(ctx, target)?;
     let mut ty = ctx.expr_type(target)?;
     let elem_ty = loop {

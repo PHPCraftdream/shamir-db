@@ -160,3 +160,51 @@ fn the_import_budget_is_ten_with_every_capability() {
         ]
     );
 }
+
+#[test]
+fn every_enabled_builtin_compiles_deterministically() {
+    for signature in crate::sem::SCALAR_SIGNATURES {
+        let kind = |ty: &crate::sem::ScalarType| match ty {
+            crate::sem::ScalarType::String => "string",
+            crate::sem::ScalarType::I64 => "i64",
+            crate::sem::ScalarType::Bool => "bool",
+            crate::sem::ScalarType::StringList => "[string]",
+        };
+        let params: Vec<String> = signature
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| format!("p{index}: {}", kind(ty)))
+            .collect();
+        let args: Vec<String> = (0..signature.params.len())
+            .map(|index| format!("p{index}"))
+            .collect();
+        let source = format!(
+            "@entry scalar probe({}) -> {} {{ return {}({}); }}",
+            params.join(", "),
+            kind(&signature.result),
+            signature.name.replacen('/', "::", 1),
+            args.join(", ")
+        );
+        let module = compiled(&source);
+        assert_eq!(
+            import_names(&module.wasm),
+            ["raise_error", "scalar_call"],
+            "{source}"
+        );
+        assert_eq!(module.wasm, compiled(&source).wasm, "{source}");
+    }
+}
+
+#[test]
+fn string_operations_need_no_host_import() {
+    let source = "@entry scalar probe(s: string, b: bytes, i: i32) -> string {
+                    let t = s + \"é\";
+                    let c = b + b;
+                    if (len(t) > 0 && len(c) == 0) { return t[i]; }
+                    return slice(i > 0 ? t : s, i, len(s)) + s[i > 0 ? 1 : 0];
+                  }";
+    let module = compiled(source);
+    assert_eq!(import_names(&module.wasm), ["raise_error"]);
+    assert_eq!(module.wasm, compiled(source).wasm);
+}

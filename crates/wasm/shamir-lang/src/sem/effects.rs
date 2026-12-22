@@ -35,6 +35,8 @@ pub enum BuiltinId {
     CallChecked,
     /// Supported scalar read-reference field builtin.
     QueryRefField,
+    /// `slice(string, start, len)` in code points.
+    Slice,
 }
 
 /// Classification driving capability checks and effect recording.
@@ -49,7 +51,7 @@ pub enum BuiltinCategory {
 }
 
 /// Number of reserved builtin names; kept in sync with `BUILTIN_TABLE`.
-pub const BUILTIN_NAME_COUNT: usize = 33;
+pub const BUILTIN_NAME_COUNT: usize = 34;
 
 /// Private const-ordered (name, identity) table scanned linearly.
 const BUILTIN_TABLE: [(&str, BuiltinId); BUILTIN_NAME_COUNT] = [
@@ -86,6 +88,7 @@ const BUILTIN_TABLE: [(&str, BuiltinId); BUILTIN_NAME_COUNT] = [
     ("response_affected", BuiltinId::ResponseAffected),
     ("call", BuiltinId::CallChecked),
     ("query_ref_field", BuiltinId::QueryRefField),
+    ("slice", BuiltinId::Slice),
 ];
 
 /// The exact source name of one builtin.
@@ -124,6 +127,7 @@ pub fn builtin_name(id: BuiltinId) -> &'static str {
         BuiltinId::ResponseAffected => "response_affected",
         BuiltinId::CallChecked => "call",
         BuiltinId::QueryRefField => "query_ref_field",
+        BuiltinId::Slice => "slice",
     }
 }
 
@@ -138,7 +142,8 @@ pub fn builtin_category(id: BuiltinId) -> BuiltinCategory {
         | BuiltinId::ToF64I64
         | BuiltinId::ToI32
         | BuiltinId::ToI32F64
-        | BuiltinId::ToI64F64 => BuiltinCategory::Pure,
+        | BuiltinId::ToI64F64
+        | BuiltinId::Slice => BuiltinCategory::Pure,
         BuiltinId::Accept
         | BuiltinId::Reject
         | BuiltinId::RejectPath

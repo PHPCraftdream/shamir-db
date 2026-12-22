@@ -30,6 +30,7 @@ use crate::back::emit::support::db::{
     emit_response_tx_check_helper, host_import_name, TxCheckPlan,
 };
 use crate::back::emit::support::scalar_call::emit_scalar_call_helper;
+use crate::back::emit::support::text::{emit_text_helpers, TextLimits, STRING_CAP_MESSAGE};
 use crate::back::emit::support::value::eq::{emit_bytes_compare, emit_eq_helper};
 use crate::back::emit::support::value::projection::{
     append_builder_messages, append_message_block, append_raise_messages,
@@ -153,6 +154,11 @@ pub(crate) fn emit_compiled_module(
             static_limit,
         )?;
         addrs[0]
+    } else {
+        0
+    };
+    let msg_string_cap = if batch_uses.concat {
+        append_message_block(&mut static_bytes, &[STRING_CAP_MESSAGE], static_limit)?[0]
     } else {
         0
     };
@@ -430,6 +436,11 @@ pub(crate) fn emit_compiled_module(
     let filter_value_index = take_index(batch_uses.filter_value);
     let query_slot_index = take_index(batch_uses.query_slot);
     let batch_id_index = take_index(batch_uses.batch_id);
+    let concat_index = take_index(batch_uses.concat);
+    let char_len_index = take_index(batch_uses.char_len);
+    // indexing is a one-code-point slice
+    let slice_index = take_index(batch_uses.slice || batch_uses.char_at);
+    let char_at_index = take_index(batch_uses.char_at);
     let tx_check_plan = match (tx_check_index, tx_check_strings) {
         (Some(helper_index), Some(strings)) => Some(TxCheckPlan {
             helper_index,
@@ -500,6 +511,10 @@ pub(crate) fn emit_compiled_module(
         filter_value_index,
         query_slot_index,
         batch_id_index,
+        concat_index,
+        char_len_index,
+        slice_index,
+        char_at_index,
         msg_alias,
         msg_bound: baked.scalar[3],
         msg_arg: baked.wrapper.arg,
@@ -541,7 +556,11 @@ pub(crate) fn emit_compiled_module(
                     + u64::from(plan.encode_doc_index.is_some())
                     + u64::from(plan.filter_value_index.is_some())
                     + u64::from(plan.query_slot_index.is_some())
-                    + u64::from(plan.batch_id_index.is_some()),
+                    + u64::from(plan.batch_id_index.is_some())
+                    + u64::from(plan.concat_index.is_some())
+                    + u64::from(plan.char_len_index.is_some())
+                    + u64::from(plan.slice_index.is_some())
+                    + u64::from(plan.char_at_index.is_some()),
             )
         })
         .ok_or(EmitError::Internal("function count overflow"))?;
@@ -762,6 +781,15 @@ pub(crate) fn emit_compiled_module(
     }
     if plan.batch_id_index.is_some() {
         push_helper(1, emit_batch_id_helper(&plan)?, budget)?;
+    }
+    let text_limits = TextLimits {
+        cap_message: msg_string_cap,
+        range_message: baked.scalar[2],
+        bound_message: baked.scalar[3],
+        cap: caps.string_bytes,
+    };
+    for (type_index, function) in emit_text_helpers(&plan, &text_limits) {
+        push_helper(type_index, function, budget)?;
     }
 
     let mut checked_call_functions = Vec::new();
