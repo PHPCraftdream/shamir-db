@@ -507,8 +507,8 @@ fn find_or_null(
     lg(function, key_local);
     function.instruction(&Instruction::Call(find));
     function.instruction(&Instruction::LocalTee(result_local));
-    ic(function, 0);
     if lt_zero {
+        ic(function, 0);
         function.instruction(&Instruction::I32LtS);
     } else {
         function.instruction(&Instruction::I32Eqz);

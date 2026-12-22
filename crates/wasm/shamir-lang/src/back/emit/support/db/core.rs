@@ -411,7 +411,6 @@ pub(crate) fn emit_batch_append_helper(plan: &EmissionPlan) -> Result<Function, 
     ld_into(&mut function, 1, alen, 4);
     // length 1..=64
     lg(&mut function, alen);
-    ic(&mut function, 0);
     function.instruction(&Instruction::I32Eqz);
     lg(&mut function, alen);
     ic(&mut function, MAX_ALIAS_BYTES);
@@ -726,7 +725,7 @@ pub(crate) fn emit_db_execute_helper(
     ic(&mut function, 16);
     function.instruction(&Instruction::I32Add);
     function.instruction(&Instruction::I64ExtendI32U);
-    ic(&mut function, 32);
+    function.instruction(&Instruction::I64Const(32));
     function.instruction(&Instruction::I64Shl);
     lg(&mut function, packed);
     function.instruction(&Instruction::I64Const(32));
