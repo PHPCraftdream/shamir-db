@@ -212,8 +212,9 @@ describe('shared numeric vectors: fixture integrity', () => {
       'queryrecord-reject-typed-plan-empty-map',
       'queryrecord-reject-unknown-id-8',
     ]);
-    // The shared Rust JSON now carries 434 rejects (11 token accepts reclassified).
-    expect(rejects.length).toBe(434);
+    // The shared Rust JSON now carries 436 rejects (11 token accepts
+    // reclassified, then the two key-choice refusals).
+    expect(rejects.length).toBe(436);
   });
 
   it('every vector name is unique', () => {

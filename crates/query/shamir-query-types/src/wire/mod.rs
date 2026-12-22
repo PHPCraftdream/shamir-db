@@ -27,7 +27,7 @@ pub use db_message::{
 pub use repl::{ReplRepoInfo, ReplRequest, ReplResponse};
 pub use replicated::repl;
 pub use scalars::change_password_secrets;
-pub use scalars::change_password_secrets::ChangePasswordSecrets;
+pub use scalars::change_password_secrets::{ActiveKeysChoice, ChangePasswordSecrets};
 pub use scalars::cursor_id;
 pub use scalars::cursor_id::CursorId;
 pub use scalars::record_id_string;

@@ -71,6 +71,7 @@ export const SLICE_ENUMS = Object.freeze({
   'SchemaMigrationRecoveryAdvice': Object.freeze(['ResumeUnderNewFence', 'Reconcile', 'Restore', 'UnresolvedDependencies', 'ReviewDeclaredDependencies']),
   'TransactionStatus': Object.freeze(['Committed', 'Aborted', 'Indeterminate']),
   'AuthKeyAlgorithm': Object.freeze(['ed25519']),
+  'ActiveKeysChoice': Object.freeze(['keep_active', 'revoke_all']),
 });
 
 export const SLICE_EXT_ENUMS = Object.freeze({
@@ -434,6 +435,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 1, wire: 'new_salt', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
       Object.freeze({ index: 2, wire: 'new_stored_key', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
       Object.freeze({ index: 3, wire: 'new_server_key', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+      Object.freeze({ index: 4, wire: 'active_keys', type: 'ActiveKeysChoice', option: false, serde: [] }),
     ]),
   }),
   'ReplRepoInfo': Object.freeze({

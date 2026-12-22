@@ -121,13 +121,15 @@ async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Vec
 
 /// Perform a v2 SCRAM exchange over a caller-provided async byte stream.
 ///
-/// `exporter` is the connection's TLS exporter for TCP/native WSS.
+/// `exporter` is the connection's TLS exporter for TCP/native WSS. Returns the
+/// activated session; requests on it start at request id 1.
 pub async fn v2_scram_exchange<S>(
     stream: &mut S,
     username: &str,
     password: &[u8],
     exporter: [u8; 32],
-) where
+) -> HeldSession
+where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let client_nonce = [0x53; 32];
@@ -330,4 +332,10 @@ pub async fn v2_scram_exchange<S>(
         application_frames, 7,
         "hello, challenge, proof, auth_ok, activation challenge, activation confirm, activation grant"
     );
+    let binding = Binding {
+        transport: TransportKind::Tcp,
+        mode: BindingMode::TlsExporter,
+        exporter,
+    };
+    Activation::new(&derived.client_key, &auth_message, session_id, binding).grant(&grant_bytes)
 }

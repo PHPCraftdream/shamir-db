@@ -9,6 +9,12 @@
 
 export type AuthKeyAlgorithm = 'ed25519';
 
+/**
+ * What a password change does to the account's active login keys (Rust
+ * `ActiveKeysChoice`). Mandatory: there is no default.
+ */
+export type ActiveKeysChoice = 'keep_active' | 'revoke_all';
+
 export const AUTH_KEY_ALGORITHM_ED25519: AuthKeyAlgorithm = 'ed25519';
 /** Max UTF-8 bytes for a key label (server-side `AuthKeyLabel` limit). */
 export const MAX_AUTH_KEY_LABEL_BYTES = 128;

@@ -127,6 +127,7 @@ export const DB_REQUEST_PAYLOAD_FIELDS = Object.freeze({
     Object.freeze({ index: 1, wire: 'new_salt', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
     Object.freeze({ index: 2, wire: 'new_stored_key', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
     Object.freeze({ index: 3, wire: 'new_server_key', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+    Object.freeze({ index: 4, wire: 'active_keys', type: 'ActiveKeysChoice', option: false, serde: [] }),
   ]),
   'set_superuser': Object.freeze([
     Object.freeze({ index: 0, wire: 'user', type: 'string', option: false, serde: [] }),

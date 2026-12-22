@@ -36,30 +36,34 @@ impl FjallUserDirectory {
                 key.credential_version = user.credential_epoch;
             }
             current
-        })
+        })?;
+        Ok(())
     }
 
-    /// Stage every active key of `user_id` as revoked at `now_ns`.
+    /// Stage every active key of `user_id` as revoked at `now_ns`; returns how
+    /// many.
     pub(super) fn stage_revoked_keys(
         &self,
         batch: &mut OwnedWriteBatch,
         user_id: &[u8; 16],
         now_ns: u64,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         self.stage_active_keys(batch, user_id, |key| {
             key.revoked_at_ns = Some(now_ns);
             true
         })
     }
 
-    /// Rewrite the active keys `change` accepts. An undecodable record cannot
-    /// authenticate, so it is left alone rather than blocking the change.
+    /// Rewrite the active keys `change` accepts and count them. An undecodable
+    /// record cannot authenticate, so it is left alone rather than blocking the
+    /// change.
     fn stage_active_keys(
         &self,
         batch: &mut OwnedWriteBatch,
         user_id: &[u8; 16],
         mut change: impl FnMut(&mut AuthKeyRecord) -> bool,
-    ) -> Result<()> {
+    ) -> Result<usize> {
+        let mut staged = 0usize;
         for guard in self.auth_keys.prefix(&user_id[..]) {
             let (key, value) = guard
                 .into_inner()
@@ -76,12 +80,19 @@ impl FjallUserDirectory {
             }
             let bytes = encode_auth_key(&record)?;
             batch.insert(&self.auth_keys, key.as_ref(), bytes.as_slice());
+            staged += 1;
         }
-        Ok(())
+        Ok(staged)
     }
 
     /// Commit `batch` and fsync it.
     pub(super) fn commit_batch(&self, batch: OwnedWriteBatch) -> Result<()> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if self.commit_fault.load(Ordering::SeqCst) {
+            return Err(Error::Encoding(
+                "fjall: batch commit: injected fault".into(),
+            ));
+        }
         batch
             .commit()
             .map_err(|e| Error::Encoding(format!("fjall: batch commit: {e}")))?;
@@ -103,6 +114,12 @@ impl FjallUserDirectory {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn inject_persist_fault(&self, on: bool) {
         self.persist_fault.store(on, Ordering::SeqCst);
+    }
+
+    /// Make every later account or key commit fail before it writes (tests).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn inject_commit_fault(&self, on: bool) {
+        self.commit_fault.store(on, Ordering::SeqCst);
     }
 
     /// Reserve the next audit sequence BEFORE the commit, so a failure after

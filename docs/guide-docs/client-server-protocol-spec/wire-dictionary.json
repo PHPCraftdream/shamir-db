@@ -1572,6 +1572,12 @@
        "value": "serde_bytes"
       }
      ]
+    },
+    {
+     "name": "active_keys",
+     "wire": "active_keys",
+     "type": "ActiveKeysChoice",
+     "serde": []
     }
    ]
   },
@@ -19637,6 +19643,34 @@
      "name": "credential_version",
      "wire": "credential_version",
      "type": "u64",
+     "serde": []
+    }
+   ]
+  },
+  "ActiveKeysChoice": {
+   "crate": "shamir-query-types",
+   "path": "src/wire/scalars/change_password_secrets.rs",
+   "kind": "enum",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain unit enum (externally tagged); reachable from DbRequest::ChangePasswordVerify (ChangePasswordSecrets.active_keys)",
+   "serde": [
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
+   ],
+   "variants": [
+    {
+     "name": "KeepActive",
+     "wire": "keep_active",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "RevokeAll",
+     "wire": "revoke_all",
+     "shape": "unit",
      "serde": []
     }
    ]

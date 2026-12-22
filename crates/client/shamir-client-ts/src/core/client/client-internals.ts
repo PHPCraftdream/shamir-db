@@ -3,6 +3,7 @@ import type { BatchResponse } from '../types/write/batch.js';
 import type { HmacSigner } from '../types/access/admin.js';
 import type { KdfParams } from '../protocol/scram.js';
 import type { ChannelBinding } from '../protocol/session/binding.js';
+import type { ActiveKeysChoice } from '../builders/admin/auth-key/model.js';
 import { ShamirTimeoutError, ShamirDbError, dbFaultDetail } from '../support/errors.js';
 import {
   buildAuthMessageCp,
@@ -278,7 +279,10 @@ export async function setReplicator(
  * Two-step flow over the active session: challenge (server issues fresh
  * nonce + echoes current salt/KDF), then verify (client submits SCRAM
  * proof-of-old-password + pre-derived new credentials). On success every
- * other live session for this user is killed server-side.
+ * session of this user ends.
+ *
+ * `activeKeys` is mandatory and checked here, before anything is sent:
+ * plain-JavaScript callers have no type checker.
  *
  * NOT available on resumed sessions — the client needs the normalized
  * username from the original SCRAM handshake to build `auth_message_cp`.
@@ -286,12 +290,19 @@ export async function setReplicator(
 export async function changePassword(
   oldPassword: string,
   newPassword: string,
+  activeKeys: ActiveKeysChoice,
   platform: Platform,
   sessionId: Uint8Array,
   normalizedUser: string | undefined,
   binding: ChannelBinding | undefined,
   sendDbRequest: (req: object) => Promise<Record<string, unknown>>,
 ): Promise<void> {
+  if (activeKeys !== 'keep_active' && activeKeys !== 'revoke_all') {
+    throw new TypeError(
+      "changePassword requires activeKeys: 'keep_active' (the login keys stay usable) " +
+        "or 'revoke_all' (every login key is revoked); there is no default",
+    );
+  }
   if (normalizedUser === undefined || binding === undefined) {
     throw new Error(
       'changePassword requires a full connect() session (not resume)',
@@ -364,6 +375,7 @@ export async function changePassword(
     new_salt: newSalt,
     new_stored_key: newCreds.storedKey,
     new_server_key: newCreds.serverKey,
+    active_keys: activeKeys,
   });
   if (r.kind !== 'change_password_ok') {
     throw new Error(

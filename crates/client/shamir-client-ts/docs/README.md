@@ -348,6 +348,30 @@ with a password change, a revoked authentication key (every session of that
 user), a change of the user's superuser or replicator flag, a server restart,
 15 minutes without requests, or 8 hours after the primary login.
 
+### Changing the password
+
+```ts
+// Routine change: the login keys keep working.
+await client.changePassword(oldPassword, newPassword, 'keep_active');
+
+// Suspected break-in: revoke every login key as well.
+await client.changePassword(oldPassword, newPassword, 'revoke_all');
+```
+
+The third argument is mandatory and has no default; a missing or unknown value
+throws `TypeError` before anything is sent.
+
+| `activeKeys` | What happens to the account's active login keys |
+|---|---|
+| `'keep_active'` | They stay usable. |
+| `'revoke_all'` | Every one is revoked and never comes back; enroll new keys afterwards. |
+
+With either value every session of the user ends, this one included: connect
+again with the new password. After a suspected break-in use `'revoke_all'` — a
+key added through a stolen session would otherwise outlive the new password.
+For a routine change use `'keep_active'`, then check the key list
+(`listAuthKeys()`) and revoke the ones you do not recognise.
+
 ### Admin HMAC and changePassword
 
 `hmacTagHex(canonical)` (the destructive-op intent tag) and the `changePassword`

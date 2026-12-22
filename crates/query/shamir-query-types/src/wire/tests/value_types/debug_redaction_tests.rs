@@ -3,7 +3,7 @@
 //! (it rides on logs/crash reports), while non-secret variants keep real
 //! diagnostics.
 
-use crate::wire::{ChangePasswordSecrets, DbRequest};
+use crate::wire::{ActiveKeysChoice, ChangePasswordSecrets, DbRequest};
 
 fn redacted_request() -> DbRequest {
     DbRequest::ChangePasswordVerify(ChangePasswordSecrets {
@@ -11,6 +11,7 @@ fn redacted_request() -> DbRequest {
         new_salt: vec![0x11, 0x22, 0x33, 0x44],
         new_stored_key: vec![0x55, 0x66, 0x77, 0x88],
         new_server_key: vec![0x99, 0xAA, 0xBB, 0xCC],
+        active_keys: ActiveKeysChoice::KeepActive,
     })
 }
 
@@ -45,8 +46,9 @@ fn rv_query_types_1c72378c_debug_redacts_scram_material() {
         "Debug output contains digits (possible secret bytes): {rendered}"
     );
 
-    // The redaction marker is present.
+    // The redaction marker is present, and the key choice stays readable.
     assert!(rendered.contains("[REDACTED]"), "got: {rendered}");
+    assert!(rendered.contains("KeepActive"), "got: {rendered}");
 }
 
 /// The anti-P3 assertion: redacting the secret variant must NOT cost the
