@@ -6,6 +6,7 @@ import { reconcileReceipts } from '../reconcile.js';
 import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
 import type { AliasReceipt } from '../types.js';
 import type { DictionarySnapshot } from '../../support/dictionary/dictionary-cache.js';
+import { CURRENT_QUERY_LANG_VERSION } from '../../protocol/scram.js';
 
 const BIG = 9007199254740993n; // 2^53 + 1 — first unsafe-integer u64
 const MAX_U64 = 18446744073709551615n;
@@ -320,7 +321,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
           return f.nextRequest().then((request) => {
             expect(request).toMatchObject({
               // the numeric decoder yields a number for a safe integer and a bigint above it
-              op: 'wait_for_visibility', query_version: 4, db: 'db', repo,
+              op: 'wait_for_visibility', query_version: CURRENT_QUERY_LANG_VERSION, db: 'db', repo,
               version: version <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(version) : version,
               visibility_wait: { variant: 'bounded', timeout_ms: 0 },
             });

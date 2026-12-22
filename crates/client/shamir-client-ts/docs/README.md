@@ -1019,6 +1019,27 @@ await bobClient.close();
 
 ---
 
+## Numeric executor (`@shamir/client/numeric`)
+
+The names-in, names-out `execute` without this package's session, for a host
+that owns the transport. The transport receives a numeric `BatchRequest` and
+resolves a numeric `DbResponse`; field dictionaries are learned through it on
+demand (ops 60/61).
+
+```ts
+import { createNumericExecutor } from '@shamir/client/numeric';
+
+const numeric = createNumericExecutor({
+  execute: (db, batchBytes) => myTransport(db, batchBytes), // Promise<Uint8Array>
+});
+const response = await numeric.execute('my_app', Batch.create('q').add('u', Query.from('users')).build());
+```
+
+`encodeReplRequest` / `decodeReplResponse` from the same entry cover the
+replication pull frames.
+
+---
+
 ## Architecture
 
 The package has a platform-agnostic `core/` layer (types, client logic, builders) and two thin platform adapters (`platform/node.ts` → `ws` + `node:crypto`, `platform/browser.ts` → native `WebSocket` + `WebCrypto`). The entry points `index.ts` (Node) and `browser.ts` wire the shared `ShamirClient` to the appropriate platform. See [`TRANSPORT_SPEC.md`](./TRANSPORT_SPEC.md) for the wire protocol details.

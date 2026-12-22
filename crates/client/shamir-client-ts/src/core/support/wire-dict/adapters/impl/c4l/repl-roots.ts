@@ -11,8 +11,9 @@
  * converted oracles cited above).
  */
 
-import type { StrictReader } from '../../../primitives/reader.js';
-import type { WireWriter } from '../../../primitives/writer.js';
+import { StrictReader } from '../../../primitives/reader.js';
+import { WireWriter } from '../../../primitives/writer.js';
+import { REQUEST_DEPTH_BUDGET } from '../../../primitives/slice-depth.js';
 import type { RootStructField } from '../../../root/common.js';
 import type { WireDictAdapter } from '../../adapter.js';
 import { createRootEnumAdapter, type RootEnumAdapterSpec } from './root-enum.js';
@@ -136,3 +137,18 @@ export const REPL_RESPONSE_ADAPTER: WireDictAdapter = {
     REPL_RESPONSE.write(writer, value, budget);
   },
 };
+
+/** The numeric bytes of one bare `ReplRequest` (`{variant: "hello" | "pull", ...}`). */
+export function encodeReplRequest(request: object): Uint8Array {
+  const writer = new WireWriter();
+  REPL_REQUEST_ADAPTER.write(writer, request, REQUEST_DEPTH_BUDGET);
+  return writer.finish();
+}
+
+/** One bare numeric `ReplResponse`; trailing bytes are refused. */
+export function decodeReplResponse(bytes: Uint8Array): Record<string, unknown> {
+  const reader = new StrictReader(bytes);
+  const response = REPL_RESPONSE_ADAPTER.read(reader, REQUEST_DEPTH_BUDGET) as Record<string, unknown>;
+  reader.finish();
+  return response;
+}

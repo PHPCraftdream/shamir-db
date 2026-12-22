@@ -377,9 +377,12 @@ export function prepareDictionaryRequest(
   req: object,
   cache: DictionaryCache,
   databaseOf: (req: object) => string | undefined,
+  /** Repo -> spellings lowered as matching nothing (read-only requests). */
+  absent?: ReadonlyMap<string, ReadonlySet<string>>,
 ): PreparedDictionaryRequest {
   const record = req as Record<string, unknown>;
   const op = record['op'];
+  if (op === 'create_cursor') return prepareCursorRequest(record, cache, databaseOf(req), absent);
   if (op !== 'execute' && op !== 'tx_execute') return { request: req };
   const batch = record['batch'];
   if (batch === null || typeof batch !== 'object' || Array.isArray(batch)) return { request: req };
@@ -409,7 +412,7 @@ export function prepareDictionaryRequest(
       // `BridgeContext.dictionary` is readonly by design: the context is
       // built whole, never patched after construction.
       const ctx: BridgeContext = {
-        dictionary: new RepoDictionaryScope(cache, db, repo, failClosedTouch),
+        dictionary: new RepoDictionaryScope(cache, db, repo, failClosedTouch, absent?.get(repo)),
       };
       return { request: { ...record, batch: preparedBatch }, ctx };
     }
@@ -422,7 +425,7 @@ export function prepareDictionaryRequest(
     const dictionaries = new Map<string, BridgeDictionary>();
     for (const repo of repos) {
       if (cache.incarnationOf(db, repo) === undefined) continue;
-      dictionaries.set(repo, new RepoDictionaryScope(cache, db, repo, failClosedTouch));
+      dictionaries.set(repo, new RepoDictionaryScope(cache, db, repo, failClosedTouch, absent?.get(repo)));
     }
     if (dictionaries.size > 0) {
       const first = [...repos].find((repo) => dictionaries.has(repo));
@@ -434,6 +437,24 @@ export function prepareDictionaryRequest(
     }
   }
   return { request: { ...record, batch: preparedBatch }, ctx: {} };
+}
+
+/** A cursor declares exactly its one target repo (scope fence, §14). */
+function prepareCursorRequest(
+  record: Record<string, unknown>,
+  cache: DictionaryCache,
+  db: string | undefined,
+  absent?: ReadonlyMap<string, ReadonlySet<string>>,
+): PreparedDictionaryRequest {
+  const query = record['query'];
+  if (db === undefined || !isPlainRecord(query) || record['scopes'] !== undefined) return { request: record };
+  const repo = extractRepoOf(query) ?? 'main';
+  const incarnation = cache.incarnationOf(db, repo);
+  if (incarnation === undefined) return { request: record };
+  return {
+    request: { ...record, scopes: [{ repo, incarnation }] },
+    ctx: { dictionary: new RepoDictionaryScope(cache, db, repo, undefined, absent?.get(repo)) },
+  };
 }
 
 // ── the orchestration ───────────────────────────────────────────────────────

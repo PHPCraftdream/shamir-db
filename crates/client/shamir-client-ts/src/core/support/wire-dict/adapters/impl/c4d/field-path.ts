@@ -9,6 +9,7 @@
  */
 
 import { DictionaryFieldError } from '../../../../dictionary/dictionary-cache.js';
+import { shapeReadQuery } from '../../../../dictionary/numeric/select-slots.js';
 import { WireStrictError } from '../../../primitives/errors.js';
 import type { RootStructField } from '../../../root/common.js';
 import {
@@ -229,9 +230,10 @@ function lowerTaggedFieldPath(
   }
   const rowWithPathField: ExtEnumVariantRow = {
     ...row,
+    // A select `alias` is the numeric output slot, not the generated `string`.
     fields: row.fields.map((field) => field.wire === 'path'
       ? { ...field, type: BRIDGE_FIELD_TARGET }
-      : field),
+      : field.wire === 'alias' && typeof value['alias'] !== 'string' ? { ...field, type: 'u64' } : field),
   };
   return lowerVariantMembers(type, rowWithPathField, value, ctx, lower, [tag]);
 }
@@ -307,6 +309,10 @@ function lowerFieldRuleDto(value: unknown, ctx: BridgeContext, lower: LowerFn): 
       case 'path':
         out[key] = lowerIdPathValue(raw, ctx, 'FieldRuleDto.path', false);
         break;
+      case 'min':
+      case 'max':
+        out[key] = raw === null ? null : lower('NumDto', raw, ctx);
+        break;
       case 'compare':
         out[key] = raw === null ? null : lower('CompareDto', raw, ctx);
         break;
@@ -338,7 +344,8 @@ function lowerReadQuery(value: unknown, ctx: BridgeContext, lower: LowerFn): unk
     else if (Array.isArray(from) && typeof from[0] === 'string') repo = from[0];
     else if (isPlainRecord(from) && typeof from['repo'] === 'string') repo = from['repo'];
   }
-  return lowerStructValue('ReadQuery', table, value, withRepository(ctx, repo), lower);
+  const shaped = isPlainRecord(value) ? shapeReadQuery(value).query : value;
+  return lowerStructValue('ReadQuery', table, shaped, withRepository(ctx, repo), lower);
 }
 
 function lowerCallOp(value: unknown, ctx: BridgeContext, lower: LowerFn): unknown {

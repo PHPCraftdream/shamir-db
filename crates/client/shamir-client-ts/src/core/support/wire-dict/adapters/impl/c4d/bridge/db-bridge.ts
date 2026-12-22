@@ -128,6 +128,11 @@ export function lowerDbRequest<T extends object>(req: T, ctx: BridgeContext = {}
   for (const [key, raw] of Object.entries(record)) {
     if (key === 'op') continue;
     const field = declared.get(key);
+    // The v5 scope fence is absent from the generated cursor table.
+    if (op === 'create_cursor' && key === 'scopes') {
+      out[key] = raw;
+      continue;
+    }
     if (field === undefined) shapeError(`DbRequest root "${op}" has undeclared member "${key}"`);
     if (raw === undefined) continue;
     if (raw === null && field.option) {

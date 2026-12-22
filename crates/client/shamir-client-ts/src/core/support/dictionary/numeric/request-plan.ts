@@ -1,0 +1,73 @@
+/**
+ * What each alias of a public batch will answer with: the reply carries only
+ * slots and field ids, so the client keeps the names it needs.
+ *
+ * PLATFORM-AGNOSTIC.
+ */
+
+import { BATCH_OP_VARIANTS } from '../../wire-dict/adapters/c4m/batch-op.js';
+import { shapeReadQuery } from './select-slots.js';
+
+export interface AliasPlan {
+  /** BatchOp discriminator key. */
+  readonly op: string;
+  readonly request: Record<string, unknown>;
+  /** Repository whose dictionary names the rows. */
+  readonly repo: string;
+  /** Output slot -> label of a projection. */
+  readonly labels?: ReadonlyMap<number, string>;
+  /** Nested body (`batch` / `for_each`), aliases in slot order. */
+  readonly body?: BatchPlan;
+}
+
+export type BatchPlan = ReadonlyMap<string, AliasPlan>;
+
+const OP_KEYS: ReadonlySet<string> = new Set(BATCH_OP_VARIANTS.map(([wire]) => wire));
+
+function isRec(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Uint8Array);
+}
+
+function opOf(entry: Record<string, unknown>): string {
+  const keys = Object.keys(entry).filter((key) => OP_KEYS.has(key));
+  if (keys.includes('update')) return 'update';
+  return keys[0] ?? '';
+}
+
+export function repoOfEntry(entry: Record<string, unknown>): string {
+  for (const key of ['from', 'insert_into', 'update', 'delete_from', 'set']) {
+    const ref = entry[key];
+    if (Array.isArray(ref) && ref.length === 2 && typeof ref[0] === 'string') return ref[0];
+    if (isRec(ref) && typeof ref['repo'] === 'string') return ref['repo'];
+    if (typeof ref === 'string') break;
+  }
+  return typeof entry['repo'] === 'string' ? entry['repo'] : 'main';
+}
+
+export function planRead(query: Record<string, unknown>): AliasPlan {
+  const labels = shapeReadQuery(query).labels;
+  return { op: 'from', request: query, repo: repoOfEntry(query), ...(labels ? { labels } : {}) };
+}
+
+export function planBatch(batch: unknown): BatchPlan {
+  const out = new Map<string, AliasPlan>();
+  const queries = isRec(batch) ? batch['queries'] : undefined;
+  if (!isRec(queries)) return out;
+  for (const [alias, entry] of Object.entries(queries)) {
+    if (!isRec(entry)) continue;
+    const label = alias.replace(/^@/, '');
+    const op = opOf(entry);
+    if (op === 'from') {
+      out.set(label, planRead(entry));
+      continue;
+    }
+    const nested = op === 'batch' ? entry['batch'] : op === 'for_each' ? entry['for_each'] : undefined;
+    out.set(label, {
+      op,
+      request: entry,
+      repo: repoOfEntry(entry),
+      ...(nested !== undefined ? { body: planBatch(nested) } : {}),
+    });
+  }
+  return out;
+}

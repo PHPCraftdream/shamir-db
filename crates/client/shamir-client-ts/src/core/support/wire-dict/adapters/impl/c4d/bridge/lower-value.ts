@@ -29,7 +29,7 @@
  */
 
 import { WireStrictError } from '../../../../primitives/errors.js';
-import { SLICE_DEPTH_BUDGET } from '../../../../primitives/reader.js';
+import { REQUEST_DEPTH_BUDGET } from '../../../../primitives/slice-depth.js';
 import { WireWriter } from '../../../../primitives/writer.js';
 import { OperandExt } from '../../c4j/query-value.js';
 import { sliceCodec } from '../../../slice-codec.js';
@@ -104,7 +104,7 @@ function validWriteOperand(value: unknown, allowRef: boolean, label: string): vo
 /** Encode the operand as its NUMERIC FilterValue frame (the ext payload). */
 function encodeOperand(operand: Record<string, unknown>): Uint8Array {
   const writer = new WireWriter();
-  sliceCodec().write(writer, 'FilterValue', operand, SLICE_DEPTH_BUDGET);
+  sliceCodec().write(writer, 'FilterValue', operand, REQUEST_DEPTH_BUDGET);
   return writer.finish();
 }
 
