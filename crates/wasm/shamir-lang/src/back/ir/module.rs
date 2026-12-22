@@ -1,7 +1,10 @@
+use std::collections::BTreeSet;
+
 use crate::api::Span;
 use crate::back::ir::ids::BlockId;
 use crate::back::ir::ids::InstId;
 use crate::back::ir::ops::BlockKind;
+use crate::back::ir::ops::GuestOp;
 use crate::back::ir::ops::InstKind;
 use crate::back::ir::ops::Terminator;
 use crate::back::ir::ops::ValueKind;
@@ -164,6 +167,23 @@ impl IrModule {
         }
         found.sort();
         found
+    }
+
+    /// Distinct guest helpers the module calls, in `GuestOp` order. Indexing a
+    /// string is a one-code-point slice, so it needs that helper too.
+    pub(crate) fn guest_ops(&self) -> Vec<GuestOp> {
+        let mut found = BTreeSet::new();
+        for function in &self.functions {
+            for inst in &function.insts {
+                if let InstKind::GuestOp { op, .. } = &inst.kind {
+                    found.insert(*op);
+                    if *op == GuestOp::CharAt {
+                        found.insert(GuestOp::Slice);
+                    }
+                }
+            }
+        }
+        found.into_iter().collect()
     }
 }
 

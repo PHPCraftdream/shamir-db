@@ -6,7 +6,7 @@
 
 use crate::repo::changelog_store::write_domain::RepoWritePermit;
 use crate::repo::repo_types::ReleaseProbe;
-use crate::table::{TableConfig, TableManager};
+use crate::table::{TableConfig, TableManager, WriteBarrierGuard};
 use shamir_collections::TFxSet;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::Repo;
@@ -56,6 +56,25 @@ impl RepoInstance {
         Ok(self
             .remove_table(table_name, permit)
             .then_some(ReleasedTable { stores, probes }))
+    }
+
+    /// Wait out the commits and writes already on an open table and hold new
+    /// ones off while the guards live: a drop must not be overtaken by a commit
+    /// that passed its identity check and has yet to apply by name.
+    pub(crate) async fn quiesce_table(
+        &self,
+        table_name: &str,
+        permit: &RepoWritePermit,
+    ) -> Option<(WriteBarrierGuard, tokio::sync::OwnedMutexGuard<()>)> {
+        let table = self.core.catalog().initialized_table(table_name)?;
+        Some(
+            table
+                .begin_write_barrier_admitted(
+                    crate::index::write_barrier_flags::SCHEMA_ACTIVATION,
+                    permit,
+                )
+                .await,
+        )
     }
 
     fn configured_stores(&self) -> TFxSet<String> {

@@ -288,7 +288,19 @@ while let Some(push) = subscription.next().await {
 2. `execute_with_touch` — отправить уже переведённый батч и назвать строки ответа. Имён он не регистрирует.
 3. `dump_repo`, `refresh_repo`, `touch_fields`, `repo_scope` — словарь вручную.
 4. `prepare_named` и `name_response` — две половины `execute_named`, если батч нужно отправить другим способом.
-5. Номера полей принимаются только вместе с объявленным словарём, иначе `invalid_request` и ничего не выполнено. `try_insert`, `try_query`, `try_create_index`, `try_add_schema_rule`, `try_remove_schema_rule`, `create_table_scoped` (таблица сразу с правилами) и `set_table_schema_scoped` объявляют его сами; для операции, переведённой заранее (в том числе конструкторами индексов `hash`, `vector`, …), вызовите `batch.scope_auto(&scope)`.
+5. Номера полей принимаются только вместе с объявленным словарём, иначе `invalid_request` и ничего не выполнено. Словарь из `repo_scope` несёт репозиторий, поэтому готовое значение из него не получить: `build` запроса, записи, индекса (и конструкторы `hash`, `vector`, …) и правила схемы отказывают с `DictError::ScopeWouldBeDropped`. Регистрируйте через `try_query`, `try_insert`, `try_update`, `try_upsert`, `try_delete`, `try_create_index`, `try_create_index_with` (любой конструктор индекса), `try_add_schema_rule`, `try_remove_schema_rule`; правила полей — через `create_table_scoped` и `set_table_schema_scoped`. Они объявляют словарь сами. Если объявляете его вы (`batch.scope_auto(&scope)`, список scopes курсора), переводите через `dict::Detached(&scope)`:
+
+   ```rust
+   use shamir_client::builder::ddl;
+
+   let scope = client.repo_scope("shop", "main").expect("словарь загружен");
+   let mut batch = Batch::new();
+   batch.try_create_index_with("i", &scope, |scope| {
+       ddl::create_index("users_name", "users").hash(scope, vec![vec!["name".into()]])
+   })?;
+   ```
+
+   У `names.repo(..)` внутри `execute_named` этого ограничения нет: словарь объявляет клиент.
 
 ## Словарь и повторы
 

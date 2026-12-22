@@ -352,6 +352,17 @@ pub(super) fn emit_inst(
             function.instruction(&Instruction::I32Load(mem32(4)));
             store_result(env, function, position)?;
         }
+        InstKind::GuestOp { op, args } => {
+            let helper = env
+                .plan
+                .guest_op_index(*op)
+                .ok_or(EmitError::Internal("missing guest helper"))?;
+            for &arg in args {
+                function.instruction(&Instruction::LocalGet(env.local_of(arg)?));
+            }
+            function.instruction(&Instruction::Call(helper));
+            store_result(env, function, position)?;
+        }
         InstKind::BytesCompare { left, right } => {
             function.instruction(&Instruction::LocalGet(env.local_of(*left)?));
             function.instruction(&Instruction::LocalGet(env.local_of(*right)?));

@@ -266,11 +266,16 @@ pub(super) fn fixed_entry_bytes(
                 + tables
                     .keys()
                     .map(|token| {
-                        WalOpV2::CounterDelta {
+                        // The two per-table ops the commit adds to the rows.
+                        let counter = WalOpV2::CounterDelta {
                             table_id_interned: *token,
                             delta: 0,
-                        }
-                        .encoded_len() as u64
+                        };
+                        let incarnation = WalOpV2::TableIncarnation {
+                            table_id_interned: *token,
+                            incarnation: RecordId([0; 16]),
+                        };
+                        (counter.encoded_len() + incarnation.encoded_len()) as u64
                     })
                     .sum::<u64>()
         })

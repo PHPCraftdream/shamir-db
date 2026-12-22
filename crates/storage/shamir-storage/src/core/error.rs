@@ -179,9 +179,10 @@ pub enum DbError {
     /// S5c-X PR8b-2 round 5 (B4): a destination lifecycle op (DROP/RENAME of
     /// a database or repo, DROP DATABASE … CASCADE) hit a destination that is
     /// referenced by a durable subscription binding — including a destination
-    /// whose quarantine key was only PREPUBLISHED in the quarantine cache.
-    /// The detail names the operation, the destination and EVERY blocking
-    /// subscription with its binding generation.
+    /// whose quarantine key was only PREPUBLISHED in the quarantine cache —
+    /// or named by a publication or replication profile.
+    /// The detail names the operation, the target and EVERY blocking
+    /// subscription (with its binding generation), publication and profile.
     #[error("{detail}")]
     ReplicationDestinationBound { detail: String },
 

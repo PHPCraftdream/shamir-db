@@ -1,6 +1,6 @@
 use shamir_types::types::value::QueryValue;
 
-use super::allowlist::{allowed, AllowedScalar, ScalarKind, MAX_RESULT_BYTES};
+use super::allowlist::{allowed, AllowedScalar, ScalarKind, MAX_ITEMS, MAX_RESULT_BYTES};
 use super::args::decode_args;
 use crate::builtin::builtin_scalars;
 use crate::runtime::error::FunctionError;
@@ -36,7 +36,8 @@ pub(crate) fn prepare_scalar(name: &[u8], args: &[u8]) -> Result<PreparedScalar,
         .get(entry.name)
         .filter(|function| function.pure && function.deterministic)
         .ok_or_else(|| refusal(entry.name, "unknown_function"))?;
-    let args = decode_args(args, entry.params).map_err(|code| refusal(entry.name, code))?;
+    let args = decode_args(args, entry.params, entry.variadic)
+        .map_err(|code| refusal(entry.name, code))?;
     if args.len() < registered.min_args || registered.max_args.is_some_and(|max| args.len() > max) {
         return Err(refusal(entry.name, "arity"));
     }
@@ -68,6 +69,10 @@ impl PreparedScalar {
                 }
             }
             (ScalarKind::Int, QueryValue::Int(_)) | (ScalarKind::Bool, QueryValue::Bool(_)) => {}
+            // the bound already refused a longer list
+            (ScalarKind::StrList, QueryValue::List(items))
+                if items.len() as u64 <= MAX_ITEMS
+                    && items.iter().all(|item| matches!(item, QueryValue::Str(_))) => {}
             _ => return Err(refusal(name, "type_mismatch")),
         }
         value

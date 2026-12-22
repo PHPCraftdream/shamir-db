@@ -16,6 +16,48 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Lists in the `shamir` language (breaking)
+- `push`, `set_at`, `reverse`, `sort` and `keys` are reserved builtin names: a
+  source that declares one no longer compiles (`N002`).
+- New: `+` joins two lists of one element type, `push(a, v)`,
+  `slice(a, start, len)`, `set_at(a, i, v)`, `reverse` of a list or a string,
+  `sort` of numbers or strings (at most 100,000 elements) and `keys(record)`.
+  All return a new value. See
+  [the functions guide](docs/guide-docs/guide/05-functions.md).
+
+### Strings in the `shamir` language (breaking)
+- `len(string)` now counts Unicode code points; before, it returned UTF-8
+  bytes. A stored source that sized bytes with it must use
+  `strings::byte_length` and be compiled again. `len(bytes)` is unchanged.
+- `slice` is a reserved builtin name: a source that declares it no longer
+  compiles (`N002`).
+- New: `+` joins two strings or two byte strings (at most 1 MiB), `s[i]` is the
+  code point at `i`, `slice(s, start, len)` takes code points.
+- New qualified builtins: the non-regex `strings` functions and
+  `validate::is_email`, `is_url`, `is_uuid`, `is_ipv4`, `is_phone`. See
+  [the functions guide](docs/guide-docs/guide/05-functions.md).
+
+### A repository dictionary can no longer be lost on the way into a batch (breaking)
+- Rust: a dictionary that declares a repository (`Client::repo_scope`,
+  `RepoDictionaryScope`) no longer yields bare wire values. `Query::build`, the
+  `Insert`, `Update`, `Upsert` and `Delete` builders, every terminal of
+  `create_index` (`hash`, `vector`, …) and the schema-rule builders refuse it
+  with `DictError::ScopeWouldBeDropped`; before, the batch lost the dictionary
+  silently and the server refused it. Register through the `Batch::try_*`
+  entries (new: `try_create_index_with` for the typed index constructors), or
+  lower through `dict::Detached` and declare the repository yourself.
+  `Batch::try_op` now declares the dictionary of an `Update`, `Upsert` or
+  `Delete`. The scopes of `execute_named` are unaffected: the client declares
+  them.
+
+### Stored migration history and convergence checks
+- A schema-migration journal row written before field ids could not be read
+  when it held a schema rule or an index: the whole history of its database was
+  unreadable. Such rows now load with their names and `min`/`max` bounds, and
+  an interrupted migration among them can be recovered.
+- The replication and seed convergence tests compare record ids, not only
+  fields.
+
 ### Client gaps: REST by name, keepalive, session places, refusal codes (breaking)
 - `close()` of the Rust, TypeScript and Node clients now ends the session, so
   its place (16 per account) is free at once. A client that reconnected, or

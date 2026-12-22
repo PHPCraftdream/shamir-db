@@ -522,6 +522,7 @@ pub use durability_completion::TEST_SYNCED_WAL_REPO;
 /// Build WalOpV2 ops from a TxContext for inclusion in the V2 WAL entry.
 ///
 /// Emitted ops in order:
+/// - TableIncarnation per table the identity check recorded.
 /// - CounterDelta per table.
 /// - InternerOverlayMerge (if overlay non-empty).
 /// - IndexPut / IndexDel from index_write_set (table_id_interned from
@@ -530,8 +531,19 @@ pub use durability_completion::TEST_SYNCED_WAL_REPO;
 ///   so recovery can resolve target data_store).
 /// - BumpFtsStats is in-memory only and not serialised.
 pub async fn wal_ops_from_tx(tx: &TxContext) -> Vec<WalOpV2> {
-    let mut ops =
-        Vec::with_capacity(tx.counter_deltas.len() + tx.index_write_set.len() + tx.write_set.len());
+    let mut ops = Vec::with_capacity(
+        tx.table_incarnations.len()
+            + tx.counter_deltas.len()
+            + tx.index_write_set.len()
+            + tx.write_set.len(),
+    );
+
+    for (table_id, incarnation) in &tx.table_incarnations {
+        ops.push(WalOpV2::TableIncarnation {
+            table_id_interned: *table_id,
+            incarnation: *incarnation,
+        });
+    }
 
     for (table_id, delta) in &tx.counter_deltas {
         ops.push(WalOpV2::CounterDelta {

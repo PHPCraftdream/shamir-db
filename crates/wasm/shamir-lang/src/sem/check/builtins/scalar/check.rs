@@ -2,7 +2,9 @@ use crate::api::Span;
 use crate::front::ExprId;
 use crate::sem::types::TypeId;
 
-use super::super::super::pass::entry::{error_type, expr_span, primitive_type, report, Checker};
+use super::super::super::pass::entry::{
+    error_type, expr_span, intern_list, primitive_type, report, Checker,
+};
 use super::super::super::pass::expression::{assignable, check_expression, report_mismatch};
 use super::super::super::pass::statement::FunctionFrame;
 use super::{ScalarSignature, ScalarType, SCALAR_LEDGER, SCALAR_SIGNATURES};
@@ -51,15 +53,14 @@ pub(in crate::sem::check) fn check_scalar_call(
     args: &[ExprId],
     depth: u32,
 ) -> TypeId {
-    if args.len() != signature.params.len() {
+    let fixed = signature.params.len();
+    if args.len() < fixed || (!signature.variadic && args.len() != fixed) {
         let name = signature.name.replacen('/', "::", 1);
+        let at_least = if signature.variadic { "at least " } else { "" };
         report(
             c,
             "T004",
-            format!(
-                "builtin {name} expects {} arguments",
-                signature.params.len()
-            ),
+            format!("builtin {name} expects {at_least}{fixed} arguments"),
             call_span,
         );
         for &argument in args {
@@ -67,7 +68,10 @@ pub(in crate::sem::check) fn check_scalar_call(
         }
         return error_type(c);
     }
-    for (&argument, &param) in args.iter().zip(signature.params) {
+    for (position, &argument) in args.iter().enumerate() {
+        let Some(param) = signature.param(position) else {
+            continue;
+        };
         let expected = scalar_type_id(c, param);
         let actual = check_expression(c, frame, Some(expected), argument, depth);
         if !assignable(c, expected, actual) {
@@ -99,6 +103,10 @@ fn scalar_type_id(c: &mut Checker, kind: ScalarType) -> TypeId {
         ScalarType::String => "string",
         ScalarType::I64 => "i64",
         ScalarType::Bool => "bool",
+        ScalarType::StringList => {
+            let string = primitive_type(c, "string");
+            return intern_list(c, string);
+        }
     };
     primitive_type(c, key)
 }

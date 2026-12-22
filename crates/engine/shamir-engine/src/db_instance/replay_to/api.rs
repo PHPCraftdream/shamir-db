@@ -30,6 +30,8 @@ impl ReplayToOpCounters {
                 WalOpV2::IndexPut { .. } => counters.index_put += 1,
                 WalOpV2::IndexDel { .. } => counters.index_del += 1,
                 WalOpV2::InternerOverlayMerge { .. } => counters.interner_overlay_merge += 1,
+                // Describes other ops; nothing of its own to apply.
+                WalOpV2::TableIncarnation { .. } => {}
             }
         }
         counters

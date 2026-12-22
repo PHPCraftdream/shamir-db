@@ -33,7 +33,7 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl::{self, GroupRef};
-use shamir_client::builder::dict::FieldResolver;
+use shamir_client::builder::dict::{Detached, FieldResolver};
 use shamir_client::builder::val::lit;
 use shamir_client::builder::write::{doc, insert};
 use shamir_client::builder::Query;
@@ -408,18 +408,19 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
     batch.id(3);
     // The typed index constructors lower here, so declare what they lower through.
     batch.scope_auto(dict.as_ref());
+    let lowering = Detached(dict.as_ref());
     batch.create_index(
         "idx-hash",
         ddl::create_index("ref_hash_idx", BASIC_TABLE)
             .repo(REPO)
-            .hash(dict.as_ref(), vec![vec!["k".into()]])
+            .hash(&lowering, vec![vec!["k".into()]])
             .map_err(|e| format!("hash index spec invalid: {e}"))?,
     );
     batch.create_index(
         "idx-sorted",
         ddl::create_index("ref_sorted_idx", BASIC_TABLE)
             .repo(REPO)
-            .sorted_index(dict.as_ref(), vec!["n".into()])
+            .sorted_index(&lowering, vec!["n".into()])
             .map_err(|e| format!("sorted index spec invalid: {e}"))?,
     );
     batch.create_index(
@@ -427,7 +428,7 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
         ddl::create_index("ref_vector_idx", BASIC_TABLE)
             .repo(REPO)
             .vector(
-                dict.as_ref(),
+                &lowering,
                 vec!["vec".into()],
                 std::num::NonZeroU32::new(4).expect("dim 4"),
                 Metric::Cosine,
@@ -439,7 +440,7 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
         "idx-fulltext",
         ddl::create_index("ref_fulltext_idx", BASIC_TABLE)
             .repo(REPO)
-            .fts(dict.as_ref(), vec!["k".into()], Tokenizer::Whitespace)
+            .fts(&lowering, vec!["k".into()], Tokenizer::Whitespace)
             .map_err(|e| format!("fts index spec invalid: {e}"))?,
     );
     execute(client, batch, "index DDL").await?;

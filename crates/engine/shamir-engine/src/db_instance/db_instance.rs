@@ -318,6 +318,7 @@ impl DbInstance {
             repo.write_domain().admit().await.map_err(|e| {
                 DbError::Internal(format!("repository write admission failed: {e}"))
             })?;
+        let _quiesced = repo.quiesce_table(table_name, &permit).await;
         repo.remove_table_admitted(table_name, &permit).await
     }
 
@@ -336,6 +337,7 @@ impl DbInstance {
             repo.write_domain().admit().await.map_err(|e| {
                 DbError::Internal(format!("repository write admission failed: {e}"))
             })?;
+        let _quiesced = repo.quiesce_table(table_name, &permit).await;
         repo.release_table_admitted(table_name, &permit)
     }
 

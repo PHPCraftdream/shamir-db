@@ -266,24 +266,29 @@ impl<'a> QueryRunner<'a> {
         // constructed. Real activation happens in the server handler.
         if let BatchOp::Subscribe(op) = &entry.op {
             for src in &op.subscribe {
-                if let Err(error) = self.resolver.resolve(&src.table).await {
+                let table = match self.resolver.resolve(&src.table).await {
+                    Ok(table) => table,
                     // One unavailable source refuses the whole op BEFORE the
                     // grant map / subscription id below. Preserve missing
                     // parent errors; a missing table within an existing repo
                     // uses the canonical table refusal.
-                    if matches!(&error, DbError::NotFound(_))
-                        && self.resolver.resolve_repo(&src.table.repo).await.is_ok()
-                    {
-                        return Err(table_unavailable());
+                    Err(error) => {
+                        if matches!(&error, DbError::NotFound(_))
+                            && self.resolver.resolve_repo(&src.table.repo).await.is_ok()
+                        {
+                            return Err(table_unavailable());
+                        }
+                        return Err(BatchError::QueryError {
+                            alias: alias.to_string(),
+                            message: format!("table not found: {}", src.table),
+                            code: Some("table_not_found".to_string()),
+                        });
                     }
-                    return Err(BatchError::QueryError {
-                        alias: alias.to_string(),
-                        message: format!("table not found: {}", src.table),
-                        code: Some("table_not_found".to_string()),
-                    });
-                }
-                if !self.resolver.name_still_authorized(&src.table) {
-                    self.resolver.authorize_moved_name(&src.table).await?;
+                };
+                if !self.resolver.name_still_authorized(&src.table, &table) {
+                    self.resolver
+                        .authorize_moved_name(&src.table, &table)
+                        .await?;
                 }
             }
 
@@ -364,8 +369,10 @@ impl<'a> QueryRunner<'a> {
 
         // The name was authorized before it resolved: a table that took it in
         // between was authorized by nobody.
-        if !self.resolver.name_still_authorized(table_ref) {
-            self.resolver.authorize_moved_name(table_ref).await?;
+        if !self.resolver.name_still_authorized(table_ref, &table) {
+            self.resolver
+                .authorize_moved_name(table_ref, &table)
+                .await?;
         }
 
         let interner =

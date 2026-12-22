@@ -277,6 +277,19 @@ fn check_inst_kinds(
         | InstKind::CellLen(cell) => {
             want(kind(*cell), ValueKind::I32, String::from("cell operand"))?
         }
+        InstKind::GuestOp { op, args } => {
+            if args.len() != op.arity() {
+                return Err(kind_error(
+                    function_index,
+                    block_index,
+                    inst_id,
+                    format!("{:?} expects {} args, got {}", op, op.arity(), args.len()),
+                ));
+            }
+            for (position, arg) in args.iter().enumerate() {
+                want(kind(*arg), ValueKind::I32, format!("operand {}", position))?;
+            }
+        }
         InstKind::CellStoreAux { cell, value } => {
             want(kind(*cell), ValueKind::I32, String::from("cell operand"))?;
             want(kind(*value), ValueKind::I32, String::from("aux value"))?;

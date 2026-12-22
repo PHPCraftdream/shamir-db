@@ -219,6 +219,15 @@ impl TableCatalog {
         self.configs.get(name).map(|entry| entry.value().clone())
     }
 
+    /// The incarnation (`store_id`) of the table holding `name`; `None` when
+    /// none holds it or it has no id.
+    pub fn table_incarnation(
+        &self,
+        name: &str,
+    ) -> Option<shamir_types::types::record_id::RecordId> {
+        self.configs.get(name).and_then(|config| config.store_id)
+    }
+
     /// Registration identity of a configured table, read as ONE atomic map
     /// operation: the `tables` entry for `name` is taken FIRST and the
     /// `configs` check runs while it is held. That is the same order

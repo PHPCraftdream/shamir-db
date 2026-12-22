@@ -1,23 +1,38 @@
-//! Strict reader of the argument array: scalars only, the exact count and
+//! Strict reader of the argument array: scalars only, the declared count and
 //! kinds, no trailing bytes. Nothing is allocated from a declared length
 //! before the bytes behind it are present.
 
 use shamir_types::types::value::QueryValue;
 
-use super::allowlist::ScalarKind;
+use super::allowlist::{ScalarKind, MAX_ITEMS};
 
-/// Decodes the MessagePack argument array; the error is a stable code.
+/// Decodes the MessagePack argument array; the error is a stable code. With
+/// `variadic` the last of `params` may repeat.
 pub(crate) fn decode_args(
     bytes: &[u8],
     params: &[ScalarKind],
+    variadic: bool,
 ) -> Result<Vec<QueryValue>, &'static str> {
     let mut reader = Reader { rest: bytes };
-    if reader.array_len()? != params.len() as u64 {
+    let count = reader.array_len()?;
+    let fixed = params.len() as u64;
+    if count < fixed || (!variadic && count != fixed) {
         return Err("arity");
     }
-    let mut args = Vec::with_capacity(params.len());
-    for &kind in params {
-        args.push(reader.value(kind)?);
+    if count > MAX_ITEMS {
+        return Err("out_of_range");
+    }
+    // every value takes at least one byte
+    if count > reader.rest.len() as u64 {
+        return Err("decode_failed");
+    }
+    let mut args = Vec::with_capacity(count as usize);
+    for position in 0..count as usize {
+        let kind = params
+            .get(position)
+            .or_else(|| params.last())
+            .ok_or("arity")?;
+        args.push(reader.value(*kind)?);
     }
     if !reader.rest.is_empty() {
         return Err("decode_failed");
@@ -74,6 +89,7 @@ impl<'a> Reader<'a> {
                 0xc3 => Ok(QueryValue::Bool(true)),
                 _ => Err("type_mismatch"),
             },
+            ScalarKind::StrList => Err("type_mismatch"),
         }
     }
 

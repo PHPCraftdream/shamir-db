@@ -6,12 +6,14 @@
 //! The activity listing is read before the ended client sends anything: it
 //! shows what the change itself ended, not what a later request cleans up.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use futures::StreamExt;
 use shamir_client::builder::batch::subscribe::Subscribe;
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl::{self, res, GroupRef};
+use shamir_client::builder::dict::Detached;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::{doc, Query};
 use shamir_client::{
@@ -131,7 +133,7 @@ async fn hold<'c>(client: &'c Client, sku: &str) -> (Transaction<'c>, CursorStre
     let dict = repo_field_dict(client, DB, "main", &["sku", "qty"]).await;
     let (incarnation, _) = client.repo_dictionary(DB, "main").expect("dictionary");
     let query = Query::from("items")
-        .with_scope(dict)
+        .with_scope(Rc::new(Detached(dict)))
         .build()
         .expect("query build");
     let scope = ScopeTable {

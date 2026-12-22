@@ -54,10 +54,10 @@ fn unknown_folder_and_name_are_n001() {
 #[test]
 fn a_known_name_that_is_not_enabled_is_n003() {
     assert_diagnostic(
-        "strings::upper(\"a\") == \"a\"",
+        "math::abs(1) == 1",
         "N003",
-        "builtin strings::upper is not enabled: the string wave",
-        "strings::upper",
+        "builtin math::abs is not enabled: the numeric wave",
+        "math::abs",
     );
     assert_diagnostic(
         "strings::is_reg_match(\"a\", \"a\")",
@@ -104,6 +104,39 @@ fn a_wrong_argument_type_is_reported_at_the_argument() {
         "expected string, found null",
         "null",
     );
+}
+
+#[test]
+fn a_variadic_builtin_needs_its_fixed_arguments_and_one_type() {
+    assert_diagnostic(
+        "strings::concat() == \"a\"",
+        "T004",
+        "builtin strings::concat expects at least 1 arguments",
+        "strings::concat()",
+    );
+    assert_diagnostic(
+        "strings::concat(\"a\", \"b\", 7) == \"a\"",
+        "T001",
+        "expected string, found i64",
+        "7",
+    );
+    assert_diagnostic(
+        "strings::concat(\"a\", null) == \"a\"",
+        "T001",
+        "expected string, found null",
+        "null",
+    );
+}
+
+#[test]
+fn a_concatenation_is_not_a_literal_table_name() {
+    let diagnostic = first_diagnostic(
+        "@entry procedure probe() -> null {
+           let row: { id: i64 }? = db_get(\"us\" + \"ers\", 1);
+           return null;
+         }",
+    );
+    assert_eq!(diagnostic.code, "T012", "{diagnostic}");
 }
 
 #[test]

@@ -665,7 +665,7 @@ fn make_simulation_entry_for(
         repo_id_interned: 0,
         started_at_ns: 0,
         commit_version: 0,
-        ops: puts,
+        ops: fixture::with_incarnation(puts, token),
         interner_delta: delta
             .iter()
             .map(|(id, name)| (0, name.clone(), *id))

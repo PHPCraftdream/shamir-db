@@ -10,7 +10,7 @@ use shamir_types::types::record_id::RecordId;
 
 use shamir_query_types::write::DVal;
 
-use crate::dict::{self, FieldResolver};
+use crate::dict::{self, require_detached, Detached, FieldResolver};
 use crate::val::IntoFieldPath;
 
 use super::conds::{where_methods, Combine, Conds, LeafKind, LeafOp};
@@ -470,12 +470,17 @@ impl Query {
     /// the wire-ready [`ReadQuery`].
     ///
     /// Refuses (never silently drops):
+    /// - a bound dictionary that declares a repository
+    ///   ([`DictError::ScopeWouldBeDropped`](crate::dict::DictError)): register
+    ///   such a query with [`crate::batch::Batch::try_query`], or bind
+    ///   [`crate::dict::Detached`] and declare the repository yourself;
     /// - any pending dictionary refusal ([`QueryBuildError::Dictionary`]) —
     ///   an unresolved spelling must be refreshed (BatchOps 60/61) and the
     ///   lowering retried once; builders never mint an ID;
     /// - [`QueryBuildError::HavingWithoutGroupBy`];
     /// - [`QueryBuildError::InvalidPage`] / [`QueryBuildError::InvalidPageSize`].
     pub fn build(mut self) -> Result<ReadQuery, QueryBuildError> {
+        require_detached(&*self.conds.scope)?;
         self.resolve_pending();
         if let Some(e) = &self.conds.error {
             return Err(QueryBuildError::Dictionary(e.clone()));
@@ -517,6 +522,13 @@ impl Query {
             "unwrap_build drops the query's dictionary scope: use Batch::try_query"
         );
         self.build().expect("query build")
+    }
+
+    /// The same query over a [`Detached`] scope, for a caller that declares
+    /// the repository itself.
+    pub(crate) fn detached(mut self) -> Self {
+        self.conds.scope = Rc::new(Detached(Rc::clone(&self.conds.scope)));
+        self
     }
 
     /// Shared construction used by [`build`](Query::build).

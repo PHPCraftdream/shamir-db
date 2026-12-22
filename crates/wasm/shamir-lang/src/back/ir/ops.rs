@@ -78,6 +78,62 @@ pub enum DbOp {
     Query,
 }
 
+/// The string and list operations carried out by generated guest helpers.
+/// Operands are cell pointers, `i32` indices and `i32` lengths; the result is
+/// an `i32` cell pointer (a number for `CharLen`). Out-of-range arguments and
+/// size caps raise kind 2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GuestOp {
+    /// `(string)`: its code points.
+    CharLen,
+    /// `(left, right)`: two strings or two byte strings joined.
+    Concat,
+    /// `(string, index)`: the code point at `index` as a string.
+    CharAt,
+    /// `(string, start, len)` in code points.
+    Slice,
+    /// `(string)`: its code points reversed.
+    TextReverse,
+    /// `(left, right)`: two lists joined.
+    ListJoin,
+    /// `(list, start, len)`.
+    ListSlice,
+    /// `(list, index, element cell)`: a copy with one element replaced.
+    ListSet,
+    /// `(list)`.
+    ListReverse,
+    /// `(list)` of integer cells, ascending.
+    SortInt,
+    /// `(list)` of f64 cells, ascending with NaN last.
+    SortFloat,
+    /// `(list)` of string cells, in UTF-8 byte order.
+    SortText,
+}
+
+impl GuestOp {
+    /// The number of i32 operands.
+    pub fn arity(self) -> usize {
+        match self {
+            GuestOp::CharLen
+            | GuestOp::TextReverse
+            | GuestOp::ListReverse
+            | GuestOp::SortInt
+            | GuestOp::SortFloat
+            | GuestOp::SortText => 1,
+            GuestOp::Concat | GuestOp::CharAt | GuestOp::ListJoin => 2,
+            GuestOp::Slice | GuestOp::ListSlice | GuestOp::ListSet => 3,
+        }
+    }
+
+    /// True iff the helper raises the size-cap message.
+    pub fn checks_size(self) -> bool {
+        matches!(
+            self,
+            GuestOp::Concat | GuestOp::SortInt | GuestOp::SortFloat | GuestOp::SortText
+        )
+    }
+}
+
 /// One typed IR instruction. Operand `InstId`s must live in the same block.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InstKind {
@@ -184,6 +240,12 @@ pub enum InstKind {
     },
     /// -> I32 (aux of string/bytes/list cell).
     CellLen(InstId),
+    /// A call of one generated guest helper over `op.arity()` i32 operands
+    /// -> I32.
+    GuestOp {
+        op: GuestOp,
+        args: Vec<InstId>,
+    },
     /// -> I32 (-1/0/1) over string/bytes payloads, generated helper.
     BytesCompare {
         left: InstId,
@@ -342,6 +404,7 @@ pub(crate) fn inst_result_kind(
         | InstKind::CellElemPtr { .. }
         | InstKind::CellSlot { .. }
         | InstKind::CellLen(_)
+        | InstKind::GuestOp { .. }
         | InstKind::BytesCompare { .. }
         | InstKind::StructEq { .. }
         | InstKind::BoolNot(_)
@@ -494,7 +557,7 @@ macro_rules! for_each_operand {
                 $visit(response);
                 $visit(alias);
             }
-            InstKind::Call { args, .. } => {
+            InstKind::Call { args, .. } | InstKind::GuestOp { args, .. } => {
                 for arg in args {
                     $visit(arg);
                 }
