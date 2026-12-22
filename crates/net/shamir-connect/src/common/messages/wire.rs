@@ -513,10 +513,7 @@ impl<'de> serde::de::Visitor<'de> for SnapshotVisitor {
                             "duplicate dictionary snapshot member 2 (Inc)",
                         ));
                     }
-                    let bytes: Vec<u8> = map.next_value()?;
-                    incarnation = Some(bytes.try_into().map_err(|_| {
-                        DeError::custom("dictionary snapshot member 2 (Inc) must be a 16-byte bin")
-                    })?);
+                    incarnation = Some(map.next_value::<SnapshotInc>()?.0);
                 }
                 3 => once!(watermark, "3 (watermark)", u64),
                 4 => once!(complete, "4 (complete)", bool),
@@ -590,6 +587,30 @@ impl<'de> serde::de::Visitor<'de> for SnapshotVisitor {
             complete,
             entries,
         })
+    }
+}
+
+/// Member-2 `Inc`, read strictly as BIN16. Asking for bytes (not a sequence)
+/// keeps every deserializer working: `rmpv` values refuse BIN as a sequence.
+struct SnapshotInc([u8; dictionary_caps::INC_BYTES]);
+
+impl<'de> Deserialize<'de> for SnapshotInc {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct IncVisitor;
+        impl serde::de::Visitor<'_> for IncVisitor {
+            type Value = SnapshotInc;
+
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str("dictionary snapshot member 2 (Inc) as a 16-byte bin")
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                v.try_into().map(SnapshotInc).map_err(|_| {
+                    E::custom("dictionary snapshot member 2 (Inc) must be a 16-byte bin")
+                })
+            }
+        }
+        deserializer.deserialize_bytes(IncVisitor)
     }
 }
 
