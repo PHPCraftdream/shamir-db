@@ -119,10 +119,11 @@ async fn logout_ends_the_family_and_leaves_the_other_sessions() {
     assert_eq!(admin.kick_sessions(OPERATOR, None).await.expect("kick"), 1);
     session(&matrix, OPERATOR).await.close().await;
     assert_eq!(admin.kick_sessions(OPERATOR, None).await.expect("kick"), 0);
-    // A client that handed its session on leaves it to the successor.
+    // A client that handed its session on leaves it to the successor. A
+    // session resumes under the channel binding it was opened with.
     let first = session(&matrix, OPERATOR).await;
     let resumed = first
-        .reconnect(reconnect_options(matrix.tcp))
+        .reconnect_plain(reconnect_options(matrix.plain))
         .await
         .expect("reconnect");
     first.close().await;

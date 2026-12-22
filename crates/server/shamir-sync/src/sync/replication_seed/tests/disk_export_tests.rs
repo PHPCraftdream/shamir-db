@@ -242,7 +242,7 @@ fn exercise(clean: bool) {
         let out = dir.path().join(format!("seed-{attempt}"));
         let rt = runtime();
         let hash = rt
-            .block_on(export(dir.path(), "app", "main", &out))
+            .block_on(export(dir.path(), "app", "main", &out, 0))
             .unwrap();
         drop(rt);
         assert_artifact(&out, &hash, version, before.0, &expected);

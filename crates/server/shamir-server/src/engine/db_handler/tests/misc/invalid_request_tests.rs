@@ -492,22 +492,22 @@ fn fault_code_maps_evidenced_labels_to_intended_codes() {
         fault_code("online_export_not_configured"),
         WireFaultCode::UnsupportedOperation
     );
-    // The namespace has no not-found, conflict or capacity variant: these
-    // keep the fixed safe-code fold. (`result_too_large` and `unknown_table`
-    // have their own codes 59 / 40 since the M1.2 extension and are tested
-    // in the wire-fault code tests.)
-    let safe = [
-        "tx_already_open",
-        "tx_wrong_db",
-        "unsupported_query_version",
+    let own = [
+        ("tx_already_open", WireFaultCode::TxAlreadyOpen),
+        ("tx_wrong_db", WireFaultCode::TxWrongDb),
+        (
+            "unsupported_query_version",
+            WireFaultCode::UnsupportedQueryVersion,
+        ),
     ];
-    for label in safe {
-        assert_eq!(
-            fault_code(label),
-            WireFaultCode::InvalidRequest,
-            "safe fold {label:?} drifted"
-        );
+    for (label, code) in own {
+        assert_eq!(fault_code(label), code, "{label:?} misclassified");
     }
+    // A label nobody classified (a function's own) keeps the safe-code fold.
+    assert_eq!(
+        fault_code("a_functions_own_label"),
+        WireFaultCode::InvalidRequest
+    );
     // `tx_expired` has its own code in the closed namespace (25), so it no
     // longer folds to the generic refusal.
     assert_eq!(fault_code("tx_expired"), WireFaultCode::TxExpired);

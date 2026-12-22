@@ -321,7 +321,9 @@ async fn row_count(db: &ShamirDb, table: &str) -> usize {
 /// and return them sorted by `id` (canonical order for equality compare).
 async fn committed_rows(db: &ShamirDb) -> Vec<QueryValue> {
     let mut batch = Batch::new();
-    let handle = batch.query("rows", Query::from("items"));
+    let handle = batch
+        .try_query("rows", Query::from("items"))
+        .expect("query registers");
     let response = db.execute("app", &batch.build()).await.unwrap();
     let result = response.result(&handle).expect("rows result");
     assert!(!result.skipped);

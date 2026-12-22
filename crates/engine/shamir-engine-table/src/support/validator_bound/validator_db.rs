@@ -273,6 +273,9 @@ pub struct ValidatorDb<'a> {
     /// [`ValidatorDb::new_with_fk_cache`] so N children referencing the
     /// same parent row perform ONE committed-state probe.
     pub fk_cache: Option<&'a BatchFkCache>,
+    /// Repository of the written table: a foreign key names a parent table of
+    /// that repository. `None` leaves the parent reference on the default one.
+    pub repo_name: Option<&'a str>,
 }
 
 /// Grouped optional context threaded into `run_validators_qv` /
@@ -283,6 +286,8 @@ pub struct ValidatorDb<'a> {
 pub struct ValidatorFkCtx<'a> {
     /// Repo scope for typed validator faults.
     pub repo: u64,
+    /// Repository of the written table, where FK parents are resolved.
+    pub repo_name: Option<&'a str>,
     /// Cross-table resolver for FK semi-joins. `None` when unavailable.
     pub resolver: Option<&'a dyn TableResolver>,
     /// Batch-scoped FK parent-membership cache; `None` for probe-per-call.
@@ -305,6 +310,7 @@ impl<'a> ValidatorDb<'a> {
             self_table,
             resolver,
             fk_cache: None,
+            repo_name: None,
         }
     }
 
@@ -323,6 +329,7 @@ impl<'a> ValidatorDb<'a> {
             self_table,
             resolver,
             fk_cache: Some(fk_cache),
+            repo_name: None,
         }
     }
 
@@ -705,6 +712,10 @@ impl<'a> ValidatorDb<'a> {
 
 #[async_trait]
 impl ValidatorDbProbe for ValidatorDb<'_> {
+    fn repo_name(&self) -> Option<&str> {
+        self.repo_name
+    }
+
     async fn exists_in(
         &self,
         table: &TableRef,

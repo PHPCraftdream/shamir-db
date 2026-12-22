@@ -16,6 +16,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Foreign keys outside `main`
+- Fixed: the foreign key of a table in another repository looked for its parent
+  in `main`. An existing parent was refused with `fk_violation`, and a table of
+  the same name in `main` could admit a row without a parent. The parent is now
+  the table of the written row's repository. Rows admitted that way are not
+  re-checked.
+
 ### Math functions in the `shamir` language
 - New qualified builtins: `math::abs`, `neg`, `sign`, `mod`, `ceil`, `floor`,
   `trunc`, `round`, `sqrt`, `min`, `max`, `clamp` and `between`. `min`, `max`,

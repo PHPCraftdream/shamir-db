@@ -28,6 +28,7 @@ use shamir_connect::frames::key_login::KeyLoginGrantFrame;
 use shamir_connect::frames::session::SessionGrant;
 use shamir_db::access::{principal64, Actor};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig, RepoInstance};
+use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
@@ -72,7 +73,8 @@ async fn fixture() -> Arc<ShamirDb> {
 }
 
 /// In-memory `ShamirDb` with db `app` owned by alice and repo `main`,
-/// published directly with an explicit interner quota.
+/// published directly with an explicit interner quota. Its table has no store
+/// id: an engine-registered repo without any is closed as half-created.
 async fn fixture_with_quota(quota: InternerQuota) -> Arc<ShamirDb> {
     let shamir = tokio::time::timeout(CALL_TIMEOUT, ShamirDb::init_memory())
         .await
@@ -87,7 +89,7 @@ async fn fixture_with_quota(quota: InternerQuota) -> Arc<ShamirDb> {
         RepoInstance::from_factory_with_interner_quota_for_test(
             "main".to_string(),
             BoxRepoFactory::in_memory(),
-            Vec::new(),
+            vec![TableConfig::new("t")],
             quota,
         ),
     )

@@ -224,7 +224,7 @@ async fn unsupported_query_version_rejected_before_db_work() {
     match res {
         DbResponse::Error { fault } => {
             let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request");
+            assert_eq!(code, "unsupported_query_version");
         }
         other => panic!("expected unsupported_query_version, got {:?}", other),
     }

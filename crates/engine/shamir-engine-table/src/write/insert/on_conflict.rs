@@ -443,6 +443,7 @@ impl TableManager {
                     tx,
                     ValidatorFkCtx {
                         repo,
+                        repo_name: Some(op.insert_into.repo.as_str()),
                         resolver,
                         fk_cache: Some(&fk_cache),
                     },

@@ -2,7 +2,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::common::{
     build_handler_with_admin, decode, encode, execute_built, expect_batch_ok, expect_error,
-    make_db_with_table, root_session, session_key,
+    make_db_with_table, repo_scope, root_session, session_key,
 };
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
@@ -156,6 +156,7 @@ async fn create_validator_replace_with_valid_hmac_executes_a3d93402() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn read_op_passes_without_hmac() {
     let shamir = make_db_with_table("prod", "items").await;
+    let (_, scope) = repo_scope(&shamir, "prod", &[]).await;
     let handler = ShamirDbHandler::new(shamir);
     let session = root_session();
 
@@ -163,6 +164,7 @@ async fn read_op_passes_without_hmac() {
     b.id(1);
     b.try_query("r", shamir_query_builder::Query::from("items"))
         .expect("query registers");
+    b.scopes([scope]);
     let req = execute_built("prod", b.build());
     let res = decode(
         &handler
@@ -468,7 +470,7 @@ async fn create_scram_user_with_invalid_precis_name_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "invalid_request");
+    assert_eq!(code, "invalid_username");
 }
 
 // --------------------------------------------------------------------------

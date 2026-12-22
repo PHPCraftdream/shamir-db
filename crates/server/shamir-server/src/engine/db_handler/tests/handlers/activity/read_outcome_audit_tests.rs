@@ -599,7 +599,7 @@ async fn create_cursor_refusal_emits_security_event() {
     }
     let response = send(&handler, &alice_session(), request).await;
     assert!(
-        matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest)
+        matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnsupportedQueryVersion)
     );
     assert!(
         handler.cancel_refusal_audit().drain().await,
@@ -608,7 +608,7 @@ async fn create_cursor_refusal_emits_security_event() {
     assert_refused_event(
         &captured_entries(&captured),
         "create_cursor",
-        "invalid_request",
+        "unsupported_query_version",
     );
 }
 

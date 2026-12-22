@@ -344,7 +344,7 @@ fn snapshot(first_pending: u64, first_pending_age: u64) -> DurabilityMetricsSnap
     DurabilityMetricsSnapshot {
         gauges,
         counters: [0u64; 9],
-        journal: [0u64; 6],
+        journal: [0u64; 7],
         fsync: None,
     }
 }

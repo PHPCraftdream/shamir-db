@@ -329,7 +329,13 @@ async fn retention_survives_restart() {
 
 #[tokio::test]
 async fn retention_follows_a_renamed_table() {
-    let shamir = setup_shamir().await;
+    // A rename works on catalogued tables, so the repository goes through `ShamirDb`.
+    let shamir = ShamirDb::init_memory().await.unwrap();
+    shamir.create_db("testdb").await.expect("create_db");
+    let repo =
+        RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("users"));
+    shamir.add_repo("testdb", repo).await.expect("add_repo");
+
     let mut b = Batch::new();
     b.id(1);
     b.set_retention(

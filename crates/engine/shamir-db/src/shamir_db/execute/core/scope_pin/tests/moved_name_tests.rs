@@ -187,6 +187,7 @@ async fn drop_table_never_follows_a_name_to_another_table() {
         "drop",
         ddl::drop_table("open")
             .repo("main")
+            .hmac("x")
             .build()
             .expect("drop builds"),
     );
