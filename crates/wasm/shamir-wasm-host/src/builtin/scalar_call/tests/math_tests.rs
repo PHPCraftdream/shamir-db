@@ -55,8 +55,8 @@ const FLOAT_BOUNDARIES: [f64; 31] = [
     4_503_599_627_370_495.5,
     9_007_199_254_740_994.0,
     9.223_372_036_854_775e18,
-    -9.223_372_036_854_775_808e18,
-    9.223_372_036_854_775_808e18,
+    -9.223_372_036_854_776e18,
+    9.223_372_036_854_776e18,
     1e22,
     1e28,
     7.9e28,
@@ -341,11 +341,11 @@ fn tiny_values_are_exact_and_unrepresentable_results_are_refused() {
     assert_code("math/neg", min, "out_of_range");
     assert_code(
         "math/floor",
-        float(9.223_372_036_854_775_808e18),
+        float(9.223_372_036_854_776e18),
         "out_of_range",
     );
     assert_eq!(
-        dispatch("math/floor", float(-9.223_372_036_854_775_808e18)),
+        dispatch("math/floor", float(-9.223_372_036_854_776e18)),
         Ok(QueryValue::Int(i64::MIN))
     );
     let zero_divisor = vec![QueryValue::Int(1), QueryValue::Int(0)];
