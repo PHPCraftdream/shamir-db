@@ -1,6 +1,6 @@
 use crate::api::Span;
 use crate::front::ExprId;
-use crate::sem::types::TypeId;
+use crate::sem::types::{TypeData, TypeId};
 
 use super::super::super::pass::entry::{
     error_type, expr_span, intern_list, primitive_type, report, Checker,
@@ -68,18 +68,49 @@ pub(in crate::sem::check) fn check_scalar_call(
         }
         return error_type(c);
     }
+    // the type of the first `Number` argument
+    let mut number = None;
     for (position, &argument) in args.iter().enumerate() {
         let Some(param) = signature.param(position) else {
             continue;
         };
-        let expected = scalar_type_id(c, param);
+        if param == ScalarType::Number && number.is_none() {
+            let actual = check_expression(c, frame, None, argument, depth);
+            number = Some(number_type(c, signature, argument, actual));
+            continue;
+        }
+        let expected = match (param, number) {
+            (ScalarType::Number, Some(number)) => number,
+            _ => scalar_type_id(c, param),
+        };
         let actual = check_expression(c, frame, Some(expected), argument, depth);
         if !assignable(c, expected, actual) {
             let span = expr_span(c, argument);
             report_mismatch(c, expected, actual, argument, span, "argument");
         }
     }
-    scalar_type_id(c, signature.result)
+    match (signature.result, number) {
+        (ScalarType::Number, Some(number)) => number,
+        _ => scalar_type_id(c, signature.result),
+    }
+}
+
+/// `actual` when it is a type a `Number` parameter takes, else `T003`.
+fn number_type(
+    c: &mut Checker,
+    signature: &ScalarSignature,
+    argument: ExprId,
+    actual: TypeId,
+) -> TypeId {
+    let numeric = matches!(c.types.data(actual), Some(TypeData::I64 | TypeData::F64));
+    if numeric || c.types.is_error(actual) {
+        return actual;
+    }
+    let name = signature.name.replacen('/', "::", 1);
+    let span = expr_span(c, argument);
+    let message = format!("builtin {name} takes i64 or f64 values");
+    report(c, "T003", message, span);
+    error_type(c)
 }
 
 /// A `folder::name` outside a call position is not a value.
@@ -101,7 +132,9 @@ pub(in crate::sem::check) fn reject_scalar_value(
 fn scalar_type_id(c: &mut Checker, kind: ScalarType) -> TypeId {
     let key = match kind {
         ScalarType::String => "string",
-        ScalarType::I64 => "i64",
+        // a `Number` takes its type from the call's first such argument
+        ScalarType::I64 | ScalarType::Number => "i64",
+        ScalarType::F64 => "f64",
         ScalarType::Bool => "bool",
         ScalarType::StringList => {
             let string = primitive_type(c, "string");

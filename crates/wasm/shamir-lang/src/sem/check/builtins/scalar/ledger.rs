@@ -61,11 +61,8 @@ pub const SCALAR_LEDGER: &[ScalarLedgerGroup] = &[
     ),
     staged(
         "math",
-        "the numeric wave is not enabled yet",
-        &[
-            "abs", "ceil", "floor", "round", "trunc", "sign", "neg", "pow", "sqrt", "exp", "ln",
-            "log", "mod", "clamp", "min", "max", "between",
-        ],
+        "its result depends on the platform math library",
+        &["pow", "exp", "ln", "log"],
     ),
     staged(
         "datetime",

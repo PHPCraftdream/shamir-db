@@ -5,6 +5,7 @@
 mod allowlist;
 mod args;
 mod dispatch;
+mod numeric;
 
 #[cfg(test)]
 pub(crate) use allowlist::{ScalarKind, ALLOWED_SCALARS, MAX_ITEMS};

@@ -166,7 +166,8 @@ fn every_enabled_builtin_compiles_deterministically() {
     for signature in crate::sem::SCALAR_SIGNATURES {
         let kind = |ty: &crate::sem::ScalarType| match ty {
             crate::sem::ScalarType::String => "string",
-            crate::sem::ScalarType::I64 => "i64",
+            crate::sem::ScalarType::I64 | crate::sem::ScalarType::Number => "i64",
+            crate::sem::ScalarType::F64 => "f64",
             crate::sem::ScalarType::Bool => "bool",
             crate::sem::ScalarType::StringList => "[string]",
         };
@@ -221,5 +222,18 @@ fn list_operations_need_no_host_import() {
                   }";
     let module = compiled(source);
     assert_eq!(import_names(&module.wasm), ["raise_error"]);
+    assert_eq!(module.wasm, compiled(source).wasm);
+}
+
+#[test]
+fn numeric_builtins_compile_over_floats() {
+    let source = "@entry scalar probe(x: f64, y: f64) -> f64 {
+                    let low = math::min(x, y, 0.5);
+                    let high = math::max(low, x);
+                    if (math::between(high, low, y)) { return math::clamp(x, low, high); }
+                    return math::sqrt(math::max(high, 0.0));
+                  }";
+    let module = compiled(source);
+    assert_eq!(import_names(&module.wasm), ["raise_error", "scalar_call"]);
     assert_eq!(module.wasm, compiled(source).wasm);
 }

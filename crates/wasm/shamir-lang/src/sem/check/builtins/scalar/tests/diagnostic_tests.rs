@@ -54,10 +54,10 @@ fn unknown_folder_and_name_are_n001() {
 #[test]
 fn a_known_name_that_is_not_enabled_is_n003() {
     assert_diagnostic(
-        "math::abs(1) == 1",
+        "math::pow(2.0, 2.0) == 4.0",
         "N003",
-        "builtin math::abs is not enabled: the numeric wave",
-        "math::abs",
+        "builtin math::pow is not enabled: its result depends on the platform math library",
+        "math::pow",
     );
     assert_diagnostic(
         "strings::is_reg_match(\"a\", \"a\")",
@@ -126,6 +126,46 @@ fn a_variadic_builtin_needs_its_fixed_arguments_and_one_type() {
         "expected string, found null",
         "null",
     );
+}
+
+#[test]
+fn a_numeric_builtin_takes_one_numeric_type_per_call() {
+    assert_diagnostic(
+        "math::min(\"a\", \"b\") == \"a\"",
+        "T003",
+        "builtin math::min takes i64 or f64 values",
+        "\"a\"",
+    );
+    assert_diagnostic(
+        "math::between(1i32, 0i32, 2i32)",
+        "T003",
+        "builtin math::between takes i64 or f64 values",
+        "1i32",
+    );
+    for (source, code) in [
+        (
+            "@entry scalar probe(x: f64) -> f64 { return math::max(x, 1); }",
+            "T001",
+        ),
+        (
+            "@entry scalar probe(x: i64) -> i64 { return math::clamp(x, 0, 2.5); }",
+            "T002",
+        ),
+        (
+            "@entry scalar probe(x: f64) -> i64 { return math::abs(x); }",
+            "T002",
+        ),
+        (
+            "@entry scalar probe(x: i64) -> i64 { return math::floor(x); }",
+            "T002",
+        ),
+    ] {
+        let diagnostic = first_diagnostic(source);
+        assert_eq!(diagnostic.code, code, "{source}: {diagnostic}");
+    }
+    let diagnostic =
+        first_diagnostic("@entry scalar probe(x: f64) -> i64 { return math::round(x, 2); }");
+    assert_eq!(diagnostic.code, "T004", "{diagnostic}");
 }
 
 #[test]

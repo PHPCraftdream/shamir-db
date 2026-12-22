@@ -1,5 +1,7 @@
 use shamir_types::types::value::QueryValue;
 
+use super::numeric::{kept_by_decimal, sqrt_bound};
+
 /// Ceiling on a string result, the funclib string amplification bound.
 pub(crate) const MAX_RESULT_BYTES: u64 = 1 << 20;
 /// Ceiling on a list result and on the arguments of a variadic call, the
@@ -14,6 +16,10 @@ pub(crate) enum ScalarKind {
     Bool,
     /// A list of strings; only ever a result.
     StrList,
+    /// A finite float64.
+    Float,
+    /// An integer or a finite float64, one of the two for the whole call.
+    Num,
 }
 
 /// One registry function a guest may call.
@@ -24,7 +30,8 @@ pub(crate) struct AllowedScalar {
     /// The last parameter may repeat, so the arity is a minimum.
     pub(crate) variadic: bool,
     /// Upper bound of the result bytes for checked arguments, charged as fuel
-    /// before the call; `None` when the result cannot fit under the ceiling.
+    /// before the call; `None` refuses the call as `out_of_range`: the result
+    /// cannot fit under the ceiling or would not be the exact one.
     pub(crate) output_bound: fn(&[QueryValue]) -> Option<u64>,
 }
 
@@ -47,9 +54,39 @@ const ONE: &[ScalarKind] = &[ScalarKind::Str];
 const TWO: &[ScalarKind] = &[ScalarKind::Str, ScalarKind::Str];
 const THREE: &[ScalarKind] = &[ScalarKind::Str, ScalarKind::Str, ScalarKind::Str];
 const PAD: &[ScalarKind] = &[ScalarKind::Str, ScalarKind::Int, ScalarKind::Str];
+const ONE_INT: &[ScalarKind] = &[ScalarKind::Int];
+const TWO_INT: &[ScalarKind] = &[ScalarKind::Int, ScalarKind::Int];
+const ONE_FLOAT: &[ScalarKind] = &[ScalarKind::Float];
+const ONE_NUM: &[ScalarKind] = &[ScalarKind::Num];
+const THREE_NUM: &[ScalarKind] = &[ScalarKind::Num, ScalarKind::Num, ScalarKind::Num];
 
 /// The whole reachable surface of the registry.
 pub(crate) const ALLOWED_SCALARS: &[AllowedScalar] = &[
+    fixed("math/abs", ONE_INT, ScalarKind::Int, |_| Some(9)),
+    fixed("math/between", THREE_NUM, ScalarKind::Bool, |_| Some(1)),
+    fixed("math/ceil", ONE_FLOAT, ScalarKind::Int, kept_by_decimal),
+    fixed("math/clamp", THREE_NUM, ScalarKind::Num, |_| Some(9)),
+    fixed("math/floor", ONE_FLOAT, ScalarKind::Int, kept_by_decimal),
+    AllowedScalar {
+        name: "math/max",
+        params: ONE_NUM,
+        result: ScalarKind::Num,
+        variadic: true,
+        output_bound: |_| Some(9),
+    },
+    AllowedScalar {
+        name: "math/min",
+        params: ONE_NUM,
+        result: ScalarKind::Num,
+        variadic: true,
+        output_bound: |_| Some(9),
+    },
+    fixed("math/mod", TWO_INT, ScalarKind::Int, |_| Some(9)),
+    fixed("math/neg", ONE_INT, ScalarKind::Int, |_| Some(9)),
+    fixed("math/round", ONE_FLOAT, ScalarKind::Int, |_| Some(9)),
+    fixed("math/sign", ONE_INT, ScalarKind::Int, |_| Some(9)),
+    fixed("math/sqrt", ONE_FLOAT, ScalarKind::Float, sqrt_bound),
+    fixed("math/trunc", ONE_FLOAT, ScalarKind::Int, |_| Some(9)),
     fixed("strings/byte_length", ONE, ScalarKind::Int, |_| Some(9)),
     AllowedScalar {
         name: "strings/concat",
