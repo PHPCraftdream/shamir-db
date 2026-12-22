@@ -167,7 +167,6 @@ impl Client {
             origin: meta.origin,
             account: meta.account,
             binding: meta.binding,
-            account: None,
             abandoned: AbandonedTransactions::default(),
             #[cfg(test)]
             hooks,
