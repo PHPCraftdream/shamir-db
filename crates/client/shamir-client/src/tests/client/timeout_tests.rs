@@ -15,13 +15,18 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::{ddl, query::Query};
+use shamir_query_types::batch::BatchRequest;
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
 use crate::client::transport::connect_with_timeout;
 use crate::client::{await_pending_response, ConnectOptions, Lifecycle, LifecycleHooks};
 use crate::error::ClientError;
-use crate::{effective_timeout, Client, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT};
+use crate::{
+    batch_deadline, effective_timeout, Client, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
+};
 
 fn make_state() -> Lifecycle {
     Lifecycle::new()
@@ -323,4 +328,30 @@ async fn rv_client_node_1cfb3796_request_deadline_bounds_lock_wait() {
         Err(e) => panic!("unexpected error: {e:?}"),
     }
     drop(guard);
+}
+
+// ─── long operations ─────────────────────────────────────────────────────────
+
+fn built(batch: Batch) -> BatchRequest {
+    batch.try_build().expect("batch")
+}
+
+#[test]
+fn a_long_operation_has_no_deadline_unless_the_caller_sets_one() {
+    let mut long = Batch::new();
+    long.op("rename", ddl::rename_table("a", "b").build());
+    let long = built(long);
+    let mut nested = Batch::new();
+    nested.sub_batch_no_bind("inner", long.clone());
+    let nested = built(nested);
+    let mut quick = Batch::new();
+    quick.query("read", Query::from("items").unwrap_build());
+    let quick = built(quick);
+
+    assert_eq!(batch_deadline(None, &long), None);
+    assert_eq!(batch_deadline(None, &nested), None);
+    assert_eq!(batch_deadline(None, &quick), Some(DEFAULT_REQUEST_TIMEOUT));
+    let five = Duration::from_secs(5);
+    assert_eq!(batch_deadline(Some(five), &long), Some(five));
+    assert_eq!(batch_deadline(Some(Duration::ZERO), &quick), None);
 }

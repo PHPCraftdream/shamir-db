@@ -5,6 +5,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use shamir_connect::common::key_login::canonical_authority;
+use shamir_query_types::admin::schema_migration::SchemaMigrationAdminOp;
+use shamir_query_types::batch::{BatchOp, BatchRequest};
+use shamir_query_types::wire::DbRequest;
 use zeroize::Zeroizing;
 
 use crate::client::handshake::CredentialKey;
@@ -14,8 +17,12 @@ use crate::error::ClientError;
 /// Deadline of the TCP or IPC dial when `connect_timeout` is `None`.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Deadline of the whole login or reconnect when `handshake_timeout` is `None`.
+pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Deadline of one request when `request_timeout` is `None`: above the server's
 /// default execution limit of 30 s, so a slow batch is bounded by the server.
+/// A long operation ([`is_long_operation`]) has no default.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// The deadline a timeout option stands for, the same rule in every SDK:
@@ -25,6 +32,61 @@ pub fn effective_timeout(option: Option<Duration>, default: Option<Duration>) ->
         None => default,
         Some(limit) => Some(limit).filter(|d| !d.is_zero()),
     }
+}
+
+/// Whether the server's work for `op` grows with the stored data or compiles
+/// code. It replies only when done, so a request that carries it has no default
+/// deadline, in every SDK.
+pub fn is_long_operation(op: &BatchOp) -> bool {
+    match op {
+        BatchOp::CreateIndex(_)
+        | BatchOp::RenameIndex(_)
+        | BatchOp::RenameTable(_)
+        | BatchOp::SetTableSchema(_)
+        | BatchOp::AddSchemaRule(_)
+        | BatchOp::RemoveSchemaRule(_)
+        | BatchOp::StartMigration(_)
+        | BatchOp::CommitMigration(_)
+        | BatchOp::PurgeHistory(_)
+        | BatchOp::CreateFunction(_)
+        | BatchOp::AlterFunction(_)
+        | BatchOp::CheckFunction(_)
+        | BatchOp::CreateValidator(_) => true,
+        BatchOp::ApplicationSchema(admin) => matches!(
+            admin,
+            SchemaMigrationAdminOp::ApplyApplicationSchemaMigration(_)
+        ),
+        BatchOp::Batch(sub) => long_batch(&sub.batch),
+        BatchOp::ForEach(for_each) => long_batch(&for_each.batch),
+        _ => false,
+    }
+}
+
+fn long_batch(batch: &BatchRequest) -> bool {
+    batch
+        .queries
+        .values()
+        .any(|entry| is_long_operation(&entry.op))
+}
+
+/// The deadline of one request under a `request_timeout` option: a given value
+/// always applies (zero is none); unset is [`DEFAULT_REQUEST_TIMEOUT`], or none
+/// for a long operation.
+pub fn request_deadline(option: Option<Duration>, request: &DbRequest) -> Option<Duration> {
+    match request {
+        DbRequest::Execute { batch, .. } | DbRequest::TxExecute { batch, .. } => {
+            batch_deadline(option, batch)
+        }
+        _ => effective_timeout(option, Some(DEFAULT_REQUEST_TIMEOUT)),
+    }
+}
+
+/// [`request_deadline`] of a request that carries `batch`.
+pub fn batch_deadline(option: Option<Duration>, batch: &BatchRequest) -> Option<Duration> {
+    effective_timeout(
+        option,
+        (!long_batch(batch)).then_some(DEFAULT_REQUEST_TIMEOUT),
+    )
 }
 
 /// Connection parameters.
@@ -60,14 +122,16 @@ pub struct ConnectOptions {
     /// Deadline for the WHOLE TCP→TLS→SCRAM handshake ([`Client::connect`]).
     /// `Some(d)` bounds the TLS handshake and the SCRAM frame awaits
     /// (RV-CLIENT-NODE-1CFB3796); elapsing returns
-    /// [`ClientError::HandshakeTimeout`]. `None` and zero are no deadline.
+    /// [`ClientError::HandshakeTimeout`]. `None` is
+    /// [`DEFAULT_HANDSHAKE_TIMEOUT`], zero is no deadline.
     pub handshake_timeout: Option<std::time::Duration>,
     /// Deadline for a single request/response round-trip in
     /// [`Client::execute`]/[`Client::ping`]/etc.; no reply in time is
     /// [`ClientError::RequestTimeout`], and a sent write then has an unknown
-    /// outcome. `None` is [`DEFAULT_REQUEST_TIMEOUT`], zero is no deadline
-    /// (for long operations such as an index build). Mirrors the TS SDK's
-    /// `requestTimeoutMs`.
+    /// outcome. `None` is [`DEFAULT_REQUEST_TIMEOUT`], except that a long
+    /// operation ([`is_long_operation`]) then has no deadline; zero is no
+    /// deadline at all; a given value applies to every request. Mirrors the TS
+    /// SDK's `requestTimeoutMs`.
     pub request_timeout: Option<std::time::Duration>,
 }
 
@@ -134,6 +198,9 @@ pub struct ConnectLocalOptions {
     /// Deadline for establishing the underlying IPC connection — see
     /// [`ConnectOptions::connect_timeout`].
     pub connect_timeout: Option<std::time::Duration>,
+    /// Deadline for the WHOLE handshake — see
+    /// [`ConnectOptions::handshake_timeout`].
+    pub handshake_timeout: Option<std::time::Duration>,
     /// Deadline for a single request/response round-trip — see
     /// [`ConnectOptions::request_timeout`].
     pub request_timeout: Option<std::time::Duration>,
@@ -281,6 +348,9 @@ pub struct KeyLocalOptions {
     /// Deadline for establishing the IPC connection — see
     /// [`ConnectOptions::connect_timeout`].
     pub connect_timeout: Option<std::time::Duration>,
+    /// Deadline for the WHOLE handshake — see
+    /// [`ConnectOptions::handshake_timeout`].
+    pub handshake_timeout: Option<std::time::Duration>,
     /// Deadline for a single request/response round-trip — see
     /// [`ConnectOptions::request_timeout`].
     pub request_timeout: Option<std::time::Duration>,
@@ -294,6 +364,7 @@ impl fmt::Debug for KeyLocalOptions {
             .field("username", &self.username)
             .field("kid", &self.kid)
             .field("connect_timeout", &self.connect_timeout)
+            .field("handshake_timeout", &self.handshake_timeout)
             .field("request_timeout", &self.request_timeout)
             .finish_non_exhaustive()
     }
@@ -330,6 +401,9 @@ pub struct ReconnectLocalOptions {
     /// Deadline for establishing the IPC connection — see
     /// [`ConnectOptions::connect_timeout`].
     pub connect_timeout: Option<std::time::Duration>,
+    /// Deadline for the WHOLE reconnect — see
+    /// [`ConnectOptions::handshake_timeout`].
+    pub handshake_timeout: Option<std::time::Duration>,
     /// Deadline for a single request/response round-trip — see
     /// [`ConnectOptions::request_timeout`].
     pub request_timeout: Option<std::time::Duration>,

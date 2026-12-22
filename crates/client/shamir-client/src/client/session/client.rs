@@ -14,7 +14,6 @@ use shamir_connect::common::proof_envelope::SequenceClaimer;
 use shamir_connect::common::wire::RotationInProgressPayload;
 use shamir_query_builder::wire::admin::logout;
 
-use crate::client::session::options::{effective_timeout, DEFAULT_REQUEST_TIMEOUT};
 use crate::client::subscription::{keepalive_task, PingLink, DEFAULT_KEEPALIVE};
 use crate::client::transport::{
     reader_task, ChannelBinding, Lifecycle, LifecycleHooks, ShutdownGuard, WriteSink,
@@ -93,8 +92,8 @@ pub struct Client {
     /// when the server did not send the field (pre-v2 server). Set once on
     /// connect; never mutated afterward.
     pub(in crate::client) server_query_version: AtomicU8,
-    /// [`crate::client::ConnectOptions::request_timeout`] as given; the deadline
-    /// it stands for is [`Self::request_deadline`].
+    /// [`crate::client::ConnectOptions::request_timeout`] as given; each
+    /// request's deadline is [`crate::client::request_deadline`] of it.
     pub(in crate::client) request_timeout: Option<std::time::Duration>,
     /// `auth_ok` orphan-recovery hint (spec §6.5). A changed pin fails closed;
     /// a verified pending rotation rides on `ServerIdentityChanged` for
@@ -279,11 +278,6 @@ impl Client {
         &self,
     ) -> Vec<shamir_connect::common::wire::RepoDictionarySnapshot> {
         self.dictionary_cache.snapshots()
-    }
-
-    /// The deadline of one request: [`effective_timeout`] of the option.
-    pub(in crate::client) fn request_deadline(&self) -> Option<Duration> {
-        effective_timeout(self.request_timeout, Some(DEFAULT_REQUEST_TIMEOUT))
     }
 
     /// Internal accessor for the authorization-delivered dictionary cache

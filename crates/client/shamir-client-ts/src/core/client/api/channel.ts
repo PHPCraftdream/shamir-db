@@ -31,6 +31,7 @@ import { deriveGrantExpectations, decodeDbReply } from '../../support/wire-dict/
 import type { GrantExpectation } from '../../support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
 import { toPushEnvelope, type SubscriptionRouter } from '../subscription-router.js';
 import { isRepeatable } from './repeatable.js';
+import { requestDeadline } from './deadline.js';
 
 /** Options of one call. */
 export interface CallOptions {
@@ -109,8 +110,8 @@ export class RequestChannel {
     private readonly session: ChannelSession,
     private readonly router: SubscriptionRouter,
     private readonly dictionaries: DictionaryCache,
-    /** Per-request deadline in ms; `0` disables it. */
-    readonly requestTimeoutMs: number,
+    /** The caller's per-request deadline in ms, `0` for none; see `requestDeadline`. */
+    readonly requestTimeoutMs: number | undefined,
     execute: (db: string, batch: object) => Promise<BatchResponse>,
     private readonly onUnrouted: (frame: ServerSessionFrame) => void,
   ) {
@@ -209,14 +210,15 @@ export class RequestChannel {
       };
 
       // Without a deadline a lost reply would hang the caller forever.
-      if (this.requestTimeoutMs > 0) {
+      const limit = requestDeadline(this.requestTimeoutMs, req);
+      if (limit > 0) {
         slot.timer = setTimeout(() => {
           if (this.pending.get(rid) === slot) {
             slot.dropped = true;
             this.pending.delete(rid);
-            reject(new ShamirTimeoutError('request', this.requestTimeoutMs, lostWrite(slot)));
+            reject(new ShamirTimeoutError('request', limit, lostWrite(slot)));
           }
-        }, this.requestTimeoutMs);
+        }, limit);
         // Do not keep the Node event loop alive solely for this timer.
         (slot.timer as { unref?: () => void }).unref?.();
       }

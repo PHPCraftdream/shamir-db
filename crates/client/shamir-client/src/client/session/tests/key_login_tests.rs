@@ -3,6 +3,7 @@
 //! against a hand-rolled server over duplex pipes. Negative cases must
 //! observe NO proof frame at the server.
 
+use std::sync::atomic::AtomicU8;
 use std::time::Duration;
 
 use tokio::io::{duplex, split, DuplexStream, ReadHalf};
@@ -29,9 +30,11 @@ use shamir_connect::frames::session::{SessionGrant, SESSION_AUDIENCE};
 use shamir_connect::server::key_login::{sign_key_login_receipt, KeyLoginServer};
 use shamir_transport_tcp::framing::{read_frame, write_frame, FrameError};
 
+use crate::client::session::entry_ws::bound_handshake;
 use crate::client::transport::ChannelBinding;
 use crate::client::{run_key_login, CredentialKey, KeyConnectOptions, KeyLoginRequest};
-use crate::error::{ClientError, PendingRotation};
+use crate::error::{ClientError, IdentityFailure, PendingRotation};
+use crate::DEFAULT_HANDSHAKE_TIMEOUT;
 
 const CONNECTION_NONCE: [u8; 32] = [0x51; 32];
 const CANONICAL_AUTHORITY: &str = "db.example:7331";
@@ -261,6 +264,11 @@ async fn key_login_wrong_pin_refuses_before_any_proof() {
             Some(shamir_connect::Error::ServerIdentityChanged)
         ),
         "expected ServerIdentityChanged, got {error:?}"
+    );
+    assert!(
+        matches!(&error, ClientError::ServerIdentityChanged(change)
+            if change.reason == IdentityFailure::PinMismatch),
+        "{error:?}"
     );
     assert!(
         !format!("{error}").contains(&"41".repeat(32)),
@@ -614,4 +622,70 @@ fn an_unset_authority_signs_the_dialled_endpoint() {
 
     options.canonical_authority = CANONICAL_AUTHORITY.to_owned();
     assert_eq!(options.authority_to_sign(), CANONICAL_AUTHORITY);
+}
+
+/// The pinned key with a signature it did not make is not a pin mismatch.
+#[tokio::test]
+async fn key_login_bad_challenge_signature_is_named() {
+    let identity = Ed25519Keypair::from_seed(&[0x31; 32]);
+    let credential = CredentialKey::from_seed([0x41; 32]);
+
+    let (client_io, server_io) = duplex(64 * 1024);
+    let (mut client_r, mut client_w) = split(client_io);
+    let (mut server_r, mut server_w) = split(server_io);
+
+    let client = async {
+        let request = KeyLoginRequest {
+            username: "alice".to_owned(),
+            kid: "kid-1".to_owned(),
+            credential: &credential,
+            binding: ChannelBinding::tcp_plain(),
+            trusted_pin: sha256(&identity.public_bytes()),
+            canonical_authority: CANONICAL_AUTHORITY.to_owned(),
+            origin: None,
+            phase: None,
+        };
+        run_key_login(&mut client_r, &mut client_w, request).await
+    };
+
+    let server = async {
+        let hello = read_hello(&mut server_r).await;
+        let ctx = context(&identity, SERVER_VERSION);
+        let mut state = KeyLoginServer::new();
+        let mut challenge = state
+            .begin(hello, &ctx, &identity, now_ns())
+            .expect("begin");
+        challenge.challenge_sig[0] ^= 1;
+        let bytes = KeyLoginChallengeFrame::new(CONNECTION_NONCE, challenge)
+            .encode()
+            .expect("challenge encode");
+        write_frame(&mut server_w, &bytes)
+            .await
+            .expect("write challenge");
+        expect_no_proof(&mut server_r).await;
+    };
+
+    let (result, ()) = tokio::join!(client, server);
+    let Err(ClientError::ServerIdentityChanged(change)) = result else {
+        panic!("a signature the key did not make must fail as an identity change");
+    };
+    assert_eq!(change.reason, IdentityFailure::IdentitySigInvalid);
+}
+
+/// Every login has a deadline unless its option is zero.
+#[tokio::test(start_paused = true)]
+async fn a_login_has_a_default_deadline() {
+    let phase = AtomicU8::new(0);
+    let never = std::future::pending::<Result<(), ClientError>>();
+    match bound_handshake(None, &phase, never).await {
+        Err(ClientError::HandshakeTimeout(budget, _)) => {
+            assert_eq!(budget, DEFAULT_HANDSHAKE_TIMEOUT);
+        }
+        other => panic!("expected HandshakeTimeout, got {other:?}"),
+    }
+    let never = std::future::pending::<Result<(), ClientError>>();
+    let unbounded = bound_handshake(Some(Duration::ZERO), &phase, never);
+    assert!(tokio::time::timeout(Duration::from_secs(3600), unbounded)
+        .await
+        .is_err());
 }

@@ -135,6 +135,7 @@ async fn key_login_over_ws_plain_tcp_and_ipc_serves_requests() {
         canonical_authority: String::new(),
         origin: None,
         connect_timeout: None,
+        handshake_timeout: None,
         request_timeout: None,
     })
     .await

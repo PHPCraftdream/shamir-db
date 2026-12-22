@@ -41,7 +41,9 @@ impl ShamirClient {
         db: String,
         batch: Buffer,
     ) -> Result<PromiseRaw<'env, Buffer>> {
-        let (state, mut shutdown, deadline, timeout) = self.request_parts();
+        let started = tokio::time::Instant::now();
+        let (state, mut shutdown, _, _) = self.request_parts();
+        let configured = self.configured_timeout();
         // Owned snapshot before dispatch: JS may mutate the Buffer after
         // this call returns but before the worker reads it (067017c8).
         let batch = snapshot_bytes(&batch);
@@ -51,6 +53,8 @@ impl ShamirClient {
             let request: core::BatchRequest = wire_decode(&batch)
                 .map_err(|error| Error::from_reason(format!("invalid batch payload: {error}")))?;
             let plans = value_plans(&request);
+            let timeout = core::batch_deadline(configured, &request);
+            let deadline = timeout.map(|d| started + d);
             let result: std::result::Result<core::BatchResponse, core::ClientError> =
                 run_request(&state, &mut shutdown, deadline, timeout, |client| {
                     // The caller lowered the names, so it declares the
@@ -73,7 +77,7 @@ impl ShamirClient {
     #[napi]
     pub fn repl<'env>(&self, env: &'env Env, req: Buffer) -> Result<PromiseRaw<'env, Buffer>> {
         let deadline = self.request_deadline();
-        let timeout = self.request_timeout;
+        let timeout = self.default_timeout();
         // Owned snapshot before dispatch (067017c8): the caller's Buffer is
         // copied synchronously on the JS thread before the worker reads it.
         let req = snapshot_bytes(&req);
@@ -109,7 +113,7 @@ impl ShamirClient {
     ) -> Result<PromiseRaw<'env, Buffer>> {
         let password = secrets::protect(password);
         let deadline = self.request_deadline();
-        let timeout = self.request_timeout;
+        let timeout = self.default_timeout();
         let state = Arc::clone(&self.inner);
         let mut shutdown = self.shutdown.subscribe();
         env.spawn_future(async move {
@@ -141,7 +145,7 @@ impl ShamirClient {
         on: bool,
     ) -> Result<PromiseRaw<'env, Buffer>> {
         let deadline = self.request_deadline();
-        let timeout = self.request_timeout;
+        let timeout = self.default_timeout();
         let user_for_echo = user.clone();
         let state = Arc::clone(&self.inner);
         let mut shutdown = self.shutdown.subscribe();
@@ -183,7 +187,7 @@ impl ShamirClient {
         // Refused here, before anything is sent.
         let active_keys = active_keys_choice(&active_keys)?;
         let deadline = self.request_deadline();
-        let timeout = self.request_timeout;
+        let timeout = self.default_timeout();
         let state = Arc::clone(&self.inner);
         let mut shutdown = self.shutdown.subscribe();
         env.spawn_future(async move {
@@ -219,7 +223,7 @@ impl ShamirClient {
         let deadline = self.request_deadline();
         self.shutdown.send_replace(true);
         self.session_id.clear();
-        let timeout = self.request_timeout;
+        let timeout = self.default_timeout();
         let state = Arc::clone(&self.inner);
         env.spawn_future(async move {
             let ending = async move {
@@ -286,7 +290,7 @@ impl ShamirClient {
         let deadline = self.request_deadline();
         self.shutdown.send_replace(true);
         self.session_id.clear();
-        let timeout = self.request_timeout;
+        let timeout = self.default_timeout();
         let state = Arc::clone(&self.inner);
         env.spawn_future(async move {
             let closing = async move {

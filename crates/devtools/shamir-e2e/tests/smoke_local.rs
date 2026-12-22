@@ -131,6 +131,7 @@ async fn sdk_full_lifecycle_over_local_ipc() {
         accept_new_host: true,
         trusted_pin: None,
         connect_timeout: None,
+        handshake_timeout: None,
         request_timeout: None,
     })
     .await
@@ -218,6 +219,7 @@ async fn sdk_full_lifecycle_over_local_ipc() {
         .reconnect_local(ReconnectLocalOptions {
             addr: bound_addr,
             connect_timeout: None,
+            handshake_timeout: None,
             request_timeout: None,
         })
         .await

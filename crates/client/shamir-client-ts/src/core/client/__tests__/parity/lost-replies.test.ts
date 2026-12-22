@@ -13,6 +13,8 @@ import {
   ShamirTimeoutError,
   isOutcomeUnknown,
 } from '../../../support/errors.js';
+import { createNumericExecutor } from '../../../support/dictionary/numeric/executor.js';
+import { createDb } from '../../../builders/ddl/index.js';
 import { write } from '../../../builders/write/write.js';
 import { Query } from '../../../builders/read/query.js';
 import { Batch } from '../../../builders/write/batch.js';
@@ -47,6 +49,17 @@ describe('timeout', () => {
     const error = await failureOf(s.client.execute('app', readBatch()));
     expect(error.retryable).toBe(true);
     expect(isOutcomeUnknown(error)).toBe(false);
+  });
+});
+
+describe('a transport of the numeric executor', () => {
+  const lost = () => Object.assign(new Error('peer eof'), { unknownOutcome: true });
+  const executor = createNumericExecutor({ execute: async () => { throw lost(); } });
+
+  it('leaves a read with nothing unknown, a write not', async () => {
+    const write = Batch.create().add('d', createDb('shop')).build();
+    expect(isOutcomeUnknown(await failureOf(executor.execute('app', readBatch())))).toBe(false);
+    expect(isOutcomeUnknown(await failureOf(executor.execute('app', write)))).toBe(true);
   });
 });
 

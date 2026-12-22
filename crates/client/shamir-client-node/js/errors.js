@@ -36,7 +36,8 @@ class PasswordChangedError extends Error {
 
 /**
  * The connection is over. What a request in flight did on the server is
- * unknown, so this is never retryable as it stands.
+ * unknown, so this is never retryable as it stands; `unknownOutcome` is
+ * `false` where the call changes nothing.
  */
 class ConnectionClosedError extends Error {
   constructor(cause) {
@@ -45,6 +46,7 @@ class ConnectionClosedError extends Error {
     this.code = 'connection_closed';
     this.cause = cause;
     this.retryable = false;
+    this.unknownOutcome = true;
   }
 }
 
@@ -55,6 +57,8 @@ class ServerEnvelopeError extends Error {
     this.name = 'ServerEnvelopeError';
     this.code = code;
     this.retryable = false;
+    // These two can report a failure after the request was dispatched.
+    this.unknownOutcome = code === 'application_error' || code === 'internal_error';
   }
 }
 
@@ -76,12 +80,14 @@ class ReconnectRequiredError extends Error {
  * `trustedPin`. Mirrors the TS SDK's `ServerIdentityChangedError`.
  */
 class ServerIdentityChangedError extends Error {
-  constructor(presentedPin, rotation) {
+  constructor(reason, presentedPin, rotation) {
     super(rotation === undefined
-      ? 'server identity changed'
-      : `server identity changed: rotation pending, transition until ${rotation.transitionUntilNs}`);
+      ? `server identity changed (${reason})`
+      : `server identity changed (${reason}): rotation pending, `
+        + `transition until ${rotation.transitionUntilNs}`);
     this.name = 'ServerIdentityChangedError';
     this.code = 'server_identity_changed';
+    this.reason = reason;
     this.retryable = false;
     this.presentedPin = presentedPin;
     this.rotation = rotation;
@@ -100,6 +106,22 @@ class RequestTimeoutError extends Error {
     this.phase = 'request';
     this.retryable = false;
     this.acknowledgement = 'unknown';
+    this.unknownOutcome = true;
+  }
+}
+
+/**
+ * The connection or the login did not finish within `connectTimeoutMs` or
+ * `handshakeTimeoutMs`. No request was sent, so trying again is safe.
+ */
+class ConnectTimeoutError extends Error {
+  constructor(phase, message) {
+    super(message);
+    this.name = 'ConnectTimeoutError';
+    this.code = 'client_timeout';
+    this.phase = phase;
+    this.retryable = true;
+    this.unknownOutcome = false;
   }
 }
 
@@ -134,8 +156,9 @@ const REASONS = [
   [/^connection_closed:(.*)$/s, ([, cause]) => new ConnectionClosedError(cause)],
   [/^server_error:(.*)$/s, ([, code]) => new ServerEnvelopeError(code)],
   [/^reconnect_required$/, () => new ReconnectRequiredError()],
-  [/^server_identity_changed:([0-9a-f]{64})?:(?:([0-9a-f]{64}):([0-9a-f]{64}):(\d+))?$/,
-    ([, presented, previous, next, until]) => new ServerIdentityChangedError(
+  [/^server_identity_changed:(pin_mismatch|identity_sig_invalid):([0-9a-f]{64})?:(?:([0-9a-f]{64}):([0-9a-f]{64}):(\d+))?$/,
+    ([, reason, presented, previous, next, until]) => new ServerIdentityChangedError(
+      reason,
       presented === undefined ? undefined : Buffer.from(presented, 'hex'),
       previous === undefined ? undefined : {
         previousPin: Buffer.from(previous, 'hex'),
@@ -143,6 +166,9 @@ const REASONS = [
         transitionUntilNs: BigInt(until),
       })],
   [/^request_timeout:(.*)$/s, ([, message]) => new RequestTimeoutError(message)],
+  [/^connect_timeout:(.*)$/s, ([, message]) => new ConnectTimeoutError('connect', message)],
+  [/^handshake_timeout:(.*)$/s, ([, message]) => new ConnectTimeoutError('handshake', message)],
+  [/^outcome_unknown:(.*)$/s, ([, message]) => Object.assign(new Error(message), { unknownOutcome: true })],
   [/^rest_status:(\d+)$/, ([, status]) => new RestHttpError(Number(status))],
   [/^rest_unknown_outcome:(.*)$/s, ([, detail]) => new RestUnknownOutcomeError(detail)],
 ];
@@ -164,6 +190,16 @@ async function typed(pending) {
   }
 }
 
+/** A call that may be repeated: a lost reply leaves nothing unknown. */
+async function repeatable(pending) {
+  try {
+    return await typed(pending);
+  } catch (error) {
+    if (error?.unknownOutcome === true) error.unknownOutcome = false;
+    throw error;
+  }
+}
+
 module.exports = {
   errorClasses: {
     UnknownServerError,
@@ -173,9 +209,11 @@ module.exports = {
     ReconnectRequiredError,
     ServerIdentityChangedError,
     RequestTimeoutError,
+    ConnectTimeoutError,
     RestHttpError,
     RestUnknownOutcomeError,
   },
+  repeatable,
   typed,
   typedError,
 };

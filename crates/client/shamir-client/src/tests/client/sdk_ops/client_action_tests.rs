@@ -197,3 +197,12 @@ fn an_aborted_commit_is_retryable_by_its_reason() {
         Some("refresh_schema_or_correct_table")
     );
 }
+
+#[test]
+fn a_version_conflict_and_a_lost_cursor_are_asked_by_name() {
+    assert!(db("version_conflict").is_version_conflict());
+    assert!(!db("tx_conflict").is_version_conflict());
+    assert!(db("cursor_not_found").is_cursor_handle_lost());
+    assert!(db("cursor_expired").is_cursor_handle_lost());
+    assert!(!db("not_found").is_cursor_handle_lost());
+}

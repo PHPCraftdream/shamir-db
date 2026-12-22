@@ -150,18 +150,22 @@ fn unresolved_addr() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
 }
 
-/// What is left of a handshake budget. A zero budget is no deadline and stays
-/// zero; a spent one stays positive, or it would turn into no deadline.
-fn remaining(budget: Duration, started: tokio::time::Instant) -> Duration {
-    if budget.is_zero() {
-        return budget;
-    }
-    budget
-        .saturating_sub(started.elapsed())
-        .max(Duration::from_nanos(1))
+/// The budget a `handshakeTimeoutMs` option stands for, as the core reads it.
+fn handshake_budget(option: Option<Duration>) -> Option<Duration> {
+    core::effective_timeout(option, Some(core::DEFAULT_HANDSHAKE_TIMEOUT))
 }
 
-/// Run `fut` under an optional budget (zero is none); an elapsed budget maps to
+/// The core option for what is left of `budget`: zero is its "no deadline", so
+/// a spent budget stays positive.
+fn remaining(budget: Option<Duration>, started: tokio::time::Instant) -> Option<Duration> {
+    Some(budget.map_or(Duration::ZERO, |limit| {
+        limit
+            .saturating_sub(started.elapsed())
+            .max(Duration::from_nanos(1))
+    }))
+}
+
+/// Run `fut` under an optional budget; an elapsed budget maps to
 /// `HandshakeTimeout(budget, phase)` exactly like the core handshakes do.
 async fn bounded<T, F>(
     budget: Option<Duration>,
@@ -171,7 +175,7 @@ async fn bounded<T, F>(
 where
     F: Future<Output = std::result::Result<T, core::ClientError>>,
 {
-    match core::effective_timeout(budget, None) {
+    match budget {
         None => fut.await,
         Some(budget) => tokio::time::timeout(budget, fut)
             .await
@@ -240,6 +244,7 @@ fn infra_error(e: core::ClientError) -> Error {
         core::ClientError::Server { code } => format!("server_error:{code}"),
         core::ClientError::PrimaryLoginRequired => String::from("reconnect_required"),
         core::ClientError::ServerIdentityChanged(change) => {
+            let reason = change.reason.as_str();
             let presented = change
                 .presented_pin
                 .map(|pin| hex(&pin))
@@ -255,9 +260,11 @@ fn infra_error(e: core::ClientError) -> Error {
                     )
                 })
                 .unwrap_or_default();
-            format!("server_identity_changed:{presented}:{rotation}")
+            format!("server_identity_changed:{reason}:{presented}:{rotation}")
         }
         timeout @ core::ClientError::RequestTimeout(_) => format!("request_timeout:{timeout}"),
+        timeout @ core::ClientError::ConnectTimeout(_) => format!("connect_timeout:{timeout}"),
+        timeout @ core::ClientError::HandshakeTimeout(..) => format!("handshake_timeout:{timeout}"),
         other => other.to_string(),
     };
     Error::from_reason(reason)
@@ -301,6 +308,13 @@ fn error_reply(error: core::ClientError) -> Result<Buffer> {
                 },
                 "encode visibility timeout",
             )
+        }
+        // A lost transport or an unreadable reply: the request may have run.
+        lost @ (core::ClientError::Io(_)
+        | core::ClientError::Transport { .. }
+        | core::ClientError::Protocol(_)
+        | core::ClientError::Decode(_)) => {
+            Err(Error::from_reason(format!("outcome_unknown:{lost}")))
         }
         other => Err(infra_error(other)),
     }

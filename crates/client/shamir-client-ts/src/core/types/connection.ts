@@ -78,8 +78,11 @@ export interface ConnectOptions {
   /**
    * Per-request deadline in ms (Finding 2.2). A pending request that gets no
    * server response within this budget rejects with a {@link ShamirTimeoutError}
-   * instead of hanging forever. Defaults to {@link DEFAULT_REQUEST_TIMEOUT_MS}.
-   * Pass `0` to disable.
+   * instead of hanging forever. Unset: {@link DEFAULT_REQUEST_TIMEOUT_MS}, but
+   * none for a long operation the server runs to completion (index create or
+   * rename, table rename, schema change, migration start, apply and commit,
+   * history purge, function and validator compilation). A value set here
+   * applies to every request; `0` disables the deadline.
    */
   requestTimeoutMs?: number;
   /**
@@ -89,8 +92,8 @@ export interface ConnectOptions {
   connectTimeoutMs?: number;
   /**
    * Deadline in ms for the whole login, dial and handshake: rejects with a
-   * {@link ShamirTimeoutError} of phase `'handshake'`. Unset or `0` is no
-   * deadline.
+   * {@link ShamirTimeoutError} of phase `'handshake'`. Defaults to
+   * {@link DEFAULT_HANDSHAKE_TIMEOUT_MS}. Pass `0` to disable.
    */
   handshakeTimeoutMs?: number;
 }
@@ -142,3 +145,6 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 35_000;
 
 /** Default deadline for the initial connection attempt. */
 export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+
+/** Default deadline for the whole login, dial included. */
+export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 30_000;

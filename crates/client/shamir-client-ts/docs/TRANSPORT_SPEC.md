@@ -222,9 +222,9 @@ interface ConnectOptions {
   transport?: 'ws-browser' | 'tcp' | 'tcp-plain' | 'ws-native';
   tls?: { rejectUnauthorized?: boolean; ca?: string | Uint8Array };
   origin?: string;                // ws-browser Origin + activation transcript
-  requestTimeoutMs?: number;      // default 35_000, 0 = none
+  requestTimeoutMs?: number;      // default 35_000 (none for a long operation), 0 = none
   connectTimeoutMs?: number;      // default 10_000, 0 = none
-  handshakeTimeoutMs?: number;    // whole login, default none, 0 = none
+  handshakeTimeoutMs?: number;    // whole login, default 30_000, 0 = none
 }
 ```
 

@@ -8,6 +8,7 @@
  */
 
 import { getDdlOpStatus } from '../../../client/api/internals.js';
+import { isRepeatable } from '../../../client/api/repeatable.js';
 import type { TxOpened } from '../../../client/api/internals.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../../../protocol/scram.js';
 import { commitTransaction } from '../../../visibility/commit.js';
@@ -92,6 +93,17 @@ function batchBytes(cache: DictionaryCache, req: object, absent: AbsentNames): U
   });
 }
 
+/** A lost reply of a request that may be repeated leaves nothing unknown. */
+async function settled(req: object, reply: Promise<Uint8Array>): Promise<Uint8Array> {
+  try {
+    return await reply;
+  } catch (error) {
+    const lost = error as { unknownOutcome?: unknown } | null | undefined;
+    if (lost?.unknownOutcome === true && isRepeatable(req as Rec)) lost.unknownOutcome = false;
+    throw error;
+  }
+}
+
 function expect(reply: Rec, kind: string): Rec {
   if (reply['kind'] !== kind) throw new Error(`unexpected DbResponse kind: ${String(reply['kind'])}, not ${kind}`);
   return reply;
@@ -108,7 +120,8 @@ export function createNumericExecutor(
   const roundtrip = async (req: object, absent: AbsentNames): Promise<Rec> => {
     const { db, batch } = req as { db: string; batch: object };
     const bytes = batchBytes(dictionaries, req, absent);
-    const reply = decodeDbReply(await transport.execute(db, bytes), deriveGrantExpectations(batch));
+    const sent = settled(req, transport.execute(db, bytes));
+    const reply = decodeDbReply(await sent, deriveGrantExpectations(batch));
     if (reply['kind'] !== 'batch') throw responseError(reply);
     return reply;
   };
@@ -116,7 +129,8 @@ export function createNumericExecutor(
     if (transport.request === undefined) throw new Error('this transport carries batches only');
     const bytes = refusable(() => encodeDbRequest(lowerForWire(dictionaries, req, absent) as never));
     const batch = (req as { batch?: object }).batch ?? {};
-    const reply = decodeDbReply(await transport.request(bytes), deriveGrantExpectations(batch));
+    const sent = settled(req, transport.request(bytes));
+    const reply = decodeDbReply(await sent, deriveGrantExpectations(batch));
     if (reply['kind'] === 'error' || reply['kind'] === 'as_of_visibility_timeout') throw responseError(reply);
     return reply;
   };

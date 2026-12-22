@@ -22,18 +22,20 @@ use crate::client::session::client::Client;
 use crate::client::session::entry::{phase_name, session_meta, KeyLoginInputs, PHASE_TCP};
 use crate::client::session::options::{
     effective_timeout, BrowserWsOptions, ConnectOptions, KeyConnectOptions, ReconnectOptions,
+    DEFAULT_HANDSHAKE_TIMEOUT,
 };
 use crate::client::transport::{
     dial_tcp_plain, dial_ws_browser, dial_ws_native, Dialed, LifecycleHooks, WssTrust,
 };
 use crate::error::ClientError;
 
-async fn bound_handshake<T>(
+/// Run a login or reconnect under its `handshake_timeout` option.
+pub(super) async fn bound_handshake<T>(
     handshake_timeout: Option<Duration>,
     phase: &AtomicU8,
     fut: impl Future<Output = Result<T, ClientError>>,
 ) -> Result<T, ClientError> {
-    match effective_timeout(handshake_timeout, None) {
+    match effective_timeout(handshake_timeout, Some(DEFAULT_HANDSHAKE_TIMEOUT)) {
         None => fut.await,
         Some(budget) => tokio::time::timeout(budget, fut).await.map_err(|_| {
             ClientError::HandshakeTimeout(

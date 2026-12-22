@@ -12,8 +12,9 @@
 //! explicit `connect` (incl. auth refusals), a sticky sentinel makes further
 //! non-`connect` commands refuse until an explicit `connect` succeeds (a
 //! consumed secret source is never re-read). Every awaited request is
-//! bounded by [`crate::shell::connect::REQUEST_TIMEOUT`]; Ctrl+C maps to
-//! [`ShellError::Interrupted`]. For the in-package `tests/admin/` acceptance
+//! bounded by [`crate::shell::connect::REQUEST_TIMEOUT`], except a long
+//! operation (an index build, a migration), which has no deadline; Ctrl+C
+//! maps to [`ShellError::Interrupted`]. For the in-package `tests/admin/` acceptance
 //! (no TTY in CI), [`run_scripted`] drives the SAME loop from injected
 //! input/stderr/terminal/profile root; the production interactive arm
 //! delegates to the same entry with the real handles and `None` profile

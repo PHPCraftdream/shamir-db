@@ -20,7 +20,7 @@ use shamir_query_types::wire::{CursorId, DbRequest, DbResponse, CURRENT_QUERY_LA
 use crate::client::api::{decode_db_response_checked, encode_request_into};
 use crate::client::subscription::{SubscriptionHandle, CLIENT_SUB_CHANNEL_CAP};
 use crate::client::transport::{await_pending_response, Lifecycle};
-use crate::client::Client;
+use crate::client::{request_deadline, Client};
 use crate::error::{ClientError, CloseCause};
 
 thread_local! {
@@ -690,7 +690,8 @@ impl Client {
         // Await our oneshot.  The reader task delivers Ok(payload) or Err.
         // Bound the wait: a server that accepts the connection but never
         // answers this rid must not hang the caller forever.
-        let payload = await_pending_response(rx, self.request_deadline(), &self.state, rid).await?;
+        let deadline = request_deadline(self.request_timeout, req);
+        let payload = await_pending_response(rx, deadline, &self.state, rid).await?;
 
         drop(registration_guard);
         if let DbRequest::Execute { batch, .. } | DbRequest::TxExecute { batch, .. } = req {

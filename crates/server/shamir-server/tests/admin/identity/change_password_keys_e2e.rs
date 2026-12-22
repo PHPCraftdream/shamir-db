@@ -81,6 +81,7 @@ fn local_options(path: &str, password: &str) -> ConnectLocalOptions {
         accept_new_host: true,
         trusted_pin: None,
         connect_timeout: None,
+        handshake_timeout: None,
         request_timeout: Some(TIMEOUT),
     }
 }

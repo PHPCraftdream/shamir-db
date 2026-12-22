@@ -22,6 +22,21 @@ export declare const RETRYABLE_ERROR_CODES: ReadonlySet<string>;
 export declare function isRetryableCode(code: string): boolean;
 
 /**
+ * `true` when a write sent with the failed call may have been applied. Such a
+ * write must not be repeated before it is reconciled.
+ */
+export declare function isOutcomeUnknown(error: unknown): boolean;
+
+/**
+ * `true` for an optimistic-concurrency refusal: read the record again, then
+ * write with its new `expected_version`.
+ */
+export declare function isVersionConflict(error: unknown): boolean;
+
+/** `true` when a cursor handle was rejected as not found or expired: discard it. */
+export declare function isCursorHandleLost(error: unknown): boolean;
+
+/**
  * One refusal of a refused write. `path` holds field ids of the dictionary of
  * the repo at scope slot `repo`.
  */
@@ -112,6 +127,8 @@ export declare class VisibilityError extends ShamirDbError {
 export declare class ConnectionClosedError extends Error {
   readonly code: 'connection_closed';
   readonly retryable: false;
+  /** `false` where the call changes nothing. */
+  readonly unknownOutcome: boolean;
   readonly cause: string;
 }
 
@@ -119,6 +136,8 @@ export declare class ConnectionClosedError extends Error {
 export declare class ServerEnvelopeError extends Error {
   readonly code: string;
   readonly retryable: false;
+  /** The request may have run (`application_error`, `internal_error`). */
+  readonly unknownOutcome: boolean;
 }
 
 /** The session cannot be continued: log in again. */
@@ -142,6 +161,8 @@ export interface PendingRotation {
  */
 export declare class ServerIdentityChangedError extends Error {
   readonly code: 'server_identity_changed';
+  /** The key is not the pinned one, or the server did not prove the key it presented. */
+  readonly reason: 'pin_mismatch' | 'identity_sig_invalid';
   readonly retryable: false;
   /** `SHA256(server_pub_key)` the server presented, where the step knows it. */
   readonly presentedPin?: Buffer;
@@ -154,6 +175,19 @@ export declare class RequestTimeoutError extends Error {
   readonly phase: 'request';
   readonly retryable: false;
   readonly acknowledgement: 'unknown';
+  /** `false` where the call changes nothing. */
+  readonly unknownOutcome: boolean;
+}
+
+/**
+ * The connection or the login did not finish within `connectTimeoutMs` or
+ * `handshakeTimeoutMs`. No request was sent, so trying again is safe.
+ */
+export declare class ConnectTimeoutError extends Error {
+  readonly code: 'client_timeout';
+  readonly phase: 'connect' | 'handshake';
+  readonly retryable: true;
+  readonly unknownOutcome: false;
 }
 
 /** A `u64` argument. */
@@ -190,6 +224,8 @@ export interface CursorReply {
 
 export interface CursorStream extends AsyncIterableIterator<Record<string, unknown>> {
   readonly cursorId: U64 | undefined;
+  /** Records per page for every fetch from now on; a buffered page comes first. */
+  setPageSize(pageSize: number): this;
   close(): Promise<void>;
 }
 
@@ -261,8 +297,11 @@ export type ActiveKeysChoice = 'keep_active' | 'revoke_all';
  * Connection parameters.
  *
  * Deadlines, here and in every other options type: `0` is no deadline. Omitted,
- * `connectTimeoutMs` is 10000, `requestTimeoutMs` 35000 and
- * `handshakeTimeoutMs` unbounded.
+ * `connectTimeoutMs` is 10000, `handshakeTimeoutMs` 30000 and
+ * `requestTimeoutMs` 35000, except that a long operation the server runs to
+ * completion (index create or rename, table rename, schema change, migration
+ * start, apply and commit, history purge, function and validator compilation)
+ * has no deadline unless `requestTimeoutMs` is set.
  */
 export interface ConnectOptions {
   host: string;
@@ -484,7 +523,7 @@ export declare class ShamirClient {
    * Integers are number when safe, otherwise bigint. Supply bigint for unsafe
    * integers; bigint inputs must fit int64 or uint64.
    */
-  execute(db: string, batch: object): Promise<object>;
+  execute(db: string, batch: object, visibilityWait?: VisibilityWait): Promise<object>;
   /**
    * Replication pull frames as bytes: build them with `encodeReplRequest` and
    * read the answer with `decodeReplResponse` of `@shamir/client/numeric`.

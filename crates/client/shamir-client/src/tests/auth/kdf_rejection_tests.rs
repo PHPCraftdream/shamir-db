@@ -126,6 +126,7 @@ async fn local_connect_rejects_invalid_server_kdf_before_sending_proof() {
             accept_new_host: true,
             trusted_pin: None,
             connect_timeout: Some(GUARD),
+            handshake_timeout: None,
             request_timeout: None,
         });
 

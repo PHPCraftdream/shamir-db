@@ -405,6 +405,19 @@ pub(super) async fn interruptible<T>(
     }
 }
 
+/// A long operation (`Work::is_long`) has no deadline, only Ctrl+C; every
+/// other command gets [`guarded`]. cancel-safe: NO.
+pub(super) async fn bounded<T>(
+    long: bool,
+    future: impl Future<Output = Result<T, ShellError>>,
+) -> Result<T, ShellError> {
+    if long {
+        interruptible(future).await
+    } else {
+        guarded(future).await
+    }
+}
+
 /// The handshake-phase budget (TLS + authentication) is owned entirely by
 /// the SCRAM connector (`shell/connect/scram.rs`); per-command requests use the
 /// 60 s request deadline below. Expiry of that budget is a CONNECTION
@@ -421,3 +434,7 @@ pub(super) async fn guarded<T>(
         .await
         .map_err(|_| ShellError::Timeout)?
 }
+
+#[cfg(test)]
+#[path = "../tests/commands/maintenance/long_operation_tests.rs"]
+mod long_operation_tests;

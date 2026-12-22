@@ -104,11 +104,17 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 ### The clients behave alike (breaking)
 - Request deadline: Rust, Node and TypeScript now default to 35 s, and `0`
   (`Duration::ZERO`) means no deadline. Before, Rust and Node had no default and
-  treated `0` as "expire at once". A long call from Rust or Node (an index
-  build, a strict visibility wait) needs `request_timeout: Some(Duration::ZERO)`
-  or `requestTimeoutMs: 0`.
-- Connect deadline: 10 s by default in Rust and Node too, as in TypeScript; `0`
-  is no deadline, for `handshake_timeout` / `handshakeTimeoutMs` as well.
+  treated `0` as "expire at once". A long strict visibility wait needs
+  `request_timeout: Some(Duration::ZERO)` or `requestTimeoutMs: 0`.
+- A long operation (index create or rename, table rename, schema change,
+  migration start, apply and commit, history purge, function and validator
+  compilation) has no default deadline; a deadline the caller sets still
+  applies. The shell waits for such a command without its 60 s limit. Rust:
+  `is_long_operation`, `batch_deadline`, `request_deadline`.
+- Connect deadline: 10 s by default in Rust and Node too, as in TypeScript.
+  Handshake deadline: 30 s by default in every client, local IPC included
+  (before: none); `0` is none. Rust: `ConnectLocalOptions`, `KeyLocalOptions`
+  and `ReconnectLocalOptions` gain `handshake_timeout`.
 - TypeScript: new `handshakeTimeoutMs`; a REST session takes the deadline of its
   connection (before: 30 s); `reconnectState()` carries `requestTimeoutMs`.
 - TypeScript and Node: `txCommit` rejects an aborted or indeterminate commit
@@ -119,7 +125,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   `IdentityRotationPending` and also takes the pin and identity-signature
   failures that were `Handshake`. Node: `ServerIdentityChangedError` replaces
   `IdentityRotationPendingError`; a wrong pin is no longer a plain `Error`.
+  Each carries `reason`: `pin_mismatch` or `identity_sig_invalid`.
 - TypeScript: `SubscriptionHandle.nameData` gives a push its field names.
+- Node: `isOutcomeUnknown`, `isVersionConflict`, `isCursorHandleLost`;
+  `execute` takes `visibilityWait`; a cursor stream has `setPageSize`; a connect
+  or handshake timeout is a `ConnectTimeoutError`. Rust:
+  `ClientError::is_version_conflict` and `is_cursor_handle_lost`,
+  `CursorStream::set_page_size`.
 
 ### Lists in the `shamir` language (breaking)
 - `push`, `set_at`, `reverse`, `sort` and `keys` are reserved builtin names: a

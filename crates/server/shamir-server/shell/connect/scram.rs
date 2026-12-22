@@ -17,15 +17,16 @@
 //!   failure. A bad password/proof surfaces as the typed peer EOF at the
 //!   `read auth_ok` phase (the server closes without a wire error) and
 //!   [`request_error`] maps it to [`ShellError::Authentication`].
-//! * [`REQUEST_TIMEOUT`] is the 60 s outer per-command deadline the runner
-//!   applies and that is configured into the SDK's `request_timeout` (send +
-//!   wait); [`request_error`] maps every SDK error to the bounded typed
-//!   [`ShellError`] set — never a verbatim server string, never argv, never
-//!   handshake metadata.
+//! * [`REQUEST_TIMEOUT`] is the 60 s per-command deadline the runner
+//!   applies (send + wait). The SDK's own `request_timeout` is off, so the
+//!   runner alone decides; a long operation gets no deadline and waits for
+//!   the server or Ctrl+C. [`request_error`] maps every SDK error to the
+//!   bounded typed [`ShellError`] set — never a verbatim server string,
+//!   never argv, never handshake metadata.
 //!
 //! No plaintext path, no resume, no `--accept-new-host`, no CA bypass, no
-//! fallback, no unbounded wait: `accept_new_host` is always `false`, so
-//! without a pin no session can ever be established.
+//! fallback: `accept_new_host` is always `false`, so without a pin no
+//! session can ever be established.
 
 use shamir_types::core::own_frame::on_heap;
 use std::io::Read;
@@ -48,10 +49,13 @@ use super::profile::{Profile, Transport as ProfileTransport};
 use crate::shell::output::ShellError;
 use crate::shell::terminal::secret::Terminal;
 
-/// Outer per-command deadline: 60 s per command including send and wait,
-/// configured as the SDK `request_timeout` AND applied by the runner around
-/// each command (design §3.2 timeouts, §6 outcome-after-send rules).
+/// Per-command deadline: 60 s including send and wait, applied by the runner
+/// around each command that is not a long operation (design §3.2 timeouts,
+/// §6 outcome-after-send rules).
 pub(in crate::shell) const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Zero is no SDK deadline: the runner bounds each command itself.
+const NO_SDK_DEADLINE: Duration = Duration::ZERO;
 
 /// ONE absolute deadline covering DNS resolution AND the TCP connect (or
 /// the IPC dial). Never re-armed per attempt.
@@ -233,7 +237,7 @@ impl Connection {
                     .max(Duration::from_nanos(1)),
             ),
             handshake_timeout: Some(CONNECT_TOTAL),
-            request_timeout: Some(REQUEST_TIMEOUT),
+            request_timeout: Some(NO_SDK_DEADLINE),
         };
         // Absolute 30 s backstop around the whole auth; the SDK's own
         // `HandshakeTimeout` (same budget, started at handshake begin) is
@@ -250,9 +254,7 @@ impl Connection {
     }
 
     /// IPC path: the endpoint was validated in `prepare`; a 10 s dial
-    /// deadline inside the absolute 30 s auth budget (the SDK's local
-    /// options carry no handshake deadline, so the outer bound here covers
-    /// the SCRAM frames). One dial, no retry.
+    /// deadline inside the absolute 30 s auth budget. One dial, no retry.
     async fn connect_ipc(self, password: Zeroizing<Vec<u8>>) -> Result<Client, ClientError> {
         let auth_deadline = tokio::time::Instant::now() + CONNECT_TOTAL;
         let opts = ConnectLocalOptions {
@@ -262,7 +264,8 @@ impl Connection {
             accept_new_host: false,
             trusted_pin: self.pin,
             connect_timeout: Some(DIAL_TIMEOUT),
-            request_timeout: Some(REQUEST_TIMEOUT),
+            handshake_timeout: Some(CONNECT_TOTAL),
+            request_timeout: Some(NO_SDK_DEADLINE),
         };
         tokio::time::timeout_at(auth_deadline, on_heap(|| Client::connect_local(opts)))
             .await
@@ -358,7 +361,7 @@ impl KeyConnection {
                     .max(Duration::from_nanos(1)),
             ),
             handshake_timeout: Some(CONNECT_TOTAL),
-            request_timeout: Some(REQUEST_TIMEOUT),
+            request_timeout: Some(NO_SDK_DEADLINE),
         };
         tokio::time::timeout_at(auth_deadline, async {
             if native_wss {
@@ -383,7 +386,8 @@ impl KeyConnection {
             canonical_authority: self.inner.authority,
             origin: None,
             connect_timeout: Some(DIAL_TIMEOUT),
-            request_timeout: Some(REQUEST_TIMEOUT),
+            handshake_timeout: Some(CONNECT_TOTAL),
+            request_timeout: Some(NO_SDK_DEADLINE),
         };
         tokio::time::timeout_at(auth_deadline, on_heap(|| Client::connect_key_local(opts)))
             .await

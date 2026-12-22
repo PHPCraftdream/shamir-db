@@ -200,6 +200,8 @@ export interface FakeClientOptions {
   expiresAtNs?: bigint;
   dictionaries?: DictionarySnapshot[];
   requestTimeoutMs?: number;
+  /** Connect without a deadline of the caller. */
+  defaultRequestTimeout?: true;
   transport?: 'ws-browser' | 'ipc';
   platformOverrides?: Partial<Platform>;
   normalizedUser?: string;
@@ -304,7 +306,7 @@ export async function openFakeSessionClient(opts: FakeClientOptions = {}): Promi
     holder,
     trustedPin: platform.sha256(ed25519PublicKeyFromSeed(serverSeed)),
     internalIdentity,
-    requestTimeoutMs: opts.requestTimeoutMs ?? 250,
+    requestTimeoutMs: opts.defaultRequestTimeout ? undefined : opts.requestTimeoutMs ?? 250,
     ...(opts.normalizedUser === undefined ? {} : { normalizedUser: opts.normalizedUser }),
   };
   const client = transport === 'ipc'

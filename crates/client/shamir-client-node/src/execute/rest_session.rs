@@ -62,13 +62,15 @@ impl RestSession {
         let session = Arc::clone(&self.session);
         let state = Arc::clone(&self.state);
         let mut closed = self.closed.clone();
-        let timeout = self.request_timeout;
-        let deadline = timeout.map(|d| tokio::time::Instant::now() + d);
+        let configured = self.request_timeout;
+        let started = tokio::time::Instant::now();
         let batch = snapshot_bytes(&batch);
         env.spawn_future(async move {
             let request: core::BatchRequest = wire_decode(&batch)
                 .map_err(|error| Error::from_reason(format!("invalid batch payload: {error}")))?;
             let plans = value_plans(&request);
+            let timeout = core::batch_deadline(configured, &request);
+            let deadline = timeout.map(|d| started + d);
             let result: std::result::Result<core::BatchResponse, core::ClientError> =
                 run_request(&state, &mut closed, deadline, timeout, |client| {
                     Box::pin(async move { session.execute_as_built(client, &db, request).await })

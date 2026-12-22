@@ -35,7 +35,9 @@ impl ShamirClient {
     /// client's state and have their own methods.
     #[napi]
     pub fn request<'env>(&self, env: &'env Env, req: Buffer) -> Result<PromiseRaw<'env, Buffer>> {
-        let (state, mut shutdown, deadline, timeout) = self.request_parts();
+        let started = tokio::time::Instant::now();
+        let (state, mut shutdown, _, _) = self.request_parts();
+        let configured = self.configured_timeout();
         let req = snapshot_bytes(&req);
         env.spawn_future(async move {
             // Sanctioned FFI boundary, strict numeric acceptor (FK1 §D).
@@ -57,6 +59,8 @@ impl ShamirClient {
                 }
                 _ => Vec::new(),
             };
+            let timeout = core::request_deadline(configured, &request);
+            let deadline = timeout.map(|d| started + d);
             let result = run_request(&state, &mut shutdown, deadline, timeout, |client| {
                 Box::pin(async move { client.send_request(&request).await })
             })

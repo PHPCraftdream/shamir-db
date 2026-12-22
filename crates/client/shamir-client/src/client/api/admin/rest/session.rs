@@ -32,7 +32,7 @@ use crate::client::api::codec::decode_db_response;
 use crate::client::api::request::execute_slot_check::check_batch_reply_slots;
 use crate::client::api::{encode_request_into, validate_records_for_ops};
 use crate::client::transport::{build_connector, WssTrust};
-use crate::client::Client;
+use crate::client::{effective_timeout, request_deadline, Client, DEFAULT_REQUEST_TIMEOUT};
 use crate::error::ClientError;
 use crate::interner_cache::ops::retired_dictionaries;
 use crate::interner_cache::ops::scoping::Declaration;
@@ -112,7 +112,7 @@ impl Client {
             connector: pinned_connector(exact32(&certificate_sha256, "certificate hash")?)?,
             expires_at_ns,
             next_request_id: AtomicU32::new(1),
-            request_timeout: self.request_deadline(),
+            request_timeout: self.request_timeout,
         })
     }
 }
@@ -144,12 +144,13 @@ impl RestSession {
         );
         let sent = AtomicBool::new(false);
         let ping = exchange(&self.connector, &self.authority, message.as_bytes(), &sent);
-        let (status, _) = match self.request_timeout {
-            Some(budget) => tokio::time::timeout(budget, ping)
-                .await
-                .map_err(|_| ClientError::RequestTimeout(budget))??,
-            None => ping.await?,
-        };
+        let (status, _) =
+            match effective_timeout(self.request_timeout, Some(DEFAULT_REQUEST_TIMEOUT)) {
+                Some(budget) => tokio::time::timeout(budget, ping)
+                    .await
+                    .map_err(|_| ClientError::RequestTimeout(budget))??,
+                None => ping.await?,
+            };
         match status {
             200 => Ok(()),
             status => Err(ClientError::RestStatus { status }),
@@ -209,6 +210,7 @@ impl RestSession {
                 ),
             ],
             body,
+            deadline: request_deadline(self.request_timeout, request),
         })
     }
 
@@ -225,7 +227,7 @@ impl RestSession {
         let message = prepared.to_http(&self.authority);
         let sent = AtomicBool::new(false);
         let call = exchange(&self.connector, &self.authority, &message, &sent);
-        let outcome = match self.request_timeout {
+        let outcome = match prepared.deadline {
             Some(budget) => match tokio::time::timeout(budget, call).await {
                 Ok(outcome) => outcome,
                 Err(_) => Err(ClientError::RequestTimeout(budget)),
