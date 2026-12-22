@@ -64,7 +64,7 @@ fn main() -> Result<(), shamir_types::codecs::basic::postcard::PostcardError> {
 
 `shamir_types::codecs::interned::messagepack` exports MessagePack conversion helpers (`msgpack_to_inner`, `inner_to_msgpack`). `shamir_types::codecs::interned::common` provides `intern_string_key` and `deintern_key`. `deintern_key` returns an error when no string is registered for a key; it does not panic.
 
-MessagePack map keys must be strings and are interned on decode. The v1 projection is intentionally lossy: `Dec` and `Big` encode as decimal strings and decode as `Str`; `Set` encodes as an array in iteration order and decodes as `List`. There is no type tag in the current format. A typed round trip would require a separately versioned wire format.
+MessagePack map keys must be strings and are interned on decode. The v1 projection is intentionally lossy: `Dec` and `Big` encode as decimal strings and decode as `Str`, except a `Big` above `i64::MAX` that fits `u64`, which encodes as uint64 and decodes as `Big`; `Set` encodes as an array in iteration order and decodes as `List`. There is no type tag in the current format. A typed round trip would require a separately versioned wire format.
 
 ## Errors
 

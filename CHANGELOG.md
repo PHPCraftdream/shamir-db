@@ -16,6 +16,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### An unsigned integer above the signed range stays a number
+- Fixed: an update or an upsert stored a value above `i64::MAX` as text, while
+  an insert stored a number. A `one_of` member of that size came back as text
+  after a later rule change. Rows already stored as text are not converted.
+- The function `to_json` writes such a value as a number, not as a string.
+
 ### A partly applied batch is no longer reported as safe to repeat (breaking)
 - Fixed: a batch that is not transactional commits each operation on its own
   but answers one error. Every client called that error by its code alone, so
