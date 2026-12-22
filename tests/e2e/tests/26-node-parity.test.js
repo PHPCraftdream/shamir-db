@@ -118,7 +118,7 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
 
   test('subscription: named pushes, then unsubscribe', async () => {
     const { admin, db } = await fixture();
-    const subscription = await admin.subscribe(db, subscribe({ table: 'items' }));
+    const subscription = await admin.subscribe(db, subscribe({ store: 'main', table: 'items' }));
     try {
       await insert(admin, db, 'items', { name: 'pushed' });
       let push;
