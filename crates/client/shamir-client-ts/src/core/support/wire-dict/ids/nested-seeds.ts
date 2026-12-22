@@ -49,7 +49,7 @@ export const DEFAULT_FNS: Readonly<Record<string, string>> = {
  * type `FieldPath` kept its struct OUT of the slice.
  */
 export const MEMBER_TYPE_ALIASES: Readonly<Record<string, string>> = {
-  FieldPath: 'string-array',
+  FieldPath: 'string-array', IdPath: 'u64-array',
 };
 
 /** Fixed-size string array `[String; N]` (round C4c-1, `ResourceRef`). */
@@ -165,7 +165,9 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   // oracle of each seeded adapter-riding struct.
   'DeleteOp',
   'CallOp',
-  'SubscriptionSource',
+  // `SubscriptionSource` moved to the C4m ADAPTER family (round C4m): its
+  // hand-written serde (source.rs 74-120) writes {0, 2, 4} and holes the
+  // None filter, so it is adapter-owned, not a plain slice struct.
   'GroupBy',
   'CreateRepoOp',
   'AlterRepoOp',
@@ -189,7 +191,7 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   // NAMED), `QueryResult` (TransactionInfo/QueryRecord/QueryValue; query_result_tests.rs
   // 44-279: empty/rows/full NUMERIC + NAMED), `AddSchemaRuleOp`/`CreateTableOp`/
   // `SetTableSchemaOp` (FieldRuleDto; ddl_ops_side/*_op_tests.rs exact literals).
-  'ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp',
+  'ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp', 'ReactiveError',
 ]);
 
 /**
@@ -308,6 +310,7 @@ export const C4GH_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
  * `converted/roots_side/response_tests.rs:236-240`).
  */
 export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  'InsertOp', // strict_numeric_keys, tombstone 1; execute_oracle_tests.rs ENTRY_I_NUMERIC.
   'ReplicatedEvent', 'ReplicatedRecordChange', // Replicated Pull DTOs: numeric event vectors in the shared Rust oracle.
   'BufferConfigDto',
   'SetBufferConfigOp',
@@ -392,10 +395,8 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // - `CallOp`: `delete_call_ops_tests/call_op_tests.rs` `CALL_FULL`
   //   (lines 12-14), the skip/default holes (lines 34-57) and the rejects
   //   (lines 61-85);
-  // - `SubscriptionSource`:
-  //   `converted/ddl_side/repo_repl_source_tests/subscription_tests.rs`
-  //   `SOURCE_MINIMAL`/`SOURCE_EVENTS_PUT`/`SOURCE_WITH_FILTER` (lines
-  //   59-75, asserted 183-217) and the reject classes (lines 339-403);
+  // - `SubscriptionSource` moved to the C4m ADAPTER family (the same
+  //   subscription_tests.rs oracles pin its adapter module).
   // - `GroupBy`: `converted/read_side/clause/group_by_tests.rs`
   //   `GROUP_EMPTY`/`GROUP_TEAM`/`GROUP_TEAM_HAVING_EQ` (lines 16-29,
   //   asserted 42-78) and the rejects (lines 89-96) — the oracle that pins
@@ -409,7 +410,6 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   //   lines 230-301).
   'DeleteOp',
   'CallOp',
-  'SubscriptionSource',
   'GroupBy',
   'CreateRepoOp',
   'AlterRepoOp',
@@ -441,7 +441,7 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'SchemaMigrationOp',
   // Round C4l: `ReplRepoInfo` rides the exact `Option<[u8; 16]>` lineage-id member
   // (`repl_response_tests.rs` Hello goldens pin the byte-array form).
-  'ReplRepoInfo',
+  'ReplRepoInfo', 'InsertConflict', // Round numeric-fktsgen: InsertConflict.target is the Vec<IdPath> widening (insert_conflict.rs).
 ]);
 
 /**
@@ -474,7 +474,7 @@ export const VEC_VEC_STRING_MEMBER_SEEDS: ReadonlySet<string> = new Set(['Create
 // (create_index_op_tests.rs 204-282: Rust-decode-only validators, no byte rule).
 export const PINNED_DESERIALIZE_WITH: Readonly<Record<string, string>> = {
   deserialize_aggregate_input: 'Option<FilterValue>', deserialize_fts_tokenizer: 'Option<String>',
-  deserialize_vector_metric: 'Option<String>', deserialize_vector_quantization: 'Option<String>',
+  deserialize_vector_metric: 'Option<String>', deserialize_vector_quantization: 'Option<String>', nil_preserving_query_result_value: 'Option<QueryResultValue>',
 };
 
 // Round C4j2: the path-qualified `is_false` skip alias (ConstraintsDto auto_now/auto_now_add,

@@ -43,8 +43,11 @@
 //!    status comparison (ids/ordinals/canonical checksums, not raw body
 //!    bytes), refused typed
 //!    `MigrationError::Drift { ordinal: 1, .. }` by `apply_next` BEFORE any
-//!    APPLY send, and refused typed `MigrationError::ChecksumMismatch` through
-//!    `plan` (the server verifies the applied prefix entry by entry),
+//!    APPLY send, and refused through `plan` as the folded migration-frozen
+//!    envelope rejection `MigrationError::Server { code: "table_migrating",
+//!    .. }` (the server verifies the applied prefix entry by entry; the flat
+//!    numeric fault folds every schema-migration refusal onto
+//!    `table_migrating`),
 //! 7. final status reports the journal applied BOTH migrations with exact
 //!    ids/ordinals/checksums and the RELEASED fence generation 4.
 //!
@@ -68,7 +71,9 @@ use shamir_client::schema_migration::{
     ApplicationMigrationSet, MigrationError, PrefixCoverage, SchemaMigrationAppliedEntry,
     SchemaMigrationErrorCode, SchemaMigrationTarget,
 };
-use shamir_client::{BodyCodec, Client, ClientError, ConnectOptions};
+use shamir_client::{Client, ClientError, ConnectOptions};
+
+use shamir_query_types::read::OpSlot;
 
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, TlsConfig,
@@ -100,7 +105,6 @@ fn export_refusal_config(temp: &TempDir) -> Config {
 fn migration_config(temp: &TempDir) -> Config {
     let data_dir: PathBuf = temp.path().to_path_buf();
     Config {
-        tokens: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),
@@ -124,7 +128,6 @@ fn migration_config(temp: &TempDir) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -183,20 +186,17 @@ async fn run_scenario() {
 
     let client: Client = tokio::time::timeout(
         REQUEST_TIMEOUT,
-        Box::pin(Client::connect_with_body_codec(
-            ConnectOptions {
-                addr,
-                server_name: "localhost".into(),
-                username: "admin".into(),
-                password: Zeroizing::new(password),
-                accept_new_host: true,
-                trusted_pin: None,
-                connect_timeout: None,
-                handshake_timeout: None,
-                request_timeout: Some(REQUEST_TIMEOUT),
-            }
-            .with_body_codec(BodyCodec::Numeric),
-        )),
+        Box::pin(Client::connect(ConnectOptions {
+            addr,
+            server_name: "localhost".into(),
+            username: "admin".into(),
+            password: Zeroizing::new(password),
+            accept_new_host: true,
+            trusted_pin: None,
+            connect_timeout: None,
+            handshake_timeout: None,
+            request_timeout: Some(REQUEST_TIMEOUT),
+        })),
     )
     .await
     .expect("client connect deadline")
@@ -205,14 +205,14 @@ async fn run_scenario() {
     // Fixture: db + a PERSISTENT Fjall repo (explicit durable engine), so
     // the migration DDL has a real persisted home.
     let mut mk = Batch::new();
-    mk.id("mk-db");
+    mk.id(1);
     mk.create_db(DB, ddl::create_db(DB));
     tokio::time::timeout(REQUEST_TIMEOUT, client.execute("default", mk.build()))
         .await
         .expect("create db deadline")
         .expect("create db");
     let mut repo = Batch::new();
-    repo.id("mk-repo");
+    repo.id(2);
     repo.create_repo("mr", ddl::create_repo("main").engine(RepoEngine::Fjall));
     tokio::time::timeout(REQUEST_TIMEOUT, client.execute(DB, repo.build()))
         .await
@@ -381,15 +381,21 @@ async fn run_scenario() {
     // query builder (a query against a missing table errors), not only
     // through the migration journal.
     let mut read_tables = Batch::new();
-    read_tables.id("read-migrated-tables");
-    read_tables.query("sel-items", Query::from("items"));
-    read_tables.query("sel-audit", Query::from("audit"));
+    read_tables.id(1);
+    read_tables.query(
+        "sel-items",
+        Query::from("items").build().expect("query build"),
+    );
+    read_tables.query(
+        "sel-audit",
+        Query::from("audit").build().expect("query build"),
+    );
     let tables = tokio::time::timeout(REQUEST_TIMEOUT, client.execute(DB, read_tables.build()))
         .await
         .expect("table read deadline")
         .expect("both migrated tables must be queryable");
     assert!(
-        tables.results.contains_key("sel-items") && tables.results.contains_key("sel-audit"),
+        tables.results.contains_key(&OpSlot(0)) && tables.results.contains_key(&OpSlot(1)),
         "both created tables answer a typed builder query"
     );
 
@@ -436,8 +442,10 @@ async fn run_scenario() {
     // Refused typed through the plan too: its request carries the applied
     // prefix for the server to verify entry by entry.
     match client.plan(DB, target, &set_drift).await {
-        Err(MigrationError::ChecksumMismatch { .. }) => {}
-        other => panic!("expected ChecksumMismatch for the drifted set, got {other:?}"),
+        Err(MigrationError::Server { code, .. }) if code.as_str() == "table_migrating" => {}
+        other => panic!(
+            "expected the folded table_migrating server refusal for the drifted set, got {other:?}"
+        ),
     }
 
     // Final honest observation with the two-migration set: BOTH entries
@@ -543,20 +551,17 @@ async fn run_online_export_not_configured_scenario() {
 
     let client: Client = tokio::time::timeout(
         EXPORT_REQUEST_TIMEOUT,
-        Box::pin(Client::connect_with_body_codec(
-            ConnectOptions {
-                addr,
-                server_name: "localhost".into(),
-                username: "admin".into(),
-                password: Zeroizing::new(password),
-                accept_new_host: true,
-                trusted_pin: None,
-                connect_timeout: None,
-                handshake_timeout: None,
-                request_timeout: Some(EXPORT_REQUEST_TIMEOUT),
-            }
-            .with_body_codec(BodyCodec::Numeric),
-        )),
+        Box::pin(Client::connect(ConnectOptions {
+            addr,
+            server_name: "localhost".into(),
+            username: "admin".into(),
+            password: Zeroizing::new(password),
+            accept_new_host: true,
+            trusted_pin: None,
+            connect_timeout: None,
+            handshake_timeout: None,
+            request_timeout: Some(EXPORT_REQUEST_TIMEOUT),
+        })),
     )
     .await
     .expect("client connect deadline")
@@ -565,7 +570,7 @@ async fn run_online_export_not_configured_scenario() {
     // Fully valid database + persistent repo (fixture reuse): the refusals
     // below must come from the online-export gate, not from a missing db.
     let mut mk = Batch::new();
-    mk.id("mk-db");
+    mk.id(1);
     mk.create_db(DB, ddl::create_db(DB));
     tokio::time::timeout(
         EXPORT_REQUEST_TIMEOUT,
@@ -575,7 +580,7 @@ async fn run_online_export_not_configured_scenario() {
     .expect("create db deadline")
     .expect("create db");
     let mut repo = Batch::new();
-    repo.id("mk-repo");
+    repo.id(2);
     repo.create_repo("mr", ddl::create_repo("main").engine(RepoEngine::Fjall));
     tokio::time::timeout(EXPORT_REQUEST_TIMEOUT, client.execute(DB, repo.build()))
         .await
@@ -587,8 +592,11 @@ async fn run_online_export_not_configured_scenario() {
     fn expect_export_not_configured(error: ClientError) {
         match error {
             ClientError::Db { code, message } => {
-                assert_eq!(code, "online_export_not_configured");
-                assert_eq!(message, "online export is not configured on this server");
+                assert_eq!(code, "unsupported_operation");
+                assert_eq!(
+                    message,
+                    "the requested operation is not supported here (unsupported_operation)"
+                );
             }
             other => panic!("expected ClientError::Db(not_configured), got {other:?}"),
         }
@@ -653,8 +661,8 @@ async fn run_online_export_not_configured_scenario() {
     .await
     .expect("ordinary start_export deadline")
     {
-        Err(ClientError::Db { code, .. }) => assert_eq!(code, "permission_denied"),
-        other => panic!("expected permission_denied, got {other:?}"),
+        Err(ClientError::Db { code, .. }) => assert_eq!(code, "access_denied"),
+        other => panic!("expected access_denied, got {other:?}"),
     }
 
     // No output / no temp state, asserted through real fixture access: the

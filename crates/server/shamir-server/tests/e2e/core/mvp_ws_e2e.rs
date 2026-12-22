@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use shamir_types::mpack;
+use shamir_query_types::read::OpSlot;
 use tempfile::TempDir;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -37,6 +37,8 @@ use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk};
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
+
+use shamir_scram_test_support::decode_auth_ok;
 
 use shamir_transport_tcp::tls::{
     extract_tls_exporter, make_client_config_app_authenticated, AppLayerServerAuth,
@@ -68,29 +70,6 @@ struct WireClientProof {
     client_proof: Vec<u8>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct WireAuthOk {
-    #[serde(with = "serde_bytes")]
-    server_signature: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    server_pub_key: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    identity_sig: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    session_id: Vec<u8>,
-    expires_at_ns: u64,
-    #[serde(default, with = "serde_bytes")]
-    resumption_ticket: Vec<u8>,
-    #[serde(default)]
-    resumption_expires_at_ns: u64,
-    #[serde(default)]
-    server_query_version: u8,
-    #[serde(default)]
-    _rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
-    #[serde(default)]
-    _kdf_upgrade_required: Option<bool>,
-}
-
 // --------------------------------------------------------------------------
 // Fixtures
 // --------------------------------------------------------------------------
@@ -109,7 +88,6 @@ fn make_test_config(temp: &TempDir) -> Config {
     Config {
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),
@@ -127,7 +105,6 @@ fn make_test_config(temp: &TempDir) -> Config {
             path: Some("/shamir/v1".to_string()),
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -256,7 +233,7 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
     ws_recv_into(&mut ws, MAX_WS_FRAME_SIZE, &mut buf)
         .await
         .expect("read auth_ok");
-    let ok_wire: WireAuthOk = rmp_serde::from_slice(&buf).expect("decode auth_ok");
+    let ok_wire = decode_auth_ok(&buf).expect("decode auth_ok");
     let mut sig32 = [0u8; 32];
     sig32.copy_from_slice(&ok_wire.server_signature);
     let mut pub32 = [0u8; 32];
@@ -292,7 +269,7 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
     // planner runs independent ops in a single parallel stage and the
     // insert can race ahead of the create — same constraint as mvp_e2e.
     let mut mk_batch = shamir_query_builder::batch::Batch::new();
-    mk_batch.id("ws-mk");
+    mk_batch.id(1);
     mk_batch.create_table("tb", shamir_query_builder::ddl::create_table("ws_items"));
     let req_a = DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
@@ -322,13 +299,30 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
     // the read sees the insert from the same stage when we have only one
     // table involved — but to be deterministic we issue them in two
     // separate batches as well). -----
+    // A dictionary client against the same WS listener registers the
+    // spellings and yields the repo scope for the builder and the row check.
+    let dict_client = shamir_client::Client::connect_ws(shamir_client::ConnectOptions {
+        addr: server_addr,
+        server_name: "localhost".to_string(),
+        username: "admin".to_string(),
+        password: Zeroizing::new(password.clone()),
+        accept_new_host: true,
+        trusted_pin: None,
+        connect_timeout: None,
+        handshake_timeout: None,
+        request_timeout: None,
+    })
+    .await
+    .expect("dictionary client connect over WS");
+    let dict = crate::common::repo_field_dict(&dict_client, "default", "main", &["id", "n"]).await;
     let mut ins_batch = shamir_query_builder::batch::Batch::new();
-    ins_batch.id("ws-ins");
+    ins_batch.id(2);
     ins_batch
         .try_upsert(
             "ins",
             shamir_query_builder::write::upsert("ws_items")
-                .key(mpack!({"id": "a"}))
+                .scoped(dict.clone())
+                .key(shamir_query_builder::doc! { "id" => "a" })
                 .value(shamir_query_builder::doc! { "id" => "a", "n" => 7 }),
         )
         .unwrap();
@@ -358,8 +352,13 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
     }
 
     let mut rd_batch = shamir_query_builder::batch::Batch::new();
-    rd_batch.id("ws-rd");
-    rd_batch.query("rd", shamir_query_builder::Query::from("ws_items"));
+    rd_batch.id(3);
+    rd_batch.query(
+        "rd",
+        shamir_query_builder::Query::from("ws_items")
+            .build()
+            .expect("query build"),
+    );
     let rd = rd_batch.build();
     let req_c = DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
@@ -384,13 +383,20 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
         shamir_query_types::wire::codec::wire_decode(&resp.res).expect("decode rd");
     match db_resp {
         DbResponse::Batch { response } => {
-            let rd = response.results.get("rd").expect("rd alias");
+            let rd = response.results.get(&OpSlot(0)).expect("rd alias");
             assert_eq!(rd.records.len(), 1, "exactly one record");
-            assert_eq!(rd.records[0].get_value_str("id"), Some("a"));
-            assert_eq!(rd.records[0].get_value_i64("n"), Some(7));
+            assert_eq!(
+                crate::common::record_str(&rd.records[0], dict.as_ref(), "id"),
+                Some("a")
+            );
+            assert_eq!(
+                crate::common::record_i64(&rd.records[0], dict.as_ref(), "n"),
+                Some(7)
+            );
         }
         other => panic!("expected Batch, got {:?}", other),
     }
+    dict_client.close().await;
 
     // Graceful close.
     let _ = ws.close(None).await;

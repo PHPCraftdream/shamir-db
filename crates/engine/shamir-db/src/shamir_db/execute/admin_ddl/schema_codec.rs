@@ -10,10 +10,12 @@ use crate::query::admin::{
 };
 use crate::query::filter::{
     filter_value_to_query_value as fv_to_qv_literal,
-    query_value_to_filter_value as qv_to_fv_literal, FilterValue,
+    query_value_to_filter_value as qv_to_fv_literal, FilterExprOp, FilterValue, FnCall,
 };
 use crate::types::common::{new_map, TMap};
 use crate::types::value::QueryValue;
+use shamir_query_types::read::{BindingSlot, FieldId, IdPath};
+use shamir_query_types::write::DVal;
 use shamir_storage::error::DbError;
 use shamir_types::core::interner::{Interner, InternerKey};
 
@@ -59,24 +61,20 @@ fn serialise_one_rule_catalogue(
 ) -> Result<QueryValue, DbError> {
     let mut m = new_map();
 
-    // path: List[Int] (interned ids).
+    // path: List[Int] — the numeric DTO already carries published field ids.
     let path_ids: Vec<QueryValue> = rule
         .path
+        .segments()
         .iter()
-        .map(|seg| {
-            let touch = interner
-                .touch_ind(seg)
-                .map_err(shamir_storage::error::DbError::from)?;
-            Ok(QueryValue::Int(touch.into_key().id() as i64))
-        })
-        .collect::<Result<Vec<_>, DbError>>()?;
+        .map(|seg| QueryValue::Int(seg.get() as i64))
+        .collect();
     m.insert("path".to_string(), QueryValue::List(path_ids));
 
     // type: Str.
     m.insert("type".to_string(), QueryValue::Str(rule.r#type.clone()));
 
     // Constraints (optional fields, only inserted when present).
-    insert_constraint_fields(&mut m, &rule.constraints);
+    insert_constraint_fields(&mut m, &rule.constraints, interner);
 
     // F-17 (#810) — persist `keyset_safe` only when true (omit when false
     // so legacy catalogue rows stay byte-identical).
@@ -87,40 +85,55 @@ fn serialise_one_rule_catalogue(
     Ok(QueryValue::Map(m))
 }
 
-/// Serialise a list of DTO rules into the **flat (de-interned) wire form**
-/// — paths as `List[Str]`, suitable for `GetTableSchema` responses.
-pub(super) fn serialise_rules_flat(rules: &[FieldRuleDto]) -> QueryValue {
-    let items: Vec<QueryValue> = rules.iter().map(serialise_one_rule_flat).collect();
-    QueryValue::List(items)
+/// Reverse-resolve one published field id to its spelling (flat wire form).
+fn id_str(interner: &Interner, id: u64) -> Option<String> {
+    interner
+        .get_str(&InternerKey::new(id))
+        .map(|s| s.to_string())
 }
 
-/// Serialise one rule into the flat wire form (string paths).
-fn serialise_one_rule_flat(rule: &FieldRuleDto) -> QueryValue {
-    let mut m = new_map();
-
-    let path_strs: Vec<QueryValue> = rule
-        .path
-        .iter()
-        .map(|s| QueryValue::Str(s.clone()))
-        .collect();
-    m.insert("path".to_string(), QueryValue::List(path_strs));
-    m.insert("type".to_string(), QueryValue::Str(rule.r#type.clone()));
-
-    insert_constraint_fields(&mut m, &rule.constraints);
-
-    // F-17 (#810) — include `keyset_safe` when true (same omit-when-false
-    // contract as the catalogue form).
-    if rule.keyset_safe {
-        m.insert("keyset_safe".to_string(), QueryValue::Bool(true));
+/// Scalar/structural `DVal` → `QueryValue` (constraint `one_of` literals).
+fn dval_scalar_to_qv(dval: &DVal) -> QueryValue {
+    match dval {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(v) => QueryValue::Bool(*v),
+        DVal::Int(v) => QueryValue::Int(*v),
+        DVal::Uint(v) => QueryValue::from(*v),
+        DVal::Float(v) => QueryValue::F64(*v),
+        DVal::Binary(v) => QueryValue::Bin(v.clone()),
+        DVal::String(v) => QueryValue::Str(v.clone()),
+        DVal::Array(items) => QueryValue::List(items.iter().map(dval_scalar_to_qv).collect()),
+        DVal::Map(_) | DVal::Executable(_) | DVal::ReflectiveKey { .. } => QueryValue::Null,
     }
+}
 
-    QueryValue::Map(m)
+/// Scalar `QueryValue` → `DVal` (catalogue `one_of` decode).
+fn qv_scalar_to_dval(v: &QueryValue) -> Option<DVal> {
+    Some(match v {
+        QueryValue::Null => DVal::Null,
+        QueryValue::Bool(b) => DVal::Bool(*b),
+        QueryValue::Int(i) => DVal::Int(*i),
+        QueryValue::F64(f) => DVal::Float(*f),
+        QueryValue::Str(s) => DVal::String(s.clone()),
+        QueryValue::Bin(b) => DVal::Binary(b.clone()),
+        QueryValue::List(items) => DVal::Array(
+            items
+                .iter()
+                .map(qv_scalar_to_dval)
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        _ => return None,
+    })
 }
 
 /// Insert the optional constraint fields from a DTO into a catalogue/flat
 /// Map. Shared by both serialisers — the constraint fields are identical in
 /// both forms (only `path` differs).
-fn insert_constraint_fields(m: &mut TMap<String, QueryValue>, c: &ConstraintsDto) {
+fn insert_constraint_fields(
+    m: &mut TMap<String, QueryValue>,
+    c: &ConstraintsDto,
+    interner: &Interner,
+) {
     if let Some(v) = c.required {
         m.insert("required".to_string(), QueryValue::Bool(v));
     }
@@ -158,41 +171,29 @@ fn insert_constraint_fields(m: &mut TMap<String, QueryValue>, c: &ConstraintsDto
         m.insert("min_len".to_string(), QueryValue::Int(v as i64));
     }
     if let Some(items) = &c.one_of {
-        m.insert("one_of".to_string(), QueryValue::List(items.clone()));
+        m.insert(
+            "one_of".to_string(),
+            QueryValue::List(items.iter().map(dval_scalar_to_qv).collect()),
+        );
     }
     // ③.2c — default (literal or expression; extends ②.4b literal-only).
     // WRITE: FilterValue → QueryValue.
-    // Literals use a direct match (no allocation, no msgpack).
-    // Expression defaults ($fn/$ref/$expr/$cond/$param/$query) have no direct
-    // QueryValue equivalent and are serialised via msgpack round-trip, which
-    // preserves the untagged-serde shape faithfully.
-    // On failure (malformed expression) we log a warning instead of silently
-    // dropping — boot-resilience is preserved (the field is omitted rather
-    // than aborting), but the failure is now visible in the log.
+    // Expression defaults project to the historical named marker-map catalogue
+    // form ({"$fn":...}/{"$expr":...}) that the typed lowering on the read
+    // path accepts; literals use a direct match.
+    // On failure we log a warning instead of silently dropping —
+    // boot-resilience is preserved (the field is omitted rather than
+    // aborting), but the failure is visible in the log.
     if let Some(fv) = &c.default {
-        let qv_opt: Option<QueryValue> = if let Some(qv) = fv_to_qv_literal(fv) {
-            // Literal path: direct, zero-copy conversion.
-            Some(qv)
-        } else {
-            // Expression path: msgpack round-trip.
-            match rmp_serde::to_vec_named(fv)
-                .ok()
-                .and_then(|bytes| rmp_serde::from_slice::<QueryValue>(&bytes).ok())
-            {
-                Some(qv) => Some(qv),
-                None => {
-                    log::warn!(
-                        "admin_schema::insert_constraint_fields: \
-                         failed to serialise default FilterValue to QueryValue — \
-                         field omitted from catalogue. value = {:?}",
-                        fv
-                    );
-                    None
-                }
-            }
-        };
-        if let Some(qv) = qv_opt {
+        if let Some(qv) = filter_value_to_catalogue_qv(fv) {
             m.insert("default".to_string(), qv);
+        } else {
+            log::warn!(
+                "admin_schema::insert_constraint_fields: \
+                 failed to serialise default FilterValue to QueryValue — \
+                 field omitted from catalogue. value = {:?}",
+                fv
+            );
         }
     }
     if let Some(s) = &c.array_of {
@@ -209,8 +210,10 @@ fn insert_constraint_fields(m: &mut TMap<String, QueryValue>, c: &ConstraintsDto
         let mut cmp_m = new_map();
         let other_list: Vec<QueryValue> = cmp
             .other
+            .segments()
             .iter()
-            .map(|s| QueryValue::Str(s.clone()))
+            .filter_map(|seg| id_str(interner, seg.get()))
+            .map(QueryValue::Str)
             .collect();
         cmp_m.insert("other".to_string(), QueryValue::List(other_list));
         cmp_m.insert("op".to_string(), QueryValue::Str(cmp.op.clone()));
@@ -236,7 +239,13 @@ fn insert_constraint_fields(m: &mut TMap<String, QueryValue>, c: &ConstraintsDto
         );
         fk_m.insert(
             "ref_field".to_string(),
-            QueryValue::Str(fk.ref_field.clone()),
+            QueryValue::Str(
+                fk.ref_field
+                    .segments()
+                    .first()
+                    .and_then(|seg| id_str(interner, seg.get()))
+                    .unwrap_or_default(),
+            ),
         );
         // Phase D — persist the ON DELETE action so reverse-FK discovery
         // (RESTRICT / CASCADE / SET NULL) survives the catalogue round-trip.
@@ -264,6 +273,84 @@ fn insert_constraint_fields(m: &mut TMap<String, QueryValue>, c: &ConstraintsDto
             fk_m.insert("on_update".to_string(), QueryValue::Str(action.to_string()));
         }
         m.insert("foreign_key".to_string(), QueryValue::Map(fk_m));
+    }
+}
+
+/// Lowercase wire spelling for each [`FilterExprOp`] (matches the op names
+/// `parse_expr_op` accepts on the read path).
+fn expr_op_name(op: FilterExprOp) -> &'static str {
+    match op {
+        FilterExprOp::Add => "add",
+        FilterExprOp::Sub => "sub",
+        FilterExprOp::Mul => "mul",
+        FilterExprOp::Div => "div",
+        FilterExprOp::Mod => "mod",
+        FilterExprOp::Neg => "neg",
+        FilterExprOp::Concat => "concat",
+        FilterExprOp::Lower => "lower",
+        FilterExprOp::Upper => "upper",
+        FilterExprOp::Trim => "trim",
+        FilterExprOp::Length => "length",
+        FilterExprOp::And => "and",
+        FilterExprOp::Or => "or",
+        FilterExprOp::Not => "not",
+        FilterExprOp::Eq => "eq",
+        FilterExprOp::Ne => "ne",
+        FilterExprOp::Gt => "gt",
+        FilterExprOp::Gte => "gte",
+        FilterExprOp::Lt => "lt",
+        FilterExprOp::Lte => "lte",
+    }
+}
+
+/// Project a default [`FilterValue`] into its catalogue [`QueryValue`] form:
+/// literals directly, expression variants as the historical named marker
+/// maps (`{"$fn": ...}`, `{"$expr": ...}`, `{"$param": slot}`). `Cond` has
+/// no catalogue form the read path accepts, so it returns `None`.
+fn filter_value_to_catalogue_qv(fv: &FilterValue) -> Option<QueryValue> {
+    // Literal path: direct, zero-copy conversion.
+    if let Some(qv) = fv_to_qv_literal(fv) {
+        return Some(qv);
+    }
+    match fv {
+        FilterValue::Param { slot } => i64::try_from(slot.0).ok().map(|slot| {
+            let mut param = new_map();
+            param.insert("$param".to_string(), QueryValue::Int(slot));
+            QueryValue::Map(param)
+        }),
+        FilterValue::FnCall { call } => {
+            let body = match call {
+                FnCall::Simple(name) => QueryValue::Str(name.clone()),
+                FnCall::Complex { name, args } => {
+                    let mut m = new_map();
+                    m.insert("name".to_string(), QueryValue::Str(name.clone()));
+                    if !args.is_empty() {
+                        let projected: Option<Vec<QueryValue>> =
+                            args.iter().map(filter_value_to_catalogue_qv).collect();
+                        m.insert("args".to_string(), QueryValue::List(projected?));
+                    }
+                    QueryValue::Map(m)
+                }
+            };
+            let mut m = new_map();
+            m.insert("$fn".to_string(), body);
+            Some(QueryValue::Map(m))
+        }
+        FilterValue::Expr { expr } => {
+            let mut body = new_map();
+            body.insert(
+                "op".to_string(),
+                QueryValue::Str(expr_op_name(expr.op).to_string()),
+            );
+            let args: Option<Vec<QueryValue>> =
+                expr.args.iter().map(filter_value_to_catalogue_qv).collect();
+            body.insert("args".to_string(), QueryValue::List(args?));
+            let mut m = new_map();
+            m.insert("$expr".to_string(), QueryValue::Map(body));
+            Some(QueryValue::Map(m))
+        }
+        // The reader's typed lowering refuses `$cond` marker maps.
+        _ => None,
     }
 }
 
@@ -318,16 +405,13 @@ pub(super) fn dto_list_from_catalogue(
 fn dto_one_from_catalogue(item: &QueryValue, interner: &Interner) -> Option<FieldRuleDto> {
     let m = item.as_object()?;
 
-    // path: List[Int] → List<String>.
+    // path: List[Int] of published field ids → IdPath (no dictionary lookups).
     let path_ids = m.get("path")?.as_array()?;
-    let path: Vec<String> = path_ids
+    let segments: Vec<FieldId> = path_ids
         .iter()
-        .map(|id_val| {
-            let id = id_val.as_i64()?;
-            let key = InternerKey::new(id as u64);
-            interner.get_str(&key).map(|s| s.to_string())
-        })
+        .map(|id_val| id_val.as_i64().and_then(|id| FieldId::new(id as u64)))
         .collect::<Option<Vec<_>>>()?;
+    let path = IdPath::new(segments)?;
 
     let r#type = m.get("type")?.as_str()?.to_string();
 
@@ -342,15 +426,20 @@ fn dto_one_from_catalogue(item: &QueryValue, interner: &Interner) -> Option<Fiel
         min_len: m.get("min_len").and_then(|v| v.as_i64()).map(|v| v as u64),
         one_of: m.get("one_of").and_then(|v| {
             if let QueryValue::List(items) = v {
-                Some(items.clone())
+                Some(
+                    items
+                        .iter()
+                        .map(qv_scalar_to_dval)
+                        .collect::<Option<Vec<_>>>()?,
+                )
             } else {
                 None
             }
         }),
         // ③.2c — default (literal or expression; extends ②.4b literal-only).
         // READ: QueryValue → FilterValue.
-        // Literals use a direct match (no msgpack). Map (expression defaults
-        // like {"$fn":...}) fall back to msgpack. On genuine decode failure
+        // Literals use a direct match. Marker maps ({"$fn":...}) fall back to
+        // typed lowering. On genuine decode failure
         // we log a warning — the default is dropped (boot-resilience preserved),
         // but the failure is visible in the log instead of being silent.
         default: m
@@ -359,8 +448,12 @@ fn dto_one_from_catalogue(item: &QueryValue, interner: &Interner) -> Option<Fiel
         array_of: m.get("array_of").and_then(|v| v.as_str()).map(String::from),
         scalar: m.get("scalar").and_then(|v| v.as_str()).map(String::from),
         format: m.get("format").and_then(|v| v.as_str()).map(String::from),
-        compare: m.get("compare").and_then(compare_dto_from_qv),
-        foreign_key: m.get("foreign_key").and_then(foreign_key_dto_from_qv),
+        compare: m
+            .get("compare")
+            .and_then(|v| compare_dto_from_qv(v, interner)),
+        foreign_key: m
+            .get("foreign_key")
+            .and_then(|v| foreign_key_dto_from_qv(v, interner)),
         unique: m.get("unique").and_then(|v| v.as_bool()),
         // ③.2d — server-stamping flags (absent = false for legacy rows).
         auto_now: m.get("auto_now").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -392,10 +485,12 @@ fn num_dto_from_qv(v: &QueryValue) -> Option<NumDto> {
 }
 
 /// Extract a `ForeignKeyDto` from a catalogue Map.
-fn foreign_key_dto_from_qv(v: &QueryValue) -> Option<ForeignKeyDto> {
+fn foreign_key_dto_from_qv(v: &QueryValue, interner: &Interner) -> Option<ForeignKeyDto> {
     let m = v.as_object()?;
     let ref_table = m.get("ref_table")?.as_str()?.to_string();
-    let ref_field = m.get("ref_field")?.as_str()?.to_string();
+    let ref_field_name = m.get("ref_field")?.as_str()?;
+    let ref_key = interner.get_ind(ref_field_name)?;
+    let ref_field = IdPath::new(vec![FieldId::new(ref_key.id())?])?;
     // Legacy catalogue rows written before on_delete exist — default to
     // NoAction (the serde/wire default) so they round-trip unchanged.
     let on_delete = match m.get("on_delete").and_then(|v| v.as_str()) {
@@ -422,26 +517,45 @@ fn foreign_key_dto_from_qv(v: &QueryValue) -> Option<ForeignKeyDto> {
     })
 }
 
+/// Decode a persisted `$param` (or legacy `Param`) catalogue default into its
+/// numeric binding slot.
+fn param_filter_value_from_catalogue(qv: &QueryValue) -> Option<FilterValue> {
+    let m = qv.as_object()?;
+    if m.len() != 1 {
+        return None;
+    }
+    let slot = m.get("$param").or_else(|| m.get("Param"))?;
+    let slot = match slot {
+        QueryValue::Int(v) if *v >= 0 => *v as u64,
+        QueryValue::Big(v) => u64::try_from(v.clone()).ok()?,
+        _ => return None,
+    };
+    Some(FilterValue::Param {
+        slot: BindingSlot(slot),
+    })
+}
+
 /// Convert a catalogue [`QueryValue`] back to a [`FilterValue`].
 ///
 /// Strategy (READ path):
 /// 1. Literal variants (Null/Bool/Int/F64/Str/Bin/List) → direct match via
-///    [`qv_to_fv_literal`] (no msgpack, zero-copy for common case).
-/// 2. `Map` (expression defaults such as `{"$fn": ...}`) → msgpack round-trip,
-///    which preserves the untagged-serde shape that encodes expression variants.
-/// 3. Other exotic types (Dec/Big/Set) → msgpack round-trip as last resort.
-/// 4. Genuine failure → `log::warn!` with context (caller + field name) and
+///    [`qv_to_fv_literal`] (no lowering, zero-copy for common case).
+/// 2. `Map` (expression defaults such as `{"$fn": ...}`) and exotic types
+///    (Dec/Big/Set) → typed lowering via
+///    [`FilterValue::try_from_query_value_ref`].
+/// 3. Genuine failure → `log::warn!` with context (caller + field name) and
 ///    `None` (default is dropped, boot-resilience preserved — no panic).
 fn catalogue_qv_to_filter_value(qv: &QueryValue, caller: &str, field: &str) -> Option<FilterValue> {
     // Tier 1: direct literal match.
     if let Some(fv) = qv_to_fv_literal(qv) {
         return Some(fv);
     }
-    // Tier 2: msgpack for Map (expression defaults) and exotic types.
-    if let Some(fv) = rmp_serde::to_vec_named(qv)
-        .ok()
-        .and_then(|bytes| rmp_serde::from_slice::<FilterValue>(&bytes).ok())
-    {
+    // Tier 1b: persisted binding-slot default.
+    if let Some(fv) = param_filter_value_from_catalogue(qv) {
+        return Some(fv);
+    }
+    // Tier 2: typed lowering for Map (expression defaults) and exotic types.
+    if let Ok(fv) = FilterValue::try_from_query_value_ref(qv) {
         return Some(fv);
     }
     // Tier 3: genuine decode failure — log visibly, drop gracefully.
@@ -456,16 +570,16 @@ fn catalogue_qv_to_filter_value(qv: &QueryValue, caller: &str, field: &str) -> O
 }
 
 /// Extract a `CompareDto` from a catalogue Map.
-fn compare_dto_from_qv(v: &QueryValue) -> Option<CompareDto> {
+fn compare_dto_from_qv(v: &QueryValue, interner: &Interner) -> Option<CompareDto> {
     let m = v.as_object()?;
     let other_arr = m.get("other")?.as_array()?;
-    let other: Vec<String> = other_arr
+    let segments: Vec<FieldId> = other_arr
         .iter()
-        .filter_map(|s| s.as_str().map(String::from))
-        .collect();
-    if other.is_empty() {
-        return None;
-    }
+        .filter_map(|s| s.as_str())
+        .map(|name| interner.get_ind(name))
+        .map(|key| key.and_then(|k| FieldId::new(k.id())))
+        .collect::<Option<Vec<_>>>()?;
+    let other = IdPath::new(segments)?;
     let op = m.get("op")?.as_str()?.to_string();
     Some(CompareDto { other, op })
 }

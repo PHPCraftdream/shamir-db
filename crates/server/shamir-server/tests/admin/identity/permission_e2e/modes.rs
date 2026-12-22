@@ -1,5 +1,7 @@
 //! Scenarios 1-3: chmod deny/allow by mode, group grant, open default.
 use super::common::*;
+use shamir_query_types::read::QueryRecord;
+use shamir_query_types::write::DVal;
 use shamir_server::db_handler::{DbRequest, DbResponse};
 use shamir_server::server::{BootstrapMode, ServerLauncher};
 use tempfile::TempDir;
@@ -137,16 +139,12 @@ async fn permission_deny_allow_by_mode() {
     )
     .await;
     match resp {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "unknown_table",
                 "alice should be denied, got code={}, msg={}",
                 code, message
-            );
-            assert!(
-                message.contains("table is unavailable"),
-                "message should be the fixed refusal: {}",
-                message
             );
         }
         other => panic!("expected unknown_table error, got {:?}", other),
@@ -325,14 +323,25 @@ async fn permission_group_grant() {
         resp
     );
 
-    // Extract the group_id from the response.
+    // Extract the group_id from the response. Admin batch replies are typed
+    // `QueryRecord::Result` values: a positional `[created_group, group_id]`
+    // array (see `admin_result` in `handle_create_group`), so the id is read
+    // positionally rather than by map key.
     let group_id: u64 = match &resp {
-        DbResponse::Batch { response } => response
-            .results
-            .get("mk")
-            .and_then(|r| r.records.first())
-            .and_then(|r| r.get_value_u64("group_id"))
-            .expect("group_id in response"),
+        DbResponse::Batch { response } => {
+            let record = response
+                .results
+                .get(&shamir_query_types::read::OpSlot(0))
+                .and_then(|r| r.records.first())
+                .expect("create_group result record in response");
+            let QueryRecord::Result(DVal::Array(values), None) = record else {
+                panic!("create_group: unexpected record {record:?}");
+            };
+            let [DVal::String(_created), DVal::Int(group_id)] = values.as_slice() else {
+                panic!("create_group echo shape changed: {values:?}");
+            };
+            u64::try_from(*group_id).expect("group_id in response")
+        }
         _ => panic!("unexpected"),
     };
 
@@ -419,7 +428,8 @@ async fn permission_group_grant() {
     )
     .await;
     match resp {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "unknown_table",
                 "carol's Table Read is denied; the refusal carries the SAME \
@@ -562,15 +572,11 @@ async fn permission_open_default_allows_any_user() {
     )
     .await;
     match resp {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+            let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 code, "unknown_table",
                 "enforced default (0o700) should deny a non-owner stranger"
-            );
-            assert!(
-                message.contains("table is unavailable"),
-                "message should be the fixed refusal: {}",
-                message
             );
         }
         other => panic!(

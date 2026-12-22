@@ -1,10 +1,9 @@
 import type { Platform } from '../support/platform.js';
 import type { BatchResponse } from '../types/write/batch.js';
-import type { WireValue } from '../types/write/write.js';
 import type { HmacSigner } from '../types/access/admin.js';
 import type { KdfParams } from '../protocol/scram.js';
 import type { ChannelBinding } from '../protocol/session/binding.js';
-import { ShamirTimeoutError, ShamirDbError } from '../support/errors.js';
+import { ShamirTimeoutError, ShamirDbError, dbFaultDetail } from '../support/errors.js';
 import {
   buildAuthMessageCp,
   computeClientProof,
@@ -15,134 +14,30 @@ import {
   setReplicator as buildSetReplicatorOp,
 } from '../builders/admin/index.js';
 import { listUsers } from '../builders/ddl/index.js';
-import { InternerCacheRegistry } from '../support/field-map.js';
-import type { InternerDelta } from '../support/field-map.js';
-import { createApiToken, listApiTokens, revokeApiToken, revokeUserTokens } from '../builders/admin/token-admin.js';
-import type { ApiTokenAdmin, ApiTokenInfo, ApiTokenMode, ApiTokenChannels, CreatedApiToken } from '../types/access/token-admin.js';
-import { ApiToken } from '../../entry/api-token.js';
 import type { DdlOpStatus } from '../types/write/batch.js';
+import type { DictionaryCache } from '../support/dictionary/dictionary-cache.js';
 import {
-  collectFieldNames,
-  deinternResponse,
+  decodeResultDvalMap,
+  type DictionaryRefresher,
+  type ResultDvalDecodeResult,
 } from '../support/interner-ops.js';
 
-export function apiTokenAdmin(
-  sendDbRequest: (req: object) => Promise<Record<string, unknown>>,
-  hmacTagHex: (canonical: Uint8Array) => string,
-): ApiTokenAdmin {
-  const signer = { hmacTagHex };
-  return {
-    async create(spec) {
-      let response: Record<string, unknown> | undefined;
-      try {
-        response = await sendDbRequest(createApiToken(signer, spec));
-        return validateCreatedApiToken(response);
-      } finally {
-        response = undefined;
-      }
-    },
-    async list(opts) {
-      let response: Record<string, unknown> | undefined;
-      try {
-        response = await sendDbRequest(listApiTokens(signer, opts));
-        return validateListedApiTokens(response);
-      } finally {
-        response = undefined;
-      }
-    },
-    async revoke(id) {
-      let response: Record<string, unknown> | undefined;
-      try {
-        response = await sendDbRequest(revokeApiToken(signer, id));
-        validateRevokedApiToken(response);
-      } finally {
-        response = undefined;
-      }
-    },
-    async revokeUser(opts) {
-      let response: Record<string, unknown> | undefined;
-      try {
-        response = await sendDbRequest(revokeUserTokens(signer, opts));
-        return validateRevokedUserTokens(response);
-      } finally {
-        response = undefined;
-      }
-    },
-  };
-}
-
-function validateListedApiTokens(response: Record<string, unknown>): ApiTokenInfo[] {
-  if (response.kind !== 'api_tokens_listed') throw new Error(`unexpected DbResponse kind for list_api_tokens: ${String(response.kind)}`);
-  if (!Array.isArray(response.tokens)) throw new Error('malformed api_tokens_listed response');
-  const rows: unknown[] = response.tokens;
-  return rows.map(validateApiTokenInfo);
-}
-
-function validateRevokedApiToken(response: Record<string, unknown>): void {
-  if (response.kind !== 'api_token_revoked') throw new Error(`unexpected DbResponse kind for revoke_api_token: ${String(response.kind)}`);
-}
-
-function validateRevokedUserTokens(response: Record<string, unknown>): bigint {
-  if (response.kind !== 'api_user_tokens_revoked') throw new Error(`unexpected DbResponse kind for revoke_user_tokens: ${String(response.kind)}`);
-  return readUnsigned(response.count);
-}
-
-function readUnsigned(value: unknown): bigint {
-  let result: bigint;
-  if (typeof value === 'bigint') result = value;
-  else if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) result = BigInt(value);
-  else throw new Error('malformed api token response');
-  if (result < 0n || result > 0xffffffffffffffffn) throw new Error('malformed api token response');
-  return result;
-}
-
-function isMode(value: unknown): value is ApiTokenMode {
-  return value === 'read_only' || value === 'read_write';
-}
-function isChannels(value: unknown): value is ApiTokenChannels {
-  return value === 'rest' || value === 'ws' || value === 'both';
-}
-function readDatabases(value: unknown): string[] | null {
-  if (value === null) return null;
-  if (Array.isArray(value) && value.every(item => typeof item === 'string')) return [...value];
-  throw new Error('malformed api token response');
-}
-function validateApiTokenInfo(value: unknown): ApiTokenInfo {
-  if (value === null || typeof value !== 'object') throw new Error('malformed api token response');
-  const row = value as Record<string, unknown>;
-  if (typeof row.id !== 'string' || row.id.length !== 22 || typeof row.label !== 'string' || typeof row.owner !== 'string' || !isMode(row.mode) || !isChannels(row.channels)) throw new Error('malformed api token response');
-  const revoked = row.revoked_at_ns === undefined || row.revoked_at_ns === null ? null : readUnsigned(row.revoked_at_ns);
-  return {
-    id: row.id,
-    label: row.label,
-    owner: row.owner,
-    mode: row.mode,
-    channels: row.channels,
-    databases: readDatabases(row.databases),
-    created_at_ns: readUnsigned(row.created_at_ns),
-    expires_at_ns: readUnsigned(row.expires_at_ns),
-    revoked_at_ns: revoked,
-  };
-}
-function validateCreatedApiToken(response: Record<string, unknown>): CreatedApiToken {
-  try {
-    if (response.kind !== 'api_token_created' || typeof response.token !== 'string') throw new Error();
-    const rawToken = response.token;
-    if (typeof response.id !== 'string' || response.id.length !== 22 || rawToken.slice(5, 27) !== response.id) throw new Error();
-    if (typeof response.label !== 'string' || typeof response.owner !== 'string' || !isMode(response.mode) || !isChannels(response.channels)) throw new Error();
-    const token = ApiToken.from(rawToken);
-    const id = response.id;
-    const label = response.label;
-    const owner = response.owner;
-    const mode = response.mode;
-    const channels = response.channels;
-    const databases = readDatabases(response.databases);
-    const createdAt = readUnsigned(response.created_at_ns);
-    const expiresAt = readUnsigned(response.expires_at_ns);
-    return { id, token, label, owner, mode, channels, databases, created_at_ns: createdAt, expires_at_ns: expiresAt };
-  } catch {
-    throw new Error('malformed api_token_created response');
-  }
+/**
+ * Project the decoded `DVal` result value of a CALL (`QueryResult.value`,
+ * field-id-wire.md §13 and the map-results addendum §2(a)): its `K(F)` map
+ * keys are translated back to spellings through the producing repo's
+ * delivered dictionary (`CallOp.repo`). A missing id triggers ONE explicit
+ * refresh of that repo and a retry; a second miss returns the typed
+ * WireFault code 1 `unknown_field_id` fault object.
+ */
+export async function decodeCallResultValue(
+  cache: DictionaryCache,
+  database: string,
+  producingRepo: string,
+  resultValue: unknown,
+  refresh?: DictionaryRefresher,
+): Promise<ResultDvalDecodeResult> {
+  return decodeResultDvalMap(cache, database, producingRepo, resultValue, refresh);
 }
 
 export async function getDdlOpStatus(
@@ -163,7 +58,9 @@ export async function getDdlOpStatus(
     return (r.status as DdlOpStatus | null) ?? null;
   }
   if (r.kind === 'error') {
-    throw new ShamirDbError(r.code as string, r.message as string);
+    // Numeric WireFault: no server text; render the prose locally.
+    const code = r.code as string;
+    throw new ShamirDbError(code, dbFaultDetail(code));
   }
   throw new Error(`unexpected DbResponse kind for getDdlOpStatus: ${r.kind as string}`);
 }
@@ -515,176 +412,3 @@ export async function resolvePrincipal(
   return BigInt(entry.principal64);
 }
 
-/**
- * Merge `response.interner_delta` into the per-repo FieldMap caches for
- * `db`. Called after every successful `execute` response.
- *
- * Monotonic: the FieldMap's `applyDelta` rejects stale epochs, so
- * out-of-order or duplicate deltas are harmless.
- */
-export function mergeInternerDelta(
-  internerCache: InternerCacheRegistry,
-  db: string,
-  response: BatchResponse,
-): void {
-  const delta = response.interner_delta;
-  if (delta === undefined || delta === null) return;
-  for (const [repo, repoDelta] of Object.entries(delta)) {
-    const fm = internerCache.getOrCreate(db, repo);
-    const normalised: InternerDelta = {
-      epoch: BigInt(repoDelta.epoch),
-      entries: repoDelta.entries.map(([id, name]) => [BigInt(id), name]),
-    };
-    fm.applyDelta(normalised);
-  }
-}
-
-/**
- * Register field `names` against the server's interner for `(db, repo)`
- * and merge the returned `(name, id)` mappings into the local cache.
- *
- * Returns the resolved `{ name → id }` map in input order. Idempotent:
- * the server returns existing ids for already-interned names.
- *
- * Short-circuits when every name is already cached (no roundtrip).
- */
-export async function touchFields(
-  internerCache: InternerCacheRegistry,
-  execute: (db: string, batch: object) => Promise<BatchResponse>,
-  db: string,
-  repo: string,
-  names: string[],
-): Promise<Map<string, bigint>> {
-  const fm = internerCache.getOrCreate(db, repo);
-  const missing = fm.missingNames(names);
-
-  if (missing.length > 0) {
-    // Send an interner_touch op for the unknown names.
-    const alias = '_ic_touch';
-    const batch = {
-      id: '_ic_touch',
-      queries: {
-        [alias]: { interner_touch: repo, names: missing },
-      },
-    };
-    const resp = await execute(db, batch);
-    // Parse the touch payload: server returns
-    // `{ "interner_touch": "<repo>", "epoch": <u64>, "mappings": [[name, id], ...] }`
-    const result = resp.results[alias];
-    if (result !== undefined && result.records.length > 0) {
-      const rec = result.records[0] as Record<string, unknown>;
-      const epoch = rec['epoch'];
-      const mappings = rec['mappings'];
-      if (Array.isArray(mappings)) {
-        for (const pair of mappings as unknown[]) {
-          if (Array.isArray(pair) && pair.length === 2) {
-            const name = pair[0] as string;
-            const id = BigInt(pair[1] as number | bigint);
-            fm.insertEntry(name, id);
-          }
-        }
-      }
-      if (epoch !== undefined && epoch !== null) {
-        const bigEpoch = BigInt(epoch as number | bigint);
-        if (bigEpoch > fm.epoch()) {
-          // applyDelta with just the epoch bump
-          fm.applyDelta({ epoch: bigEpoch, entries: [] });
-        }
-      }
-    }
-  }
-
-  // Return resolved map for all requested names (both cached + freshly minted).
-  const result = new Map<string, bigint>();
-  for (const name of names) {
-    const id = fm.getId(name);
-    if (id !== undefined) {
-      result.set(name, id);
-    }
-  }
-  return result;
-}
-
-/**
- * Execute a batch with automatic client-side field interning (Stage 5-wire).
- *
- * 1. Collects field names from INSERT/SET/UPDATE ops, grouped by repo.
- * 2. Touches unknown field names per repo (populates the FieldMap cache).
- * 3. Registers fields and attaches epochs so result deltas stay current.
- * 4. Calls `execute()`.
- * 5. De-interns any id-keyed result rows already present in the response.
- *
- * Mirrors the Rust `Client::execute_with_touch`.
- */
-export async function executeWithTouch(
-  internerCache: InternerCacheRegistry,
-  execute: (db: string, batch: object) => Promise<BatchResponse>,
-  touchFieldsFn: (db: string, repo: string, names: string[]) => Promise<Map<string, bigint>>,
-  db: string,
-  batch: object,
-): Promise<BatchResponse> {
-  const batchObj = batch as Record<string, unknown>;
-  const queries = batchObj['queries'] as
-    | Record<string, Record<string, unknown>>
-    | undefined;
-  if (!queries) {
-    return execute(db, batch);
-  }
-
-  // Collect field names per repo (write ops only).
-  const perRepo = new Map<string, string[]>();
-  // Collect ALL repos referenced by any data op (read + write) for
-  // de-interning the response.
-  const allRepos = new Set<string>();
-
-  for (const entry of Object.values(queries)) {
-    collectFieldNames(entry, perRepo);
-    // Extract repo from table-ref for all data ops.
-    const repo = extractRepo(entry);
-    if (repo !== undefined) {
-      allRepos.add(repo);
-    }
-  }
-
-  // Register the fields before the numeric batch lowering; no id-keyed raw-record side channel.
-  let touchOk = true;
-  for (const [repo, names] of perRepo) {
-    const unique = [...new Set(names)].sort();
-    if (unique.length > 0) {
-      try {
-        await touchFieldsFn(db, repo, unique);
-      } catch {
-        touchOk = false;
-        break;
-      }
-    }
-  }
-
-  if (!touchOk) {
-    // Touch failed — fall back to plain execute (name-keyed, no id-on-wire).
-    return execute(db, batch);
-  }
-
-  // Ensure a FieldMap exists for every referenced repo. Explicitly attach
-  // interner_epochs (including epoch-0 cold repos) so the server returns
-  // deltas even for repos the client has never seen before.
-  const wireEpochs: Record<string, number> = {};
-  for (const repo of allRepos) {
-    const fm = internerCache.getOrCreate(db, repo);
-    wireEpochs[repo] = Number(fm.epoch());
-  }
-  // Also include any already-warm repos from prior requests.
-  const cached = internerCache.allEpochs(db);
-  for (const [repo, e] of Object.entries(cached)) {
-    if (!(repo in wireEpochs)) {
-      wireEpochs[repo] = Number(e);
-    }
-  }
-  if (Object.keys(wireEpochs).length > 0) {
-    batchObj['interner_epochs'] = wireEpochs;
-  }
-
-  const response = await execute(db, batch);
-  const repos = [...allRepos];
-  return deinternResponse(internerCache, db, response, repos);
-}

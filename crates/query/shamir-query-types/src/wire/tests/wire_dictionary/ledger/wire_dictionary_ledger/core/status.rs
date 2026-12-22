@@ -3,17 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(in crate::wire::tests::wire_dictionary) const TERMINALS: &[&str] = &[
     "QueryValue",
     "RecordId",
-    "InsertedRecord",
     "SecretString",
     "ChangesSinceResponse",
 ];
 
-pub(in crate::wire::tests::wire_dictionary) const NAMED_ONLY_HELPERS: &[(&str, &str)] = &[
-    ("CancelRequestWire", "BatchOp"),
-    ("CancelTxWire", "BatchOp"),
-    ("CancelCursorAdminWire", "BatchOp"),
-    ("FieldRuleWire", "FieldRuleDto"),
-];
+pub(in crate::wire::tests::wire_dictionary) const NAMED_ONLY_HELPERS: &[(&str, &str)] =
+    &[("FieldRuleWire", "FieldRuleDto")];
 
 pub(in crate::wire::tests::wire_dictionary) const PLAIN_STRUCT_DRIFT_PROOFS: &[(&str, &str)] = &[
     (

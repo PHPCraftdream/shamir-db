@@ -1,0 +1,257 @@
+use crate::read::{OpSlot, OutputSlot};
+use crate::wire::codec::{wire_decode, wire_encode};
+use crate::wire::scalars::wire_fault::{field_fault, WireFault, WireFaultCode};
+
+#[test]
+fn member_ten_leaf_faults_are_exact_bounded_and_non_recursive() {
+    let mut fault = WireFault::code(WireFaultCode::Internal);
+    fault.faults = Some(vec![WireFault::code(WireFaultCode::Validation)]);
+    let expected = [0x82, 0x00, 0x0a, 0x0a, 0x91, 0x81, 0x00, 0x06];
+    assert_eq!(wire_encode(&fault).unwrap(), expected);
+    assert_eq!(wire_decode::<WireFault>(&expected).unwrap(), fault);
+    let too_many = {
+        let mut x = WireFault::code(WireFaultCode::Internal);
+        x.faults = Some(vec![WireFault::code(WireFaultCode::Validation); 33]);
+        x
+    };
+    assert!(wire_encode(&too_many).is_err());
+    let mut many_bytes = vec![0x82, 0x00, 0x0a, 0x0a, 0xdc, 0x00, 0x21];
+    for _ in 0..33 {
+        many_bytes.extend_from_slice(&[0x81, 0x00, 0x06]);
+    }
+    assert!(wire_decode::<WireFault>(&many_bytes).is_err());
+    let nested = [
+        0x82, 0x00, 0x0a, 0x0a, 0x91, 0x82, 0x00, 0x06, 0x0a, 0x91, 0x81, 0x00, 0x0a,
+    ];
+    assert!(wire_decode::<WireFault>(&nested).is_err());
+}
+
+#[test]
+fn member_ten_and_fault_maps_refuse_invalid_forms() {
+    for bytes in [
+        &b"\x81\x00\xa1x"[..],
+        &[0x81, 0x00, 0xd0, 0x00][..],
+        &[0x81, 0xd0, 0x00, 0x0a][..],
+        &[0x81, 0xd0, 0x01, 0x0a][..],
+        &[0x82, 0x00, 0x0a, 0x0a, 0x91, 0x81, 0xd0, 0x00, 0x0a][..],
+        &[0x81, 0xa1, b'x', 0x0a][..],
+        &[0x82, 0x00, 0x0a, 0x00, 0x01, 0xc0][..],
+        &[0x82, 0x00, 0x0a, 0x00, 0x0e, 0xc0][..],
+        &[0x82, 0x00, 0x0a, 0x00, 0x00, 0x06][..],
+        &[0x81, 0x00, 0x0a, 0x00][..],
+        // unknown fault code 60 (FK1 §15 pins the closed namespace)
+        &[0x81, 0x00, 0x3c][..],
+        &[0x82, 0x00, 0x0a, 0x0a, 0x90][..],
+    ] {
+        assert!(wire_decode::<WireFault>(bytes).is_err(), "{bytes:02x?}");
+    }
+}
+
+#[test]
+fn field_fault_refuses_empty_or_zero_paths() {
+    assert!(field_fault(WireFaultCode::Validation, 7, vec![]).is_err());
+    assert!(field_fault(WireFaultCode::Validation, 7, vec![1, 0, 2]).is_err());
+    assert_eq!(
+        field_fault(WireFaultCode::Validation, 7, vec![1, 2])
+            .unwrap()
+            .path
+            .unwrap()
+            .segments()
+            .len(),
+        2
+    );
+}
+
+/// Every code: number <-> label <-> serde round trip. The full table pins
+/// the whole namespace, not only the new rows, so renumbering any existing
+/// code fails here (FK1 §15: never renumber).
+#[test]
+fn every_code_round_trips_number_label_and_serde() {
+    const TABLE: &[(u64, &str, WireFaultCode)] = &[
+        (0, "invalid_request", WireFaultCode::InvalidRequest),
+        (1, "unknown_field_id", WireFaultCode::UnknownFieldId),
+        (2, "dictionary_mismatch", WireFaultCode::DictionaryMismatch),
+        (3, "access_denied", WireFaultCode::AccessDenied),
+        (
+            4,
+            "interner_quota_exceeded",
+            WireFaultCode::InternerQuotaExceeded,
+        ),
+        (5, "bad_slot", WireFaultCode::BadSlot),
+        (6, "validation", WireFaultCode::Validation),
+        (7, "unique_violation", WireFaultCode::UniqueViolation),
+        (8, "fk_violation", WireFaultCode::FkViolation),
+        (
+            9,
+            "unsupported_operation",
+            WireFaultCode::UnsupportedOperation,
+        ),
+        (10, "internal", WireFaultCode::Internal),
+        (11, "conflicting_binding", WireFaultCode::ConflictingBinding),
+        (12, "missing_binding", WireFaultCode::MissingBinding),
+        (13, "ambiguous_output", WireFaultCode::AmbiguousOutput),
+        (14, "wal_durability", WireFaultCode::WalDurability),
+        (15, "tx_conflict", WireFaultCode::TxConflict),
+        (16, "version_conflict", WireFaultCode::VersionConflict),
+        (17, "wal_requires_reopen", WireFaultCode::WalRequiresReopen),
+        (18, "wal_outcome_unknown", WireFaultCode::WalOutcomeUnknown),
+        (
+            19,
+            "wal_retention_exceeded",
+            WireFaultCode::WalRetentionExceeded,
+        ),
+        (
+            20,
+            "commit_admission_refused",
+            WireFaultCode::CommitAdmissionRefused,
+        ),
+        (21, "cancelled", WireFaultCode::Cancelled),
+        (22, "table_migrating", WireFaultCode::MigrationFrozen),
+        (
+            23,
+            "call_in_tx_not_supported",
+            WireFaultCode::CallInTxNotSupported,
+        ),
+        (24, "unbound_param", WireFaultCode::UnboundParam),
+        (25, "tx_expired", WireFaultCode::TxExpired),
+        (26, "skip_aborted", WireFaultCode::SkipAborted),
+        (27, "as_of_future_version", WireFaultCode::AsOfFutureVersion),
+        (
+            28,
+            "as_of_reopen_required",
+            WireFaultCode::AsOfReopenRequired,
+        ),
+        (
+            29,
+            "visibility_future_version",
+            WireFaultCode::VisibilityFutureVersion,
+        ),
+        (
+            30,
+            "visibility_wait_invalid",
+            WireFaultCode::VisibilityWaitInvalid,
+        ),
+        (
+            31,
+            "write_committed_visibility_pending",
+            WireFaultCode::WriteCommittedVisibilityPending,
+        ),
+        (32, "resync_required", WireFaultCode::ResyncRequired),
+        (
+            34 - 1,
+            "as_of_visibility_timeout",
+            WireFaultCode::AsOfVisibilityTimeout,
+        ),
+        (34, "cursor_expired", WireFaultCode::CursorExpired),
+        (
+            35,
+            "cursor_limit_exceeded",
+            WireFaultCode::CursorLimitExceeded,
+        ),
+        (
+            36,
+            "cursor_page_too_large",
+            WireFaultCode::CursorPageTooLarge,
+        ),
+        (
+            37,
+            "cursor_temporal_not_supported",
+            WireFaultCode::CursorTemporalNotSupported,
+        ),
+        (38, "unknown_db", WireFaultCode::UnknownDb),
+        (39, "unknown_repo", WireFaultCode::UnknownRepo),
+        (40, "unknown_table", WireFaultCode::UnknownTable),
+        (41, "cursor_not_found", WireFaultCode::CursorNotFound),
+        (42, "not_found", WireFaultCode::NotFound),
+        (43, "exists", WireFaultCode::AlreadyExists),
+        (44, "still_referenced", WireFaultCode::StillReferenced),
+        (
+            45,
+            "online_export_not_found",
+            WireFaultCode::OnlineExportNotFound,
+        ),
+        (
+            46,
+            "online_export_unavailable",
+            WireFaultCode::OnlineExportUnavailable,
+        ),
+        (
+            47,
+            "online_export_already_running",
+            WireFaultCode::OnlineExportAlreadyRunning,
+        ),
+        (
+            48,
+            "online_export_scope_unavailable",
+            WireFaultCode::OnlineExportScopeUnavailable,
+        ),
+        (
+            49,
+            "backup_already_running",
+            WireFaultCode::BackupAlreadyRunning,
+        ),
+        (50, "backup_unavailable", WireFaultCode::BackupUnavailable),
+        (
+            51,
+            "migration_restart_required",
+            WireFaultCode::MigrationRestartRequired,
+        ),
+        (
+            52,
+            "migration_state_changed",
+            WireFaultCode::MigrationStateChanged,
+        ),
+        (
+            53,
+            "migration_residual_lag",
+            WireFaultCode::MigrationResidualLag,
+        ),
+        (
+            54,
+            "replication_destination_bound",
+            WireFaultCode::ReplicationDestinationBound,
+        ),
+        (
+            55,
+            "replication_destination_quarantined",
+            WireFaultCode::ReplicationDestinationQuarantined,
+        ),
+        (
+            56,
+            "pending_creation_barrier",
+            WireFaultCode::PendingCreationBarrier,
+        ),
+        (
+            57,
+            "index_drain_in_progress",
+            WireFaultCode::IndexDrainInProgress,
+        ),
+        (
+            58,
+            "server_shutting_down",
+            WireFaultCode::ServerShuttingDown,
+        ),
+        (59, "result_too_large", WireFaultCode::ResultTooLarge),
+    ];
+    for &(n, label, code) in TABLE {
+        assert_eq!(code as u64, n, "code {label}");
+        assert_eq!(code.label(), label);
+        assert_eq!(WireFaultCode::from_number(n), Some(code));
+        // AmbiguousOutput must carry op trace + column (validated on both
+        // directions); every other bare code encodes as the one-entry map.
+        let (fault, expected) = if code == WireFaultCode::AmbiguousOutput {
+            let mut fault = WireFault::code(code);
+            fault.op_trace = Some(vec![OpSlot(0)]);
+            fault.column = Some(OutputSlot(0));
+            let bytes = vec![0x83, 0x00, 0x0d, 0x04, 0x91, 0x00, 0x06, 0x00];
+            (fault, bytes)
+        } else {
+            (WireFault::code(code), vec![0x81, 0x00, n as u8])
+        };
+        let bytes = wire_encode(&fault).unwrap();
+        assert_eq!(bytes, expected, "encoding {label}");
+        assert_eq!(wire_decode::<WireFault>(&bytes).unwrap(), fault);
+    }
+    assert_eq!(WireFaultCode::from_number(60), None);
+    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 60]).is_err());
+}

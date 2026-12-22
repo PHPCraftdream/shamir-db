@@ -23,12 +23,11 @@
 //! * `shamir_cancellations_total{result="not_cancellable"}` = 0
 //!
 //! Why the sessions are seeded into the real store instead of obtained
-//! from a `ShamirClient`: the only data listener this fixture boots is a
-//! plain (`tls: false`) HTTP listener. It serves REST and WebSocket with
-//! bearer tokens, whereas `shamir_client`'s SCRAM entry points are
-//! TLS-bound (`connect`/`connect_ws`) or raw plain TCP (`connect_plain`,
-//! not HTTP); `BootstrapMode::Skip` over an empty tempdir also leaves no
-//! credentials to authenticate. The handler under test is still driven
+//! from a `ShamirClient`: `BootstrapMode::Skip` over an empty tempdir
+//! leaves no credentials to authenticate, and the only data listener
+//! this fixture boots is a plain (`tls: false`) TCP listener that the
+//! TLS-bound client entry points (`connect`/`connect_ws`) cannot reach.
+//! The handler under test is still driven
 //! through the real wire `RequestHandler::handle` path. `not_cancellable`
 //! is asserted at 0 because the only crate-visible test seam
 //! (`track_committing_request_for_test`) registers a cancellable request,
@@ -68,7 +67,7 @@ use shamir_test_diag::{try_install_global_tracing_ring, FlakeGuard};
 
 use crate::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig,
-    SecurityConfig, TlsConfig,
+    ProfileKind, SecurityConfig, TlsConfig,
 };
 use crate::db_handler::{DbResponse, NodeMode, ShamirDbHandler};
 use crate::server::{BootstrapMode, ServerLauncher};
@@ -101,7 +100,7 @@ where
 }
 
 /// Minimal production-launcher config over a real temp data dir: one plain
-/// loopback HTTP data listener (no TLS material needed) and observability
+/// loopback TCP data listener (no TLS material needed) and observability
 /// on port 0 (the ACTUAL bound port is read through the test seam, never
 /// picked or retried by this test).
 fn boot_config(data_dir: std::path::PathBuf) -> Config {
@@ -115,7 +114,6 @@ fn boot_config(data_dir: std::path::PathBuf) -> Config {
         },
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         kdf_defaults: KdfConfig {
             memory_kb: 19_456,
             time: 2,
@@ -124,13 +122,9 @@ fn boot_config(data_dir: std::path::PathBuf) -> Config {
         },
         argon2_concurrent_max: 64,
         listeners: vec![ListenerConfig {
-            kind: ListenerKind::Http,
+            kind: ListenerKind::Tcp,
             addr: "127.0.0.1:0".into(),
-            profile: None,
-            http: crate::boot::config::HttpListenerSettings {
-                tls: Some(false),
-                ..Default::default()
-            },
+            profile: Some(ProfileKind::TlsExporter),
             path: None,
             kdf_override: None,
             browser_origin_allowlist: Vec::new(),

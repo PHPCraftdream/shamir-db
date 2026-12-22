@@ -361,44 +361,98 @@ fn validate_snapshot_model(snapshot: &Snapshot) -> Result<(), String> {
 /// or enum with EXACTLY that name is defined there. A missing definition
 /// fails, naming owner + helper + file. (This is what pins the
 /// function-local helpers the top-level scan cannot see: `Fields` inside
-/// `TransactionInfo::deserialize`, `StringOrSeq` inside `de_field_path`,
-/// `nonzero_u64_wire::Wire` inside the durability hook.)
+/// `TransactionInfo::deserialize`, and `nonzero_u64_wire::Wire` inside the
+/// durability hook.)
 pub(super) fn verify_decode_helpers(snapshot: &Snapshot) -> Result<(), String> {
     for (owner, t) in &snapshot.types {
         for h in &t.decode_helpers {
-            // Snapshot `file` is crate-relative, like the entry `path`.
-            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(&h.file);
-            let text = fs::read_to_string(&file).map_err(|e| {
-                format!(
-                    "decode helper `{}` of snapshot type {owner}: cannot read its owner file \
-                     {}: {e}",
-                    h.name,
-                    file.display()
-                )
-            })?;
-            let ast = syn::parse_file(&text).map_err(|e| {
-                format!(
-                    "decode helper `{}` of snapshot type {owner}: cannot parse {}: {e}",
-                    h.name,
-                    file.display()
-                )
-            })?;
-            let mut finder = HelperFinder {
-                name: &h.name,
-                found: false,
-            };
-            finder.visit_file(&ast);
-            if !finder.found {
+            // Snapshot `file` is crate-relative, like the entry `path`. A pin
+            // naming a retired flat file resolves to the module FOLDER it used
+            // to name: `<module>.rs` candidates are the folder's `mod.rs` and
+            // every source file under `<module>/`.
+            let mut candidates = owner_file_candidates(&h.file);
+            if candidates.is_empty() {
+                candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join(&h.file));
+            }
+            let mut found: Option<String> = None;
+            let mut read_errors = Vec::new();
+            for file in &candidates {
+                let text = match fs::read_to_string(file) {
+                    Ok(text) => text,
+                    Err(e) => {
+                        read_errors.push(format!("{}: {e}", file.display()));
+                        continue;
+                    }
+                };
+                let ast = match syn::parse_file(&text) {
+                    Ok(ast) => ast,
+                    Err(e) => {
+                        read_errors.push(format!("cannot parse {}: {e}", file.display()));
+                        continue;
+                    }
+                };
+                let mut finder = HelperFinder {
+                    name: &h.name,
+                    found: false,
+                };
+                finder.visit_file(&ast);
+                if finder.found {
+                    found = Some(file.display().to_string());
+                    break;
+                }
+            }
+            if found.is_none() {
                 return Err(format!(
                     "decode helper `{}` is NOT defined (as a struct or enum with exactly that \
-                     name) in {} — owner snapshot type {owner} claims it",
+                     name) under pin {} (tried {} {} — read errors: {}) — owner snapshot type \
+                     {owner} claims it",
                     h.name,
-                    file.display()
+                    h.file,
+                    candidates.len(),
+                    if candidates.len() == 1 {
+                        "file"
+                    } else {
+                        "files"
+                    },
+                    if read_errors.is_empty() {
+                        "none".to_string()
+                    } else {
+                        read_errors.join("; ")
+                    },
                 ));
             }
         }
     }
     Ok(())
+}
+
+/// Candidate owner files for a crate-relative `src/...` pin: the pin as-is,
+/// then — when the pin names a module that is now a FOLDER — the folder's
+/// `mod.rs` and every `.rs` file under the folder, in deterministic order.
+fn owner_file_candidates(pin: &str) -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let direct = root.join(pin);
+    let mut out = Vec::new();
+    if direct.is_file() {
+        out.push(direct);
+        return out;
+    }
+    let folder = match pin.strip_suffix(".rs") {
+        Some(stem) => root.join(stem),
+        None => root.join(pin),
+    };
+    let mod_rs = folder.join("mod.rs");
+    if mod_rs.is_file() {
+        out.push(mod_rs);
+    }
+    if folder.is_dir() {
+        let mut files = Vec::new();
+        if collect_rs_files(&folder, &mut files).is_ok() {
+            files.sort();
+            out.extend(files);
+        }
+    }
+    out
 }
 
 /// `syn::visit::Visit` walker that finds a struct/enum definition ANYWHERE

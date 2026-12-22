@@ -6,8 +6,6 @@ use syn::ext::IdentExt;
 use syn::visit::Visit;
 use syn::Item;
 
-use super::wire_dictionary_scan_source::collect_rs_files;
-
 /// (module scope, helper target, pinned snapshot owner).
 const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
     ("wire::replicated::repl", "serde_bytes", "ReplRequest"),
@@ -31,15 +29,27 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "serde_bytes",
         "ChangePasswordSecrets",
     ),
+    (
+        "ops::batch::ops::query_entry",
+        "deserialize_strict_after",
+        "QueryEntry",
+    ),
     ("wire::db_message", "serde_bytes", "DbRequest"),
+    (
+        "security::auth::auth_key::view",
+        "serde_bytes",
+        "AuthKeyView",
+    ),
     ("wire::db_message", "record_id_wire", "DbRequest"),
     ("wire::db_message", "deserialize_tx_isolation", "DbRequest"),
+    ("wire::db_message", "scope_table_wire", "DbRequest"),
     ("read::clause::limit", "opt_record_id_base58", "Pagination"),
     (
         "read::clause::limit",
         "opt_record_id_base58",
         "PaginationInfo",
     ),
+    ("read::clause::limit", "pagination_key", "Pagination"),
     (
         "read::clause::ddl",
         "crate::wire::record_id_string",
@@ -56,17 +66,17 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "DdlOpState",
     ),
     (
-        "read::core::query_result",
+        "read::core::results::query_result",
         "id_as_base58_string",
         "QueryResult",
     ),
     (
-        "read::core::query_result",
+        "read::core::results::query_result",
         "id_as_base58_string",
         "CorruptRecordRef",
     ),
     (
-        "read::core::query_result",
+        "read::core::results::query_result",
         "crate::wire::record_id_string::option",
         "QueryResult",
     ),
@@ -80,7 +90,6 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "deserialize_aggregate_input",
         "SelectItem",
     ),
-    ("read::filter::filter_enum", "de_field_path", "Filter"),
     (
         "read::filter::filter_value",
         "serde_bytes::serialize",
@@ -238,20 +247,73 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
     ),
     (
         "ops::batch::req::batch_request",
-        "capped_string_map",
+        "reject_wire_name",
         "BatchRequest",
     ),
     (
         "ops::batch::req::batch_request",
-        "capped_string_vec_opt",
+        "deserialize_wire_id",
         "BatchRequest",
     ),
-    ("ops::write::types", "serialize_values", "InsertOp"),
-    ("ops::write::types", "deserialize_values", "InsertOp"),
-    ("ops::write::types", "serialize_value", "UpdateOp"),
-    ("ops::write::types", "deserialize_value", "UpdateOp"),
-    ("ops::write::types", "serialize_value", "SetOp"),
-    ("ops::write::types", "deserialize_value", "SetOp"),
+    (
+        "ops::batch::req::batch_request",
+        "deserialize_query_slots",
+        "BatchRequest",
+    ),
+    (
+        "ops::batch::req::batch_request",
+        "deserialize_strict_return_only",
+        "BatchRequest",
+    ),
+    (
+        "ops::batch::req::batch_request",
+        "reject_retired_wire_member",
+        "BatchRequest",
+    ),
+    (
+        "ops::batch::req::batch_request",
+        "deserialize_scopes",
+        "BatchRequest",
+    ),
+    ("ops::write::types", "serialize_write_dval", "UpdateOp"),
+    ("ops::write::types", "deserialize_write_dval", "UpdateOp"),
+    ("ops::write::types", "serialize_write_dval", "SetOp"),
+    ("ops::write::types", "deserialize_write_dval", "SetOp"),
+    (
+        "ops::write::insert_conflict",
+        "serialize_targets",
+        "InsertConflict",
+    ),
+    (
+        "ops::write::insert_conflict",
+        "deserialize_targets",
+        "InsertConflict",
+    ),
+    (
+        "ops::write::types",
+        "deserialize_returning_fields",
+        "UpdateSelect",
+    ),
+    (
+        "admin::types::db::schema_ops",
+        "crate::ops::write::operand::serialize_literal_dvals",
+        "FieldRuleWire",
+    ),
+    (
+        "admin::types::db::schema_ops",
+        "crate::ops::write::operand::deserialize_literal_dvals",
+        "FieldRuleWire",
+    ),
+    (
+        "admin::types::db::schema_ops",
+        "crate::ops::write::operand::serialize_literal_dvals",
+        "ConstraintsDto",
+    ),
+    (
+        "admin::types::db::schema_ops",
+        "crate::ops::write::operand::deserialize_literal_dvals",
+        "ConstraintsDto",
+    ),
     (
         "admin::types::schema_migration::protocol::apply",
         "crate::wire::scalars::checksum32",
@@ -276,6 +338,116 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "admin::types::schema_migration::protocol::status",
         "crate::wire::scalars::checksum32",
         "SchemaMigrationAppliedEntry",
+    ),
+    (
+        "admin::types::ddl::function_ops",
+        "serialize_artifact_refusal",
+        "CreateFunctionOp",
+    ),
+    (
+        "admin::types::ddl::function_ops",
+        "deserialize_artifact_refusal",
+        "CreateFunctionOp",
+    ),
+    (
+        "admin::types::ddl::function_ops",
+        "serialize_artifact_refusal",
+        "CheckFunctionSpec",
+    ),
+    (
+        "admin::types::ddl::function_ops",
+        "deserialize_artifact_refusal",
+        "CheckFunctionSpec",
+    ),
+    (
+        "admin::types::ddl::validator_ops",
+        "serialize_artifact_refusal",
+        "CreateValidatorOp",
+    ),
+    (
+        "admin::types::ddl::validator_ops",
+        "deserialize_artifact_refusal",
+        "CreateValidatorOp",
+    ),
+    (
+        "ops::batch::ops::for_each_op",
+        "reject_nested_scopes_de",
+        "ForEachOp",
+    ),
+    (
+        "ops::batch::ops::for_each_op",
+        "reject_nested_scopes_ser",
+        "ForEachOp",
+    ),
+    // QueryResult.value: decode distinguishes absent from present nil.
+    (
+        "read::core::results::query_result",
+        "nil_preserving_query_result_value",
+        "QueryResult",
+    ),
+    // Private numeric mirrors: omitted versus explicit nil double options.
+    (
+        "read::receipts::base::schema_receipt",
+        "deserialize_double_option",
+        "SchemaMutationReceipt",
+    ),
+    (
+        "read::receipts::base::schema_receipt",
+        "deserialize_double_option",
+        "DescribeTableReceipt",
+    ),
+    // LIST INDEXES target pinned to 3 on both directions.
+    (
+        "read::receipts::base::schema_receipt",
+        "serialize_list_indexes_target",
+        "ListIndexesReceipt",
+    ),
+    (
+        "read::receipts::base::schema_receipt",
+        "deserialize_list_indexes_target",
+        "ListIndexesReceipt",
+    ),
+    // FK1 map-results freeze: numeric service-receipt DTOs use the shared
+    // double-option deserializer over their private numeric mirrors.
+    (
+        "read::receipts::service::replication_catalogue",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "SubscriptionCatalogueRow",
+    ),
+    (
+        "read::receipts::service::replication_catalogue",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "PublicationScope",
+    ),
+    (
+        "read::receipts::service::list_directory",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "UserDirectoryEntry",
+    ),
+    (
+        "read::receipts::service::describe_function",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "DescribeFunctionReceipt",
+    ),
+    (
+        "read::receipts::service::buffer_config",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "BufferConfigReceipt",
+    ),
+    (
+        "read::receipts::service::access_tree",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "AccessTreeNode",
+    ),
+    (
+        "read::receipts::service::repo_receipt",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "DescribeRepoReceipt",
+    ),
+    (
+        "read::receipts::base::backup_receipt",
+        "crate::read::receipts::base::numeric_wire::deserialize_double_option",
+        "StatusBackupReceipt",
     ),
 ];
 
@@ -302,74 +474,6 @@ pub(in crate::wire::tests::wire_dictionary) fn snapshot_json(
     }
 }
 
-pub(in crate::wire::tests::wire_dictionary) fn pinned_path(
-    type_name: &str,
-) -> Result<PathBuf, String> {
-    let snapshot = snapshot_file()?;
-    let json = snapshot_json()?;
-    let pin = json
-        .get("types")
-        .and_then(|types| types.get(type_name))
-        .and_then(|ty| ty.get("path"))
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            format!(
-                "type {type_name} has no snapshot path pin in {}; update the snapshot path pin",
-                snapshot.display()
-            )
-        })?;
-    Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src")
-        .join(pin.strip_prefix("src/").unwrap_or(pin)))
-}
-pub(in crate::wire::tests::wire_dictionary) fn batchop_macro_path() -> Result<PathBuf, String> {
-    let pin = pinned_path("BatchOp").map_err(|error| {
-        format!("BatchOp macro resolution: {error}; update the snapshot path pin")
-    })?;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    if !pin.starts_with(&root) {
-        return Err(format!(
-            "BatchOp snapshot path pin `{}` is outside source root; update the snapshot path pin",
-            pin.display()
-        ));
-    }
-    let mut files = Vec::new();
-    collect_rs_files(&root, &mut files)?;
-    let mut matches = Vec::new();
-    for file in files {
-        let source = std::fs::read_to_string(&file)
-            .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
-        let ast = syn::parse_file(&source)
-            .map_err(|error| format!("cannot parse {}: {error}", file.display()))?;
-        let mut finder = DefineOpKindsFinder::default();
-        finder.visit_file(&ast);
-        if finder.found {
-            matches.push(file);
-        }
-    }
-    if matches.len() != 1 {
-        return Err(format!(
-            "expected one define_op_kinds! source for BatchOp; pin {}, found {}; update the snapshot path pin",
-            pin.display(),
-            matches.len()
-        ));
-    }
-    Ok(matches.remove(0))
-}
-
-#[derive(Default)]
-struct DefineOpKindsFinder {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for DefineOpKindsFinder {
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        if mac.path.is_ident("define_op_kinds") {
-            self.found = true;
-        }
-        syn::visit::visit_macro(self, mac);
-    }
-}
 fn registration_file(file: &Path) -> String {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     file.strip_prefix(&src)
@@ -404,7 +508,17 @@ pub(in crate::wire::tests::wire_dictionary) fn registered_helper_target(
             .join(pin.strip_prefix("src/").unwrap_or(pin));
         let relative = path.strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
             .map_err(|error| format!("helper owner {owner} pin {} is outside source root: {error}; update the snapshot path pin", path.display()))?;
-        if file_module_path(&path).join("::") != *scope || *scope != module_scope {
+        // The helper occurrence may sit inside a private inline module
+        // of the same pinned file (e.g. `mod numeric` in
+        // schema_receipt.rs); the owner is still the file-pinned type,
+        // so a nested module scope under the pinned file's own module
+        // path matches the same row.
+        let pin_scope = file_module_path(&path).join("::");
+        let inline_nested = module_scope
+            .strip_prefix(*scope)
+            .and_then(|rest| rest.strip_prefix("::"))
+            .is_some();
+        if pin_scope != *scope || (*scope != module_scope && !inline_nested) {
             continue;
         }
         if actual == relative.to_string_lossy().replace('\\', "/") {

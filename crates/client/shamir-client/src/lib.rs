@@ -49,18 +49,14 @@ pub use client::cursor_stream;
 pub use client::cursor_stream::CursorStream;
 pub use client::subscription;
 pub use client::subscription::SubscriptionHandle;
+pub use client::WssTrust;
 pub use client::{
-    bound_until, resolve_host, BodyCodec, BodyCodecLocalOptions, BodyCodecLocalResumeOptions,
-    BodyCodecOptions, BodyCodecResumeOptions, BrowserResumeOptions, BrowserWsOptions, Client,
-    ConnectLocalOptions, ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
-};
-pub use client::{
-    login, ApiToken, AuthKind, LoginChannels, LoginMode, LoginOptions, LoginOutcome, LoginScope,
-    TokenEndpoint, TokenHttpClient, TokenHttpOptions, TokenTrust, TokenWsOptions,
+    bound_until, resolve_host, BrowserResumeOptions, BrowserWsOptions, Client, ConnectLocalOptions,
+    ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
 };
 pub mod visibility;
 pub use error::{ClientError, CloseCause};
-pub use interner_cache::{FieldMap, InternerCacheRegistry};
+pub use interner_cache::{DictionaryCache, FieldMap, InternerCacheRegistry};
 pub use receipts::{extract_receipts, reconcile_receipts, AliasReceipt, RepoObservation};
 pub use schema_migration::{
     ApplicationMigrationSet, MigrationError, MigrationStatus, PrefixCoverage, UnknownApply,
@@ -78,11 +74,29 @@ pub use visibility::{
 
 // Re-export the wire payloads so callers don't need to depend on
 // `shamir-query-types` directly.
+pub use shamir_query_types::admin::{BufferConfigDto, BufferConfigPatch};
 pub use shamir_query_types::batch::{BatchRequest, BatchResponse};
-pub use shamir_query_types::wire::token_admin::{
-    ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken,
+pub use shamir_query_types::durability::DurabilityOverride;
+// Typed service reply projections (reply ids 11, 12, 15, 16, 17, 20, 26, 27)
+// re-exported so callers can name every parameter and result without a
+// direct `shamir-query-types` dependency.
+pub use shamir_query_types::read::receipts::{
+    AccessAckReceipt, AccessGroup, AccessPrincipal, AccessPrincipals, AccessTreeNode,
+    AccessTreeReceipt, AlterRepoDurabilityReceipt, BackupProgress, BackupReceiptDto,
+    BackupRepoProgress, BackupSchedule, BackupScheduleLastRun, BackupScheduleRuns,
+    BindingDestination, BufferConfigOpKind, BufferConfigReceipt, CancelBackupReceipt,
+    ChgrpAckReceipt, ChmodAckReceipt, ChownAckReceipt, DescribeFunctionReceipt,
+    DescribeFunctionState, DescribeFunctionTier, DescribeRepoReceipt, FunctionDirectoryEntry,
+    FunctionTierKind, FunctionTierMode, FunctionUpgradeState, FunctionValidatorReceiptDto,
+    ListDirectoryReceipt, ListPublicationsReceipt, ListSubscriptionsReceipt, ListValidatorsReceipt,
+    PublicationCatalogueRow, PublicationScope, RepoDurability, RepoReceiptDto,
+    RepoReplicationServe, RepoRetentionOverflow, RepoWalCommit, SeedIdentityRow, SeedReceiptRow,
+    StartBackupReceipt, StatusBackupReceipt, SubscriptionCatalogueRow, UserDirectoryEntry,
+    ValidatorBindingRow, ValidatorDirectoryEntry,
 };
 pub use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
+pub use shamir_query_types::write::DVal;
+pub use shamir_types::types::value::QueryValue;
 
 // Re-export the fluent query builder under `shamir_client::builder` so a
 // single `shamir-client` dependency gives callers both the transport and the

@@ -20,8 +20,7 @@ use shamir_query_types::wire::{CursorId, DbRequest, DbResponse, CURRENT_QUERY_LA
 
 use crate::client::api::{decode_db_response_checked, encode_request_into};
 use crate::client::subscription::{SubscriptionHandle, CLIENT_SUB_CHANNEL_CAP};
-use crate::client::transport::{await_pending_response, Lifecycle, WsPeerClose};
-use crate::client::AuthKind;
+use crate::client::transport::{await_pending_response, Lifecycle};
 use crate::client::Client;
 use crate::error::{ClientError, CloseCause};
 
@@ -43,18 +42,6 @@ thread_local! {
     /// zeroized afterwards — no per-call heap allocation in steady state.
     static REQ_BODY_BUF: RefCell<Zeroizing<Vec<u8>>> =
         RefCell::new(Zeroizing::new(Vec::with_capacity(1024)));
-}
-
-/// Card RV-CLIENT-35A189A9: envelope encoding failures keep their typed
-/// rmp_serde source (`ClientError::Encode`) instead of a stringly
-/// `Protocol` message. Generic over `T: Serialize` so it can be tested
-/// with a failing `Serialize` impl; partial output on failure is zeroized
-/// by the caller ([`ScratchReturn`]).
-pub(crate) fn encode_named_into<T: serde::Serialize>(
-    buf: &mut Vec<u8>,
-    value: &T,
-) -> Result<(), ClientError> {
-    rmp_serde::encode::write_named(buf, value).map_err(ClientError::Encode)
 }
 
 /// Which thread-local scratch slot a [`ScratchReturn`] guard hands its
@@ -277,15 +264,9 @@ impl Client {
     }
 
     /// `SHA256(server_ed25519_pub_key)` — persist this for subsequent
-    /// connections via `ConnectOptions.trusted_pin`. Returns `[0; 32]` on a
-    /// token session (no Ed25519 pin is involved).
+    /// connections via `ConnectOptions.trusted_pin`.
     pub fn server_pub_key_pin(&self) -> [u8; 32] {
         self.pinned_hash
-    }
-
-    /// How this session was authenticated.
-    pub fn auth_kind(&self) -> AuthKind {
-        self.auth
     }
 
     /// Absolute session expiry (unix nanoseconds).
@@ -294,8 +275,7 @@ impl Client {
     }
 
     /// Resumption ticket bytes (if the server issued one). Persist
-    /// per-server to skip Argon2id on the next connection. Always `None` on
-    /// a token session.
+    /// per-server to skip Argon2id on the next connection.
     pub fn resumption_ticket(&self) -> Option<&[u8]> {
         self.resumption_ticket.as_deref().map(Vec::as_slice)
     }
@@ -355,18 +335,17 @@ impl Client {
 
     /// Execute a [`BatchRequest`] against the named database.
     ///
-    /// Ambient interner epoch-delta sync (Stage 5-wire Part A): before sending,
-    /// the client advertises its per-repo interner epoch for every distinct
-    /// repo the batch targets (so the server can attach a delta); after the
-    /// response, any `interner_delta` entries are merged into the cache
-    /// (`insert_entry` + `set_epoch` CAS-max). This is transparent — a
-    /// backward-compatible server leaves `interner_delta` empty → no-op.
+    /// §B3: the ambient interner epoch-delta channel is tombstoned on the
+    /// numeric wire — the client neither advertises `interner_epochs`
+    /// (BatchRequest.11) nor merges `interner_delta` (BatchResponse.6);
+    /// interner ids reach the cache only through the explicit
+    /// dump/refresh/touch operations.
     pub async fn execute(
         &self,
         db: &str,
         batch: BatchRequest,
     ) -> Result<BatchResponse, ClientError> {
-        self.execute_with_codec(db, batch).await.map(|(r, _)| r)
+        self.execute_with_grants(db, batch).await.map(|(r, _)| r)
     }
 }
 
@@ -382,7 +361,6 @@ impl Client {
     /// enforces this inside `handle_repl` and returns
     /// `ReplResponse::Error { code: "bad_role" }` otherwise.
     pub async fn repl(&self, req: ReplRequest) -> Result<ReplResponse, ClientError> {
-        self.require_scram()?;
         match self.roundtrip(&DbRequest::Repl(req)).await? {
             DbResponse::Repl(r) => Ok(r),
             _ => Err(ClientError::Protocol("expected Repl response".into())),
@@ -394,13 +372,20 @@ impl Client {
     /// [`crate::cursor_stream::CursorStream`] for the full contract
     /// (pagination, error propagation, and the cleanup tradeoff around
     /// dropping the stream without calling `close()`).
+    /// `scopes` is the mandatory §B.6 scope fence (repo name + the
+    /// server-issued 16-byte dictionary incarnation). OWNER DECISION
+    /// pending: the client has no plumbing to learn the incarnation from
+    /// the dictionary-dump reply, so — consistently with
+    /// [`crate::cursor_stream::CursorStream`] — the caller supplies the
+    /// scope table explicitly.
     pub fn stream_cursor<'a>(
         &'a self,
         db: &str,
         query: shamir_query_types::read::ReadQuery,
         page_size: u32,
+        scopes: Vec<shamir_query_types::read::ScopeTable>,
     ) -> crate::cursor_stream::CursorStream<'a> {
-        crate::cursor_stream::CursorStream::new(self, db, query, page_size)
+        crate::cursor_stream::CursorStream::new(self, db, query, page_size, scopes)
     }
 
     /// Poll a DDL operation's status by its operation ID.
@@ -453,39 +438,23 @@ impl Client {
     /// `cursor_stream`'s `CursorStream` — can drive their own
     /// request/response cycles without duplicating this primitive.
     pub(crate) async fn roundtrip(&self, req: &DbRequest) -> Result<DbResponse, ClientError> {
-        self.roundtrip_with_codec(req)
+        self.roundtrip_with_grants(req)
             .await
             .map(|(response, _)| response)
     }
 
-    pub(crate) async fn roundtrip_with_codec(
-        &self,
-        req: &DbRequest,
-    ) -> Result<(DbResponse, shamir_query_types::wire::preflight::BodyCodec), ClientError> {
-        self.roundtrip_with_grants(req)
-            .await
-            .map(|(response, codec, _)| (response, codec))
-    }
-
-    /// Same request path as [`Self::roundtrip_with_codec`], additionally
-    /// carrying the CHECKED subscription grant slots (designated alias +
-    /// exact unsigned ids) the reply passed. The ids come from the typed
-    /// grant, never from the lossy named projection.
+    /// Same request path as [`Self::roundtrip`], additionally carrying the
+    /// CHECKED subscription grant slots (designated alias + exact unsigned ids)
+    /// the reply passed. The ids come from the typed grant, never from the
+    /// lossy named projection.
     pub(crate) async fn roundtrip_with_grants(
         &self,
         req: &DbRequest,
-    ) -> Result<
-        (
-            DbResponse,
-            shamir_query_types::wire::preflight::BodyCodec,
-            Vec<crate::client::subscription::CheckedSlot>,
-        ),
-        ClientError,
-    > {
+    ) -> Result<(DbResponse, Vec<crate::client::subscription::CheckedSlot>), ClientError> {
         // Request-directed subscription expectations are captured from the
         // EXECUTED request before it is sent, so the reply's designated
         // value slots can be checked against the actual ops (never the
-        // last reply's codec or a wire-shape search).
+        // last reply or a wire-shape search).
         let expected_slots = crate::client::subscription::expected_slots(req);
         // FAST PATH ONLY: `closed_hint` is not authoritative; the locked
         // recheck below is the authoritative closed check.
@@ -504,7 +473,7 @@ impl Client {
         // request serialisation, reused across calls. Both buffers are taken
         // OUT of their `RefCell` slots (borrow released before any `.await`;
         // owning them across await is fine), the request body encodes into
-        // the body slot via the typed-source `encode_named_into` helper, and
+        // the body slot via the typed-source `encode_request_into` helper, and
         // the borrowed envelope encodes into the framed slot with its
         // 4-byte length prefix patched in place — zero per-call heap
         // allocations and no clone of the request bytes. The
@@ -544,8 +513,8 @@ impl Client {
             let body_vec: &mut Vec<u8> = &mut *body;
             // Zeroize-on-reuse: wipe whatever the previous request left.
             body_vec.zeroize();
-            // Encode the body once using the selected numeric DB codec.
-            let body_encoded = encode_request_into(body_vec, req, self.body_codec);
+            // Encode the body once using the numeric wire codec.
+            let body_encoded = encode_request_into(body_vec, req);
             // The `ScratchReturn` guards zeroize the partial output before
             // the slot is refilled (35A189A9 contract).
             body_encoded?;
@@ -666,15 +635,16 @@ impl Client {
             // lifecycle records the Io cause and drains all waiters), then
             // remove OUR entry. If it is already gone, the drain resolved it
             // — surface the drained result; otherwise the transport error.
-            let cause = WsPeerClose::cause_of(&e)
-                .unwrap_or_else(|| CloseCause::Io(Arc::from(format!("send: {e}"))));
+            let cause = CloseCause::Io(Arc::from(format!("send: {e}")));
             self.state.shutdown(cause);
             let removed = self.state.pending.map.remove_sync(&rid).map(|(_, tx)| tx);
             if removed.is_none() {
                 let payload = await_pending_response(rx, None, &self.state, rid).await?;
-                let (response, codec, grants) =
-                    decode_db_response_checked(&payload, &expected_slots)?;
-                return Ok((crate::visibility::map_response(response)?, codec, grants));
+                if let DbRequest::Execute { batch, .. } | DbRequest::TxExecute { batch, .. } = req {
+                    crate::client::api::validate_records_for_ops(&payload, batch)?;
+                }
+                let (response, grants) = decode_db_response_checked(&payload, &expected_slots)?;
+                return Ok((crate::visibility::map_response(response)?, grants));
             }
             return Err(ClientError::transport("send", e));
         }
@@ -686,8 +656,11 @@ impl Client {
         let payload = await_pending_response(rx, self.request_timeout, &self.state, rid).await?;
 
         drop(registration_guard);
-        let (response, codec, grants) = decode_db_response_checked(&payload, &expected_slots)?;
-        Ok((crate::visibility::map_response(response)?, codec, grants))
+        if let DbRequest::Execute { batch, .. } | DbRequest::TxExecute { batch, .. } = req {
+            crate::client::api::validate_records_for_ops(&payload, batch)?;
+        }
+        let (response, grants) = decode_db_response_checked(&payload, &expected_slots)?;
+        Ok((crate::visibility::map_response(response)?, grants))
     }
 
     /// Read-only operator activity view (release-1 R4b step 1).
@@ -701,8 +674,7 @@ impl Client {
     /// `session_handle` (`None` when the batch was admitted without a
     /// resolvable session; omitted on the wire). This drives the raw
     /// `roundtrip` primitive directly instead of going through
-    /// [`Client::execute`]. Authorization is server-side: the operation
-    /// is a SCRAM-session surface only (API-token requests are denied),
+    /// [`Client::execute`]. Authorization is server-side:
     /// `scope: Own` is open to any authenticated user, `scope: All`
     /// requires the `ActivityView` resource with `Action::Manage`.
     pub async fn list_activity(
@@ -710,7 +682,6 @@ impl Client {
         db: &str,
         request: shamir_query_types::admin::activity::ListActivityReq,
     ) -> Result<shamir_query_types::admin::activity::ActivityPage, ClientError> {
-        self.require_scram()?;
         let mut batch = shamir_query_builder::batch::Batch::new();
         batch.op(
             "list_activity",
@@ -742,10 +713,8 @@ impl Client {
     /// the sole entry of a standalone nontransactional batch; the server
     /// answers with the dedicated typed page `ShapeStatsPage` wrapped in
     /// the top-level `DbResponse::ShapeStatsPage` (NOT a `Batch`), returned
-    /// here unwrapped. Authorization is server-side: the operation is a
-    /// SCRAM-session surface only (API-token callers are refused with
-    /// `token_request_denied`), and the `ActivityView` resource with
-    /// `Action::Manage` is required. The page carries shape-key hashes and
+    /// here unwrapped. Authorization is server-side: the `ActivityView`
+    /// resource with `Action::Manage` is required. The page carries shape-key hashes and
     /// counters only — never literals, field names, table names or
     /// identities.
     pub async fn list_shape_stats(
@@ -753,7 +722,6 @@ impl Client {
         db: &str,
         request: shamir_query_types::admin::shape_stats::ListShapeStatsReq,
     ) -> Result<shamir_query_types::admin::shape_stats::ShapeStatsPage, ClientError> {
-        self.require_scram()?;
         let mut batch = shamir_query_builder::batch::Batch::new();
         batch.op(
             "list_shape_stats",
@@ -784,9 +752,7 @@ impl Client {
     /// `shamir_query_types::batch::BatchOp::ResetShapeStats` operation as
     /// the sole entry of a standalone nontransactional batch; the server
     /// answers with `DbResponse::ShapeStatsReset`, mapped to `Ok(())` here.
-    /// Authorization is server-side: the operation is a SCRAM-session
-    /// surface only (API-token callers are refused with
-    /// `token_request_denied`), and the `ActivityView` resource with
+    /// Authorization is server-side: the `ActivityView` resource with
     /// `Action::Manage` is required. The reset wipes the repository's
     /// registry, including the `(other)` fold row, and is audited.
     pub async fn reset_shape_stats(
@@ -794,7 +760,6 @@ impl Client {
         db: &str,
         request: shamir_query_types::admin::shape_stats::ResetShapeStatsReq,
     ) -> Result<(), ClientError> {
-        self.require_scram()?;
         let mut batch = shamir_query_builder::batch::Batch::new();
         batch.op(
             "reset_shape_stats",
@@ -831,7 +796,6 @@ impl Client {
         db: &str,
         id: RequestExecId,
     ) -> Result<CancelOutcome, ClientError> {
-        self.require_scram()?;
         let mut batch = shamir_query_builder::batch::Batch::new();
         batch.op("cancel_request", shamir_query_builder::cancel_request(id));
         let batch = batch
@@ -862,7 +826,6 @@ impl Client {
     /// outcome describes the cancellation attempt, not the transaction's later
     /// reply.
     pub async fn cancel_tx(&self, db: &str, tx_handle: u64) -> Result<CancelOutcome, ClientError> {
-        self.require_scram()?;
         let mut batch = shamir_query_builder::batch::Batch::new();
         batch.op("cancel_tx", shamir_query_builder::cancel_tx(tx_handle));
         let batch = batch
@@ -891,7 +854,6 @@ impl Client {
         db: &str,
         cursor_id: CursorId,
     ) -> Result<CancelOutcome, ClientError> {
-        self.require_scram()?;
         let mut batch = shamir_query_builder::batch::Batch::new();
         batch.op(
             "cancel_cursor_admin",
@@ -917,24 +879,25 @@ impl Client {
 
     /// Typed exact-key point read (admin-shell PR3, P2).
     ///
-    /// SCRAM-session only: a token session is refused client-side before
-    /// any request is sent (`require_scram`; the server perimeter also
-    /// denies it with `token_request_denied`). NOT a `BatchOp` and NOT a
+    /// NOT a `BatchOp` and NOT a
     /// cursor: the server applies the `Database` `Read` THEN `Table`
     /// `Read` ACLs (ancestor check before any lookup), the batch-path
     /// repository quarantine, the typed-key size cap and the existing
     /// result-size / in-flight response controls, then answers with the
     /// one record or a typed `not_found` refusal. A malformed key is a
-    /// typed refusal, never a panic and never a scan.
+    /// typed refusal, never a panic and never a scan. `incarnation` is
+    /// the server-issued 16-byte dictionary incarnation for `repo` (the
+    /// §B.6 scope fence); the client has no plumbing to learn it
+    /// (OWNER DECISION pending), so the caller supplies it.
     pub async fn get_record(
         &self,
         db: &str,
         repo: &str,
         table: &str,
         key: shamir_types::types::record_id::RecordId,
+        incarnation: [u8; 16],
     ) -> Result<shamir_query_types::read::QueryRecord, ClientError> {
-        self.require_scram()?;
-        let req = shamir_query_builder::wire::admin::get_record(db, repo, table, key);
+        let req = shamir_query_builder::wire::admin::get_record(db, repo, table, key, incarnation);
         match self.roundtrip(&req).await? {
             DbResponse::Record { record } => Ok(record),
             _ => Err(ClientError::Protocol("expected Record response".into())),
@@ -971,12 +934,12 @@ impl Drop for Client {
     }
 }
 
-/// Version gate for ambient interner epoch work; smart pre-touch remains unconditional.
-pub(crate) fn should_advertise_interner_epochs(server_version: u8, _has_epochs: bool) -> bool {
-    server_version >= 2
-}
-
+mod call_result;
 mod execute;
+mod execute_slot_check;
+#[cfg(test)]
+mod execute_slot_check_tests;
 pub(super) mod grant_projection;
 #[cfg(test)]
 mod hostile_input;
+pub(super) mod replication_status_slot;

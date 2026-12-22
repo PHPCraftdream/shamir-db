@@ -12,7 +12,10 @@ use crate::types::value::QueryValue;
 use shamir_types::mpack;
 
 use super::admin_dispatch::{explicit_migration_target, ShamirAdminExecutor};
-use super::helpers::admin_result;
+use super::helpers::{admin_result, admin_typed_result};
+use shamir_query_types::read::receipts::{
+    FunctionValidatorReceiptDto, ListValidatorsReceipt, TypedReplyDto, ValidatorBindingRow,
+};
 
 impl ShamirAdminExecutor {
     /// Migration-owned entry (review finding 3): the apply runner already
@@ -100,7 +103,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "created_validator": @(QueryValue::Str(op.create_validator.clone())),
             "id": @(QueryValue::Str(id.to_string())),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_drop_validator(
@@ -150,7 +153,7 @@ impl ShamirAdminExecutor {
             return Ok(admin_result(mpack!({
                 "dropped_validator": @(QueryValue::Str(op.drop_validator.clone())),
                 "existed": false,
-            })));
+            })))?;
         }
 
         // Ordinary wire drop: Fence admission reserves the binding
@@ -169,7 +172,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "dropped_validator": @(QueryValue::Str(op.drop_validator.clone())),
             "existed": @(QueryValue::Bool(existed)),
-        })))
+        })))?
     }
 
     /// Ordinary wire rename dispatch: Fence admission (every binding
@@ -210,7 +213,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "renamed_validator": @(QueryValue::Str(op.rename_validator.clone())),
             "to": @(QueryValue::Str(op.to.clone())),
-        })))
+        })))?
     }
 
     /// Migration-owned entry (brief 84 item 3): the apply runner hands the
@@ -260,7 +263,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "renamed_validator": @(QueryValue::Str(op.rename_validator.clone())),
             "to": @(QueryValue::Str(op.to.clone())),
-        })))
+        })))?
     }
 
     /// Ordinary dispatch reserves the target after ACL. Migration apply calls
@@ -328,7 +331,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "bound_validator": @(QueryValue::Str(op.bind_validator.clone())),
             "table": @(QueryValue::Str(op.table.clone())),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_unbind_validator(
@@ -383,7 +386,7 @@ impl ShamirAdminExecutor {
             "unbound_validator": @(QueryValue::Str(op.unbind_validator.clone())),
             "table": @(QueryValue::Str(op.table.clone())),
             "existed": @(QueryValue::Bool(removed)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_list_validators(
@@ -425,18 +428,18 @@ impl ShamirAdminExecutor {
             .list_validator_bindings(&op.db, &op.repo, &op.list_validators)
             .await
             .map_err(|e| err(e.to_string()))?;
-        let bindings_qv: Vec<QueryValue> = bindings
+        let validators = bindings
             .iter()
-            .map(|b| {
-                mpack!({
-                    "validator_id": @(QueryValue::Str(b.validator_id.to_string())),
-                    "priority": @(QueryValue::Int(b.priority as i64)),
-                })
+            .map(|b| ValidatorBindingRow {
+                validator_id: b.validator_id.to_string(),
+                priority: b.priority,
             })
             .collect();
-        Ok(admin_result(mpack!({
-            "validators": @(QueryValue::List(bindings_qv)),
-            "table": @(QueryValue::Str(op.list_validators.clone())),
-        })))
+        admin_typed_result(TypedReplyDto::FunctionValidatorReceipt(
+            FunctionValidatorReceiptDto::ListValidators(ListValidatorsReceipt {
+                validators,
+                table: op.list_validators.clone(),
+            }),
+        ))
     }
 }

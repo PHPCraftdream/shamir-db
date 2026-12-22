@@ -26,22 +26,17 @@ import { StrictReader, type WireValue } from '../../core/support/wire-dict/primi
 import { WireWriter } from '../../core/support/wire-dict/primitives/writer.js';
 import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 import { decodeDbResponse } from '../../core/support/wire-dict/root/response.js';
-import { ApiToken } from '../../entry/api-token.js';
-import { encodeTokenPayload } from '../../core/protocol/token/ws.js';
 import { decodeRequestEnvelope } from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import {
   mockSessionEnvelope,
   numericResponseEnvelope,
 } from '../../core/support/wire-dict/__tests__/numeric-envelope.js';
-import { createTokenWsClient } from '../../entry/ws/token-ws-client.js';
-import { TokenTransportError } from '../../core/protocol/token/errors.js';
-import type { TokenSocket, TokenSocketCloseEvent, TokenPlatform } from '../../platform/token/types.js';
-import type { TokenLiveResult } from '../../entry/token-db.js';
 import { Batch } from '../../core/builders/write/batch.js';
 import { subscribe, unsubscribeOp } from '../../core/builders/stream/subscribe.js';
 import { Query } from '../../core/builders/read/query.js';
 import { filter } from '../../core/builders/read/filter.js';
 import { insert, update, upsert, del } from '../../core/builders/write/write.js';
+import { DictionaryCache, type DictionarySnapshot } from '../../core/support/dictionary/dictionary-cache.js';
 import { BATCH_OP_DISCRIMINATOR_KEYS, numericRequestForm } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant-dial.js';
 import { encodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 
@@ -86,12 +81,16 @@ function rowSlot(records: WireValue[]): WireValue {
   return { entries: [{ key: 1, value: records }] };
 }
 
-/** Numeric BatchResponse body: id 1, results, plan [], time 5. */
+/** Numeric BatchResponse body: id 1, results, plan [], time 5.
+ * The results map keys are NUMERIC OpSlot u64s on the wire (Rust
+ * `BatchResponse.results`: `TMap<OpSlot, QueryResult>`), so a decimal
+ * fixture key is written as an unsigned integer, never a string. */
 function batchBody(results: Record<string, WireValue>): WireValue {
+  const slotKey = (key: string): number | string => (/^\d+$/.test(key) ? Number(key) : key);
   return {
     entries: [
       { key: 0, value: 1 },
-      { key: 1, value: { entries: Object.entries(results).map(([k, v]) => ({ key: k, value: v })) } },
+      { key: 1, value: { entries: Object.entries(results).map(([k, v]) => ({ key: slotKey(k), value: v })) } },
       { key: 2, value: [] },
       { key: 4, value: 5 },
     ],
@@ -158,14 +157,32 @@ type ClientCtor = new (
   normalizedUser?: string,
   channelBinding?: unknown,
   trustedPin?: Uint8Array,
+  dictionaries?: DictionaryCache,
 ) => ShamirClient;
 
-function buildClient(socket: FakeSocket): ShamirClient {
+/** The delivered dictionary a real auth_ok would have carried for
+ * ('app','main'): FK1-D §4 — INSERT rows lower to id-keyed msgpack through
+ * it, so an INSERT fixture must seed it (a bare `new ShamirClient` has no
+ * delivery channel). */
+function deliveredDictionaries(entries: readonly [bigint, string][]): DictionaryCache {
+  const cache = new DictionaryCache();
+  const snapshot: DictionarySnapshot = {
+    database: 'app', repo: 'main',
+    incarnation: new Uint8Array(16),
+    watermark: BigInt(entries.length), complete: true,
+    entries: [...entries],
+  };
+  cache.applySnapshots([snapshot]);
+  return cache;
+}
+
+function buildClient(socket: FakeSocket, dictionaries?: DictionaryCache): ShamirClient {
   const framer = new WsFramer(socket);
   const Ctor = ShamirClient as unknown as ClientCtor;
   return new Ctor(
     fakePlatform(), framer, new Uint8Array(32), new Uint8Array(32), BigInt(0),
     undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    dictionaries,
   );
 }
 
@@ -226,47 +243,6 @@ function debugReply(bytes: Uint8Array): string {
   }
 }
 
-// ─── token WS fake socket (public createTokenWsClient path) ─────────────────
-
-class TokenWireSocket implements TokenSocket {
-  readonly frames: Uint8Array[] = [];
-  private message: ((data: Uint8Array) => void) | undefined;
-  private readonly early: Uint8Array[] = [];
-  private responder: ((rid: number, req: Uint8Array) => void) | undefined;
-  async close(): Promise<void> {}
-  send(data: Uint8Array): void {
-    this.frames.push(data);
-    const outer = decodeRequestEnvelope(data);
-    if (outer.requestId === undefined) throw new Error('token request envelope has no rid');
-    if (this.responder) this.responder(outer.requestId, outer.req);
-  }
-  onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
-  onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
-  onRespond(responder: (rid: number, req: Uint8Array) => void): void { this.responder = responder; }
-  receive(value: unknown): void {
-    const data = mockSessionEnvelope(value) ?? encodeTokenPayload(value);
-    if (this.message) this.message(data); else this.early.push(data);
-  }
-}
-
-async function openTokenClient(socket: TokenWireSocket) {
-  const token = ApiToken.from(`shk1.${'A'.repeat(21)}A.${'A'.repeat(42)}A`);
-  const platform: TokenPlatform = {
-    runtime: 'node',
-    requestHttp: async () => { throw new Error('HTTP must not be used'); },
-    async openTokenSocket() { return socket; },
-    async close() {},
-  };
-  return createTokenWsClient(
-    { auth: 'token', channel: 'ws', token, url: 'wss://example.test' },
-    () => platform,
-    async () => {
-      socket.receive({ ok: true, sid: new Uint8Array(32).fill(1), expires_at_ns: 1n });
-      return socket;
-    },
-  );
-}
-
 /** A subscribe batch with one source, added under `alias`. */
 function liveBatch(db: { batch(): Batch }, alias: string): Batch {
   return db.batch().add(alias, subscribe([{ store: 'main', table: 'users' }]));
@@ -287,7 +263,7 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     const { rid, req } = lastRequest(socket);
     const decoded = decodeDbRequest(req) as Record<string, unknown>;
     expect(decoded.op).toBe('execute');
-    reply(socket, rid, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
+    reply(socket, rid, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-grant-active')) }));
     const live = await pending;
     expect(live.subs.a?.subId).toBe(7);
     await client.close();
@@ -305,10 +281,10 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     const batch = decoded.batch as { queries: Record<string, Record<string, unknown>> };
     // The C4m QueryEntry named form: the op rides the `op` field, tagged
     // with the BatchOp `variant` discriminator beside its payload.
-    const entry = batch.queries.r as Record<string, unknown> | undefined;
+    const entry = batch.queries['0'] as Record<string, unknown> | undefined;
     const opForm = entry?.op as { variant?: unknown } | undefined;
     expect(opForm?.variant).toBe('from'); // C4m discriminator added
-    reply(socket, rid, numericBatchReply({ r: resultSlot({ entries: [{ key: 'x', value: 1 }] }) }));
+    reply(socket, rid, numericBatchReply({ '0': resultSlot({ entries: [{ key: 'x', value: 1 }] }) }));
     const response = await pending;
     expect(response.results.r).toBeDefined();
     await client.close();
@@ -346,17 +322,21 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     await Promise.resolve();
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
-      ok: resultSlot(vectorValue('subresultvalue-grant-active')),
-      cap: resultSlot(vectorValue('subresultvalue-grant-cap-refusal')),
+      '0': resultSlot(vectorValue('subresultvalue-grant-active')),
+      '1': resultSlot(vectorValue('subresultvalue-grant-cap-refusal')),
     }));
     const live = await pending;
     expect(live.subs.ok?.subId).toBe(7);
     expect(live.subs.cap).toBeUndefined();
     const capValue = live.response.results.cap?.value as Record<string, unknown>;
-    expect(capValue.error).toBe('subscription limit reached (1 per connection)');
+    // The numeric grant refusal carries the Rust WireFault map (vector
+    // `subresultvalue-grant-cap-refusal` field 3 = `{0:code}`); the
+    // "subscription limit reached" sentence is the named-profile rendering
+    // and never rides the numeric wire.
+    expect(capValue.error).toEqual({ code: 10 });
     expect(capValue.sub).toBeUndefined();
     expect(live.response.results.ok?.value).toEqual({
-      subscription_grant: true, sources_count: 1n, sub: 7,
+      subscriptionGrant: true, sourcesCount: 1n, sub: 7,
     });
     await client.close();
   });
@@ -375,13 +355,13 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     await Promise.resolve();
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
-      big: resultSlot(grantActive(big)),
-      bye: resultSlot(vectorValue('subresultvalue-unsubscribe-max')),
+      '0': resultSlot(grantActive(big)),
+      '1': resultSlot(vectorValue('subresultvalue-unsubscribe-max')),
     }));
     const live = await pending;
     expect(live.subs.big?.subId).toBe(big);
     const bye = live.response.results.bye?.value as Record<string, unknown>;
-    expect(bye).toEqual({ unsubscribe_grant: true, sub_id: 0xffff_ffff_ffff_ffffn });
+    expect(bye).toEqual({ unsubscribeGrant: true, subId: 0xffff_ffff_ffff_ffffn });
     expect(live.subs.bye).toBeUndefined(); // unsubscribe: no handle
     await client.close();
   });
@@ -390,21 +370,26 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     // OLD behavior: runLive walked ALL results through the named grant
     // reader with the expectation checked only when the alias matched, so
     // a perfect lookalike at an unrelated alias could not be excluded.
+    // The wire keys results by OpSlot now, so the lookalike rides a REAL
+    // op slot (`x` is declared as a plain read) that carries NO grant
+    // expectation — only subscribe slots are grant-checked.
     const socket = new FakeSocket();
     const client = buildClient(socket);
     const db = client.db('app');
-    const batch = db.batch().add('a', subscribe([{ store: 'main', table: 'users' }]));
+    const batch = db.batch()
+      .add('a', subscribe([{ store: 'main', table: 'users' }]))
+      .add('x', Query.from('users'));
     const pending = db.runLive(batch);
     await Promise.resolve();
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
-      a: resultSlot(vectorValue('subresultvalue-grant-active')),
-      x: resultSlot({ entries: [{ key: 'sub', value: 7 }] }), // row data lookalike
+      '0': resultSlot(vectorValue('subresultvalue-grant-active')),
+      '1': resultSlot({ entries: [{ key: 'sub', value: 7 }] }), // row data lookalike
     }));
     const live = await pending;
     expect(live.subs.a?.subId).toBe(7);
     expect(live.subs.x).toBeUndefined();
-    // The lookalike is ordinary user DATA at a non-designated alias: it is
+    // The lookalike is ordinary user DATA at a non-grant slot: it is
     // projected to the user's own fields, never read as a grant.
     expect(live.response.results.x?.value).toEqual({ sub: 7 });
     await client.close();
@@ -421,8 +406,8 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     await Promise.resolve();
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({
-      a: resultSlot(vectorValue('subresultvalue-grant-active')),
-      n: resultSlot({ entries: [{ key: 'nested', value: 'data' }] }),
+      '0': resultSlot(vectorValue('subresultvalue-grant-active')),
+      '1': resultSlot({ entries: [{ key: 'nested', value: 'data' }] }),
     }));
     const live = await pending;
     expect(live.subs.a?.subId).toBe(7);
@@ -437,7 +422,9 @@ describe('native numeric-only client (public ShamirClient path)', () => {
   it('two_pending_rids_with_different_expectations_interleave: each rid is checked against its own request', async () => {
     const socket = new FakeSocket();
     const client = buildClient(socket);
-    const first = client.execute('app', { id: 1, queries: { a: { subscribe: [{ table: 'users' }] } } });
+    // `events` is SubscriptionSource member 2 — the Rust serializer writes
+    // it on every source, so the raw literal must carry the builder default.
+    const first = client.execute('app', { id: 1, queries: { a: { subscribe: [{ table: 'users', events: 'all' }] } } });
     const second = client.execute('app', { id: 2, queries: { u: { unsubscribe: 7 } } });
     await Promise.resolve();
     const frames = socket.sent.map((bytes) =>
@@ -448,11 +435,11 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     const ridUnsub = frames[1]?.requestId as number;
     expect(ridUnsub).not.toBe(ridSubscribe);
     // Reverse completion order: the unsubscribe echo FIRST.
-    reply(socket, ridUnsub, numericBatchReply({ u: resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) }));
-    reply(socket, ridSubscribe, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
+    reply(socket, ridUnsub, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) }));
+    reply(socket, ridSubscribe, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-grant-active')) }));
     const [subscribed, unsubscribed] = await Promise.all([first, second]);
-    expect(subscribed.results.a?.value).toEqual({ subscription_grant: true, sources_count: 1n, sub: 7 });
-    expect(unsubscribed.results.u?.value).toEqual({ unsubscribe_grant: true, sub_id: 7 });
+    expect(subscribed.results.a?.value).toEqual({ subscriptionGrant: true, sourcesCount: 1n, sub: 7 });
+    expect(unsubscribed.results.u?.value).toEqual({ unsubscribeGrant: true, subId: 7 });
     await client.close();
   });
 
@@ -465,7 +452,7 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     const pending = db.runLive(batch);
     await Promise.resolve();
     const { rid } = lastRequest(socket);
-    reply(socket, rid, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
+    reply(socket, rid, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-grant-active')) }));
     await expect(pending).rejects.toThrow(/does not match the executed op|mismatch/i);
     await client.close();
   });
@@ -488,7 +475,7 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     const pending = client.execute('app', batch);
     await Promise.resolve();
     const { rid } = lastRequest(socket);
-    reply(socket, rid, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
+    reply(socket, rid, numericBatchReply({ '0': resultSlot(vectorValue('subresultvalue-grant-active')) }));
     await pending;
     // toEqual prints ACTUAL (the batch after the send) and EXPECTED (the
     // pre-send snapshot) on failure.
@@ -517,14 +504,15 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
       [...adapterSource.matchAll(/\['([a-z_]+)',\s*(?:'[A-Za-z0-9_]+'|undefined)\]/g)]
         .map((match) => match[1] as string),
     )].sort();
-    // The Rust discriminator list (op_kind! macro, op_kind.rs).
-    const rustSource = readFileSync(new URL(
-      '../../../../../query/shamir-query-types/src/ops/batch/ops/op_kind.rs',
+    // The Rust discriminator list: the `wire` key of every BatchOp variant
+    // in the shared snapshot (`wire-dictionary.json`, generated from the
+    // BatchOp source — the named `op_kind.rs` list was deleted with the
+    // named surface).
+    const snapshot = JSON.parse(readFileSync(new URL(
+      '../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
       import.meta.url,
-    ), 'utf8');
-    const rustKeys = [...new Set(
-      [...rustSource.matchAll(/=>\s*"([a-z_]+)"/g)].map((match) => match[1] as string),
-    )].sort();
+    ), 'utf8')) as { types: { BatchOp: { variants: readonly { wire: string }[] } } };
+    const rustKeys = [...new Set(snapshot.types.BatchOp.variants.map((variant) => variant.wire))].sort();
     const dialKeys = [...BATCH_OP_DISCRIMINATOR_KEYS].sort();
     // Both comparisons print actual and expected arrays on failure.
     expect(dialKeys).toEqual(adapterKeys);
@@ -536,30 +524,31 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     return decodeDbRequest(lastRequest(socket).req) as Record<string, unknown>;
   }
 
-  /** Answer the first frame's rid with a granted numeric batch reply. */
-  function replyGranted(socket: FakeSocket, alias: string): void {
+  /** Answer the first frame's rid with a granted numeric batch reply.
+   * The harness only answers single-op bodies, so the grant rides slot 0. */
+  function replyGranted(socket: FakeSocket): void {
     reply(socket, lastRequest(socket).rid, numericBatchReply({
-      [alias]: resultSlot({ entries: [{ key: 'x', value: 1 }] }),
+      '0': resultSlot({ entries: [{ key: 'x', value: 1 }] }),
     }));
   }
 
-  /** The tagged op form of one alias in the DECODED numeric request. */
-  function decodedOp(request: Record<string, unknown>, alias: string): Record<string, unknown> {
+  /** The tagged op form of one slot in the DECODED numeric request. */
+  function decodedOp(request: Record<string, unknown>, slot: string): Record<string, unknown> {
     const batch = request.batch as { queries: Record<string, Record<string, unknown>> };
-    return batch.queries[alias]?.op as Record<string, unknown>;
+    return batch.queries[slot]?.op as Record<string, unknown>;
   }
 
   /** The rewritten QueryEntry of one alias from the dial's exported
    * request rewrite. `numericRequestForm` takes the DbRequest the public
    * path sends (`{op: 'execute', query_version, db, batch}` — see
    * client.execute), so the harness wraps the built batch the same way
-   * and reads `batch.queries[alias]` through the documented `unknown` hop. */
-  function formEntry(batch: object, alias: string): Record<string, unknown> {
+   * and reads `batch.queries[slot]` through the documented `unknown` hop. */
+  function formEntry(batch: object, slot: string): Record<string, unknown> {
     const request = { op: 'execute', query_version: 4, db: 'app', batch };
     const rewritten = numericRequestForm(request) as unknown as {
       batch: { queries: Record<string, Record<string, unknown>> };
     };
-    return (rewritten.batch.queries[alias] ?? {}) as Record<string, unknown>;
+    return (rewritten.batch.queries[slot] ?? {}) as Record<string, unknown>;
   }
 
   it('a_paginated_read_encodes_the_limit_offset_variant_beside_the_table_ref', async () => {
@@ -580,7 +569,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
       batch: {
         id: 1,
         queries: {
-          r: {
+          '0': {
             op: {
               variant: 'from',
               from: { repo: 'main', table: 'users' },
@@ -591,19 +580,19 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
       },
     });
     expect(hexOfBytes(req)).toBe(hexOfBytes(expected));
-    replyGranted(socket, 'r');
+    replyGranted(socket);
     await pending;
     await client.close();
   });
 
   it('insert_discriminates_on_insert_into', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const client = buildClient(socket, deliveredDictionaries([[1n, 'a']]));
     const pending = client.execute('app', { id: 1, queries: { i: insert('users', [{ a: 1 }]) } });
     await Promise.resolve();
-    const op = decodedOp(sentRequest(socket), 'i') as { variant?: unknown };
+    const op = decodedOp(sentRequest(socket), '0') as { variant?: unknown };
     expect(op.variant).toBe('insert_into');
-    replyGranted(socket, 'i');
+    replyGranted(socket);
     await pending;
     await client.close();
   });
@@ -616,7 +605,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     // shamir-types `src/types/value.rs` serialize: a map is string-keyed
     // entries, never a user field renamed).
     const opBuilder = update('users').set({ a: 2 }).where(where).build();
-    const entry = formEntry({ id: 1, queries: { u: opBuilder } }, 'u');
+    const entry = formEntry({ id: 1, queries: { u: opBuilder } }, '0');
     const op = entry.op as { variant?: unknown; update?: unknown; set?: unknown; where?: unknown };
     expect(op.variant).toBe('update'); // NOT 'set': update is the discriminator
     expect(op.update).toEqual({ repo: 'main', table: 'users' }); // the TableRef rewritten
@@ -626,19 +615,23 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
 
   it('set_without_update_discriminates_on_set: the upsert keeps its own variant', async () => {
     const socket = new FakeSocket();
-    const client = buildClient(socket);
+    // FK1-D SS4 (dictionary-execute.ts prepareDictionaryRequest): the
+    // write-slot DVal maps (`SetOp.key`/`value`, `ops/write/operand.rs`
+    // serialize_write_dval) lower their spellings through the delivered
+    // dictionary exactly like INSERT rows, so the fixture seeds it.
+    const client = buildClient(socket, deliveredDictionaries([[1n, 'a']]));
     const pending = client.execute('app', { id: 1, queries: { s: upsert('users', 1, { a: 1 }) } });
     await Promise.resolve();
-    const op = decodedOp(sentRequest(socket), 's') as { variant?: unknown };
+    const op = decodedOp(sentRequest(socket), '0') as { variant?: unknown };
     expect(op.variant).toBe('set');
-    replyGranted(socket, 's');
+    replyGranted(socket);
     await pending;
     await client.close();
   });
 
   it('delete_discriminates_on_delete_from (direct form call)', () => {
     const where = filter.eq('a', 1);
-    const entry = formEntry({ id: 1, queries: { d: del('users', where) } }, 'd');
+    const entry = formEntry({ id: 1, queries: { d: del('users', where) } }, '0');
     const op = entry.op as { variant?: unknown; delete_from?: unknown; where?: unknown };
     expect(op.variant).toBe('delete_from');
     expect(op.delete_from).toEqual({ repo: 'main', table: 'users' }); // the TableRef rewritten
@@ -648,38 +641,20 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     expect(op.where).toEqual({ variant: 'eq', field: ['a'], value: { variant: 'Int', value: 1 } });
   });
 
-  it('a_builder_filter_encodes_the_numeric_filter_frame', async () => {
-    // A read carrying a REAL builder filter (`{op:'eq',field:['a'],value:1}`)
-    // lowers into the Filter adapter's discouraged form
-    // (`{variant:'eq',field:['a'],value:{variant:'Int',value:1}}`). The
-    // expected frame is written by the production root encoder from that
-    // adapter form, so the assertion is on BYTES, not on the bridge's own
-    // output shape.
+  it('a_builder_filter_with_a_named_field_is_refused_with_nothing_sent', async () => {
+    // The numeric Filter `field` member is the Target of design §4: a path
+    // of NONZERO FIELD IDS (or the {0: slot}/{1: nil} maps) — field-name
+    // strings are refused by the production encoder (`c4e/filter.ts`
+    // writeTarget), and no field-id resolver through the delivered
+    // dictionary exists yet (`lower-filter.ts` keeps the named form), so
+    // the dial FAILS CLOSED: nothing is sent, the request rejects with the
+    // adapter's typed error. (A producible positive frame needs the
+    // out-of-write-set resolver; pinned here until then.)
     const socket = new FakeSocket();
     const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').where(filter.eq('a', 1)).build() } });
-    await Promise.resolve();
-    const { rid, req } = lastRequest(socket);
-    const expected = encodeDbRequest({
-      op: 'execute',
-      query_version: 4,
-      db: 'app',
-      batch: {
-        id: 1,
-        queries: {
-          r: {
-            op: {
-              variant: 'from',
-              from: { repo: 'main', table: 'users' },
-              where: { variant: 'eq', field: ['a'], value: { variant: 'Int', value: 1 } },
-            },
-          },
-        },
-      },
-    });
-    expect(hexOfBytes(req)).toBe(hexOfBytes(expected));
-    replyGranted(socket, 'r');
-    await pending;
+    await expect(pending).rejects.toThrow(TypeError); // writeTarget's typed refusal
+    expect(socket.sent).toHaveLength(0); // NOTHING left the client
     await client.close();
   });
 
@@ -692,12 +667,12 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     });
     await Promise.resolve();
     const request = sentRequest(socket);
-    const op = decodedOp(request, 'n') as { variant?: unknown; batch?: Record<string, unknown> };
+    const op = decodedOp(request, '0') as { variant?: unknown; batch?: Record<string, unknown> };
     expect(op.variant).toBe('batch');
     const nestedBatch = op.batch as { queries: Record<string, Record<string, unknown>> };
-    const innerOp = nestedBatch.queries.inner?.op as { variant?: unknown } | undefined;
+    const innerOp = nestedBatch.queries['0']?.op as { variant?: unknown } | undefined;
     expect(innerOp?.variant).toBe('from'); // the recursion retags the nested queries
-    replyGranted(socket, 'n');
+    replyGranted(socket);
     await pending;
     await client.close();
   });
@@ -723,168 +698,76 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     await client.close();
   });
 
-  it('a_plain_object_row_encodes_an_ordered_queryvalue_map', async () => {
-    // An ordinary JS row is DATA, never a wrapper: the bridge lowers it into
-    // the QueryValue adapter's ordered `{entries:[{key,value}]}` map, so a
-    // user field literally named `entries` stays a field. The expected frame
-    // comes from the production root encoder fed that map form directly.
+  it('a_plain_object_row_lowers_to_id_keyed_msgpack_rows_through_the_delivered_dictionary', async () => {
+    // FK1-D §8: an ordinary JS row is DATA, never a wrapper — it lowers to
+    // ONE id-keyed msgpack BIN row (`records_idmsgpack`), every map key the
+    // canonical K(F) FieldId bin through the delivered dictionary. A user
+    // field literally named `entries` stays a field (it becomes FieldId 2),
+    // never a wrapper reinterpretation; the values keep their exact shapes
+    // (u64 scalar 1, array [1, 2]). No shared Rust vector pins this exact
+    // row, so the rows are decoded STRICTLY through the generic reader and
+    // asserted field by field — the byte-level goldens live in the
+    // bridge-request insert cases (`insertop-records-idmsgpack`,
+    // `insertop-returning-address`).
     const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const client = buildClient(socket, deliveredDictionaries([[1n, 'a'], [2n, 'entries']]));
     const pending = client.execute('app', {
       id: 1,
       queries: { i: insert('users', [{ a: 1, entries: [1, 2] }]) },
     });
     await Promise.resolve();
-    const { rid, req } = lastRequest(socket);
-    const expected = encodeDbRequest({
-      op: 'execute',
-      query_version: 4,
-      db: 'app',
-      batch: {
-        id: 1,
-        queries: {
-          i: {
-            op: {
-              variant: 'insert_into',
-              insert_into: { repo: 'main', table: 'users' },
-              values: [{
-                entries: [
-                  { key: 'a', value: 1 },
-                  { key: 'entries', value: [1, 2] },
-                ],
-              }],
-            },
-          },
-        },
-      },
-    });
-    expect(hexOfBytes(req)).toBe(hexOfBytes(expected));
-    replyGranted(socket, 'i');
+    const op = decodedOp(sentRequest(socket), '0') as Record<string, unknown>;
+    expect(op.variant).toBe('insert_into');
+    expect(op.insert_into).toEqual({ repo: 'main', table: 'users' });
+    // Member `values` is REPLACED by `records_idmsgpack` — the named row
+    // form must not survive the lowering.
+    expect(op.values).toBeUndefined();
+    const rows = op.records_idmsgpack as Uint8Array[];
+    expect(rows).toHaveLength(1);
+    const decoded = new StrictReader(rows[0] as Uint8Array).readValue() as {
+      entries: { key: unknown; value: unknown }[];
+    };
+    expect(Object.keys(decoded)).toEqual(['entries']);
+    // The generic reader surfaces each K(F) key as its raw BIN bytes: the
+    // canonical little-endian FieldId form (bin1(1), bin1(2)).
+    expect(decoded.entries).toEqual([
+      { key: new Uint8Array([1]), value: 1 },
+      { key: new Uint8Array([2]), value: [1, 2] },
+    ]);
+    replyGranted(socket);
     await pending;
     await client.close();
   });
 
-  it('a_records_row_is_projected_to_the_user_fields', async () => {
-    // A `QueryRecord` Direct map decodes as `{entries:[…]}`; the public
-    // projection returns the user's OWN fields, never the wrapper.
+  it('a_numeric_row_envelope_decodes_to_its_typed_row_record', async () => {
+    // The numeric wire knows only the tagged QueryRecord row envelopes
+    // (`c4k/query-record.ts`): a tag-22 full row carries its value as a BIN
+    // DVal map keyed by the canonical K(F) FieldId bins, and the decoded
+    // named form is the typed `{rowKind, value}` record — never a bare
+    // user-fields map (the named row form has no numeric encoding).
     const socket = new FakeSocket();
     const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').build() } });
     await Promise.resolve();
     const { rid } = lastRequest(socket);
-    reply(socket, rid, numericBatchReply({
-      r: rowSlot([{ entries: [{ key: 'a', value: 1 }, { key: 'name', value: 'x' }] }]),
-    }));
+    // One tag-22 full row: BIN member 0 = map {K(F)=1: 1, K(F)=2: 'x'}.
+    const inner = new WireWriter();
+    inner.writeMapHeader(2);
+    inner.writeBin(Uint8Array.from([1])); // little-endian FieldId 1
+    inner.writeSigned(1);
+    inner.writeBin(Uint8Array.from([2])); // little-endian FieldId 2
+    inner.writeStr('x');
+    const row: WireValue = {
+      entries: [{ key: 22, value: { entries: [{ key: 0, value: inner.finish() }] } }],
+    };
+    reply(socket, rid, numericBatchReply({ '0': rowSlot([row]) }));
     const response = await pending;
-    expect(response.results.r?.records[0]).toEqual({ a: 1, name: 'x' });
-    await client.close();
-  });
-
-});
-
-// ─── token WS tests ──────────────────────────────────────────────────────────
-
-describe('token WebSocket numeric-only client (public createTokenWsClient path)', () => {
-  it('every_token_request_uses_numeric_root_encoding_by_construction', async () => {
-    const socket = new TokenWireSocket();
-    socket.onRespond((rid) => {
-      socket.receive({ rid, res: numericBatchReply({ read: rowSlot([]) }) });
+    // The typed full-row record: the DVal map keys decode as bigint field ids.
+    expect(response.results.r?.records[0]).toEqual({
+      rowKind: 'full',
+      value: { entries: [{ key: 1n, value: 1 }, { key: 2n, value: 'x' }] },
     });
-    const client = await openTokenClient(socket);
-    await client.executeWithTouch('app', Batch.create().add('read', { from: 'users' }).build());
-    const outer = decodeRequestEnvelope(socket.frames[0] as Uint8Array);
-    const req = decodeDbRequest(outer.req) as Record<string, unknown>;
-    expect(req.op).toBe('execute');
-    const queries = (req.batch as { queries: Record<string, Record<string, unknown>> }).queries;
-    expect((queries.read?.op as { variant?: string }).variant).toBe('from');
     await client.close();
   });
 
-  it('numeric_token_runLive_granted_and_cap_refused_in_one_reply', async () => {
-    // OLD behavior: the token WS had no codec option at all; its runLive
-    // iterated every result value through the named grant reader with no
-    // request alias/count filter.
-    const socket = new TokenWireSocket();
-    const replies: Uint8Array[] = [];
-    socket.onRespond((rid, req) => {
-      const request = decodeDbRequest(req) as Record<string, unknown>;
-      expect(request.op).toBe('execute'); // numeric round-trip of the body
-      const queries = (request.batch as { queries: Record<string, unknown> }).queries;
-      // Each request gets ITS OWN reply: the handle's later `_unsub`
-      // execute is answered with the unsubscribe echo, never with a
-      // grant-slot body — a numeric grant union at an UNDESIGNATED alias
-      // is refused by the generic carrier (the shared QueryValue adapter
-      // denies the union's integer map keys).
-      const body = Object.prototype.hasOwnProperty.call(queries, '_unsub')
-        ? numericBatchReply({ _unsub: resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) })
-        : numericBatchReply({
-          ok: resultSlot(vectorValue('subresultvalue-grant-active')),
-          cap: resultSlot(vectorValue('subresultvalue-grant-cap-refusal')),
-        });
-      replies.push(body);
-      socket.receive({ rid, res: body });
-    });
-    const client = await openTokenClient(socket);
-    const db = client.db('app');
-    const batch = db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])).add('cap', subscribe([{ store: 'main', table: 'users' }]));
-    try {
-      const live: TokenLiveResult = await db.runLive(batch);
-      expect(live.subs.ok?.subId).toBe(7);
-      expect(live.subs.cap).toBeUndefined();
-      const capValue = live.response.results.cap?.value as Record<string, unknown>;
-      expect(capValue.error).toBe('subscription limit reached (1 per connection)');
-      await live.subs.ok?.unsubscribe();
-    } catch (error) {
-      // Name the stage and print every reply body the responder produced
-      // (bigint-safe), so the next regression is diagnosable from the log.
-      throw new Error(
-        `token numeric dial rejected (receive decode / grant projection / normalizeNamedShape / validator): ${String(error)}; replies: [${replies.map(debugReply).join(', ')}]`,
-      );
-    }
-    await client.close();
-  });
-
-  it('numeric_token_runLive_refuses_a_legacy_named_grant_fail_closed', async () => {
-    const socket = new TokenWireSocket();
-    socket.onRespond((rid) => {
-      socket.receive({ rid, res: encodeTokenPayload({
-        kind: 'batch',
-        response: {
-          id: 1,
-          results: { ok: { records: [], value: { subscription_grant: true, sources_count: 1, sub: 7 } } },
-          execution_plan: [],
-          execution_time_us: 1,
-        },
-      }) });
-    });
-    const client = await openTokenClient(socket);
-    const db = client.db('app');
-    const pending = db.runLive(db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])));
-    // The token client deliberately masks reply-decode failure detail
-    // behind the shared protocol-error terminator (a security property):
-    // the typed CLASS and code are the contract, not the refusal message.
-    const rejection = expect(pending).rejects.toBeInstanceOf(TokenTransportError);
-    await rejection;
-    await expect(pending).rejects.toMatchObject({ code: 'protocol_error' });
-    await client.close();
-  });
-
-  it('numeric_token_unsubscribe_echo_keeps_the_exact_u64_id', async () => {
-    const socket = new TokenWireSocket();
-    socket.onRespond((rid) => {
-      socket.receive({ rid, res: numericBatchReply({ bye: resultSlot(vectorValue('subresultvalue-unsubscribe-max')) }) });
-    });
-    const client = await openTokenClient(socket);
-    const db = client.db('app');
-    let live: TokenLiveResult;
-    try {
-      live = await db.runLive(db.batch().add('bye', unsubscribeOp(0xffff_ffff_ffff_ffffn)));
-    } catch (error) {
-      throw new Error(`token validator rejected the projected numeric reply (unsubscribe echo): ${String(error)}`);
-    }
-    const bye = live.response.results.bye?.value as Record<string, unknown>;
-    expect(bye).toEqual({ unsubscribe_grant: true, sub_id: 0xffff_ffff_ffff_ffffn });
-    expect(live.subs.bye).toBeUndefined();
-    await client.close();
-  });
 });

@@ -1,16 +1,16 @@
 //! Behavioral proofs for the operand-slot classification at the REAL serde
-//! DTO boundary: the IDENTICAL marker-shaped map (a `QueryValue` map literal
-//! on the wire, the shape a `FilterValue` grammar slot also receives) is
-//! DATA when decoded through a Literal-classified DTO and GRAMMAR when
-//! decoded through an Executable-classified DTO. Both decodes go through the
-//! ACTUAL DTO `Deserialize` paths — `InsertedRecord` (whose `fields` member
-//! is a `QueryValue`) and `ConstraintsDto` (whose `default` member is an
-//! `Option<FilterValue>`, decoded by the existing hand-written `FilterValue`
-//! decoder) — NOT through standalone `QueryValue` decodes feeding only the
-//! generic `FilterValue` helper. These are serde DTO boundary tests, the
-//! documented exception to the query-builder rule.
+//! DTO boundary: a marker-shaped `QueryValue` map held by a
+//! Literal-classified member stays DATA, and the numeric binding form
+//! `{12: {0: slot}}` is GRAMMAR when decoded through an
+//! Executable-classified DTO. `InsertedRecord` (whose `fields` member is a
+//! `QueryValue`) has no wire form, so no frame can turn its literal into
+//! grammar; `ConstraintsDto` (whose `default` member is an
+//! `Option<FilterValue>`) decodes through its ACTUAL `Deserialize` path.
+//! These are serde DTO boundary tests, the documented exception to the
+//! query-builder rule.
 
 use serde_json::json;
+use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
 use super::operand_registry::{operand_registry, SlotClass};
@@ -18,22 +18,21 @@ use crate::admin::ConstraintsDto;
 use crate::filter::FilterValue;
 use crate::ops::write::InsertedRecord;
 
-/// The IDENTICAL marker `serde_json::Value` decoded through BOTH real DTO
-/// paths: once through a Literal-classified edge (`InsertedRecord.fields`)
-/// and once through an Executable-classified edge (`ConstraintsDto.default`)
-/// — one shared `Value`, cloned for the first decode, so both DTO decodes
-/// provably start from the same marker.
+/// A marker-shaped literal in `InsertedRecord.fields` and the numeric
+/// binding form `{12: {0: slot}}` decoded through an Executable-classified
+/// edge (`ConstraintsDto.default`).
 ///
-/// LITERAL SLOT: decoded through the real `InsertedRecord` DTO
-/// `Deserialize` path the marker is preserved unchanged as an ordinary
-/// `QueryValue::Map` — the marker key stays data, and nothing converts it
-/// into filter grammar.
+/// LITERAL SLOT: `InsertedRecord` refuses every serde frame, and a marker
+/// held by its `fields` member reads back unchanged as ordinary map data —
+/// nothing converts it into filter grammar.
 ///
-/// EXECUTABLE SLOT: the same marker arriving at `ConstraintsDto.default`,
-/// decoded through the real `ConstraintsDto` DTO `Deserialize` path, is
-/// routed into the existing hand-written `FilterValue` decoder, which
-/// returns its grammar variant (`FilterValue::Param`) — the marker becomes
-/// grammar, not data.
+/// EXECUTABLE SLOT: the numeric binding form `{12: {0: slot}}` arriving at
+/// `ConstraintsDto.default`, decoded through the real `ConstraintsDto` DTO
+/// `Deserialize` path, is routed into the existing hand-written
+/// `FilterValue` decoder, which returns its grammar variant
+/// (`FilterValue::Param`) — the binding becomes grammar, not data. Named
+/// parameter maps (`{"$param": ...}`) are refused on the executable side:
+/// named parameter references are local-only.
 ///
 /// NOTE (O8 eligibility): standalone `$ref` is literal user data, while a
 /// `$ref` inside the args of a `$fn` is retained by the client and resolved
@@ -41,7 +40,7 @@ use crate::ops::write::InsertedRecord;
 /// represents that contextual composite as grammar, but ordinary DTO fields
 /// remain literal `QueryValue`s.
 #[test]
-fn literal_and_executable_slots_decode_same_marker_through_real_dtos() {
+fn literal_slot_keeps_marker_as_data_and_executable_slot_decodes_grammar() {
     assert_eq!(
         operand_registry().get("InsertedRecord.fields"),
         Some(&SlotClass::Literal),
@@ -55,28 +54,35 @@ fn literal_and_executable_slots_decode_same_marker_through_real_dtos() {
     let marker = json!({
         "$param": "p1",
     });
-    // LITERAL SLOT decode: from a CLONE of the shared marker `Value`.
-    let record: InsertedRecord = serde_json::from_value(marker.clone())
-        .expect("marker-shaped map must decode through the InsertedRecord DTO");
+    // LITERAL SLOT: no frame decodes into the DTO, a held marker stays data.
+    let refusal = serde_json::from_value::<InsertedRecord>(marker.clone())
+        .expect_err("InsertedRecord has no wire representation");
     assert!(
-        record.id.is_none(),
-        "no `_id` was sent: the DTO id member must stay unset"
+        refusal
+            .to_string()
+            .contains("InsertedRecord requires numeric wire encoding"),
+        "unexpected InsertedRecord refusal: {refusal}"
     );
-    match &record.fields {
-        QueryValue::Map(map) => {
-            assert_eq!(
-                map.get("$param"),
-                Some(&QueryValue::Str("p1".to_owned())),
-                "the marker key and its value must survive as ordinary map data"
-            );
-        }
-        other => panic!("expected the marker map preserved as QueryValue::Map, got {other:?}"),
-    }
-    // EXECUTABLE SLOT decode: from the SAME marker `Value`.
-    let dto: ConstraintsDto = serde_json::from_value(json!({
-        "default": marker,
-    }))
-    .expect("marker-shaped map must decode through the ConstraintsDto DTO");
+    let record = InsertedRecord {
+        id: None,
+        fields: mpack!({ "$param": "p1" }),
+    };
+    assert_eq!(
+        record.get_value_owned("$param"),
+        Some(QueryValue::Str("p1".to_owned())),
+        "the marker key and its value must survive as ordinary map data"
+    );
+    // EXECUTABLE SLOT decode: the numeric binding form through the same
+    // DTO path; the named `$param` marker is refused there.
+    let bytes = [0x81, 0x09, 0x81, 0x0c, 0x81, 0x00, 0x01];
+    let dto: ConstraintsDto = crate::wire::codec::wire_decode(&bytes)
+        .expect("numeric binding frame decodes through the ConstraintsDto DTO");
+    let encoded =
+        crate::wire::codec::wire_encode(&dto).expect("ConstraintsDto numeric binding encodes");
+    assert_eq!(
+        encoded, bytes,
+        "hand-derived ConstraintsDto member 12 frame"
+    );
     // DTO field state: only `default` was sent; every other member stays at
     // its serde default.
     assert!(
@@ -88,9 +94,14 @@ fn literal_and_executable_slots_decode_same_marker_through_real_dtos() {
         "unset constraint members must stay None"
     );
     match dto.default {
-        Some(FilterValue::Param { name }) => assert_eq!(name, "p1"),
-        other => panic!(
-            "$param map must decode through ConstraintsDto as FilterValue::Param, got {other:?}"
-        ),
+        Some(FilterValue::Param { slot }) => assert_eq!(slot, crate::read::BindingSlot(1)),
+        other => panic!("numeric binding map must decode through ConstraintsDto as FilterValue::Param, got {other:?}"),
     }
+    // Member 9 (`default`) carrying the named marker map instead.
+    let mut named = vec![0x81, 0x09];
+    named.extend(rmp_serde::to_vec_named(&marker).expect("named marker stimulus"));
+    assert!(
+        crate::wire::codec::wire_decode::<ConstraintsDto>(&named).is_err(),
+        "named parameter maps are refused on executable slots"
+    );
 }

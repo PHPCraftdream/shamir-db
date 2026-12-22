@@ -1,11 +1,9 @@
-//! Byte/struct golden for the activity-view listing builder (R4b step 1).
+//! Wire golden for the activity-view listing builder (R4b step 1).
 //!
-//! Wire contract (matches the protocol DTO's hand-written `Serialize`):
-//! `BatchOp::ListActivity` flattens the request into a flat op map with a
-//! presence-only `list_activity: true` discriminator sitting NEXT TO the
-//! request fields — not nested under it. `limit` / `continuation` are
-//! omitted when absent. Assertions are key-set based, independent of the
-//! map ordering `serde_json` chooses.
+//! FK1: `BatchOp` travels only under the numeric wire codec (the named
+//! decode surface is removed); the golden asserts that every typed
+//! request member — including absent options — survives the numeric round
+//! trip, and that the old named frame is refused.
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::wire::admin::{
@@ -30,30 +28,17 @@ fn populated_request() -> ListActivityReq {
 #[test]
 fn list_activity_golden_flat_discriminator_shape() {
     let op = list_activity(populated_request());
-    let bytes = rmp_serde::to_vec_named(&op).expect("operation encodes");
-    let value: serde_json::Value = rmp_serde::from_slice(&bytes).expect("golden decodes");
-    let map = value.as_object().expect("flat op map");
-
-    let mut expected = std::collections::BTreeSet::from([
-        "list_activity",
-        "scope",
-        "kind",
-        "limit",
-        "continuation",
-    ]);
-    for key in map.keys() {
-        assert!(
-            expected.remove(key.as_str()),
-            "unexpected key {key} in op map"
-        );
-    }
-    assert!(expected.is_empty(), "missing keys: {expected:?} in {map:?}");
-
-    assert_eq!(map["list_activity"], serde_json::Value::Bool(true));
-    assert_eq!(map["scope"], "all");
-    assert_eq!(map["kind"], "requests");
-    assert_eq!(map["limit"], 50);
-    assert_eq!(map["continuation"], "tok");
+    // FK1: the named BatchOp surface is removed; the golden travels only
+    // under the numeric wire codec. Every request member must survive the
+    // round trip (equivalent to the old flat-map key set).
+    let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("operation encodes");
+    assert_eq!(
+        rmp_serde::to_vec_named(&op).expect("BatchOp serializes numerically"),
+        bytes
+    );
+    let decoded: BatchOp =
+        shamir_query_types::wire::codec::wire_decode(&bytes).expect("golden decodes");
+    assert_eq!(decoded, op, "every request member survives the round trip");
 }
 
 #[test]
@@ -65,17 +50,16 @@ fn list_activity_absent_options_are_omitted_not_null() {
         continuation: None,
     };
     let op = list_activity(request);
-    let bytes = rmp_serde::to_vec_named(&op).expect("operation encodes");
-    let value: serde_json::Value = rmp_serde::from_slice(&bytes).expect("golden decodes");
-    let map = value.as_object().expect("flat op map");
-
-    let keys: std::collections::BTreeSet<&str> = map.keys().map(String::as_str).collect();
-    let expected: std::collections::BTreeSet<&str> =
-        ["list_activity", "scope", "kind"].into_iter().collect();
-    assert_eq!(keys, expected, "no null placeholders, no extra fields");
-    assert_eq!(map["list_activity"], serde_json::Value::Bool(true));
-    assert_eq!(map["scope"], "own");
-    assert_eq!(map["kind"], "all");
+    // FK1: absence must survive as None after the numeric round trip —
+    // a null placeholder would decode as Some(None-shaped garbage).
+    let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("operation encodes");
+    assert_eq!(
+        rmp_serde::to_vec_named(&op).expect("BatchOp serializes numerically"),
+        bytes
+    );
+    let decoded: BatchOp =
+        shamir_query_types::wire::codec::wire_decode(&bytes).expect("golden decodes");
+    assert_eq!(decoded, op, "absent options stay absent, not null");
 }
 
 #[test]
@@ -85,9 +69,7 @@ fn list_activity_round_trips_via_msgpack_batch() {
     b.op("activity", list_activity(request.clone()));
 
     let via_build = b.build();
-    let via_msgpack = b
-        .to_request_via_msgpack()
-        .expect("batch encodes and decodes");
+    let via_msgpack = b.try_build().expect("batch encodes and decodes");
     assert_eq!(via_build, via_msgpack, "round trip preserves the batch");
 
     let entry = via_msgpack
@@ -149,7 +131,7 @@ fn cancel_request_builds_one_typed_nontransactional_operation() {
     builder.op("cancel_request", cancel_request(id));
 
     let built = builder.build();
-    let decoded = builder.to_request_via_msgpack().expect("batch round trip");
+    let decoded = builder.try_build().expect("batch round trip");
     assert_eq!(built, decoded);
     assert!(!decoded.transactional);
     assert_eq!(decoded.queries.len(), 1);
@@ -160,27 +142,32 @@ fn cancel_request_builds_one_typed_nontransactional_operation() {
 #[test]
 fn cancel_tx_golden_flat_discriminator_shape() {
     let op = cancel_tx(42);
-    let bytes = rmp_serde::to_vec_named(&op).expect("operation encodes");
-    let value: serde_json::Value = rmp_serde::from_slice(&bytes).expect("golden decodes");
-    let map = value.as_object().expect("flat op map");
-
-    let keys: std::collections::BTreeSet<&str> = map.keys().map(String::as_str).collect();
-    let expected: std::collections::BTreeSet<&str> = ["cancel_tx"].into_iter().collect();
-    assert_eq!(keys, expected, "exactly one discriminator key");
-    assert_eq!(map["cancel_tx"], 42);
+    // FK1: numeric wire codec only; the named frame is refused on decode.
+    let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("operation encodes");
+    assert_eq!(
+        rmp_serde::to_vec_named(&op).expect("BatchOp serializes numerically"),
+        bytes
+    );
+    let decoded: BatchOp =
+        shamir_query_types::wire::codec::wire_decode(&bytes).expect("golden decodes");
+    assert_eq!(decoded, op, "exactly the cancel_tx discriminator survives");
 }
 
 #[test]
 fn cancel_cursor_admin_golden_flat_discriminator_shape() {
     let op = cancel_cursor_admin(CursorId(9));
-    let bytes = rmp_serde::to_vec_named(&op).expect("operation encodes");
-    let value: serde_json::Value = rmp_serde::from_slice(&bytes).expect("golden decodes");
-    let map = value.as_object().expect("flat op map");
-
-    let keys: std::collections::BTreeSet<&str> = map.keys().map(String::as_str).collect();
-    let expected: std::collections::BTreeSet<&str> = ["cancel_cursor_admin"].into_iter().collect();
-    assert_eq!(keys, expected, "exactly one discriminator key");
-    assert_eq!(map["cancel_cursor_admin"], 9);
+    // FK1: numeric wire codec only; the named frame is refused on decode.
+    let bytes = shamir_query_types::wire::codec::wire_encode(&op).expect("operation encodes");
+    assert_eq!(
+        rmp_serde::to_vec_named(&op).expect("BatchOp serializes numerically"),
+        bytes
+    );
+    let decoded: BatchOp =
+        shamir_query_types::wire::codec::wire_decode(&bytes).expect("golden decodes");
+    assert_eq!(
+        decoded, op,
+        "exactly the cancel_cursor_admin discriminator survives"
+    );
 }
 
 #[test]
@@ -189,7 +176,7 @@ fn cancel_tx_builds_one_typed_nontransactional_operation() {
     builder.op("cancel_tx", cancel_tx(42));
 
     let built = builder.build();
-    let decoded = builder.to_request_via_msgpack().expect("batch round trip");
+    let decoded = builder.try_build().expect("batch round trip");
     assert_eq!(built, decoded);
     assert!(!decoded.transactional);
     assert_eq!(decoded.queries.len(), 1);
@@ -203,7 +190,7 @@ fn cancel_cursor_admin_builds_one_typed_nontransactional_operation() {
     builder.op("cancel_cursor_admin", cancel_cursor_admin(CursorId(9)));
 
     let built = builder.build();
-    let decoded = builder.to_request_via_msgpack().expect("batch round trip");
+    let decoded = builder.try_build().expect("batch round trip");
     assert_eq!(built, decoded);
     assert!(!decoded.transactional);
     assert_eq!(decoded.queries.len(), 1);

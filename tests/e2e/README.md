@@ -80,21 +80,20 @@ subprocess) see `crates/server/shamir-server/tests/mvp_e2e.rs` and
 
 ## Connection matrix (`tests/21-connection-matrix.test.js`)
 
-Starts its own second `shamir-server` (`helpers/matrix-server.js`) with six
-listeners on fixed loopback ports, chosen from a base (default `14200`;
-override with `SHAMIR_E2E_MATRIX_PORT_BASE`):
+Starts its own second `shamir-server` (`helpers/matrix-server.js`) with five
+listeners on ephemeral loopback ports (`addr: 127.0.0.1:0`):
 
-| Port | Listener |
-|---|---|
-| base+0 | `tcp`, `tls_exporter` |
-| base+1 | `ws`, `tls_exporter`, path `/shamir/v1` |
-| base+2 | `tcp`, `plain` (loopback only) |
-| base+3 | `http`, TLS, password login enabled |
-| base+4 | `http`, plaintext, password login enabled |
-| — | `unix`, `plain` (Named Pipe on Windows, socket file in the tempdir elsewhere) |
+- `tcp`, `tls_exporter`
+- `ws`, `tls_exporter`, path `/shamir/v1`
+- `ws`, `tls_no_export`, path `/shamir/v1/browser`, with an Origin allowlist
+- `tcp`, `plain` (loopback only)
+- `unix`, `plain` (Named Pipe on Windows, socket file in the tempdir elsewhere)
 
-It proves every connection variant of the napi binding: `connectWs`,
-`connectPlain` (and its non-loopback refusal), `connectLocal`, `resume` /
-`resumeWs`, API tokens through `ShamirTokenHttpClient` and `connectTokenWs`
-(including the refusal of admin calls on token sessions), and password
-`login`. The server is started by the first test and stopped by the last one.
+It proves every surviving connection variant of the napi binding:
+`connectWs`, `connectPlain` (and its non-loopback refusal), `connectLocal`,
+`connectWsBrowser` (and its Origin refusals), and the resumption family
+`resume` / `resumeWs` / `resumeWsBrowser` / `resumePlain` / `resumeLocal`
+(including anti-downgrade and forged-ticket refusals). It also checks that
+the retired token exports (`ShamirTokenHttpClient`, `login`,
+`connectTokenWs`, `createApiToken`) are not exposed. The server is started
+by the first test and stopped by the last one.

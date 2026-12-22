@@ -135,8 +135,14 @@ export function mapMigrationServerError(
 ): MigrationError {
   // The old peer's decoder reports the unknown typed operation with
   // exactly this message (its Syntax Display passes it through
-  // unchanged); match it exactly, not every `invalid_request`.
+  // unchanged); match it exactly, not every `invalid_request`. On the
+  // numeric WireFault the prose no longer travels: `unsupported_operation`
+  // (code 9) is the wire discriminator for an old peer that cannot decode
+  // the operation at all.
   if (code === 'invalid_request' && message === 'Unknown operation type') {
+    return new MigrationError('unsupported_server', message, { serverCode: code });
+  }
+  if (code === 'unsupported_operation') {
     return new MigrationError('unsupported_server', message, { serverCode: code });
   }
   if (isDeferredMessage(code, message)) {

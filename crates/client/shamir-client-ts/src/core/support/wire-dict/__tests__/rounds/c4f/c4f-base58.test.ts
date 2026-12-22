@@ -65,11 +65,12 @@ describe('round C4f: the base58 RecordId member accept frames', () => {
     expect(decoded('rename-index-op-present-request-id')).toEqual({
       rename_index: 'i', to: 'j', table: 't', repo: 'r', if_exists: false, request_id: C4F_FIXED_ID,
     });
-    // The nested ext-enum members: `kind` as the discriminated object, the
-    // unit `state` as the bare wire string.
+    // The nested ext-enum members: `kind` as the plain variant name (`other`,
+    // DdlOpKind::Other is a unit variant), the unit `state` as the bare wire
+    // string.
     expect(decoded('ddl-op-status')).toEqual({
       op_id: C4F_FIXED_ID,
-      kind: { variant: 'other', description: 'x' },
+      kind: 'other',
       state: 'in_progress',
     });
   });
@@ -195,9 +196,9 @@ describe('round C4f: the oracle-pinned reject classes', () => {
     expect(() => readSliceValue(new StrictReader(bytesOfHex(hex)), 'DropIndexOp', DEPTH))
       .toThrowError(expect.objectContaining({ kind: 'decode' }));
     // The strict DdlOpStatus op_id root member: map(3) {0: bin8 ASCII, 1:
-    // the DdlOpKind::Other frame, 2: 00}. Recount (34 bytes): 1 + 1 + 2 + 21
-    // + 1 + 6 + 1 + 1 = 34; second recount: 68 hex digits, even.
-    const statusHex = '8300c415' + Buffer.from(C4F_FIXED_ID, 'ascii').toString('hex') + '01810a8100a1780200';
+    // the bare DdlOpKind::Other unit id 0a, 2: 00}. Recount (29 bytes): 1 +
+    // 1 + 2 + 21 + 1 + 1 + 1 + 1 = 29; second recount: 58 hex digits, even.
+    const statusHex = '8300c415' + Buffer.from(C4F_FIXED_ID, 'ascii').toString('hex') + '010a0200';
     expect(() => readSliceValue(new StrictReader(bytesOfHex(statusHex)), 'DdlOpStatus', DEPTH))
       .toThrowError(expect.objectContaining({ kind: 'decode' }));
   });
@@ -324,11 +325,12 @@ describe('round C4f item 2: the DbResponse root frames (activity_page, ddl_op_st
       .toBe('810b8100810091' + C4F_SESSION_ROW_HEX);
     expect(hexOf(encodeDbResponse({ kind: 'ddl_op_status', status: null })))
       .toBe('81188100c0');
-    // The `Some` status uses the item-1 oracle-pinned DdlOpStatus members.
+    // The `Some` status uses the item-1 oracle-pinned DdlOpStatus members
+    // (DdlOpKind::Other is the bare unit id 0x0a on the wire).
     expect(hexOf(encodeDbResponse({
       kind: 'ddl_op_status',
-      status: { op_id: C4F_FIXED_ID, kind: { variant: 'other', description: 'x' }, state: 'in_progress' },
-    }))).toBe('811881008300b5384466626a584c746837415076743371515067746601810a8100a1780200');
+      status: { op_id: C4F_FIXED_ID, kind: 'other', state: 'in_progress' },
+    }))).toBe('811881008300b5384466626a584c7468374150767433715150677466010a0200');
   });
 
   it('the two new payload variants are generated table keys in declaration order', () => {
@@ -359,13 +361,13 @@ describe('round C4f item 3: the SelectExpr accept frames', () => {
         DEPTH,
       ) as Record<string, unknown>;
     // The four arithmetic variants share the Field-leaf body (lines 58-113).
-    const fieldX = { variant: 'field', path: ['x'] };
-    const fieldY = { variant: 'field', path: ['y'] };
+    const fieldX = { variant: 'field', path: [1] };
+    const fieldY = { variant: 'field', path: [2] };
     expect(decoded('select-expr-add-fields')).toEqual({ variant: 'add', left: fieldX, right: fieldY });
     expect(decoded('select-expr-sub-fields')).toEqual({ variant: 'sub', left: fieldX, right: fieldY });
     expect(decoded('select-expr-mul-fields')).toEqual({ variant: 'mul', left: fieldX, right: fieldY });
     expect(decoded('select-expr-div-fields')).toEqual({ variant: 'div', left: fieldX, right: fieldY });
-    expect(decoded('select-expr-field')).toEqual({ variant: 'field', path: ['x'] });
+    expect(decoded('select-expr-field')).toEqual({ variant: 'field', path: [1] });
     // The Literal members decode through the already-slice `SelectExprValue`
     // (the oracle lines 137-223; named forms pinned by the committed
     // `select-expr-value-*` standalone rows).
@@ -386,13 +388,13 @@ describe('round C4f item 3: the SelectExpr accept frames', () => {
     const writer = new WireWriter();
     writeSliceValue(writer, 'SelectExpr', {
       variant: 'mul',
-      left: { variant: 'field', path: ['a', 'b'] },
+      left: { variant: 'field', path: [1, 2] },
       right: { variant: 'literal', value: { variant: 'Int', '0': 7 } },
     }, DEPTH);
     const decoded = readSliceValue(new StrictReader(writer.finish()), 'SelectExpr', DEPTH);
     expect(decoded).toEqual({
       variant: 'mul',
-      left: { variant: 'field', path: ['a', 'b'] },
+      left: { variant: 'field', path: [1, 2] },
       right: { variant: 'literal', value: { variant: 'Int', '0': 7 } },
     });
   });
@@ -404,18 +406,25 @@ describe('round C4f item 3: the SelectExpr accept frames', () => {
 });
 
 describe('round C4f item 3: the oracle-pinned SelectExpr reject classes', () => {
-  it('every converted-oracle reject decodes to the cited kind (select_expr_tests.rs lines 247-269)', () => {
+  it('every converted-oracle reject decodes to the cited kind (select_expr_tests.rs 134-188)', () => {
+    // Classes are the shared JSON rows (the Rust oracle
+    // `select_expr_tests.rs` 134-188: SelectExpr is a hand-written map-only
+    // visitor — nil/array/scalar/empty-map/unknown-id/multi-entry are the
+    // serde `decode` class; a signed or string KEY is `invalid-identifier`).
+    // Line numbers cite the oracle's assert_error calls verbatim; the
+    // `8163c0` frame is the shared JSON row `reject-select-expr-unknown-variant`
+    // (the oracle probes the same class with variant id 6 at line 147).
     const cases: readonly { hex: string; kind: string; line: number }[] = [
-      { hex: '8163c0', kind: 'invalid-identifier', line: 247 }, // unknown unsigned variant id 99
-      { hex: '80', kind: 'invalid-shape', line: 248 }, // empty map at the enum site
-      { hex: 'c0', kind: 'invalid-shape', line: 249 }, // nil at the enum site
-      { hex: '90', kind: 'invalid-shape', line: 250 }, // positional array at the enum site
-      { hex: '820481009005c0', kind: 'multiple-entries', line: 251 }, // two entries in the enum map
-      { hex: '81048100c0', kind: 'decode', line: 255 }, // Field path not a string array
-      { hex: 'd000', kind: 'invalid-identifier', line: 257 }, // signed marker at the id position
-      { hex: '81a178c0', kind: 'invalid-identifier', line: 258 }, // string key at the id position
-      { hex: '00', kind: 'invalid-shape', line: 259 }, // bare payload id at the enum site
-      { hex: '810482009001c0', kind: 'decode', line: 262 }, // Field unknown member id 1 (deny_unknown_fields)
+      { hex: '8163c0', kind: 'decode', line: 147 }, // unknown unsigned variant id at the map-key site
+      { hex: '80', kind: 'decode', line: 138 }, // empty map at the enum site
+      { hex: 'c0', kind: 'decode', line: 139 }, // nil at the enum site
+      { hex: '90', kind: 'decode', line: 140 }, // positional array at the enum site
+      { hex: '00', kind: 'decode', line: 141 }, // bare payload id at the enum site
+      { hex: '820481009005c0', kind: 'decode', line: 153 }, // two entries in the enum map (probes at 153-162)
+      { hex: '81d000c0', kind: 'invalid-identifier', line: 144 }, // signed map key (reject-select-expr-signed-id)
+      { hex: '81a178c0', kind: 'invalid-identifier', line: 145 }, // string key at the id position
+      { hex: '81048100c0', kind: 'decode', line: 165 }, // Field path not a numeric id array
+      { hex: '810482009001c0', kind: 'decode', line: 167 }, // Field unknown member id 1 (deny_unknown_fields)
     ];
     for (const testCase of cases) {
       try {
@@ -428,7 +437,7 @@ describe('round C4f item 3: the oracle-pinned SelectExpr reject classes', () => 
     }
   });
 
-  it('a positional payload array at the variant site is positional-struct (select_expr_tests.rs lines 265-270)', () => {
+  it('a positional payload array at the variant site is positional-struct (select_expr_tests.rs 168-171)', () => {
     // map(1) {4: fixarray(1) fixarray(0)} — the Field payload as an ARRAY.
     // Recount (4 bytes): 81 04 91 90; second recount: 8 hex digits, even.
     expect(() => readSliceValue(new StrictReader(bytesOfHex('81049190')), 'SelectExpr', DEPTH))
@@ -448,19 +457,19 @@ describe('round C4f item 3: the oracle-pinned SelectExpr reject classes', () => 
     // SelectExpr(5) + the four nested member levels, i.e. depth 5 of the
     // budget 6; the rejected chain below is SIX Add nodes + Field, one
     // level past the budget. Each Add payload is `81 00 82 00 <left> 01
-    // <right>` with the innermost leaf Field x `8104810091a178`.
-    const leaf = '8104810091a178';
-    const wrap = (inner: string): string => `81008200${inner}018104810091a178`;
+    // <right>` with the innermost leaf Field 1 `810481009101`.
+    const leaf = '810481009101';
+    const wrap = (inner: string): string => `81008200${inner}01810481009102`;
     const deep = wrap(wrap(wrap(wrap(wrap(leaf)))));
-    // Recount #1: each `wrap` appends 12 bytes (`81008200` 4 +
-    // `018104810091a178` 8), so 5 wraps around the 7-byte leaf = 67 bytes.
-    // Recount #2: 134 hex digits, even.
-    expect(deep.length).toBe(134);
+    // Recount #1: the leaf is 6 bytes (12 hex); each `wrap` appends 11 bytes
+    // (`81008200` 4 + `01810481009102` 7), so 5 wraps around the 6-byte leaf
+    // = 61 bytes. Recount #2: 122 hex digits, even.
+    expect(deep.length).toBe(122);
     const decoded = readSliceValue(new StrictReader(bytesOfHex(deep)), 'SelectExpr', DEPTH) as Record<string, unknown>;
     expect(decoded).toMatchObject({ variant: 'add' });
     // One level deeper exceeds the budget and is the budget `decode` error.
-    const deeper = wrap(deep); // Recount #1: 67 + 12 = 79 bytes. Recount #2: 158 hex digits, even.
-    expect(deeper.length).toBe(158);
+    const deeper = wrap(deep); // Recount #1: 61 + 11 = 72 bytes. Recount #2: 144 hex digits, even.
+    expect(deeper.length).toBe(144);
     expect(() => readSliceValue(new StrictReader(bytesOfHex(deeper)), 'SelectExpr', DEPTH))
       .toThrowError(expect.objectContaining({ kind: 'decode' }));
   });

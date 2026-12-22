@@ -2,13 +2,11 @@
 //!
 //! A typed reply record (`QueryRecord::TypedReply`) is the record-slot carrier
 //! of the registered admin reply families (reply ids 0–2, 4–8). Its charge is
-//! computed from the reply's own `Serialize`, which selects the numeric
-//! `{id: payload}` envelope in wire mode — and that envelope's unsigned key is
-//! not a `QueryValue` map key. A mode-dependent walk therefore collapses the
-//! whole payload to a bare `Null` and silently frees the budget of exactly the
-//! families whose payloads grow (status rows, changes-since events, migration
-//! plans). These oracles pin the charge to the NAMED payload in both modes and
-//! pin it to grow with the payload.
+//! computed from the reply's own `Serialize`, which always emits the numeric
+//! `{id: payload}` envelope; the envelope's unsigned reply-id key is
+//! stringified by the serializer when the payload tree is built. These
+//! oracles pin the charge to be codec-independent and to grow with the
+//! payload.
 
 use serde::{Serialize, Serializer};
 use shamir_query_types::admin::types::{
@@ -18,7 +16,7 @@ use shamir_query_types::read::{QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_types::access::Actor;
 
-use crate::query::batch::exec_scope::ScopeRowMeter;
+use crate::query::batch::exec::exec_scope::ScopeRowMeter;
 use crate::query::batch::result_size::ResultSize;
 
 /// Drives [`ResultSize::result`] INSIDE the numeric wire mode and encodes the
@@ -55,9 +53,9 @@ fn changes_since(repo_bytes: usize, payload_bytes: usize) -> ChangesSinceRespons
 }
 
 fn typed_result(response: ChangesSinceResponse) -> QueryResult {
-    QueryResult::records_only(vec![QueryRecord::TypedReply(
+    QueryResult::records_only(vec![QueryRecord::TypedReply(Box::new(
         TypedReplyDto::ChangesSinceResponse(response),
-    )])
+    ))])
 }
 
 fn charge_in_numeric_mode(result: &QueryResult) -> u64 {
@@ -93,7 +91,7 @@ fn typed_reply_charge_is_codec_independent() {
 #[test]
 fn typed_reply_charge_grows_with_the_payload_and_covers_the_bytes() {
     let reply = TypedReplyDto::ChangesSinceResponse(changes_since(2048, 16_384));
-    let record = QueryRecord::TypedReply(reply.clone());
+    let record = QueryRecord::TypedReply(Box::new(reply.clone()));
     let result = QueryResult::records_only(vec![record.clone()]);
     let small_charge = ResultSize::result(&typed_result(changes_since(8, 0)));
     let charge = ResultSize::result(&result);

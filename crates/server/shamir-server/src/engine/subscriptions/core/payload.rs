@@ -1,35 +1,65 @@
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use shamir_db::engine::table::InternerReadView;
 use shamir_db::types::value::QueryValue;
+use shamir_query_types::read::FieldId;
 use shamir_query_types::subscription_wire::{
     encode_subscription_data, ReactiveError, SubscriptionData, SubscriptionDataOp,
     SubscriptionKeyRecord, SubscriptionRecord, SubscriptionWireError,
 };
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
+use shamir_query_types::write::DVal;
 use shamir_tx::ChangeOp;
 
-pub fn hex_encode(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        write!(s, "{b:02x}").expect("write to String is infallible");
+/// Reverse of `dval_from_query_value` for numeric read rows: convert a
+/// `FieldId`-keyed row `DVal` into a name-keyed `QueryValue` through the
+/// interner's reverse spelling. Members whose field id has no reverse
+/// spelling are OMITTED, mirroring the forward conversion (a `DVal::Map`
+/// cannot carry a plain string key, and a `QueryValue::Map` cannot carry a
+/// numeric one). `Executable` and `ReflectiveKey` operands have no
+/// query-value form and collapse to `Null`.
+pub(crate) fn dval_row_to_query_value(
+    value: &DVal,
+    interner: Option<&InternerReadView>,
+) -> QueryValue {
+    match value {
+        DVal::Null => QueryValue::Null,
+        DVal::Bool(v) => QueryValue::Bool(*v),
+        DVal::Int(v) => QueryValue::Int(*v),
+        DVal::Uint(v) => QueryValue::from(*v),
+        DVal::Float(v) => QueryValue::F64(*v),
+        DVal::Binary(v) => QueryValue::Bin(v.clone()),
+        DVal::String(v) => QueryValue::Str(v.clone()),
+        DVal::Array(items) => QueryValue::List(
+            items
+                .iter()
+                .map(|item| dval_row_to_query_value(item, interner))
+                .collect(),
+        ),
+        DVal::Map(map) => {
+            let mut out = shamir_db::types::common::new_map();
+            for (field, item) in map {
+                let Some(name) = interner.and_then(|interner| {
+                    interner
+                        .get_str(&shamir_db::core::interner::InternerKey::new(field.get()))
+                        .map(|spelling| spelling.to_string())
+                }) else {
+                    continue;
+                };
+                out.insert(name, dval_row_to_query_value(item, interner));
+            }
+            QueryValue::Map(out)
+        }
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => QueryValue::Null,
     }
-    s
 }
 
-fn key_value_from_storage_bytes(bytes: &[u8]) -> QueryValue {
-    // Master-parity decode: a key whose bytes are exactly ONE MessagePack
-    // value keeps its decoded form (string table keys stay strings — the
-    // named payload parity oracle pins this). Anything else falls back to
-    // the stable hex form of the raw bytes: raw binary record ids must not
-    // truncate to their first byte's value the way an unguarded
-    // `from_slice` would (it ignores trailing bytes).
+fn dval_from_storage_key(bytes: &[u8], interner: Option<&InternerReadView>) -> DVal {
     let mut deserializer = rmp_serde::Deserializer::new(std::io::Cursor::new(bytes));
     if let Ok(value) = QueryValue::deserialize(&mut deserializer) {
         if deserializer.position() == bytes.len() as u64 {
-            return value;
+            return dval_from_query_value(&value, interner);
         }
     }
-    QueryValue::Str(hex_encode(bytes))
+    DVal::Binary(bytes.to_vec())
 }
 
 fn data_op(op: &ChangeOp) -> SubscriptionDataOp {
@@ -39,189 +69,146 @@ fn data_op(op: &ChangeOp) -> SubscriptionDataOp {
     }
 }
 
-fn named_encode<T: Serialize>(
-    payload: &T,
-    codec: BodyCodec,
-) -> Result<Vec<u8>, SubscriptionWireError> {
-    encode_reply(payload, codec).map_err(|error| SubscriptionWireError::Encode(error.to_string()))
-}
-
-fn named_str(op: &ChangeOp) -> &'static str {
-    match op {
-        ChangeOp::Put => "put",
-        ChangeOp::Delete => "delete",
+/// Best-effort `QueryValue` -> `DVal` conversion for subscription push
+/// payloads (report 451 §2: `key`/`value` are literal `DVal`s of the event's
+/// source repo, with `DVal` maps keyed by canonical `FieldId`s).
+///
+/// Map members whose key cannot be resolved to a `FieldId` through the
+/// interner are OMITTED (a `DVal::Map` cannot carry a plain string key),
+/// mirroring the receipt-side conversion in
+/// `shamir-engine`'s `dval_from_query_value`. `Dec` has no exact `DVal`
+/// carrier and rides as its decimal string; `Big` maps to `DVal::Int` /
+/// `DVal::Uint` when it fits, else its decimal string.
+pub(crate) fn dval_from_query_value(
+    value: &QueryValue,
+    interner: Option<&InternerReadView>,
+) -> DVal {
+    match value {
+        QueryValue::Null => DVal::Null,
+        QueryValue::Bool(v) => DVal::Bool(*v),
+        QueryValue::Int(v) => DVal::Int(*v),
+        QueryValue::F64(v) => DVal::Float(*v),
+        QueryValue::Dec(v) => DVal::String(v.to_string()),
+        QueryValue::Big(v) => {
+            // A `Big` inside the signed range is `DVal::Int`; above `i64::MAX`
+            // (and within `u64`) it is the canonical `DVal::Uint`; anything
+            // wider rides as its decimal string.
+            if let Ok(int) = i64::try_from(v) {
+                DVal::Int(int)
+            } else if let Ok(uint) = u64::try_from(v) {
+                DVal::Uint(uint)
+            } else {
+                DVal::String(v.to_string())
+            }
+        }
+        QueryValue::Str(v) => DVal::String(v.clone()),
+        QueryValue::Bin(v) => DVal::Binary(v.clone()),
+        QueryValue::List(items) => DVal::Array(
+            items
+                .iter()
+                .map(|v| dval_from_query_value(v, interner))
+                .collect(),
+        ),
+        QueryValue::Set(items) => DVal::Array(
+            items
+                .iter()
+                .map(|v| dval_from_query_value(v, interner))
+                .collect(),
+        ),
+        QueryValue::Map(map) => {
+            let mut out = shamir_collections::TMap::default();
+            for (key, item) in map {
+                let Some(id) = interner.and_then(|interner| interner.get_ind(key)) else {
+                    continue;
+                };
+                let Some(field) = FieldId::new(id.id()) else {
+                    continue;
+                };
+                out.insert(field, dval_from_query_value(item, interner));
+            }
+            DVal::Map(out)
+        }
     }
 }
 
-#[derive(Serialize)]
-struct EventData<'a> {
-    table: &'a str,
-    op: &'a str,
-    key: &'a QueryValue,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    value: Option<&'a QueryValue>,
-    commit_version: u64,
-}
-
-/// Encode one live/replayed record change. Under the numeric inner profile
-/// the payload is the tagged `SubscriptionData::Records` root; the named
-/// format is byte-identical to the historical `EventData` map. An encode
-/// failure is returned as `Err` — never silently as empty success bytes.
+/// Encode one live/replayed record change as a tagged `SubscriptionData::Records` root.
 pub fn make_event_data(
     change: &shamir_tx::changefeed::RecordChange,
     value_qv: Option<&QueryValue>,
+    interner: Option<&InternerReadView>,
     commit_version: u64,
-    codec: BodyCodec,
+    source_ordinal: u64,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
-    let key_value = key_value_from_storage_bytes(&change.key);
-    if matches!(codec, BodyCodec::Numeric) {
-        // `QueryValue` IS `shamir_types::Value<String>`: the wire record's
-        // literal key/value borrow the decoded forms directly. Absent vs
-        // present-nil value follows `value_qv` exactly (a present nil user
-        // value must survive as member id 3 = nil, not as an omitted id).
-        let record = SubscriptionRecord {
-            table: change.table.clone(),
-            op: data_op(&change.op),
-            key: key_value,
-            value: value_qv.cloned(),
-            commit_version,
-        };
-        encode_subscription_data(&SubscriptionData::Records(record))
-    } else {
-        let payload = EventData {
-            table: &change.table,
-            op: named_str(&change.op),
-            key: &key_value,
-            value: value_qv,
-            commit_version,
-        };
-        named_encode(&payload, codec)
-    }
+    let record = SubscriptionRecord {
+        table: change.table.clone(),
+        op: data_op(&change.op),
+        key: dval_from_storage_key(&change.key, interner),
+        value: value_qv.map(|value| dval_from_query_value(value, interner)),
+        commit_version,
+        source_ordinal,
+    };
+    encode_subscription_data(&SubscriptionData::Records(record))
 }
 
-#[derive(Serialize)]
-struct KeysData<'a> {
-    table: &'a str,
-    op: &'a str,
-    key: &'a QueryValue,
-    commit_version: u64,
-}
-
-/// Encode one live/replayed key-only change (`SubscriptionData::Keys` under
-/// the numeric inner profile; the historical `KeysData` map named).
+/// Encode one live/replayed key-only change as `SubscriptionData::Keys`.
 pub fn make_keys_data(
     table: &str,
     op: &ChangeOp,
     key: &[u8],
     commit_version: u64,
-    codec: BodyCodec,
+    source_ordinal: u64,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
-    let key_value = key_value_from_storage_bytes(key);
-    if matches!(codec, BodyCodec::Numeric) {
-        let record = SubscriptionKeyRecord {
-            table: table.to_owned(),
-            op: data_op(op),
-            key: key_value,
-            commit_version,
-        };
-        encode_subscription_data(&SubscriptionData::Keys(record))
-    } else {
-        let payload = KeysData {
-            table,
-            op: named_str(op),
-            key: &key_value,
-            commit_version,
-        };
-        named_encode(&payload, codec)
-    }
-}
-
-#[derive(Serialize)]
-struct SnapshotEvent<'a> {
-    table: &'a str,
-    op: &'a str,
-    key: &'a QueryValue,
-    value: &'a QueryValue,
-    commit_version: u64,
+    let record = SubscriptionKeyRecord {
+        table: table.to_owned(),
+        op: data_op(op),
+        key: dval_from_storage_key(key, None),
+        commit_version,
+        source_ordinal,
+    };
+    encode_subscription_data(&SubscriptionData::Keys(record))
 }
 
 /// Snapshot Records payload: `op = put`, wire `commit_version` 0, the row's
-/// `_id` (or nil) as the key and the full record as a PRESENT value member.
+/// storage key and full record as a present value member.
 pub fn make_snapshot_data(
     table: &str,
-    key: &QueryValue,
+    storage_key: &[u8],
     value: &QueryValue,
-    codec: BodyCodec,
+    interner: Option<&InternerReadView>,
+    source_ordinal: u64,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
-    if matches!(codec, BodyCodec::Numeric) {
-        let record = SubscriptionRecord {
-            table: table.to_owned(),
-            op: SubscriptionDataOp::Put,
-            key: key.clone(),
-            value: Some(value.clone()),
-            commit_version: 0,
-        };
-        encode_subscription_data(&SubscriptionData::Records(record))
-    } else {
-        let payload = SnapshotEvent {
-            table,
-            op: "put",
-            key,
-            value,
-            commit_version: 0,
-        };
-        named_encode(&payload, codec)
-    }
+    let record = SubscriptionRecord {
+        table: table.to_owned(),
+        op: SubscriptionDataOp::Put,
+        key: dval_from_storage_key(storage_key, interner),
+        value: Some(dval_from_query_value(value, interner)),
+        commit_version: 0,
+        source_ordinal,
+    };
+    encode_subscription_data(&SubscriptionData::Records(record))
 }
 
-#[derive(Serialize)]
-struct SnapshotKeys<'a> {
-    table: &'a str,
-    op: &'a str,
-    key: &'a QueryValue,
-    commit_version: u64,
-}
-
-/// Snapshot Keys payload: the same declared field order as the live Keys
-/// payload (`table, op, key, commit_version` — no value member) so a
-/// numeric subscriber decodes snapshot frames identically.
+/// Snapshot Keys payload: numeric `SubscriptionData::Keys` with no value member.
 pub fn make_snapshot_keys_data(
     table: &str,
-    key: &QueryValue,
-    codec: BodyCodec,
+    storage_key: &[u8],
+    source_ordinal: u64,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
-    if matches!(codec, BodyCodec::Numeric) {
-        let record = SubscriptionKeyRecord {
-            table: table.to_owned(),
-            op: SubscriptionDataOp::Put,
-            key: key.clone(),
-            commit_version: 0,
-        };
-        encode_subscription_data(&SubscriptionData::Keys(record))
-    } else {
-        let payload = SnapshotKeys {
-            table,
-            op: "put",
-            key,
-            commit_version: 0,
-        };
-        named_encode(&payload, codec)
-    }
+    let record = SubscriptionKeyRecord {
+        table: table.to_owned(),
+        op: SubscriptionDataOp::Put,
+        key: dval_from_storage_key(storage_key, None),
+        commit_version: 0,
+        source_ordinal,
+    };
+    encode_subscription_data(&SubscriptionData::Keys(record))
 }
 
-/// Reactive Batch/Call failure payload: `{error: …}` named, the tagged
-/// `SubscriptionData::ReactiveError` root numeric.
-pub fn make_reactive_error_data(
-    error: &str,
-    codec: BodyCodec,
-) -> Result<Vec<u8>, SubscriptionWireError> {
-    if matches!(codec, BodyCodec::Numeric) {
-        encode_subscription_data(&SubscriptionData::ReactiveError(ReactiveError {
-            error: error.to_owned(),
-        }))
-    } else {
-        let mut m = shamir_collections::TMap::default();
-        m.insert("error".to_owned(), QueryValue::Str(error.to_owned()));
-        named_encode(&QueryValue::Map(m), codec)
-    }
+/// Reactive Batch/Call failure payload: the tagged `SubscriptionData::ReactiveError`.
+pub fn make_reactive_error_data() -> Result<Vec<u8>, SubscriptionWireError> {
+    encode_subscription_data(&SubscriptionData::ReactiveError(ReactiveError {
+        error: shamir_query_types::wire::WireFault::code(
+            shamir_query_types::wire::WireFaultCode::Internal,
+        ),
+    }))
 }

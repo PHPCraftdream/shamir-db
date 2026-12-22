@@ -94,7 +94,20 @@ pub(crate) fn receipt_error_code(error: &CommitError) -> Option<&'static str> {
         // prelock, so nothing was mutated; a retried commit succeeds once the
         // capture barrier reopens the gate.
         CommitError::CommitAdmissionRefused => Some("commit_admission_refused"),
-        CommitError::Storage(error) => error.code(),
+        CommitError::Storage(error) => match error {
+            shamir_storage::error::DbError::Validation(_)
+            | shamir_storage::error::DbError::ValidatorRejected(_)
+            | shamir_storage::error::DbError::ValidatorInvalid(_) => Some("validation"),
+            shamir_storage::error::DbError::Storage(_) | shamir_storage::error::DbError::Io(_) => {
+                Some("wal_durability")
+            }
+            shamir_storage::error::DbError::RepoRequiresReopen(_) => Some("wal_requires_reopen"),
+            shamir_storage::error::DbError::NotFound(_) => Some("not_found"),
+            shamir_storage::error::DbError::AtomicBatchUnsupported(_) => {
+                Some("atomic_batch_unsupported")
+            }
+            other => other.code(),
+        },
         CommitError::Expired { .. } | CommitError::Cancelled => None,
         CommitError::WalDurability { .. } => Some("wal_durability"),
     }
@@ -121,7 +134,11 @@ async fn commit_implicit_inner(
             unique_key: None,
         },
         Err(error @ CommitError::WalDurability { .. }) => ImplicitCommitOutcome {
-            result: Ok(error.into_transaction_info(tx_id, snapshot)),
+            result: Ok(
+                crate::query::batch::query_runner::commit_error_transaction_info(
+                    error, tx_id, snapshot,
+                ),
+            ),
             unique_key: None,
         },
         Err(CommitError::WalOutcomeUnknown { commit_version }) => ImplicitCommitOutcome {

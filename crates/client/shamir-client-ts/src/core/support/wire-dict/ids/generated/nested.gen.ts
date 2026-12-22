@@ -37,7 +37,7 @@ export const SLICE_ENUMS = Object.freeze({
   'WalCommitTier': Object.freeze(['buffered', 'synced']),
   'RetentionOverflow': Object.freeze(['refuse_writes', 'declare_gap']),
   'ReplicationServe': Object.freeze(['durable', 'completed_reseed']),
-  'ResultEncoding': Object.freeze(['name', 'id']),
+  'ResultEncoding': Object.freeze(['id']),
   'IndexVisibility': Object.freeze(['sync', 'async']),
   'IsolationLevel': Object.freeze(['snapshot', 'serializable', 'pessimistic']),
   'RequestDurability': Object.freeze(['buffered', 'synced']),
@@ -63,10 +63,14 @@ export const SLICE_ENUMS = Object.freeze({
   'SchemaMigrationWarning': Object.freeze(['server_global_registration_blast_radius', 'maintenance_fence_required', 'recovery_requires_postcondition', 'dependency_list_must_be_reviewed', 'data_dml_not_admitted']),
   'SchemaMigrationChecksumValidation': Object.freeze(['valid', 'missing_body', 'mismatch', 'unknown_version', 'not_checked']),
   'WriteOp': Object.freeze(['insert', 'update', 'upsert', 'delete']),
-  'ApiTokenMode': Object.freeze(['read_only', 'read_write']),
-  'ApiTokenChannels': Object.freeze(['rest', 'ws', 'both']),
   'PushKind': Object.freeze(['Event', 'Gap', 'SlowConsumer', 'Ready', 'Closed']),
   'SubscriptionDataOp': Object.freeze(['Put', 'Delete']),
+  'WireFaultCode': Object.freeze(['InvalidRequest', 'UnknownFieldId', 'DictionaryMismatch', 'AccessDenied', 'InternerQuotaExceeded', 'BadSlot', 'Validation', 'UniqueViolation', 'FkViolation', 'UnsupportedOperation', 'Internal', 'ConflictingBinding', 'MissingBinding', 'AmbiguousOutput', 'WalDurability', 'TxConflict', 'VersionConflict', 'WalRequiresReopen', 'WalOutcomeUnknown', 'WalRetentionExceeded', 'CommitAdmissionRefused', 'Cancelled', 'MigrationFrozen', 'CallInTxNotSupported', 'UnboundParam', 'TxExpired', 'SkipAborted', 'AsOfFutureVersion', 'AsOfReopenRequired', 'VisibilityFutureVersion', 'VisibilityWaitInvalid', 'WriteCommittedVisibilityPending', 'ResyncRequired', 'AsOfVisibilityTimeout', 'CursorExpired', 'CursorLimitExceeded', 'CursorPageTooLarge', 'CursorTemporalNotSupported', 'UnknownDb', 'UnknownRepo', 'UnknownTable', 'CursorNotFound', 'NotFound', 'AlreadyExists', 'StillReferenced', 'OnlineExportNotFound', 'OnlineExportUnavailable', 'OnlineExportAlreadyRunning', 'OnlineExportScopeUnavailable', 'BackupAlreadyRunning', 'BackupUnavailable', 'MigrationRestartRequired', 'MigrationStateChanged', 'MigrationResidualLag', 'ReplicationDestinationBound', 'ReplicationDestinationQuarantined', 'PendingCreationBarrier', 'IndexDrainInProgress', 'ServerShuttingDown', 'ResultTooLarge']),
+  'ReactiveEventField': Object.freeze(['Table', 'Op', 'Key', 'CommitVersion']),
+  'SchemaMigrationOperationKind': Object.freeze(['CreateTable', 'DropTable', 'RenameTable', 'CreateIndex', 'DropIndex', 'RenameIndex', 'SetTableSchema', 'AddSchemaRule', 'RemoveSchemaRule', 'CreateFunction', 'DropFunction', 'RenameFunction', 'CheckFunction', 'AlterFunction', 'CreateValidator', 'DropValidator', 'RenameValidator', 'BindValidator', 'UnbindValidator']),
+  'SchemaMigrationRecoveryAdvice': Object.freeze(['ResumeUnderNewFence', 'Reconcile', 'Restore', 'UnresolvedDependencies', 'ReviewDeclaredDependencies']),
+  'TransactionStatus': Object.freeze(['Committed', 'Aborted', 'Indeterminate']),
+  'AuthKeyAlgorithm': Object.freeze(['ed25519']),
 });
 
 export const SLICE_EXT_ENUMS = Object.freeze({
@@ -82,7 +86,7 @@ export const SLICE_EXT_ENUMS = Object.freeze({
     variants: Object.freeze([
       Object.freeze({ index: 0, wire: 'hello', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'leader_epoch', type: 'u64', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'repos', type: 'ReplRepoInfo', option: false, vec: true, serde: [] })]) }),
       Object.freeze({ index: 1, wire: 'pull', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'leader_epoch', type: 'u64', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'events', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }), Object.freeze({ index: 2, wire: 'gap_at', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 3, wire: 'current_version', type: 'u64', option: false, serde: [] }), Object.freeze({ index: 4, wire: 'repo_lineage_id', type: 'byte-array', len: 16, option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 5, wire: 'history_epoch', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 6, wire: 'gap_first', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 7, wire: 'gap_through', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 8, wire: 'schema_digest', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] })]) }),
-      Object.freeze({ index: 2, wire: 'error', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'leader_epoch', type: 'u64', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'code', type: 'string', option: false, serde: [] }), Object.freeze({ index: 2, wire: 'message', type: 'string', option: false, serde: [] })]) }),
+      Object.freeze({ index: 2, wire: 'error', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'leader_epoch', type: 'u64', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'fault_code', type: 'WireFaultCode', option: false, serde: [] })]) }),
     ]),
   }),
   'ActivityRow': Object.freeze({
@@ -248,7 +252,7 @@ export const SLICE_EXT_ENUMS = Object.freeze({
     variants: Object.freeze([
       Object.freeze({ index: 0, wire: 'LimitOffset', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'limit', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 1, wire: 'offset', type: 'u64', option: false, dv: 0, serde: [['default']] })]) }),
       Object.freeze({ index: 1, wire: 'Page', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'page', type: 'u64', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'page_size', type: 'u64', option: false, serde: [] })]) }),
-      Object.freeze({ index: 2, wire: 'After', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'key', type: 'QueryValue', option: false, vec: true, serde: [] }), Object.freeze({ index: 1, wire: 'limit', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 2, wire: 'after_id', type: 'record-id-base58', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['with', 'opt_record_id_base58']] })]) }),
+      Object.freeze({ index: 2, wire: 'After', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'key', type: 'DVal', option: false, vec: true, serde: [['with', 'pagination_key']] }), Object.freeze({ index: 1, wire: 'limit', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 2, wire: 'after_id', type: 'record-id-base58', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['with', 'opt_record_id_base58']] })]) }),
       Object.freeze({ index: 3, wire: 'None', unit: true, fields: Object.freeze([]) }),
     ]),
   }),
@@ -289,7 +293,7 @@ export const SLICE_EXT_ENUMS = Object.freeze({
       Object.freeze({ index: 7, wire: 'drop_sorted_index', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'index_name', type: 'string', option: false, serde: [] })]) }),
       Object.freeze({ index: 8, wire: 'rename_sorted_index', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'old_name', type: 'string', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'new_name', type: 'string', option: false, serde: [] })]) }),
       Object.freeze({ index: 9, wire: 'rename_index2', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'old_name', type: 'string', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'new_name', type: 'string', option: false, serde: [] })]) }),
-      Object.freeze({ index: 10, wire: 'other', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'description', type: 'string', option: false, serde: [] })]) }),
+      Object.freeze({ index: 10, wire: 'other', unit: true, fields: Object.freeze([]) }),
     ]),
   }),
   'DdlOpState': Object.freeze({
@@ -299,7 +303,7 @@ export const SLICE_EXT_ENUMS = Object.freeze({
       Object.freeze({ index: 0, wire: 'in_progress', unit: true, fields: Object.freeze([]) }),
       Object.freeze({ index: 1, wire: 'succeeded', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'completed_at', type: 'u64', option: false, serde: [] })]) }),
       Object.freeze({ index: 2, wire: 'succeeded_via_crash_recovery', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'completed_at_restart', type: 'u64', option: false, serde: [] })]) }),
-      Object.freeze({ index: 3, wire: 'failed', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'detail', type: 'string', option: false, serde: [] })]) }),
+      Object.freeze({ index: 3, wire: 'failed', unit: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'fault', type: 'WireFault', option: false, serde: [] })]) }),
       Object.freeze({ index: 4, wire: 'unknown', unit: true, fields: Object.freeze([]) }),
     ]),
   }),
@@ -570,7 +574,6 @@ export const SLICE_STRUCTS = Object.freeze({
     deny: true,
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'insert_into', type: 'TableRef', option: false, serde: [] }),
-      Object.freeze({ index: 1, wire: 'values', type: 'QueryValue', option: false, vec: true, serde: [['serialize_with', 'serialize_values'], ['deserialize_with', 'deserialize_values']] }),
       Object.freeze({ index: 2, wire: 'records_idmsgpack', type: 'ByteBuf', option: false, vec: true, dv: [], serde: [['default'], ['skip_serializing_if', 'Vec::is_empty']] }),
       Object.freeze({ index: 3, wire: 'select', type: 'InsertSelect', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
       Object.freeze({ index: 4, wire: 'on_conflict', type: 'InsertConflict', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
@@ -581,7 +584,7 @@ export const SLICE_STRUCTS = Object.freeze({
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'update', type: 'TableRef', option: false, serde: [] }),
       Object.freeze({ index: 1, wire: 'where', type: 'Filter', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['rename', 'where']] }),
-      Object.freeze({ index: 2, wire: 'set', type: 'QueryValue', option: false, serde: [['serialize_with', 'serialize_value'], ['deserialize_with', 'deserialize_value']] }),
+      Object.freeze({ index: 2, wire: 'set', type: 'DVal', option: false, serde: [['serialize_with', 'serialize_write_dval'], ['deserialize_with', 'deserialize_write_dval']] }),
       Object.freeze({ index: 3, wire: 'select', type: 'UpdateSelect', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
       Object.freeze({ index: 4, wire: 'expected_version', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
@@ -590,20 +593,19 @@ export const SLICE_STRUCTS = Object.freeze({
     deny: true,
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'set', type: 'TableRef', option: false, serde: [] }),
-      Object.freeze({ index: 1, wire: 'key', type: 'QueryValue', option: false, serde: [['serialize_with', 'serialize_value'], ['deserialize_with', 'deserialize_value']] }),
-      Object.freeze({ index: 2, wire: 'value', type: 'QueryValue', option: false, serde: [['serialize_with', 'serialize_value'], ['deserialize_with', 'deserialize_value']] }),
+      Object.freeze({ index: 1, wire: 'key', type: 'DVal', option: false, serde: [['serialize_with', 'serialize_write_dval'], ['deserialize_with', 'deserialize_write_dval']] }),
+      Object.freeze({ index: 2, wire: 'value', type: 'DVal', option: false, serde: [['serialize_with', 'serialize_write_dval'], ['deserialize_with', 'deserialize_write_dval']] }),
     ]),
   }),
   'DeleteOp': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'delete_from', type: 'TableRef', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'where', type: 'Filter', option: false, serde: [['rename', 'where']] }), Object.freeze({ index: 2, wire: 'select', type: 'DeleteSelect', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 3, wire: 'expected_version', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] })]) }),
   'InsertConflict': Object.freeze({
     deny: true,
     fields: Object.freeze([
-      Object.freeze({ index: 0, wire: 'target', type: 'string-array', option: false, serde: [] }),
+      Object.freeze({ index: 0, wire: 'target', type: 'u64-array', option: false, vec: true, serde: [['deserialize_with', 'deserialize_targets'], ['serialize_with', 'serialize_targets']] }),
       Object.freeze({ index: 1, wire: 'action', type: 'ConflictAction', option: false, serde: [] }),
     ]),
   }),
   'CallOp': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'call', type: 'string', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'params', type: 'FilterValue', option: false, vec: true, dv: [], serde: [['default'], ['skip_serializing_if', 'Vec::is_empty']] }), Object.freeze({ index: 2, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] })]) }),
-  'SubscriptionSource': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'table', type: 'TableRef', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'filter', type: 'Filter', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 2, wire: 'events', type: 'EventMask', option: false, dv: 'all', serde: [['default']] })]) }),
   'UnsubscribeOp': Object.freeze({
     deny: true,
     fields: Object.freeze([
@@ -677,7 +679,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 1, wire: 'records', type: 'QueryRecord', option: false, vec: true, serde: [] }),
       Object.freeze({ index: 2, wire: 'stats', type: 'QueryStats', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
       Object.freeze({ index: 3, wire: 'pagination', type: 'PaginationInfo', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
-      Object.freeze({ index: 4, wire: 'value', type: 'QueryValue', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 4, wire: 'value', type: 'QueryResultValue', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['deserialize_with', 'nil_preserving_query_result_value']] }),
       Object.freeze({ index: 5, wire: 'explain', type: 'ExplainPlan', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
       Object.freeze({ index: 6, wire: 'skipped', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'std::ops::Not::not']] }),
       Object.freeze({ index: 7, wire: 'versions', type: 'u64', option: true, vec: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
@@ -795,7 +797,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 3, wire: 'hmac', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
-  'ConstraintsDto': Object.freeze({ deny: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'required', type: 'bool', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 1, wire: 'nullable', type: 'bool', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 2, wire: 'unsigned', type: 'bool', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 3, wire: 'min', type: 'NumDto', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 4, wire: 'max', type: 'NumDto', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 5, wire: 'len', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 6, wire: 'max_len', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 7, wire: 'min_len', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 8, wire: 'one_of', type: 'QueryValue', option: true, vec: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 9, wire: 'default', type: 'FilterValue', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 10, wire: 'array_of', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 11, wire: 'scalar', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 12, wire: 'format', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 13, wire: 'compare', type: 'CompareDto', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 14, wire: 'foreign_key', type: 'ForeignKeyDto', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 15, wire: 'unique', type: 'bool', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 16, wire: 'auto_now', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'crate::admin::types::schema_ops::is_false']] }), Object.freeze({ index: 17, wire: 'auto_now_add', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'crate::admin::types::schema_ops::is_false']] })]) }),
+  'ConstraintsDto': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'required', type: 'bool', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 1, wire: 'nullable', type: 'bool', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 2, wire: 'unsigned', type: 'bool', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 3, wire: 'min', type: 'NumDto', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 4, wire: 'max', type: 'NumDto', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 5, wire: 'len', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 6, wire: 'max_len', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 7, wire: 'min_len', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 8, wire: 'one_of', type: 'DVal', option: true, vec: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['deserialize_with', 'crate::ops::write::operand::deserialize_literal_dvals'], ['serialize_with', 'crate::ops::write::operand::serialize_literal_dvals']] }), Object.freeze({ index: 9, wire: 'default', type: 'FilterValue', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 10, wire: 'array_of', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 11, wire: 'scalar', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 12, wire: 'format', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 13, wire: 'compare', type: 'CompareDto', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 14, wire: 'foreign_key', type: 'ForeignKeyDto', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 15, wire: 'unique', type: 'bool', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 16, wire: 'auto_now', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'crate::admin::types::schema_ops::is_false']] }), Object.freeze({ index: 17, wire: 'auto_now_add', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'crate::admin::types::schema_ops::is_false']] })]) }),
   'ForeignKeyDto': Object.freeze({
     deny: true,
     fields: Object.freeze([
@@ -834,7 +836,7 @@ export const SLICE_STRUCTS = Object.freeze({
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'remove_schema_rule', type: 'string', option: false, serde: [] }),
       Object.freeze({ index: 1, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }),
-      Object.freeze({ index: 2, wire: 'path', type: 'string-array', option: false, serde: [] }),
+      Object.freeze({ index: 2, wire: 'path', type: 'u64-array', option: false, serde: [] }),
     ]),
   }),
   'GetTableSchemaOp': Object.freeze({
@@ -883,8 +885,8 @@ export const SLICE_STRUCTS = Object.freeze({
     deny: true,
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'create_function', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 1, wire: 'source', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
-      Object.freeze({ index: 2, wire: 'wasm', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 1, wire: 'source', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'serialize_artifact_refusal'], ['deserialize_with', 'deserialize_artifact_refusal']] }),
+      Object.freeze({ index: 2, wire: 'wasm', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'serialize_artifact_refusal'], ['deserialize_with', 'deserialize_artifact_refusal']] }),
       Object.freeze({ index: 3, wire: 'replace', type: 'bool', option: false, dv: false, serde: [['default']] }),
       Object.freeze({ index: 4, wire: 'visibility', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
       Object.freeze({ index: 5, wire: 'security', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
@@ -926,8 +928,8 @@ export const SLICE_STRUCTS = Object.freeze({
     deny: true,
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'lang', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
-      Object.freeze({ index: 1, wire: 'wasm', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
-      Object.freeze({ index: 2, wire: 'source', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 1, wire: 'wasm', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'serialize_artifact_refusal'], ['deserialize_with', 'deserialize_artifact_refusal']] }),
+      Object.freeze({ index: 2, wire: 'source', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'serialize_artifact_refusal'], ['deserialize_with', 'deserialize_artifact_refusal']] }),
       Object.freeze({ index: 3, wire: 'optimize', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
@@ -957,7 +959,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 1, wire: 'to', type: 'string-array', option: false, serde: [] }),
     ]),
   }),
-  'CreateIndexOp': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'create_index', type: 'string', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'table', type: 'string', option: false, serde: [] }), Object.freeze({ index: 2, wire: 'fields', type: 'string-array', option: false, vec: true, serde: [] }), Object.freeze({ index: 3, wire: 'unique', type: 'bool', option: false, dv: false, serde: [['default']] }), Object.freeze({ index: 4, wire: 'sorted', type: 'bool', option: false, dv: false, serde: [['default']] }), Object.freeze({ index: 5, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }), Object.freeze({ index: 6, wire: 'index_type', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 7, wire: 'fts_tokenizer', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['deserialize_with', 'deserialize_fts_tokenizer']] }), Object.freeze({ index: 8, wire: 'fts_language', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 9, wire: 'functional_op', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 10, wire: 'functional_args', type: 'QueryValue', option: true, vec: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 11, wire: 'vector_dim', type: 'u32', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 12, wire: 'vector_metric', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['deserialize_with', 'deserialize_vector_metric']] }), Object.freeze({ index: 13, wire: 'vector_quantization', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['deserialize_with', 'deserialize_vector_quantization']] }), Object.freeze({ index: 14, wire: 'include', type: 'string-array', option: false, vec: true, dv: [], serde: [['default'], ['skip_serializing_if', 'Vec::is_empty']] }), Object.freeze({ index: 15, wire: 'if_not_exists', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'is_false']] })]) }),
+  'CreateIndexOp': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'create_index', type: 'string', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'table', type: 'string', option: false, serde: [] }), Object.freeze({ index: 2, wire: 'fields', type: 'u64-array', option: false, vec: true, serde: [] }), Object.freeze({ index: 3, wire: 'unique', type: 'bool', option: false, dv: false, serde: [['default']] }), Object.freeze({ index: 4, wire: 'sorted', type: 'bool', option: false, dv: false, serde: [['default']] }), Object.freeze({ index: 5, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }), Object.freeze({ index: 6, wire: 'index_type', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 7, wire: 'fts_tokenizer', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['deserialize_with', 'deserialize_fts_tokenizer']] }), Object.freeze({ index: 8, wire: 'fts_language', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 9, wire: 'functional_op', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 10, wire: 'functional_args', type: 'QueryValue', option: true, vec: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'crate::ops::write::operand::serialize_literal_dvals'], ['deserialize_with', 'deserialize_nonnull_literal_dvals']] }), Object.freeze({ index: 11, wire: 'vector_dim', type: 'u32', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 12, wire: 'vector_metric', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['deserialize_with', 'deserialize_vector_metric']] }), Object.freeze({ index: 13, wire: 'vector_quantization', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['deserialize_with', 'deserialize_vector_quantization']] }), Object.freeze({ index: 14, wire: 'include', type: 'u64-array', option: false, vec: true, dv: [], serde: [['default'], ['skip_serializing_if', 'Vec::is_empty']] }), Object.freeze({ index: 15, wire: 'if_not_exists', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'is_false']] })]) }),
   'DropIndexOp': Object.freeze({
     deny: true,
     fields: Object.freeze([
@@ -983,15 +985,17 @@ export const SLICE_STRUCTS = Object.freeze({
   'InternerDumpOp': Object.freeze({
     deny: true,
     fields: Object.freeze([
-      Object.freeze({ index: 0, wire: 'interner_dump', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }),
+      Object.freeze({ index: 0, wire: 'interner_dump', type: 'string', option: false, serde: [] }),
       Object.freeze({ index: 1, wire: 'since', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 2, wire: 'incarnation', type: 'bin16', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
   'InternerTouchOp': Object.freeze({
     deny: true,
     fields: Object.freeze([
-      Object.freeze({ index: 0, wire: 'interner_touch', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }),
+      Object.freeze({ index: 0, wire: 'interner_touch', type: 'string', option: false, serde: [] }),
       Object.freeze({ index: 1, wire: 'names', type: 'string-array', option: false, serde: [] }),
+      Object.freeze({ index: 2, wire: 'incarnation', type: 'bin16', option: false, serde: [] }),
     ]),
   }),
   'StartMigrationOp': Object.freeze({
@@ -1095,8 +1099,8 @@ export const SLICE_STRUCTS = Object.freeze({
     deny: true,
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'create_validator', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 1, wire: 'source', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
-      Object.freeze({ index: 2, wire: 'wasm', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 1, wire: 'source', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'serialize_artifact_refusal'], ['deserialize_with', 'deserialize_artifact_refusal']] }),
+      Object.freeze({ index: 2, wire: 'wasm', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['serialize_with', 'serialize_artifact_refusal'], ['deserialize_with', 'deserialize_artifact_refusal']] }),
       Object.freeze({ index: 3, wire: 'replace', type: 'bool', option: false, dv: false, serde: [['default']] }),
       Object.freeze({ index: 4, wire: 'hmac', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
@@ -1300,38 +1304,23 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 2, wire: 'hmac', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
-  'ApiTokenView': Object.freeze({
-    deny: false,
-    fields: Object.freeze([
-      Object.freeze({ index: 0, wire: 'id', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 1, wire: 'label', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 2, wire: 'owner', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 3, wire: 'mode', type: 'ApiTokenMode', option: false, serde: [] }),
-      Object.freeze({ index: 4, wire: 'channels', type: 'ApiTokenChannels', option: false, serde: [] }),
-      Object.freeze({ index: 5, wire: 'databases', type: 'string-array', option: true, serde: [] }),
-      Object.freeze({ index: 6, wire: 'created_at_ns', type: 'u64', option: false, serde: [] }),
-      Object.freeze({ index: 7, wire: 'expires_at_ns', type: 'u64', option: false, serde: [] }),
-      Object.freeze({ index: 8, wire: 'revoked_at_ns', type: 'u64', option: true, serde: [] }),
-    ]),
-  }),
-  'CreatedApiToken': Object.freeze({
-    deny: false,
-    fields: Object.freeze([
-      Object.freeze({ index: 0, wire: 'id', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 1, wire: 'token', type: 'SecretString', option: false, serde: [] }),
-      Object.freeze({ index: 2, wire: 'label', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 3, wire: 'owner', type: 'string', option: false, serde: [] }),
-      Object.freeze({ index: 4, wire: 'mode', type: 'ApiTokenMode', option: false, serde: [] }),
-      Object.freeze({ index: 5, wire: 'channels', type: 'ApiTokenChannels', option: false, serde: [] }),
-      Object.freeze({ index: 6, wire: 'databases', type: 'string-array', option: true, serde: [] }),
-      Object.freeze({ index: 7, wire: 'created_at_ns', type: 'u64', option: false, serde: [] }),
-      Object.freeze({ index: 8, wire: 'expires_at_ns', type: 'u64', option: false, serde: [] }),
-    ]),
-  }),
   'ReactiveError': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'error', type: 'WireFault', option: false, serde: [] }),
+    ]),
+  }),
+  'AuthKeyView': Object.freeze({
     deny: false,
     fields: Object.freeze([
-      Object.freeze({ index: 0, wire: 'error', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 0, wire: 'kid', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'algorithm', type: 'AuthKeyAlgorithm', option: false, serde: [] }),
+      Object.freeze({ index: 2, wire: 'public_key', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+      Object.freeze({ index: 3, wire: 'fingerprint', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 4, wire: 'label', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 5, wire: 'created_at_ns', type: 'u64', option: false, serde: [] }),
+      Object.freeze({ index: 6, wire: 'revoked_at_ns', type: 'u64', option: true, serde: [] }),
+      Object.freeze({ index: 7, wire: 'credential_version', type: 'u64', option: false, serde: [] }),
     ]),
   }),
 });
@@ -1339,9 +1328,9 @@ export const SLICE_STRUCTS = Object.freeze({
 export const SLICE_ADAPTERS = Object.freeze({
   'ReplRequest': Object.freeze({ adapter: 'root-enum', members: 0 }),
   'ReplResponse': Object.freeze({ adapter: 'root-enum', members: 0 }),
-  'ListActivityReq': Object.freeze({ adapter: 'list-activity-req', members: 5 }),
-  'ListShapeStatsReq': Object.freeze({ adapter: 'list-shape-stats-req', members: 3 }),
-  'ResetShapeStatsReq': Object.freeze({ adapter: 'reset-shape-stats-req', members: 2 }),
+  'ListActivityReq': Object.freeze({ adapter: 'list-activity-req', members: 4 }),
+  'ListShapeStatsReq': Object.freeze({ adapter: 'list-shape-stats-req', members: 2 }),
+  'ResetShapeStatsReq': Object.freeze({ adapter: 'reset-shape-stats-req', members: 1 }),
   'DurabilityOverride': Object.freeze({ adapter: 'durability-override', members: 4 }),
   'TableRef': Object.freeze({ adapter: 'table-ref', members: 2 }),
   'BatchOp': Object.freeze({ adapter: 'batch-op', members: 0 }),
@@ -1353,6 +1342,7 @@ export const SLICE_ADAPTERS = Object.freeze({
   'TransactionInfo': Object.freeze({ adapter: 'transaction-info', members: 9 }),
   'InsertedRecord': Object.freeze({ adapter: 'inserted-record', members: 2 }),
   'DeliverMode': Object.freeze({ adapter: 'deliver-mode', members: 0 }),
+  'SubscriptionSource': Object.freeze({ adapter: 'subscription-source', members: 3 }),
   'SubscribeOp': Object.freeze({ adapter: 'subscribe-op', members: 4 }),
   'QueryRecord': Object.freeze({ adapter: 'query-record', members: 0 }),
   'Filter': Object.freeze({ adapter: 'filter', members: 0 }),
@@ -1366,4 +1356,6 @@ export const SLICE_ADAPTERS = Object.freeze({
   'RecordId': Object.freeze({ adapter: 'record-id', members: 1 }),
   'QueryValue': Object.freeze({ adapter: 'query-value', members: 0 }),
   'ByteBuf': Object.freeze({ adapter: 'byte-buf', members: 1 }),
+  'DVal': Object.freeze({ adapter: 'dval', members: 0 }),
+  'WireFault': Object.freeze({ adapter: 'wire-fault', members: 10 }),
 });

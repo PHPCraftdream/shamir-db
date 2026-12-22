@@ -4,163 +4,215 @@ use shamir_client::builder::doc;
 use shamir_client::builder::val::lit_u64;
 use shamir_client::builder::write::{delete, insert, update};
 use shamir_client::builder::Query;
-use shamir_client::{BodyCodec, Client};
+use shamir_client::Client;
+use shamir_query_types::batch::TransactionStatus;
+use shamir_query_types::read::{OpSlot, OutputSlot, QueryRecord, ScopeTable};
+use shamir_query_types::wire::WireFaultCode;
+use shamir_query_types::write::DVal;
 use shamir_test_diag::FlakeGuard;
 use shamir_types::types::value::QueryValue;
 
-use crate::common::{boot, create_db_and_items, options};
+use crate::common::{boot, create_db_and_items, options, repo_field_dict};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wire_matrix_public_client_crud_and_typed_values() {
     let guard = FlakeGuard::new("A5 public Rust client wire matrix");
     let matrix = boot().await;
     guard.mark("stock server booted");
-    let client = Client::connect_plain_with_body_codec(
-        options(matrix.plain).with_body_codec(BodyCodec::Numeric),
-    )
-    .await
-    .expect("public numeric client connects to stock server");
+    let client = Client::connect_plain(options(matrix.plain))
+        .await
+        .expect("public numeric client connects to stock server");
     client.ping().await.expect("typed Pong");
     guard.mark("typed ping passed");
 
     let db = "a5_wire_matrix";
     create_db_and_items(&client, db).await;
+    let dict = repo_field_dict(&client, db, "main", &["sku", "marker", "wide", "payload"]).await;
     let mut insert_row = Batch::new();
-    insert_row.id("a5-insert");
-    insert_row.insert(
-        "put",
-        insert("items").row(
-            doc! {
-                "sku" => "a5-row",
-                "marker" => "seeded",
-                "payload" => QueryValue::Bin(vec![0x00, 0x7f, 0xff]),
-            }
-            .set_value("wide", QueryValue::Big(u64::MAX.into())),
-        ),
-    );
+    insert_row.id(1);
+    insert_row
+        .try_insert(
+            "put",
+            insert("items").row(
+                doc! {
+                    "sku" => "a5-row",
+                    "marker" => "seeded",
+                    "payload" => QueryValue::Bin(vec![0x00, 0x7f, 0xff]),
+                }
+                // DVal::Uint is reserved for values above i64::MAX (§B).
+                .set_dval("wide", DVal::Uint(u64::MAX)),
+            ),
+            dict.as_ref(),
+        )
+        .expect("insert build");
     client
         .execute(db, insert_row.build())
         .await
         .expect("builder insert succeeds");
 
-    let query = Query::from("items")
-        .where_(shamir_client::builder::filter::eq("marker", "seeded"))
-        .select(["sku", "marker", "wide", "payload"])
-        .build();
     let mut read = Batch::new();
-    read.id("a5-filtered-read");
-    read.query("selected", query);
+    read.id(2);
+    read.try_query(
+        "selected",
+        Query::from("items")
+            .with_scope(dict.clone())
+            .where_eq("marker", "seeded")
+            .select(["sku", "marker", "wide", "payload"]),
+    )
+    .expect("query build");
     let response = client
-        .execute(db, read.build())
+        .execute_with_touch(db, read.build())
         .await
         .expect("filtered projected read succeeds");
-    let records = &response.results["selected"].records;
+    let records = &response.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1, "filter selects the seeded row");
-    let row = &records[0];
-    assert_eq!(row.get_value_str("sku"), Some("a5-row"));
-    assert_eq!(row.get_value_str("marker"), Some("seeded"));
-    assert_eq!(
-        row.get_value("wide"),
-        Some(&QueryValue::Str(u64::MAX.to_string())),
-        "Big values use their documented decimal-string wire representation"
+    let QueryRecord::Projection(slots, record_id) = &records[0] else {
+        panic!(
+            "filtered projected read returns a slot-keyed numeric Projection row, got {:?}",
+            records[0]
+        );
+    };
+    assert!(
+        record_id.is_some(),
+        "projection row carries its source record id"
     );
-    assert!(matches!(
-        row.get_value("payload"),
-        Some(shamir_types::types::value::QueryValue::Bin(bytes))
-            if bytes == &[0x00, 0x7f, 0xff]
-    ));
-    let big_query = Query::from("items")
-        .where_(shamir_client::builder::filter::eq(
-            "wide",
-            lit_u64(u64::MAX),
-        ))
-        .build();
+    assert_eq!(
+        slots.get(&OutputSlot(0)),
+        Some(&DVal::String("a5-row".to_owned())),
+        "select slot 0 is the projected 'sku'"
+    );
+    assert_eq!(
+        slots.get(&OutputSlot(1)),
+        Some(&DVal::String("seeded".to_owned())),
+        "select slot 1 is the projected 'marker'"
+    );
+    assert_eq!(
+        slots.get(&OutputSlot(2)),
+        Some(&DVal::Uint(u64::MAX)),
+        "unsigned big values travel as DVal::Uint in the numeric projection"
+    );
+    assert!(
+        matches!(
+            slots.get(&OutputSlot(3)),
+            Some(DVal::Binary(bytes)) if bytes.as_slice() == [0x00, 0x7f, 0xff]
+        ),
+        "select slot 3 is the projected binary 'payload'"
+    );
     let mut big_read = Batch::new();
-    big_read.id("a5-big-filter");
-    big_read.query("exact", big_query);
+    big_read.id(3);
+    big_read
+        .try_query(
+            "exact",
+            Query::from("items")
+                .with_scope(dict.clone())
+                .where_eq("wide", lit_u64(u64::MAX)),
+        )
+        .expect("query build");
     let exact = client
-        .execute(db, big_read.build())
+        .execute_with_touch(db, big_read.build())
         .await
         .expect("u64 max filter");
-    assert_eq!(exact.results["exact"].records.len(), 1);
+    assert_eq!(exact.results[&OpSlot(0)].records.len(), 1);
 
-    let mut cursor = client.stream_cursor(db, Query::from("items").build(), 1);
+    let scope = scope_table(&client, db, "main");
+    let mut cursor = client.stream_cursor(
+        db,
+        Query::from("items").build().expect("query build"),
+        1,
+        vec![scope],
+    );
     let cursor_row = cursor
         .next()
         .await
         .expect("cursor yields first page")
         .expect("cursor row");
-    assert_eq!(cursor_row.get_value_str("sku"), Some("a5-row"));
+    assert_eq!(
+        cursor_field_str(&cursor_row, dict.as_ref(), "sku"),
+        Some("a5-row")
+    );
     cursor.close().await.expect("cursor close reaches server");
 
     let mut update_row = Batch::new();
-    update_row.id("a5-update");
-    update_row.update(
-        "change",
-        update("items")
-            .where_(shamir_client::builder::filter::eq("sku", "a5-row"))
-            .set(doc! { "marker" => "updated" })
-            .build()
-            .expect("update builder"),
-    );
+    update_row.id(4);
+    update_row
+        .try_update(
+            "change",
+            update("items")
+                .scoped(dict.clone())
+                .where_(
+                    shamir_client::builder::filter::eq(dict.as_ref(), "sku", "a5-row")
+                        .expect("filter build"),
+                )
+                .set(doc! { "marker" => "updated" }),
+        )
+        .expect("update builder");
     client
         .execute(db, update_row.build())
         .await
         .expect("update succeeds");
     let mut verify_update = Batch::new();
-    verify_update.id("a5-verify-update");
-    verify_update.query(
-        "updated",
-        Query::from("items")
-            .where_(shamir_client::builder::filter::eq("sku", "a5-row"))
-            .build(),
-    );
+    verify_update.id(5);
+    verify_update
+        .try_query(
+            "updated",
+            Query::from("items")
+                .with_scope(dict.clone())
+                .where_eq("sku", "a5-row"),
+        )
+        .expect("query build");
     let response = client
-        .execute(db, verify_update.build())
+        .execute_with_touch(db, verify_update.build())
         .await
         .expect("updated read");
     assert_eq!(
-        response.results["updated"].records[0].get_value_str("marker"),
+        response.results[&OpSlot(0)].records[0].get_value_str("marker"),
         Some("updated")
     );
 
     let mut delete_row = Batch::new();
-    delete_row.id("a5-delete");
-    delete_row.delete(
-        "remove",
-        delete("items")
-            .where_(shamir_client::builder::filter::eq("sku", "a5-row"))
-            .build()
-            .expect("delete builder"),
-    );
+    delete_row.id(6);
+    delete_row
+        .try_delete(
+            "remove",
+            delete("items").scoped(dict.clone()).where_(
+                shamir_client::builder::filter::eq(dict.as_ref(), "sku", "a5-row")
+                    .expect("filter build"),
+            ),
+        )
+        .expect("delete builder");
     client
         .execute(db, delete_row.build())
         .await
         .expect("delete succeeds");
     let mut verify_delete = Batch::new();
-    verify_delete.id("a5-verify-delete");
-    verify_delete.query("remaining", Query::from("items"));
+    verify_delete.id(7);
+    verify_delete
+        .try_query("remaining", Query::from("items").with_scope(dict.clone()))
+        .expect("query build");
     let response = client
-        .execute(db, verify_delete.build())
+        .execute_with_touch(db, verify_delete.build())
         .await
         .expect("post-delete read");
-    assert!(response.results["remaining"].records.is_empty());
+    assert!(response.results[&OpSlot(0)].records.is_empty());
 
     let mut list = Batch::new();
-    list.id("a5-admin-call");
+    list.id(8);
     list.list_databases("databases", shamir_client::builder::ddl::list_databases());
     let admin_response = client
         .execute(db, list.build())
         .await
         .expect("admin catalogue request");
-    assert!(!admin_response.results["databases"].records.is_empty());
+    assert!(!admin_response.results[&OpSlot(0)].records.is_empty());
 
     let mut receipt_batch = Batch::new();
-    receipt_batch.id("a5-receipt-write");
-    receipt_batch.insert(
-        "receipt-put",
-        insert("items").row(doc! { "sku" => "a5-receipt-row", "marker" => "receipt" }),
-    );
+    receipt_batch.id(9);
+    receipt_batch
+        .try_insert(
+            "receipt-put",
+            insert("items").row(doc! { "sku" => "a5-receipt-row", "marker" => "receipt" }),
+            dict.as_ref(),
+        )
+        .expect("insert build");
     let (_, receipts) = client
         .execute_with_receipts(db, receipt_batch.build(), None)
         .await
@@ -177,11 +229,14 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     );
 
     let mut transactional = Batch::new();
-    transactional.id("a5-transactional-insert");
-    transactional.insert(
-        "tx-put",
-        insert("items").row(doc! { "sku" => "a5-tx-row", "marker" => "transactional" }),
-    );
+    transactional.id(10);
+    transactional
+        .try_insert(
+            "tx-put",
+            insert("items").row(doc! { "sku" => "a5-tx-row", "marker" => "transactional" }),
+            dict.as_ref(),
+        )
+        .expect("insert build");
     let (_, receipt) = client
         .execute_transactional(db, transactional.build(), None)
         .await
@@ -192,63 +247,78 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     ));
 
     let mut verify_tx = Batch::new();
-    verify_tx.id("a5-verify-transactional");
-    verify_tx.query(
-        "committed",
-        Query::from("items")
-            .where_(shamir_client::builder::filter::eq("sku", "a5-tx-row"))
-            .build(),
-    );
+    verify_tx.id(11);
+    verify_tx
+        .try_query(
+            "committed",
+            Query::from("items")
+                .with_scope(dict.clone())
+                .where_eq("sku", "a5-tx-row"),
+        )
+        .expect("query build");
     let response = client
-        .execute(db, verify_tx.build())
+        .execute_with_touch(db, verify_tx.build())
         .await
         .expect("read committed row");
-    assert_eq!(response.results["committed"].records.len(), 1);
+    assert_eq!(response.results[&OpSlot(0)].records.len(), 1);
 
     let mut batch = Batch::new();
-    batch.id("a5-rollback-insert");
+    batch.id(12);
     batch.transactional();
-    batch.insert(
-        "rolled-back",
-        insert("items").row(doc! { "sku" => "a5-rollback-row", "marker" => "rollback" }),
-    );
-    let skipped = batch.query(
-        "abort-trigger",
-        Query::from("items")
-            .where_(shamir_client::builder::filter::eq("sku", "a5-no-such-row"))
-            .build(),
-    );
+    batch
+        .try_insert(
+            "rolled-back",
+            insert("items").row(doc! { "sku" => "a5-rollback-row", "marker" => "rollback" }),
+            dict.as_ref(),
+        )
+        .expect("insert build");
+    let skipped = batch
+        .try_query(
+            "abort-trigger",
+            Query::from("items")
+                .with_scope(dict.clone())
+                .where_eq("sku", "a5-no-such-row"),
+        )
+        .expect("query build");
     batch.when(
         &skipped,
-        shamir_client::builder::filter::is_not_null("never_present"),
+        shamir_client::builder::filter::is_not_null(dict.as_ref(), "marker").expect("filter build"),
     );
     batch.abort_on_skip(&skipped);
     let response = client
-        .execute(db, batch.build())
+        .execute_with_touch(db, batch.build())
         .await
         .expect("rollback result is typed");
     let tx = response
         .transaction
         .as_ref()
         .expect("transaction outcome is returned");
-    assert_eq!(tx.status, "aborted", "abort-on-skip aborts transaction");
-    assert_eq!(tx.abort_code.as_deref(), Some("skip_aborted"));
+    assert_eq!(tx.status, TransactionStatus::Aborted);
+    // The plan-level skip_aborted abort is classified as `SkipAborted`,
+    // so `abort_code` mirrors its numeric code.
+    assert_eq!(
+        tx.abort_code,
+        Some(WireFaultCode::SkipAborted as u64),
+        "plan-level skip_aborted abort carries the SkipAborted numeric code"
+    );
     let after_rollback = client
-        .execute(db, {
+        .execute_with_touch(db, {
             let mut query = Batch::new();
-            query.id("a5-rollback-check");
-            query.query(
-                "absent",
-                Query::from("items")
-                    .where_(shamir_client::builder::filter::eq("sku", "a5-rollback-row"))
-                    .build(),
-            );
+            query.id(13);
+            query
+                .try_query(
+                    "absent",
+                    Query::from("items")
+                        .with_scope(dict.clone())
+                        .where_eq("sku", "a5-rollback-row"),
+                )
+                .expect("query build");
             query.build()
         })
         .await
         .expect("rollback verification read");
     assert_eq!(
-        after_rollback.results["absent"].records.len(),
+        after_rollback.results[&OpSlot(0)].records.len(),
         0,
         "rolled-back insert is not visible"
     );
@@ -256,9 +326,12 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     let mut cursor = client.stream_cursor(
         db,
         Query::from("items")
-            .where_(shamir_client::builder::filter::eq("sku", "a5-no-such-row"))
-            .build(),
+            .with_scope(dict.clone())
+            .where_eq("sku", "a5-no-such-row")
+            .build()
+            .expect("query build"),
         1,
+        vec![scope_table(&client, db, "main")],
     );
     assert!(cursor.next().await.is_none(), "empty cursor yields no rows");
     cursor.close().await.expect("cursor close");
@@ -266,4 +339,36 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
 
     client.close().await;
     matrix.shutdown().await;
+}
+
+/// The live `[repo, Inc]` scope table for `(db, "main")` from the client's
+/// cached repository dictionary (FK1 §B.6).
+fn scope_table(client: &Client, db: &str, repo: &str) -> ScopeTable {
+    let (incarnation, _) = client
+        .repo_dictionary(db, repo)
+        .expect("dictionary delivered for repo");
+    ScopeTable {
+        repo: repo.to_string(),
+        incarnation: incarnation.to_vec(),
+    }
+}
+
+/// Read a named string field from a cursor-page row: the cursor carries the
+/// numeric id-keyed tag-22 row, resolved through the repo scope dictionary.
+fn cursor_field_str<'a>(
+    record: &'a QueryRecord,
+    dict: &dyn shamir_client::builder::dict::FieldResolver,
+    field: &str,
+) -> Option<&'a str> {
+    match record {
+        QueryRecord::Direct(value) => value.get(field).and_then(|v| v.as_str()),
+        QueryRecord::Full(DVal::Map(fields), _) => {
+            let id = shamir_client::builder::dict::FieldResolver::field(dict, field).ok()?;
+            match fields.get(&id)? {
+                DVal::String(value) => Some(value.as_str()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }

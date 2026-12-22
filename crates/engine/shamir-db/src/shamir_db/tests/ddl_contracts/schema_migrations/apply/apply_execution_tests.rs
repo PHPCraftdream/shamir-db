@@ -3,6 +3,7 @@
 //! migration, the applied-ordinal retry no-op, and the resumable journal
 //! left behind by a failed postcondition.
 
+use crate::shamir_db::dict_scope::field_scope;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::SchemaMigration;
@@ -10,17 +11,18 @@ use shamir_query_types::admin::types::schema_migration::SchemaMigrationBody;
 
 use super::helpers::{
     apply_request, assert_code, empty_predecessor, field, identity, journal_rows,
-    persistent_owner_db, run_apply, str_field, submission,
+    persistent_owner_db, run_apply, str_field, submission, submission_with_fields,
 };
 use crate::shamir_db::system_store::JournalEventKind;
 use crate::ShamirDb;
 
 /// A two-operation migration body: create a table, then an index on it.
-fn multi_op_body() -> SchemaMigrationBody {
+fn multi_op_body(scope: &dyn shamir_query_builder::dict::FieldResolver) -> SchemaMigrationBody {
     let create = ddl::create_table("items_1").build();
     let index = ddl::create_index("ix_items_name", "items_1")
         .field("name")
-        .build();
+        .build(scope)
+        .unwrap();
     SchemaMigration::new("alpha-001", 1, "multi operation migration")
         .op(create)
         .expect("typed create-table operation is admitted")
@@ -33,7 +35,7 @@ fn multi_op_body() -> SchemaMigrationBody {
 async fn create_table(db: &ShamirDb, name: &str) {
     let mut b = Batch::new();
     b.op("ct", ddl::create_table(name).build());
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     db.execute("testdb", &request).await.unwrap();
 }
 
@@ -42,11 +44,17 @@ async fn apply_runs_a_multi_operation_migration_journals_the_full_sequence_and_c
 {
     let (_dir, db) = persistent_owner_db().await;
     let target = identity(&db).await;
-    let migration = multi_op_body();
+    let scope = field_scope(&db, "testdb", "main", &["name"]).await;
+    let migration = multi_op_body(scope.resolver.as_ref());
 
     let value = run_apply(
         &db,
-        apply_request(&target, empty_predecessor(), 0, submission(&migration)),
+        apply_request(
+            &target,
+            empty_predecessor(),
+            0,
+            submission_with_fields(&migration, "main", scope.resolver.as_ref(), &["name"]),
+        ),
     )
     .await
     .expect("the owner's apply of a valid migration is admitted and executes");

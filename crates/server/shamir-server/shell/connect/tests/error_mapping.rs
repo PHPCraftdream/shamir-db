@@ -1,6 +1,5 @@
 //! Unit tests of [`request_error`] in `connect/scram.rs` — the exact fixed
-//! local SDK error values for the R5-2b misclassification fixes. Real token
-//! channel/path behaviour is covered by the shell integration worker.
+//! local SDK error values for the R5-2b misclassification fixes.
 
 use shamir_client::ClientError;
 use shamir_connect::Error as ConnectError;
@@ -35,29 +34,6 @@ fn scram_auth_failure_stays_authentication() {
         source: Some(Box::new(ConnectError::AuthFailed)),
     };
     assert_eq!(request_error(error), ShellError::Authentication);
-}
-
-/// REST server answered 408 after the request was dispatched: unknown
-/// outcome (§6), mapped to the Timeout refusal — not generic exit 5.
-#[test]
-fn http_408_after_dispatch_is_timeout() {
-    let error = ClientError::Http {
-        status: 408,
-        code: None,
-        retry_after: None,
-    };
-    assert_eq!(request_error(error), ShellError::Timeout);
-}
-
-/// Typed `token_channel_denied` (403, REST-only token on the token WSS
-/// upgrade) decoded by the SDK as `Db`: permission refusal (exit 4).
-#[test]
-fn token_channel_denied_is_denied() {
-    let error = ClientError::Db {
-        code: "token_channel_denied".to_string(),
-        message: "server text is dropped".to_string(),
-    };
-    assert_eq!(request_error(error), ShellError::Denied);
 }
 
 #[test]
@@ -191,10 +167,6 @@ fn read_only_replica_is_its_own_refusal() {
         assert_eq!(mapped, ShellError::ReadOnlyReplica);
         assert_eq!(mapped.code(), "read_only_replica");
         assert_eq!(mapped.exit(), 5, "a server-side refusal is exit 5");
-        assert!(
-            !mapped.message().contains("dropped"),
-            "the server text is never reproduced"
-        );
     }
 }
 
@@ -211,10 +183,6 @@ fn cancelled_batch_is_its_own_refusal() {
     assert_eq!(mapped, ShellError::Cancelled);
     assert_eq!(mapped.code(), "cancelled");
     assert_eq!(mapped.exit(), 5);
-    assert!(
-        !mapped.message().contains("request cancelled"),
-        "the server text is never reproduced"
-    );
 }
 
 /// The legacy `not_found` fallback classifies a database, a store, a table and
@@ -247,9 +215,5 @@ fn backup_io_error_maps_to_the_typed_io_refusal() {
     assert_eq!(
         mapped.message(),
         "the online copy failed on an I/O error on the server node; its own message text is never reproduced"
-    );
-    assert!(
-        !mapped.message().contains("hostile"),
-        "the server text is never reproduced"
     );
 }

@@ -1,15 +1,21 @@
 use super::super::super::{format, recovery, AuditRecoveryError, FjallAuditAppender};
 use shamir_connect::server::audit_chain::{AuditChain, AuditChainWriter, AuditEntry};
+use shamir_test_diag::FlakeGuard;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const KEY: [u8; 32] = [0x39; 32];
 const EVENT: &str = "hostile_recovery_seed";
 const WATCHDOG: Duration = Duration::from_secs(2);
+/// Cap on the adaptive per-case budget: far below nextest's 180 s slow-timeout
+/// kill, so a hostile infinite loop in the recovery code is still caught while
+/// slow Fjall opens on a loaded Windows runner are absorbed. Precedent:
+/// `every_proper_cert_prefix_refuses_typed` (tests/tls_load_hostile_tests.rs).
+const MAX_CASE_BUDGET: Duration = Duration::from_secs(30);
 const HEX_LIMIT: usize = 128;
 /// Offset stride of the mutation matrices: every case opens a fresh Fjall
 /// appender, which costs far more on Windows; the recovery rule under test
@@ -89,11 +95,31 @@ fn hex_prefix(input: &[u8]) -> String {
     result
 }
 
-/// On timeout the worker is detached, not joined; a CPU loop that never awaits cannot be preempted.
-fn case(name: &str, input: &[u8], action: impl FnOnce() + Send + 'static) {
+/// Adaptive per-case budget: the recovery window contains one more Fjall open
+/// of the same store, comparable to one seed open, so the fixed 2 s base is
+/// padded with 2x the measured seed time for runner variance, capped at
+/// MAX_CASE_BUDGET. Seeding itself runs OUTSIDE the watched window: on a loaded
+/// Windows runner two full Fjall Database opens can exceed 2 s (same mechanism
+/// as `every_proper_cert_prefix_refuses_typed`).
+fn adaptive_budget(guard: &FlakeGuard, name: &str, seed_start: Instant) -> Duration {
+    let seed_elapsed = seed_start.elapsed();
+    guard.note("seed_ms", format!("{name}: {}", seed_elapsed.as_millis()));
+    (WATCHDOG + seed_elapsed.mul_f64(2.0)).min(MAX_CASE_BUDGET)
+}
+
+/// On timeout the worker is detached, not joined; a CPU loop that never awaits
+/// cannot be preempted.
+fn case(
+    guard: &FlakeGuard,
+    name: &str,
+    input: &[u8],
+    budget: Duration,
+    action: impl FnOnce() + Send + 'static,
+) {
     let (send, receive) = mpsc::channel();
     let name = name.to_owned();
     let shown = hex_prefix(input);
+    guard.mark("worker spawn");
     let worker = std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
@@ -101,13 +127,20 @@ fn case(name: &str, input: &[u8], action: impl FnOnce() + Send + 'static) {
             let _ = send.send(outcome.map_err(|_| "worker panicked"));
         })
         .unwrap();
-    match receive.recv_timeout(WATCHDOG) {
-        Ok(Ok(())) => worker.join().expect("completed case worker"),
+    match receive.recv_timeout(budget) {
+        Ok(Ok(())) => {
+            worker.join().expect("completed case worker");
+            guard.mark("completed");
+        }
         Ok(Err(error)) => {
             worker.join().expect("panicked case worker");
+            guard.mark("worker panicked");
             panic!("case {name} panicked: {error}; input(hex <=128)={shown}");
         }
-        Err(_) => panic!("watchdog expired: {name}; input(hex <=128)={shown}; worker detached; a CPU loop that never awaits cannot be preempted"),
+        Err(_) => {
+            guard.mark("watchdog expired");
+            panic!("watchdog expired after {budget:?}: {name}; input(hex <=128)={shown}; worker detached; a CPU loop that never awaits cannot be preempted");
+        }
     }
 }
 
@@ -135,13 +168,17 @@ fn assert_entries_eq(actual: &[AuditEntry], expected: &[AuditEntry]) {
     }
 }
 
-fn recovered_mutation(input: Vec<u8>, expected: AuditEntry, name: String) {
+fn recovered_mutation(guard: &FlakeGuard, input: Vec<u8>, expected: AuditEntry, name: String) {
+    // Seed on the caller thread, outside the watched window: the seed does a
+    // full Fjall open and the recovery window adds another one of the same
+    // store, so the fixed 2 s base alone is too tight on loaded Windows runners.
+    let seed_start = Instant::now();
+    let dir = TempDir::new().unwrap();
+    let created = seed(dir.path());
+    let budget = adaptive_budget(guard, &name, seed_start);
     let case_input = input.clone();
     let case_name = name.clone();
-    case(&case_name, &case_input, move || {
-        let dir = TempDir::new().unwrap();
-        let created = seed(dir.path());
-        assert_entry_eq(&created.entry, &expected);
+    case(guard, &case_name, &case_input, budget, move || {
         fs::write(dir.path().join("audit.log"), &input).unwrap();
         match FjallAuditAppender::open_recovered_strict(dir.path(), &KEY, None) {
             Ok((appender, position)) => {
@@ -219,12 +256,18 @@ impl XorShift64 {
 
 #[test]
 fn crate_encoded_seed_is_canonical_and_decodes_to_expected_entry() {
+    let guard = FlakeGuard::new("crate_encoded_seed_is_canonical_and_decodes_to_expected_entry");
+    // Seed on the caller thread, outside the watched window (see adaptive_budget).
+    let seed_start = Instant::now();
     let dir = TempDir::new().unwrap();
     let created = seed(dir.path());
+    let budget = adaptive_budget(&guard, "canonical control", seed_start);
     let case_input = created.bytes.clone();
     case(
+        &guard,
         "canonical control offset=none byte=none",
         &case_input,
+        budget,
         move || {
             assert_entries_eq(
                 &recovery::read_log_for_verify(dir.path()).unwrap(),
@@ -240,10 +283,12 @@ fn crate_encoded_seed_is_canonical_and_decodes_to_expected_entry() {
 
 #[test]
 fn every_prefix_is_refused_or_follows_torn_tail_rule() {
+    let guard = FlakeGuard::new("every_prefix_is_refused_or_follows_torn_tail_rule");
     let dir = TempDir::new().unwrap();
     let created = seed(dir.path());
     for end in (0..created.bytes.len()).step_by(MATRIX_STRIDE) {
         recovered_mutation(
+            &guard,
             created.bytes[..end].to_vec(),
             created.entry.clone(),
             format!("prefix offset={end} byte=00"),
@@ -253,6 +298,7 @@ fn every_prefix_is_refused_or_follows_torn_tail_rule() {
 
 #[test]
 fn replacement_at_every_byte_is_refused_or_follows_torn_tail_rule() {
+    let guard = FlakeGuard::new("replacement_at_every_byte_is_refused_or_follows_torn_tail_rule");
     let dir = TempDir::new().unwrap();
     let created = seed(dir.path());
     for offset in (0..created.bytes.len()).step_by(MATRIX_STRIDE) {
@@ -263,6 +309,7 @@ fn replacement_at_every_byte_is_refused_or_follows_torn_tail_rule() {
             let mut bytes = created.bytes.clone();
             bytes[offset] = byte;
             recovered_mutation(
+                &guard,
                 bytes,
                 created.entry.clone(),
                 format!("replace offset={offset} byte={byte:02x}"),
@@ -273,12 +320,15 @@ fn replacement_at_every_byte_is_refused_or_follows_torn_tail_rule() {
 
 #[test]
 fn deterministic_random_samples_are_refused_or_follow_torn_tail_rule() {
+    let guard =
+        FlakeGuard::new("deterministic_random_samples_are_refused_or_follow_torn_tail_rule");
     let dir = TempDir::new().unwrap();
     let created = seed(dir.path());
     let mut random = XorShift64(RANDOM_SEED);
     for index in 0..RANDOM_CASES {
         let bytes = random.bytes(created.bytes.len().min(256));
         recovered_mutation(
+            &guard,
             bytes,
             created.entry.clone(),
             format!("xorshift seed={RANDOM_SEED:#x} sample={index} offset=0 byte=00"),
@@ -288,13 +338,21 @@ fn deterministic_random_samples_are_refused_or_follow_torn_tail_rule() {
 
 #[test]
 fn torn_active_tail_is_tolerated_but_accepted_prefix_corruption_is_refused() {
+    let guard =
+        FlakeGuard::new("torn_active_tail_is_tolerated_but_accepted_prefix_corruption_is_refused");
+    // Seed BOTH fixture dirs on the caller thread, outside the watched windows
+    // (see adaptive_budget); each case gets its own measured budget.
     let torn_dir = TempDir::new().unwrap();
+    let torn_seed_start = Instant::now();
     let original = seed(torn_dir.path());
+    let torn_budget = adaptive_budget(&guard, "torn-active-tail", torn_seed_start);
     let torn = [original.bytes.as_slice(), b"partial"].concat();
     let case_input = torn.clone();
     case(
+        &guard,
         "torn-active-tail offset=record-end byte=none",
         &case_input,
+        torn_budget,
         move || {
             fs::write(torn_dir.path().join("audit.log"), &torn).unwrap();
             let (appender, position) =
@@ -313,13 +371,17 @@ fn torn_active_tail_is_tolerated_but_accepted_prefix_corruption_is_refused() {
     );
 
     let corrupt_dir = TempDir::new().unwrap();
+    let corrupt_seed_start = Instant::now();
     let original = seed(corrupt_dir.path());
+    let corrupt_budget = adaptive_budget(&guard, "accepted-prefix-corruption", corrupt_seed_start);
     let mut corrupt = original.bytes.clone();
     corrupt[0] ^= 1;
     let case_input = corrupt.clone();
     case(
+        &guard,
         "accepted-prefix-corruption offset=0 byte=mutated",
         &case_input,
+        corrupt_budget,
         move || {
             fs::write(corrupt_dir.path().join("audit.log"), &corrupt).unwrap();
             let result = FjallAuditAppender::open_recovered_strict(corrupt_dir.path(), &KEY, None);
@@ -337,14 +399,22 @@ fn torn_active_tail_is_tolerated_but_accepted_prefix_corruption_is_refused() {
     );
 }
 
-fn checkpoint_mutation(name: &str, row: Vec<u8>, expected_digest_mismatch: bool) {
+fn checkpoint_mutation(
+    guard: &FlakeGuard,
+    name: &str,
+    row: Vec<u8>,
+    expected_digest_mismatch: bool,
+) {
+    // Seed on the caller thread, outside the watched window (see adaptive_budget).
+    let seed_start = Instant::now();
+    let dir = TempDir::new().unwrap();
+    let generated = checkpoint_seed(dir.path());
+    let budget = adaptive_budget(guard, name, seed_start);
     let case_name = format!("{name} offset=checkpoint-row byte={}", hex_prefix(&row));
     let case_input = row.clone();
     let case_row = row.clone();
     let case_name_for_worker = case_name.clone();
-    case(&case_name, &case_input, move || {
-        let dir = TempDir::new().unwrap();
-        let generated = checkpoint_seed(dir.path());
+    case(guard, &case_name, &case_input, budget, move || {
         let db = fjall::Database::builder(dir.path().join(CHECKPOINT_DB))
             .open()
             .unwrap();
@@ -393,6 +463,9 @@ fn checkpoint_mutation(name: &str, row: Vec<u8>, expected_digest_mismatch: bool)
 
 #[test]
 fn malformed_and_trailing_checkpoint_rows_and_digest_mismatch_are_refused_unchanged() {
+    let guard = FlakeGuard::new(
+        "malformed_and_trailing_checkpoint_rows_and_digest_mismatch_are_refused_unchanged",
+    );
     let dir = TempDir::new().unwrap();
     let generated = checkpoint_seed(dir.path());
     let short = generated[..39].to_vec();
@@ -400,9 +473,15 @@ fn malformed_and_trailing_checkpoint_rows_and_digest_mismatch_are_refused_unchan
     let mut wrong_digest = generated.clone();
     let last = wrong_digest.len() - 1;
     wrong_digest[last] ^= 1;
-    checkpoint_mutation("checkpoint-short offset=39 byte=none", short, false);
-    checkpoint_mutation("checkpoint-trailing offset=40 byte=00", trailing, false);
+    checkpoint_mutation(&guard, "checkpoint-short offset=39 byte=none", short, false);
     checkpoint_mutation(
+        &guard,
+        "checkpoint-trailing offset=40 byte=00",
+        trailing,
+        false,
+    );
+    checkpoint_mutation(
+        &guard,
         "checkpoint-digest offset=39 byte=mutated",
         wrong_digest,
         true,

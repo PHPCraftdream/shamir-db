@@ -2,6 +2,8 @@
 use std::sync::Arc;
 
 use shamir_query_builder::{select::count_all, Query};
+use shamir_query_types::read::{OutputSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 
 use shamir_tx::{ChangeOp, ChangelogEvent, RecordChange};
@@ -98,11 +100,19 @@ async fn three_inserts_one_delete_count_is_two() {
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
     let query = Query::with_repo("follower", "items")
-        .select([count_all("n")])
-        .build();
+        .select([count_all(0)])
+        .build()
+        .expect("count query builds");
     let result = table.read(&query, &ctx).await.unwrap();
     assert_eq!(result.records.len(), 1);
-    assert_eq!(result.records[0].get_value_u64("n"), Some(2));
+    // FK1: aggregate rows are slot-keyed projections; the default label
+    // (`count`) is a display concern, not a row key.
+    match &result.records[0] {
+        QueryRecord::Projection(values, _) => {
+            assert_eq!(values.get(&OutputSlot(0)), Some(&DVal::Int(2)));
+        }
+        other => panic!("expected Projection row at OutputSlot(0), got {other:?}"),
+    }
 }
 
 // Red before S4 at the first count; naive footprint counting fails at replay.

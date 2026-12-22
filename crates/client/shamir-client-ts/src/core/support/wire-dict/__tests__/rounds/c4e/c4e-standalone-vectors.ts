@@ -22,19 +22,19 @@ export const C4E_ACCEPT_GOLDENS: readonly NestedAcceptRow[] = [
   // filter-value-null (1 byte): the bare unit id 00 (Null). Recount #1:
   // 1 byte. Recount #2: 2 hex digits, even.
   { name: 'filter-value-null', type: 'FilterValue', expected: { variant: 'Null' } },
-  // filter-is-null (7 bytes): `81 09` + map(1){0: ["x"]}. Recount #2: 14 hex.
-  { name: 'filter-is-null', type: 'Filter', expected: { variant: 'is_null', field: ['x'] } },
-  // filter-like (10 bytes): `81 06 82 00 91 a1 78 01 a1 70`. Recount #2: 20 hex.
-  { name: 'filter-like', type: 'Filter', expected: { variant: 'like', field: ['x'], pattern: 'p' } },
-  // filter-in (12 bytes): `81 0b 82 00 91 a1 78 01 91 81 02 01`. Recount #2: 24 hex.
+  // filter-is-null (6 bytes): `81 09 81 00 91 01`. Recount #2: 12 hex.
+  { name: 'filter-is-null', type: 'Filter', expected: { variant: 'is_null', field: [1n] } },
+  // filter-like (10 bytes): `81 06 82 00 91 01 01 a1 70`. Recount #2: 20 hex.
+  { name: 'filter-like', type: 'Filter', expected: { variant: 'like', field: [1n], pattern: 'p' } },
+  // filter-in (12 bytes): `81 0b 82 00 91 01 01 91 81 02 01`. Recount #2: 24 hex.
   { name: 'filter-in', type: 'Filter', expected: {
-      variant: 'in', field: ['x'], values: [{ variant: 'Int', value: 1 }] } },
-  // filter-not (11 bytes): `81 15 81 00 81 09 81 00 91 a1 78`. Recount #2: 22 hex.
+      variant: 'in', field: [1n], values: [{ variant: 'Int', value: 1 }] } },
+  // filter-not (10 bytes): `81 15 81 00 81 09 81 00 91 01`. Recount #2: 20 hex.
   { name: 'filter-not', type: 'Filter', expected: {
-      variant: 'not', filter: { variant: 'is_null', field: ['x'] } } },
-  // filter-or (12 bytes): `81 14 81 00 91 81 09 81 00 91 a1 78`. Recount #2: 24 hex.
+      variant: 'not', filter: { variant: 'is_null', field: [1n] } } },
+  // filter-or (11 bytes): `81 14 81 00 91 81 09 81 00 91 01`. Recount #2: 22 hex.
   { name: 'filter-or', type: 'Filter', expected: {
-      variant: 'or', filters: [{ variant: 'is_null', field: ['x'] }] } },
+      variant: 'or', filters: [{ variant: 'is_null', field: [1n] }] } },
   // filter-value-compare (13 bytes): `81 17 83 00 81 02 01 01 00 02 81 02 02`
   // (cmp ValueCompareOp::Eq = the bare id 00). Recount #2: 26 hex.
   { name: 'filter-value-compare', type: 'Filter', expected: {
@@ -42,10 +42,10 @@ export const C4E_ACCEPT_GOLDENS: readonly NestedAcceptRow[] = [
       left: { variant: 'Int', value: 1 },
       cmp: 'eq',
       right: { variant: 'Int', value: 2 } } },
-  // filter-vector-similarity (15 bytes): `81 19 83 00 91 a1 78 01 91 ca 3f 80
+  // filter-vector-similarity (15 bytes): `81 19 83 00 91 01 01 91 ca 3f 80
   // 00 00 02 02` — the float32 1.0 is `ca 3f 80 00 00`; ef_search and
   // oversample are None and OMITTED. Recount #1: 2 + 1 + 3 + 1 + 6 + 1 + 1
   // = 15. Recount #2: 30 hex digits, even.
   { name: 'filter-vector-similarity', type: 'Filter', expected: {
-      variant: 'vector_similarity', field: ['x'], query: [1], k: 2, ef_search: null, oversample: null } },
+      variant: 'vector_similarity', field: [1n], query: [1], k: 2, ef_search: null, oversample: null } },
 ];

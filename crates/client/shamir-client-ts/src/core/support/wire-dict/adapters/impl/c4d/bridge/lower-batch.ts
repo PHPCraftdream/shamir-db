@@ -31,10 +31,18 @@
  */
 
 import { WireStrictError } from '../../../../primitives/errors.js';
+import { SLICE_DEPTH_BUDGET } from '../../../../primitives/reader.js';
+import { WireWriter } from '../../../../primitives/writer.js';
 import { BATCH_OP_ENUM_PAYLOADS, BATCH_OP_VARIANTS } from '../../../c4m/batch-op.js';
+import { sliceCodec } from '../../../slice-codec.js';
+import { fieldIdToKey, writeDValNumber } from '../../c4e/dval.js';
+import { OperandExt } from '../../c4j/query-value.js';
+import { DictionaryFieldError } from '../../../../../dictionary/dictionary-cache.js';
+import { dictionaryFor, withRepository } from '../field-path.js';
 import {
   BridgeUnsupportedError,
   type BridgeContext,
+  type BridgeDictionary,
   type LowerFn,
   type TypeLowerer,
   checkTerminal,
@@ -55,9 +63,10 @@ export const BATCH_OP_DISCRIMINATOR_KEYS: ReadonlySet<string> = new Set(
  */
 const BARE_U64_PAYLOADS: ReadonlySet<string> = new Set(['u64', 'RequestExecId', 'CursorId']);
 
-/** The QueryValue write-operand slots, keyed by BatchOp discriminator. */
+/** The QueryValue write-operand slots, keyed by BatchOp discriminator.
+ * `insert_into` is NOT one anymore: its rows lower to id-keyed msgpack
+ * through the dictionary scope (`lowerInsertOp`, FK1-D §4/§8). */
 const OPERAND_SLOTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  insert_into: ['values'],
   update: ['set'],
   set: ['key', 'value'],
 });
@@ -68,9 +77,9 @@ const BATCH_METADATA_KEYS: ReadonlySet<string> = new Set([
 
 /** The declared `BatchRequest` members (the adapter's own list). */
 const BATCH_REQUEST_FIELDS: ReadonlySet<string> = new Set([
-  'id', 'name', 'transactional', 'isolation', 'durability', 'index_visibility',
+  'id', 'transactional', 'isolation', 'durability', 'index_visibility',
   'visibility_wait', 'queries', 'return_all', 'return_only', 'limits',
-  'interner_epochs', 'result_encoding',
+  'scopes',
 ]);
 
 /** The `BatchRequest` members that carry a generated unit enum. */
@@ -78,11 +87,66 @@ const BATCH_UNIT_ENUM_FIELDS: Readonly<Record<string, string>> = Object.freeze({
   isolation: 'IsolationLevel',
   durability: 'RequestDurability',
   index_visibility: 'IndexVisibility',
-  result_encoding: 'ResultEncoding',
 });
 
 function shapeError(message: string): never {
   throw new WireStrictError('invalid-shape', message);
+}
+
+const DECIMAL_SLOT = /^\d+$/;
+
+/** The builder's canonical alias marker (`builders/write/batch.ts`
+ * `extractBaseAlias`): a leading `@` is presentation-only and never part of
+ * the alias a slot is assigned to. */
+export function baseAlias(alias: string): string {
+  return alias.startsWith('@') ? alias.slice(1) : alias;
+}
+
+/**
+ * THE shared alias-to-OpSlot assignment (used by BOTH the request lowering
+ * and the reply re-keying, so the two sides cannot drift): the op slots are
+ * ZERO-BASED in declaration order PER BODY (field-id-wire §A/§7,
+ * `Handle::slot() == 0`, receipts `extract.ts`); a nested body numbers its
+ * own ops from 0, child-local. A key that is already a decimal slot keeps
+ * its own value; a string alias (leading `@` stripped) takes its 0-based
+ * position in the body's `queries` insertion order.
+ */
+export interface BodySlots {
+  readonly aliasToSlot: ReadonlyMap<string, string>;
+  readonly slotToAlias: ReadonlyMap<string, string>;
+}
+
+export function assignBodySlots(body: unknown): BodySlots {
+  const aliasToSlot = new Map<string, string>();
+  const slotToAlias = new Map<string, string>();
+  const queries = (body as { queries?: unknown } | null)?.queries;
+  if (queries === null || typeof queries !== 'object' || Array.isArray(queries)) {
+    return { aliasToSlot, slotToAlias };
+  }
+  const keys = Object.keys(queries as Record<string, unknown>);
+  const hasNamed = keys.some((key) => !DECIMAL_SLOT.test(key));
+  keys.forEach((key, slot) => {
+    if (DECIMAL_SLOT.test(key)) {
+      if (hasNamed) {
+        shapeError(`the op alias "${key}" is itself a decimal slot number and cannot be mixed with named aliases in one body`);
+      }
+      return;
+    }
+    const alias = baseAlias(key);
+    aliasToSlot.set(alias, String(slot));
+    slotToAlias.set(String(slot), alias);
+  });
+  return { aliasToSlot, slotToAlias };
+}
+
+/** The OpSlot of one alias reference: a decimal slot passes through, a
+ * string alias is resolved through the body's assignment (never guessed). */
+function slotFor(ctx: BridgeContext, alias: unknown, what: string): string {
+  if (typeof alias === 'number' && Number.isSafeInteger(alias) && alias >= 0) return String(alias);
+  if (typeof alias === 'string' && DECIMAL_SLOT.test(alias)) return alias;
+  const slot = ctx.aliasSlots?.get(baseAlias(String(alias)));
+  if (slot === undefined) shapeError(`${what} references the unknown alias "${String(alias)}"`);
+  return slot;
 }
 
 /**
@@ -192,6 +256,17 @@ function lowerSchemaMigrationRequest(
   return out;
 }
 
+/** The repository an operation's own table reference addresses, or undefined. */
+function repositoryOfOpMembers(value: Record<string, unknown>): string | undefined {
+  if ('insert_into' in value) return lowerTableRef(value['insert_into'], 'InsertOp.insert_into').repo;
+  if ('update' in value) return lowerTableRef(value['update'], 'UpdateOp.update').repo;
+  if ('delete_from' in value) return lowerTableRef(value['delete_from'], 'DeleteOp.delete_from').repo;
+  if ('from' in value) return lowerTableRef(value['from'], 'ReadQuery.from').repo;
+  if ('set' in value) return lowerTableRef(value['set'], 'SetOp.set').repo;
+  if (typeof value['repo'] === 'string') return value['repo'];
+  return undefined;
+}
+
 /** Lower one flat BatchOp into the adapter's discriminated object. */
 export function lowerBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
   if (!isPlainRecord(value)) shapeError('BatchOp requires a "variant"-discriminated object');
@@ -230,20 +305,22 @@ export function lowerBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn)
     if (typeof operation !== 'string' || !isPlainRecord(rawPayload)) {
       shapeError('application_schema requires an {operation, payload} value');
     }
+    const branchCtx = withRepository(ctx, repositoryOfOpMembers(value));
     let payload: Record<string, unknown>;
     if (operation === 'application_schema_status') {
-      payload = lower('SchemaMigrationStatusRequest', rawPayload, ctx) as Record<string, unknown>;
+      payload = lower('SchemaMigrationStatusRequest', rawPayload, branchCtx) as Record<string, unknown>;
     } else if (operation === 'application_schema_plan') {
-      payload = lowerSchemaMigrationRequest(rawPayload, ['protocol_version', 'target', 'expected_predecessor', 'migrations'], ctx, lower);
+      payload = lowerSchemaMigrationRequest(rawPayload, ['protocol_version', 'target', 'expected_predecessor', 'migrations'], branchCtx, lower);
     } else if (operation === 'apply_application_schema_migration') {
-      payload = lowerSchemaMigrationRequest(rawPayload, ['protocol_version', 'target', 'expected_predecessor', 'expected_fence_generation', 'migration'], ctx, lower);
+      payload = lowerSchemaMigrationRequest(rawPayload, ['protocol_version', 'target', 'expected_predecessor', 'expected_fence_generation', 'migration'], branchCtx, lower);
     } else {
       shapeError(`SchemaMigrationAdminOp has undeclared operation "${operation}"`);
     }
     return { variant: wire, [wire]: { variant: operation, ...payload } };
   }
   const operandSlot = OPERAND_SLOTS[wire] !== undefined;
-  const lowered = lower(payloadType, members, operandSlot ? { operandSlot: true } : ctx);
+  const opCtx = withRepository(ctx, repositoryOfOpMembers(value));
+  const lowered = lower(payloadType, members, operandSlot ? { ...opCtx, operandSlot: true } : opCtx);
   if (BATCH_OP_ENUM_PAYLOADS.has(payloadType)) {
     // An enum payload remains nested under the BatchOp discriminator.
     return { variant: wire, [wire]: lowered };
@@ -301,14 +378,29 @@ function lowerSubscribeOp(value: unknown, ctx: BridgeContext, lower: LowerFn): R
 function lowerSubBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
   if (!isPlainRecord(value)) shapeError('SubBatchOp requires an object');
   if (!('batch' in value)) shapeError('SubBatchOp requires the nested "batch"');
-  const out: Record<string, unknown> = { batch: lower('BatchRequest', value['batch'], ctx) };
   const bind = value['bind'];
+  // §B.6: a nested body INHERITS the outermost scope table — the child
+  // lowering auto-attaches nothing; the parent request carries the table.
+  const childCtx: BridgeContext = { ...ctx, nestedBatch: true, bindingSlots: new Map() };
+  let loweredBind: Record<string, unknown> | undefined;
   if (bind !== undefined && bind !== null) {
     if (!isPlainRecord(bind)) shapeError('SubBatchOp bind must be an object of FilterValue');
-    const lowered: Record<string, unknown> = {};
-    for (const [name, raw] of Object.entries(bind)) lowered[name] = lower('FilterValue', raw, ctx);
-    out['bind'] = lowered;
+    // BindingSlots are zero-based per sub-batch (BindingSlot u64): the bind
+    // declaration order IS the slot order. The bind VALUES evaluate in the
+    // PARENT scope (field-id-wire.md §7); the nested body resolves its
+    // `$param` through the child scope this loop declares.
+    const slots = childCtx.bindingSlots as Map<string, string>;
+    loweredBind = {};
+    Object.keys(bind).forEach((name, slot) => {
+      if (DECIMAL_SLOT.test(name)) {
+        shapeError(`SubBatchOp bind alias "${name}" is itself a decimal slot number and cannot name a binding`);
+      }
+      slots.set(baseAlias(name), String(slot));
+      loweredBind![String(slot)] = lower('FilterValue', bind[name], ctx);
+    });
   }
+  const out: Record<string, unknown> = { batch: lower('BatchRequest', value['batch'], childCtx) };
+  if (loweredBind !== undefined) out['bind'] = loweredBind;
   for (const key of Object.keys(value)) {
     if (key !== 'batch' && key !== 'bind') shapeError(`SubBatchOp has undeclared member "${key}"`);
   }
@@ -329,11 +421,19 @@ function lowerForEachOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Rec
   if (!('over' in value) || !('bind_row' in value) || !('for_each' in value)) {
     shapeError('ForEachOp requires "over", "bind_row" and "for_each"');
   }
-  if (typeof value['bind_row'] !== 'string') shapeError('ForEachOp bind_row must be a string');
+  const bindRow = value['bind_row'];
+  if (typeof bindRow !== 'string') shapeError('ForEachOp bind_row must be a string');
+  if (DECIMAL_SLOT.test(bindRow)) {
+    shapeError(`ForEachOp bind_row "${bindRow}" is itself a decimal slot number and cannot name a binding`);
+  }
+  // The for-each ALLOCATES the loop element binding as slot 0 of its own
+  // child scope (field-id-wire.md §7); `over` evaluates in the PARENT scope.
+  // §B.6: the nested body inherits the outermost scope table.
+  const childCtx: BridgeContext = { ...ctx, nestedBatch: true, bindingSlots: new Map([[baseAlias(bindRow), '0']]) };
   return {
     over: lower('FilterValue', value['over'], ctx),
-    bind_row: value['bind_row'],
-    batch: lower('BatchRequest', value['for_each'], ctx),
+    bind_row: 0,
+    batch: lower('BatchRequest', value['for_each'], childCtx),
   };
 }
 
@@ -345,13 +445,24 @@ function lowerBatchRequest(value: unknown, ctx: BridgeContext, lower: LowerFn): 
   }
   if (value['id'] === undefined) shapeError('BatchRequest requires "id"');
   if (!isPlainRecord(value['queries'])) shapeError('BatchRequest requires a "queries" map');
+  // String aliases are lowered to numeric OpSlots (field-id-wire.md §7): the
+  // wire frames carry only slots, the public labels stay client-side. An
+  // already-lowered (numeric-keyed) tree is idempotent: no re-assignment.
+  // String aliases are lowered to numeric OpSlots (field-id-wire.md §7): the
+  // wire frames carry only slots, the public labels stay client-side. The
+  // slots are zero-based per body; an already-lowered (numeric-keyed) body
+  // re-lowers to itself (idempotent, no re-assignment).
+  const assigned = assignBodySlots(value);
+  const batchCtx: BridgeContext = assigned.aliasToSlot.size > 0
+    ? { ...ctx, aliasSlots: assigned.aliasToSlot }
+    : ctx;
   const out: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
     if (raw === undefined) continue;
     if (key === 'queries') {
       const queries: Record<string, unknown> = {};
       for (const [alias, entry] of Object.entries(raw as Record<string, unknown>)) {
-        queries[alias] = lower('QueryEntry', entry, ctx);
+        queries[slotFor(batchCtx, alias, 'BatchRequest.queries')] = lower('QueryEntry', entry, batchCtx);
       }
       out['queries'] = queries;
       continue;
@@ -373,27 +484,47 @@ function lowerBatchRequest(value: unknown, ctx: BridgeContext, lower: LowerFn): 
       out[key] = raw === null ? null : lower(unitEnum, raw, ctx);
       continue;
     }
-    if (key === 'interner_epochs') {
-      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-        shapeError('BatchRequest interner_epochs must be an object of u64 epochs');
+    if (key === 'scopes') {
+      // Member 13: the repo scope table, `[repo, Inc]` pairs with a strict
+      // 16-byte BIN incarnation (`batch_request.rs` ScopeWire).
+      if (raw === undefined || raw === null) continue;
+      if (!Array.isArray(raw)) shapeError('BatchRequest scopes must be an array of [repo, Inc] pairs');
+      const lowered: [string, Uint8Array][] = [];
+      const seen: Set<string> = new Set();
+      for (const entry of raw) {
+        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string'
+          || !(entry[1] instanceof Uint8Array) || entry[1].length !== 16) {
+          shapeError('BatchRequest scope entry must be [repo: string, Inc: 16-byte Uint8Array]');
+        }
+        if (seen.has(entry[0])) shapeError(`BatchRequest scopes has duplicate repo "${entry[0]}"`);
+        seen.add(entry[0]);
+        lowered.push([entry[0], entry[1]]);
       }
-      const epochs: Record<string, unknown> = {};
-      for (const [repo, epoch] of Object.entries(raw as Record<string, unknown>)) {
-        epochs[repo] = checkTerminal('u64', epoch, `BatchRequest.interner_epochs.${repo}`);
-      }
-      out['interner_epochs'] = epochs;
+      out['scopes'] = lowered;
       continue;
     }
     if (key === 'return_only') {
-      out['return_only'] = raw === null ? null : checkTerminal('string-array', raw, 'BatchRequest.return_only');
-      continue;
-    }
-    if (key === 'name') {
-      out['name'] = raw === null ? null : checkTerminal('string', raw, 'BatchRequest.name');
+      if (raw === null || raw === undefined) continue;
+      if (!Array.isArray(raw)) shapeError('BatchRequest return_only requires an array of aliases');
+      out['return_only'] = raw.map((alias) => slotFor(batchCtx, alias, 'BatchRequest.return_only'));
       continue;
     }
     if (key === 'transactional' || key === 'return_all') {
       out[key] = checkTerminal('bool', raw, `BatchRequest.${key}`);
+    }
+  }
+  // FK1-D §B.6 (task #2333): attach the scope table AUTOMATICALLY from the
+  // dictionary scope(s) when the caller did not supply one — always the
+  // exact server-issued `[repo, Inc]`, never a placeholder. An explicit
+  // override stays available (the branch above). §A member 13: the table
+  // attaches at the OUTERMOST batch only — a nested body inherits and emits
+  // nothing — and a multi-repo context contributes ALL its pairs in scope
+  // order (the Rust encoder serializes the Vec in client order).
+  if (out['scopes'] === undefined && !ctx.nestedBatch && ctx.dictionary !== undefined) {
+    if (ctx.dictionaries !== undefined && ctx.dictionaries.size > 0) {
+      out['scopes'] = [...ctx.dictionaries].map(([repo, scope]) => [repo, scope.incarnation()]);
+    } else {
+      out['scopes'] = [[ctx.dictionary.repo(), ctx.dictionary.incarnation()]];
     }
   }
   return out;
@@ -415,40 +546,302 @@ function lowerQueryEntry(value: unknown, ctx: BridgeContext, lower: LowerFn): Re
     // instead of a second, possibly different, interpretation.
     return { ...value };
   }
-  const out: Record<string, unknown> = {};
   const opMembers: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
-    if (BATCH_METADATA_KEYS.has(key)) {
-      if (raw === undefined) continue;
-      out[key] = key === 'when'
-        ? (raw === null ? null : lower('Filter', raw, ctx))
-        : raw;
+    if (BATCH_METADATA_KEYS.has(key)) continue;
+    opMembers[key] = raw;
+  }
+  const entryCtx = withRepository(ctx, repositoryOfOpMembers(opMembers));
+  const out: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (!BATCH_METADATA_KEYS.has(key)) continue;
+    if (raw === undefined) continue;
+    if (key === 'after' && Array.isArray(raw)) {
+      out[key] = raw.map((alias) => slotFor(entryCtx, alias, 'QueryEntry.after'));
       continue;
     }
-    opMembers[key] = raw;
+    out[key] = key === 'when'
+      ? (raw === null ? null : lower('Filter', raw, entryCtx))
+      : raw;
   }
   return { ...out, op: lower('BatchOp', opMembers, ctx) };
 }
 
-/** `SubscriptionSource`: the table ref, the optional filter, the event mask. */
+/**
+ * `SubscriptionSource` is ADAPTER-OWNED (a CUSTOM serde impl — source.rs
+ * 74-120), so it must NOT lower through `SLICE_STRUCTS`. Its named form is
+ * the C4m adapter's (`c4m/subscribe/subscription-source.ts`): the member
+ * order `0=table, 2=events, 4=filter`, with the optional filter emitted ONLY
+ * when present (the None hole is never a member).
+ */
 function lowerSubscriptionSource(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
-  const table = structTable('SubscriptionSource');
-  if (table === undefined) shapeError('SubscriptionSource has no generated struct table');
   if (!isPlainRecord(value)) shapeError('SubscriptionSource requires an object');
+  for (const key of Object.keys(value)) {
+    if (key !== 'table' && key !== 'events' && key !== 'filter') {
+      shapeError(`SubscriptionSource has undeclared member "${key}"`);
+    }
+  }
+  if (value['table'] === undefined) shapeError('SubscriptionSource requires "table"');
+  if (value['events'] === undefined) shapeError('SubscriptionSource requires "events"');
+  const table = lowerTableRef(value['table'], 'SubscriptionSource.table');
+  const sourceCtx = withRepository(ctx, table.repo);
+  const out: Record<string, unknown> = {
+    table,
+    events: lower('EventMask', value['events'], sourceCtx),
+  };
+  if (value['filter'] !== null && value['filter'] !== undefined) {
+    out['filter'] = lower('Filter', value['filter'], sourceCtx);
+  }
+  return out;
+}
+
+/**
+ * `InsertOp` (FK1-D §8, task #2333): the builder's `values` row maps lower
+ * to id-keyed msgpack rows — the wire member `records_idmsgpack`
+ * (`Vec<ByteBuf>`, member id 2), one BIN per row. Every map key becomes the
+ * canonical `K(F)` field-key BIN (smallest 1/2/4/8-byte little-endian form
+ * of the FieldId) through the dictionary scope; values are literal `DVal`
+ * scalars/arrays/maps, and executable `$`-operands ride the operand
+ * extension (ext type 1 over the numeric `FilterValue` frame), exactly as
+ * the shared Rust encoder/vectors pin. Legacy `FieldMap`/interner-ops
+ * bootstrap paths are replaced: a lowering miss touches via op 61 through
+ * the scope ONCE, retries ONCE, then fails closed with a
+ * `DictionaryFieldError` naming the spelling — zero data frames on failure.
+ */
+function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  const table = structTable('InsertOp');
+  if (table === undefined) throw new BridgeUnsupportedError('InsertOp has no generated struct table');
+  if (!isPlainRecord(value)) shapeError('InsertOp requires an object');
+  // §B.6: the row spellings lower through the scope of the repo the op's
+  // OWN table reference addresses (`[repo, table]` pair, bare = "main") —
+  // the per-repo map of a multi-repo batch first, then the single scope
+  // when it matches; failing that, the existing fail-closed refusal.
+  const target = 'insert_into' in value
+    ? lowerTableRef(value['insert_into'], 'InsertOp.insert_into').repo
+    : 'main';
+  const rowCtx = withRepository(ctx, target);
+  const rowDictionary = dictionaryFor(rowCtx, target);
   const out: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
     if (raw === undefined) continue;
-    if (key === 'table') {
-      out['table'] = lowerTableRef(raw, 'SubscriptionSource.table');
+    if (key === 'insert_into') {
+      out['insert_into'] = lowerTableRef(raw, 'InsertOp.insert_into');
+      continue;
+    }
+    if (key === 'values') {
+      if (!Array.isArray(raw)) shapeError('InsertOp values requires an array of rows');
+      const dictionary = rowDictionary;
+      if (dictionary === undefined) {
+        shapeError('InsertOp values requires a dictionary scope: field names are lowered to FieldIds, never a placeholder');
+      }
+      out['records_idmsgpack'] = raw.map((row) => lowerInsertRowWithTouch(row, dictionary as BridgeDictionary, lower, rowCtx));
       continue;
     }
     const field = table.fields.find((candidate) => candidate.wire === key);
-    if (field === undefined) shapeError(`SubscriptionSource has undeclared member "${key}"`);
+    if (field === undefined) shapeError(`InsertOp has undeclared member "${key}"`);
     if (raw === null && field.option) {
       out[key] = null;
       continue;
     }
-    out[key] = lowerField(field, raw, ctx, lower, 'SubscriptionSource');
+    out[key] = lowerField(field, raw, rowCtx, lower, 'InsertOp');
+  }
+  return out;
+}
+
+// ── id-keyed insert-row encoding (the Rust DValRef contract) ────────────────
+
+/** The five keys that make a map an EXECUTABLE operand (`operand.rs`). */
+const ROW_EXECUTABLE_KEYS: readonly string[] = ['$fn', '$param', '$query', '$cond', '$expr'];
+/** The six reserved keys (`operand.rs` `RESERVED_KEYS`). */
+const ROW_RESERVED_KEYS: readonly string[] = ['$ref', ...ROW_EXECUTABLE_KEYS];
+
+/** True when a map inside a row is an executable operand (the `$ref`-only
+ * map stays data — `executable_map` decides, mirror of lower-value.ts). */
+function isRowOperandMap(record: Record<string, unknown>): boolean {
+  const keys = Object.keys(record);
+  const reserved = keys.filter((key) => ROW_RESERVED_KEYS.includes(key));
+  const executable = keys.filter((key) => ROW_EXECUTABLE_KEYS.includes(key));
+  return reserved.length > 0 && !(keys.includes('$ref') && executable.length === 0);
+}
+
+/** Encode one operand map as the ext-type-1 payload (numeric FilterValue). */
+function rowOperandExt(record: Record<string, unknown>, lower: LowerFn, ctx: BridgeContext): OperandExt {
+  const executable = Object.keys(record).filter((key) => ROW_EXECUTABLE_KEYS.includes(key));
+  if (executable.length !== 1) {
+    shapeError(`a reserved operand map must carry exactly one of ${ROW_EXECUTABLE_KEYS.join(', ')} (got ${executable.length})`);
+  }
+  const operand = lower('FilterValue', record, ctx);
+  const frameWriter = new WireWriter();
+  sliceCodec().write(frameWriter, 'FilterValue', operand, SLICE_DEPTH_BUDGET);
+  return new OperandExt(frameWriter.finish());
+}
+
+/** Write one literal `DVal` value; data map keys are lowered to `K(F)` BINs,
+ * an executable operand map becomes the ext-type-1 extension. */
+function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDictionary, lower: LowerFn, ctx: BridgeContext): void {
+  if (value === null || value === undefined) {
+    writer.writeNil();
+    return;
+  }
+  if (typeof value === 'boolean') {
+    writer.writeBool(value);
+    return;
+  }
+  if (typeof value === 'number' || typeof value === 'bigint') {
+    writeDValNumber(writer, value);
+    return;
+  }
+  if (typeof value === 'object' && value !== null && 'f64' in (value as Record<string, unknown>)) {
+    writer.writeF64((value as { f64: number }).f64);
+    return;
+  }
+  if (value instanceof Uint8Array) {
+    writer.writeBin(value);
+    return;
+  }
+  if (typeof value === 'string') {
+    writer.writeStr(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    writer.writeArrayHeader(value.length);
+    for (const item of value) writeRowValue(writer, item, dictionary, lower, ctx);
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  if (isRowOperandMap(record)) {
+    writer.writeExt(1, rowOperandExt(record, lower, ctx).data);
+    return;
+  }
+  // A data map: lower every key through the dictionary; an unresolved
+  // spelling fails closed BEFORE any byte is written.
+  const entries: [bigint, unknown][] = [];
+  for (const [key, child] of Object.entries(record)) {
+    const id = dictionary.field(key);
+    if (id === undefined) {
+      throw new DictionaryFieldError(key);
+    }
+    entries.push([id, child === undefined ? null : child]);
+  }
+  writer.writeMapHeader(entries.length);
+  for (const [id, child] of entries) {
+    writer.writeBin(fieldIdToKey(id));
+    writeRowValue(writer, child, dictionary, lower, ctx);
+  }
+}
+
+/** Encode one row into its id-keyed msgpack BIN (`records_idmsgpack` item). */
+function encodeInsertRow(row: unknown, dictionary: BridgeDictionary, lower: LowerFn, ctx: BridgeContext): Uint8Array {
+  const writer = new WireWriter();
+  writeRowValue(writer, row === undefined ? null : row, dictionary, lower, ctx);
+  return writer.finish();
+}
+
+/** Collect the data-map key spellings of one row (skipping operand subtrees,
+ * whose names are function/parameter names, not dictionary spellings). */
+function collectRowSpellings(value: unknown, out: string[]): void {
+  if (value === null || value === undefined || !Array.isArray(value) && (typeof value !== 'object' || value instanceof Uint8Array)) {
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectRowSpellings(item, out);
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  if (isRowOperandMap(record)) return;
+  if ('f64' in record) return; // the boxed float form carries no spellings
+  for (const [key, child] of Object.entries(record)) {
+    if (!ROW_RESERVED_KEYS.includes(key)) out.push(key);
+    collectRowSpellings(child, out);
+  }
+}
+
+/**
+ * Lower one row with the FK1-D §2 fail-closed rule: encode; on a
+ * `DictionaryFieldError` collect the row's missing spellings, apply ONE
+ * op-61 touch through the scope, retry the encoding ONCE; a second miss (or
+ * a touch-less scope) raises `DictionaryFieldError` naming the spelling.
+ */
+function lowerInsertRowWithTouch(row: unknown, dictionary: BridgeDictionary, lower: LowerFn, ctx: BridgeContext): Uint8Array {
+  try {
+    return encodeInsertRow(row, dictionary, lower, ctx);
+  } catch (error) {
+    if (!(error instanceof DictionaryFieldError)) throw error;
+    const spellings: string[] = [];
+    collectRowSpellings(row, spellings);
+    const seen = new Set<string>();
+    const candidates = spellings.filter((name) => {
+      if (seen.has(name)) return false;
+      seen.add(name);
+      return dictionary.field(name) === undefined;
+    });
+    if (!candidates.includes(error.field) && dictionary.field(error.field) === undefined) {
+      candidates.push(error.field);
+    }
+    dictionary.touch(candidates);
+    // Exactly one retry; a second miss fails closed.
+    return encodeInsertRow(row, dictionary, lower, ctx);
+  }
+}
+
+/**
+ * `CreateIndexOp` (numeric wire: `fields` / `include` are `Vec<IdPath>` —
+ * arrays of numeric FieldIds, `create_index_op_tests.rs`): the builder's
+ * field-name paths lower through the dictionary scope under the SAME
+ * fail-closed contract as the INSERT rows (FK1-D §2): encode; on a
+ * `DictionaryFieldError` apply ONE op-61 touch of the path's missing
+ * spellings through the scope, retry ONCE; a second miss fails closed
+ * naming the spelling.
+ */
+function lowerFieldIdPath(path: unknown, dictionary: BridgeDictionary, what: string): bigint[] {
+  if (!Array.isArray(path) || path.length === 0 || path.some((name) => typeof name !== 'string')) {
+    shapeError(`${what}: a field path must be a nonempty array of field-name strings`);
+  }
+  const names = path as string[];
+  const lowerOnce = (): bigint[] => names.map((name) => {
+    const id = dictionary.field(name);
+    if (id === undefined) throw new DictionaryFieldError(name);
+    return id;
+  });
+  try {
+    return lowerOnce();
+  } catch (error) {
+    if (!(error instanceof DictionaryFieldError)) throw error;
+    const missing = names.filter((name) => dictionary.field(name) === undefined);
+    dictionary.touch(missing);
+    return lowerOnce();
+  }
+}
+
+/** `CreateIndexOp`: names through the dictionary scope, every other member
+ * by its declared table type. The generated table declares `table` and
+ * `repo` as STRING members (no TableRef), so the path spellings lower
+ * through the scope of `repo` (absent = the `main` default, §B.6). */
+function lowerCreateIndexOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  const table = structTable('CreateIndexOp');
+  if (table === undefined) throw new BridgeUnsupportedError('CreateIndexOp has no generated struct table');
+  if (!isPlainRecord(value)) shapeError('CreateIndexOp requires an object');
+  const indexRepo = typeof value['repo'] === 'string' ? value['repo'] : 'main';
+  const opCtx = withRepository(ctx, indexRepo);
+  const dictionary = dictionaryFor(opCtx, indexRepo);
+  if (dictionary === undefined) {
+    shapeError('CreateIndexOp requires a dictionary scope: field paths are lowered to numeric FieldIds, never a placeholder');
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (raw === undefined) continue;
+    if (key === 'fields' || key === 'include') {
+      if (!Array.isArray(raw)) shapeError(`CreateIndexOp ${key} requires an array of field paths`);
+      out[key] = raw.map((path) => lowerFieldIdPath(path, dictionary as BridgeDictionary, `CreateIndexOp.${key}`));
+      continue;
+    }
+    const field = table.fields.find((candidate) => candidate.wire === key);
+    if (field === undefined) shapeError(`CreateIndexOp has undeclared member "${key}"`);
+    if (raw === null && field.option) {
+      out[key] = null;
+      continue;
+    }
+    out[key] = lowerField(field, raw, opCtx, lower, 'CreateIndexOp');
   }
   return out;
 }
@@ -463,5 +856,7 @@ export const BATCH_HANDLERS: Readonly<Record<string, TypeLowerer>> = Object.free
   SubscribeOp: (value, ctx, lower) => lowerSubscribeOp(value, ctx, lower),
   DeliverMode: (value, ctx, lower) => lowerDeliverMode(value, ctx, lower),
   SubscriptionSource: (value, ctx, lower) => lowerSubscriptionSource(value, ctx, lower),
+  InsertOp: (value, ctx, lower) => lowerInsertOp(value, ctx, lower),
+  CreateIndexOp: (value, ctx, lower) => lowerCreateIndexOp(value, ctx, lower),
   TableRef: (value) => lowerTableRef(value, 'TableRef'),
 });

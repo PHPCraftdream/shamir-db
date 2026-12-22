@@ -1,5 +1,5 @@
 import { UnsupportedRootVariantError, WireStrictError } from '../primitives/errors.js';
-import { StrictReader, readExternalEnum, MAX_SKIP_DEPTH, type ExternalEnumVariant } from '../primitives/reader.js';
+import { StrictReader, readExternalEnum, MAX_SKIP_DEPTH, type ExternalEnumVariant, type WireValue } from '../primitives/reader.js';
 import { writeScalar, type ScalarType } from '../primitives/scalars.js';
 import { WireWriter } from '../primitives/writer.js';
 import type { RootPayloadEncoders, RootPayloadReaders } from './payload.js';
@@ -35,6 +35,12 @@ export type TerminalFieldType =
   | 'string'
   | 'bytes'
   | 'string-array'
+  // Round numeric-fkts20: the numeric `IdPath` member form (`read/core/
+  // field_path.rs`) — a NONEMPTY array of NONZERO unsigned `u64` field ids;
+  // also the element form of the exact `Vec<IdPath>` member (`CreateIndexOp`
+  // fields/include, `vec: true`). The strictness (nonempty, nonzero) lives
+  // HERE in the shared terminal reader, not in the generated table tag.
+  | 'u64-array'
   // Round C4d: the fixed-length BYTE array member (`[u8; N]`, pinned `len`):
   // a msgpack ARRAY of N unsigned 0..255 integers, NOT a bin frame (the
   // `SchemaMigrationPredecessor` checksum goldens,
@@ -45,7 +51,13 @@ export type TerminalFieldType =
   // record_id_string` / `::option` / `id_as_base58_string`, `scalars/
   // record_id_string.rs`): a msgpack STRING of the canonical base58btc text
   // of the 16 raw id bytes — the named-form TS value is the string itself.
-  | 'record-id-base58';
+  | 'record-id-base58'
+  // Round numeric-fkts16d (task #2353): the fixed 16-byte dictionary-instance
+  // token (`Inc`, the interner op members). The wire form is a FIXED MessagePack
+  // BIN16 — the exact `0xc4 0x10` header + 16 bytes — NOT the wider bin widths
+  // and NOT the `byte-array` integer form. Pinned by batch_op_tests.rs 831–851
+  // (op 60 member 2 and op 61 member 2 both carry `c4 10` + 16 zero bytes).
+  | 'bin16';
 
 export interface RootStructField {
   readonly index: number;
@@ -315,6 +327,25 @@ export function readTerminalValue(reader: StrictReader, field: RootStructField):
     }
     return items;
   }
+  if (field.type === 'u64-array') {
+    // Round numeric-fkts20: the `IdPath` grammar (field_path.rs): a NONEMPTY
+    // array of NONZERO unsigned field ids. A string/bytes element is refused
+    // by `readU64` (the `decode` class), an empty array and a zero segment by
+    // the exact checks below.
+    const count = reader.readArrayHeader();
+    if (count === 0) {
+      throw new WireStrictError('decode', `field "${field.wire}": field path must not be empty`);
+    }
+    const items: Array<number | bigint> = [];
+    for (let i = 0; i < count; i += 1) {
+      const segment = reader.readU64();
+      if (segment === 0n) {
+        throw new WireStrictError('decode', `field "${field.wire}": field id must be nonzero`);
+      }
+      items.push(normalizeInt(segment));
+    }
+    return items;
+  }
   if (field.type === 'u64-string') {
     // Round grammar: the pinned `Vec<(u64, String)>` tuple-pair element
     // (`converted/batch_side/small_ops/interner_delta_tests.rs` ONE_ENTRY
@@ -351,6 +382,21 @@ export function readTerminalValue(reader: StrictReader, field: RootStructField):
       out[i] = Number(byte);
     }
     return out;
+  }
+  if (field.type === 'bin16') {
+    // Round numeric-fkts16d: the fixed BIN16 header `0xc4 0x10` + exactly 16
+    // bytes; a wider bin marker (bin16/bin32 header) or a wrong payload length
+    // is the Rust decoder's `custom` error — the `decode` class (the module
+    // doc of interner_ops.rs refuses noncanonical widths).
+    const marker = reader.peekByte();
+    if (marker !== 0xc4) {
+      throw new WireStrictError('decode', `field "${field.wire}" requires the fixed bin16 header 0xc4 0x10, got marker ${marker === undefined ? 'end of input' : '0x' + marker.toString(16)}`);
+    }
+    const raw = reader.readBin();
+    if (raw.length !== 16) {
+      throw new WireStrictError('decode', `field "${field.wire}" must carry exactly 16 bytes, got ${raw.length}`);
+    }
+    return raw;
   }
   if (field.type === 'record-id-base58') {
     // Round C4f: a strict msgpack STRING of the canonical base58 text (see
@@ -418,6 +464,24 @@ export function writeTerminalValue(writer: WireWriter, field: RootStructField, r
       }
       return;
     }
+    case 'u64-array': {
+      // Round numeric-fkts20: the write half of the `IdPath` grammar
+      // (field_path.rs) — a NONEMPTY array of NONZERO unsigned field ids.
+      if (!Array.isArray(raw) || raw.length === 0) {
+        throw new TypeError(`struct field "${field.wire}" requires a nonempty array of unsigned field ids`);
+      }
+      writer.writeArrayHeader(raw.length);
+      for (const item of raw) {
+        if (typeof item !== 'number' && typeof item !== 'bigint') {
+          throw new TypeError(`struct field "${field.wire}" requires unsigned field-id integers`);
+        }
+        if (item <= 0) {
+          throw new WireStrictError('decode', `struct field "${field.wire}": field id must be nonzero`);
+        }
+        writeScalar(writer, 'u64', item);
+      }
+      return;
+    }
     case 'u64-string': {
       // Round grammar: the pinned `Vec<(u64, String)>` tuple-pair element —
       // exactly one `[bigint-or-number, string]` pair per entry (oracle
@@ -450,6 +514,19 @@ export function writeTerminalValue(writer: WireWriter, field: RootStructField, r
       for (const byte of raw) {
         writer.writeUnsigned(byte);
       }
+      return;
+    }
+    case 'bin16': {
+      // Round numeric-fkts16d: the canonical write is the fixed BIN16 form —
+      // `writer.writeBin` of exactly 16 bytes emits `0xc4 0x10` + payload —
+      // and the length is enforced before any bytes are written.
+      if (!(raw instanceof Uint8Array)) {
+        throw new TypeError(`struct field "${field.wire}" requires a Uint8Array`);
+      }
+      if (raw.length !== 16) {
+        throw new TypeError(`struct field "${field.wire}" requires exactly 16 bytes`);
+      }
+      writer.writeBin(raw);
       return;
     }
     case 'record-id-base58': {
@@ -589,4 +666,70 @@ export function encodeRootValue(
   delete payload[tag];
   encodePayload(writer, payload);
   return writer.finish();
+}
+
+/** Rust `validate_select_items` (`read/core/select.rs` 421-443): `All`
+ * must stand alone and every other item's alias must equal its ordinal. */
+export function validateSelectValue(value: Record<string, unknown>): void {
+  const items = value['items'];
+  if (!Array.isArray(items)) throw new WireStrictError('decode', 'Select items must be an array');
+  if (items.some((item) => item === 'all')) {
+    if (items.length !== 1) {
+      throw new WireStrictError('decode', 'Select All cannot be combined with other select items');
+    }
+    return;
+  }
+  for (let ordinal = 0; ordinal < items.length; ordinal += 1) {
+    const item = items[ordinal];
+    const alias = typeof item === 'object' && item !== null ? (item as Record<string, unknown>)['alias'] : undefined;
+    const matches = typeof alias === 'bigint'
+      ? alias === BigInt(ordinal)
+      : typeof alias === 'number' && Number.isInteger(alias) && alias === ordinal;
+    if (!matches) {
+      throw new WireStrictError('decode', 'Select item alias must equal its declaration-order ordinal');
+    }
+  }
+}
+
+/** The `DVal(Call)` extension checks of `QueryResultValue::decode` (`read/core/
+ * results/query_result.rs` 205-215): ext tag 1 (executable) is refused and
+ * ext tag 2 must be the canonical `(u64, FieldId)` tuple. The raw map/key
+ * shapes keep the `RawQueryResultValueVisitor` rules. */
+export function validateQueryResultValueTree(value: WireValue): void {
+  if (Array.isArray(value)) {
+    for (const item of value) validateQueryResultValueTree(item as WireValue);
+    return;
+  }
+  if (typeof value !== 'object' || value === null || value instanceof Uint8Array) return;
+  const record = value as unknown as Record<string, unknown>;
+  if ('extType' in record) {
+    const extType = record['extType'] as number;
+    if (extType === 1) {
+      throw new WireStrictError('decode', 'QueryResult value: executable DVal is not valid in a row result value');
+    }
+    if (extType !== 2) {
+      throw new WireStrictError('decode', `QueryResult value: unexpected DVal extension tag ${extType}`);
+    }
+    const data = record['data'] as Uint8Array;
+    const inner = new StrictReader(data);
+    if (inner.readArrayHeader() !== 2) {
+      throw new WireStrictError('decode', 'QueryResult value: reflective key payload must be a [scope, field] pair');
+    }
+    const scope = inner.readU64();
+    const field = inner.readU64();
+    inner.finish();
+    if (field === 0n) throw new WireStrictError('decode', 'QueryResult value: reflective key field id must be nonzero');
+    const canonical = new WireWriter();
+    canonical.writeArrayHeader(2);
+    canonical.writeUnsigned(scope);
+    canonical.writeUnsigned(field);
+    const bytes = canonical.finish();
+    if (bytes.length !== data.length || bytes.some((byte, i) => byte !== data[i])) {
+      throw new WireStrictError('decode', 'QueryResult value: reflective key payload is not canonically encoded');
+    }
+    return;
+  }
+  if (Array.isArray(record['entries'])) {
+    for (const entry of record['entries'] as { value: WireValue }[]) validateQueryResultValueTree(entry.value);
+  }
 }

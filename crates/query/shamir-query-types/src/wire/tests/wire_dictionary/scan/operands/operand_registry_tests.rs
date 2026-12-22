@@ -144,12 +144,18 @@ fn subscription_record_members_stay_literal_outside_the_operand_registry() {
             "subscription owner {owner} must have no operand-registry row"
         );
     }
-    // The literal value slots stay classified where they exist today: the
-    // grant path itself (`QueryResult.value`) keeps its Literal row, and no
-    // grant-union member ever becomes an operand slot.
-    assert_eq!(
-        operand_registry().get("QueryResult.value"),
-        Some(&SlotClass::Literal),
-        "the grant slot itself stays a Literal classification"
+    // The grant path itself (`QueryResult.value`) is a typed
+    // `Option<QueryResultValue>` now, not a dynamic operand slot: neither the
+    // derived edge set nor the registry may classify anything under
+    // `QueryResult.`, and no grant-union member ever becomes an operand slot.
+    assert!(
+        !derived.iter().any(|edge| edge.starts_with("QueryResult.")),
+        "the typed grant slot must stay outside the dynamic operand grammar, got {derived:?}"
+    );
+    assert!(
+        !operand_registry()
+            .keys()
+            .any(|edge| edge.starts_with("QueryResult.")),
+        "the grant slot itself must have no operand-registry row"
     );
 }

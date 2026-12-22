@@ -1,4 +1,4 @@
-//! Per-command dispatch (design §§4.1, §5): the §3.3 token-subset policy,
+//! Per-command dispatch (design §§4.1, §5): the auth-kind gate,
 //! session gating, and the outcome of each parsed command (connect, ping,
 //! local profile commands, catalogue commands). No argv handling here.
 
@@ -7,10 +7,10 @@ use std::io::Write;
 use serde_json::{json, Value as Json};
 
 use super::grammar::{
-    command_id, ActivityCli, AuthKind, BackupCli, Command, DbCommand, DiagCli, ExportCli,
-    FunctionCommand, GroupCommand, ImportCli, IndexCommand, Mode, OnlineExportCli, Outcome,
-    ProfileCommand, RepoCommand, RightsCommand, ScheduleCli, SchemaMigrationCli, ShellArgs,
-    TableCommand, UserCommand,
+    command_id, ActivityCli, BackupCli, Command, DbCommand, DiagCli, ExportCli, FunctionCommand,
+    GroupCommand, ImportCli, IndexCommand, Mode, OnlineExportCli, Outcome, ProfileCommand,
+    RepoCommand, RightsCommand, ScheduleCli, SchemaMigrationCli, ShellArgs, TableCommand,
+    UserCommand,
 };
 use super::session::{
     check_secret_conflict, establish_profile, guarded, with_session, Ctx, Session,
@@ -27,62 +27,6 @@ use crate::shell::output::{self, ShellError};
 /// rights mutations (stderr only; never argv-derived).
 const CONFIRM_PROMPT: &str = "type yes to confirm: ";
 
-/// Closed §3.3 policy. Connect is lifecycle, not a remote data command.
-fn allowed_with_token(command: &Command) -> bool {
-    match command {
-        Command::Connect { .. }
-        | Command::Ping
-        | Command::Db {
-            action: DbCommand::List,
-        }
-        | Command::Repo {
-            action: RepoCommand::List,
-        }
-        | Command::Table {
-            action:
-                TableCommand::List { .. } | TableCommand::Describe { .. } | TableCommand::Schema { .. },
-        }
-        | Command::Index {
-            action: IndexCommand::List { .. },
-        }
-        | Command::Function {
-            action: FunctionCommand::List { .. },
-        }
-        // §3.3: only the two narrow data views are in the read-only token
-        // subset; `status`, `data get`, `replication subscriptions` and
-        // `version show` are refused before any connect or request.
-        | Command::Data {
-            action: DataCommand::Count { .. } | DataCommand::Head { .. },
-        } => true,
-        Command::Profile { .. }
-        | Command::Repo {
-            action: RepoCommand::Describe { .. },
-        }
-        | Command::Status
-        | Command::Version { .. }
-        | Command::Replication { .. }
-        | Command::Data {
-            action: DataCommand::Get { .. },
-        }
-        // §3.3: the rights commands are SCRAM only.
-        | Command::User { .. }
-        | Command::Group { .. }
-        | Command::Rights { .. }
-        // §3.3: the rights mutations are SCRAM only.
-        | Command::Chmod { .. }
-        | Command::Chown { .. }
-        | Command::Chgrp { .. }
-        // §3.3: the activity commands are SCRAM only.
-        | Command::Activity { .. }
-        // §3.3: the maintenance commands are SCRAM only.
-        | Command::Backup { .. }
-        | Command::SchemaMigration { .. }
-        | Command::Export { .. }
-        | Command::Import { .. }
-        | Command::Diag { .. } => false,
-    }
-}
-
 /// Dispatches one parsed command; batch callers pass a fresh `None` session.
 pub(super) fn dispatch(
     shell: &ShellArgs,
@@ -94,13 +38,6 @@ pub(super) fn dispatch(
 ) -> Outcome {
     let id = command_id(&command);
     let auth = session.as_ref().map_or(shell.auth, |state| state.auth);
-    let token = session
-        .as_ref()
-        .and_then(|state| state.live.as_ref())
-        .map_or(auth == AuthKind::Token, |(_, client)| client.is_token());
-    if token && !allowed_with_token(&command) {
-        return (id, None, Err(ShellError::TokenRequestDenied));
-    }
     if let (false, None, Err(err)) = (
         matches!(command, Command::Connect { .. }),
         session.as_ref(),
@@ -117,24 +54,18 @@ pub(super) fn dispatch(
                 live: None,
                 job_database: None,
             });
-            let outcome = establish_profile(
-                shell,
-                mode,
-                (auth, name.as_deref()),
-                runtime,
-                false,
-                true,
-                ctx,
-            )
-            .map(|(profile, client)| {
-                *session = Some(Session {
-                    auth,
-                    live: Some((profile, client)),
-                    job_database: None,
-                });
-                note(shell.verbose, "connected");
-                json!({ "connected": true })
-            });
+            let outcome =
+                establish_profile(shell, mode, (auth, name.as_deref()), runtime, false, ctx).map(
+                    |(profile, client)| {
+                        *session = Some(Session {
+                            auth,
+                            live: Some((profile, client)),
+                            job_database: None,
+                        });
+                        note(shell.verbose, "connected");
+                        json!({ "connected": true })
+                    },
+                );
             return (id, None, outcome);
         }
         Command::Ping => {
@@ -246,11 +177,13 @@ pub(super) fn dispatch(
                         repo,
                         table,
                         key,
+                        scope,
                     } => StateCommand::Get {
                         db: database,
                         repo,
                         table,
                         key,
+                        scope,
                     },
                 },
             )
@@ -468,7 +401,7 @@ pub(super) fn dispatch(
 }
 
 /// State and narrow-data commands (design §§4.2, §4.4), delegated to the
-/// state worker (`shell/commands/state.rs`). The §3.3 token gate has already
+/// state worker (`shell/commands/state.rs`). The auth-kind gate has already
 /// run above; the worker's `validate` (the Base58 KEY check) runs HERE,
 /// before any dial or secret read. Only `replication subscriptions` carries
 /// the profile routing-database floor; `data *` name their database
@@ -496,7 +429,7 @@ fn state_outcome(
 }
 
 /// Rights commands (design §4.3), delegated to the access worker
-/// (`shell/commands/access.rs`). The §3.3 token gate has already run above;
+/// (`shell/commands/access.rs`). The auth-kind gate has already run above;
 /// the worker's `validate` (the selector parse, MODE and principal-token
 /// checks) runs HERE, before any dial or secret read. For the three rights
 /// mutations, the `--yes` answer in `yes` is confirmed HERE as well, so an
@@ -532,7 +465,7 @@ fn access_outcome(
 }
 
 /// Activity commands (design §4.5), delegated to the activity worker
-/// (`shell/commands/activity.rs`). The §3.3 token gate has already run
+/// (`shell/commands/activity.rs`). The auth-kind gate has already run
 /// above; the activity commands are SCRAM only. The worker's `validate`
 /// (the `--limit` and request-id checks) runs HERE, before any dial, and so
 /// does the `activity cancel` confirmation: a batch-mode refusal without

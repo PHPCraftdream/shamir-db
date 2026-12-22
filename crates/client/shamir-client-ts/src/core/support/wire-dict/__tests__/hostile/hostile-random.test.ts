@@ -110,4 +110,5 @@ describe('hostile: canonical accept-vector round trips', () => {
     }
     expect(failures, `${accepts.length} accept round trips`).toEqual([]);
   });
+
 });

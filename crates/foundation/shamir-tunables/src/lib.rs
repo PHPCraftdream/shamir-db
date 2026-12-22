@@ -177,11 +177,26 @@ pub mod instance_defaults {
     pub const VECTOR_COMPACTION_MIN_LIVE: usize = 1000;
 
     /// Maximum number of distinct names admitted by each repository interner.
-    pub const INTERNER_MAX_NAMES: u64 = 1_048_576;
+    /// The interner clamps any configured value to a hard ceiling of 1,000,000.
+    pub const INTERNER_MAX_NAMES: u64 = 1_000_000;
     /// Maximum cumulative UTF-8 bytes admitted by each repository interner.
+    /// The interner clamps any configured value to a hard ceiling of 64 MiB.
     pub const INTERNER_MAX_NAME_BYTES: u64 = 64 * 1024 * 1024;
     pub const INTERNER_MAX_NAMES_ENV: &str = "SHAMIR_INTERNER_MAX_NAMES";
     pub const INTERNER_MAX_NAME_BYTES_ENV: &str = "SHAMIR_INTERNER_MAX_NAME_BYTES";
+
+    /// Process-wide dictionary budget in distinct names across all repository
+    /// interners. Both process limits must admit a new name admission;
+    /// exceeding either refuses registration with `interner_quota_exceeded`.
+    pub const INTERNER_PROCESS_MAX_NAMES: u64 = 4_000_000;
+    /// Process-wide dictionary budget in admitted LOGICAL UTF-8 name bytes —
+    /// the same unit as the per-repository `INTERNER_MAX_NAME_BYTES` quota.
+    /// Each admitted name charges its UTF-8 length. Both process limits must
+    /// admit a new name; exceeding either refuses registration with
+    /// `interner_quota_exceeded`.
+    pub const INTERNER_PROCESS_MAX_NAME_BYTES: u64 = 256 * 1024 * 1024;
+    pub const INTERNER_PROCESS_MAX_NAMES_ENV: &str = "SHAMIR_INTERNER_PROCESS_MAX_NAMES";
+    pub const INTERNER_PROCESS_MAX_NAME_BYTES_ENV: &str = "SHAMIR_INTERNER_PROCESS_MAX_NAME_BYTES";
 
     pub fn parse_interner_max_names(raw: Option<&str>) -> u64 {
         raw.and_then(|s| s.trim().parse::<u64>().ok())
@@ -201,6 +216,34 @@ pub mod instance_defaults {
 
     pub fn interner_max_name_bytes() -> u64 {
         parse_interner_max_name_bytes(std::env::var(INTERNER_MAX_NAME_BYTES_ENV).ok().as_deref())
+    }
+
+    pub fn parse_interner_process_max_names(raw: Option<&str>) -> u64 {
+        raw.and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(INTERNER_PROCESS_MAX_NAMES)
+    }
+
+    pub fn parse_interner_process_max_name_bytes(raw: Option<&str>) -> u64 {
+        raw.and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(INTERNER_PROCESS_MAX_NAME_BYTES)
+    }
+
+    pub fn interner_process_max_names() -> u64 {
+        parse_interner_process_max_names(
+            std::env::var(INTERNER_PROCESS_MAX_NAMES_ENV)
+                .ok()
+                .as_deref(),
+        )
+    }
+
+    pub fn interner_process_max_name_bytes() -> u64 {
+        parse_interner_process_max_name_bytes(
+            std::env::var(INTERNER_PROCESS_MAX_NAME_BYTES_ENV)
+                .ok()
+                .as_deref(),
+        )
     }
 
     /// Env var name honoured at startup for `VECTOR_SNAPSHOT_DELTA_THRESHOLD`.

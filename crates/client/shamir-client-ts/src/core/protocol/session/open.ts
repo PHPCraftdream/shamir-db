@@ -21,6 +21,7 @@ import { browserWsBinding, ipcBinding } from './binding.js';
 import type { ChannelBinding } from './binding.js';
 import { BINDING_MODE_TLS_EXPORTER } from '../scram.js';
 import { ServerIdentityChangedError } from '../../support/errors.js';
+import { DictionaryCache } from '../../support/dictionary/dictionary-cache.js';
 import type {
   SessionEndpoint,
   SessionLink,
@@ -211,7 +212,13 @@ export async function openSession(
       resumptionExpiresAtNs,
       serverQueryVersion,
       authMessage,
+      dictionaries,
     } = await runHandshake(platform, framer, username, password, link.binding, undefined, policy.trustedPin);
+    // FK1-D §4: fill the dictionary cache from the delivered snapshots. A
+    // protocol-violating snapshot (complete=false WITH entries, bad Inc)
+    // throws here and closes the framer — authorization fails.
+    const openedDictionaries = new DictionaryCache();
+    openedDictionaries.applySnapshots(dictionaries);
     const trustedPin = verifyAuthOkIdentity(platform, {
       serverPubKey,
       identitySig,
@@ -238,6 +245,7 @@ export async function openSession(
       normalizedUser: username.normalize('NFC'),
       binding: link.binding,
       trustedPin,
+      dictionaries: openedDictionaries,
     };
   } catch (e) {
     await framer.close();

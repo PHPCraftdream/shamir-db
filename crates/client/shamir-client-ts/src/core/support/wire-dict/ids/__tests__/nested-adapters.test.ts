@@ -38,11 +38,7 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     // Mirror of the generator's emission filter (`../generate-nested.ts`
     // `SLICE_ADAPTERS` loop): snapshot key order, filtered to the closed
     // C4k + C4l adapter-owned seeds plus the root-enum adapter family.
-    const isAdapterRow = (name: string): boolean =>
-      C4K_ADAPTER_ORACLE_SEEDS.has(name) ||
-      ADAPTER_ORACLE_SEEDS_C4L.has(name) ||
-      ADAPTER_ORACLE_SEEDS_C4M.has(name) ||
-      C4L_ROOT_ENUM_ADAPTER_MIRROR[name] !== undefined;
+    const isAdapterRow = (name: string): boolean => ADAPTER_ORACLE_SEEDS.has(name);
     const expectedNames = Object.keys(snapshot.types).filter(isAdapterRow);
     expect(Object.keys(SLICE_ADAPTERS)).toEqual(expectedNames);
     expect(Object.keys(C4L_ROOT_ENUM_ADAPTER_MIRROR).sort()).toEqual(['ReplRequest', 'ReplResponse']);
@@ -121,7 +117,7 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     // `FilterValue`/`Option<FilterValue>` and `Pagination.After.after_id` the
     // base58 member tag): pinned by pagination_tests.rs 65-380 and
     // select_item_tests.rs 109-617.
-    const extEnumAdapterSeeds = new Set(['Pagination', 'SelectItem']);
+    const extEnumAdapterSeeds = new Set(['Pagination', 'SelectItem', 'DdlOpState']); // round numeric-fktsgen: DdlOpState carries the adapter-owned WireFault member
     const seeded = ['StatusRepository',
       // Round C4j: the operand-bearing write ops (members `TableRef`,
       // `QueryValue`, `Filter` and `ByteBuf` resolve through the registry
@@ -133,7 +129,9 @@ describe('adapter-owned family drift (round C4c-2)', () => {
       // 92-302).
       'ConstraintsDto', 'CreateIndexOp',
       // Round C4k remainder: read/DDL adapter-mapped structs are independently seeded.
-      'ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp'];
+      'ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp',
+      // Round numeric-fktsgen: ReactiveError carries the adapter-owned WireFault member.
+      'ReactiveError'];
     for (const [name, table] of Object.entries(SLICE_STRUCTS)) {
       if (c4hiSeeded.has(name)) continue;
       for (const field of table.fields) {
@@ -208,9 +206,13 @@ describe('adapter-owned family drift (round C4c-2)', () => {
       expect(SLICE.has(seeded), seeded).toBe(true);
     }
     // Round C4hi: the committed seeds admit the six adapter-riding structs.
-    for (const seeded of ['DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']) {
+    // `SubscriptionSource` left the slice: the regenerated tables carry it
+    // as the C4m ADAPTER family row (`SLICE_ADAPTERS`), excluded from the
+    // fixed point exactly like the other adapter seeds.
+    for (const seeded of ['DeleteOp', 'CallOp', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']) {
       expect(SLICE.has(seeded), seeded).toBe(true);
     }
+    expect(Object.hasOwn(SLICE_ADAPTERS, 'SubscriptionSource'), 'SubscriptionSource adapter').toBe(true);
     expect(generateNestedTables(snapshot)).toBe(committedNested);
   });
 

@@ -281,3 +281,121 @@ fn named_with_acceptance_and_rejection_matrix() {
         assert_eq!(check(source).unwrap_err().to_string(), expected);
     }
 }
+
+#[test]
+fn default_mode_assigns_declaration_indexes() {
+    let model = check(
+        r#"#[serde(remote = "Self", tag = "op")] enum Indexed { Unit, New(u8), Named { value: u8 } }"#,
+    )
+    .unwrap();
+    assert_eq!(model.variant_ids, vec![0, 1, 2]);
+    assert!(model.reserved_ids.is_empty());
+}
+
+#[test]
+fn explicit_ids_accept_reserved_and_combine_with_existing_attributes() {
+    let model = check(
+        r#"#[serde(remote = "Self", tag = "op")] #[wire_codec(crate = "crate", explicit_ids)] #[wire_codec(reserved(13, 14, 15, 16))] enum Explicit { #[wire_codec(id = 2)] Unit, #[wire_codec(id = 40)] New(u8), #[wire_codec(id = 100)] Named { value: u8 } }"#,
+    )
+    .unwrap();
+    assert_eq!(model.crate_path, syn::parse_quote!(crate));
+    assert_eq!(model.variant_ids, vec![2, 40, 100]);
+    assert_eq!(model.reserved_ids, vec![13, 14, 15, 16]);
+
+    let named = check(
+        r#"#[wire_codec(named_with = "crate::handwritten")] #[wire_codec(explicit_ids, reserved(15, 16))] enum Named { #[wire_codec(id = 7)] Unit, #[wire_codec(id = 9)] New(u8) }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        named.named_with,
+        Some(syn::parse_quote!(crate::handwritten))
+    );
+    assert_eq!(named.variant_ids, vec![7, 9]);
+    assert_eq!(named.reserved_ids, vec![15, 16]);
+}
+
+#[test]
+fn rejects_invalid_explicit_id_configurations() {
+    let error = check(
+        r#"#[serde(remote = "Self", tag = "op")] #[wire_codec(explicit_ids)] enum Missing { #[wire_codec(id = 1)] A, B }"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        error,
+        "WireCodec rejects enum `Missing`, variant `B`, attribute/shape `missing variant id`"
+    );
+    rejects(
+        r#"#[serde(remote = "Self", tag = "op")] #[wire_codec(explicit_ids)] enum Duplicate { #[wire_codec(id = 1)] A, #[wire_codec(id = 1)] B }"#,
+        "Duplicate",
+        "B",
+        "duplicate variant id",
+    );
+    rejects(
+        r#"#[serde(remote = "Self", tag = "op")] #[wire_codec(explicit_ids, reserved(7))] enum Collision { #[wire_codec(id = 7)] V }"#,
+        "Collision",
+        "V",
+        "variant id collides with reserved id",
+    );
+    rejects(
+        r#"#[serde(remote = "Self", tag = "op")] #[wire_codec(explicit_ids, reserved(1, 2, 1))] enum DuplicateReserved { #[wire_codec(id = 3)] V }"#,
+        "DuplicateReserved",
+        "<enum>",
+        "duplicate reserved id",
+    );
+    rejects(
+        r#"#[serde(remote = "Self", tag = "op")] #[wire_codec(explicit_ids, reserved(1, 2))] #[wire_codec(reserved(2))] enum DuplicateAcrossAttrs { #[wire_codec(id = 3)] V }"#,
+        "DuplicateAcrossAttrs",
+        "<enum>",
+        "duplicate reserved id",
+    );
+    rejects(
+        r#"#[serde(remote = "Self", tag = "op")] enum NoOptIn { #[wire_codec(id = 1)] V }"#,
+        "NoOptIn",
+        "V",
+        "id without explicit_ids",
+    );
+    rejects(
+        r#"#[serde(remote = "Self", tag = "op")] #[wire_codec(reserved(13))] enum NoOptInReserved { V }"#,
+        "NoOptInReserved",
+        "<enum>",
+        "reserved without explicit_ids",
+    );
+}
+
+#[test]
+fn rejects_malformed_id_and_reserved_values() {
+    for id in [
+        r#"id = "one""#,
+        "id",
+        "id = -1",
+        "id = 1.0",
+        "id = 18446744073709551616",
+    ] {
+        let source = format!(
+            r#"#[serde(remote = "Self", tag = "op")] #[wire_codec(explicit_ids)] enum BadId {{ #[wire_codec({id})] V }}"#
+        );
+        rejects(&source, "BadId", "V", "malformed id");
+    }
+    for reserved in [
+        "reserved",
+        "reserved()",
+        r#"reserved("13")"#,
+        "reserved(13 14)",
+        "reserved(1.0)",
+        "reserved(-1)",
+        "reserved(18446744073709551616)",
+        r#"reserved = "13""#,
+    ] {
+        let source = format!(
+            r#"#[serde(remote = "Self", tag = "op")] #[wire_codec(explicit_ids, {reserved})] enum BadReserved {{ #[wire_codec(id = 1)] V }}"#
+        );
+        rejects(&source, "BadReserved", "<enum>", "malformed reserved");
+    }
+    for explicit in ["explicit_ids = true", "explicit_ids(true)"] {
+        let source = format!(
+            r#"#[serde(remote = "Self", tag = "op")] #[wire_codec({explicit})] enum BadExplicit {{ V }}"#
+        );
+        rejects(&source, "BadExplicit", "<enum>", "malformed explicit_ids");
+    }
+}

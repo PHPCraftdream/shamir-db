@@ -20,7 +20,8 @@ import type { SchemaMigrationBody } from '../../../../types/schema/migration-bod
 import { MigrationError } from '../client/error.js';
 import { cloneMigrationBody, validateMigrationBody } from '../model/index.js';
 import { assertBuilderMigrationOp } from '../model/operation-provenance.js';
-import { migrationBodyChecksum } from './body.js';
+import { migrationBodyChecksumWith } from './body.js';
+import { MigrationDictionaries } from './dictionary.js';
 
 /** One validated migration at its one-based ordinal, with cached checksum. */
 export type MigrationSetEntry = {
@@ -54,6 +55,8 @@ function toBigint(ordinal: number | bigint): bigint | undefined {
  */
 export class ApplicationMigrationSet {
   private readonly entries_: readonly MigrationSetEntry[];
+  /** The pinned per-repo dictionaries the checksums were computed over. */
+  private readonly dictionaries_: MigrationDictionaries;
 
   /**
    * Build a set from an ordered list of typed bodies. Each body is
@@ -61,9 +64,16 @@ export class ApplicationMigrationSet {
    * its id must be unique — mirrors the Rust set validation. The body is
    * deep-cloned into a private snapshot BEFORE its canonical checksum is
    * computed, so a caller mutating the input afterwards cannot change
-   * either the body or its cached checksum.
+   * either the body or its cached checksum. `dictionaries` pins each
+   * operation's repository dictionary for the canonical checksum; omitted,
+   * every DDL field-path operation refuses closed (FK1 §11, mirror of Rust
+   * `canonical_body_checksum` without a dictionary).
    */
-  constructor(bodies: readonly SchemaMigrationBody[]) {
+  constructor(
+    bodies: readonly SchemaMigrationBody[],
+    dictionaries: MigrationDictionaries = new MigrationDictionaries(),
+  ) {
+    this.dictionaries_ = dictionaries;
     const entries: MigrationSetEntry[] = [];
     const ids = new Set<string>();
     let previous = 0n;
@@ -104,7 +114,7 @@ export class ApplicationMigrationSet {
       entries.push({
         ordinal,
         body: snapshot,
-        checksum: migrationBodyChecksum(snapshot),
+        checksum: migrationBodyChecksumWith(snapshot, dictionaries),
       });
       previous = ordinal;
     }
@@ -114,6 +124,16 @@ export class ApplicationMigrationSet {
   /** Number of migrations in the set (ordinals run 1..length). */
   get length(): number {
     return this.entries_.length;
+  }
+
+  /**
+   * The pinned per-repo dictionaries of this set. The numeric wire's DDL
+   * `IdPath` members carry UNSIGNED FIELD IDS (never semantic names), so
+   * the wire submission lowering resolves authored spellings through THIS
+   * pin — the same dictionary the canonical checksum was computed over.
+   */
+  get dictionaries(): MigrationDictionaries {
+    return this.dictionaries_;
   }
 
   /**

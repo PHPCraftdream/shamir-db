@@ -3,7 +3,13 @@
 use serde::de::Error as _;
 use serde::de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 use serde::Deserializer;
+use std::cell::Cell;
 use std::fmt;
+
+use super::entry::{
+    context_member, field_display_name, infer_static_member, struct_display_name,
+    variant_display_name,
+};
 
 /// Typed protocol failures returned by the MessagePack decode entry point.
 #[derive(Debug, thiserror::Error)]
@@ -23,6 +29,278 @@ pub enum StrictIdsError<E> {
     /// A struct or struct-variant payload used positional array form.
     #[error("wire structs must use maps, not positional arrays")]
     PositionalStruct,
+    /// Structured strict-decode refusal (task #2334): names the containing
+    /// wire type, the offending member id, the static member name when the
+    /// grammar knows it, the nesting path, and the refusal class — never an
+    /// echo of untrusted bytes.
+    #[error("{context}: {cause}")]
+    Member {
+        /// Containing wire type name (e.g. `BatchRequest`).
+        type_name: &'static str,
+        /// Wire member id that was refused.
+        member: u64,
+        /// Static member name from the grammar dictionary, when known.
+        member_name: Option<&'static str>,
+        /// Nesting path in the request grammar (e.g. `DbRequest.Execute.batch`).
+        path: String,
+        /// Preformatted `Type member 13 (name) at path` context line.
+        context: String,
+        /// Refusal class text; carries no body bytes.
+        cause: String,
+    },
+}
+
+impl<E> StrictIdsError<E> {
+    /// Build a structured member refusal with the preformatted context line.
+    pub fn member(
+        type_name: &'static str,
+        member: u64,
+        member_name: Option<&'static str>,
+        path: impl Into<String>,
+        cause: impl Into<String>,
+    ) -> Self {
+        let path = path.into();
+        let cause = cause.into();
+        let name_suffix = member_name.map_or_else(String::new, |name| format!(" ({name})"));
+        StrictIdsError::Member {
+            type_name,
+            member,
+            member_name,
+            context: format!("{type_name} member {member}{name_suffix} at {path}"),
+            path,
+            cause,
+        }
+    }
+}
+
+thread_local! {
+    static LAST_IDENTIFIER: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+struct ContextMap<'m, A> {
+    inner: A,
+    type_name: &'static str,
+    fields: &'static [&'static str],
+    member: &'m Cell<Option<u64>>,
+    wrapped: &'m Cell<bool>,
+}
+
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for ContextMap<'_, A> {
+    type Error = A::Error;
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        LAST_IDENTIFIER.with(|cell| cell.set(None));
+        let result = self.inner.next_key_seed(StrictSeed(seed));
+        match result {
+            Ok(Some(key)) => {
+                self.member.set(LAST_IDENTIFIER.with(Cell::get));
+                Ok(Some(key))
+            }
+            Ok(None) => Ok(None),
+            Err(error) => {
+                self.wrapped.set(true);
+                match LAST_IDENTIFIER.with(Cell::get) {
+                    Some(id) => Err(context_member(
+                        self.type_name,
+                        id,
+                        field_display_name(self.fields, id),
+                        error,
+                    )),
+                    None => Err(error),
+                }
+            }
+        }
+    }
+    fn next_value_seed<V: DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        let result = self.inner.next_value_seed(StrictSeed(seed));
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                self.wrapped.set(true);
+                match self.member.get() {
+                    Some(id) => Err(context_member(
+                        self.type_name,
+                        id,
+                        field_display_name(self.fields, id),
+                        error,
+                    )),
+                    None => Err(error),
+                }
+            }
+        }
+    }
+    fn size_hint(&self) -> Option<usize> {
+        self.inner.size_hint()
+    }
+}
+
+struct StructMapVisitor<V> {
+    inner: V,
+    type_name: &'static str,
+    fields: &'static [&'static str],
+}
+
+impl<'de, V: Visitor<'de>> Visitor<'de> for StructMapVisitor<V> {
+    type Value = V::Value;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.inner.expecting(f)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, a: A) -> Result<V::Value, A::Error> {
+        let StructMapVisitor {
+            inner,
+            type_name,
+            fields,
+        } = self;
+        let member = Cell::new(None);
+        let wrapped = Cell::new(false);
+        let result = inner.visit_map(ContextMap {
+            inner: a,
+            type_name,
+            fields,
+            member: &member,
+            wrapped: &wrapped,
+        });
+        match result {
+            Err(error) if !wrapped.get() => {
+                let cause = error.to_string();
+                match infer_static_member(fields, &cause) {
+                    Some((id, name)) => Err(context_member(type_name, id, Some(name), error)),
+                    None => Err(error),
+                }
+            }
+            other => other,
+        }
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<V::Value, A::Error> {
+        Err(A::Error::custom("StrictIds: positional struct rejected"))
+    }
+}
+
+struct ContextEnum<A> {
+    inner: StrictEnum<A>,
+    type_name: &'static str,
+    variants: &'static [&'static str],
+}
+
+struct ContextVariant<A> {
+    inner: A,
+    type_name: &'static str,
+    member: Option<u64>,
+    variants: &'static [&'static str],
+}
+
+fn wrap_variant_context<E: de::Error>(
+    type_name: &'static str,
+    member: Option<u64>,
+    variants: &'static [&'static str],
+    error: E,
+) -> E {
+    match member {
+        Some(member) => context_member(
+            type_name,
+            member,
+            variant_display_name(variants, member),
+            error,
+        ),
+        None => error,
+    }
+}
+
+impl<'de, A: EnumAccess<'de>> EnumAccess<'de> for ContextEnum<A> {
+    type Error = A::Error;
+    type Variant = ContextVariant<StrictVariant<A::Variant>>;
+    fn variant_seed<V: DeserializeSeed<'de>>(
+        self,
+        seed: V,
+    ) -> Result<(V::Value, Self::Variant), Self::Error> {
+        let ContextEnum {
+            inner,
+            type_name,
+            variants,
+        } = self;
+        LAST_IDENTIFIER.with(|cell| cell.set(None));
+        match inner.variant_seed(seed) {
+            Ok((id, variant)) => Ok((
+                id,
+                ContextVariant {
+                    inner: variant,
+                    type_name,
+                    member: LAST_IDENTIFIER.with(Cell::get),
+                    variants,
+                },
+            )),
+            Err(error) => Err(wrap_variant_context(
+                type_name,
+                LAST_IDENTIFIER.with(Cell::get),
+                variants,
+                error,
+            )),
+        }
+    }
+}
+
+impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for ContextVariant<A> {
+    type Error = A::Error;
+    fn unit_variant(self) -> Result<(), Self::Error> {
+        let ContextVariant {
+            inner,
+            type_name,
+            member,
+            variants,
+        } = self;
+        inner
+            .unit_variant()
+            .map_err(|error| wrap_variant_context(type_name, member, variants, error))
+    }
+    fn newtype_variant_seed<T: DeserializeSeed<'de>>(
+        self,
+        seed: T,
+    ) -> Result<T::Value, Self::Error> {
+        let ContextVariant {
+            inner,
+            type_name,
+            member,
+            variants,
+        } = self;
+        inner
+            .newtype_variant_seed(seed)
+            .map_err(|error| wrap_variant_context(type_name, member, variants, error))
+    }
+    fn tuple_variant<V: Visitor<'de>>(
+        self,
+        len: usize,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        let ContextVariant {
+            inner,
+            type_name,
+            member,
+            variants,
+        } = self;
+        inner
+            .tuple_variant(len, visitor)
+            .map_err(|error| wrap_variant_context(type_name, member, variants, error))
+    }
+    fn struct_variant<V: Visitor<'de>>(
+        self,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        let ContextVariant {
+            inner,
+            type_name,
+            member,
+            variants,
+        } = self;
+        inner
+            .struct_variant(fields, visitor)
+            .map_err(|error| wrap_variant_context(type_name, member, variants, error))
+    }
 }
 
 /// Strict streaming wrapper that rejects non-unsigned identifiers and positional structs.
@@ -46,9 +324,13 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for StrictIds<D> {
                 f.write_str("an unsigned integer identifier")
             }
             fn visit_u64<E: de::Error>(self, id: u64) -> Result<V::Value, E> {
+                LAST_IDENTIFIER.with(|cell| cell.set(Some(id)));
                 self.0.visit_u64(id)
             }
             fn visit_u128<E: de::Error>(self, id: u128) -> Result<V::Value, E> {
+                if let Ok(id) = u64::try_from(id) {
+                    LAST_IDENTIFIER.with(|cell| cell.set(Some(id)));
+                }
                 self.0.visit_u128(id)
             }
             fn visit_i8<E: de::Error>(self, _: i8) -> Result<V::Value, E> {
@@ -94,20 +376,15 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for StrictIds<D> {
         fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, D::Error> {
-        struct MapOnly<V>(V);
-        impl<'de, V: Visitor<'de>> Visitor<'de> for MapOnly<V> {
-            type Value = V::Value;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.0.expecting(f)
-            }
-            fn visit_map<A: MapAccess<'de>>(self, a: A) -> Result<V::Value, A::Error> {
-                self.0.visit_map(StrictMap(a))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<V::Value, A::Error> {
-                Err(A::Error::custom("StrictIds: positional struct rejected"))
-            }
-        }
-        self.0.deserialize_struct(n, fields, MapOnly(visitor))
+        self.0.deserialize_struct(
+            n,
+            fields,
+            StructMapVisitor {
+                inner: visitor,
+                type_name: struct_display_name(n, fields),
+                fields,
+            },
+        )
     }
 
     fn deserialize_enum<V: Visitor<'de>>(
@@ -116,14 +393,27 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for StrictIds<D> {
         variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, D::Error> {
-        struct EnumOnly<V>(V);
+        struct EnumOnly<V> {
+            inner: V,
+            type_name: &'static str,
+            variants: &'static [&'static str],
+        }
         impl<'de, V: Visitor<'de>> Visitor<'de> for EnumOnly<V> {
             type Value = V::Value;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.0.expecting(f)
+                self.inner.expecting(f)
             }
             fn visit_enum<A: EnumAccess<'de>>(self, a: A) -> Result<V::Value, A::Error> {
-                self.0.visit_enum(StrictEnum(a))
+                let EnumOnly {
+                    inner,
+                    type_name,
+                    variants,
+                } = self;
+                inner.visit_enum(ContextEnum {
+                    inner: StrictEnum(a),
+                    type_name,
+                    variants,
+                })
             }
             fn visit_str<E: de::Error>(self, _: &str) -> Result<V::Value, E> {
                 Err(E::custom("StrictIds: identifier rejected: string enum tag"))
@@ -132,7 +422,15 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for StrictIds<D> {
                 Err(E::custom("StrictIds: identifier rejected: string enum tag"))
             }
         }
-        self.0.deserialize_enum(n, variants, EnumOnly(visitor))
+        self.0.deserialize_enum(
+            n,
+            variants,
+            EnumOnly {
+                inner: visitor,
+                type_name: n,
+                variants,
+            },
+        )
     }
 
     fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, D::Error> {

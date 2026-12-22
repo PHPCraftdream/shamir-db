@@ -27,8 +27,8 @@ use shamir_server::db_handler::DbResponse;
 use shamir_server::restore;
 
 use super::common::{
-    create_table_req, launch, login, read_req, roundtrip, write_req, WireAuthInit, WireAuthOk,
-    WireClientProof,
+    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row, FixtureRow,
+    WireAuthInit, WireAuthOk, WireClientProof,
 };
 
 /// Client → server first frame for session resume (mirrors
@@ -66,6 +66,7 @@ async fn login_capture_ticket(
     tokio::io::WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     [u8; 32],
     Vec<u8>,
+    Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 ) {
     let username = NormalizedUsername::from_raw("admin").unwrap();
     let connector = TlsConnector::from(
@@ -143,7 +144,13 @@ async fn login_capture_ticket(
         !ok_wire.resumption_ticket.is_empty(),
         "server must issue a resumption ticket on full auth"
     );
-    (r, w, session_id, ok_wire.resumption_ticket)
+    (
+        r,
+        w,
+        session_id,
+        ok_wire.resumption_ticket,
+        ok_wire.dictionaries,
+    )
 }
 
 /// Attempt to resume a session with `ticket` on a fresh connection. Returns
@@ -208,11 +215,23 @@ async fn restore_cli_rolls_back_data_and_invalidates_tickets() {
         let addr = handle.first_tls_exporter_addr().unwrap();
         let port = addr.port();
 
-        let (mut r, mut w, sid, ticket) = login_capture_ticket(addr, password).await;
+        let (mut r, mut w, sid, ticket, dicts) = login_capture_ticket(addr, password).await;
 
         let res = roundtrip(&create_table_req("ri11_items"), sid, 1, &mut w, &mut r).await;
         assert!(matches!(res, DbResponse::Batch { .. }), "create_table");
-        let res = roundtrip(&write_req("ri11_items", "PRE", 1), sid, 2, &mut w, &mut r).await;
+        let res = write_row(
+            &dicts,
+            FixtureRow {
+                table: "ri11_items",
+                sku: "PRE",
+                qty: 1,
+            },
+            sid,
+            2,
+            &mut w,
+            &mut r,
+        )
+        .await;
         assert!(matches!(res, DbResponse::Batch { .. }), "pre-backup write");
 
         let _ = w.shutdown().await;
@@ -239,9 +258,21 @@ async fn restore_cli_rolls_back_data_and_invalidates_tickets() {
     {
         let handle = launch(data_dir.clone(), port, password).await;
         let addr = handle.first_tls_exporter_addr().unwrap();
-        let (mut r, mut w, sid) = login(addr, password).await;
+        let (mut r, mut w, sid, post_dicts) = login(addr, password).await;
 
-        let res = roundtrip(&write_req("ri11_items", "POST", 2), sid, 1, &mut w, &mut r).await;
+        let res = write_row(
+            &post_dicts,
+            FixtureRow {
+                table: "ri11_items",
+                sku: "POST",
+                qty: 2,
+            },
+            sid,
+            1,
+            &mut w,
+            &mut r,
+        )
+        .await;
         assert!(matches!(res, DbResponse::Batch { .. }), "post-backup write");
 
         let _ = w.shutdown().await;
@@ -293,13 +324,13 @@ async fn restore_cli_rolls_back_data_and_invalidates_tickets() {
     let addr = handle.first_tls_exporter_addr().unwrap();
     assert_eq!(addr.port(), port, "third boot reuses same port");
 
-    let (mut r, mut w, sid) = login(addr, password).await;
+    let (mut r, mut w, sid, dicts) = login(addr, password).await;
     let res = roundtrip(&read_req("ri11_items"), sid, 1, &mut w, &mut r).await;
     match res {
         DbResponse::Batch { response } => {
             let rd = response
                 .results
-                .get("rd")
+                .get(&shamir_query_types::read::OpSlot(0))
                 .expect("rd alias must exist after restore");
             assert_eq!(
                 rd.records.len(),
@@ -307,10 +338,11 @@ async fn restore_cli_rolls_back_data_and_invalidates_tickets() {
                 "only the PRE-backup row must survive restore — the POST-backup \
                  write must be rolled back"
             );
-            assert_eq!(rd.records[0].get_value_str("sku"), Some("PRE"));
-            assert_eq!(rd.records[0].get_value_i64("qty"), Some(1));
+            assert_eq!(row_str(&rd.records[0], &dicts, "sku"), Some("PRE"));
+            assert_eq!(row_i64(&rd.records[0], &dicts, "qty"), Some(1));
         }
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+            let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             panic!("expected restored data, got error {{ code: {code:?}, message: {message:?} }}");
         }
         other => panic!("expected Batch, got {:?}", other),

@@ -17,8 +17,10 @@ use shamir_db::engine::table::table_manager::table_token_for;
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+
 use shamir_query_builder::ddl;
 use shamir_query_types::admin::Retention;
+use shamir_query_types::read::OpSlot;
 
 /// Standard in-memory test fixture: a database `testdb` with a `main`
 /// repo (in-memory engine) and a single `users` table.
@@ -72,18 +74,15 @@ async fn create_table_with_retention_applies_policy() {
         }),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(
-        resp.results["ct"].records[0].get_value_str("created_table"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("events")
     );
     assert_eq!(
-        resp.results["ct"].records[0].get_value_bool("created"),
+        crate::admin_bool::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(true)
     );
 
@@ -104,10 +103,7 @@ async fn create_table_without_retention_is_current_only() {
     b.id(1);
     b.create_table("ct", ddl::create_table("logs"));
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -148,18 +144,15 @@ async fn set_retention_changes_live_table_policy() {
         .unwrap(),
     );
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
     assert_eq!(
-        resp.results["sr"].records[0].get_value_str("set_retention"),
+        crate::admin_str::admin_get_str(&resp.results[&OpSlot(0)].records[0], 0),
         Some("users")
     );
     assert_eq!(
-        resp.results["sr"].records[0].get_value_bool("ok"),
+        crate::admin_bool::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
         Some(true)
     );
 
@@ -199,9 +192,7 @@ async fn set_retention_waits_for_repository_write_admission() {
         .build()
         .unwrap(),
     );
-    let request = batch
-        .to_request_via_msgpack()
-        .expect("batch request encoding");
+    let request = batch.try_build().expect("batch request encoding");
     let mut execution = Box::pin(shamir.execute("testdb", &request));
     let waker = futures::task::noop_waker();
     let mut context = std::task::Context::from_waker(&waker);
@@ -220,7 +211,7 @@ async fn set_retention_waits_for_repository_write_admission() {
     drop(permit);
     let response = execution.await.unwrap();
     assert_eq!(
-        response.results["sr"].records[0].get_value_bool("ok"),
+        crate::admin_bool::admin_get_bool(&response.results[&OpSlot(0)].records[0], 2),
         Some(true)
     );
     assert_eq!(
@@ -254,10 +245,7 @@ async fn set_retention_full_policy() {
         .unwrap(),
     );
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -296,10 +284,7 @@ async fn set_retention_denied_without_manage() {
     );
     b.after(&chmod_h, &chown_h);
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -324,7 +309,7 @@ async fn set_retention_denied_without_manage() {
         .execute_as(
             Actor::User(999),
             "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+            &b.try_build().expect("batch request encoding"),
         )
         .await
         .expect_err("User(999) must be denied SetRetention");

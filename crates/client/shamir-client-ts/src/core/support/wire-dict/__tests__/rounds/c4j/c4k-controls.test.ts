@@ -107,43 +107,43 @@ const vectors = JSON.parse(readFileSync(new URL(
 ), 'utf8')) as readonly VectorRecord[];
 
 const C4K_NESTED_PINNED_NAMES = [
-  'field-rule-minimal', 'field-rule-simple', 'field-rule-keyset-min', 'field-rule-full',
+  'field-rule-full-numeric',
   'select-all', 'select-field-alias-distinct', 'select-expr-field',
   'temporal-latest', 'at-timestamp-zero', 'at-version-zero',
-  'queryrecord-direct-int-seven', 'queryrecord-direct-null', 'queryrecord-direct-str-x',
-  'queryrecord-direct-f64-two', 'queryrecord-direct-list-null', 'queryrecord-direct-map-a-one',
-  'queryrecord-inserted-map-b-seven', 'queryrecord-inserted-id-map-b-seven', 'queryrecord-bin-idbytes',
   'readquery-smallest', 'readquery-nested-cond', 'readquery-full', 'temporal-as-of',
-  'queryresult-empty', 'queryresult-rows', 'queryresult-full', 'add-schema-rule-full',
+  'queryresult-empty', 'queryresult-rows', 'queryresult-full', 'queryresult-reflective-key',
+  'add-schema-rule-full',
   'create-table-minimal', 'create-table-full', 'set-table-schema-minimal', 'set-table-schema-full',
 ] as const;
-const FIELD_RULE_INCLUDED_NAMES = [
-  'field-rule-minimal', 'field-rule-simple', 'field-rule-keyset-min', 'field-rule-full',
-] as const;
+const FIELD_RULE_INCLUDED_NAMES = ['field-rule-full-numeric'] as const;
 const FIELD_RULE_EXCLUDED_NAMES = [
   'select-all', 'select-field-alias-distinct', 'select-expr-field', 'temporal-latest', 'at-timestamp-zero', 'at-version-zero',
-  'queryrecord-direct-int-seven', 'queryrecord-direct-null', 'queryrecord-direct-str-x',
-  'queryrecord-direct-f64-two', 'queryrecord-direct-list-null', 'queryrecord-direct-map-a-one',
-  'queryrecord-inserted-map-b-seven', 'queryrecord-inserted-id-map-b-seven', 'queryrecord-bin-idbytes', 'readquery-smallest',
-  'readquery-nested-cond', 'readquery-full', 'temporal-as-of', 'queryresult-empty',
-  'queryresult-rows', 'queryresult-full', 'add-schema-rule-full', 'create-table-minimal',
-  'create-table-full', 'set-table-schema-minimal', 'set-table-schema-full',
+  'readquery-smallest', 'readquery-nested-cond', 'readquery-full', 'temporal-as-of',
+  'queryresult-empty', 'queryresult-rows', 'queryresult-full', 'queryresult-reflective-key',
+  'add-schema-rule-full', 'create-table-minimal', 'create-table-full',
+  'set-table-schema-minimal', 'set-table-schema-full',
 ] as const;
 const SELECT_EXPR_PINNED_NAMES = ['select-expr-field'] as const;
 const TEMPORAL_PINNED_NAMES = ['temporal-latest', 'temporal-as-of'] as const;
 const TEMPORAL_UNPINNED_FORMS = ['Temporal::History'] as const;
 const AT_PINNED_NAMES = ['at-timestamp-zero', 'at-version-zero', 'at-version-u64-max'] as const;
 const AT_UNPINNED_FORMS: readonly string[] = [];
-const QUERY_RECORD_PINNED_NAMES = [
-  'queryrecord-direct-int-seven', 'queryrecord-direct-null', 'queryrecord-direct-str-x',
-  'queryrecord-direct-f64-two', 'queryrecord-direct-list-null', 'queryrecord-direct-map-a-one',
-  'queryrecord-inserted-map-b-seven', 'queryrecord-inserted-id-map-b-seven', 'queryrecord-bin-idbytes',
+// The numeric-fk merge retired the bare Direct/Inserted/IdBytes numeric row
+// forms: the shared JSON now pins them as `reject` rows and the accepts are
+// the typed replies plus the numeric row tags 22/23/24
+// (`query_record.rs` visit_map: `22..=24 => numeric_record`).
+const QUERY_RECORD_PINNED_NAMES = ['queryrecord-full-map-absent-id', 'queryrecord-full-map-present-id',
+  'queryrecord-projection-absent-slot', 'queryrecord-projection-present-nil',
+  'queryrecord-projection-present-id', 'queryrecord-projection-nested-reflective-key',
+  'queryrecord-result-scalar-absent-id', 'queryrecord-result-scalar-present-id',
+  'queryrecord-result-nested-reflective-key', 'queryrecord-result-binary-scalar',
 ] as const;
 // The wn8 typed reply vectors: adapter-controlled in vectors.test (the
 // QueryRecord adapter's typed reply readers, ids 5/6/7) — NOT standalone
 // table rows, but part of the exact QueryRecord inventory below.
 const QUERY_RECORD_ADAPTER_CONTROL_NAMES = [
   'queryrecord-typed-apply-result', 'queryrecord-typed-plan-result', 'queryrecord-typed-status-result',
+  'typed-reply-status-error',
 ] as const;
 const QUERY_RECORD_UNPINNED_FORMS = [
   'QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)',
@@ -152,10 +152,22 @@ const QUERY_RESULT_UNPINNED_FORMS = [
   'QueryResult.value: QueryValue::Big', 'QueryResult.value: QueryValue::Dec', 'QueryResult.value: QueryValue::Set',
   'QueryResult.records: QueryRecord::Direct(Big)', 'QueryResult.records: QueryRecord::Direct(Dec)', 'QueryResult.records: QueryRecord::Direct(Set)',
 ] as const;
-const QUERY_RECORD_REJECT_NAMES = [
+const QUERY_RECORD_REJECT_NAMES = ['queryrecord-direct-int-seven', 'queryrecord-direct-null', 'queryrecord-direct-str-x',
+  'queryrecord-direct-f64-two', 'queryrecord-direct-list-null', 'queryrecord-direct-map-a-one',
+  'queryrecord-inserted-map-b-seven', 'queryrecord-inserted-id-map-b-seven', 'queryrecord-bin-idbytes',
   'queryrecord-reject-nan', 'queryrecord-reject-infinity', 'queryrecord-reject-negative-infinity',
   'queryrecord-reject-reserved-id-3', 'queryrecord-reject-unknown-id-8',
-  'queryrecord-reject-typed-plan-empty-map',
+  'queryrecord-reject-typed-plan-empty-map', 'queryrecord-reject-full-unknown-member',
+  'queryrecord-reject-full-duplicate-member', 'queryrecord-reject-full-named-slot',
+  'queryrecord-reject-projection-unknown-member', 'queryrecord-reject-projection-duplicate-member',
+  'queryrecord-reject-result-unknown-member', 'queryrecord-reject-result-duplicate-member',
+  'queryrecord-reject-result-trailing', 'queryrecord-reject-tag24-binary-map-row',
+  'queryrecord-reject-tag22-raw-bin-value', 'queryrecord-reject-tag23-bin-value',
+  'queryrecord-reject-named-tag22', 'queryrecord-reject-named-tag23', 'queryrecord-reject-named-tag24',
+  'queryrecord-reject-raw-outer-bin', 'queryrecord-reject-direct-trailing',
+  'queryrecord-reject-duplicate-outer-entry', 'queryrecord-reject-full-bin-trailing',
+  'queryrecord-reject-full-bin-non-map', 'queryrecord-reject-result-map',
+  'queryrecord-reject-projection-scalar',
 ] as const;
 const QUERY_RECORD_REJECT_HEX: Readonly<Record<(typeof QUERY_RECORD_REJECT_NAMES)[number], string>> = {
   'queryrecord-reject-nan': 'cb7ff8000000000000',
@@ -164,6 +176,36 @@ const QUERY_RECORD_REJECT_HEX: Readonly<Record<(typeof QUERY_RECORD_REJECT_NAMES
   'queryrecord-reject-reserved-id-3': '8103c0',
   'queryrecord-reject-unknown-id-8': '8108c0',
   'queryrecord-reject-typed-plan-empty-map': '810680',
+  'queryrecord-direct-int-seven': '07',
+  'queryrecord-direct-null': 'c0',
+  'queryrecord-direct-str-x': 'a178',
+  'queryrecord-direct-f64-two': 'cb4000000000000000',
+  'queryrecord-direct-list-null': '91c0',
+  'queryrecord-direct-map-a-one': '81a16101',
+  'queryrecord-inserted-map-b-seven': '81a16207',
+  'queryrecord-inserted-id-map-b-seven': '82a35f6964b031313131313131313131313131313131a16207',
+  'queryrecord-bin-idbytes': 'c4020102',
+  'queryrecord-reject-full-unknown-member': '8116820000c40481c4010102c0',
+  'queryrecord-reject-full-duplicate-member': '8116820000c40481c4010100c40481c40101',
+  'queryrecord-reject-full-named-slot': '81168100c40481a17801',
+  'queryrecord-reject-projection-unknown-member': '81168200008002c0',
+  'queryrecord-reject-projection-duplicate-member': '8116820000800080',
+  'queryrecord-reject-result-unknown-member': '811882000702c0',
+  'queryrecord-reject-result-duplicate-member': '81188200070008',
+  'queryrecord-reject-result-trailing': '811881000707',
+  'queryrecord-reject-tag24-binary-map-row': '8118810081c4010101',
+  'queryrecord-reject-tag22-raw-bin-value': '81168100c4020102',
+  'queryrecord-reject-tag23-bin-value': '81178100c4020102',
+  'queryrecord-reject-named-tag22': '81a232328100c40481c40101',
+  'queryrecord-reject-named-tag23': '81a23233810080',
+  'queryrecord-reject-named-tag24': '81a23234810007',
+  'queryrecord-reject-raw-outer-bin': 'c40100',
+  'queryrecord-reject-direct-trailing': '0707',
+  'queryrecord-reject-duplicate-outer-entry': '8216801680',
+  'queryrecord-reject-full-bin-trailing': '81168100c40481c40101c0',
+  'queryrecord-reject-full-bin-non-map': '81168100c40101',
+  'queryrecord-reject-result-map': '81188100810007',
+  'queryrecord-reject-projection-scalar': '8117810007',
 };
 
 const DEPTH = sliceDepthBudget();
@@ -194,20 +236,16 @@ function write(type: string, value: unknown): string {
 
 describe('round C4k: the FieldRuleDto adapter', () => {
   it('pins exact FieldRuleDto, QueryRecord and the shared C4k inventory', () => {
-    const failures: string[] = [];
-    const hexByName: Readonly<Record<string, string>> = {
-      'field-rule-minimal': '820091a16101a3696e74',
-      'field-rule-simple': '840091a46e616d6501a6737472696e6703c30a02',
-      'field-rule-keyset-min': '840091a46e616d6501a6737472696e6702c306810005',
-      'field-rule-full': 'de00150091a16101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa47575696410820091a16201a13e118300a17401a163020112c313c314c3',
-    };
     const fieldRows = C4K_NESTED_ACCEPT_VECTORS.filter((row) => row.type === 'FieldRuleDto');
     const vectorNames = vectors.filter((vector) => C4K_NESTED_PINNED_NAMES.includes(vector.name as (typeof C4K_NESTED_PINNED_NAMES)[number])).map((vector) => vector.name);
     expect([...FIELD_RULE_INCLUDED_NAMES].sort()).toEqual(fieldRows.map((row) => row.name).sort());
     expect([...FIELD_RULE_INCLUDED_NAMES, ...FIELD_RULE_EXCLUDED_NAMES].sort()).toEqual([...C4K_NESTED_PINNED_NAMES].sort());
     expect([...C4K_NESTED_PINNED_NAMES].sort()).toEqual([...vectorNames].sort());
     const queryRecordRows = C4K_NESTED_ACCEPT_VECTORS.filter((row) => row.type === 'QueryRecord');
-    expect([...QUERY_RECORD_PINNED_NAMES].sort()).toEqual(queryRecordRows.map((row) => row.name).sort());
+    // The retired bare-row forms are gone from the standalone table: the
+    // shared JSON classifies them as rejects and all QueryRecord accepts are
+    // handled through the QueryRecord adapter (vectors.test lanes).
+    expect(queryRecordRows).toEqual([]);
     expect([...QUERY_RECORD_PINNED_NAMES, ...QUERY_RECORD_ADAPTER_CONTROL_NAMES, ...QUERY_RECORD_REJECT_NAMES].sort()).toEqual([
       ...vectors.filter((vector) => vector.type === 'QueryRecord').map((vector) => vector.name),
     ].sort());
@@ -218,7 +256,7 @@ describe('round C4k: the FieldRuleDto adapter', () => {
 
   it('the full named FieldRuleDto inclusion/exclusion inventory is exact', () => {
     const actualNames = C4K_NESTED_ACCEPT_VECTORS.map((row) => row.name);
-    expect([...FIELD_RULE_INCLUDED_NAMES].sort()).toEqual(['field-rule-full', 'field-rule-keyset-min', 'field-rule-minimal', 'field-rule-simple']);
+    expect([...FIELD_RULE_INCLUDED_NAMES].sort()).toEqual(['field-rule-full-numeric']);
     expect([...FIELD_RULE_INCLUDED_NAMES, ...FIELD_RULE_EXCLUDED_NAMES].sort()).toEqual([...actualNames].sort());
     expect([...C4K_NESTED_PINNED_NAMES].sort()).toEqual([...actualNames].sort());
   });
@@ -254,7 +292,7 @@ describe('round C4k: the QueryRecord adapter', () => {
     const queryRecordRows = C4K_NESTED_ACCEPT_VECTORS.filter((row) => row.type === 'QueryRecord');
     expect([...QUERY_RECORD_PINNED_NAMES, ...QUERY_RECORD_ADAPTER_CONTROL_NAMES].sort()).toEqual([...allQueryRecordAccepted].sort());
     expect(QUERY_RECORD_UNPINNED_FORMS).toEqual(['QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)']);
-    expect([...QUERY_RECORD_PINNED_NAMES].sort()).toEqual(queryRecordRows.map((row) => row.name).sort());
+    expect(queryRecordRows).toEqual([]);
     expect([...QUERY_RECORD_REJECT_NAMES].sort()).toEqual([...rejectedNames].sort());
     expect([...QUERY_RECORD_PINNED_NAMES, ...QUERY_RECORD_ADAPTER_CONTROL_NAMES, ...QUERY_RECORD_REJECT_NAMES].sort())
       .toEqual([...allQueryRecordAccepted, ...rejectedNames].sort());
@@ -270,8 +308,10 @@ describe('round C4k: the QueryRecord adapter', () => {
       const vector = vectors.find((candidate) => candidate.name === name);
       expect(vector?.error, name).toBe('decode');
       expect(vector?.hex, name).toBe(QUERY_RECORD_REJECT_HEX[name]);
+      // Wire mode refuses the bare f64 row record itself; the non-finite
+      // check sits behind that refusal (`scalar is not a numeric row record`).
       expect(() => QUERY_RECORD_ADAPTER.read(new StrictReader(bytesOfHex(vector!.hex)), DEPTH), name).toThrowError(
-        expect.objectContaining({ kind: 'decode', message: 'non-finite float in QueryRecord' }),
+        expect.objectContaining({ kind: 'decode', message: 'QueryRecord: scalar is not a numeric row record' }),
       );
     }
   });
@@ -303,6 +343,16 @@ describe('round C4k: the QueryRecord adapter', () => {
 
   it('round trips the wn8 typed reply accepts byte for byte through the adapter', () => {
     for (const name of QUERY_RECORD_ADAPTER_CONTROL_NAMES) {
+      const vector = vectors.find((candidate) => candidate.name === name);
+      expect(vector?.kind, name).toBe('accept');
+      const decoded = QUERY_RECORD_ADAPTER.read(new StrictReader(bytesOfHex(vector!.hex)), DEPTH);
+      const writer = new WireWriter();
+      QUERY_RECORD_ADAPTER.write(writer, decoded, DEPTH);
+      expect(hexOf(writer.finish()), name).toBe(vector!.hex);
+    }
+  });
+  it('round trips the numeric row accepts (tags 22/23/24) byte for byte through the adapter', () => {
+    for (const name of QUERY_RECORD_PINNED_NAMES) {
       const vector = vectors.find((candidate) => candidate.name === name);
       expect(vector?.kind, name).toBe('accept');
       const decoded = QUERY_RECORD_ADAPTER.read(new StrictReader(bytesOfHex(vector!.hex)), DEPTH);
@@ -359,7 +409,7 @@ describe('round C4k: the QueryRecord adapter', () => {
       const vector = vectors.find((candidate) => candidate.name === name);
       expect(vector?.type, name).toBe('SelectExpr');
       expect(vector?.kind, name).toBe('accept');
-      expect(vector?.hex, name).toBe('8104810091a178');
+      expect(vector?.hex, name).toBe('810481009101');
     }
     const tableRow = C4K_NESTED_ACCEPT_VECTORS.filter((row) => row.type === 'SelectExpr').map((row) => row.name);
     expect([...SELECT_EXPR_PINNED_NAMES].sort()).toEqual([...tableRow].sort());
@@ -396,21 +446,29 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     const exprDepth = rootDepth - 3;
     expect(rootDepth).toBe(6);
     expect(exprDepth).toBe(3);
-    const leaf = new Uint8Array([0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, 0x78]);
+    // SelectExpr field leaf with the NUMERIC field-id path `[1]`
+    // (select_expr_tests.rs: the `path` member is the IdPath grammar).
+    const leaf = new Uint8Array([0x81, 0x04, 0x81, 0x00, 0x91, 0x01]);
     const wrapAdd = (inner: Uint8Array): Uint8Array => bytes([0x81, 0x00, 0x82, 0x00], inner, [0x01], leaf);
     const exprValue = (extraFrames: number): Uint8Array => {
       let wire: Uint8Array = leaf;
       for (let level = 0; level < extraFrames; level += 1) wire = wrapAdd(wire);
       return wire;
     };
-    const selectItemValue = (wire: Uint8Array): Uint8Array => bytes([0x81, 0x06, 0x81, 0x00], wire);
+    // The SelectItem Expression payload carries the required alias member 1
+    // (read/core/select.rs `validate_select_items`: alias == ordinal).
+    const selectItemValue = (wire: Uint8Array): Uint8Array => bytes([0x81, 0x06, 0x82, 0x00], wire, [0x01, 0x00]);
     const selectValue = (wire: Uint8Array): Uint8Array => bytes([0x82, 0x00, 0x91], selectItemValue(wire), [0x01, 0xc2]);
     const readQueryValue = (wire: Uint8Array): Uint8Array => payloadMap(
       [0, new Uint8Array([0xa5, 0x75, 0x73, 0x65, 0x72, 0x73])], [1, selectValue(wire)],
     );
+    // Member 4 `scopes` is mandatory at v5 (db_message.rs CreateCursor; the
+    // SS B.6 scope table `[[repo, bin16]]`).
+    const scopesValue = bytes([0x91, 0x92, 0xa4, 0x6d, 0x61, 0x69, 0x6e, 0xc4, 0x10], new Uint8Array(16));
     const frame = (wire: Uint8Array): Uint8Array => rootPayload(request.id, payloadMap(
       [0, new Uint8Array([4])], [1, new Uint8Array([0xa3, 0x64, 0x62, 0x30])],
       [2, readQueryValue(wire)], [3, new Uint8Array([50])],
+      [4, scopesValue],
     ));
 
     const accepted = decodeDbRequest(frame(exprValue(exprDepth - 1)));
@@ -424,12 +482,13 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     // Frame grammar per `not` level: `81 15` (variant map) + `81 00`
     // (payload member map, member 0 = the boxed Filter); the leaf is
     // `is_null` (id 9), itself a Filter frame, with the one-element
-    // FieldPath array `91 a1 "x"` (the same grammar as the accepted vector
-    // `filter-and-or-not-is-null`). Five `not` frames + the leaf = 6 Filter
-    // frames exactly; six `not` frames = 7, one past.
-    const atLimit = '81158100'.repeat(5) + '8109810091a178';
+    // FieldPath array `91 01` — field ids, the canonical grammar of the
+    // accepted vector `filter-eq-string` (`91 01`, field id 1). Five `not`
+    // frames + the leaf = 6 Filter frames exactly; six `not` frames = 7,
+    // one past.
+    const atLimit = '81158100'.repeat(5) + '810981009101';
     expect(() => read(atLimit, 'Filter')).not.toThrow();
-    const onePast = '81158100'.repeat(6) + '8109810091a178';
+    const onePast = '81158100'.repeat(6) + '810981009101';
     expect(() => read(onePast, 'Filter')).toThrowError(expect.objectContaining({ kind: 'decode' }));
   });
 
@@ -438,7 +497,7 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     // left 0 / right 1) consumes one level per generated-graph frame; the
     // leaf is variant 4 `field` with the string array. Every frame is one
     // depth level of `readSliceValue`.
-    const leaf = '8104810091a178';
+    const leaf = '810481009101'; // the numeric field-id path `[1]`
     const expr = (inner: string): string => `81008200${inner}01${leaf}`;
     const atLimit = expr(expr(expr(expr(expr(leaf)))));
     expect(() => read(atLimit, 'SelectExpr')).not.toThrow();
@@ -451,15 +510,17 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     // admitted `ReadQuery`: Select (map2 {0: items, 1: distinct}) ->
     // SelectItem variant 6 `expr` -> three nested `add` SelectExpr frames
     // -> the `field` leaf = 6 frames exactly (one past: four nested frames).
-    const leaf = '8104810091a178';
+    const leaf = '810481009101'; // the numeric field-id path `[1]`
     const expr1 = `81008200${leaf}01${leaf}`;
     const expr2 = `81008200${expr1}01${leaf}`;
     const expr3 = `81008200${expr2}01${leaf}`;
-    const selItem = `81068100${expr3}`;
+    // The SelectItem Expression payload carries the required alias member 1
+    // (read/core/select.rs `validate_select_items`: alias == ordinal 0).
+    const selItem = `81068200${expr3}0100`;
     const atLimit = `820091${selItem}01c2`;
     expect(() => read(atLimit, 'Select')).not.toThrow();
     const expr4 = `81008200${expr3}01${leaf}`;
-    const onePast = `82009181068100${expr4}01c2`;
+    const onePast = `82009181068200${expr4}010001c2`;
     expect(() => read(onePast, 'Select')).toThrowError(expect.objectContaining({ kind: 'decode' }));
   });
 
@@ -493,41 +554,28 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
   // `wire-dict-4-oracle-c4k2b` (f1ec38025); the rows carry the exact TS
   // named forms (see c4k-standalone-vectors.ts for the recounts).
   const HEXES: Readonly<Record<string, string>> = {
-    'readquery-smallest': '8200a57573657273018200910001c2',
-    'readquery-nested-cond': '8300a57573657273018200910001c2028100820091a673746174757301810b810083008109810091a6616374697665018105a572656164790200',
-    'readquery-full': '8a0092a3686f74a57573657273018200938101820091a2696401a16b810283000101810091a6616d6f756e7404c381058200ad737472696e67732f757070657201918107810091a46e616d6501c3028100820091a6737461747573018102010382009191a6726567696f6e018100820091a6726567696f6e018105a2657504810091830091a2747301010201058101820002013206c3078101810081000908c309c3',
-    'temporal-as-of': '81018100810009',
-    'queryresult-empty': '810190',
-    'queryresult-rows': '81019207a178',
-    'queryresult-full': '8b0086000901a9636f6d6d69747465640504060507c30800019207a178028400a3696478010a020203030386000401010201030204c305c204a6616e737765720583000301a26933020b06c30792030408918200a17401b03131313131313131313131313131313109b0313131313131313131313131313131310a8101810007',
-    'add-schema-rule-full': '8300a5757365727301a46d61696e02840091a46e616d6501a6737472696e6703c30a02',
-    'create-table-minimal': '8200a17401a46d61696e',
-    'create-table-full': '8500a5757365727301a3686f7402c3038200cd0e1001000491840091a46e616d6501a6737472696e6703c30a02',
-    'set-table-schema-minimal': '8300a5757365727301a46d61696e0290',
-    'set-table-schema-full': '8400a5757365727301a46d61696e0291840091a46e616d6501a6737472696e6703c30a020303',
+    'field-rule-full-numeric': 'de001500910101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa475756964108200910201a13e118300a174019103020112c313c314c3',
     'select-all': '8200910001c2',
-    'select-field-alias-distinct': '8200918101820091a16901a16b01c3',
-    'select-expr-field': '8104810091a178',
+    'select-field-alias-distinct': '820091810182009101010001c3',
+    'select-expr-field': '810481009101',
     'temporal-latest': '00',
     'at-timestamp-zero': '810100',
     'at-version-zero': '810000',
-    'queryrecord-direct-int-seven': '07',
-    'queryrecord-direct-null': 'c0',
-    'queryrecord-direct-str-x': 'a178',
-    'queryrecord-direct-f64-two': 'cb4000000000000000',
-    'queryrecord-direct-list-null': '91c0',
-    'queryrecord-direct-map-a-one': '81a16101',
-    'queryrecord-inserted-map-b-seven': '81a16207',
-    // Oracle `query_record_inserted_with_id_injects_sorted_key_and_folds_on_decode`
-    // (f1ec38025): {"_id": base58 "1111111111111111" (fixstr16, 0xb0), "b": 7}, 25 bytes.
-    'queryrecord-inserted-id-map-b-seven': '82a35f6964b031313131313131313131313131313131a16207',
-    'queryrecord-bin-idbytes': 'c4020102',
-    // Round-2 additions: the four FieldRuleDto NUMERIC goldens (the same
-    // exact literals the FieldRuleDto describe pins in `hexByName`).
-    'field-rule-minimal': '820091a16101a3696e74',
-    'field-rule-simple': '840091a46e616d6501a6737472696e6703c30a02',
-    'field-rule-keyset-min': '840091a46e616d6501a6737472696e6702c306810005',
-    'field-rule-full': 'de00150091a16101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa47575696410820091a16201a13e118300a17401a163020112c313c314c3',
+    'readquery-smallest': '8200a57573657273018200910001c2',
+    'readquery-nested-cond': '8300a57573657273018200910001c20281008200910101810b81008300810981009102018105a572656164790200',
+    'readquery-full': '830092a3686f74a57573657273018200910001c2058100820005010a',
+    'temporal-as-of': '81018100810009',
+    'queryresult-empty': '810190',
+    // The qtm5 rewrite refreshed the QueryResult rows to the production
+    // bytes (tag-24 numeric row records; `query_result_tests.rs`).
+    'queryresult-rows': '810192811881000781188100a178',
+    'queryresult-full': '8b0086000901000504060507c308000192811881000781188100a178028400a3696478010a020203030386000401010201030204c305c204a6616e737765720583000301a26933020b06c30792030408918200a17401b03131313131313131313131313131313109b0313131313131313131313131313131310a8101810007',
+    'queryresult-reflective-key': '82019004c7050292cd012c07',
+    'add-schema-rule-full': '8300a5757365727301a46d61696e028400910101a6737472696e6703c30a02',
+    'create-table-minimal': '8200a17401a46d61696e',
+    'create-table-full': '8500a5757365727301a3686f7402c3038200cd0e10010004918400910101a6737472696e6703c30a02',
+    'set-table-schema-minimal': '8300a5757365727301a46d61696e0290',
+    'set-table-schema-full': '8400a5757365727301a46d61696e02918400910101a6737472696e6703c30a020303',
   };
 
   it('every remainder golden round trips through the slice codec byte for byte', () => {
@@ -557,6 +605,22 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     expect(failures, 'every remainder golden exercised').toEqual([]);
   });
 
+  it('the shared QueryResult and FieldRuleDto accept rows decode and round trip byte for byte', () => {
+    // The qtm5 rewrite refreshed the shared rows to the production bytes:
+    // `queryresult-rows` / `queryresult-full` carry the tag-24 numeric row
+    // records (`read/core/results/query_record.rs` numeric_record) and
+    // `field-rule-full-numeric` the numeric IdPath members
+    // (`admin/types/db/schema_ops.rs` FULL_NUMERIC). Every row decodes
+    // through the slice codec and re-encodes byte for byte; the Rust-correct
+    // reflective-key frame keeps its exact round trip.
+    for (const name of ['queryresult-rows', 'queryresult-full', 'queryresult-reflective-key', 'field-rule-full-numeric']) {
+      const row = vectors.find((vector) => vector.name === name);
+      expect(row?.kind, name).toBe('accept');
+      const type = name === 'field-rule-full-numeric' ? 'FieldRuleDto' : 'QueryResult';
+      expect(write(type, read(row!.hex, type)), name).toBe(row!.hex);
+    }
+  });
+
   it('typed rejects: the undeclared member id and the DDL-op scalar site are the decode class', () => {
     // fixmap(4) {0:"t", 1:"main", 2:rule, 3:nil} — the trailing id 3 is
     // beyond AddSchemaRuleOp's 0..2 under deny_unknown_fields
@@ -574,14 +638,20 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
   });
 
   it('the create_cursor root round trips its exact golden bytes', () => {
-    // cursor_roots_tests.rs CREATE_CURSOR_NUMERIC (28 bytes): root map1
-    // {17: {0: query_version 4, 1: "db0", 2: smallest ReadQuery, 3: 50}}.
-    const hex = '811184000401a3646230028200a57573657273018200910001c20332';
-    const value = { op: 'create_cursor', query_version: 4, db: 'db0',
+    // The CURRENT shared-JSON row `create-cursor-root` (the v5 scope fence):
+    // root map1 {17: {0: query_version 5, 1: "app", 2: smallest ReadQuery,
+    // 3: 50, 4: [["main", bin16 zeros]]}} — the same v5 member-4 frame SHAPE
+    // cursor_roots_tests.rs CREATE_CURSOR_NUMERIC pins (with that oracle's
+    // own db "db0" and Inc 00..0f), carrying the shared fixture's db "app"
+    // and all-zero incarnation. `scopes` is mandatory at v5
+    // (db_message.rs 309-326 + 497-600).
+    const hex = '811185000501a3617070028200a57573657273018200910001c20332049192a46d61696ec41000000000000000000000000000000000';
+    const value = { op: 'create_cursor', query_version: 5, db: 'app',
       query: { from: { repo: 'main', table: 'users' }, select: { items: ['all'], distinct: false },
         where: null, group_by: null, order_by: null, pagination: 'None', count_total: false,
         temporal: 'latest', with_version: false, explain: false },
-      page_size: 50 };
+      page_size: 50,
+      scopes: [{ repo: 'main', incarnation: new Uint8Array(16) }] };
     const decoded = decodeDbRequest(bytesOfHex(hex));
     expect(decoded).toEqual(value);
     expect(hexOf(encodeDbRequest(value as { op: string }))).toBe(hex);
@@ -601,11 +671,13 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
   });
 
   it('the record root round trips its exact golden bytes', () => {
-    // cursor_roots_tests.rs RECORD_NUMERIC (5 bytes): root map1
-    // {27: {0: QueryRecord::Direct(Int(7))}} — the ROOT closure the first
-    // executor left OUT, now pinned by exact literals.
-    const hex = '811b810007';
-    const value = { kind: 'record', record: 7 };
+    // The retired RECORD_NUMERIC `81 1b 81 00 07` is gone: wire mode has no
+    // bare Direct rows, so the record root now carries the canonical tag-24
+    // numeric row `Result(Int(7), None)` = {27: {0: {24: {0: 7}}}} (the same
+    // records form the POPULATED_NUMERIC cursor-page golden pins:
+    // `91 81 18 81 00 07`).
+    const hex = '811b81008118810007';
+    const value = { kind: 'record', record: { rowKind: 'result', value: 7 } };
     const decoded = decodeDbResponse(bytesOfHex(hex));
     expect(decoded).toEqual(value);
     expect(hexOf(encodeDbResponse(value as { kind: string }))).toBe(hex);
@@ -613,9 +685,14 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
 
   it('the two-entry root map and the nil Record payload are the MultipleEntries / decode classes', () => {
     // cursor_roots_tests.rs cursor_roots_reject_unknown_tag_and_wrong_member_count:
-    // a clean CreateCursor first entry followed by a second {0: nil} entry is
+    // a clean CreateCursor first entry followed by a second entry is
     // MultipleEntries; Record id 27 with a nil payload is Decode.
-    const twoEntries = '821184000401a3646230028200a57573657273018200910001c2033200c0';
+    // The CURRENT shared-JSON row `reject-create-cursor-two-entry-root`:
+    // a clean v5 CreateCursor first entry (with member 4 scopes) followed by
+    // a SECOND ENTRY whose nil KEY is the frame's final byte `c0` (the
+    // exactly-one-entry check fires after skipping it — the value never
+    // arrives) is MultipleEntries.
+    const twoEntries = '821185000501a3617070028200a57573657273018200910001c20332049192a46d61696ec4100000000000000000000000000000000000c0';
     expect(() => decodeDbRequest(bytesOfHex(twoEntries)))
       .toThrowError(expect.objectContaining({ kind: 'multiple-entries' }));
     expect(() => decodeDbResponse(bytesOfHex('811bc0')))

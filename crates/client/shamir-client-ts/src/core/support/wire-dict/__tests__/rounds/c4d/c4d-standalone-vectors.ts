@@ -176,4 +176,9 @@ export const C4D_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       ordinal: 0,
       checksum: new Uint8Array(32),
     } },
+  { name: 'repl-error-numeric-code', type: 'ReplResponse', expected: {
+      variant: 'error',
+      leader_epoch: 1,
+      fault_code: 10,
+    } },
 ];

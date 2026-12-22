@@ -9,41 +9,40 @@ use crate::admin::types::repl_ops::SeedSubscriptionLiveStatus;
 use crate::admin::types::schema_migration::protocol::{
     SchemaMigrationApplyResult, SchemaMigrationPlanResult, SchemaMigrationStatusResult,
 };
-use crate::wire::codec::is_wire_mode;
 
 use super::typed_reply_id::ReplyTypeId;
 
-/// Typed payloads supported at the reply-record slot. IDs 0–2 and 4–8 are
-/// live; ID 3 is reserved and refused on every path.
+/// Typed payloads supported at the reply-record slot.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypedReplyDto {
-    /// Export-start receipt (reply id 0).
     ExportStartReceipt(ExportStartReceipt),
-    /// Export-status receipt (reply id 1).
     ExportStatusReceipt(ExportStatusReceipt),
-    /// Export-cancel receipt (reply id 2).
     ExportCancelReceipt(ExportCancelReceipt),
-    /// Changes-since response (reply id 4).
     ChangesSinceResponse(ChangesSinceResponse),
-    /// Schema-migration apply result (reply id 5).
     SchemaMigrationApplyResult(SchemaMigrationApplyResult),
-    /// Schema-migration plan result (reply id 6).
     SchemaMigrationPlanResult(SchemaMigrationPlanResult),
-    /// Schema-migration status result (reply id 7).
     SchemaMigrationStatusResult(SchemaMigrationStatusResult),
-    /// Real replication status (reply id 8).
+    ListSubscriptions(crate::read::receipts::ListSubscriptionsReceipt),
+    ListPublications(crate::read::receipts::ListPublicationsReceipt),
+    ListIndexes(crate::read::receipts::ListIndexesReceipt),
+    RepoReceipt(crate::read::receipts::RepoReceiptDto),
+    AccessTree(crate::read::receipts::AccessTreeReceipt),
+    AccessAck(crate::read::receipts::AccessAckReceipt),
+    FunctionValidatorReceipt(crate::read::receipts::FunctionValidatorReceiptDto),
+    SchemaReceipt(crate::read::receipts::SchemaReceiptDto),
+    BufferConfig(crate::read::receipts::BufferConfigReceipt),
     SeedRepositoryStatusLive(SeedSubscriptionLiveStatus),
+    DescribeTable(crate::read::receipts::DescribeTableReceipt),
+    ListDirectory(crate::read::receipts::ListDirectoryReceipt),
+    BackupReceipt(crate::read::receipts::BackupReceiptDto),
+    DictionaryReceipt(crate::admin::types::DictionaryReceipt),
 }
 
 impl Serialize for TypedReplyDto {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if is_wire_mode() {
-            let mut map = serializer.serialize_map(Some(1))?;
-            map.serialize_entry(&self.reply_type_id().id(), &TypedReplyPayload(self))?;
-            map.end()
-        } else {
-            self.serialize_payload(serializer)
-        }
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry(&self.reply_type_id().id(), &TypedReplyPayload(self))?;
+        map.end()
     }
 }
 
@@ -58,20 +57,28 @@ impl Serialize for TypedReplyPayload<'_> {
 impl TypedReplyDto {
     pub(crate) fn reply_type_id(&self) -> ReplyTypeId {
         match self {
-            TypedReplyDto::ExportStartReceipt(_) => ReplyTypeId::ExportStartReceipt,
-            TypedReplyDto::ExportStatusReceipt(_) => ReplyTypeId::ExportStatusReceipt,
-            TypedReplyDto::ExportCancelReceipt(_) => ReplyTypeId::ExportCancelReceipt,
-            TypedReplyDto::ChangesSinceResponse(_) => ReplyTypeId::ChangesSinceResponseDeferred,
-            TypedReplyDto::SchemaMigrationApplyResult(_) => {
-                ReplyTypeId::SchemaMigrationApplyResultDeferred
-            }
-            TypedReplyDto::SchemaMigrationPlanResult(_) => {
-                ReplyTypeId::SchemaMigrationPlanResultDeferred
-            }
-            TypedReplyDto::SchemaMigrationStatusResult(_) => {
+            Self::ExportStartReceipt(_) => ReplyTypeId::ExportStartReceipt,
+            Self::ExportStatusReceipt(_) => ReplyTypeId::ExportStatusReceipt,
+            Self::ExportCancelReceipt(_) => ReplyTypeId::ExportCancelReceipt,
+            Self::ChangesSinceResponse(_) => ReplyTypeId::ChangesSinceResponseDeferred,
+            Self::SchemaMigrationApplyResult(_) => ReplyTypeId::SchemaMigrationApplyResultDeferred,
+            Self::SchemaMigrationPlanResult(_) => ReplyTypeId::SchemaMigrationPlanResultDeferred,
+            Self::SchemaMigrationStatusResult(_) => {
                 ReplyTypeId::SchemaMigrationStatusResultDeferred
             }
-            TypedReplyDto::SeedRepositoryStatusLive(_) => ReplyTypeId::SeedRepositoryStatusLive,
+            Self::ListSubscriptions(_) => ReplyTypeId::ListSubscriptions,
+            Self::ListPublications(_) => ReplyTypeId::ListPublications,
+            Self::ListIndexes(_) => ReplyTypeId::ListIndexes,
+            Self::RepoReceipt(_) => ReplyTypeId::RepoReceipt,
+            Self::AccessTree(_) | Self::AccessAck(_) => ReplyTypeId::AccessTree,
+            Self::FunctionValidatorReceipt(_) => ReplyTypeId::FunctionValidatorReceipt,
+            Self::SchemaReceipt(_) => ReplyTypeId::SchemaReceipt,
+            Self::BufferConfig(_) => ReplyTypeId::BufferConfig,
+            Self::SeedRepositoryStatusLive(_) => ReplyTypeId::SeedRepositoryStatusLive,
+            Self::DescribeTable(_) => ReplyTypeId::DescribeTable,
+            Self::ListDirectory(_) => ReplyTypeId::ListDirectory,
+            Self::BackupReceipt(_) => ReplyTypeId::BackupReceipt,
+            Self::DictionaryReceipt(_) => ReplyTypeId::DictionaryReceipt,
         }
     }
 
@@ -80,14 +87,30 @@ impl TypedReplyDto {
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         match self {
-            TypedReplyDto::ExportStartReceipt(value) => value.serialize(serializer),
-            TypedReplyDto::ExportStatusReceipt(value) => value.serialize(serializer),
-            TypedReplyDto::ExportCancelReceipt(value) => value.serialize(serializer),
-            TypedReplyDto::ChangesSinceResponse(value) => value.serialize(serializer),
-            TypedReplyDto::SchemaMigrationApplyResult(value) => value.serialize(serializer),
-            TypedReplyDto::SchemaMigrationPlanResult(value) => value.serialize(serializer),
-            TypedReplyDto::SchemaMigrationStatusResult(value) => value.serialize(serializer),
-            TypedReplyDto::SeedRepositoryStatusLive(value) => value.serialize(serializer),
+            Self::ExportStartReceipt(value) => value.serialize(serializer),
+            Self::ExportStatusReceipt(value) => value.serialize(serializer),
+            Self::ExportCancelReceipt(value) => value.serialize(serializer),
+            Self::ChangesSinceResponse(value) => value.serialize(serializer),
+            Self::SchemaMigrationApplyResult(value) => value.serialize(serializer),
+            Self::SchemaMigrationPlanResult(value) => value.serialize(serializer),
+            Self::SchemaMigrationStatusResult(value) => value.serialize(serializer),
+            Self::ListSubscriptions(value) => value.serialize(serializer),
+            Self::ListPublications(value) => value.serialize(serializer),
+            Self::ListIndexes(value) => value.serialize(serializer),
+            Self::RepoReceipt(value) => value.serialize(serializer),
+            Self::AccessTree(value) => {
+                crate::read::receipts::AccessReceiptDto::AccessTree(value.clone())
+                    .serialize(serializer)
+            }
+            Self::AccessAck(value) => value.serialize(serializer),
+            Self::FunctionValidatorReceipt(value) => value.serialize(serializer),
+            Self::SchemaReceipt(value) => value.serialize(serializer),
+            Self::BufferConfig(value) => value.serialize(serializer),
+            Self::SeedRepositoryStatusLive(value) => value.serialize(serializer),
+            Self::DescribeTable(value) => value.serialize(serializer),
+            Self::ListDirectory(value) => value.serialize(serializer),
+            Self::BackupReceipt(value) => value.serialize(serializer),
+            Self::DictionaryReceipt(value) => value.serialize(serializer),
         }
     }
 }

@@ -48,6 +48,32 @@ async fn every_rejected_vector_raises_its_class_marker_in_the_guest() {
         let VectorExpectation::Rejected(marker) = &vector.expectation else {
             continue;
         };
+        if vector.name == "map_non_string_key" {
+            // The numeric wire grammar admits unsigned integer map keys
+            // (op slots and DTO members): the shared vector's fixint key is
+            // accepted and re-encodes canonically. A map key that is neither
+            // a string nor an integer still raises the `key` codec marker.
+            let mut module = raw_module(&wasm).await;
+            let output = raw_call(&mut module, &vector.input)
+                .await
+                .unwrap_or_else(|error| panic!("integer map key rejected: {error}"));
+            assert_eq!(
+                output, vector.input,
+                "integer map key must re-encode canonically"
+            );
+            assert_eq!(module.raised(), None, "integer map key raised");
+            let mut non_integer = raw_module(&wasm).await;
+            let result = raw_call(&mut non_integer, &[0x81, 0xc0, 0xc0]).await;
+            assert!(result.is_err(), "nil map key must be rejected");
+            assert_eq!(
+                non_integer.raised(),
+                Some((KIND_CODEC, (*marker).to_string())),
+                "vector {} (nil key)",
+                vector.name
+            );
+            executed += 1;
+            continue;
+        }
         let mut module = raw_module(&wasm).await;
         let result = raw_call(&mut module, &vector.input).await;
         assert!(result.is_err(), "vector {} must be rejected", vector.name);

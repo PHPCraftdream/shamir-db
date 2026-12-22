@@ -47,12 +47,45 @@ export class BridgeUnsupportedError extends Error {
 }
 
 /**
- * Per-call lowering context. `operandSlot` marks the four QueryValue write
- * slots (`InsertOp.values`, `UpdateOp.set`, `SetOp.key`/`value`) whose
- * executable `$`-operands ride the operand extension (`ops/write/operand.rs`).
+ * The per-repo dictionary lowering scope (FK1-D §4, task #2333): lowers
+ * field spellings to FieldIds through the authorization-delivered
+ * `DictionaryCache` and applies the ONE op-61 touch on a miss. `incarnation`
+ * is the exact server-issued Inc — the scope table `[repo, Inc]` attached to
+ * the batch wire is never a placeholder. Structural: implemented by the
+ * support layer's `RepoDictionaryScope` (test doubles may mirror it).
+ */
+export interface BridgeDictionary {
+  repo(): string;
+  incarnation(): Uint8Array;
+  field(name: string): bigint | undefined;
+  touch(names: readonly string[]): ReadonlyMap<string, bigint>;
+}
+
+/**
+ * Per-call lowering context. `operandSlot` marks the three QueryValue write
+ * slots (`UpdateOp.set`, `SetOp.key`/`value`) whose executable `$`-operands
+ * ride the operand extension (`ops/write/operand.rs`). `aliasSlots` carries
+ * the alias-to-OpSlot lowering of one request tree (`lower-batch.ts`): the
+ * wire map keys and the `after` / `return_only` / `$query` references are
+ * NUMERIC OpSlots (field-id-wire.md §7); the string alias exists only on the
+ * public TS side. `dictionary` carries the per-repo scope that lowers INSERT
+ * row keys to FieldIds and auto-attaches the `[repo, Inc]` scope table.
+ * `dictionaries` carries the per-repo scopes of a MULTI-repo batch
+ * (field-id-wire.md §A member 13 / §B.6): an op lowers through the scope of
+ * the repo its own table reference addresses, and the outermost batch
+ * attaches every pair in scope order. `nestedBatch` marks a NESTED body
+ * (SubBatchOp / ForEachOp): it inherits the outermost scope table, so the
+ * auto-attach never emits `scopes` on it.
  */
 export interface BridgeContext {
   readonly operandSlot?: true;
+  readonly aliasSlots?: ReadonlyMap<string, string>;
+  readonly bindingSlots?: ReadonlyMap<string, string>;
+  readonly nestedBatch?: true;
+  readonly dictionaries?: ReadonlyMap<string, BridgeDictionary>;
+  readonly dictionary?: BridgeDictionary;
+  /** The repository of the operation being lowered; field paths resolve through its dictionary scope. */
+  readonly repository?: string;
 }
 
 /** Lower one value of the named slice type. */
@@ -90,7 +123,7 @@ const ADAPTER_OWNED = SLICE_ADAPTERS as unknown as Readonly<Record<string, unkno
 const TERMINAL_TAGS: ReadonlySet<string> = new Set([
   'u8', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'f64',
   'bool', 'string', 'bytes', 'string-array', 'byte-array',
-  'record-id-base58', 'u64-string',
+  'record-id-base58', 'u64-string', 'bin16', 'u64-array',
 ]);
 
 const INTEGER_TAGS: ReadonlySet<string> = new Set([
@@ -159,7 +192,7 @@ export const ADAPTER_PASSTHROUGH: ReadonlySet<string> = new Set([
   'InsertedRecord', 'QueryRecord', 'FieldRuleDto',
   'SchemaMigrationSubmission', 'SchemaMigrationMetadata',
   'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp', 'SchemaMigrationAdminOp', 'RecordId',
-  'ByteBuf', 'BatchResponse',
+  'ByteBuf', 'BatchResponse', 'WireFault',
 ]);
 
 /** The generated struct table of one type, or `undefined`. */
@@ -226,9 +259,20 @@ export function checkTerminal(type: string, value: unknown, label: string): unkn
         shapeError(`${label}: string-array member requires an array of strings`);
       }
       return value;
+    case 'u64-array':
+      if (!Array.isArray(value) || value.some((item) => typeof item === 'number' ? !Number.isInteger(item) : typeof item !== 'bigint')) {
+        shapeError(`${label}: u64-array member requires an array of unsigned field-id integers`);
+      }
+      return value;
     case 'byte-array':
       if (!Array.isArray(value) && !(value instanceof Uint8Array)) {
         shapeError(`${label}: byte-array member requires an array of bytes`);
+      }
+      return value;
+    case 'bin16':
+      // The `Inc` fence of the interner ops: exactly 16 bytes (a MessagePack BIN16 on the wire).
+      if (!(value instanceof Uint8Array) || value.length !== 16) {
+        shapeError(`${label}: bin16 member requires a 16-byte Uint8Array`);
       }
       return value;
     case 'u64-string':

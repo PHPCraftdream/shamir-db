@@ -15,6 +15,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::filter::Filter;
+use shamir_query_types::read::QueryRecord;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscribe::event_mask::EventMask;
 use shamir_query_types::subscribe::source::SubscriptionSource;
@@ -31,7 +32,9 @@ use crate::subscriptions::deliver_cache::{
 use crate::subscriptions::filter_eval::{bytes_to_arc, CompiledFilterSlot};
 use crate::subscriptions::journal_drain::JournalDrain;
 use crate::subscriptions::journal_source::wait_for_closed;
-use crate::subscriptions::payload::{make_snapshot_data, make_snapshot_keys_data};
+use crate::subscriptions::payload::{
+    dval_row_to_query_value, make_snapshot_data, make_snapshot_keys_data,
+};
 use crate::subscriptions::push::{
     encode_outer_frame, make_deliver_data, push_required_gated, try_push_event_gated,
 };
@@ -41,7 +44,6 @@ use crate::subscriptions::target_match::{
 };
 #[cfg(test)]
 use crate::subscriptions::tests::bridge::bridge_snapshot_cut_tests;
-use crate::subscriptions::BridgeProfile;
 
 /// RAII drop-guard that removes a subscription's registry slot on EVERY
 /// bridge-task exit path — natural stream completion, an early error return,
@@ -140,10 +142,6 @@ pub(crate) struct BridgeTask {
     pub(crate) initial: bool,
     pub(crate) query_limits: BatchLimits,
     pub(crate) registry: Arc<SubscriptionRegistry>,
-    /// Immutable wire-emission triple snapshotted at subscribe time
-    /// (report 451 §3.4): `inner` selects the push `data` payload codec,
-    /// `outer` selects the push frame root; `ack` is recorded, not used here.
-    pub(crate) profile: BridgeProfile,
 }
 
 #[cfg(test)]
@@ -160,7 +158,6 @@ pub(crate) async fn bridge_task(
     initial: bool,
     query_limits: BatchLimits,
     registry: Arc<SubscriptionRegistry>,
-    profile: BridgeProfile,
 ) {
     bridge_task_inner(
         BridgeTask {
@@ -175,7 +172,6 @@ pub(crate) async fn bridge_task(
             initial,
             query_limits,
             registry,
-            profile,
         },
         None,
     )
@@ -202,7 +198,6 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
         initial,
         query_limits,
         registry,
-        profile,
     } = task;
     // Release this subscription's registry slot on EVERY exit path. Bound
     // before any `.await` so cancellation-unwind fires its `Drop` too.
@@ -389,7 +384,6 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                 let db_name = &db_name;
                 let actor = &actor;
                 let query_limits = &query_limits;
-                let profile = &profile;
                 let push = &push;
                 let seq = &seq;
                 async move {
@@ -471,6 +465,10 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                             );
                             continue;
                         }
+                        let source_ordinal = target_index
+                            .get(&(ri, change.table.clone()))
+                            .and_then(|indices| indices.first().copied())
+                            .map_or(0, |index| index as u64);
                         // Lazy decode of the interner-encoded value into a
                         // QueryValue. Only `DeliverMode::Records` reads it
                         // (via `make_event_data`); Keys/Batch/Call never do.
@@ -494,7 +492,6 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                 event.commit_version,
                                 change_idx,
                                 mode,
-                                profile.inner,
                             ) {
                                 cached_arc = arc;
                                 &cached_arc
@@ -512,16 +509,24 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                 } else {
                                     None
                                 };
+                                // The interner rides along with the cached
+                                // record bytes; the `DVal` payload conversion
+                                // (report 451 §2) needs it to resolve record
+                                // map keys to canonical `FieldId`s.
+                                let interner: Option<&InternerReadView> =
+                                    bytes_ref.as_ref().map(|(_, cell)| cell.as_ref());
                                 let built = make_deliver_data(
                                     deliver,
                                     db,
                                     db_name,
+                                    repo,
                                     actor,
                                     change,
                                     value_qv.as_ref(),
+                                    interner,
                                     event.commit_version,
+                                    source_ordinal,
                                     query_limits,
-                                    profile.inner,
                                 )
                                 .await;
                                 // An encoding failure is a delivery failure:
@@ -544,24 +549,26 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                     event.commit_version,
                                     change_idx,
                                     mode,
-                                    profile.inner,
                                     built,
                                 );
                                 &cached_arc
                             }
                         } else {
                             // Batch/Call: `make_deliver_data` ignores the
-                            // value_qv arg, so pass None and skip the decode.
+                            // value_qv/interner args, so pass None and skip
+                            // the decode.
                             owned_buf = match make_deliver_data(
                                 deliver,
                                 db,
                                 db_name,
+                                repo,
                                 actor,
                                 change,
                                 None,
+                                None,
                                 event.commit_version,
+                                source_ordinal,
                                 query_limits,
-                                profile.inner,
                             )
                             .await
                             {
@@ -577,9 +584,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                             };
                             &owned_buf
                         };
-                        if !try_push_event_gated(gate, push, sub_id, seq, data_ref, profile.outer)
-                            .await
-                        {
+                        if !try_push_event_gated(gate, push, sub_id, seq, data_ref).await {
                             tracing::warn!(
                                 repo = %repo,
                                 commit_version = event.commit_version,
@@ -608,7 +613,6 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
             let emit_gap = |at| {
                 let push = &push;
                 let seq = &seq;
-                let profile = &profile;
                 async move {
                     let frame = encode_outer_frame(
                         PushKind::Gap,
@@ -616,7 +620,6 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                         seq.load(Ordering::Relaxed),
                         None,
                         Some(at),
-                        profile.outer,
                     );
                     if let Ok(frame) = frame {
                         let _ = push.try_push(frame);
@@ -660,12 +663,22 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                     bridge_snapshot_cut_tests::pause(1, cut).await;
                     #[cfg(test)]
                     let mut first_target_of_repo = true;
-                    for (target_repo, target_table, _mask, filter) in targets.iter() {
+                    for (source_ordinal, (target_repo, target_table, _mask, filter)) in
+                        targets.iter().enumerate()
+                    {
                         if target_repo != repo {
                             continue;
                         }
                         let mut query =
-                            Query::with_repo(target_repo.as_str(), target_table.as_str()).build();
+                            match Query::with_repo(target_repo.as_str(), target_table.as_str())
+                                .build()
+                            {
+                                Ok(query) => query,
+                                Err(error) => {
+                                    tracing::warn!(sub_id, %error, "snapshot query build failed");
+                                    return;
+                                }
+                            };
                         if filter.is_some() {
                             query.r#where = filter.clone();
                         }
@@ -683,6 +696,12 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                             }
                         };
 
+                        // The `DVal` payload conversion needs the table's
+                        // interner to resolve record map keys to canonical
+                        // `FieldId`s (report 451 §2).
+                        let snapshot_interner: Option<Arc<InternerReadView>> = db
+                            .get_table_interner_read_view(&db_name, repo, target_table)
+                            .await;
                         match db
                             .tx_execute_as(actor.clone(), &db_name, &find_req, &mut tx)
                             .await
@@ -692,24 +711,43 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                 bridge_snapshot_cut_tests::pause(4, cut).await;
                                 for qr in response.results.values() {
                                     for record in &qr.records {
-                                        let record_val = record.as_value();
-                                        let key_qv: QueryValue = record_val
-                                            .get("_id")
-                                            .cloned()
-                                            .unwrap_or(QueryValue::Null);
-                                        let value_qv: QueryValue = record_val.into_owned();
+                                        let record_id = match record {
+                                            QueryRecord::Full(_, id)
+                                            | QueryRecord::Projection(_, id)
+                                            | QueryRecord::Result(_, id) => *id,
+                                            QueryRecord::Inserted(inserted) => inserted.id,
+                                            QueryRecord::Direct(_)
+                                            | QueryRecord::IdBytes(_)
+                                            | QueryRecord::TypedReply(_) => None,
+                                        };
+                                        let Some(record_id) = record_id else {
+                                            tracing::warn!(
+                                                sub_id,
+                                                table = %target_table,
+                                                "snapshot record has no storage key; closing the subscription"
+                                            );
+                                            return;
+                                        };
+                                        let value_qv: QueryValue = match record {
+                                            QueryRecord::Full(dval, _) => dval_row_to_query_value(
+                                                dval,
+                                                snapshot_interner.as_deref(),
+                                            ),
+                                            other => other.as_value().into_owned(),
+                                        };
                                         let encoded = if matches!(deliver, DeliverMode::Keys) {
                                             make_snapshot_keys_data(
                                                 target_table,
-                                                &key_qv,
-                                                profile.inner,
+                                                record_id.as_bytes(),
+                                                source_ordinal as u64,
                                             )
                                         } else {
                                             make_snapshot_data(
                                                 target_table,
-                                                &key_qv,
+                                                record_id.as_bytes(),
                                                 &value_qv,
-                                                profile.inner,
+                                                snapshot_interner.as_deref(),
+                                                source_ordinal as u64,
                                             )
                                         };
                                         let data = match encoded {
@@ -732,7 +770,6 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                             sub_id,
                                             &seq,
                                             &data,
-                                            profile.outer,
                                         )
                                         .await
                                         {
@@ -764,17 +801,15 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                 }
 
                 let s = seq.load(Ordering::Relaxed);
-                let frame =
-                    match encode_outer_frame(PushKind::Ready, sub_id, s, None, None, profile.outer)
-                    {
-                        Ok(frame) => frame,
-                        Err(error) => {
-                            tracing::warn!(sub_id, %error, "control serialization failed");
-                            return;
-                        }
-                    };
+                let frame = match encode_outer_frame(PushKind::Ready, sub_id, s, None, None) {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        tracing::warn!(sub_id, %error, "control serialization failed");
+                        return;
+                    }
+                };
                 if let Some(gate) = delivery_gates.first() {
-                    if !push_required_gated(gate, &push, sub_id, &seq, frame, profile.outer).await {
+                    if !push_required_gated(gate, &push, sub_id, &seq, frame).await {
                         return;
                     }
                 }
@@ -821,7 +856,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
     // unknown subscription. Once activated, self-exits remain observable.
     if activated.load(Ordering::Acquire) {
         let s = seq.load(Ordering::Relaxed);
-        let frame = encode_outer_frame(PushKind::Closed, sub_id, s, None, None, profile.outer);
+        let frame = encode_outer_frame(PushKind::Closed, sub_id, s, None, None);
         if let Ok(frame) = frame {
             let _ = push.try_push(frame);
         }

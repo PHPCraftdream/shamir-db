@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use crate::api::CompileLimits;
-use crate::back::ir::{IrBuilder, IrError, IrLimits, IrModule, ParamProjection, TypeNode};
+use crate::back::ir::{
+    inst_result_kind, IrBuilder, IrError, IrFunction, IrLimits, IrModule, ParamProjection, TypeNode,
+};
 use crate::front::budget::CompileBudget;
 use crate::front::EntryKind;
 use crate::front::Module;
@@ -65,6 +67,18 @@ pub(crate) fn lower(
     // Validator entries share the scalar emission path; the wrapper selects
     // the validator contract when this flag is set.
     ir.entry_is_validator = typed.entry_kind == EntryKind::Validator;
+    ir.recursive_functions = typed
+        .call_order
+        .iter()
+        .map(|fid| {
+            typed
+                .recursive
+                .get(fid.0 as usize)
+                .copied()
+                .unwrap_or(false)
+        })
+        .collect();
+    check_recursive_frames(&ir, typed, limits)?;
     for (index, function) in ir.functions.iter_mut().enumerate() {
         if let Some((params, result)) = ctx.projections.get(index) {
             function.param_projections = params.clone();
@@ -234,5 +248,59 @@ fn lower_function(ctx: &mut LowerCtx, function: &TypedFunction) -> Result<(), Ir
     ctx.local_types = Vec::new();
     ctx.local_mutable = Vec::new();
     ctx.result_ty = None;
+    Ok(())
+}
+
+/// Conservative per-frame stack accounting: 16 bytes per emitted slot,
+/// six fixed scratch locals, an operand-stack reserve for the maximum call
+/// arity, and fixed call overhead.
+const RECURSIVE_SLOT_BYTES: u64 = 16;
+const RECURSIVE_SCRATCH_SLOTS: u64 = 6;
+const RECURSIVE_OPERAND_STACK_BYTES: u64 = 320;
+const RECURSIVE_CALL_OVERHEAD_BYTES: u64 = 64;
+
+fn recursive_frame_bytes(func: &IrFunction, functions: &[IrFunction]) -> u64 {
+    let temporaries = func
+        .insts
+        .iter()
+        .filter(|inst| inst_result_kind(&inst.kind, func, functions).is_some())
+        .count();
+    let slots = u64::try_from(func.params.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(u64::try_from(func.locals.len()).unwrap_or(u64::MAX))
+        .saturating_add(RECURSIVE_SCRATCH_SLOTS)
+        .saturating_add(u64::try_from(temporaries).unwrap_or(u64::MAX));
+    slots
+        .saturating_mul(RECURSIVE_SLOT_BYTES)
+        .saturating_add(RECURSIVE_OPERAND_STACK_BYTES)
+        .saturating_add(RECURSIVE_CALL_OVERHEAD_BYTES)
+}
+
+fn check_recursive_frames(
+    ir: &IrModule,
+    typed: &TypedModule,
+    limits: &CompileLimits,
+) -> Result<(), IrError> {
+    let limit = limits.max_recursive_frame_bytes as u64;
+    for (index, function) in ir.functions.iter().enumerate() {
+        if !ir.recursive_functions.get(index).copied().unwrap_or(false) {
+            continue;
+        }
+        let observed = recursive_frame_bytes(function, &ir.functions);
+        if observed > limit {
+            let span = typed
+                .call_order
+                .get(index)
+                .and_then(|fid| typed.function(*fid))
+                .map(|func| func.span)
+                .unwrap_or(typed.span);
+            return Err(IrError::LimitExceeded {
+                code: "B001",
+                span,
+                limit,
+                observed,
+            });
+        }
+    }
     Ok(())
 }

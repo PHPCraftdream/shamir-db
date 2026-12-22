@@ -42,13 +42,10 @@ fn assert_positional_error(bytes: &[u8]) {
 }
 
 #[test]
-fn list_activity_req_preserves_named_form_and_uses_numeric_payload() {
+fn list_activity_req_uses_numeric_payload_and_refuses_named_form() {
     let with_options = value(Some(10), Some("c"));
-    assert_eq!(rmp_serde::to_vec_named(&with_options).unwrap(), NAMED);
-    assert_eq!(
-        rmp_serde::from_slice::<ListActivityReq>(NAMED).unwrap(),
-        with_options
-    );
+    // The legacy flat-tag named form is refused by the numeric payload decoder.
+    assert!(rmp_serde::from_slice::<ListActivityReq>(NAMED).is_err());
 
     // Payload only; the operation marker is supplied separately by BatchOp.
     assert_eq!(wire_encode(&with_options).unwrap(), NUMERIC);

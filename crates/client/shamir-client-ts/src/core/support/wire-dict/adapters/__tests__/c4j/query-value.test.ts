@@ -101,22 +101,27 @@ describe('round C4j: the QueryValue data-terminal adapter', () => {
 });
 
 describe('round C4j: the InsertedRecord data-terminal adapter', () => {
-  it('round trips the oracle golden literals byte for byte', () => {
-    // The sorted two-field map 82 a1 "a" 01 a1 "b" 02 (line 28), the
-    // scalar frame 01 (line 45) and the `$`-key map 81 a2 "$x" 01 (line
-    // 54). Second recount of the dollar frame: 5 bytes = 10 hex digits.
-    expect(roundTrip(INSERTED_RECORD_ADAPTER, '82a16101a16202')).toBe('82a16101a16202');
-    expect(roundTrip(INSERTED_RECORD_ADAPTER, '01')).toBe('01');
-    expect(roundTrip(INSERTED_RECORD_ADAPTER, '81a2247801')).toBe('81a2247801');
+  // Rust `ops/write/inserted_record.rs`: BOTH `Serialize` (lines 32-36) and
+  // `Deserialize` (lines 89-95) return `Err(custom("InsertedRecord requires
+  // numeric wire encoding"))` whenever `is_wire_mode()` — the numeric wire
+  // has NO InsertedRecord form, so every read AND write is the `decode`
+  // class. The shared JSON rows `insertedrecord-map` / `insertedrecord-scalar`
+  // pin the refusal.
+  it('refuses every former golden frame with the decode class (wire mode)', () => {
+    for (const hex of ['82a16101a16202', '01', '81a2247801']) {
+      const reader = new StrictReader(bytesOfHex(hex));
+      expect(() => INSERTED_RECORD_ADAPTER.read(reader, BUDGET), hex).toThrowError(
+        expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }),
+      );
+    }
   });
 
-  it('sorts the top-level map keys like the serializer', () => {
-    // inserted_record.rs line 33 sorts the field pairs; the named form with
-    // keys ["b","a"] encodes the sorted oracle frame (line 28).
+  it('refuses the named-form encode with the decode class (wire mode)', () => {
     const writer = new WireWriter();
-    INSERTED_RECORD_ADAPTER.write(writer, {
+    expect(() => INSERTED_RECORD_ADAPTER.write(writer, {
       entries: [{ key: 'b', value: 2 }, { key: 'a', value: 1 }],
-    }, BUDGET);
-    expect(hexOf(writer.finish())).toBe('82a16101a16202');
+    }, BUDGET)).toThrowError(
+      expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }),
+    );
   });
 });

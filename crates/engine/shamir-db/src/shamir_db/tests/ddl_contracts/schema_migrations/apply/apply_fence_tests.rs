@@ -19,6 +19,8 @@ use crate::shamir_db::system_store::JournalEventKind;
 use shamir_query_types::filter::FilterValue;
 use shamir_test_diag::FlakeGuard;
 
+use crate::shamir_db::dict_scope::field_scope;
+
 #[test]
 fn concurrent_apply_of_the_same_ordinal_lets_exactly_one_migration_run() {
     on_big_stack(|| async {
@@ -104,27 +106,30 @@ async fn a_held_fence_refuses_other_sessions_writes_ddl_and_calls_but_admits_rea
     // The target table exists before the fence, so the read probe succeeds.
     let mut setup = Batch::new();
     setup.op("ct", ddl::create_table("items_1").build());
-    db.execute_as(
-        super::helpers::OWNER,
-        "testdb",
-        &setup.to_request_via_msgpack().unwrap(),
-    )
-    .await
-    .unwrap();
+    db.execute_as(super::helpers::OWNER, "testdb", &setup.try_build().unwrap())
+        .await
+        .unwrap();
 
     // Hold the in-process maintenance fence exactly as a live apply does.
     db.hold_schema_migration_gate("testdb", 1);
 
+    // The probes lower through the repo's real dictionary scope (field-ID
+    // wire): every batch carries the matching ScopeTable.
+    let scope = field_scope(&db, "testdb", "main", &["name"]).await;
+
     let write_batch = || {
         let mut b = Batch::new();
-        b.op(
+        b.scopes([scope.scope.clone()]);
+        b.try_insert(
             "ins",
             insert("items_1").row(
                 doc()
                     .set("name", "fenced-out")
                     .expect("literal doc field interns"),
             ),
-        );
+            scope.resolver.as_ref(),
+        )
+        .unwrap();
         b
     };
     let ddl_batch = || {
@@ -146,11 +151,7 @@ async fn a_held_fence_refuses_other_sessions_writes_ddl_and_calls_but_admits_rea
         ("call", call_batch()),
     ] {
         let error = db
-            .execute_as(
-                super::helpers::OWNER,
-                "testdb",
-                &batch.to_request_via_msgpack().unwrap(),
-            )
+            .execute_as(super::helpers::OWNER, "testdb", &batch.try_build().unwrap())
             .await
             .expect_err(&format!("{alias} must be refused during the fence"));
         assert_code(error, "schema_migration_in_progress");
@@ -158,28 +159,29 @@ async fn a_held_fence_refuses_other_sessions_writes_ddl_and_calls_but_admits_rea
 
     // Reads stay available during the fence.
     let mut read = Batch::new();
-    read.op("read", Query::from("items_1"));
-    db.execute_as(
-        super::helpers::OWNER,
-        "testdb",
-        &read.to_request_via_msgpack().unwrap(),
+    read.scopes([scope.scope.clone()]);
+    read.try_query(
+        "read",
+        Query::from("items_1").with_scope(std::rc::Rc::clone(&scope.resolver)),
     )
-    .await
-    .expect("reads stay available during the fence");
+    .unwrap();
+    db.execute_as(super::helpers::OWNER, "testdb", &read.try_build().unwrap())
+        .await
+        .expect("reads stay available during the fence");
 
     // Release: the same write is admitted, and so is the DDL.
     db.release_schema_migration_gate("testdb", 1);
     db.execute_as(
         super::helpers::OWNER,
         "testdb",
-        &write_batch().to_request_via_msgpack().unwrap(),
+        &write_batch().try_build().unwrap(),
     )
     .await
     .expect("the same write is admitted after the fence is released");
     db.execute_as(
         super::helpers::OWNER,
         "testdb",
-        &ddl_batch().to_request_via_msgpack().unwrap(),
+        &ddl_batch().try_build().unwrap(),
     )
     .await
     .expect("DDL is admitted after the fence is released");

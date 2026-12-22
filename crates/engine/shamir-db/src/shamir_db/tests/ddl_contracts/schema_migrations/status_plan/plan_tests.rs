@@ -8,6 +8,7 @@
 //! (`application_schema_plan`) and executed through the normal batch entry
 //! point (`execute` / `execute_as` / `to_request_via_msgpack`).
 
+use shamir_query_types::read::OpSlot;
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
@@ -17,12 +18,43 @@ use shamir_query_builder::application_schema_status;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::batch::IntoBatchOp;
 use shamir_query_builder::ddl;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::SchemaMigration;
 use shamir_query_builder::{filter, write};
+use shamir_query_types::read::FieldId;
+
+/// A minimal resolver carrying only the fixture field `name` (id 1): the
+/// typed-refusal fixtures below need a *built* op, never a served one.
+fn mini_dict() -> LocalFieldDictionary {
+    let mut d = LocalFieldDictionary::new();
+    d.touch("name", FieldId::new(1).expect("nonzero fixture id"))
+        .expect("fixture dictionary touch");
+    d
+}
+
+/// Acquire the first migration's fence with its pinned-dictionary checksum.
+async fn acquire_first(
+    store: &SystemStore,
+    identity: DatabaseIdentity,
+    migration: &SchemaMigrationBody,
+) -> u64 {
+    store
+        .acquire_schema_migration_fence(
+            identity,
+            0,
+            migration.metadata.clone(),
+            migration.clone(),
+            checksum(migration),
+            false,
+            &context(),
+        )
+        .await
+        .expect("the first fence is acquired")
+}
 use shamir_query_types::admin::types::schema_migration::{
-    SchemaMigrationApplyRequest, SchemaMigrationBody, SchemaMigrationOp,
-    SchemaMigrationPlanRequest, SchemaMigrationPredecessor, SchemaMigrationStatusRequest,
-    SchemaMigrationSubmission, SchemaMigrationTarget,
+    protocol::SchemaMigrationOperationKind, SchemaMigrationApplyRequest, SchemaMigrationBody,
+    SchemaMigrationOp, SchemaMigrationPlanRequest, SchemaMigrationPredecessor,
+    SchemaMigrationStatusRequest, SchemaMigrationSubmission, SchemaMigrationTarget,
 };
 use shamir_query_types::WriteOp;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
@@ -30,7 +62,9 @@ use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 use super::helpers::{body, checksum, context, persistent_db};
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
-use crate::shamir_db::system_store::{DatabaseIdentity, JournalEventKind, SchemaMigrationStep};
+use crate::shamir_db::system_store::{
+    DatabaseIdentity, JournalEventKind, SchemaMigrationStep, SystemStore,
+};
 use crate::types::value::QueryValue;
 use crate::ShamirDb;
 
@@ -42,10 +76,7 @@ async fn stage_applied(db: &ShamirDb, name: &str) -> (DatabaseIdentity, [u8; 32]
     let migration = body("alpha-001", 1);
     let metadata = migration.metadata.clone();
     let digest = checksum(&migration);
-    let generation = store
-        .acquire_schema_migration_fence(identity, 0, metadata.clone(), migration, false, &context())
-        .await
-        .unwrap();
+    let generation = acquire_first(store, identity, &migration).await;
     for step in [
         SchemaMigrationStep {
             kind: JournalEventKind::OperationIntent,
@@ -122,10 +153,10 @@ async fn run_plan(
 ) -> Result<QueryValue, crate::query::batch::BatchError> {
     let mut b = Batch::new();
     b.op("plan", application_schema_plan(request));
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute("testdb", &request).await?;
     Ok(super::super::helpers::reply_value(
-        &response.results["plan"].records[0],
+        &response.results[&OpSlot(0)].records[0],
     ))
 }
 
@@ -178,7 +209,7 @@ async fn plan_requires_manage_and_is_refused_with_read_only() {
     .unwrap();
     let mut denied_batch = Batch::new();
     denied_batch.op("plan", application_schema_plan(request.clone()));
-    let denied_request = denied_batch.to_request_via_msgpack().unwrap();
+    let denied_request = denied_batch.try_build().unwrap();
     let denied = db
         .execute_as(Actor::User(8), "testdb", &denied_request)
         .await
@@ -202,7 +233,7 @@ async fn plan_requires_manage_and_is_refused_with_read_only() {
     .unwrap();
     let mut allowed_batch = Batch::new();
     allowed_batch.op("plan", application_schema_plan(request));
-    let allowed_request = allowed_batch.to_request_via_msgpack().unwrap();
+    let allowed_request = allowed_batch.try_build().unwrap();
     db.execute_as(Actor::User(7), "testdb", &allowed_request)
         .await
         .expect("the owner holds Manage and plan is admitted");
@@ -234,7 +265,12 @@ async fn plan_returns_the_typed_plan_for_the_next_migration() {
     assert_eq!(field(planned_predecessor, "ordinal").as_i64(), Some(1));
     assert_eq!(
         field(planned_predecessor, "checksum"),
-        &QueryValue::Bin(applied_digest.to_vec())
+        &QueryValue::List(
+            applied_digest
+                .iter()
+                .map(|byte| QueryValue::Int(i64::from(*byte)))
+                .collect()
+        )
     );
     let operations = match field(&value, "operations") {
         QueryValue::List(operations) => operations,
@@ -242,7 +278,11 @@ async fn plan_returns_the_typed_plan_for_the_next_migration() {
     };
     assert_eq!(operations.len(), 1);
     let operation = &operations[0];
-    assert_eq!(str_field(operation, "operation_kind"), "create_table");
+    assert_eq!(
+        field(operation, "operation_kind").as_i64(),
+        Some(SchemaMigrationOperationKind::CreateTable as i64),
+        "operation_kind is the numeric wire code (1 = create_table)"
+    );
     assert_eq!(str_field(operation, "target"), "items_2");
     assert_eq!(field(operation, "operation_index").as_i64(), Some(0));
     let warnings = match field(&value, "warnings") {
@@ -457,12 +497,8 @@ async fn plan_refuses_while_a_migration_is_in_flight_or_in_doubt() {
     let store = db.system_store();
     let identity = store.schema_migration_identity("testdb").await.unwrap();
     let migration = body("alpha-001", 1);
-    let metadata = migration.metadata.clone();
     let digest = checksum(&migration);
-    let generation = store
-        .acquire_schema_migration_fence(identity, 0, metadata.clone(), migration, false, &context())
-        .await
-        .unwrap();
+    let generation = acquire_first(store, identity, &migration).await;
 
     // Owned fence, no effect attempted yet, and the fence was acquired
     // through the journal API so the process-local slot is VACANT: the
@@ -490,7 +526,7 @@ async fn plan_refuses_while_a_migration_is_in_flight_or_in_doubt() {
         .append_schema_migration_event(
             identity,
             generation,
-            metadata,
+            migration.metadata.clone(),
             digest,
             SchemaMigrationStep {
                 kind: JournalEventKind::OperationIntent,
@@ -520,7 +556,7 @@ async fn lifecycle_reserved_validator_holder_is_in_progress_for_status_plan_and_
     .unwrap();
     let mut create_table = Batch::new();
     create_table.op("table", ddl::create_table("sentinel").repo("main").build());
-    db.execute("testdb", &create_table.to_request_via_msgpack().unwrap())
+    db.execute("testdb", &create_table.try_build().unwrap())
         .await
         .unwrap();
     let wasm = wat::parse_str(
@@ -638,7 +674,10 @@ fn non_admitted_operations_cannot_enter_a_plan_request() {
     let not_admitted = shamir_query_types::admin::types::CreateIndexOp {
         create_index: "ix_custom".to_string(),
         table: "items_1".to_string(),
-        fields: vec![vec!["name".to_string()]],
+        fields: vec![shamir_query_types::read::IdPath::new(vec![
+            shamir_query_types::read::FieldId::new(1).expect("nonzero field id"),
+        ])
+        .expect("one segment")],
         unique: false,
         sorted: false,
         repo: "default".to_string(),
@@ -673,7 +712,8 @@ fn dml_operations_cannot_enter_a_schema_migration_body() {
     // typed refusal is not an artifact of a malformed fixture.
     let insert = write::insert("items_2")
         .row(write::doc().set("name", "Alice").expect("literal field"))
-        .build();
+        .build(&mini_dict())
+        .expect("fixture insert build");
     let error = SchemaMigrationOp::try_from(insert.into_batch_op())
         .expect_err("a builder-built insert must be refused by the typed model");
     assert!(
@@ -682,7 +722,8 @@ fn dml_operations_cannot_enter_a_schema_migration_body() {
     );
 
     let update = write::update("items_2")
-        .where_(filter::eq("name", "Alice"))
+        .scoped(std::rc::Rc::new(mini_dict()))
+        .where_(filter::eq(&mini_dict(), "name", "Alice").expect("fixture eq"))
         .set(write::doc().set("name", "Bob").expect("literal field"))
         .build()
         .expect("builder-built update op");
@@ -802,9 +843,9 @@ async fn run_status(db: &ShamirDb, identity: DatabaseIdentity) -> QueryValue {
             },
         }),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute("testdb", &request).await.unwrap();
-    super::super::helpers::reply_value(&response.results["status"].records[0])
+    super::super::helpers::reply_value(&response.results[&OpSlot(0)].records[0])
 }
 
 /// Run one APPLY batch through the normal batch entry point (the sibling
@@ -818,10 +859,10 @@ async fn run_apply(
         "apply",
         shamir_query_builder::apply_application_schema_migration(request),
     );
-    let request = b.to_request_via_msgpack().unwrap();
+    let request = b.try_build().unwrap();
     let response = db.execute("testdb", &request).await?;
     Ok(super::super::helpers::reply_value(
-        &response.results["apply"].records[0],
+        &response.results[&OpSlot(0)].records[0],
     ))
 }
 
@@ -840,10 +881,7 @@ async fn plan_agrees_with_status_on_a_live_runner_past_its_intent() {
     let migration = body("alpha-001", 1);
     let metadata = migration.metadata.clone();
     let digest = checksum(&migration);
-    let generation = store
-        .acquire_schema_migration_fence(identity, 0, metadata.clone(), migration, false, &context())
-        .await
-        .unwrap();
+    let generation = acquire_first(store, identity, &migration).await;
     store
         .append_schema_migration_event(
             identity,
@@ -918,11 +956,7 @@ async fn plan_agrees_with_status_on_a_failed_started_tail() {
     let store = db.system_store();
     let identity = store.schema_migration_identity("testdb").await.unwrap();
     let migration = body("alpha-001", 1);
-    let metadata = migration.metadata.clone();
-    let generation = store
-        .acquire_schema_migration_fence(identity, 0, metadata, migration, false, &context())
-        .await
-        .unwrap();
+    let generation = acquire_first(store, identity, &migration).await;
 
     // The failed run: hold the gate, then fail post-commit — the guard's
     // Drop converts the live slot into the retained in-doubt marker at the

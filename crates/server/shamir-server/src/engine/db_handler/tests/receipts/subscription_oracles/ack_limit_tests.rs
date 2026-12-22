@@ -20,6 +20,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
+use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::DbResponse;
@@ -27,9 +28,13 @@ use shamir_query_types::wire::DbResponse;
 use crate::byte_budget::{run_with_guard_slot, take_stashed_serialized_response};
 use crate::db_handler::subscribe_handler::{
     activate_subscriptions, encode_activation_reply, finalize_reply, with_projected_reply_slot,
-    ActivationRequest, CohortSelector,
+    ActivationRequest,
 };
+use crate::db_handler::tests::handlers::scope_helpers::repo_scope_and_dict;
 use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap;
+use crate::engine::subscriptions::core::payload::dval_from_query_value;
+
+use super::projected_reply_walk::remap_slots;
 use crate::subscriptions::SubscriptionRegistry;
 
 struct RecordingPush {
@@ -91,14 +96,14 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchRespo
         results.insert(
             alias.to_string(),
             QueryResult {
-                value,
+                value: value.map(|v| QueryResultValue::Call(dval_from_query_value(&v, None))),
                 ..Default::default()
             },
         );
     }
     BatchResponse {
-        id: QueryValue::Int(1),
-        results,
+        id: 1,
+        results: remap_slots(results),
         execution_plan: vec![],
         edge_provenance: Default::default(),
         execution_time_us: 5,
@@ -127,16 +132,13 @@ async fn hold_granted_activation(
             db_name: "test_db",
             batch: &batch,
             actor: Actor::System,
-            codec: BodyCodec::Numeric,
-            selector: CohortSelector::opted_in(),
         },
         &mut response,
     )
     .await;
     assert!(!activation.failed(), "the granted subscribe activates");
     let final_response = DbResponse::Batch { response };
-    let (encoded, projected) =
-        encode_activation_reply(&final_response, Some(&activation), BodyCodec::Numeric);
+    let (encoded, projected) = encode_activation_reply(&final_response, Some(&activation));
     assert!(projected, "the Numeric acknowledgement uses typed grants");
     (final_response, activation, encoded.expect("encode reply"))
 }
@@ -145,6 +147,7 @@ async fn hold_granted_activation(
 async fn ack_at_the_exact_measured_limit_is_accepted_gate_released_slot_stays() {
     let sink = Arc::new(RecordingPush::new());
     let (db, registry, conn) = sub_db_with_push(sink.clone()).await;
+    let (dict, scope) = repo_scope_and_dict(&db, "test_db", "main", &["_id"]).await;
     let (final_response, mut activation, encoded) = hold_granted_activation(&db, &conn).await;
     let limit = encoded.len();
     run_with_guard_slot(with_projected_reply_slot(|| async {
@@ -176,7 +179,10 @@ async fn ack_at_the_exact_measured_limit_is_accepted_gate_released_slot_stays() 
     let mut pushed = Box::pin(sink.pushed.notified());
     pushed.as_mut().enable();
     let mut write = Batch::new();
-    write.insert("i", insert("users").row(doc! { "_id" => "k1" }));
+    write.scopes([scope]);
+    write
+        .try_insert("i", insert("users").row(doc! { "_id" => "k1" }), &dict)
+        .expect("matching write registers");
     db.execute_as(Actor::System, "test_db", &write.build())
         .await
         .expect("matching write");
@@ -208,9 +214,10 @@ async fn ack_one_byte_over_the_measured_limit_refuses_and_cleans_every_reservati
             limit,
             None,
         );
-        let Some(DbResponse::Error { code, .. }) = refusal else {
+        let Some(DbResponse::Error { fault }) = refusal else {
             panic!("a cap one byte below the measured length refuses the ack");
         };
+        let (code, _) = crate::db_handler::db_fault_parts(&fault);
         assert_eq!(code, "result_too_large");
         assert!(
             take_stashed_serialized_response(BodyCodec::Numeric).is_none(),

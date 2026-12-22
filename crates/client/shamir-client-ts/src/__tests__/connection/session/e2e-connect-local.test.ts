@@ -33,7 +33,7 @@ import {
   br,
   uniqueDbName,
 } from '../../e2e-harness.js';
-import { FailureRecorder, withFailureDiagnostics } from '../token/support/failure-diagnostics.js';
+import { FailureRecorder, withFailureDiagnostics } from '../support/failure-diagnostics.js';
 
 // ─── kind: unix server spawn ────────────────────────────────────────────────
 

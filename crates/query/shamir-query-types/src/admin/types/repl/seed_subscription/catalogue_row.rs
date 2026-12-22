@@ -6,9 +6,7 @@
 //! [`SeedCatalogueLiveStatus`] carries the raw ordered `QueryValue` map and
 //! models the wire contract around it:
 //!
-//! - NAMED mode is identity: the map serializes and deserializes as the
-//!   record itself, byte-for-byte, order and omissions included.
-//! - NUMERIC mode projects the modelled keys onto the contract indexes
+//! - The numeric projection maps the modelled keys onto the contract indexes
 //!   0–13 (top level), the receipt keys 0–6, the destination pair 0/1 and
 //!   the identity pair 0/1, preserving encountered key order. An
 //!   unmodelled key, a big/decimal/set leaf, or a nested unmodelled map is
@@ -24,7 +22,6 @@ use shamir_types::types::value::QueryValue;
 use crate::wire::codec::external_enum::{
     EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE,
 };
-use crate::wire::codec::is_wire_mode;
 
 /// One level of the modelled catalogue key tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +121,7 @@ impl SeedCatalogueLiveStatus {
         &self.fields
     }
 
-    /// Borrow one record field by its named key.
+    /// Borrow one record field by its field name.
     pub fn get(&self, key: &str) -> Option<&QueryValue> {
         self.fields.get(key)
     }
@@ -132,13 +129,9 @@ impl SeedCatalogueLiveStatus {
 
 impl Serialize for SeedCatalogueLiveStatus {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if is_wire_mode() {
-            project_entries(&self.fields, FieldTable::Top)
-                .map_err(serde::ser::Error::custom)?
-                .serialize(serializer)
-        } else {
-            self.fields.serialize(serializer)
-        }
+        project_entries(&self.fields, FieldTable::Top)
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
     }
 }
 
@@ -187,12 +180,9 @@ fn project_leaf(value: &QueryValue) -> Result<Proj<'_>, String> {
             .map(project_leaf)
             .collect::<Result<Vec<_>, String>>()
             .map(Proj::List),
-        QueryValue::Big(_) | QueryValue::Dec(_) | QueryValue::Set(_) | QueryValue::Map(_) => {
-            Err(format!(
-                "catalogue numeric projection cannot represent a {value:?} leaf; \
-                 the named projection must be used for this record"
-            ))
-        }
+        QueryValue::Big(_) | QueryValue::Dec(_) | QueryValue::Set(_) | QueryValue::Map(_) => Err(
+            format!("catalogue numeric projection cannot represent a {value:?} leaf"),
+        ),
     }
 }
 
@@ -234,74 +224,10 @@ fn project_entries<'a>(value: &'a QueryValue, table: FieldTable) -> Result<Proj<
 
 impl<'de> Deserialize<'de> for SeedCatalogueLiveStatus {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if is_wire_mode() {
-            let raw = RawNum::deserialize(deserializer)?;
-            return raw_entries_to_value(&raw, FieldTable::Top)
-                .map(|fields| Self { fields })
-                .map_err(de::Error::custom);
-        }
-        deserializer
-            .deserialize_any(NamedFieldsVisitor)
+        let raw = RawNum::deserialize(deserializer)?;
+        raw_entries_to_value(&raw, FieldTable::Top)
             .map(|fields| Self { fields })
-    }
-}
-
-/// Named-mode decode: a strict string-keyed record map over the modelled
-/// keys, order and omissions preserved, duplicates refused.
-struct NamedFieldsVisitor;
-
-impl<'de> Visitor<'de> for NamedFieldsVisitor {
-    type Value = QueryValue;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a catalogue record map with modelled string keys")
-    }
-
-    fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut fields = new_map_wc(map.size_hint().unwrap_or(0));
-        while let Some(key) = map.next_key::<String>()? {
-            if FieldTable::Top.index_of(&key).is_none() {
-                return Err(de::Error::custom(format!(
-                    "unmodelled catalogue key {key:?}"
-                )));
-            }
-            if fields.contains_key(&key) {
-                return Err(de::Error::custom(format!(
-                    "duplicate catalogue key {key:?}"
-                )));
-            }
-            let value = map.next_value::<QueryValue>()?;
-            fields.insert(key, value);
-        }
-        Ok(QueryValue::Map(fields))
-    }
-
-    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-        Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
-    }
-
-    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-        Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
-    }
-
-    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-        Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
-    }
-
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-        Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
-    }
-
-    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-        Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-        Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
-    }
-
-    fn visit_seq<A: de::SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
-        Err(de::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            .map_err(de::Error::custom)
     }
 }
 
@@ -451,7 +377,7 @@ fn raw_num_to_value(raw: RawNum) -> Result<QueryValue, String> {
         RawNum::Null => QueryValue::Null,
         RawNum::Bool(value) => QueryValue::Bool(value),
         RawNum::Int(value) => QueryValue::Int(value),
-        // Above i64::MAX the numeric form carries the exact u64; the named
+        // Above i64::MAX the numeric form carries the exact u64; the
         // projection keeps it exact as a big-integer leaf.
         RawNum::Uint(value) if value > i64::MAX as u64 => {
             QueryValue::Big(num_bigint::BigInt::from(value))

@@ -37,7 +37,7 @@ export type {
   ExplainPlan,
 } from './read/query.js';
 
-export type { ConnectOptions, ScramConnectOptions, TokenConnectOptions, ConnectLocalOptions, ResumeOptions, ResumeLocalOptions, SessionTransport } from './connection.js';
+export type { ConnectOptions, ScramConnectOptions, ConnectLocalOptions, ResumeOptions, ResumeLocalOptions, SessionTransport } from './connection.js';
 
 export type {
   WireValue,
@@ -118,19 +118,6 @@ export type {
   ListOp,
   DdlOp,
 } from './schema/ddl.js';
-
-export type {
-  ApiTokenMode,
-  ApiTokenChannels,
-  CreateApiTokenSpec,
-  CreateApiTokenOp,
-  ListApiTokensOp,
-  RevokeApiTokenOp,
-  RevokeUserTokensOp,
-  CreatedApiToken,
-  ApiTokenInfo,
-  ApiTokenAdmin,
-} from './access/token-admin.js';
 
 export type {
   ResourceRef,  GroupRef,

@@ -81,7 +81,6 @@ pub(super) fn shell_own_handle(
     let run = run_secret_process_timeout_scanned(
         fixture,
         Some(fixture.canary.clone()),
-        false,
         None,
         &["activity", "sessions", "--all"],
         cap,
@@ -152,6 +151,8 @@ struct AuthOkWire {
     _rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
     #[serde(default)]
     _kdf_upgrade_required: Option<bool>,
+    #[serde(default)]
+    _dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 }
 
 #[derive(serde::Serialize)]
@@ -206,7 +207,6 @@ pub(super) fn checked_shell_timeout(
     let run = run_secret_process_timeout_scanned(
         fixture,
         Some(fixture.canary.clone()),
-        false,
         None,
         args,
         timeout,

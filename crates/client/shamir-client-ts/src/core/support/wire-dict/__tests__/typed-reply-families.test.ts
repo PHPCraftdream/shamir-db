@@ -34,7 +34,7 @@ const VECTORS_URL = new URL(
   import.meta.url,
 );
 const UNIT_TESTS_URL = new URL(
-  '../../../../../../../query/shamir-query-types/src/read/tests/core/query_record_unit_tests.rs',
+  '../../../../../../../query/shamir-query-types/src/read/tests/core/results/query_record_unit_tests.rs',
   import.meta.url,
 );
 const SEED_TESTS_URL = new URL(

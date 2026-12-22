@@ -43,9 +43,7 @@ pub(crate) enum RootClass {
 
 /// Which member key to look up inside a raw map span.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum MemberKey<'k> {
-    /// A string key (named codec fields, dynamic aliases).
-    Str(&'k str),
+pub(crate) enum MemberKey {
     /// An unsigned field id (numeric codec fields, DB root variant ids).
     Id(u64),
 }
@@ -73,74 +71,64 @@ pub(crate) fn classify_root(buf: &[u8]) -> RootClass {
 /// Look up `key` inside the raw map span `map` and return the value span.
 /// The first matching entry wins; every skipped entry is fully walked, so
 /// a malformed sibling value is a scan refusal (strict, order-safe).
-pub(crate) fn map_member<'a>(
-    map: &'a [u8],
-    key: MemberKey<'_>,
-) -> Result<Option<&'a [u8]>, SlotScanError> {
-    let mut offset = match map.first() {
-        Some(0x80..=0x8f) => 1usize,
-        Some(0xde) => 3,
-        Some(0xdf) => 5,
-        _ => return Err(SlotScanError::Malformed),
-    };
-    let mut remaining = read_count(map)?;
+pub(crate) fn map_member(map: &[u8], key: MemberKey) -> Result<Option<&[u8]>, SlotScanError> {
+    let (mut offset, mut remaining) = map_header(map)?;
     while remaining > 0 {
         remaining -= 1;
-        let key_len = skip_value(&map[offset..], 1)?;
-        if key_matches(&map[offset..offset + key_len], key) {
-            let value = &map[offset + key_len..];
+        let rest = map.get(offset..).ok_or(SlotScanError::Malformed)?;
+        let key_len = skip_value(rest, 1)?;
+        let key_end = offset
+            .checked_add(key_len)
+            .ok_or(SlotScanError::Malformed)?;
+        let key_bytes = map.get(offset..key_end).ok_or(SlotScanError::Malformed)?;
+        if key_matches(key_bytes, key) {
+            let value = map.get(key_end..).ok_or(SlotScanError::Malformed)?;
             let value_len = skip_value(value, 1)?;
-            return Ok(Some(&value[..value_len]));
+            return Ok(Some(
+                value.get(..value_len).ok_or(SlotScanError::Malformed)?,
+            ));
         }
-        offset += key_len;
-        offset += skip_value(&map[offset..], 1)?;
+        let rest = map.get(key_end..).ok_or(SlotScanError::Malformed)?;
+        let value_len = skip_value(rest, 1)?;
+        offset = key_end
+            .checked_add(value_len)
+            .ok_or(SlotScanError::Malformed)?;
     }
     Ok(None)
 }
 
-fn read_count(map: &[u8]) -> Result<usize, SlotScanError> {
-    let count = match map.first() {
-        Some(0x80..=0x8f) => u64::from(map[0] & 0x0f),
-        Some(0xde) => be_uint(map, 1, 2),
-        Some(0xdf) => be_uint(map, 1, 4),
-        _ => return Err(SlotScanError::Malformed),
-    };
-    usize::try_from(count).map_err(|_| SlotScanError::Malformed)
+fn map_header(map: &[u8]) -> Result<(usize, usize), SlotScanError> {
+    match map.first() {
+        Some(0x80..=0x8f) => Ok((1, usize::from(map[0] & 0x0f))),
+        Some(0xde) => {
+            let count = read_be_uint(map, 1, 2).ok_or(SlotScanError::Malformed)?;
+            let count = usize::try_from(count).map_err(|_| SlotScanError::Malformed)?;
+            Ok((3, count))
+        }
+        Some(0xdf) => {
+            let count = read_be_uint(map, 1, 4).ok_or(SlotScanError::Malformed)?;
+            let count = usize::try_from(count).map_err(|_| SlotScanError::Malformed)?;
+            Ok((5, count))
+        }
+        _ => Err(SlotScanError::Malformed),
+    }
 }
 
-fn be_uint(bytes: &[u8], skip: usize, width: usize) -> u64 {
+fn read_be_uint(data: &[u8], start: usize, width: usize) -> Option<u64> {
+    let end = start.checked_add(width)?;
+    let bytes = data.get(start..end)?;
     let mut value = 0u64;
-    for byte in bytes.iter().skip(skip).take(width) {
+    for byte in bytes {
         value = (value << 8) | u64::from(*byte);
     }
-    value
+    Some(value)
 }
 
 /// Decode a raw map KEY span: `true` when it equals `key`. Non-string /
 /// non-unsigned keys never match and are simply skipped by the caller.
-fn key_matches(key: &[u8], wanted: MemberKey<'_>) -> bool {
+fn key_matches(key: &[u8], wanted: MemberKey) -> bool {
     match wanted {
-        MemberKey::Str(wanted) => key_string(key).is_some_and(|s| s == wanted.as_bytes()),
         MemberKey::Id(wanted) => key_uint(key) == Some(wanted),
-    }
-}
-
-fn key_string(key: &[u8]) -> Option<&[u8]> {
-    match key.first() {
-        Some(0xa0..=0xbf) => key.get(1..1 + usize::from(key[0] & 0x1f)),
-        Some(0xd9) => {
-            let len = usize::from(*key.get(1)?);
-            key.get(2..2 + len)
-        }
-        Some(0xda) => {
-            let len = usize::try_from(be_uint(key, 1, 2)).ok()?;
-            key.get(3..3 + len)
-        }
-        Some(0xdb) => {
-            let len = usize::try_from(be_uint(key, 1, 4)).ok()?;
-            key.get(5..5 + len)
-        }
-        _ => None,
     }
 }
 
@@ -148,9 +136,9 @@ fn key_uint(key: &[u8]) -> Option<u64> {
     match key.first() {
         Some(0x00..=0x7f) => Some(u64::from(key[0])),
         Some(0xcc) => key.get(1).copied().map(u64::from),
-        Some(0xcd) => Some(be_uint(key, 1, 2)),
-        Some(0xce) => Some(be_uint(key, 1, 4)),
-        Some(0xcf) => Some(be_uint(key, 1, 8)),
+        Some(0xcd) => read_be_uint(key, 1, 2),
+        Some(0xce) => read_be_uint(key, 1, 4),
+        Some(0xcf) => read_be_uint(key, 1, 8),
         _ => None,
     }
 }
@@ -164,56 +152,53 @@ pub(crate) fn skip_value(data: &[u8], level: usize) -> Result<usize, SlotScanErr
     }
     let marker = *data.first().ok_or(SlotScanError::Malformed)?;
     let sized = |head: usize, n: usize| -> Option<usize> {
-        let len = usize::try_from(be_uint(data, head, n)).ok()?;
+        let len = usize::try_from(read_be_uint(data, head, n)?).ok()?;
         let total = head.checked_add(n)?.checked_add(len)?;
         (data.len() >= total).then_some(total)
     };
-    let total = match marker {
-        0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2..=0xc3 => Some(1),
-        0xcc | 0xd0 => data.get(1).map(|_| 2),
-        0xcd | 0xd1 => data.get(2).map(|_| 3),
-        0xce | 0xd2 => data.get(4).map(|_| 5),
-        0xcf | 0xd3 => data.get(8).map(|_| 9),
-        0xc4 => sized(1, 1),
-        0xc5 => sized(1, 2),
-        0xc6 => sized(1, 4),
-        0xa0..=0xbf => {
-            let len = usize::from(marker & 0x1f);
-            data.get(len).map(|_| len + 1)
-        }
-        0xd9 => sized(1, 1),
-        0xda => sized(1, 2),
-        0xdb => sized(1, 4),
-        0xd4..=0xd8 => {
-            let body = 1usize << usize::from(marker - 0xd4);
-            let total = body.checked_add(2).ok_or(SlotScanError::Malformed)?;
-            (data.len() >= total).then_some(total)
-        }
-        0xc7 => {
-            let len = usize::try_from(be_uint(data, 1, 1)).map_err(|_| SlotScanError::Malformed)?;
-            let total = len.checked_add(3).ok_or(SlotScanError::Malformed)?;
-            (data.len() >= total).then_some(total)
-        }
-        0xc8 => {
-            let len = usize::try_from(be_uint(data, 1, 2)).map_err(|_| SlotScanError::Malformed)?;
-            let total = len.checked_add(4).ok_or(SlotScanError::Malformed)?;
-            (data.len() >= total).then_some(total)
-        }
-        0xc9 => {
-            let len = usize::try_from(be_uint(data, 1, 4)).map_err(|_| SlotScanError::Malformed)?;
-            let total = len.checked_add(6).ok_or(SlotScanError::Malformed)?;
-            (data.len() >= total).then_some(total)
-        }
-        0x90..=0x9f => scan_container(data, 1, u64::from(marker & 0x0f), level, false),
-        0x80..=0x8f => scan_container(data, 1, u64::from(marker & 0x0f), level, true),
-        0xca => data.get(4).map(|_| 5),
-        0xcb => data.get(8).map(|_| 9),
-        0xdc => scan_container(data, 3, be_uint(data, 1, 2), level, false),
-        0xdd => scan_container(data, 5, be_uint(data, 1, 4), level, false),
-        0xde => scan_container(data, 3, be_uint(data, 1, 2), level, true),
-        0xdf => scan_container(data, 5, be_uint(data, 1, 4), level, true),
-        _ => None,
+    let ext = |head: usize, n: usize, tail: usize| -> Option<usize> {
+        let len = usize::try_from(read_be_uint(data, head, n)?).ok()?;
+        let total = head.checked_add(n)?.checked_add(tail)?.checked_add(len)?;
+        (data.len() >= total).then_some(total)
     };
+    let total =
+        match marker {
+            0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2..=0xc3 => Some(1),
+            0xcc | 0xd0 => data.get(1).map(|_| 2),
+            0xcd | 0xd1 => data.get(2).map(|_| 3),
+            0xce | 0xd2 => data.get(4).map(|_| 5),
+            0xcf | 0xd3 => data.get(8).map(|_| 9),
+            0xc4 => sized(1, 1),
+            0xc5 => sized(1, 2),
+            0xc6 => sized(1, 4),
+            0xa0..=0xbf => {
+                let len = usize::from(marker & 0x1f);
+                data.get(len).map(|_| len + 1)
+            }
+            0xd9 => sized(1, 1),
+            0xda => sized(1, 2),
+            0xdb => sized(1, 4),
+            0xd4..=0xd8 => {
+                let body = 1usize << usize::from(marker - 0xd4);
+                body.checked_add(2).filter(|total| data.len() >= *total)
+            }
+            0xc7 => ext(1, 1, 1),
+            0xc8 => ext(1, 2, 1),
+            0xc9 => ext(1, 4, 1),
+            0x90..=0x9f => scan_container(data, 1, u64::from(marker & 0x0f), level, false),
+            0x80..=0x8f => scan_container(data, 1, u64::from(marker & 0x0f), level, true),
+            0xca => data.get(4).map(|_| 5),
+            0xcb => data.get(8).map(|_| 9),
+            0xdc => read_be_uint(data, 1, 2)
+                .and_then(|count| scan_container(data, 3, count, level, false)),
+            0xdd => read_be_uint(data, 1, 4)
+                .and_then(|count| scan_container(data, 5, count, level, false)),
+            0xde => read_be_uint(data, 1, 2)
+                .and_then(|count| scan_container(data, 3, count, level, true)),
+            0xdf => read_be_uint(data, 1, 4)
+                .and_then(|count| scan_container(data, 5, count, level, true)),
+            _ => None,
+        };
     total.ok_or(SlotScanError::Malformed)
 }
 
@@ -224,13 +209,21 @@ fn scan_container(
     level: usize,
     paired: bool,
 ) -> Option<usize> {
+    if data.len() < head {
+        return None;
+    }
     let mut remaining = usize::try_from(count).ok()?;
     if paired {
         remaining = remaining.checked_mul(2)?;
     }
     let mut offset = head;
     while remaining > 0 {
-        offset += skip_value(&data[offset..], level + 1).ok()?;
+        let rest = data.get(offset..)?;
+        let consumed = skip_value(rest, level + 1).ok()?;
+        if consumed == 0 {
+            return None;
+        }
+        offset = offset.checked_add(consumed)?;
         remaining -= 1;
     }
     Some(offset)

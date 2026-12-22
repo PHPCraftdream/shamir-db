@@ -242,7 +242,7 @@ The following signatures use `Scalar`, `ScalarRecord`, and `Record` only as nota
 | `batch_id(batch,id)` | `(Batch,string)->Batch` |
 | `batch_read(batch,alias,table,filter)` | `(Batch,string,string,Scalar|ScalarRecord|null)->Batch; no optional whole filter; record fields may be optional scalars` |
 | `batch_insert(batch,alias,table,document)` | `(Batch,string,string,Record)->Batch` |
-| `query_ref_field(plan,readAlias,index,field)` | Direct fields in a `const` local with an explicit record annotation, consumed once as the whole read-equality or insert value; `[n].field` literal path; same known plan root/history; statically typed non-null scalar sink among `i32`, `i64`, `f64`, `bool`, `string`, `bytes`. Existing diagnostics: `T004` arity/types, `T007` capability, `T009` invalid path/sink, `T010` unsupported context/provenance/use. Production `compile` lowers the reference with a presence/type `when` guard (`string`, `bool`, `bytes`, `f64`, `int` for `i64`; `int` plus signed 32-bit bounds for `i32`). A post-execution response check is emitted module-wide for every `db_execute` in a module containing references. |
+| `query_ref_field(plan,readAlias,index,field)` | Direct fields in a `const` local with an explicit record annotation, consumed once as the whole read-equality or insert value; `[n].field` literal path; same known plan root/history; statically typed non-null scalar sink among `i32`, `i64`, `f64`, `bool`, `string`, `bytes`. Existing diagnostics: `T004` arity/types, `T007` capability, `T009` invalid path/sink, `T010` unsupported context/provenance/use, `T012` non-literal producer alias. Production `compile` lowers the reference with a presence/type `when` guard (`string`, `bool`, `bytes`, `f64`, `int` for `i64`; `int` plus signed 32-bit bounds for `i32`). A post-execution response check is emitted module-wide for every `db_execute` in a module containing references. |
 | `batch_update(batch,alias,table,predicate,set)` | `(Batch,string,string,Predicate,WireRecord)->Batch`; count-only update, non-empty non-null scalar equality predicate, non-empty `set` record, table `main` (PROC-2c stage 1) |
 | `batch_delete(batch,alias,table,predicate)` | `(Batch,string,string,Predicate)->Batch`; count-only delete, same predicate rules (PROC-2c stage 1) |
 | `request(batch)` | `(Batch)->Request`, supported read/insert/update/delete operations only |
@@ -251,6 +251,8 @@ The following signatures use `Scalar`, `ScalarRecord`, and `Record` only as nota
 | `response_affected(response,alias)` | `(Response,string)->i64?`; reads `results[alias].stats.records_scanned` (the engine copies `WriteResult.affected` there): changed rows for update, removed rows for delete; a missing alias is null only under a valid `results` root, malformed or negative counts are kind 3 (PROC-2c stage 1) |
 | `response_inserted(response,alias)` | `(Response,string)->[{...}]?`; required contextual optional-list-of-record result (`T010` if absent/invalid); no operation-kind check |
 | `query_ref_field(plan,readAlias,index,field)` | Compiler intrinsic, not a source-level type signature. Checker support is limited to the preceding narrow subset; production lowering emits its marker and runtime guard. |
+
+Table and alias arguments of the direct database, batch, mutation and response-projection intrinsics, the producer alias of `query_ref_field`, and the static `call` target must be a direct string literal (transparent grouping parentheses allowed); any other expression is rejected with `T012`.
 
 ```text
 // Scalar read-reference source; production compile supports this checked subset.
@@ -526,6 +528,7 @@ Cumulative heap allocations never reset/free. Exact base addresses and minimum p
 | `T008` | recursion | call cycle |
 | `T009` | boundary | unsupported entry type |
 | `T010` | context | ambiguous DB result descriptor |
+| `T012` | literal identifier | non-literal table, alias or call target |
 | `B001` | compiler limit | source/fuel/output/resource cap |
 | `B002` | host-rendered self-admission | emitted module rejected; host adapter adds the code |
 | `I001` | internal invariant | compiler invariant failed |
@@ -647,3 +650,5 @@ The following implementation facts and discrepancies are verified against source
 ## Not verified / deferred
 
 Stage 3 scalar-reference semantic checking, guarded lowering, and module-wide post-`db_execute` skipped-result checks are implemented in source for the narrow subset described in section 4. Production `compile` accepts this checked subset. The compiler metadata remains private; no public `QueryRef` API is added. Verified on landing (#535): the end-to-end tests in `crates/engine/shamir-db/tests/functions/gateway/shamir_lang/scalar_refs/` (value flow, planner order, ACL, skipped references) and the host runtime tests in `crates/wasm/shamir-wasm-host/src/tests/runtime/lang/procedures/scalar_refs_runtime_tests.rs` (all guard kinds, malformed response shapes) passed the full CI matrix. The purity guard is a token-based source scan inside the crate's tests; a rust-guard rule is not implemented. Selected existing test evidence does not establish every original acceptance criterion; remaining unestablished bounds and edge cases remain acceptance work.
+
+Expressiveness roadmap (strings and funclib builtins, struct types, list operations, lambdas, recursion, generics): see [shamir-lang-v2-expressiveness.md](shamir-lang-v2-expressiveness.md).

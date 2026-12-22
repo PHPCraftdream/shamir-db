@@ -6,9 +6,11 @@ use crate::numeric::native_wire::RawNative;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wire_matrix_cutover_named_request_is_refused_before_mutation() {
     let matrix = boot().await;
-    assert!(
-        shamir_query_types::wire::preflight::decode_db_request(NAMED_PING).is_ok(),
-        "captured named request is valid"
+    let err = shamir_query_types::wire::preflight::decode_db_request(NAMED_PING)
+        .expect_err("named request must be refused by the numeric-only preflight");
+    assert_eq!(
+        err.to_string(),
+        "named body refused by the numeric-only grammar: numeric request required"
     );
     let addr = matrix.plain;
     let envelope_bytes = tokio::task::spawn_blocking(move || {
@@ -28,8 +30,8 @@ async fn wire_matrix_cutover_named_request_is_refused_before_mutation() {
     .expect("numeric refusal body decodes");
     assert!(matches!(
         decoded,
-        shamir_query_types::wire::DbResponse::Error { ref code, ref message }
-            if code == "invalid_request" && message == "numeric request required"
+        shamir_query_types::wire::DbResponse::Error { ref fault }
+            if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
     ));
     matrix.shutdown().await;
 }

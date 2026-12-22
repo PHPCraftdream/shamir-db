@@ -589,7 +589,7 @@ module.exports = async function ({ client, server, fixtures, test, assert, asser
   // Blocker (verified against `crates/client/shamir-client-node/src/**`):
   // the napi addon exposes NO numeric body-codec dial option. Every
   // connect variant (`connect_local`, `connect_plain`, `connect_ws`,
-  // `connect_ws_browser`, token ws/http) dials the Rust client with the
+  // `connect_ws_browser`) dials the Rust client with the
   // default NAMED codec; there is no `with_body_codec(BodyCodec::Numeric)`
   // equivalent in the FFI options, so a numeric (reply-record ID 8)
   // replication_status reply cannot be requested from JS at all. The Rust

@@ -9,7 +9,7 @@
 //! - `repo list`    → `ListOp::Repos`        — `admin_list.rs:39-55`
 //!   (`List(Database)`; key `repos`, `List` of `Str`).
 //! - `repo describe` → `DescribeRepo` — `admin_repo_durability.rs:182-278`
-//!   (superuser + `Read(repo)`; token refused before dispatch by the parser).
+//!   (superuser + `Read(repo)`).
 //! - `table list`   → `ListOp::Tables`       — `admin_list.rs:57-75`
 //!   (`List(Store)`; keys `tables` (`List` of `Str`), `repo` (`Str`)).
 //! - `index list`   → `ListOp::Indexes`      — `admin_list.rs:113-177`
@@ -54,8 +54,15 @@ use shamir_query_builder::ddl::{
     describe_repo, describe_table, get_table_schema, list_databases, list_functions, list_indexes,
     list_repos, list_tables,
 };
+use shamir_query_types::admin::{BufferConfigDto, FieldRuleDto, Retention};
 use shamir_query_types::batch::BatchOp;
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::receipts::{
+    DescribeTableReceipt, ListDirectoryReceipt, RepoDurability, RepoReceiptDto,
+    RepoReplicationServe, RepoRetentionOverflow, RepoWalCommit, SchemaGetReceipt, SchemaIndexEntry,
+    SchemaReceiptDto, TypedReplyDto, ValidatorBindingDto,
+};
+use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
 
 /// R5a catalogue commands.
@@ -142,37 +149,156 @@ impl Catalogue {
         op: BatchOp,
     ) -> Result<Value, ShellError> {
         let mut batch = Batch::new();
-        batch.insert(RESULT_ALIAS, op);
+        let handle = batch.insert(RESULT_ALIAS, op);
         // Client-side validation failure is a local usage problem, not a
         // server outcome — never forged into a `ClientError`.
         let request = batch.try_build().map_err(|_| ShellError::Usage)?;
         let response = client.execute(db, request).await.map_err(request_error)?;
-        let projected = self.extract(response, db)?;
+        let projected = self.extract(client, response, handle.slot(), db).await?;
         client.check_catalogue_output(&projected)?;
         Ok(projected)
     }
 
-    /// Validate the response shape and project the allowlisted fields.
-    fn extract(&self, mut response: BatchResponse, db: &str) -> Result<Value, ShellError> {
+    /// Validate the response shape, convert the numeric record into the
+    /// named payload map and project the allowlisted fields.
+    async fn extract(
+        &self,
+        client: &SessionClient,
+        mut response: BatchResponse,
+        slot: u64,
+        db: &str,
+    ) -> Result<Value, ShellError> {
         let result = response
             .results
-            .get_mut(RESULT_ALIAS)
+            .get_mut(&OpSlot(slot))
             .ok_or(ShellError::Server)?;
         if result.skipped {
             return Err(ShellError::Server);
         }
         let records = std::mem::take(&mut result.records);
-        // Exactly one direct record carrying the payload map; anything else
-        // is a protocol mismatch, reported as `Server` without echoing any
-        // peer-supplied detail.
+        // Exactly one record carrying the payload; anything else is a protocol
+        // mismatch, reported as `Server` without echoing peer detail.
         let qv = {
             let mut iter = records.into_iter();
-            match iter.next() {
-                Some(QueryRecord::Direct(qv)) if iter.next().is_none() => qv,
+            let record = match (iter.next(), iter.next()) {
+                (Some(record), None) => record,
+                _ => return Err(ShellError::Server),
+            };
+            match record {
+                QueryRecord::Direct(qv) => qv,
+                QueryRecord::Result(DVal::Array(values), None) => self.result_array_map(&values)?,
+                QueryRecord::TypedReply(reply) => {
+                    self.typed_reply_map(client, reply.as_ref(), db).await?
+                }
                 _ => return Err(ShellError::Server),
             }
         };
         self.project(qv, db)
+    }
+
+    /// Convert the numeric admin `DVal::Array` echo (declaration order) of the
+    /// flat catalogue list ops into the named payload map.
+    fn result_array_map(&self, values: &[DVal]) -> Result<QueryValue, ShellError> {
+        match self {
+            Catalogue::Databases => {
+                let [items] = values else {
+                    return Err(ShellError::Server);
+                };
+                let mut fields = shamir_collections::new_map();
+                fields.insert("databases".to_string(), string_list(items)?);
+                Ok(QueryValue::Map(fields))
+            }
+            Catalogue::Repos => {
+                let [items] = values else {
+                    return Err(ShellError::Server);
+                };
+                let mut fields = shamir_collections::new_map();
+                fields.insert("repos".to_string(), string_list(items)?);
+                Ok(QueryValue::Map(fields))
+            }
+            Catalogue::Tables { .. } => {
+                let [items, DVal::String(repo)] = values else {
+                    return Err(ShellError::Server);
+                };
+                let mut fields = shamir_collections::new_map();
+                fields.insert("tables".to_string(), string_list(items)?);
+                fields.insert("repo".to_string(), QueryValue::Str(repo.clone()));
+                Ok(QueryValue::Map(fields))
+            }
+            _ => Err(ShellError::Server),
+        }
+    }
+
+    /// Convert one typed catalogue receipt into the named payload map the
+    /// strict projections already validate.
+    async fn typed_reply_map(
+        &self,
+        client: &SessionClient,
+        reply: &TypedReplyDto,
+        db: &str,
+    ) -> Result<QueryValue, ShellError> {
+        match (self, reply) {
+            (
+                Catalogue::DescribeRepo { .. },
+                TypedReplyDto::RepoReceipt(RepoReceiptDto::DescribeRepo(receipt)),
+            ) => {
+                let mut fields = shamir_collections::new_map();
+                fields.insert(
+                    "describe_repo".to_string(),
+                    QueryValue::Str(receipt.describe_repo.clone()),
+                );
+                fields.insert("repo".to_string(), QueryValue::Str(receipt.repo.clone()));
+                fields.insert(
+                    "engine".to_string(),
+                    QueryValue::Str(receipt.engine.clone()),
+                );
+                fields.insert(
+                    "durability".to_string(),
+                    durability_value(&receipt.durability),
+                );
+                fields.insert(
+                    "durability_override".to_string(),
+                    match &receipt.durability_override {
+                        Some(Some(policy)) => durability_value(policy),
+                        _ => QueryValue::Null,
+                    },
+                );
+                Ok(QueryValue::Map(fields))
+            }
+            (Catalogue::Indexes { repo, table }, TypedReplyDto::ListIndexes(receipt)) => {
+                if receipt.target != 3 {
+                    return Err(ShellError::Server);
+                }
+                let mut fields = shamir_collections::new_map();
+                fields.insert("indexes".to_string(), index_list_value(&receipt.indexes));
+                fields.insert("table".to_string(), QueryValue::Str(table.clone()));
+                fields.insert("repo".to_string(), QueryValue::Str(repo.clone()));
+                Ok(QueryValue::Map(fields))
+            }
+            (
+                Catalogue::Functions { .. },
+                TypedReplyDto::ListDirectory(ListDirectoryReceipt::Functions(entries)),
+            ) => {
+                let mut functions = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    let mut item = shamir_collections::new_map();
+                    item.insert("name".to_string(), QueryValue::Str(entry.name.clone()));
+                    item.insert("kind".to_string(), QueryValue::Str(entry.kind.clone()));
+                    functions.push(QueryValue::Map(item));
+                }
+                let mut fields = shamir_collections::new_map();
+                fields.insert("functions".to_string(), QueryValue::List(functions));
+                Ok(QueryValue::Map(fields))
+            }
+            (Catalogue::Describe { repo, .. }, TypedReplyDto::DescribeTable(receipt)) => {
+                describe_table_map(client, db, repo, receipt).await
+            }
+            (
+                Catalogue::Schema { repo, .. },
+                TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt)),
+            ) => get_schema_map(client, db, repo, receipt).await,
+            _ => Err(ShellError::Server),
+        }
     }
 
     /// Project the documented fields and check their observed server shapes.
@@ -367,6 +493,295 @@ fn write_budget_numbers(json: &mut Value, budgets: (Option<u64>, Option<u64>)) {
             }
         }
     }
+}
+
+fn string_list(item: &DVal) -> Result<QueryValue, ShellError> {
+    let DVal::Array(items) = item else {
+        return Err(ShellError::Server);
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let DVal::String(text) = item else {
+            return Err(ShellError::Server);
+        };
+        out.push(QueryValue::Str(text.clone()));
+    }
+    Ok(QueryValue::List(out))
+}
+
+fn durability_mode<T>(
+    mode: Option<Option<T>>,
+    render: impl Fn(T) -> &'static str,
+) -> Option<QueryValue> {
+    match mode {
+        Some(Some(value)) => Some(QueryValue::Str(render(value).to_string())),
+        _ => None,
+    }
+}
+
+fn durability_value(policy: &RepoDurability) -> QueryValue {
+    let mut fields = shamir_collections::new_map();
+    if let Some(value) = durability_mode(policy.wal_commit, |mode| match mode {
+        RepoWalCommit::Buffered => "buffered",
+        RepoWalCommit::Synced => "synced",
+    }) {
+        fields.insert("wal_commit".to_string(), value);
+    }
+    if let Some(Some(bytes)) = policy.wal_retention_max_bytes {
+        if bytes > 0 {
+            fields.insert(
+                "wal_retention_max_bytes".to_string(),
+                QueryValue::Str(bytes.to_string()),
+            );
+        }
+    }
+    if let Some(value) = durability_mode(policy.on_wal_retention_exceeded, |mode| match mode {
+        RepoRetentionOverflow::RefuseWrites => "refuse_writes",
+        RepoRetentionOverflow::DeclareGap => "declare_gap",
+    }) {
+        fields.insert("on_wal_retention_exceeded".to_string(), value);
+    }
+    if let Some(value) = durability_mode(policy.replication_serve, |mode| match mode {
+        RepoReplicationServe::Durable => "durable",
+        RepoReplicationServe::CompletedReseed => "completed_reseed",
+    }) {
+        fields.insert("replication_serve".to_string(), value);
+    }
+    QueryValue::Map(fields)
+}
+
+fn index_entry_value(entry: &SchemaIndexEntry) -> QueryValue {
+    let mut fields = shamir_collections::new_map();
+    fields.insert("name".to_string(), QueryValue::Str(entry.name.clone()));
+    fields.insert("unique".to_string(), QueryValue::Bool(entry.unique));
+    if let Some(kind) = &entry.kind {
+        fields.insert("kind".to_string(), QueryValue::Str(kind.clone()));
+    }
+    QueryValue::Map(fields)
+}
+
+fn index_list_value(indexes: &[SchemaIndexEntry]) -> QueryValue {
+    QueryValue::List(indexes.iter().map(index_entry_value).collect())
+}
+
+fn validator_list_value(validators: &[ValidatorBindingDto]) -> QueryValue {
+    let items = validators
+        .iter()
+        .map(|binding| {
+            let mut fields = shamir_collections::new_map();
+            fields.insert(
+                "validator_id".to_string(),
+                QueryValue::Str(binding.validator_id.clone()),
+            );
+            fields.insert(
+                "priority".to_string(),
+                QueryValue::Int(i64::from(binding.priority)),
+            );
+            QueryValue::Map(fields)
+        })
+        .collect();
+    QueryValue::List(items)
+}
+
+fn u64_int(value: u64) -> Result<QueryValue, ShellError> {
+    i64::try_from(value)
+        .map(QueryValue::Int)
+        .map_err(|_| ShellError::Server)
+}
+
+fn number_int<T>(value: T) -> Result<QueryValue, ShellError>
+where
+    T: TryInto<i64>,
+{
+    value
+        .try_into()
+        .map(QueryValue::Int)
+        .map_err(|_| ShellError::Server)
+}
+
+fn retention_value(retention: &Retention) -> Result<QueryValue, ShellError> {
+    let mut fields = shamir_collections::new_map();
+    if let Some(value) = retention.max_age_secs {
+        fields.insert("max_age_secs".to_string(), u64_int(value)?);
+    }
+    if let Some(value) = retention.max_count {
+        fields.insert("max_count".to_string(), u64_int(value)?);
+    }
+    if let Some(value) = retention.min_count {
+        fields.insert("min_count".to_string(), u64_int(value)?);
+    }
+    Ok(QueryValue::Map(fields))
+}
+
+fn buffer_value(buffer: &BufferConfigDto) -> Result<QueryValue, ShellError> {
+    let mut fields = shamir_collections::new_map();
+    fields.insert("max_bytes".to_string(), number_int(buffer.max_bytes)?);
+    fields.insert("max_entries".to_string(), number_int(buffer.max_entries)?);
+    if let Some(ttl) = buffer.ttl_ms {
+        fields.insert("ttl_ms".to_string(), u64_int(ttl)?);
+    }
+    fields.insert(
+        "flush_interval_ms".to_string(),
+        u64_int(buffer.flush_interval_ms)?,
+    );
+    fields.insert(
+        "flush_batch_size".to_string(),
+        number_int(buffer.flush_batch_size)?,
+    );
+    Ok(QueryValue::Map(fields))
+}
+
+fn principal_value(
+    principal: &Option<Option<String>>,
+    allow_null: bool,
+) -> Result<QueryValue, ShellError> {
+    match principal {
+        Some(Some(text)) if text.as_str() == "System" => Ok(QueryValue::Str("System".to_string())),
+        Some(Some(text)) => {
+            let id: u64 = text.parse().map_err(|_| ShellError::Server)?;
+            u64_int(id)
+        }
+        None | Some(None) if allow_null => Ok(QueryValue::Null),
+        _ => Err(ShellError::Server),
+    }
+}
+
+fn schema_rule_value(
+    client: &SessionClient,
+    db: &str,
+    repo: &str,
+    rule: &FieldRuleDto,
+) -> Result<QueryValue, ShellError> {
+    let mut path = Vec::with_capacity(rule.path.segments().len());
+    for segment in rule.path.segments() {
+        let name = client
+            .field_name(db, repo, segment.get())
+            .ok_or(ShellError::Server)?;
+        path.push(QueryValue::Str(name));
+    }
+    let mut fields = shamir_collections::new_map();
+    fields.insert("path".to_string(), QueryValue::List(path));
+    fields.insert("type".to_string(), QueryValue::Str(rule.r#type.clone()));
+    if rule.keyset_safe {
+        fields.insert("keyset_safe".to_string(), QueryValue::Bool(true));
+    }
+    let constraints = &rule.constraints;
+    for (key, value) in [
+        ("required", constraints.required),
+        ("nullable", constraints.nullable),
+        ("unsigned", constraints.unsigned),
+        ("unique", constraints.unique),
+    ] {
+        if let Some(flag) = value {
+            fields.insert(key.to_string(), QueryValue::Bool(flag));
+        }
+    }
+    for (key, value) in [
+        ("array_of", constraints.array_of.as_ref()),
+        ("scalar", constraints.scalar.as_ref()),
+        ("format", constraints.format.as_ref()),
+    ] {
+        if let Some(text) = value {
+            fields.insert(key.to_string(), QueryValue::Str(text.clone()));
+        }
+    }
+    for (key, value) in [
+        ("len", constraints.len),
+        ("max_len", constraints.max_len),
+        ("min_len", constraints.min_len),
+    ] {
+        if let Some(number) = value {
+            fields.insert(key.to_string(), u64_int(number)?);
+        }
+    }
+    Ok(QueryValue::Map(fields))
+}
+
+fn schema_list_value(
+    client: &SessionClient,
+    db: &str,
+    repo: &str,
+    rules: &[FieldRuleDto],
+) -> Result<QueryValue, ShellError> {
+    let mut items = Vec::with_capacity(rules.len());
+    for rule in rules {
+        items.push(schema_rule_value(client, db, repo, rule)?);
+    }
+    Ok(QueryValue::List(items))
+}
+
+async fn describe_table_map(
+    client: &SessionClient,
+    db: &str,
+    repo: &str,
+    receipt: &DescribeTableReceipt,
+) -> Result<QueryValue, ShellError> {
+    client.dump_repo(db, repo).await?;
+    let mut fields = shamir_collections::new_map();
+    fields.insert(
+        "describe_table".to_string(),
+        QueryValue::Str(receipt.table.clone()),
+    );
+    fields.insert("repo".to_string(), QueryValue::Str(receipt.repo.clone()));
+    fields.insert(
+        "schema".to_string(),
+        schema_list_value(client, db, repo, &receipt.schema)?,
+    );
+    fields.insert(
+        "schema_version".to_string(),
+        u64_int(receipt.schema_version)?,
+    );
+    fields.insert("indexes".to_string(), index_list_value(&receipt.indexes));
+    fields.insert(
+        "validators".to_string(),
+        validator_list_value(&receipt.validators),
+    );
+    fields.insert(
+        "retention".to_string(),
+        match &receipt.retention {
+            Some(Some(retention)) => retention_value(retention)?,
+            _ => QueryValue::Null,
+        },
+    );
+    fields.insert(
+        "buffer".to_string(),
+        match &receipt.buffer {
+            Some(Some(buffer)) => buffer_value(buffer)?,
+            _ => QueryValue::Null,
+        },
+    );
+    fields.insert("owner".to_string(), principal_value(&receipt.owner, false)?);
+    fields.insert("group".to_string(), principal_value(&receipt.group, true)?);
+    let mode = match &receipt.mode {
+        Some(Some(mode)) => QueryValue::Int(i64::from(*mode)),
+        _ => return Err(ShellError::Server),
+    };
+    fields.insert("mode".to_string(), mode);
+    Ok(QueryValue::Map(fields))
+}
+
+async fn get_schema_map(
+    client: &SessionClient,
+    db: &str,
+    repo: &str,
+    receipt: &SchemaGetReceipt,
+) -> Result<QueryValue, ShellError> {
+    client.dump_repo(db, repo).await?;
+    let mut fields = shamir_collections::new_map();
+    fields.insert(
+        "get_table_schema".to_string(),
+        QueryValue::Str(receipt.table.clone()),
+    );
+    fields.insert("repo".to_string(), QueryValue::Str(receipt.repo.clone()));
+    fields.insert(
+        "schema".to_string(),
+        schema_list_value(client, db, repo, &receipt.schema)?,
+    );
+    fields.insert(
+        "schema_version".to_string(),
+        u64_int(receipt.schema_version)?,
+    );
+    Ok(QueryValue::Map(fields))
 }
 
 /// Response alias for the single-op batch.

@@ -5,10 +5,51 @@
 use shamir_db::engine::repo::repo_types::BoxRepoFactory;
 use shamir_db::engine::repo::RepoConfig;
 use shamir_db::engine::table::TableConfig;
+use shamir_db::query::batch::BatchResponse;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::ddl::{BufConfig, BufPatch};
+use shamir_query_types::read::receipts::{BufferConfigOpKind, BufferConfigReceipt};
+use shamir_query_types::read::OpSlot;
+use shamir_storage::storage_membuffer::MemBufferConfig;
+
+use crate::row_util;
+
+/// In-process read of the persisted buffer config (independent observation
+/// point alongside the typed id-20 receipt).
+/// Decode the typed id-20 buffer-config receipt from a batch response.
+/// The former map-valued refusal is gone: every buffer-config op answers
+/// with its own typed record carrying the same persisted/echoed config.
+fn buffer_receipt(resp: BatchResponse, slot: u64) -> BufferConfigReceipt {
+    row_util::typed_buffer_config(&resp.results[&OpSlot(slot)].records[0])
+        .unwrap_or_else(|| panic!("the buffer-config op answers with its typed id-20 receipt"))
+}
+
+async fn persisted_cfg(shamir: &ShamirDb) -> MemBufferConfig {
+    let table = shamir.get_table("testdb", "main", "users").await.unwrap();
+    table
+        .get_buffer_config()
+        .await
+        .unwrap()
+        .expect("buffer config must be persisted")
+}
+
+/// `MemBufferConfig` has no `PartialEq`; its `Debug` rendering lists every
+/// field, so equal renderings mean equal configs.
+fn assert_cfg_eq(actual: MemBufferConfig, expected: MemBufferConfig) {
+    assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+}
+
+fn full_cfg_mem() -> MemBufferConfig {
+    MemBufferConfig {
+        max_bytes: 1_048_576,
+        max_entries: 500,
+        ttl_ms: Some(7000),
+        flush_interval_ms: 333,
+        flush_batch_size: 48,
+    }
+}
 
 async fn setup_shamir() -> ShamirDb {
     let shamir = ShamirDb::init_memory().await.unwrap();
@@ -37,17 +78,19 @@ async fn get_buffer_config_returns_null_when_unset() {
     b.id(1);
     b.get_buffer_config("cfg", ddl::get_buffer_config("users").repo("main"));
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
-    let row = resp.results["cfg"].records[0].as_value().into_owned();
-    assert_eq!(row["table"], "users");
-    assert_eq!(row["repo"], "main");
-    assert!(row["config"].is_null());
+    let receipt = buffer_receipt(resp, 0);
+    assert_eq!(receipt.table, "users");
+    assert_eq!(receipt.repo, "main");
+    assert_eq!(receipt.op_kind, BufferConfigOpKind::Get);
+    assert_eq!(
+        receipt.config,
+        Some(None),
+        "unset config must arrive as Some(None)"
+    );
 }
 
 #[tokio::test]
@@ -64,39 +107,33 @@ async fn set_then_get_buffer_config_via_ddl() {
         "set",
         ddl::set_buffer_config("users", full_cfg()).repo("main"),
     );
-    let set_resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
-
-    // Set echoes back the persisted config.
-    let set_row = set_resp.results["set"].records[0].as_value().into_owned();
-    assert_eq!(set_row["set_buffer_config"], "users");
-    assert_eq!(set_row["config"]["max_bytes"].as_i64(), Some(1_048_576));
-    assert_eq!(set_row["config"]["ttl_ms"].as_i64(), Some(7000));
+    // The SET answers with its typed id-20 receipt echoing the committed
+    // config; the persisted read below confirms the same state.
+    let set_receipt = buffer_receipt(
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap_or_else(|e| panic!("the SET must succeed and echo its receipt: {e}")),
+        0,
+    );
+    assert_eq!(set_receipt.op_kind, BufferConfigOpKind::Set);
+    assert_eq!(set_receipt.table, "users");
+    assert_eq!(set_receipt.repo, "main");
+    assert_eq!(set_receipt.config, Some(Some(full_cfg())));
+    assert_cfg_eq(persisted_cfg(&shamir).await, full_cfg_mem());
 
     let mut b = Batch::new();
     b.id(2);
     b.get_buffer_config("after", ddl::get_buffer_config("users").repo("main"));
-    let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
-
-    let got_row = resp.results["after"].records[0].as_value().into_owned();
-    let cfg = &got_row["config"];
-    assert!(!cfg.is_null());
-    assert_eq!(cfg["max_bytes"].as_i64(), Some(1_048_576));
-    assert_eq!(cfg["max_entries"].as_i64(), Some(500));
-    assert_eq!(cfg["ttl_ms"].as_i64(), Some(7000));
-    assert_eq!(cfg["flush_interval_ms"].as_i64(), Some(333));
-    assert_eq!(cfg["flush_batch_size"].as_i64(), Some(48));
+    let get_receipt = buffer_receipt(
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap_or_else(|e| panic!("the GET must succeed and echo its receipt: {e}")),
+        0,
+    );
+    assert_eq!(get_receipt.op_kind, BufferConfigOpKind::Get);
+    assert_eq!(get_receipt.config, Some(Some(full_cfg())));
 }
 
 #[tokio::test]
@@ -110,13 +147,15 @@ async fn alter_buffer_config_partial_update_via_ddl() {
         "set",
         ddl::set_buffer_config("users", full_cfg()).repo("main"),
     );
-    shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
+    // The seed answers with its typed receipt (post-mutation config).
+    let seed_receipt = buffer_receipt(
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap_or_else(|e| panic!("the SET must succeed and echo its receipt: {e}")),
+        0,
+    );
+    assert_eq!(seed_receipt.op_kind, BufferConfigOpKind::Set);
 
     // Alter ONE knob -- flush_interval_ms -- and clear ttl_ms via
     // explicit null. Other knobs must keep their seeded values.
@@ -135,40 +174,49 @@ async fn alter_buffer_config_partial_update_via_ddl() {
         .repo("main"),
     );
 
-    let alter_resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
-    let alter_row = alter_resp.results["alter"].records[0]
-        .as_value()
-        .into_owned();
-    assert_eq!(
-        alter_row["config"]["flush_interval_ms"].as_i64(),
-        Some(1000)
+    // ALTER echoes the post-mutation config in its typed receipt.
+    let alter_receipt = buffer_receipt(
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap_or_else(|e| panic!("the ALTER must succeed and echo its receipt: {e}")),
+        0,
     );
-    assert!(alter_row["config"]["ttl_ms"].is_null());
-    // Untouched knobs survived.
-    assert_eq!(alter_row["config"]["max_bytes"].as_i64(), Some(1_048_576));
-    assert_eq!(alter_row["config"]["max_entries"].as_i64(), Some(500));
+    assert_eq!(alter_receipt.op_kind, BufferConfigOpKind::Alter);
 
     let mut b = Batch::new();
     b.id(3);
     b.get_buffer_config("after", ddl::get_buffer_config("users").repo("main"));
-    let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
-    let got_row = resp.results["after"].records[0].as_value().into_owned();
-    let got = &got_row["config"];
-    assert_eq!(got["flush_interval_ms"].as_i64(), Some(1000));
-    assert!(got["ttl_ms"].is_null());
-    assert_eq!(got["max_bytes"].as_i64(), Some(1_048_576));
+    let get_receipt = buffer_receipt(
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap_or_else(|e| panic!("the GET must succeed and echo its receipt: {e}")),
+        0,
+    );
+    assert_eq!(get_receipt.op_kind, BufferConfigOpKind::Get);
+    // Partial patch semantics, echoed in BOTH receipts and persisted: only
+    // flush_interval_ms changed and ttl_ms was cleared explicitly; every
+    // other knob keeps its seeded value.
+    let patched = BufConfig {
+        max_bytes: 1_048_576,
+        max_entries: 500,
+        ttl_ms: None,
+        flush_interval_ms: 1000,
+        flush_batch_size: 48,
+    };
+    assert_eq!(alter_receipt.config, Some(Some(patched.clone())));
+    assert_eq!(get_receipt.config, Some(Some(patched)));
+    assert_cfg_eq(
+        persisted_cfg(&shamir).await,
+        MemBufferConfig {
+            max_bytes: 1_048_576,
+            max_entries: 500,
+            ttl_ms: None,
+            flush_interval_ms: 1000,
+            flush_batch_size: 48,
+        },
+    );
 }
 
 #[tokio::test]
@@ -183,13 +231,15 @@ async fn alter_with_omitted_ttl_keeps_existing_ttl() {
         "set",
         ddl::set_buffer_config("users", full_cfg()).repo("main"),
     );
-    shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
+    // The seed answers with its typed receipt (post-mutation config).
+    let seed_receipt = buffer_receipt(
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap_or_else(|e| panic!("the SET must succeed and echo its receipt: {e}")),
+        0,
+    );
+    assert_eq!(seed_receipt.op_kind, BufferConfigOpKind::Set);
 
     let mut b = Batch::new();
     b.id(2);
@@ -204,19 +254,36 @@ async fn alter_with_omitted_ttl_keeps_existing_ttl() {
         )
         .repo("main"),
     );
-    let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
-
-    let alter_row = resp.results["alter"].records[0].as_value().into_owned();
-    let cfg = &alter_row["config"];
-    assert_eq!(cfg["max_entries"].as_i64(), Some(9999));
-    // ttl_ms was NOT in the patch -- must equal the seeded value.
-    assert_eq!(cfg["ttl_ms"].as_i64(), Some(7000));
+    let alter_receipt = buffer_receipt(
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap_or_else(|e| panic!("the ALTER must succeed and echo its receipt: {e}")),
+        0,
+    );
+    assert_eq!(alter_receipt.op_kind, BufferConfigOpKind::Alter);
+    // Omitted ttl_ms in the patch must keep the seeded TTL (echoed in the
+    // receipt and persisted).
+    assert_eq!(
+        alter_receipt.config,
+        Some(Some(BufConfig {
+            max_bytes: 1_048_576,
+            max_entries: 9999,
+            ttl_ms: Some(7000),
+            flush_interval_ms: 333,
+            flush_batch_size: 48,
+        }))
+    );
+    assert_cfg_eq(
+        persisted_cfg(&shamir).await,
+        MemBufferConfig {
+            max_bytes: 1_048_576,
+            max_entries: 9999,
+            ttl_ms: Some(7000),
+            flush_interval_ms: 333,
+            flush_batch_size: 48,
+        },
+    );
 }
 
 #[tokio::test]
@@ -236,20 +303,34 @@ async fn alter_starts_from_default_when_no_prior_config() {
         )
         .repo("main"),
     );
-    let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
-
-    let alter_row2 = resp.results["alter"].records[0].as_value().into_owned();
-    let cfg = &alter_row2["config"];
-    assert_eq!(cfg["max_entries"].as_i64(), Some(42));
-    // Other fields are the engine defaults (defined in MemBufferConfig::default).
-    assert_eq!(cfg["flush_interval_ms"].as_i64(), Some(500));
-    assert_eq!(cfg["flush_batch_size"].as_i64(), Some(256));
+    let alter_receipt = buffer_receipt(
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap_or_else(|e| panic!("the ALTER must succeed and echo its receipt: {e}")),
+        0,
+    );
+    assert_eq!(alter_receipt.op_kind, BufferConfigOpKind::Alter);
+    // With no prior config, ALTER starts from `MemBufferConfig::default()`
+    // and applies only the patch (echoed in the receipt and persisted).
+    let defaults = MemBufferConfig::default();
+    assert_eq!(
+        alter_receipt.config,
+        Some(Some(BufConfig {
+            max_bytes: defaults.max_bytes,
+            max_entries: 42,
+            ttl_ms: defaults.ttl_ms,
+            flush_interval_ms: defaults.flush_interval_ms,
+            flush_batch_size: defaults.flush_batch_size,
+        }))
+    );
+    assert_cfg_eq(
+        persisted_cfg(&shamir).await,
+        MemBufferConfig {
+            max_entries: 42,
+            ..Default::default()
+        },
+    );
 }
 
 #[tokio::test]
@@ -265,29 +346,29 @@ async fn set_buffer_config_persists_into_info_store() {
         "set",
         ddl::set_buffer_config("users", full_cfg()).repo("main"),
     );
-    shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
+    // The seed answers with its typed receipt (post-mutation config).
+    let seed_receipt = buffer_receipt(
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap_or_else(|e| panic!("the SET must succeed and echo its receipt: {e}")),
+        0,
+    );
+    assert_eq!(seed_receipt.config, Some(Some(full_cfg())));
 
     let mut b = Batch::new();
     b.id(2);
     b.get_buffer_config("get", ddl::get_buffer_config("users").repo("main"));
-    let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
-        .await
-        .unwrap();
-
-    let get_row = resp.results["get"].records[0].as_value().into_owned();
-    let cfg = &get_row["config"];
-    assert_eq!(cfg["max_bytes"].as_i64(), Some(1_048_576));
-    assert_eq!(cfg["ttl_ms"].as_i64(), Some(7000));
+    let get_receipt = buffer_receipt(
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap_or_else(|e| panic!("the GET must succeed and echo its receipt: {e}")),
+        0,
+    );
+    assert_eq!(get_receipt.config, Some(Some(full_cfg())));
+    // The SET landed in the info store; the receipts and the store agree.
+    assert_cfg_eq(persisted_cfg(&shamir).await, full_cfg_mem());
 }
 
 #[tokio::test]
@@ -298,10 +379,7 @@ async fn get_unknown_table_errors_cleanly() {
     b.id(1);
     b.get_buffer_config("get", ddl::get_buffer_config("nonexistent").repo("main"));
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await;
 
     // Resolver/executor error surfaces -- the batch as a whole
@@ -310,7 +388,7 @@ async fn get_unknown_table_errors_cleanly() {
     // silently succeed against a phantom table.
     if let Ok(r) = resp {
         assert!(
-            !r.results.contains_key("get") || r.results["get"].records.is_empty(),
+            !r.results.contains_key(&OpSlot(0)) || r.results[&OpSlot(0)].records.is_empty(),
             "phantom table must not produce a success record"
         );
     }

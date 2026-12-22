@@ -39,7 +39,6 @@ fn config_with_short_timeout(temp: &TempDir, timeout_ms: u64) -> Config {
     Config {
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),
@@ -56,7 +55,6 @@ fn config_with_short_timeout(temp: &TempDir, timeout_ms: u64) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -72,7 +70,6 @@ fn config_with_short_timeout(temp: &TempDir, timeout_ms: u64) -> Config {
             tx: Default::default(),
             cursors: Default::default(),
             auth_init_rate_per_second: 1000,
-            login_enumeration_hardening: true,
             enable_experimental_migration_api: false,
             export_root: None,
         },

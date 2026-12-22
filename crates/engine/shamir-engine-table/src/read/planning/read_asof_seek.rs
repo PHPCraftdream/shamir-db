@@ -189,6 +189,7 @@ impl TableManager {
         limit: usize,
         direction: OrderDirection,
         pinned_version: u64,
+        contract: crate::read::numeric_row::RowContract,
         start: Instant,
     ) -> DbResult<Option<QueryResult>> {
         let mvcc = self.mvcc_store_ref().ok_or_else(|| {
@@ -335,22 +336,36 @@ impl TableManager {
         let records_scanned = candidates_examined;
         let records_returned = result_qv.len() as u64;
 
-        // Task #537: surface each row's stable identity so a client can echo
-        // it back as the `after_id` tie-breaker on the next page request
-        // (same wire pattern as `read_keyset_seek`). This is additive: the
-        // `_id` key appears in the row map alongside the projected fields;
-        // clients that ignore it are unaffected.
-        let records: Vec<QueryRecord> = matched
-            .iter()
-            .map(|(id, _)| *id)
-            .zip(result_qv)
-            .map(|(id, fields)| {
-                QueryRecord::Inserted(shamir_query_types::write::InsertedRecord {
-                    id: Some(id),
-                    fields,
+        let records: Vec<QueryRecord> = match contract {
+            // Local keyset rows keep the historical `InsertedRecord` shape
+            // (name-keyed fields + the record id in the carrier), mirroring
+            // `read_keyset_seek`.
+            crate::read::numeric_row::RowContract::LocalDirect => matched
+                .iter()
+                .map(|(id, _)| *id)
+                .zip(result_qv)
+                .map(|(id, fields)| {
+                    QueryRecord::Inserted(shamir_query_types::write::InsertedRecord {
+                        id: Some(id),
+                        fields,
+                    })
                 })
-            })
-            .collect();
+                .collect(),
+            // Numeric rows are the typed field-id / slot-keyed read rows with
+            // the record id in the carrier.
+            crate::read::numeric_row::RowContract::Numeric(_) => {
+                let ids: Vec<RecordId> = matched.iter().map(|(id, _)| *id).collect();
+                crate::read::numeric_row::records_from_qvs(
+                    result_qv,
+                    contract,
+                    &query.select,
+                    query.group_by.as_ref(),
+                    &ids,
+                    interner,
+                    ctx,
+                )?
+            }
+        };
 
         Ok(Some(
             QueryResult::with_stats(

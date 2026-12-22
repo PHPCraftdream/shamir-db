@@ -4,9 +4,8 @@
 //! and cursors: TLS, WebSocket (native and browser-profile), plain-loopback
 //! and local (Unix socket / named pipe) SCRAM connects, ticket resumption
 //! over TLS, WebSocket (native and browser-profile), plain loopback TCP and
-//! local IPC, API-token WebSocket sessions, the token REST client, password
-//! `login`, batch
-//! execution, replication and API-token creation (`createApiToken`).
+//! local IPC, batch
+//! execution, replication and SCRAM user administration.
 //! JavaScript sees:
 //!
 //! ```js
@@ -56,13 +55,10 @@ mod client;
 mod connect_variants;
 mod request_state;
 mod secrets;
-mod token;
 use request_state::{Closed, State};
-// Required: keeps the free `login` function from being dead code under cfg(test).
-pub use token::{login, LoginOptions};
-
 use shamir_client as core;
-use shamir_query_types::wire::DbResponse;
+use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
 
 type ClientFuture<'a, T> =
     Pin<Box<dyn Future<Output = std::result::Result<T, core::ClientError>> + Send + 'a>>;
@@ -152,8 +148,12 @@ where
     }
 }
 
-fn encode_buffer<T: serde::Serialize>(value: &T, context: &str) -> Result<Buffer> {
-    rmp_serde::to_vec_named(value)
+/// Encode an **FK1 wire payload** (`BatchResponse`, `ReplResponse`,
+/// `DbResponse`) with the strict numeric grammar: struct members carry
+/// declaration-order numeric ids, never named fields. Used for the DB
+/// result buffers the addon hands to JS over the OQL channel only.
+fn encode_wire_buffer<T: serde::Serialize>(value: &T, context: &str) -> Result<Buffer> {
+    wire_encode(value)
         .map(Buffer::from)
         .map_err(|error| Error::from_reason(format!("{context}: {error}")))
 }
@@ -173,11 +173,13 @@ fn encode_buffer<T: serde::Serialize>(value: &T, context: &str) -> Result<Buffer
 //
 // Instead, domain-level DB errors (`ClientError::Db { code, message }`) are
 // NOT thrown at the napi boundary. The Rust method returns `Ok(Buffer)` where
-// the buffer is a msgpack-encoded `DbResponse::Error { kind: "error", code,
-// message }`. The JS wrapper in `js/wrapper.js` decodes every response buffer and,
-// if it detects the `kind: "error"` marker, throws a typed `ShamirDbError`
-// (mirrors the TS SDK's `shamir-client-ts/src/core/support/errors.ts`) with `.code`
-// and `.retryable` properties.
+// the buffer is a NUMERIC (wire-mode) msgpack `DbResponse::Error { fault }` —
+// the typed `WireFault` map with unsigned integer members only, member 1
+// (former DB prose) forbidden. The JS wrapper in `js/wrapper.js` decodes the
+// buffer and, if it detects the one-entry `{14: fault}` marker, throws a
+// typed `ShamirDbError`, rendering the stable code name and the fault detail
+// LOCALLY from the typed fault (FK1 §15: no server prose travels, and no
+// named fields cross the JS↔addon boundary).
 //
 // Infrastructure errors (connection closed, TLS, transport, timeout, …) stay
 // as plain napi `Error<Status>` → JS `Error` with only `.message`, which is
@@ -193,15 +195,92 @@ fn infra_error(e: core::ClientError) -> Error {
     Error::from_reason(e.to_string())
 }
 
-/// Encode a domain-level DB error as a `DbResponse::Error` msgpack Buffer.
+/// Stable FK1 fault-code spellings, as rendered by the core's local fault
+/// projection (`shamir-client`'s `render_fault`). Only these map back to the
+/// typed `WireFaultCode` namespace; client-local refusal codes are not wire
+/// faults and must never be minted one.
+fn fault_code(code: &str) -> Option<WireFaultCode> {
+    Some(match code {
+        "invalid_request" => WireFaultCode::InvalidRequest,
+        "unknown_field_id" => WireFaultCode::UnknownFieldId,
+        "dictionary_mismatch" => WireFaultCode::DictionaryMismatch,
+        "access_denied" => WireFaultCode::AccessDenied,
+        "interner_quota_exceeded" => WireFaultCode::InternerQuotaExceeded,
+        "bad_slot" => WireFaultCode::BadSlot,
+        "validation" => WireFaultCode::Validation,
+        "unique_violation" => WireFaultCode::UniqueViolation,
+        "fk_violation" => WireFaultCode::FkViolation,
+        "unsupported_operation" => WireFaultCode::UnsupportedOperation,
+        "internal" => WireFaultCode::Internal,
+        "conflicting_binding" => WireFaultCode::ConflictingBinding,
+        "missing_binding" => WireFaultCode::MissingBinding,
+        "ambiguous_output" => WireFaultCode::AmbiguousOutput,
+        "wal_durability" => WireFaultCode::WalDurability,
+        "tx_conflict" => WireFaultCode::TxConflict,
+        "version_conflict" => WireFaultCode::VersionConflict,
+        "wal_requires_reopen" => WireFaultCode::WalRequiresReopen,
+        "wal_outcome_unknown" => WireFaultCode::WalOutcomeUnknown,
+        "wal_retention_exceeded" => WireFaultCode::WalRetentionExceeded,
+        "commit_admission_refused" => WireFaultCode::CommitAdmissionRefused,
+        "cancelled" => WireFaultCode::Cancelled,
+        "table_migrating" => WireFaultCode::MigrationFrozen,
+        "call_in_tx_not_supported" => WireFaultCode::CallInTxNotSupported,
+        "unbound_param" => WireFaultCode::UnboundParam,
+        "tx_expired" => WireFaultCode::TxExpired,
+        "skip_aborted" => WireFaultCode::SkipAborted,
+        "as_of_future_version" => WireFaultCode::AsOfFutureVersion,
+        "as_of_reopen_required" => WireFaultCode::AsOfReopenRequired,
+        "visibility_future_version" => WireFaultCode::VisibilityFutureVersion,
+        "visibility_wait_invalid" => WireFaultCode::VisibilityWaitInvalid,
+        "write_committed_visibility_pending" => WireFaultCode::WriteCommittedVisibilityPending,
+        "resync_required" => WireFaultCode::ResyncRequired,
+        "as_of_visibility_timeout" => WireFaultCode::AsOfVisibilityTimeout,
+        "cursor_expired" => WireFaultCode::CursorExpired,
+        "cursor_limit_exceeded" => WireFaultCode::CursorLimitExceeded,
+        "cursor_page_too_large" => WireFaultCode::CursorPageTooLarge,
+        "cursor_temporal_not_supported" => WireFaultCode::CursorTemporalNotSupported,
+        "unknown_db" => WireFaultCode::UnknownDb,
+        "unknown_repo" => WireFaultCode::UnknownRepo,
+        "unknown_table" => WireFaultCode::UnknownTable,
+        "cursor_not_found" => WireFaultCode::CursorNotFound,
+        "not_found" => WireFaultCode::NotFound,
+        "exists" => WireFaultCode::AlreadyExists,
+        "still_referenced" => WireFaultCode::StillReferenced,
+        "online_export_not_found" => WireFaultCode::OnlineExportNotFound,
+        "online_export_unavailable" => WireFaultCode::OnlineExportUnavailable,
+        "online_export_already_running" => WireFaultCode::OnlineExportAlreadyRunning,
+        "online_export_scope_unavailable" => WireFaultCode::OnlineExportScopeUnavailable,
+        "backup_already_running" => WireFaultCode::BackupAlreadyRunning,
+        "backup_unavailable" => WireFaultCode::BackupUnavailable,
+        "migration_restart_required" => WireFaultCode::MigrationRestartRequired,
+        "migration_state_changed" => WireFaultCode::MigrationStateChanged,
+        "migration_residual_lag" => WireFaultCode::MigrationResidualLag,
+        "replication_destination_bound" => WireFaultCode::ReplicationDestinationBound,
+        "replication_destination_quarantined" => WireFaultCode::ReplicationDestinationQuarantined,
+        "pending_creation_barrier" => WireFaultCode::PendingCreationBarrier,
+        "index_drain_in_progress" => WireFaultCode::IndexDrainInProgress,
+        "server_shutting_down" => WireFaultCode::ServerShuttingDown,
+        "result_too_large" => WireFaultCode::ResultTooLarge,
+        _ => return None,
+    })
+}
+
+/// Encode a domain-level DB error as a NUMERIC `DbResponse::Error` msgpack
+/// Buffer.
 ///
-/// Returns `Ok(Buffer)` so the JS wrapper can decode `{ kind: "error",
-/// code, message }`, detect the marker, and throw a `ShamirDbError` with
-/// typed `.code` / `.retryable` — instead of receiving it as a thrown napi
-/// `Error` that only carries `.message`.
+/// The stable code spelling is narrowed back to the typed `WireFaultCode`
+/// locally and travels as the typed fault map `{0: code}` — never as a named
+/// field and never with server prose (member 1 is forbidden on the wire).
+/// The JS wrapper renders the code name and the fault detail locally.
+///
 fn encode_db_error(code: String, message: String) -> Result<Buffer> {
-    let err = DbResponse::Error { code, message };
-    let bytes = rmp_serde::to_vec_named(&err)
-        .map_err(|e| Error::from_reason(format!("encode db error: {e}")))?;
+    let Some(fault_code) = fault_code(&code) else {
+        return Err(Error::from_reason(format!("db error [{code}]: {message}")));
+    };
+    let err = DbResponse::Error {
+        fault: Box::new(WireFault::code(fault_code)),
+    };
+    let bytes =
+        wire_encode(&err).map_err(|e| Error::from_reason(format!("encode db error: {e}")))?;
     Ok(Buffer::from(bytes))
 }

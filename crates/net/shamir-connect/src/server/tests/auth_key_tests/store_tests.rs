@@ -1,0 +1,254 @@
+use zeroize::Zeroizing;
+
+use crate::common::credential::{HolderSigner, HolderVerifier};
+use crate::common::handle::{Generation, SessionHandle};
+use crate::common::time::ns;
+use crate::common::transcript::SessionBindingProfile;
+use crate::common::types::{BindingMode, TransportKind};
+use crate::server::family::error::FamilyError;
+use crate::server::family::snapshot::{
+    FamilyLimits, NewFamily, MAX_ADMISSIONS_PER_FAMILY, MAX_FAMILIES_PER_NODE,
+    MAX_FAMILIES_PER_USER, SESSION_ABSOLUTE_TTL_NS, SESSION_IDLE_TTL_NS,
+};
+use crate::server::family::store::SessionFamilyStore;
+
+const NOW: u64 = 1_000_000;
+
+fn profile() -> SessionBindingProfile {
+    SessionBindingProfile::new(
+        "listener-tcp".to_owned(),
+        TransportKind::Tcp,
+        BindingMode::TlsExporter,
+        [0x5a; 32],
+    )
+}
+
+fn mac_holder() -> HolderVerifier {
+    HolderSigner::Mac(Zeroizing::new([0x41; 32])).verifying()
+}
+
+fn new_family(user_id_byte: u8) -> NewFamily {
+    NewFamily {
+        user_id: [user_id_byte; 16],
+        credential_id: format!("kid-{user_id_byte}"),
+        credential_epoch: 1,
+        audience: "shamir-db".to_owned(),
+        origin: Some("https://shamir.example".to_owned()),
+        binding: profile(),
+        holder: mac_holder(),
+    }
+}
+
+#[test]
+fn open_and_admit_happy_path() {
+    let store = SessionFamilyStore::new();
+    let opened = store.open_family(new_family(0x01), NOW).unwrap();
+    assert_eq!(store.family_count(), 1);
+    assert_eq!(store.user_family_count(&[0x01; 16]), 1);
+    assert_eq!(opened.generation, Generation::INITIAL);
+    assert_eq!(opened.generation.as_u64(), 1);
+
+    let permit = store.admit(&opened.handle, NOW + 1).unwrap();
+    assert_eq!(permit.handle(), opened.handle);
+    assert_eq!(permit.internal_identity(), opened.internal_identity);
+    assert_eq!(permit.generation(), opened.generation);
+    assert_eq!(store.active_admissions(&opened.internal_identity), 1);
+    drop(permit);
+    assert_eq!(store.active_admissions(&opened.internal_identity), 0);
+
+    let permit = store.admit(&opened.handle, NOW + 1).unwrap();
+    assert_eq!(store.active_admissions(&opened.internal_identity), 1);
+    drop(permit);
+
+    let snapshot = store.snapshot_for_handle(&opened.handle).unwrap();
+    assert_eq!(snapshot.handle_digest, opened.handle.digest());
+}
+
+#[test]
+fn unknown_handle_is_rejected_without_side_effects() {
+    let store = SessionFamilyStore::new();
+    let opened = store.open_family(new_family(0x01), NOW).unwrap();
+    let stolen = SessionHandle::from_bytes([0x99; 32]);
+    assert!(matches!(
+        store.admit(&stolen, NOW + 1),
+        Err(FamilyError::UnknownHandle)
+    ));
+    assert_eq!(store.active_admissions(&opened.internal_identity), 0);
+    assert_eq!(store.family_count(), 1);
+}
+
+#[test]
+fn per_user_family_cap_enforced() {
+    let store = SessionFamilyStore::new();
+    for _ in 0..MAX_FAMILIES_PER_USER {
+        store.open_family(new_family(0x07), NOW).unwrap();
+    }
+    assert_eq!(store.family_count(), MAX_FAMILIES_PER_USER);
+    assert_eq!(store.user_family_count(&[0x07; 16]), MAX_FAMILIES_PER_USER);
+    assert!(matches!(
+        store.open_family(new_family(0x07), NOW),
+        Err(FamilyError::UserLimitReached)
+    ));
+    assert_eq!(store.family_count(), MAX_FAMILIES_PER_USER);
+    assert_eq!(store.user_family_count(&[0x07; 16]), MAX_FAMILIES_PER_USER);
+    assert!(store.open_family(new_family(0x08), NOW).is_ok());
+}
+
+#[test]
+fn node_and_zero_caps_enforced_with_rollback() {
+    let limits = FamilyLimits {
+        max_per_node: 2,
+        ..FamilyLimits::default()
+    };
+    let store = SessionFamilyStore::with_limits(limits);
+    assert!(store.open_family(new_family(0x01), NOW).is_ok());
+    assert!(store.open_family(new_family(0x02), NOW).is_ok());
+    assert!(matches!(
+        store.open_family(new_family(0x03), NOW),
+        Err(FamilyError::NodeLimitReached)
+    ));
+    assert_eq!(store.family_count(), 2);
+
+    let store = SessionFamilyStore::with_limits(FamilyLimits {
+        max_per_node: 0,
+        ..FamilyLimits::default()
+    });
+    assert!(matches!(
+        store.open_family(new_family(0x01), NOW),
+        Err(FamilyError::NodeLimitReached)
+    ));
+    assert_eq!(store.family_count(), 0);
+
+    let store = SessionFamilyStore::with_limits(FamilyLimits {
+        max_per_user: 0,
+        ..FamilyLimits::default()
+    });
+    assert!(matches!(
+        store.open_family(new_family(0x01), NOW),
+        Err(FamilyError::UserLimitReached)
+    ));
+    assert_eq!(store.family_count(), 0);
+}
+
+#[test]
+fn admission_cap_enforced_with_release_and_rejections() {
+    let limits = FamilyLimits {
+        max_admissions_per_family: 2,
+        ..FamilyLimits::default()
+    };
+    let store = SessionFamilyStore::with_limits(limits);
+    let opened = store.open_family(new_family(0x01), NOW).unwrap();
+    let first = store.admit(&opened.handle, NOW + 1).unwrap();
+    let second = store.admit(&opened.handle, NOW + 1).unwrap();
+    assert!(matches!(
+        store.admit(&opened.handle, NOW + 1),
+        Err(FamilyError::AdmissionLimitReached)
+    ));
+    assert_eq!(store.active_admissions(&opened.internal_identity), 2);
+    drop(first);
+    assert_eq!(store.active_admissions(&opened.internal_identity), 1);
+    let third = store.admit(&opened.handle, NOW + 1).unwrap();
+    drop(second);
+    drop(third);
+
+    let store = SessionFamilyStore::with_limits(FamilyLimits {
+        max_admissions_per_family: 0,
+        ..FamilyLimits::default()
+    });
+    let opened = store.open_family(new_family(0x01), NOW).unwrap();
+    assert!(matches!(
+        store.admit(&opened.handle, NOW + 1),
+        Err(FamilyError::AdmissionLimitReached)
+    ));
+    assert_eq!(store.active_admissions(&opened.internal_identity), 0);
+
+    let store = SessionFamilyStore::new();
+    let opened = store.open_family(new_family(0x01), NOW).unwrap();
+    assert!(store.revoke_family(&opened.internal_identity));
+    assert!(matches!(
+        store.admit(&opened.handle, NOW + 1),
+        Err(FamilyError::Revoked) | Err(FamilyError::UnknownHandle)
+    ));
+    assert_eq!(store.active_admissions(&opened.internal_identity), 0);
+
+    let limits = FamilyLimits {
+        idle_ttl_ns: 100,
+        ..FamilyLimits::default()
+    };
+    let store = SessionFamilyStore::with_limits(limits);
+    let opened = store.open_family(new_family(0x01), NOW).unwrap();
+    assert!(matches!(
+        store.admit(&opened.handle, NOW + 101),
+        Err(FamilyError::Expired)
+    ));
+    assert_eq!(store.active_admissions(&opened.internal_identity), 0);
+}
+
+#[test]
+fn revoke_paths_remove_families_exactly_once() {
+    let store = SessionFamilyStore::new();
+    let opened = store.open_family(new_family(0x01), NOW).unwrap();
+    assert!(store.revoke_family(&opened.internal_identity));
+    assert_eq!(store.family_count(), 0);
+    assert_eq!(store.user_family_count(&[0x01; 16]), 0);
+    assert!(matches!(
+        store.admit(&opened.handle, NOW + 1),
+        Err(FamilyError::UnknownHandle)
+    ));
+    assert!(!store.revoke_family(&opened.internal_identity));
+    assert_eq!(store.family_count(), 0);
+
+    let store = SessionFamilyStore::new();
+    let opened = store.open_family(new_family(0x01), NOW).unwrap();
+    assert!(store.revoke_by_handle(&opened.handle));
+    assert_eq!(store.family_count(), 0);
+
+    let store = SessionFamilyStore::new();
+    store.open_family(new_family(0x01), NOW).unwrap();
+    store.open_family(new_family(0x01), NOW).unwrap();
+    assert_eq!(store.revoke_by_user(&[0x01; 16]), 2);
+    assert_eq!(store.family_count(), 0);
+    assert_eq!(store.revoke_by_user(&[0x01; 16]), 0);
+
+    let store = SessionFamilyStore::new();
+    let opened = store.open_family(new_family(0x01), NOW).unwrap();
+    let permit = store.admit(&opened.handle, NOW + 1).unwrap();
+    assert!(store.revoke_family(&opened.internal_identity));
+    assert_eq!(permit.generation(), opened.generation);
+    drop(permit);
+    assert_eq!(store.family_count(), 0);
+}
+
+#[test]
+fn gc_expired_removes_only_expired_families() {
+    let limits = FamilyLimits {
+        idle_ttl_ns: 500,
+        absolute_ttl_ns: 1000,
+        ..FamilyLimits::default()
+    };
+    let store = SessionFamilyStore::with_limits(limits);
+    let stale = store.open_family(new_family(0x01), NOW).unwrap();
+    let fresh_created_at = NOW + 1001;
+    store
+        .open_family(new_family(0x02), fresh_created_at)
+        .unwrap();
+    assert_eq!(store.family_count(), 2);
+
+    assert_eq!(store.gc_expired(NOW + 1001), 1);
+    assert_eq!(store.family_count(), 1);
+    assert!(matches!(
+        store.admit(&stale.handle, NOW + 1001),
+        Err(FamilyError::UnknownHandle)
+    ));
+    assert_eq!(store.gc_expired(NOW + 1002), 0);
+    assert_eq!(store.family_count(), 1);
+}
+
+#[test]
+fn family_constants_are_pinned() {
+    assert_eq!(MAX_FAMILIES_PER_USER, 16);
+    assert_eq!(MAX_FAMILIES_PER_NODE, 16_384);
+    assert_eq!(MAX_ADMISSIONS_PER_FAMILY, 64);
+    assert_eq!(SESSION_IDLE_TTL_NS, 15 * ns::MINUTE);
+    assert_eq!(SESSION_ABSOLUTE_TTL_NS, 8 * ns::HOUR);
+}

@@ -6,8 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
 use tokio::io::split;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -17,6 +15,14 @@ use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk};
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
+use shamir_connect::common::wire::RepoDictionarySnapshot;
+
+use shamir_query_builder::ddl;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
+use shamir_query_builder::write::Insert;
+use shamir_query_types::admin::{DictionaryReceipt, DictionaryTouchReceipt};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable, TypedReplyDto};
+use shamir_query_types::write::DVal;
 
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 use shamir_transport_tcp::tls::{
@@ -64,6 +70,8 @@ pub(crate) struct WireAuthOk {
     pub(crate) _rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
     #[serde(default)]
     pub(crate) _kdf_upgrade_required: Option<bool>,
+    #[serde(default)]
+    pub(crate) dictionaries: Vec<RepoDictionarySnapshot>,
 }
 
 pub(crate) fn fast_kdf() -> KdfConfig {
@@ -79,7 +87,6 @@ pub(crate) fn make_config(data_dir: PathBuf, port: u16) -> Config {
     Config {
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),
@@ -96,7 +103,6 @@ pub(crate) fn make_config(data_dir: PathBuf, port: u16) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -134,6 +140,7 @@ pub(crate) async fn login(
     tokio::io::ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     tokio::io::WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     [u8; 32],
+    Vec<RepoDictionarySnapshot>,
 ) {
     let username = NormalizedUsername::from_raw("admin").unwrap();
     let connector = TlsConnector::from(
@@ -206,7 +213,7 @@ pub(crate) async fn login(
         *pinned2.lock().unwrap() = Some(*p);
     })
     .unwrap();
-    (r, w, session_id)
+    (r, w, session_id, ok_wire.dictionaries)
 }
 
 pub(crate) async fn roundtrip<R, W>(
@@ -238,7 +245,6 @@ where
 
 pub(crate) fn create_table_req(name: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("tbl");
     b.create_table("tb", shamir_query_builder::ddl::create_table(name));
     DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
@@ -246,26 +252,219 @@ pub(crate) fn create_table_req(name: &str) -> DbRequest {
         batch: b.build(),
     }
 }
-pub(crate) fn write_req(table: &str, sku: &str, qty: i64) -> DbRequest {
-    let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("wr");
-    b.try_upsert(
-        "ins",
-        shamir_query_builder::write::upsert(table)
-            .key(mpack!({"sku": @(QueryValue::from(sku))}))
-            .value(shamir_query_builder::doc! { "sku" => sku, "qty" => qty }),
-    )
-    .unwrap();
-    DbRequest::Execute {
-        query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
-        db: "default".into(),
-        batch: b.build(),
+/// Field names the fixture rows carry.
+pub(crate) const ROW_FIELDS: [&str; 2] = ["sku", "qty"];
+
+/// Fixture database / repository the wire tests write into (`TableRef::new`
+/// defaults the repo to `"main"`).
+pub(crate) const FIXTURE_DB: &str = "default";
+pub(crate) const FIXTURE_REPO: &str = "main";
+
+/// The authorization-delivered dictionary snapshot for the fixture repo,
+/// lowered into a client-side [`LocalFieldDictionary`]. Asserts the snapshot
+/// is complete (the fixture never bootstraps via op 60: small dictionary,
+/// no frame-budget overflow).
+pub(crate) fn fixture_dictionary(
+    dicts: &[RepoDictionarySnapshot],
+) -> (LocalFieldDictionary, [u8; 16]) {
+    let snapshot = dicts
+        .iter()
+        .find(|s| s.database == FIXTURE_DB && s.repo == FIXTURE_REPO)
+        .unwrap_or_else(|| {
+            panic!(
+                "no authorization dictionary snapshot delivered for ({FIXTURE_DB}, {FIXTURE_REPO})"
+            )
+        });
+    assert!(
+        snapshot.complete,
+        "fixture dictionary snapshot for {FIXTURE_REPO} is incomplete (entries omitted)"
+    );
+    let mut dict = LocalFieldDictionary::new();
+    for (id, name) in &snapshot.entries {
+        let id = FieldId::new(*id).expect("snapshot field id");
+        dict.touch(name, id).expect("snapshot dictionary touch");
     }
+    (dict, snapshot.incarnation)
+}
+
+/// The numeric field id of `name` in the delivered snapshot for the fixture
+/// repo.
+fn snapshot_field_id(dicts: &[RepoDictionarySnapshot], name: &str) -> FieldId {
+    let snapshot = dicts
+        .iter()
+        .find(|s| s.database == FIXTURE_DB && s.repo == FIXTURE_REPO)
+        .unwrap_or_else(|| {
+            panic!(
+                "no authorization dictionary snapshot delivered for ({FIXTURE_DB}, {FIXTURE_REPO})"
+            )
+        });
+    let id = snapshot
+        .entries
+        .iter()
+        .find(|(_, spelling)| spelling == name)
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| panic!("field {name:?} is not in the delivered dictionary"));
+    FieldId::new(id).expect("snapshot field id")
+}
+
+/// A string field of a numeric-wire reply row (`QueryRecord::Full` carries
+/// id-keyed `DVal` maps), read through the delivered dictionary snapshot.
+pub(crate) fn row_str<'a>(
+    record: &'a QueryRecord,
+    dicts: &[RepoDictionarySnapshot],
+    name: &str,
+) -> Option<&'a str> {
+    match record {
+        QueryRecord::Full(DVal::Map(fields), _) => {
+            match fields.get(&snapshot_field_id(dicts, name)) {
+                Some(DVal::String(value)) => Some(value.as_str()),
+                _ => None,
+            }
+        }
+        other => other.get_value_str(name),
+    }
+}
+
+/// An integer field of a numeric-wire reply row, read through the delivered
+/// dictionary snapshot.
+pub(crate) fn row_i64(
+    record: &QueryRecord,
+    dicts: &[RepoDictionarySnapshot],
+    name: &str,
+) -> Option<i64> {
+    match record {
+        QueryRecord::Full(DVal::Map(fields), _) => {
+            match fields.get(&snapshot_field_id(dicts, name)) {
+                Some(DVal::Int(value)) => Some(*value),
+                _ => None,
+            }
+        }
+        other => other.get_value_i64(name),
+    }
+}
+
+/// Register `missing` field names against the server interner (control op
+/// 61) and merge the minted ids into `dict`, fenced on the delivered
+/// dictionary `incarnation`. Validates the reply is typed record 21 kind 61
+/// carrying the exact fence and one id per requested name.
+pub(crate) async fn touch_fields<R, W>(
+    dict: &mut LocalFieldDictionary,
+    incarnation: [u8; 16],
+    missing: &[&str],
+    sid: [u8; 32],
+    rid: u32,
+    w: &mut W,
+    r: &mut R,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    assert!(!missing.is_empty(), "touch called with no missing fields");
+    let mut b = shamir_query_builder::batch::Batch::new();
+    let handle = b.op(
+        "_touch",
+        ddl::interner_touch(missing.iter().copied())
+            .repo(FIXTURE_REPO)
+            .incarnation(incarnation),
+    );
+    let slot = OpSlot(handle.slot());
+    let req = DbRequest::Execute {
+        query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
+        db: FIXTURE_DB.into(),
+        batch: b.build(),
+    };
+    let resp = roundtrip(&req, sid, rid, w, r).await;
+    let DbResponse::Batch { response } = resp else {
+        panic!("interner touch returned a non-batch response: {resp:?}");
+    };
+    let result = response
+        .results
+        .get(&slot)
+        .unwrap_or_else(|| panic!("interner touch: missing result for slot {:?}", slot));
+    let [record] = result.records.as_slice() else {
+        panic!(
+            "interner touch: expected exactly one reply record 21, got {}",
+            result.records.len()
+        );
+    };
+    let QueryRecord::TypedReply(reply) = record else {
+        panic!("interner touch: expected typed reply record 21, got {record:?}");
+    };
+    let TypedReplyDto::DictionaryReceipt(DictionaryReceipt::Touch(touch)) = reply.as_ref() else {
+        panic!("interner touch: expected DictionaryReceipt kind 61, got {reply:?}");
+    };
+    let touch: &DictionaryTouchReceipt = touch;
+    assert_eq!(
+        touch.incarnation, incarnation,
+        "interner touch reply incarnation moved off the delivered fence"
+    );
+    assert_eq!(
+        touch.ids.len(),
+        missing.len(),
+        "interner touch reply id count mismatch"
+    );
+    for (name, id) in missing.iter().zip(&touch.ids) {
+        let id = FieldId::new(*id).expect("touch minted id");
+        dict.touch(name, id).expect("touch dictionary insert");
+    }
+}
+
+/// One fixture row: target table plus the `sku`/`qty` values.
+pub(crate) struct FixtureRow<'a> {
+    pub(crate) table: &'a str,
+    pub(crate) sku: &'a str,
+    pub(crate) qty: i64,
+}
+
+/// Write one row (`sku`/`qty`) on the numeric wire: lowers the row keys
+/// through the authorization-delivered dictionary (op-61 touch for names
+/// not yet interned), attaches the repo scope with the REAL 16-byte
+/// dictionary incarnation, and round-trips the batch. Returns the write
+/// response.
+pub(crate) async fn write_row<R, W>(
+    dicts: &[RepoDictionarySnapshot],
+    row: FixtureRow<'_>,
+    sid: [u8; 32],
+    rid: u32,
+    w: &mut W,
+    r: &mut R,
+) -> DbResponse
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let (mut dict, incarnation) = fixture_dictionary(dicts);
+    let missing: Vec<&str> = ROW_FIELDS
+        .iter()
+        .copied()
+        .filter(|name| dict.field(name).is_err())
+        .collect();
+    if !missing.is_empty() {
+        touch_fields(&mut dict, incarnation, &missing, sid, rid, w, r).await;
+    }
+    let mut b = shamir_query_builder::batch::Batch::new();
+    b.scopes([ScopeTable {
+        repo: FIXTURE_REPO.into(),
+        incarnation: incarnation.to_vec(),
+    }]);
+    b.op(
+        "ins",
+        Insert::with_repo(FIXTURE_REPO, row.table)
+            .row(shamir_query_builder::doc! { "sku" => row.sku, "qty" => row.qty })
+            .build(&dict)
+            .expect("row lowers through the delivered dictionary"),
+    );
+    let req = DbRequest::Execute {
+        query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
+        db: FIXTURE_DB.into(),
+        batch: b.build(),
+    };
+    roundtrip(&req, sid, rid, w, r).await
 }
 pub(crate) fn read_req(table: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("rd");
-    b.query("rd", shamir_query_builder::Query::from(table));
+    b.try_query("rd", shamir_query_builder::Query::from(table))
+        .expect("query registers");
     DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),

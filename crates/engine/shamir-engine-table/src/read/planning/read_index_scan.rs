@@ -16,7 +16,7 @@ use shamir_engine_query::query::read::{
     exec, QueryRecord, QueryResult, QueryStats, ReadQuery, SelectItem,
 };
 use shamir_index::base_index::sorted_index_manager::decode_covering_projection;
-use shamir_query_types::read::OrderDirection;
+use shamir_query_types::read::{FieldTarget, OrderDirection};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::types::common::{new_map, new_set};
@@ -24,9 +24,11 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
 use crate::read::dispatch::explain::{
-    apply_select_value_bytes, try_project_page_only, try_project_page_only_bytes,
+    apply_select_value_bytes, finalize_qvs, paginate_ids, select_slot_keys, try_project_page_only,
+    try_project_page_only_bytes,
 };
 use crate::read::execution::dispatch::{collect_versions, versions_from_matched};
+use crate::read::numeric_row::RowContract;
 use crate::table_manager::TableManager;
 
 impl TableManager {
@@ -43,8 +45,15 @@ impl TableManager {
         lower_encoded: Option<&[u8]>,
         upper_encoded: Option<&[u8]>,
         residual: Option<&Filter>,
+        contract: RowContract,
         start: Instant,
     ) -> DbResult<QueryResult> {
+        if query.pagination.keyset().is_some() {
+            return Err(DbError::Validation(
+                "Pagination::After (keyset pagination) is not supported on the index-scan read path"
+                    .to_string(),
+            ));
+        }
         // ── Covering index-only eligibility gate (slice A3) ──────────────────
         //
         // If ALL conditions below hold, we can serve the result entirely from
@@ -69,23 +78,26 @@ impl TableManager {
                 && !query.select.items.is_empty()
             {
                 // Guard 5: every item must be SelectItem::Field { path: [single_seg], .. }
-                let all_top_level_fields =
-                    query.select.items.iter().all(
-                        |item| matches!(item, SelectItem::Field { path, .. } if path.len() == 1),
-                    );
+                let all_top_level_fields = query.select.items.iter().all(|item| {
+                    matches!(
+                        item,
+                        SelectItem::Field { path, .. }
+                            if matches!(path, FieldTarget::Source(p) if p.segments().len() == 1)
+                    )
+                });
 
                 if all_top_level_fields {
-                    // Collect the selected field names (single segment each).
-                    let selected_fields: Vec<&str> = query
+                    // Collect the selected field ids (single segment each).
+                    let selected_fields: Vec<u64> = query
                         .select
                         .items
                         .iter()
-                        .filter_map(|item| {
-                            if let SelectItem::Field { path, .. } = item {
-                                path.first().map(|s| s.as_str())
-                            } else {
-                                None
-                            }
+                        .filter_map(|item| match item {
+                            SelectItem::Field {
+                                path: FieldTarget::Source(p),
+                                ..
+                            } => p.segments().first().map(|id| id.get()),
+                            _ => None,
                         })
                         .collect();
 
@@ -95,11 +107,12 @@ impl TableManager {
                         .find_by_name_interned(index_name)
                         .filter(|d| d.is_covering())
                     {
-                        // Guard 7: every selected field is present in included_fields.
+                        // Guard 7: every selected field is present in the
+                        // pre-interned covering projection (id paths only).
                         let all_covered = selected_fields.iter().all(|sel_field| {
-                            def.included_fields
+                            def.included_fields_interned
                                 .iter()
-                                .any(|inc| inc.len() == 1 && inc[0].as_str() == *sel_field)
+                                .any(|inc| inc.len() == 1 && inc[0] == *sel_field)
                         });
 
                         if all_covered {
@@ -181,9 +194,9 @@ impl TableManager {
 
                                     // Pipeline tail: no residual, no group_by, no aggregates,
                                     // no order_by (all excluded by the eligibility guard above).
-                                    if let Some((paged, pagination)) =
-                                        try_project_page_only(query, &matched, interner, ctx)?
-                                    {
+                                    if let Some((paged, pagination)) = try_project_page_only(
+                                        query, &matched, interner, ctx, contract,
+                                    )? {
                                         let records_returned = paged.len() as u64;
                                         return Ok(QueryResult::with_stats(
                                             paged,
@@ -206,13 +219,22 @@ impl TableManager {
                                         interner,
                                         ctx,
                                     )?;
-                                    let (paged_qv, pagination) = exec::apply_pagination(
+                                    let (paged_qv, paged_ids, pagination) = paginate_ids(
                                         result_qv,
-                                        &query.pagination,
-                                        query.count_total,
+                                        matched.iter().map(|(id, _)| *id),
+                                        contract.is_numeric(),
+                                        query,
                                     );
                                     let paged: Vec<QueryRecord> =
-                                        paged_qv.into_iter().map(QueryRecord::Direct).collect();
+                                        crate::read::numeric_row::records_from_qvs(
+                                            paged_qv,
+                                            contract,
+                                            &query.select,
+                                            query.group_by.as_ref(),
+                                            &paged_ids,
+                                            interner,
+                                            ctx,
+                                        )?;
                                     let records_returned = paged.len() as u64;
                                     return Ok(QueryResult::with_stats(
                                         paged,
@@ -304,12 +326,26 @@ impl TableManager {
             };
 
             if let Some(ref order_by) = query.order_by {
-                exec::apply_order_by_qv(&mut result_qv, order_by);
+                shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
+                    &mut result_qv,
+                    order_by,
+                    interner,
+                    ctx.interner_overlay_reverse(),
+                    &select_slot_keys(&query.select, interner, ctx.interner_overlay_reverse())?,
+                );
             }
 
             let (paged_qv, pagination) =
                 exec::apply_pagination(result_qv, &query.pagination, query.count_total);
-            let paged: Vec<QueryRecord> = paged_qv.into_iter().map(QueryRecord::Direct).collect();
+            let paged: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
+                paged_qv,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &[],
+                interner,
+                ctx,
+            )?;
             let records_returned = paged.len() as u64;
 
             Ok(QueryResult::with_stats(
@@ -362,6 +398,7 @@ impl TableManager {
                 query,
                 &matched,
                 interner,
+                contract,
                 ctx,
                 self.name(),
                 &mut corrupt,
@@ -380,7 +417,7 @@ impl TableManager {
                 .with_corrupt_records(corrupt));
             }
 
-            let mut result_qv = apply_select_value_bytes(
+            let result_qv = apply_select_value_bytes(
                 &matched,
                 &query.select,
                 interner,
@@ -388,14 +425,24 @@ impl TableManager {
                 self.name(),
                 &mut corrupt,
             )?;
-
-            if let Some(ref order_by) = query.order_by {
-                exec::apply_order_by_qv(&mut result_qv, order_by);
-            }
-
-            let (paged_qv, pagination) =
-                exec::apply_pagination(result_qv, &query.pagination, query.count_total);
-            let paged: Vec<QueryRecord> = paged_qv.into_iter().map(QueryRecord::Direct).collect();
+            let keep_ids = contract.is_numeric() && !query.select.distinct;
+            let (paged_qv, paged_ids, pagination) = finalize_qvs(
+                result_qv,
+                matched.iter().map(|(id, _)| *id),
+                keep_ids,
+                query,
+                interner,
+                ctx,
+            )?;
+            let paged: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
+                paged_qv,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &paged_ids,
+                interner,
+                ctx,
+            )?;
             let records_returned = paged.len() as u64;
 
             Ok(QueryResult::with_stats(
@@ -430,6 +477,7 @@ impl TableManager {
         take: usize,
         skip: usize,
         direction: shamir_query_types::read::OrderDirection,
+        contract: RowContract,
         start: Instant,
     ) -> DbResult<QueryResult> {
         let want = skip.checked_add(take).ok_or_else(|| {
@@ -482,7 +530,16 @@ impl TableManager {
             &mut corrupt,
         )?;
         let records_returned = result_qv.len() as u64;
-        let result: Vec<QueryRecord> = result_qv.into_iter().map(QueryRecord::Direct).collect();
+        let ids: Vec<RecordId> = matched.iter().map(|(id, _)| *id).collect();
+        let result: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
+            result_qv,
+            contract,
+            &query.select,
+            query.group_by.as_ref(),
+            &ids,
+            interner,
+            ctx,
+        )?;
 
         Ok(QueryResult {
             records: result,
@@ -531,6 +588,7 @@ impl TableManager {
         after_id: Option<&RecordId>,
         limit: usize,
         direction: shamir_query_types::read::OrderDirection,
+        contract: RowContract,
         start: Instant,
     ) -> DbResult<QueryResult> {
         // Audit 1.2: walk the sorted index in value order, dropping the
@@ -627,25 +685,36 @@ impl TableManager {
         // do not also count matched here (same rows, would double-count).
         let records_returned = result_qv.len() as u64;
 
-        // Task #537: surface each row's stable identity so a client can echo
-        // it back as the `after_id` tie-breaker on the next page request.
-        // We inject `_id` via the existing `InsertedRecord` wire pattern —
-        // strictly additive: the `_id` key appears in the row map alongside
-        // the projected fields; clients that ignore it are unaffected. This
-        // is the ONLY read path that emits `_id`, and only because keyset
-        // pagination is precisely where a per-row cursor is needed.
-        // `result_qv` is in the same order as `matched`, so zip is aligned.
-        let result: Vec<QueryRecord> = matched
-            .iter()
-            .map(|(id, _)| *id)
-            .zip(result_qv)
-            .map(|(id, fields)| {
-                QueryRecord::Inserted(shamir_query_types::write::InsertedRecord {
-                    id: Some(id),
-                    fields,
+        let result: Vec<QueryRecord> = match contract {
+            // Local keyset rows keep the historical `InsertedRecord` shape
+            // (name-keyed fields + the record id in the carrier): the `_id`
+            // tie-breaker channel (#537) is what keyset pagination relies on.
+            RowContract::LocalDirect => matched
+                .iter()
+                .map(|(id, _)| *id)
+                .zip(result_qv)
+                .map(|(id, fields)| {
+                    QueryRecord::Inserted(shamir_query_types::write::InsertedRecord {
+                        id: Some(id),
+                        fields,
+                    })
                 })
-            })
-            .collect();
+                .collect(),
+            // Numeric rows are the typed field-id / slot-keyed read rows with
+            // the record id in the carrier.
+            RowContract::Numeric(_) => {
+                let ids: Vec<RecordId> = matched.iter().map(|(id, _)| *id).collect();
+                crate::read::numeric_row::records_from_qvs(
+                    result_qv,
+                    contract,
+                    &query.select,
+                    query.group_by.as_ref(),
+                    &ids,
+                    interner,
+                    ctx,
+                )?
+            }
+        };
 
         Ok(QueryResult::with_stats(
             result,
@@ -673,8 +742,15 @@ impl TableManager {
         index_name: u64,
         lookup_sets: &[Vec<InnerValue>],
         residual: Option<&Filter>,
+        contract: RowContract,
         start: Instant,
     ) -> DbResult<Option<QueryResult>> {
+        if query.pagination.keyset().is_some() {
+            return Err(DbError::Validation(
+                "Pagination::After (keyset pagination) is not supported on the index-scan read path"
+                    .to_string(),
+            ));
+        }
         // 1. Lookup matching RecordIds from index (union across all sets)
         let mut record_ids = new_set::<RecordId>();
         for values in lookup_sets {
@@ -769,7 +845,13 @@ impl TableManager {
                 result_qv = exec::apply_distinct_qv(result_qv);
             }
             if let Some(ref order_by) = query.order_by {
-                exec::apply_order_by_qv(&mut result_qv, order_by);
+                shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
+                    &mut result_qv,
+                    order_by,
+                    interner,
+                    ctx.interner_overlay_reverse(),
+                    &select_slot_keys(&query.select, interner, ctx.interner_overlay_reverse())?,
+                );
             }
 
             let (records_qv, pagination) =
@@ -777,8 +859,16 @@ impl TableManager {
 
             let elapsed = start.elapsed();
             let records_returned = records_qv.len() as u64;
-            let records: Vec<QueryRecord> =
-                records_qv.into_iter().map(QueryRecord::Direct).collect();
+            let ids: Vec<RecordId> = matched.iter().map(|(id, _)| *id).collect();
+            let records: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
+                records_qv,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &ids,
+                interner,
+                ctx,
+            )?;
 
             Ok(Some(
                 QueryResult::with_stats(
@@ -832,6 +922,7 @@ impl TableManager {
                 query,
                 &matched,
                 interner,
+                contract,
                 ctx,
                 self.name(),
                 &mut corrupt,
@@ -853,6 +944,7 @@ impl TableManager {
                 ));
             }
 
+            let keep_ids = !query.select.distinct;
             let mut result_qv = apply_select_value_bytes(
                 &matched,
                 &query.select,
@@ -861,21 +953,29 @@ impl TableManager {
                 self.name(),
                 &mut corrupt,
             )?;
-
             if query.select.distinct {
                 result_qv = exec::apply_distinct_qv(result_qv);
             }
-            if let Some(ref order_by) = query.order_by {
-                exec::apply_order_by_qv(&mut result_qv, order_by);
-            }
-
-            let (records_qv, pagination) =
-                exec::apply_pagination(result_qv, &query.pagination, query.count_total);
+            let (records_qv, row_ids, pagination) = finalize_qvs(
+                result_qv,
+                matched.iter().map(|(id, _)| *id),
+                keep_ids,
+                query,
+                interner,
+                ctx,
+            )?;
 
             let elapsed = start.elapsed();
             let records_returned = records_qv.len() as u64;
-            let records: Vec<QueryRecord> =
-                records_qv.into_iter().map(QueryRecord::Direct).collect();
+            let records: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
+                records_qv,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &row_ids,
+                interner,
+                ctx,
+            )?;
 
             Ok(Some(
                 QueryResult::with_stats(

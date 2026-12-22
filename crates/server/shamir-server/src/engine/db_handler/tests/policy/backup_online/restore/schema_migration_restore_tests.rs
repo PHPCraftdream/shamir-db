@@ -31,11 +31,14 @@ use shamir_query_builder::apply_application_schema_migration;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::SchemaMigration;
-use shamir_query_types::admin::types::schema_migration::canonical_body_checksum;
+use shamir_query_types::admin::types::schema_migration::{
+    canonical_body_checksum_with, MigrationDictionaries, PinnedFieldDictionary,
+};
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationApplyRequest, SchemaMigrationBody, SchemaMigrationPredecessor,
     SchemaMigrationStatusRequest, SchemaMigrationSubmission, SchemaMigrationTarget,
 };
+use shamir_query_types::read::OpSlot;
 
 use super::fixture::{on_big_stack, Fixture};
 use crate::sync::durability::backup::restore::{restore_with_probe, RestoreReport};
@@ -65,7 +68,13 @@ fn migration_body(ordinal: u64, table: &str) -> SchemaMigrationBody {
 }
 
 fn submission(body: &SchemaMigrationBody) -> SchemaMigrationSubmission {
-    SchemaMigrationSubmission::new(body, canonical_body_checksum(body).unwrap())
+    // create-table carries no field paths: an empty pinned dictionary suffices.
+    let mut dictionaries = MigrationDictionaries::new();
+    dictionaries.pin("main", PinnedFieldDictionary::new());
+    SchemaMigrationSubmission::new(
+        body,
+        canonical_body_checksum_with(body, &dictionaries).unwrap(),
+    )
 }
 
 fn status_batch(identity: &DatabaseIdentity) -> shamir_query_builder::BatchRequest {
@@ -91,7 +100,7 @@ async fn run_status(
         .execute(DB_NAME, &request)
         .await
         .expect("status executes");
-    reply_value(&response.results["status"].records[0])
+    reply_value(&response.results[&OpSlot(0)].records[0])
 }
 
 async fn apply_migration(
@@ -115,7 +124,7 @@ async fn apply_migration(
     );
     let request = b.build();
     let response = db.execute(DB_NAME, &request).await.expect("apply executes");
-    reply_value(&response.results["apply"].records[0])
+    reply_value(&response.results[&OpSlot(0)].records[0])
 }
 
 /// The predecessor the client derives from status: the last applied entry,
@@ -171,17 +180,52 @@ async fn predecessor_of(
     }
 }
 
+/// Unwrap the typed reply's numeric one-entry envelope `{reply_type_id:
+/// payload}` (see `TypedReplyDto::serialize`) and keep only the payload.
+struct TypedReplyEnvelope(shamir_types::types::value::QueryValue);
+
+impl<'de> serde::Deserialize<'de> for TypedReplyEnvelope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = TypedReplyEnvelope;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("the one-entry numeric typed reply envelope")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<TypedReplyEnvelope, A::Error> {
+                let _reply_type_id: u64 = map
+                    .next_key()?
+                    .ok_or_else(|| serde::de::Error::custom("empty typed reply envelope"))?;
+                let payload: shamir_types::types::value::QueryValue = map.next_value()?;
+                if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(serde::de::Error::custom(
+                        "typed reply envelope must be one-entry",
+                    ));
+                }
+                Ok(TypedReplyEnvelope(payload))
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
 /// Project a reply record into its payload `QueryValue` view: typed
-/// records serialize through the carrier's named form, so the historical
-/// field assertions keep reading the same projection.
+/// records serialize as the numeric one-entry envelope
+/// `{reply_type_id: payload}`, whose envelope is unwrapped and whose
+/// payload is decoded as `QueryValue`.
 fn reply_value(
     record: &shamir_query_types::read::QueryRecord,
 ) -> shamir_types::types::value::QueryValue {
     match record {
         shamir_query_types::read::QueryRecord::Direct(value) => value.clone(),
         shamir_query_types::read::QueryRecord::TypedReply(reply) => {
-            let bytes = rmp_serde::to_vec_named(reply).expect("typed reply projects to named");
-            rmp_serde::from_slice(&bytes).expect("typed reply payload is a map value")
+            let bytes = rmp_serde::to_vec_named(reply).expect("typed reply encodes");
+            let TypedReplyEnvelope(payload) = rmp_serde::from_slice::<TypedReplyEnvelope>(&bytes)
+                .expect("typed reply payload is a QueryValue map");
+            payload
         }
         other => other.as_value().into_owned(),
     }

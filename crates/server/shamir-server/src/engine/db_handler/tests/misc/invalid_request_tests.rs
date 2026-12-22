@@ -12,10 +12,11 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::{DbRequest, DbResponse, WireFault, WireFaultCode};
 use std::sync::Arc;
 
 use crate::db_handler::handler::ShamirDbHandler;
+use crate::db_handler::{db_fault_label, fault_code};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
 fn session() -> Session {
@@ -153,11 +154,13 @@ fn encode_numeric_value(value: &serde_json::Value, out: &mut Vec<u8>) {
 /// Encode a valid numeric Execute request, round-trip its positional maps
 /// through `serde_json::Value`, mutate the numeric BatchRequest fields, and
 /// re-encode the numeric body. Numeric keys: DbRequest Execute=2, batch=2;
-/// BatchRequest durability=4, isolation=3, and the first unknown key=13.
+/// BatchRequest durability=4, isolation=3, and the first unknown key=14
+/// (member 13 is the FK1 §B.6 scope table).
 fn mutated_batch_bytes(mutate: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
     let mut b = Batch::new();
-    b.id("v");
-    b.query("all", Query::from("items"));
+    b.id(0);
+    b.try_query("all", Query::from("items"))
+        .expect("query registers");
     let req = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "prod".into(),
@@ -183,7 +186,7 @@ fn decode_err(bytes: &[u8]) -> String {
 #[test]
 fn unknown_batch_key_fails_decode_and_names_the_field() {
     let bytes = mutated_batch_bytes(|batch| {
-        batch["13"] = serde_json::json!(true);
+        batch["14"] = serde_json::json!(true);
     });
     let err = decode_err(&bytes);
     assert!(
@@ -191,8 +194,12 @@ fn unknown_batch_key_fails_decode_and_names_the_field() {
         "unknown key must produce a serde diagnostic, got {err:?}"
     );
     assert!(
-        err.contains("13"),
+        err.contains("14"),
         "serde detail must name offending numeric field id, got {err:?}"
+    );
+    assert!(
+        err.contains("BatchRequest member 14 at [2, 2, 14]"),
+        "serde detail must name type, member id and path, got {err:?}"
     );
 }
 
@@ -205,6 +212,10 @@ fn typo_durability_value_fails_decode_and_names_the_field() {
     assert!(
         err.contains("durability"),
         "the refused field should be named: {err:?}"
+    );
+    assert!(
+        err.contains("BatchRequest member 4 (durability) at [2, 2, 4]"),
+        "the refusal must name type, member id and path: {err:?}"
     );
     assert!(
         !err.contains("syncedd"),
@@ -223,6 +234,10 @@ fn typo_isolation_value_fails_decode_and_names_the_field() {
         "the refused field should be named: {err:?}"
     );
     assert!(
+        err.contains("BatchRequest member 3 (isolation) at [2, 2, 3]"),
+        "the refusal must name type, member id and path: {err:?}"
+    );
+    assert!(
         !err.contains("snapshots"),
         "a refused identifier is never echoed: {err:?}"
     );
@@ -237,7 +252,7 @@ async fn handler_rejects_unknown_batch_key_as_invalid_request() {
     let session = session();
 
     let malformed = mutated_batch_bytes(|batch| {
-        batch["13"] = serde_json::json!(true);
+        batch["14"] = serde_json::json!(true);
     });
     let response = handler
         .handle(&session, &malformed, &ConnectionServices::without_push(0))
@@ -245,9 +260,36 @@ async fn handler_rejects_unknown_batch_key_as_invalid_request() {
         .expect("malformed request returns DbResponse::Error");
     let response: DbResponse = wire_decode(&response).expect("decode error response");
     assert!(
-        matches!(&response, DbResponse::Error { code, message } if code == "invalid_request" && message.contains("13"))
+        matches!(&response, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request" && crate::db_handler::db_fault_parts(fault).1.contains("member 14"))
     );
     assert_eq!(handler.decoded_request_count(), 0);
+}
+
+/// API tokens were removed (session-only auth) and their numeric wire ids
+/// 13-16 are now decode tombstones: raw frames with those root ids are
+/// refused at decode with the `invalid_request` fault and never reach
+/// dispatch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tombstoned_token_wire_ops_refused_at_decode() {
+    for id in 13u8..=16 {
+        let db = ShamirDb::init_memory().await.expect("init shamir");
+        let handler = ShamirDbHandler::new(Arc::new(db));
+        let bytes = [0x81, id, 0xc0];
+        let response = handler
+            .handle(&session(), &bytes, &ConnectionServices::without_push(0))
+            .await
+            .expect("refusal returns DbResponse::Error");
+        let decoded: DbResponse = wire_decode(&response).expect("decode refusal");
+        assert!(
+            matches!(
+                &decoded,
+                DbResponse::Error { ref fault }
+                    if db_fault_label(fault) == "invalid_request"
+            ),
+            "tombstoned token op id {id} must refuse as invalid_request, got {decoded:?}"
+        );
+        assert_eq!(handler.decoded_request_count(), 0);
+    }
 }
 
 /// Control: the same envelope WITHOUT the mutation decodes fine and gets a
@@ -267,8 +309,8 @@ async fn control_unmutated_batch_decodes_and_reaches_db_layer() {
         .expect("valid envelope must decode");
     let res: DbResponse = wire_decode(&res).expect("decode response");
     assert!(
-        matches!(&res, DbResponse::Error { code, .. } if code == "unknown_db"),
-        "control batch must reach the DB layer (unknown_db), got {res:?}"
+        matches!(&res, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownDb),
+        "control batch must reach the DB layer (unknown_db, code 38), got {res:?}"
     );
     assert_eq!(handler.decoded_request_count(), 1);
 }
@@ -291,7 +333,9 @@ async fn named_ping_is_refused_by_numeric_entrance() {
         .expect("named ping refusal returns numeric error");
     let decoded: DbResponse = wire_decode(&response).expect("refusal uses numeric wire");
     assert!(
-        matches!(&decoded, DbResponse::Error { code, message } if code == "invalid_request" && message.contains("numeric request required"))
+        // The refusal prose is not carried on the wire (member 1 is
+        // forbidden); the numeric-only classification is the diagnostic.
+        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request")
     );
     assert_eq!(handler.decoded_request_count(), 0);
 }
@@ -341,7 +385,7 @@ async fn numeric_unknown_identifier_replies_numeric_invalid_request() {
         .expect("decode failure still returns an error body");
     let decoded: DbResponse = wire_decode(&response).expect("the failure reply is numeric-encoded");
     assert!(
-        matches!(&decoded, DbResponse::Error { code, .. } if code == "invalid_request"),
+        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"),
         "unknown numeric id must be invalid_request, got {decoded:?}"
     );
     assert_eq!(handler.decoded_request_count(), 0);
@@ -362,7 +406,7 @@ async fn unclassifiable_body_replies_numeric_invalid_request() {
         .expect("sniff failure still returns an error body");
     let decoded: DbResponse = wire_decode(&response).expect("the failure reply is numeric-encoded");
     assert!(
-        matches!(&decoded, DbResponse::Error { code, .. } if code == "invalid_request"),
+        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"),
         "unclassifiable body must be numeric invalid_request, got {decoded:?}"
     );
     assert_eq!(handler.decoded_request_count(), 0);
@@ -373,24 +417,234 @@ async fn unclassifiable_body_replies_numeric_invalid_request() {
 async fn named_body_is_refused_by_numeric_entrance() {
     let db = ShamirDb::init_memory().await.expect("init shamir");
     let handler = ShamirDbHandler::new(Arc::new(db));
+
     let session = session();
 
     let mut b = Batch::new();
-    b.id("v");
-    b.query("all", Query::from("items"));
+    b.id(0);
+    b.try_query("all", Query::from("items"))
+        .expect("query registers");
+    // The batch payload serializes numerically through any msgpack
+    // serializer, so a named-root frame still encodes — but the numeric-only
+    // entrance refuses it before any decode runs.
     let named = rmp_serde::to_vec_named(&DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "prod".into(),
         batch: b.build(),
     })
-    .expect("encode named Execute");
+    .expect("named-root request encodes");
     let response = handler
         .handle_with_request_id(&session, &named, &ConnectionServices::without_push(0), None)
         .await
-        .expect("named request refusal returns an error body");
-    let decoded: DbResponse = wire_decode(&response).expect("numeric refusal response");
+        .expect("named body refusal returns numeric error");
+    let decoded: DbResponse = wire_decode(&response).expect("refusal uses numeric wire");
     assert!(
-        matches!(&decoded, DbResponse::Error { code, message } if code == "invalid_request" && message.contains("numeric request required"))
+        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"),
+        "named body must be numeric invalid_request, got {decoded:?}"
     );
     assert_eq!(handler.decoded_request_count(), 0);
+}
+
+/// Every code's primary label folds back to the same code (FK1 §15): the
+/// `fault_code` table and the inverse `db_fault_label` table are consistent.
+#[test]
+fn fault_code_round_trips_every_primary_label() {
+    let codes = [
+        WireFaultCode::InvalidRequest,
+        WireFaultCode::UnknownFieldId,
+        WireFaultCode::DictionaryMismatch,
+        WireFaultCode::AccessDenied,
+        WireFaultCode::InternerQuotaExceeded,
+        WireFaultCode::BadSlot,
+        WireFaultCode::Validation,
+        WireFaultCode::UniqueViolation,
+        WireFaultCode::FkViolation,
+        WireFaultCode::UnsupportedOperation,
+        WireFaultCode::Internal,
+        WireFaultCode::ConflictingBinding,
+        WireFaultCode::MissingBinding,
+        WireFaultCode::AmbiguousOutput,
+    ];
+    for code in codes {
+        let label = db_fault_label(&WireFault::code(code));
+        assert_eq!(fault_code(&label), code, "label {label:?} lost its code");
+    }
+}
+
+/// Evidenced legacy classifications land on their intended codes.
+#[test]
+fn fault_code_maps_evidenced_labels_to_intended_codes() {
+    let denials = [
+        "access_denied",
+        "permission_denied",
+        "auth_failed",
+        "denied_repo",
+        "hmac_required",
+        "hmac_mismatch",
+        "tx_forbidden",
+        "read_only_replica",
+    ];
+    for label in denials {
+        assert_eq!(
+            fault_code(label),
+            WireFaultCode::AccessDenied,
+            "authz denial {label:?} misclassified"
+        );
+    }
+    assert_eq!(
+        fault_code("not_supported"),
+        WireFaultCode::UnsupportedOperation
+    );
+    assert_eq!(
+        fault_code("online_export_not_configured"),
+        WireFaultCode::UnsupportedOperation
+    );
+    // The namespace has no not-found, conflict or capacity variant: these
+    // keep the fixed safe-code fold. (`result_too_large` and `unknown_table`
+    // have their own codes 59 / 40 since the M1.2 extension and are tested
+    // in the wire-fault code tests.)
+    let safe = ["tx_not_found", "server_busy", "unsupported_query_version"];
+    for label in safe {
+        assert_eq!(
+            fault_code(label),
+            WireFaultCode::InvalidRequest,
+            "safe fold {label:?} drifted"
+        );
+    }
+    // `tx_expired` has its own code in the closed namespace (25), so it no
+    // longer folds to the generic refusal.
+    assert_eq!(fault_code("tx_expired"), WireFaultCode::TxExpired);
+    assert_eq!(fault_code("validation"), WireFaultCode::Validation);
+    assert_eq!(
+        fault_code("unique_violation"),
+        WireFaultCode::UniqueViolation
+    );
+    assert_eq!(fault_code("fk_violation"), WireFaultCode::FkViolation);
+    assert_eq!(fault_code("internal_error"), WireFaultCode::Internal);
+}
+
+/// Every classified limit / timeout label without a dedicated code lands on
+/// `Validation` — the shared caller-shape refusal is the contract, never a
+/// silent `Internal`. Cursor pagination refusals keep their dedicated codes
+/// 34..=36.
+#[test]
+fn fault_code_maps_limit_and_timeout_labels_to_validation() {
+    let limits = [
+        "pagination_too_large",
+        "work_budget_exceeded",
+        "nesting_too_deep",
+        "too_many_iterations",
+        "limits",
+        "timeout",
+        "lock_timeout",
+        "invalid_page_size",
+    ];
+    for label in limits {
+        assert_eq!(
+            fault_code(label),
+            WireFaultCode::Validation,
+            "limit refusal {label:?} misclassified"
+        );
+    }
+    for (label, code) in [
+        ("cursor_expired", WireFaultCode::CursorExpired),
+        ("cursor_limit_exceeded", WireFaultCode::CursorLimitExceeded),
+        ("cursor_page_too_large", WireFaultCode::CursorPageTooLarge),
+    ] {
+        assert_eq!(
+            fault_code(label),
+            code,
+            "cursor refusal {label:?} misclassified"
+        );
+        assert_eq!(code.label(), label, "label round trip of {label:?}");
+    }
+}
+
+/// The visibility / as-of / resync public labels keep their own numeric
+/// codes (27..=33) instead of folding into `Validation` or `Internal`.
+#[test]
+fn fault_code_pins_the_visibility_labels_to_their_dedicated_codes() {
+    let pairs = [
+        ("as_of_future_version", WireFaultCode::AsOfFutureVersion),
+        ("as_of_reopen_required", WireFaultCode::AsOfReopenRequired),
+        (
+            "visibility_future_version",
+            WireFaultCode::VisibilityFutureVersion,
+        ),
+        (
+            "visibility_wait_invalid",
+            WireFaultCode::VisibilityWaitInvalid,
+        ),
+        (
+            "write_committed_visibility_pending",
+            WireFaultCode::WriteCommittedVisibilityPending,
+        ),
+        ("resync_required", WireFaultCode::ResyncRequired),
+        (
+            "as_of_visibility_timeout",
+            WireFaultCode::AsOfVisibilityTimeout,
+        ),
+    ];
+    for (label, expected) in pairs {
+        assert_eq!(fault_code(label), expected, "label {label:?} misclassified");
+        assert_eq!(expected.label(), label, "label round trip of {label:?}");
+    }
+}
+
+/// Every classified not-supported label without a dedicated code lands on
+/// `UnsupportedOperation`; `cursor_temporal_not_supported` keeps its dedicated
+/// code 37.
+#[test]
+fn fault_code_maps_not_supported_labels() {
+    for label in [
+        "tx_cross_repo_not_supported",
+        "cursor_with_version_not_supported",
+    ] {
+        assert_eq!(
+            fault_code(label),
+            WireFaultCode::UnsupportedOperation,
+            "not-supported refusal {label:?} misclassified"
+        );
+    }
+    assert_eq!(
+        fault_code("cursor_temporal_not_supported"),
+        WireFaultCode::CursorTemporalNotSupported
+    );
+    assert_eq!(
+        WireFaultCode::CursorTemporalNotSupported.label(),
+        "cursor_temporal_not_supported"
+    );
+}
+
+/// Unclassified labels keep the SAFE refusal (`InvalidRequest`): a wrong
+/// classification must never masquerade as a server `Internal` defect.
+#[test]
+fn fault_code_unclassified_labels_stay_invalid_request() {
+    for label in ["query", "totally_unknown_future_code", ""] {
+        assert_eq!(
+            fault_code(label),
+            WireFaultCode::InvalidRequest,
+            "unclassified {label:?} drifted off the safe fold"
+        );
+    }
+}
+
+/// The wire response carries ONLY the numeric code (plus the decoder's
+/// member hint when present); the prose stays local so the client renders
+/// from structure, and the classification table picks the intended code.
+#[test]
+fn db_error_response_carries_numeric_code_and_member_hint() {
+    use crate::db_handler::db_error_response;
+    let DbResponse::Error { fault } = db_error_response("validation", "page too large") else {
+        panic!("expected an Error response");
+    };
+    assert_eq!(fault.code, WireFaultCode::Validation);
+    assert_eq!(fault.grammar_member, None);
+    let DbResponse::Error { fault } =
+        db_error_response("invalid_request", "refused: member 13 malformed")
+    else {
+        panic!("expected an Error response");
+    };
+    assert_eq!(fault.code, WireFaultCode::InvalidRequest);
+    assert_eq!(fault.grammar_member, Some(13));
 }

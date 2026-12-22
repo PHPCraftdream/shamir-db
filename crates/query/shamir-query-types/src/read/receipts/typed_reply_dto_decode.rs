@@ -3,19 +3,13 @@ use std::fmt;
 use serde::de::{self, IgnoredAny, Visitor};
 use serde::{Deserialize, Deserializer};
 
-use crate::read::receipts::{ReplyTypeId, TypedReplyDto};
+use crate::read::receipts::{AccessAckReceipt, AccessReceiptDto, ReplyTypeId, TypedReplyDto};
 use crate::wire::codec::external_enum::{
     EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
 };
-use crate::wire::codec::is_wire_mode;
 
 impl<'de> Deserialize<'de> for TypedReplyDto {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Err(de::Error::custom(
-                crate::wire::codec::external_enum::EXTERNAL_ENUM_OUTSIDE_WIRE_MODE,
-            ));
-        }
         deserializer.deserialize_any(TypedReplyDtoVisitor)
     }
 }
@@ -53,10 +47,40 @@ impl<'de> Visitor<'de> for TypedReplyDtoVisitor {
             ReplyTypeId::SchemaMigrationStatusResultDeferred => {
                 TypedReplyDto::SchemaMigrationStatusResult(map.next_value()?)
             }
+            ReplyTypeId::ListSubscriptions => TypedReplyDto::ListSubscriptions(map.next_value()?),
+            ReplyTypeId::ListPublications => TypedReplyDto::ListPublications(map.next_value()?),
+            ReplyTypeId::ListIndexes => TypedReplyDto::ListIndexes(map.next_value()?),
+            ReplyTypeId::RepoReceipt => TypedReplyDto::RepoReceipt(map.next_value()?),
+            ReplyTypeId::AccessTree => {
+                let receipt: AccessReceiptDto = map.next_value()?;
+                match receipt {
+                    AccessReceiptDto::AccessTree(value) => TypedReplyDto::AccessTree(value),
+                    AccessReceiptDto::Chmod(value) => {
+                        TypedReplyDto::AccessAck(AccessAckReceipt::Chmod(value))
+                    }
+                    AccessReceiptDto::Chown(value) => {
+                        TypedReplyDto::AccessAck(AccessAckReceipt::Chown(value))
+                    }
+                    AccessReceiptDto::Chgrp(value) => {
+                        TypedReplyDto::AccessAck(AccessAckReceipt::Chgrp(value))
+                    }
+                }
+            }
+            ReplyTypeId::FunctionValidatorReceipt => {
+                TypedReplyDto::FunctionValidatorReceipt(map.next_value()?)
+            }
+            ReplyTypeId::SchemaReceipt => TypedReplyDto::SchemaReceipt(map.next_value()?),
+            ReplyTypeId::BufferConfig => TypedReplyDto::BufferConfig(map.next_value()?),
+            ReplyTypeId::DescribeTable => TypedReplyDto::DescribeTable(map.next_value()?),
+            ReplyTypeId::ListDirectory => TypedReplyDto::ListDirectory(map.next_value()?),
+            ReplyTypeId::BackupReceipt => TypedReplyDto::BackupReceipt(map.next_value()?),
+            ReplyTypeId::DictionaryReceipt => TypedReplyDto::DictionaryReceipt(map.next_value()?),
             ReplyTypeId::SeedRepositoryStatusLive => {
                 TypedReplyDto::SeedRepositoryStatusLive(map.next_value()?)
             }
-            ReplyTypeId::SeedRepositoryStatusReserved => {
+            ReplyTypeId::SeedRepositoryStatusReserved
+            | ReplyTypeId::TableIndexDdlReceipt
+            | ReplyTypeId::RetentionReceipt => {
                 return Err(de::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER));
             }
         };

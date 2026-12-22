@@ -21,6 +21,8 @@ pub(crate) mod ktav_edit;
 mod output;
 #[path = "core/runtime.rs"]
 mod runtime;
+#[path = "state_data/seed_wasm.rs"]
+mod seed_wasm;
 // `secure/` holds the transport-policy refusal scenarios; `#[path]` keeps
 // the Rust module tree (and every `super::` path inside the file) exactly
 // as before the move. The secure-listener fixture moved to the same folder
@@ -39,8 +41,6 @@ mod state_data_common;
 mod state_data_goldens;
 #[path = "state_data/subscriptions.rs"]
 mod state_data_subscriptions;
-#[path = "state_data/token_subset.rs"]
-mod state_data_token_subset;
 // R5 PR4: the rights views and the rights mutations (`user list`,
 // `group tree`, `group members`, `rights show`, `chmod`, `chown`,
 // `chgrp`) plus the activity views and cancellation. The topic folder is

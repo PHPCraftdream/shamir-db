@@ -23,9 +23,11 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
+use shamir_query_types::read::{FieldId, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
@@ -76,12 +78,16 @@ async fn build_handler(
 
     if n_rows > 0 {
         let padding = "x".repeat(256);
+        let (dict, scope) = seed_dict_and_scope(&shamir, &["id", "pad"]).await;
         let mut b = Batch::new();
+        b.scopes([scope]);
         for i in 0..n_rows {
-            b.insert(
+            b.try_insert(
                 format!("i{i}"),
                 insert("items").row(doc! { "id" => format!("k{i}"), "pad" => padding.clone() }),
-            );
+                &dict,
+            )
+            .expect("seed insert registers");
         }
         let session = alice_session();
         let conn = ConnectionServices::without_push(0);
@@ -105,10 +111,32 @@ async fn build_handler(
         .with_byte_budget(byte_budget)
 }
 
-fn select_all_batch() -> shamir_query_builder::BatchRequest {
+async fn select_all_batch(handler: &ShamirDbHandler) -> shamir_query_builder::BatchRequest {
     let mut b = Batch::new();
-    b.query("r1", Query::from("items"));
+    b.scopes([main_scope(handler).await]);
+    b.try_query("r1", Query::from("items"))
+        .expect("query registers");
     b.build()
+}
+/// Live `app.main` scope fence for the fixture repo (public fixture path:
+/// write admission + dictionary incarnation, mirrors
+/// `shamir-db/tests/rename_repo_e2e/scope_util.rs`).
+async fn main_scope(handler: &ShamirDbHandler) -> ScopeTable {
+    let db = handler.db().get_db("app").expect("db exists");
+    let instance = db.get_repo("main").expect("repo exists");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    }
 }
 
 /// Run `handler.execute(..)` for a SELECT-all batch, scoped exactly like a
@@ -126,7 +154,7 @@ async fn execute_select_with_guard(
                 &session,
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
-                select_all_batch(),
+                select_all_batch(handler).await,
                 &conn,
             )
             .await;
@@ -146,7 +174,7 @@ async fn measure_one_response_size(n_rows: usize) -> usize {
             &session,
             CURRENT_QUERY_LANG_VERSION,
             "app",
-            select_all_batch(),
+            select_all_batch(&handler).await,
             &conn,
         )
         .await;
@@ -316,7 +344,7 @@ async fn wire_bytes_are_byte_identical_to_the_bytes_measured_for_the_budget() {
     let req = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
-        batch: select_all_batch(),
+        batch: select_all_batch(&handler).await,
     };
     let bytes = wire_encode(&req).expect("encode request");
 
@@ -348,7 +376,7 @@ async fn wire_bytes_are_byte_identical_to_the_bytes_measured_for_the_budget() {
     assert!(matches!(decoded, DbResponse::Batch { .. }));
 }
 
-/// Counts how many times `rmp_serde::to_vec_named` would need to run for a
+/// Counts how many times the response serializer would need to run for a
 /// batch response by wrapping the measurement in an atomic counter — proves
 /// `execute()` itself only serializes the final `DbResponse` ONCE (not once
 /// for the budget measurement and again for the wire), by checking that the
@@ -380,7 +408,7 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
                 &session,
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
-                select_all_batch(),
+                select_all_batch(&handler).await,
                 &conn,
             )
             .await;
@@ -389,10 +417,8 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
         // `execute()` must have stashed serialized bytes for this exact
         // response — this is the P-2 mechanism (`stash_serialized_response`)
         // that lets `RequestHandler::handle` skip its own encode call.
-        let stashed = crate::byte_budget::take_stashed_serialized_response(
-            shamir_query_types::wire::preflight::BodyCodec::Named,
-        )
-        .expect("execute() must stash serialized bytes when the budget is bounded");
+        let stashed = crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric)
+            .expect("execute() must stash serialized bytes when the budget is bounded");
         CALLS.fetch_add(1, Ordering::SeqCst);
 
         // The stashed bytes must decode back to the SAME logical response
@@ -404,10 +430,7 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
         // single-use slot (exactly one producer, one consumer), not a
         // cache that could be read twice / re-serialized twice.
         assert!(
-            crate::byte_budget::take_stashed_serialized_response(
-                shamir_query_types::wire::preflight::BodyCodec::Named,
-            )
-            .is_none(),
+            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric).is_none(),
             "the stashed bytes must be consumed exactly once"
         );
 
@@ -419,24 +442,26 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
 }
 
 // ---------------------------------------------------------------------------
-// CR-B2 codec tagging: the stash records the `BodyCodec` of its bytes and
-// `take_stashed_serialized_response` only hands them back for the SAME codec.
+// Stashed reply bytes are numeric-only and one-shot.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn stash_named_take_named_returns_bytes_once() {
+async fn stash_numeric_take_numeric_returns_bytes_once() {
     // Outside `run_with_guard_slot` the stash is a silent no-op, so these
     // direct stash/take pairs must run INSIDE a guard-slot scope to hit the
     // real task-local slot.
     run_with_guard_slot(async {
-        crate::byte_budget::stash_serialized_response(b"named-bytes".to_vec(), BodyCodec::Named);
+        crate::byte_budget::stash_serialized_response(
+            b"numeric-bytes".to_vec(),
+            BodyCodec::Numeric,
+        );
         assert_eq!(
-            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Named),
-            Some(b"named-bytes".to_vec()),
-            "a Named take must reuse Named-encoded bytes",
+            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric),
+            Some(b"numeric-bytes".to_vec()),
+            "a Numeric take must reuse the stashed numeric reply bytes",
         );
         assert!(
-            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Named).is_none(),
+            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric).is_none(),
             "the take is one-shot",
         );
     })
@@ -444,16 +469,31 @@ async fn stash_named_take_named_returns_bytes_once() {
 }
 
 #[tokio::test]
-async fn stash_named_take_numeric_returns_none_and_clears_stash() {
+async fn named_request_produces_no_stashed_reply() {
+    // A named raw body is refused at the numeric-only entrance before any
+    // decode or execution, so the stash seam never holds bytes for it.
+    let handler = build_handler(
+        0,
+        ByteBudget::new(Some(usize::MAX)),
+        QueryLimitsCap::UNLIMITED,
+    )
+    .await;
+    let session = alice_session();
+    let conn = ConnectionServices::without_push(0);
+    let named_body = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode named ping");
     run_with_guard_slot(async {
-        crate::byte_budget::stash_serialized_response(b"named-bytes".to_vec(), BodyCodec::Named);
+        let response = handler
+            .handle(&session, &named_body, &conn)
+            .await
+            .expect("named body refusal returns numeric error");
+        let decoded: DbResponse = wire_decode(&response).expect("refusal uses numeric wire");
         assert!(
-            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric).is_none(),
-            "a Numeric take must never receive Named-encoded bytes",
+            matches!(&decoded, DbResponse::Error { .. }),
+            "named body must be refused with a numeric error reply, got {decoded:?}"
         );
         assert!(
-            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Named).is_none(),
-            "the mismatching take must still have cleared the stash (one-shot)",
+            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric).is_none(),
+            "a refused named request never stashes a reply",
         );
     })
     .await;
@@ -462,11 +502,11 @@ async fn stash_named_take_numeric_returns_none_and_clears_stash() {
 #[tokio::test]
 async fn larger_replacement_stash_overwrites_earlier_stash() {
     run_with_guard_slot(async {
-        crate::byte_budget::stash_serialized_response(b"small".to_vec(), BodyCodec::Named);
+        crate::byte_budget::stash_serialized_response(b"small".to_vec(), BodyCodec::Numeric);
         let larger = vec![b'x'; 64];
-        crate::byte_budget::stash_serialized_response(larger.clone(), BodyCodec::Named);
+        crate::byte_budget::stash_serialized_response(larger.clone(), BodyCodec::Numeric);
         assert_eq!(
-            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Named),
+            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric),
             Some(larger),
             "the take must return the REPLACEMENT bytes, not the stale smaller stash",
         );
@@ -478,8 +518,8 @@ async fn larger_replacement_stash_overwrites_earlier_stash() {
 async fn stash_and_take_outside_request_scope_are_silent_noops() {
     // Outside `run_with_guard_slot` the task-local slot does not exist: the
     // stash must silently drop its bytes and the take must return `None`.
-    crate::byte_budget::stash_serialized_response(b"dropped".to_vec(), BodyCodec::Named);
-    assert!(crate::byte_budget::take_stashed_serialized_response(BodyCodec::Named).is_none());
+    crate::byte_budget::stash_serialized_response(b"dropped".to_vec(), BodyCodec::Numeric);
+    assert!(crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric).is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -533,4 +573,41 @@ async fn upfront_reserve_blocks_second_execution_before_it_completes_alt_size() 
     assert!(matches!(resp2, DbResponse::Batch { .. }));
     drop(guard2);
     assert_eq!(budget.used(), 0);
+}
+
+/// Touch the fixture fields in the live repo interner (public fixture path,
+/// mirrors `shamir-db/tests/rename_repo_e2e/scope_util.rs`) and mint the
+/// write-admission scope fence. The returned dictionary carries the LIVE
+/// field ids, so op lowering matches the interner exactly.
+async fn seed_dict_and_scope(
+    shamir: &ShamirDb,
+    fields: &[&str],
+) -> (LocalFieldDictionary, ScopeTable) {
+    let db = shamir.get_db("app").expect("db exists");
+    let instance = db.get_repo("main").expect("repo exists");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    let scope = ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    };
+    (dict, scope)
 }

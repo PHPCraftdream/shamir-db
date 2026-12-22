@@ -3,16 +3,22 @@
  * root inside an Event push's bin (task #2030, lane 3).
  *
  * Numeric wire rule: a one-entry map `{variant: payload}` —
- * 0 Records `{0 table:str, 1 op:Put=0/Delete=1, 2 key:QueryValue,
- * 3 value?:QueryValue, 4 commit_version:u64}` (absent vs PRESENT nil
- * user value preserved via member presence; Put without value is
- * legal), 1 Keys `{0,1,2` same, `3 commit_version:u64}`, NO value
- * field, 2 ReactiveSuccess (the BARE numeric `BatchResponse`, not a
- * DB root), 3 ReactiveError `{0 error:str}`. Snapshot rows reuse 0/1
+ * 0 Records `{0 table:str, 1 op:Put=0/Delete=1, 2 key:DVal,
+ * 3 value?:DVal, 4 commit_version:u64, 5 source_ordinal:u64}`
+ * (absent vs PRESENT nil user value preserved via member presence;
+ * Put without value is legal), 1 Keys `{0,1,2` same, `3
+ * commit_version:u64, 4 source_ordinal:u64}`, NO value field, 2
+ * ReactiveSuccess (the BARE numeric `BatchResponse`, not a DB root), 3
+ * ReactiveError `{0 error: WireFault}` — the shared numeric WireFault
+ * frame of `wire/scalars/wire_fault.rs`: required code 0..=59, optional
+ * repo/path/op_trace/row_index/column/iteration_index/grammar_member/
+ * numeric_limit and one-level leaf faults, validated like the Rust
+ * `WireFault::validate`. Snapshot rows reuse 0/1
  * with commit_version 0. Trailing bytes, empty payloads, bad op
  * tags, wrong Records/Keys field sets and DB-root-wrapped reactive
- * bodies are refused. User data (key/value) stays literal through
- * the shared `QueryValue` adapter.
+ * bodies are refused. User data (key/value) is the DVal row-value tree:
+ * document maps keep the canonical FieldId BIN keys raw (`c4 01 01`),
+ * never UTF-8-collapsed to string keys.
  */
 
 // The reactive payloads decode through the c4l `BatchResponse` adapter,
@@ -23,9 +29,11 @@ import '../../../../root/index.js';
 import { WireStrictError } from '../../../../primitives/errors.js';
 import { SLICE_DEPTH_BUDGET, StrictReader } from '../../../../primitives/reader.js';
 import { WireWriter } from '../../../../primitives/writer.js';
-import { QUERY_VALUE_ADAPTER } from '../../c4j/query-value.js';
+import { readDVal, writeDVal } from '../../c4e/dval.js';
 import { BATCH_RESPONSE_ADAPTER } from '../../c4l/batch-response.js';
+import { readWireFault, writeWireFault, type GrantWireFault } from './grant.js';
 import { normalizeU64, type SubId } from './ids.js';
+
 
 export const RECORDS_TAG = 0;
 export const KEYS_TAG = 1;
@@ -37,6 +45,8 @@ const FIELD_OP = 1;
 const FIELD_KEY = 2;
 const FIELD_VALUE = 3;
 const FIELD_COMMIT_VERSION = 4;
+const FIELD_SOURCE_ORDINAL_RECORDS = 5;
+const FIELD_SOURCE_ORDINAL_KEYS = 4;
 const FIELD_ERROR = 0;
 
 export type SubscriptionDataOp = 'put' | 'delete';
@@ -50,6 +60,7 @@ export interface SubscriptionRecord {
   readonly value?: unknown;
   readonly valuePresent: boolean;
   readonly commitVersion: SubId;
+  readonly sourceOrdinal: SubId;
 }
 
 /** Decoded Keys variant (no value member, ever). */
@@ -59,6 +70,7 @@ export interface SubscriptionKeyRecord {
   readonly op: SubscriptionDataOp;
   readonly key: unknown;
   readonly commitVersion: SubId;
+  readonly sourceOrdinal: SubId;
 }
 
 /** Decoded ReactiveSuccess variant (the bare BatchResponse named form). */
@@ -67,10 +79,10 @@ export interface SubscriptionReactiveSuccess {
   readonly response: unknown;
 }
 
-/** Decoded ReactiveError variant. */
+/** Decoded ReactiveError variant (the full numeric WireFault frame). */
 export interface SubscriptionReactiveError {
   readonly variant: 'reactive-error';
-  readonly error: string;
+  readonly error: GrantWireFault;
 }
 
 export type SubscriptionData =
@@ -95,9 +107,10 @@ function readRowBody(
   reader: StrictReader,
   withValue: boolean,
   what: string,
-): { table: string; op: SubscriptionDataOp; key: unknown; value?: unknown; valuePresent: boolean; commitVersion: SubId } {
+): { table: string; op: SubscriptionDataOp; key: unknown; value?: unknown; valuePresent: boolean; commitVersion: SubId; sourceOrdinal: SubId } {
   const versionField = withValue ? FIELD_COMMIT_VERSION : 3;
-  const maxField = withValue ? FIELD_COMMIT_VERSION : 3;
+  const sourceField = withValue ? FIELD_SOURCE_ORDINAL_RECORDS : FIELD_SOURCE_ORDINAL_KEYS;
+  const maxField = withValue ? FIELD_SOURCE_ORDINAL_RECORDS : FIELD_SOURCE_ORDINAL_KEYS;
   const count = reader.readMapHeader();
   const seen = new Map<number, unknown>();
   for (let i = 0; i < count; i += 1) {
@@ -111,12 +124,12 @@ function readRowBody(
     } else if (id === FIELD_OP) {
       seen.set(id, readOpField(reader));
     } else if (id === FIELD_KEY) {
-      seen.set(id, QUERY_VALUE_ADAPTER.read(reader, SLICE_DEPTH_BUDGET));
+      seen.set(id, readDVal(reader, what));
     } else if (id === FIELD_VALUE && withValue) {
       // Field 3 is the VALUE of Records but the VERSION of Keys: for
       // Keys it falls through to the unsigned read below, never a
       // value-slot refusal.
-      seen.set(id, QUERY_VALUE_ADAPTER.read(reader, SLICE_DEPTH_BUDGET));
+      seen.set(id, readDVal(reader, what));
     } else {
       seen.set(id, reader.readU64());
     }
@@ -125,6 +138,7 @@ function readRowBody(
   if (!seen.has(FIELD_OP)) throw decodeError(`${what} requires field 1 (op)`);
   if (!seen.has(FIELD_KEY)) throw decodeError(`${what} requires field 2 (key)`);
   if (!seen.has(versionField)) throw decodeError(`${what} requires the commit_version field`);
+  if (!seen.has(sourceField)) throw decodeError(`${what} requires the source_ordinal field`);
   const value = seen.get(FIELD_VALUE);
   return {
     table: seen.get(FIELD_TABLE) as string,
@@ -133,6 +147,7 @@ function readRowBody(
     ...(withValue && value !== undefined ? { value } : {}),
     valuePresent: withValue && value !== undefined,
     commitVersion: normalizeU64(seen.get(versionField) as bigint),
+    sourceOrdinal: normalizeU64(seen.get(sourceField) as bigint),
   };
 }
 
@@ -162,7 +177,9 @@ export function decodeSubscriptionDataReader(reader: StrictReader): Subscription
   if (errorCount !== 1) throw decodeError('ReactiveError must carry exactly one field');
   const errorId = reader.readIdentifier('ReactiveError field id');
   if (errorId !== FIELD_ERROR) throw decodeError(`ReactiveError has no field id ${errorId}`);
-  return { variant: 'reactive-error', error: reader.readStr() };
+  // data.rs 102-107: the member is the FULL validated WireFault frame
+  // (wire/scalars/wire_fault.rs 486-545), not a bare code.
+  return { variant: 'reactive-error', error: readWireFault(reader, 0) };
 }
 
 /**
@@ -176,10 +193,6 @@ export function decodeSubscriptionData(bytes: Uint8Array): SubscriptionData {
   return data;
 }
 
-function writeQueryValue(writer: WireWriter, value: unknown): void {
-  QUERY_VALUE_ADAPTER.write(writer, value, SLICE_DEPTH_BUDGET);
-}
-
 /** Canonical encode of the union. */
 export function encodeSubscriptionData(data: SubscriptionData): Uint8Array {
   const writer = new WireWriter();
@@ -187,7 +200,9 @@ export function encodeSubscriptionData(data: SubscriptionData): Uint8Array {
     const withValue = data.variant === 'records';
     writer.writeMapHeader(1);
     writer.writeUnsigned(withValue ? RECORDS_TAG : KEYS_TAG);
-    let emitted = 4;
+    // Rust rows are ALWAYS 5-entry maps (0 table, 1 op, 2 key, 4|3
+    // commit_version, 5|4 source_ordinal); a present Records value adds id 3.
+    let emitted = 5;
     if (withValue && data.valuePresent) emitted += 1;
     writer.writeMapHeader(emitted);
     writer.writeUnsigned(FIELD_TABLE);
@@ -195,13 +210,15 @@ export function encodeSubscriptionData(data: SubscriptionData): Uint8Array {
     writer.writeUnsigned(FIELD_OP);
     writer.writeUnsigned(data.op === 'put' ? 0 : 1);
     writer.writeUnsigned(FIELD_KEY);
-    writeQueryValue(writer, data.key);
+    writeDVal(writer, data.key, 'SubscriptionData key');
     if (withValue && data.valuePresent) {
       writer.writeUnsigned(FIELD_VALUE);
-      writeQueryValue(writer, data.value);
+      writeDVal(writer, data.value, 'SubscriptionData value');
     }
     writer.writeUnsigned(withValue ? FIELD_COMMIT_VERSION : 3);
     writer.writeUnsigned(data.commitVersion);
+    writer.writeUnsigned(withValue ? FIELD_SOURCE_ORDINAL_RECORDS : FIELD_SOURCE_ORDINAL_KEYS);
+    writer.writeUnsigned(data.sourceOrdinal);
   } else if (data.variant === 'reactive-success') {
     writer.writeMapHeader(1);
     writer.writeUnsigned(REACTIVE_SUCCESS_TAG);
@@ -211,7 +228,9 @@ export function encodeSubscriptionData(data: SubscriptionData): Uint8Array {
     writer.writeUnsigned(REACTIVE_ERROR_TAG);
     writer.writeMapHeader(1);
     writer.writeUnsigned(FIELD_ERROR);
-    writer.writeStr(data.error);
+    // ReactiveError `{0: WireFault}` (data.rs 102-107): the member is the
+    // full frame, validated like the Rust Serialize (wire_fault.rs 442).
+    writeWireFault(writer, data.error, 0);
   }
   return writer.finish();
 }

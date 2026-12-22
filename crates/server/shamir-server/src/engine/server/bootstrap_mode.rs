@@ -205,11 +205,6 @@ pub enum Subcmd {
         #[command(subcommand)]
         action: crate::service::ServiceAction,
     },
-    /// Manage API tokens in a stopped data directory.
-    Token {
-        #[command(subcommand)]
-        action: crate::tokens::cli::TokenAction,
-    },
     /// Offline format migration of a stopped server data directory.
     FormatMigrate(crate::migrate::FormatMigrateArgs),
 

@@ -13,8 +13,8 @@
 import { describe, expect, it } from 'vitest';
 import type { WireValue } from '../../../../../primitives/reader.js';
 import { WireWriter } from '../../../../../primitives/writer.js';
-import { decodeDbReply, takeCheckedGrants } from '../db-bridge.js';
-import { projectExternalEnum } from '../project-result.js';
+import { decodeDbReply, deriveGrantExpectations, takeCheckedGrants } from '../db-bridge.js';
+import { projectDbReply, projectExternalEnum, projectTransactionInfo } from '../project-result.js';
 
 function bytesOf(value: WireValue): Uint8Array {
   const writer = new WireWriter();
@@ -27,7 +27,56 @@ function resultCarrier(records: WireValue[], value: WireValue): WireValue {
   return { entries: [{ key: 1, value: records }, { key: 4, value }] };
 }
 
+/** The numeric wire has no bare data-map rows: a record is a TAGGED row
+ * envelope. This builds one tag-22 FULL row whose BIN payload is the DVal
+ * map `{<field-id>: <value>…}` (keys are the canonical little-endian K(F)
+ * field-id bins; values are literal DVals — nil/bool/int/bin/str/array or
+ * a nested field-id-keyed map). */
+function fullRow(fields: { id: number; value: unknown }[]): WireValue {
+  const writeDVal = (writer: WireWriter, value: unknown): void => {
+    if (value === null) { writer.writeNil(); return; }
+    if (typeof value === 'boolean') { writer.writeBool(value); return; }
+    if (typeof value === 'number' || typeof value === 'bigint') { writer.writeSigned(value); return; }
+    if (value instanceof Uint8Array) { writer.writeBin(value); return; }
+    if (typeof value === 'string') { writer.writeStr(value); return; }
+    if (Array.isArray(value)) {
+      writer.writeArrayHeader(value.length);
+      for (const item of value) writeDVal(writer, item);
+      return;
+    }
+    const record = value as { entries: { key: number; value: unknown }[] };
+    writer.writeMapHeader(record.entries.length);
+    for (const entry of record.entries) {
+      const width = entry.key <= 0xff ? 1 : entry.key <= 0xffff ? 2 : entry.key <= 0xffff_ffff ? 4 : 8;
+      const bytes = new Uint8Array(width);
+      let rest = entry.key;
+      for (let i = 0; i < width; i += 1) { bytes[i] = rest & 0xff; rest >>>= 8; }
+      writer.writeBin(bytes);
+      writeDVal(writer, entry.value);
+    }
+  };
+  const inner = new WireWriter();
+  inner.writeMapHeader(fields.length);
+  for (const field of fields) {
+    const width = field.id <= 0xff ? 1 : field.id <= 0xffff ? 2 : field.id <= 0xffff_ffff ? 4 : 8;
+    const bytes = new Uint8Array(width);
+    let rest = field.id;
+    for (let i = 0; i < width; i += 1) { bytes[i] = rest & 0xff; rest >>>= 8; }
+    inner.writeBin(bytes);
+    writeDVal(inner, field.value);
+  }
+  return { entries: [{ key: 22, value: { entries: [{ key: 0, value: inner.finish() }] } }] };
+}
+
 /** The numeric DB batch root `{3:{0:<BatchResponse>}}` around one result map. */
+/**
+ * The expectations of one public batch body: attaches the shared zero-based
+ * slot map (`assignBodySlots`) used by the reply re-keying.
+ */
+function expectationsOf(queries: Record<string, unknown>) {
+  return deriveGrantExpectations({ queries });
+}
+
 function batchRoot(results: Record<string, WireValue>): Uint8Array {
   return bytesOf({
     entries: [{
@@ -38,7 +87,7 @@ function batchRoot(results: Record<string, WireValue>): Uint8Array {
           value: {
             entries: [
               { key: 0, value: 1 },
-              { key: 1, value: { entries: Object.entries(results).map(([alias, item]) => ({ key: alias, value: item })) } },
+              { key: 1, value: { entries: Object.entries(results).map(([alias, item]) => ({ key: /^\d+$/.test(alias) ? Number(alias) : alias, value: item })) } },
               { key: 2, value: [] },
               { key: 4, value: 5 },
             ],
@@ -49,12 +98,26 @@ function batchRoot(results: Record<string, WireValue>): Uint8Array {
   });
 }
 
+/** A batch root whose `BatchResponse` carries the given member entries
+ * (member ids 0=id, 1=results, 2=execution_plan, 3=edge_provenance,
+ * 4=execution_time_us). */
+function batchReply(members: { key: number; value: WireValue }[]): Uint8Array {
+  return bytesOf({
+    entries: [{
+      key: 3,
+      value: {
+        entries: [{ key: 0, value: { entries: members } }],
+      },
+    }],
+  });
+}
+
 describe('numeric dial bridge: reply projection', () => {
   it('a_bare_unsigned_unit_reply_decodes', () => {
-    // `pong` = root id 0, `api_token_revoked` = 9, `change_password_ok` = 21,
+    // `pong` = root id 0, `shape_stats_reset` = 13, `change_password_ok` = 21,
     // all BARE unsigned (the canonical DB root grammar for a unit variant).
     expect(decodeDbReply(bytesOf(0), undefined)).toEqual({ kind: 'pong' });
-    expect(decodeDbReply(bytesOf(9), undefined)).toEqual({ kind: 'api_token_revoked' });
+    expect(decodeDbReply(bytesOf(13), undefined)).toEqual({ kind: 'shape_stats_reset' });
     expect(decodeDbReply(bytesOf(21), undefined)).toEqual({ kind: 'change_password_ok' });
   });
 
@@ -65,47 +128,54 @@ describe('numeric dial bridge: reply projection', () => {
 
   it('records_and_value_project_to_public_data', () => {
     const reply = batchRoot({
-      r: resultCarrier(
-        [{ entries: [{ key: 'a', value: 1 }, { key: 'name', value: 'x' }] }],
+      0: resultCarrier(
+        [fullRow([{ id: 1, value: 1 }, { id: 2, value: 'x' }])],
         { entries: [{ key: 'total', value: 7 }] },
       ),
     });
-    const decoded = decodeDbReply(reply, undefined);
+    const decoded = decodeDbReply(reply, expectationsOf({ r: {} }));
     const results = (decoded['response'] as { results: Record<string, Record<string, unknown>> }).results;
-    // A row is the user's OWN fields; a value map is not `{entries:[…]}`.
-    expect(results['r']?.['records']).toEqual([{ a: 1, name: 'x' }]);
+    // A full row decodes to the typed row record — the DVal map keys are
+    // the bigint field ids; a value map is not `{entries:[…]}`.
+    expect(results['r']?.['records']).toEqual([
+      { rowKind: 'full', value: { entries: [{ key: 1n, value: 1 }, { key: 2n, value: 'x' }] } },
+    ]);
     expect(results['r']?.['value']).toEqual({ total: 7 });
   });
 
-  it('a_user_field_named_entries_and_types_bin_nil_and_big_survive', () => {
+  it('a_row_value_bin_nil_and_big_survive_the_numeric_row_decode', () => {
     const reply = batchRoot({
-      r: resultCarrier([{
-        entries: [
-          { key: 'entries', value: [{ entries: [{ key: 'variant', value: 'op' }] }] },
-          { key: 'blob', value: new Uint8Array([1, 2]) },
-          { key: 'gone', value: null },
-          { key: 'big', value: '18446744073709551615' },
-        ],
-      }], { entries: [] }),
+      0: resultCarrier([fullRow([
+        // A nested DVal map keyed by the field-id bins.
+        { id: 1, value: { entries: [{ key: 3, value: 'op' }] } },
+        { id: 2, value: new Uint8Array([1, 2]) },
+        { id: 3, value: null },
+        { id: 4, value: '18446744073709551615' },
+      ])], { entries: [] }),
     });
-    const results = (decodeDbReply(reply, undefined)['response'] as {
+    const results = (decodeDbReply(reply, expectationsOf({ r: {} }))['response'] as {
       results: Record<string, { records: readonly Record<string, unknown>[] }>;
     }).results;
-    const row = results['r']?.records[0];
-    // The wrapper is never confused with data: a field literally named
-    // `entries` keeps its own array, and the inner map is projected.
-    expect(row?.['entries']).toEqual([{ variant: 'op' }]);
-    expect(row?.['blob']).toBeInstanceOf(Uint8Array);
-    expect(row?.['gone']).toBeNull(); // an explicit user nil stays null
-    expect(row?.['big']).toBe('18446744073709551615'); // Rust `Value::Big` text
+    const row = results['r']?.records[0] as {
+      rowKind: string; value: { entries: { key: bigint; value: unknown }[] };
+    };
+    expect(row?.rowKind).toBe('full');
+    const field = (id: bigint): unknown =>
+      row.value.entries.find((entry) => entry.key === id)?.value;
+    // The wrapper is never confused with data: the nested field-id-keyed
+    // DVal map decodes as the `{entries}` record.
+    expect(field(1n)).toEqual({ entries: [{ key: 3n, value: 'op' }] });
+    expect(field(2n)).toBeInstanceOf(Uint8Array);
+    expect(field(3n)).toBeNull(); // an explicit nil stays null
+    expect(field(4n)).toBe('18446744073709551615'); // Rust `Value::Big` text
   });
 
   it('an_absent_result_member_is_absent_not_null', () => {
     // serde skips every `Option::is_none` member on the named side; the
     // numeric struct reader synthesizes `null`, so the projection restores
     // absence (a present null in USER data is untouched, above).
-    const reply = batchRoot({ r: { entries: [{ key: 1, value: [] }] } });
-    const results = (decodeDbReply(reply, undefined)['response'] as {
+    const reply = batchRoot({ 0: { entries: [{ key: 1, value: [] }] } });
+    const results = (decodeDbReply(reply, expectationsOf({ r: {} }))['response'] as {
       results: Record<string, Record<string, unknown>>;
     }).results;
     const projected = results['r'];
@@ -193,19 +263,18 @@ describe('numeric dial bridge: reply projection', () => {
   it('a_designated_grant_slot_is_checked_and_projected', () => {
     // Grant union id 9 `{active, sources_count, sub}` at the designated
     // alias: the strict slot reader checks it against the request's
-    // expectation and the projection emits the legacy named map.
+    // expectation and the public result value is the typed numeric grant.
     const grant: WireValue = {
       entries: [
         { key: 9, value: { entries: [{ key: 0, value: true }, { key: 1, value: 1 }, { key: 2, value: 7 }] } },
       ],
     };
-    const reply = batchRoot({ a: resultCarrier([], grant) });
-    const expectations = new Map([
-      ['a', { type: 'subscribe' as const, sourcesCount: 1 }],
-    ]);
+    const reply = batchRoot({ 0: resultCarrier([], grant) });
+    // One subscribe source at slot 0 (the shared per-body assignment).
+    const expectations = deriveGrantExpectations({ queries: { a: { subscribe: [{}] } } });
     const decoded = decodeDbReply(reply, expectations);
     const results = (decoded['response'] as { results: Record<string, { value?: unknown }> }).results;
-    expect(results['a']?.value).toEqual({ subscription_grant: true, sources_count: 1n, sub: 7 });
+    expect(results['a']?.value).toEqual({ subscriptionGrant: true, sourcesCount: 1n, sub: 7 });
     const checked = takeCheckedGrants(decoded['response'] as object);
     expect(checked?.get('a')).toEqual({
       kind: 'subscribe',
@@ -222,10 +291,144 @@ describe('numeric dial bridge: reply projection', () => {
         { key: 9, value: { entries: [{ key: 0, value: true }, { key: 1, value: 1 }, { key: 2, value: 7 }] } },
       ],
     };
-    const reply = batchRoot({ a: resultCarrier([], grant) });
-    const expectations = new Map([
-      ['a', { type: 'subscribe' as const, sourcesCount: 2 }],
-    ]);
+    const reply = batchRoot({ 0: resultCarrier([], grant) });
+    // Two subscribe sources at slot 0: the count mismatch is the refusal.
+    const expectations = deriveGrantExpectations({ queries: { a: { subscribe: [{}, {}] } } });
     expect(() => decodeDbReply(reply, expectations)).toThrow(/does not match the executed op|mismatch/);
+  });
+
+  it('an_unknown_execution_plan_slot_refuses_the_reply', () => {
+    // Three ops = slots 0..2; a plan row with slot 7 echoes a slot the
+    // request never had (a skipped op still owns its slot).
+    const reply = batchReply([
+      { key: 0, value: 1 },
+      { key: 1, value: { entries: [] } },
+      { key: 2, value: [[7]] },
+      { key: 4, value: 5 },
+    ]);
+    const expectations = expectationsOf({ a: {}, b: {}, c: {} });
+    expect(() => decodeDbReply(reply, expectations)).toThrow(
+      new RegExp('numeric dial: the reply execution_plan references operation slot 7 but the request has 3 operations'),
+    );
+  });
+
+  it('an_unknown_outer_edge_provenance_key_refuses_the_reply', () => {
+    const reply = batchReply([
+      { key: 0, value: 1 },
+      { key: 1, value: { entries: [] } },
+      { key: 2, value: [] },
+      { key: 3, value: { entries: [{ key: 7, value: { entries: [] } }] } },
+      { key: 4, value: 5 },
+    ]);
+    const expectations = expectationsOf({ a: {}, b: {}, c: {} });
+    expect(() => decodeDbReply(reply, expectations)).toThrow(
+      new RegExp('numeric dial: the reply edge_provenance key references operation slot 7 but the request has 3 operations'),
+    );
+  });
+
+  it('an_unknown_inner_edge_provenance_dependency_key_refuses_the_reply', () => {
+    // Slot 0 is known (outer), its dependency map references slot 7 (inner).
+    const reply = batchReply([
+      { key: 0, value: 1 },
+      { key: 1, value: { entries: [] } },
+      { key: 2, value: [] },
+      { key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 7, value: 0 }] } }] } },
+      { key: 4, value: 5 },
+    ]);
+    const expectations = expectationsOf({ a: {}, b: {}, c: {} });
+    expect(() => decodeDbReply(reply, expectations)).toThrow(
+      new RegExp('numeric dial: the reply edge_provenance dependency references operation slot 7 but the request has 3 operations'),
+    );
+  });
+
+  it('an_unknown_decimal_result_key_refuses_the_reply', () => {
+    const reply = batchReply([
+      { key: 0, value: 1 },
+      { key: 1, value: { entries: [{ key: 7, value: { entries: [{ key: 1, value: [] }] } }] } },
+      { key: 2, value: [] },
+      { key: 4, value: 5 },
+    ]);
+    const expectations = expectationsOf({ a: {}, b: {}, c: {} });
+    expect(() => decodeDbReply(reply, expectations)).toThrow(
+      new RegExp('numeric dial: the reply results carry an unexpected operation slot 7 but the request has 3 operations'),
+    );
+  });
+
+  it('a_skipped_op_is_accepted_and_results_remap_to_aliases', () => {
+    // Three ops, but only slot 0 returns a result (b/c skipped by
+    // `return_result`/`when`): a subset of the request's slots is VALID.
+    const reply = batchRoot({ 0: resultCarrier([], { entries: [] }) });
+    const decoded = decodeDbReply(reply, expectationsOf({ a: {}, b: {}, c: {} }));
+    const results = (decoded['response'] as { results: Record<string, unknown> }).results;
+    expect(Object.keys(results).sort()).toEqual(['a']);
+    expect(results['a']).toBeDefined();
+  });
+
+  it('a_transaction_info_folds_numeric_wire_fault_reason_and_error', () => {
+    expect(projectTransactionInfo({
+      tx_id: 7,
+      status: 'aborted',
+      reason: { code: 34 },
+      materialized: false,
+    })).toEqual({
+      tx_id: 7,
+      status: 'aborted',
+      reason: 'cursor_expired',
+      materialized: false,
+    });
+    expect(projectTransactionInfo({
+      tx_id: 7,
+      status: 'committed',
+      error: { code: 14 },
+      materialized: true,
+      visibility: {
+        variant: 'pending',
+        visible_through: 3,
+        blocking_version: 4,
+        reason: 'timeout',
+      },
+    })).toEqual({
+      tx_id: 7,
+      status: 'committed',
+      error: 'wal_durability',
+      materialized: true,
+      visibility: {
+        state: 'pending',
+        visible_through: 3,
+        blocking_version: 4,
+        reason: 'timeout',
+      },
+    });
+  });
+
+  it('a_batch_reply_projects_the_implicit_commit_receipt_fault', () => {
+    const projected = projectDbReply({
+      kind: 'batch',
+      response: {
+        id: 1,
+        results: {
+          r: {
+            receipt: {
+              tx_id: 7,
+              status: 'committed',
+              materialized: true,
+              error: { code: 14 },
+              visibility: {
+                variant: 'pending',
+                visible_through: 3,
+                blocking_version: 4,
+                reason: 'timeout',
+              },
+            },
+          },
+        },
+        execution_plan: [],
+        execution_time_us: 0,
+      },
+    });
+    const response = projected['response'] as {
+      results: { r: { receipt: { error: string } } };
+    };
+    expect(response.results.r.receipt.error).toBe('wal_durability');
   });
 });

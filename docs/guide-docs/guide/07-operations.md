@@ -76,7 +76,7 @@ printf '%s\n' "$PW" | shamir-server --config /etc/shamir/server.ktav --bootstrap
 
 На верхнем уровне `data_root` сервер резервирует имена `__system__`,
 `shamir_db_meta.redb`, `shamir_db_default_main.redb`, `users`, `server_meta`,
-`cache`, `counters`, `audit`, `audit_checkpoint`, `api_tokens`, `audit.log`,
+`cache`, `counters`, `audit`, `audit_checkpoint`, `audit.log`,
 `bootstrap_token.txt`, `format.stamp`, `.logical-import-receipt.json`,
 `.shamir.lock`, `wire_tables.mpack`, `format.stamp.tmp`,
 `shamir_db_meta.redb.shamirwal` и `shamir_db_default_main.redb.shamirwal`.
@@ -212,55 +212,9 @@ identity запрещает даже первый контакт; отключе
 `crates/engine/shamir-db/src/shamir_db/execute/admin_replication.rs:413-467`,
 `crates/server/shamir-server/src/backup.rs:3-32`.
 
-## API token listener operations
+## Session-only authentication
 
-Bearer APIs and HTTP password login are served by the configured HTTP listener. See [the TypeScript token guide](../../../crates/client/shamir-client-ts/docs/TOKENS.md) for client usage. The examples there assume an HTTPS endpoint at `https://db.example.test`, port 443, with the UI served same-origin (or through a same-origin reverse proxy); token requests do not provide CORS headers.
-
-A minimal illustrative example of **one `listeners[]` entry** for that deployment is:
-
-```ktav
-{
-    kind: http
-    addr: 0.0.0.0:443
-    tls: true
-    host_authority_allowlist: [db.example.test]
-    browser_origin_allowlist: [https://db.example.test]
-    trusted_proxies: []
-    external_tls: false
-    max_request_body_bytes: 16777216
-    body_timeout_ms: 30000
-    request_timeout_ms: 120000
-    login: {
-        enabled: true
-        authority_allowlist: [db.example.test]
-        ## Optional explicit stable identity; if omitted, generated identity is persisted in server metadata.
-        listener_id: 0123456789abcdef0123456789abcdef
-    }
-}
-```
-
-A `kind: http` listener requires `tls: true` or `tls: false`; this example uses direct TLS termination and assumes a valid TLS 1.3 certificate. Login configuration contains only `enabled`, `authority_allowlist`, and optional `listener_id`; `external_tls` is a flattened listener-level field. `login.authority_allowlist` defaults to loopback aliases; the example sets the exact HTTPS authority. A supplied listener ID must be stable and exactly 32 lowercase hex characters. `browser_origin_allowlist` is listener-level, separate from `login`. Login BEGIN input is capped at 4096 bytes and FINISH at 256 bytes (not a 4 KiB cap on both messages).
-
-| Key | Type | Default | Scope | Validation / semantics |
-|---|---|---|---|---|
-| `login.enabled` | bool | `false` | per listener | Disabled routes return 404; enabled wrong method returns 405. |
-| `login.authority_allowlist` | array | loopback aliases | per listener | Exact canonical Host authority allowlist. |
-| `login.listener_id` | string | generated once | per logical listener | Optional stable 16-byte identity, configured as exactly 32 lowercase hex characters; a generated ID persists in server metadata keyed by the configured listener `addr` (two listeners with the same `addr` share it; changing `addr` generates a new one). |
-| `tokens.login_ttl` | u32 seconds | 86400 | global | Range 1–86400, additionally capped by `tokens.max_ttl_days`; invalid configuration fails startup. |
-| `tokens.login_allow_read_write` | bool | `false` | global | Opt-in required for read-write login issuance; ordinary rights still apply. |
-| `security.login_enumeration_hardening` | bool | `true` | global | HTTP login only; mismatching stored KDF tuples make accounts individually ineligible. Raising defaults may affect existing users; preflight and disclose impact. |
-
-`login.authority_allowlist` is optional in configuration; when omitted on loopback, the launcher derives bound-port loopback aliases. Direct non-loopback TLS and proxy TLS require an explicit nonempty authority list. `login.listener_id` can be generated and persisted if omitted. Listener defaults: `max_request_body_bytes` 16 MiB, body/request timeouts 30 s/120 s, head timeout inherited from `security.connection.auth_init_timeout_ms` (typically 5 s); remote plaintext login must stay disabled.
-
-Shared token policy: `tokens.max_per_user` is 20, `tokens.max_sockets_per_token` is 8, `tokens.max_sockets_per_owner` is 32, `tokens.session_max_age_hours` is 24, `tokens.default_ttl_days` is 30, and `tokens.max_ttl_days` is 365. These are global shared token settings, not login-only defaults.
-
-During shutdown, login workers receive `min(request_timeout_ms, 7s)` and the audit consumer gets up to 2s within the outer 10s shutdown deadline. Detached workers may outlive the listener; runtime stop may interrupt issuance or compensation, leaving a token live until its TTL. Audit is best-effort; events abandoned on abort are not counted as dropped.
-
-`login_enumeration_hardening` is under the actual `security` namespace, not a top-level key. `kdf_override` is forbidden on login-enabled listeners. Login's BEGIN/FINISH body caps (4096/256 bytes) and admission/store capacities are fixed, not tunable; server request body and timeout settings are separate. Actual proxy TLS requires `tls: false`, loopback bind, nonempty `trusted_proxies`, nonempty authority, and nonempty canonical HTTPS origins; combining actual TLS with `external_tls` is invalid. Login head timeout must be <=5000 ms. HSTS is enabled for login over direct TLS; with proxy TLS the external HTTPS edge must provide HSTS. The internal HTTP backend does not itself establish browser HTTPS security.
-
-These names/defaults and profile constraints are defined by `crates/server/shamir-server/src/boot/config/login_listener.rs`, `http_listener.rs`, `boot/config.rs`, `boot/config/tokens.rs`, and enforced by `engine/server/server_launcher/http/launcher.rs`.
-
-For full listener setup, token administration, browser constraints, limits and troubleshooting, see the [token API operator guide](./token-api.md).
+Authentication is session-only: SCRAM-PIN v2 over TCP/TCP+TLS, native WSS, local IPC and the browser WSS profile `/shamir/v1/browser` (a `kind: ws` listener). Obsolete token, `kind: http` listener and `admin_ui` configuration is rejected at startup; old persisted `api_tokens` keyspaces and `server_meta.token_key` rows are ignored silently.
 
 ## 2. Конфиг: `.ktav`
 
@@ -338,7 +292,7 @@ Production-конфиг — `deploy/server.example.ktav` (все поля с
 Defaults и startup validation: `crates/server/shamir-server/src/config.rs:456-487,768-777`;
 engine caps: `crates/query/shamir-query-types/src/batch/batch_limits.rs:109-120`.
 
-Requests are additionally gated at every entrance (native dispatch, REST, token WebSocket)
+Requests are additionally gated at every entrance (native dispatch and session WebSocket)
 by an iterative MessagePack scanner with a round protocol limit of 448 container levels — a
 policy-aware ceiling, not a measured frame cost (no frame measurement exists); the
 default-limited request surface (~16 wrappers + 3×4 nested-batch + 3×64 filter/expression
@@ -401,7 +355,6 @@ reopen-before-visible возвращает `WriteCommittedVisibilityPending`
 storage/tx visibility types. Implicit batch propagation — VIS-4b; bounded server
 default / SDK rollout всё ещё gated. Полный контракт:
 [Transaction outcomes](../client-server-protocol-spec/TRANSACTION_OUTCOMES.md).
-
 
 При включённом enforcement (`ExecPolicy { enforce_result_size: true, … }`) общий root
 budget означает **«bytes materialized by this execution»**, а не длину
@@ -837,37 +790,19 @@ curl http://127.0.0.1:9090/info       # → msgpack: uptime, bound_addrs, ready
 | `shamir_active_cursors` | gauge | нет | Открытые курсоры | по числу активных чтений | Проверить закрытие курсоров |
 | `shutdown_unclean_total` | counter | нет | Некорректные завершения процесса | прирост 0 | Проверить ошибки shutdown, flush и deadline |
 
-#### Аутентификация и токены
+#### Аутентификация
 
 | Серия | Тип | Метки | Что измеряет | Норма | Отклонение и первая проверка |
 |---|---|---|---|---|---|
 | `auth_attempts_total{result}` | counter | `result=success\|bad_proof\|locked_out\|unknown_user\|rate_limited\|unsupported_version\|policy\|io_or_decode` | Результаты native-аутентификации | ошибки редки | Разбить по результату, проверить трафик и credentials |
-| `shamir_token_auth_total{channel,result}` | counter | `channel=rest\|ws`; `result=success\|invalid\|forbidden\|rate_limited\|unavailable` | Результаты token-аутентификации | отказы редки | Проверить token gate и клиентские токены |
-| `shamir_token_request_denied_total{endpoint}` | counter | `endpoint` | Отказы по scope/policy | прирост 0 | Проверить scope и политику endpoint |
-| `shamir_token_active_ws` | gauge | нет | Сумма активных token-WS сокетов по всем токенам и владельцам; нет глобального лимита. На токен — не более `tokens.max_sockets_per_token` (по умолчанию 8), на владельца — не более `tokens.max_sockets_per_owner` (по умолчанию 32); верхняя граница gauge — число активных токенов × `max_sockets_per_token` | зависит от числа активных токенов | Проверить число WS-подключений и лимиты на токен/владельца |
-| `shamir_token_listener_plaintext_remote` | gauge | нет | Включён ли удалённый plaintext token listener | обычно серия отсутствует или 0 | Наличие серии означает неверную конфигурацию удалённого plaintext listener; проверить конфигурацию listener |
-| `shamir_token_request_duration_seconds{endpoint,quantile}` | gauge (summary-квантиль) | `endpoint`; `quantile=0.0|0.5|0.9|0.95|0.99|0.999|1.0` | Квантили длительности token-запросов (rolling summary экспортёра) | суб-секунды обычно | Рост p95/0.99 — проверить обработчик и хранилище |
-| `shamir_token_request_duration_seconds_count{endpoint}` | counter | `endpoint` | Число наблюдений длительности | соразмерно запросам | Сверить с потоком запросов |
-| `shamir_token_request_duration_seconds_sum{endpoint}` | gauge | `endpoint` | Сумма длительностей, секунды | пропорционально count | Сверить среднее время |
-
-Экспортёр (pinned 0.18.3) для этой серии рендерит summary, а не histogram, поэтому серии `_bucket` нет; источник — 0.16.2 `recorder.rs` (0.18.3 локально недоступен, поведение подтверждается живым scrape в CI).
-| `shamir_login_http_total{endpoint,result}` | counter | `endpoint=begin\|finish`; `result=challenge\|issued\|authentication_failed\|policy_denied\|rate_limited\|server_busy\|invalid_request` | Исходы HTTP login | ошибки и отказы редки | Проверить TLS/authority, клиентский поток и логи |
-| `shamir_login_http_begin_duration_seconds_bucket{le}` | gauge, кумулятивный bucket | `le`; границы 0.05, 0.055, 0.06, 0.065, 0.07, 0.075, 0.1, 0.25, 0.5, 1, 5, 120 секунд и `+Inf` | Время BEGIN login, кумулятивные bucket | сверять p95 с границами | Рост — проверить KDF и нагрузку |
-| `shamir_login_http_begin_duration_seconds_count` | counter | нет | Число наблюдений BEGIN | соразмерно запросам | Сверить с `result` BEGIN |
-| `shamir_login_http_begin_duration_seconds_sum` | gauge | нет | Сумма длительностей BEGIN, секунды | пропорционально count | Проверить p95 и нагрузку KDF |
-| `shamir_login_http_finish_duration_seconds_bucket{le}` | gauge, кумулятивный bucket | `le`; те же границы в секундах, что BEGIN, и `+Inf` | Время FINISH login | сверять p95 с границами | Рост — проверить proof и хранилище |
-| `shamir_login_http_finish_duration_seconds_count` | counter | нет | Число наблюдений FINISH | соразмерно запросам | Сверить с `result` FINISH |
-| `shamir_login_http_finish_duration_seconds_sum` | gauge | нет | Сумма длительностей FINISH, секунды | пропорционально count | Проверить p95 и нагрузку |
-| `shamir_login_http_pending` | gauge | нет | Текущие ожидающие записи | кратковременно ненулевое | Проверить завершение login и истечение записей |
-| `shamir_login_http_kdf_ineligible_users` | gauge | нет | Число пользователей, не подходящих для KDF | соответствует политике | Проверить состояние учётных записей |
-| `shamir_login_http_pair_slots` | gauge | нет | Занятые парные слоты | ниже ёмкости | Проверить bounded pair state |
-| `shamir_login_http_evictions{reason}` | counter | `reason=fair_share\|expired` | Вытеснения pending-записей | обычно 0 | Проверить лимиты и срок жизни записей |
-| `shamir_login_http_accounting_dropped{reason}` | counter | `reason=arrival_table_full\|credit_table_full\|pin_budget\|pair_quota\|pair_table_full` | Потерянный учёт запросов | прирост 0 | Проверить capacity таблиц и pair quota |
-| `shamir_login_http_audit_dropped` | counter | нет | Потерянные audit-события | прирост 0 | Проверить audit consumer и storage |
+| `shamir_auth_pair_slots` | gauge | нет | Занятые слоты таблицы пар (пользователь, источник) счётчика блокировок | ниже лимита таблицы | Проверить поток неудачных входов и лимиты блокировки |
+| `shamir_auth_pair_accounting_dropped{reason}` | counter | `reason=pair_quota\|pair_table_full` | Учёт неудачных входов отброшен из-за квоты пары или переполнения таблицы | прирост 0 | Проверить источник перебора и размер таблицы блокировок |
 | `shamir_post_auth_rate_limit_rejected_total` | counter | нет | Отказы посессионного лимита после auth | прирост 0 | Проверить паттерны запросов сессии |
 | `shamir_argon2_busy_refusals_total` | counter | нет | Отказы Argon2 admission/ожидания permit/часов | прирост 0 | Сначала проверить часы, затем capacity и blocking pool |
 | `shamir_argon2_permits_capacity` | gauge | нет | Ёмкость пула permit Argon2 | равна конфигурации | Проверить `argon2_concurrent_max` |
 | `shamir_argon2_permits_available` | gauge | нет | Свободные permit Argon2 | `0..capacity` | Устойчивый ноль — проверить admission и нагрузку |
+
+Экспортёр (pinned 0.18.3) для этой серии рендерит summary, а не histogram, поэтому серии `_bucket` нет; источник — 0.16.2 `recorder.rs` (0.18.3 локально недоступен, поведение подтверждается живым scrape в CI).
 
 #### Транзакции и GC
 
@@ -992,6 +927,12 @@ curl http://127.0.0.1:9090/info       # → msgpack: uptime, bound_addrs, ready
 | `shamir_index_rebuild_seconds_sum{db,repo,kind}` | gauge | `db,repo,kind=regular|sorted|fts` | Сумма времени rebuild, секунды | пропорционально count | Проверить среднее и размер данных |
 | `shamir_interner_names{db,repo}` | gauge | `db,repo` | Число интернированных имён полей | рост с новыми именами | Проверить бесконтрольную генерацию схемы |
 | `shamir_interner_high_water{db,repo}` | gauge | `db,repo` | Персистентный high-water интернера | монотонен | Сопоставить с числом полей |
+| `shamir_interner_process_names` | gauge | нет | Принятые имена полей по всему процессу | рост с новыми именами | Сопоставить с суммой `shamir_interner_names` |
+| `shamir_interner_process_logical_bytes` | gauge | нет | Принятые логические UTF-8 байты имён по процессу | пропорционален числу имён | Сравнить с лимитом `_max_bytes` |
+| `shamir_interner_process_resident_bytes` | gauge | нет | Оценка резидентных байтов принятых имён (только телеметрия, не лимит) | порядка logical bytes | Не алертить как лимит; смотреть `_max_bytes` |
+| `shamir_interner_process_max_names` | gauge | нет | Настроенный процессный лимит на число имён | константа конфигурации | При приближении `_names` к лимиту расширять квоту |
+| `shamir_interner_process_max_bytes` | gauge | нет | Настроенный процессный лимит на логические байты имён | константа конфигурации | При приближении `_logical_bytes` к лимиту расширять квоту |
+| `shamir_interner_process_rejected_total` | counter | нет | Отказы добавления имён по процессному бюджету | 0 | Рост — исчерпание словаря; проверить `_max_*` и генерацию имён |
 | `shamir_export_tables_truncated{db,repo}` | gauge | `db,repo`, значение 0/1 | Усечение метрик по лимиту cardinality | 0 | При 1 использовать агрегат `(other)` |
 | `shamir_export_tables_known{db,repo}` | gauge | `db,repo` | Известные открытые таблицы | соответствует открытым таблицам | Сверить с truncated и open registry |
 
@@ -1125,6 +1066,16 @@ intent для алерта — неограниченный рост без но
 известных репозиторию; вместе с `_truncated` показывает, сколько осталось за
 лимитом (`_known`, не `_total` — суффикс `_total` зарезервирован за counter'ами).
 
+Семейство `shamir_interner_process_*` — немаркированные процессные gauge,
+читаемые при каждом scrape атомарно из `process_interner_budget().usage()`
+(без меток репозиториев и написаний полей). `_names` и `_logical_bytes` —
+принятые имена и их логические UTF-8 байты; `_resident_bytes` — оценка
+резидентных байтов (две копии плюс 128 Б на запись), только телеметрия, не
+лимит; `_max_names` и `_max_bytes` — настроенные процессные лимиты.
+`shamir_interner_process_rejected_total` — монотонный counter отказов
+добавления по бюджету. Значения публикуются абсолютно: каждый scrape читает
+текущее состояние и выставляет его напрямую (для counter'а — absolute).
+
 Версии, ожидающие GC, уже экспортируются как `shamir_gate_pending_versions` —
 отдельная серия `shamir_gc_pending_versions` не создаётся.
 
@@ -1150,20 +1101,18 @@ intent для алерта — неограниченный рост без но
 
 | Метрика | Тип | Метки | Единицы и смысл | Норма | Что означает отклонение |
 |---|---|---|---|---|---|
-| `shamir_connections_active` | gauge | — | Число соединений, удерживающих guard `ConnLimiter`, даже при лимите `0`. Включает начальный handshake и HTTP-сокеты с guard, но не listener observability. | `0..limit` при конечном лимите; иначе от `0`, по нагрузке. | Устойчивое приближение к конечному лимиту означает риск отказов при новых подключениях. |
+| `shamir_connections_active` | gauge | — | Число соединений, удерживающих guard `ConnLimiter`, даже при лимите `0`. Включает начальный handshake, но не listener observability. | `0..limit` при конечном лимите; иначе от `0`, по нагрузке. | Устойчивое приближение к конечному лимиту означает риск отказов при новых подключениях. |
 | `shamir_connections_limit` | gauge | — | Соединения: единый глобальный лимит для всех listeners, обслуживающих данные; `0` — без ограничения. | Настроенное значение, постоянное в рамках запуска. | Неожиданное значение, в том числе `0`, — повод проверить конфигурацию. |
 | `shamir_connections_rejected_total` | counter | — | Отказы: по одному на неудачную попытку получить guard из-за глобального лимита; отказы по лимиту на IP не входят. Сбрасывается при перезапуске. | Прирост и скорость прироста обычно равны `0`. | Положительный прирост означает, что глобальный лимит уже отсекает подключения. |
 | `shamir_inflight_response_bytes_used` | gauge | — | Зарезервированные байты бюджета ответов, не фактический RSS. `0`, если бюджет не ограничен или не отслеживается. | `0..cap` при конечном бюджете. | Близость к `cap` вместе с устойчивым ожиданием указывает на нехватку бюджета. Возможно временное превышение: небольшое при уточнении резерва либо при резервировании сверх `cap` на пустом бюджете. |
 | `shamir_inflight_response_bytes_cap` | gauge | — | Байты: настроенный предел бюджета ответов; `-1` — бюджет не ограничен или отсутствует. | Настроенное значение, постоянное в рамках запуска. | Неожиданное значение, в том числе `-1`, — повод проверить конфигурацию. |
 | `shamir_response_budget_waiters` | gauge | — | Число одновременных попыток резервирования, перешедших на путь ожидания. Доступность бюджета проверяется повторно; порядок не FIFO. | `0`. | Устойчивое ненулевое значение означает, что запросы регулярно ждут освобождения бюджета. |
-| `shamir_post_auth_rate_limit_rejected_total` | counter | — | Запросы нативного протокола и токенных REST/WS, отклонённые посессионным лимитом частоты после аутентификации. Не включает отказы на входном gate, при аутентификации или по scope/политике. | Прирост и скорость прироста обычно равны `0`. | Положительный прирост означает, что запросы упираются в посессионный лимит. |
+| `shamir_post_auth_rate_limit_rejected_total` | counter | — | Запросы нативного протокола, отклонённые посессионным лимитом частоты после аутентификации. Не включает отказы на входном gate, при аутентификации или по scope/политике. | Прирост и скорость прироста обычно равны `0`. | Положительный прирост означает, что запросы упираются в посессионный лимит. |
 | `shamir_argon2_permits_capacity` | gauge | — | Ёмкость boot-семафора серверного Argon2id-KDF; равна настроенному `argon2_concurrent_max`, без меток, постоянна в рамках запуска. | Настроенное `argon2_concurrent_max`. | Значение ниже ожидаемого — проверить конфигурацию. |
 | `shamir_argon2_permits_available` | gauge | — | Число свободных разрешений boot-семафора на момент scrape; значение может быть неточным на коротком промежутке из-за optimistic acquire и клампинга. | `0..argon2_concurrent_max`. | Устойчивый `0` указывает на давление на capacity. Новые запросы ожидают разрешение только после успешного admission; остальные отклоняются сразу. |
 | `shamir_argon2_busy_refusals_total` | counter | — | Отказы при admission сверх `2 × capacity`, истечение трёхсекундного ожидания разрешения с момента admission, сбои чтения часов и расчёта deadline (включая сбой при получении permit). Один инкремент на отказ. Post-auth отказ получить per-session in-flight slot в Argon2 counter не входит. | Прирост и скорость прироста обычно равны `0`. | Устойчивый рост не обязательно означает давление capacity: тот же счётчик растёт и от сбоя чтения часов либо невозможности вычислить deadline. Сначала проверьте, читаются ли часы на хосте (NTP/виртуализация), и только потом сверяйте admission/permit с конфигурацией и нагрузкой. |
 
 `shamir_sessions_active{db}` не экспортируется: на доступном пути наблюдения сессия не привязана к БД. Глобальная `shamir_active_sessions` не изменилась. `shamir_admission_queue_depth` нет, поскольку общей очереди допуска нет.
-
-
 
 `argon2_concurrent_max` задаёт предел работающих серверных Argon2id derivations при создании пользователей; обычный login (проверка proof) и self-service смена пароля на сервере KDF не запускают. Исключение — первый вход по bootstrap-токену: успешный login под bootstrap-пользователем запускает ротацию credential (`handshake.rs:580-589`; `boot/bootstrap.rs:229-249`), и этот KDF идёт вне гейта. Сначала действует ограниченный admission: одновременно допускаются не более `2 × capacity` задач, включая работающие и ожидающие permit. Превысившие этот предел запросы сразу получают отказ `server_busy` и не отправляются в blocking pool. Билет admission закреплён за blocking-задачей и освобождается после её завершения, даже если запрос отменён. Блокирующий пул при этом общий и не изолирован: при `argon2_concurrent_max` выше 256 собственный backlog гейта (`2 × capacity`) больше дефолтных 512 потоков пула и может занять его целиком, поставив несвязанную блокирующую работу (WAL sync, HTTP-lookup verifier/snapshot — это не вычисление proof) в очередь за задачами деривации. Максимум допущенных задач — `2 048` (capacity `1 024` × 2); сверх него отказ приходит сразу, до blocking pool. Отдельного пула для дериваций нет, и этот предел не настраивается.
 
@@ -1190,7 +1139,7 @@ intent для алерта — неограниченный рост без но
 
 Если создание было отклонено до записи, повторите после паузы только обычный нетранзакционный `CreateScramUser`, не весь батч. Стабильный код теперь и есть ответ гейта, но он не обещает, что повтор пройдёт: `server_busy` утверждает занятость, а не успех, и клиент не может вывести из кода ничего сверх того, что код сам утверждает.
 
-Отказы native auth-init в синхронном handshake уже учитывает `auth_attempts_total{result="rate_limited"}`, а отказы входного токенного gate по частоте — `shamir_token_auth_total{channel,result="rate_limited"}`; дублирующих счётчиков нет. `shamir_token_request_denied_total{endpoint}` учитывает отказы по scope/политике, а не посессионный лимит частоты после аутентификации.
+Отказы native auth-init в синхронном handshake уже учитывает `auth_attempts_total{result="rate_limited"}`; дублирующих счётчиков нет.
 
 `process_*` опрашиваются каждые 5 секунд (crate `metrics-process`).
 
@@ -1415,38 +1364,9 @@ Audit-лог в audit-line-формате с HMAC-chain (каждая запис
 и при пустом (или отсутствующем) активном файле оставьте новейший архив. Ключ и оба якорных
 хранилища (`audit_checkpoint` и `server_meta`) нельзя редактировать или удалять.
 
-Правила offline CLI (`token list`, `token create` и другие offline token-команды): каждая
-сначала захватывает блокировку `data_dir`; при занятой блокировке (живой сервер
-или другой CLI) команда отказывает немедленно, а ошибка
-доступа к каталогу (permission) сообщается отдельно, не как «требуется остановленный
-сервер». Секретный файл вывода создаёт только `token create`, и он отвергает `--out-file`,
-который разрешается в `audit.log`, в любой из его архивов или в путь, первый компонент
-которого внутри `data_dir` начинается с `audit.log`; префикс `audit.log` сопоставляется
-без учёта регистра ASCII (зарезервированы и варианты вроде `Audit.log`). Отказ происходит
-**до** создания файла: в файл вывода и в аудит ничего не записывается (при захвате
-блокировки может обновиться PID в файле блокировки). Проверка опирается прежде всего на
-идентичность каталога: каталог назначения сравнивается с `data_dir` по паре «устройство и
-inode» (на Windows — по серийному номеру тома и идентификатору файла), поэтому псевдоним
-каталога через bind-mount распознаётся и отвергается; сравнение компонентов пути остаётся
-только резервным вариантом, когда идентичность недоступна. Защиты от одновременных
-изменений каталога (состояние гонки с другим процессом) она не обещает. Захват блокировки при необходимости создаёт сам `data_dir` и файл
-блокировки. Файл диагностического лога проверяется отдельно: если он лежит непосредственно
-в `data_dir` и его имя зарезервировано (`audit.log` или `audit.log.<цифры>`, без учёта
-регистра ASCII), сервер **отказывается запускаться** с типизированной ошибкой — и в обычном
-режиме, и при запуске как служба Windows; offline-команды файловый sink вообще не открывают,
-поэтому такой файл не создают и не проверяют.
+Оставшиеся offline-команды захватывают блокировку `data_dir` и при занятой блокировке отказывают немедленно.
 
-Если `token create` отказывает со ссылкой на аудит — событие аудита не записано либо
-контрольная точка не может заверить журнал, — запись токена уже существует и действует, но
-секрет так и не был выдан: команда не доставляет секрет ни в stdout, ни в файл. В сообщении
-указан id токена: оператор должен выполнить `token revoke <id>`, и эта команда работает
-offline под той же блокировкой обслуживания. Созданный файл вывода команда удаляет, если
-может подтвердить его идентичность; на файловой системе без идентичности файла (например,
-FAT/exFAT) пустой файл вывода может остаться, но секрета в нём нет. Использовать токен не
-может никто: секрет не был записан никуда, а в хранилище остаётся только
-`mac = HMAC(key, id, secret)`, из которого секрет не восстановить.
-
-Покрытие (состояние реализации): durable-записи пишут события аутентификации рукопожатия и возобновления `shamir-sync`, создание и отзыв токенов сервисом токенов (включая user-wide) и агрегированные ошибки HTTP-аутентификации; отказы операций отмены `cancel_request`, `cancel_tx` и `cancel_cursor_admin` (исходы `AlreadyCommitting` и `NotCancellable`) и каждая успешная отмена чужой работы (`cancel_tx` и `cancel_cursor_admin`) аудируются по принципу
+Покрытие (состояние реализации): durable-записи пишут события аутентификации рукопожатия и возобновления `shamir-sync`; отказы операций отмены `cancel_request`, `cancel_tx` и `cancel_cursor_admin` (исходы `AlreadyCommitting` и `NotCancellable`) и каждая успешная отмена чужой работы (`cancel_tx` и `cancel_cursor_admin`) аудируются по принципу
 «лучшее из возможного»: при заполненной очереди запись может быть пропущена, а в деталях только целевой дескриптор или id и исход. `GetRecord`, отказы создания курсора и получения страницы курсора также записываются как события класса Security: только имена базы, репозитория и таблицы, операция и код исхода; ключи, значения, фильтры и секреты не записываются. Очередь ограничивает один принципал максимум 32 одновременно ожидающими задачами из общей ёмкости 256; отдельный счётчик имени не позволяет чужому потоку занять его долю. Это предел ожидающей нагрузки, не временное окно и не гарантия записи при заполнении очереди. Для отказов чтения действует объединение по принципалу и ключу (operation, db, repo, table, outcome): одинаковый ключ одного принципала использует окно 3 секунды; первая запись попадает в журнал, повторы увеличивают счётчик, а первое событие после окна содержит repeated: n. Разные принципалы независимы. Неудачный приём в audit queue оставляет состояние объединения без изменений. На принципал хранится максимум 64 ключа; LRU-вытеснение позволяет вытесненному ключу повторно записаться до окончания исходного окна. Всего хранится не более 256 принципалов с LRU-вытеснением, поэтому циклы уникальных ключей или принципалов могут повторно создавать записи. Конкуренция за состояние одного принципала не блокирует другие; неудача неблокирующего доступа может направить событие прямо в ограниченную очередь без изменения состояния, а очередь может отклонить его. Успешное чтение не создаёт событий отказа; пакетное чтение пока не покрыто. alter_repo аудируется как успешное событие result=ok, а не как отказ; полное покрытие DDL и ACL-изменений не заявляется.
 
 **Счётчик отброшенных отказов `cancel_request` — это отказы и потери в этом процессе, а не «записи, пропавшие с диска».** Он увеличивается на каждый отказ в приёме задачи аудита (очередь заполнена, приём закрыт, ожидающая задача сброшена при остановке) и на каждый отказ самой записи, а не на расхождение между ответом клиенту и содержимым `audit.log`. Ответ на `cancel_request` корректен независимо от того, попал ли отказ в аудит, и повторная запись не выполняется. Число отброшенных — диагностика давления на очередь и на диск, а не обещание полноты аудита. Кроме общего предела очереди в 256 задач действует доля одного принципала — 32 задачи (восьмая часть общего предела). Это потолок, а не резерв: он не даёт одному имени занять все 256 слотов в одиночку, но не гарантирует конкретным восьми принципалам по полной доле, если очередь уже занята другими именами. Доля считается точно по имени пользователя: у каждого имени свой счётчик, имена никогда не делят один счётчик. Если обе квоты свободны, но другой submitter удерживает spawn-gate реестра, событие аудита немедленно отбрасывается — caller не ждёт завершения этого отказа. Конкуренция за map-bucket обрабатывается ограниченными неблокирующими повторами `try_entry`, а не синхронным ожиданием писателя bucket. Отказанный admission не публикует счётчик принципала: он принадлежит первой принятой задаче аудита и удаляется, когда её число возвращается к нулю. Освобождение при уничтожении задачи — блокирующий доступ к bucket на audit worker, а при остановке runtime может выполняться на submitter. Запись в реестре создаётся только после успешного резервирования общего слота, поэтому каждая опубликованная запись удерживает живой слот, а превышения предела 256 нет. На пути ответа нет ожидания записи аудита, гейта персистентности или сброса; резервирование выполняется под коротким мьютексом spawn-gate. Обновление счётчика (операции записи `scc`) и короткий замок реестра задач при постановке могут кратко ждать другой отказ, который их удерживает. Отказ, не нашедший свободного места по доле, учитывается как отброшенный ровно так же, как отказ при заполненной общей очереди.
@@ -1468,7 +1388,7 @@ FAT/exFAT) пустой файл вывода может остаться, но 
 и файлах ротации сохранённым ключом, а также непрерывность номеров и HMAC-связей.
 Запись продолжается с проверенного хвоста (следующий номер — номер последней
 записи плюс один, предыдущий HMAC — её HMAC), а не с контрольной точки.
-Проверки при запуске и в offline CLI (`token list`/`token create`) — одни и те
+Проверки при запуске и в offline CLI — одни и те
 же, общая процедура восстановления; при любой ошибке CLI отказывается
 продолжать. Файлы ротации — это имена ровно вида `audit.log.` плюс 20
 ASCII-десятичных цифр; любой другой файл с этим префиксом игнорируется
@@ -2329,7 +2249,7 @@ tar-архиву каталога); никогда не редактируйте
 копированием, отказывает restore до подмены `data_dir`; несовпадение
 называется своим именем (файл есть, но отличается от манифеста), а не
 «файл отсутствует». Имя файла, не являющееся корректным Unicode, при restore
-отвергается (оно не может совпасть с записью манифеста). До начала публикации отказ оставляет live `data_dir` байт-в-байт неизменным для production read-only lock probe; callback probe, переданный вызывающим sync API, может сам записать туда. Production probe проверяет только `.shamir.lock`, `server_meta/lock` и `shamir_db_meta.redb/lock` и не открывает live `server_meta`, не обновляет `last_started_at` и не создаёт token key; `--force` пропускает проверку liveness, но не staged catalogue scan. Ошибки swap `SwapFailedRollbackSucceeded` и `SwapPartialFailure` возникают отдельно, после начала подмены, и последний вариант может оставить путь `data_dir` отсутствующим. Не закрыто: подмена родительского каталога между обходом
+отвергается (оно не может совпасть с записью манифеста). До начала публикации отказ оставляет live `data_dir` байт-в-байт неизменным для production read-only lock probe; callback probe, переданный вызывающим sync API, может сам записать туда. Production probe проверяет только `.shamir.lock`, `server_meta/lock` и `shamir_db_meta.redb/lock` и не открывает live `server_meta`, не обновляет `last_started_at`; `--force` пропускает проверку liveness, но не staged catalogue scan. Ошибки swap `SwapFailedRollbackSucceeded` и `SwapPartialFailure` возникают отдельно, после начала подмены, и последний вариант может оставить путь `data_dir` отсутствующим. Не закрыто: подмена родительского каталога между обходом
 и открытием файла (нужен примитив уровня `openat`, которого в коде нет),
 поэтому держи снимок в каталоге, в который пишет только оператор.
 Счётчики lockout не сбрасываются. Не восстанавливай простым `cp -r`: так
@@ -2519,7 +2439,7 @@ CI копирует эту фикстуру, проверяет штамп, за
 named-MessagePack стриме с контрольными суммами. Это плоскость для переноса
 между машинами и для fallback «старый бинарник export → новый бинарник import»,
 когда in-place format migration невозможна. История, удалённые записи,
-replication-конфигурация (`profiles`/`publications`/`subscriptions`), токены и
+replication-конфигурация (`profiles`/`publications`/`subscriptions`) и
 секреты в дамп не попадают никогда; импортированная база получает новую,
 независимую lineage.
 
@@ -2596,7 +2516,7 @@ join'ится, а не отсоединяется; до публикации э�
 ### Security: идентичности и ACL
 
 В дамп попадают только логические имена владельцев и их kind, никогда —
-учётные данные: salt/stored/server key/KDF-параметры, токены, ticket-счётчики,
+учётные данные: salt/stored/server key/KDF-параметры, ticket-счётчики,
 roles, superuser/replicator-состояние и user ID не экспортируются. Импортированные
 identity создаются **disabled и passwordless** (`insert_disabled_import`):
 авторизация для них закрыта, как для неизвестного пользователя, но имя
@@ -3619,15 +3539,14 @@ shamir-server shell -- profile show prod
 
 ### 2. Подключение
 
-Укажите профиль и используйте свежую аутентификацию. Для переключения профиля в уже работающей интерактивной сессии используйте `connect NAME` (для токена — `connect NAME --auth token`); `connect` без имени использует текущий профиль. Поддерживаются TLS-TCP + SCRAM, native WSS + SCRAM, локальный IPC + SCRAM; для заранее выданного токена — HTTPS REST или native token WSS. TLS-TCP/WSS SCRAM проверяет прикладной pin; IPC опирается на границу ОС плюс SCRAM и pin. Токены используют проверку CA (WebPKI либо указанный в профиле CA PEM). Нет plaintext-сетевого режима, token-over-IPC, HTTP password login, browser-профиля или возобновления сессии. Никакого автоматического переподключения с повтором операции нет.
+Укажите профиль и используйте свежую аутентификацию. Для переключения профиля в уже работающей интерактивной сессии используйте `connect NAME`; `connect` без имени использует текущий профиль. Поддерживаются TLS-TCP + SCRAM, native WSS + SCRAM и локальный IPC + SCRAM. TLS-TCP/WSS SCRAM проверяет прикладной pin; IPC опирается на границу ОС плюс SCRAM и pin. API-токены, HTTP password login, token-транспорты и browser-профиль удалены; plaintext-сетевого режима и возобновления сессии нет. Никакого автоматического переподключения с повтором операции нет.
 
 ```sh
 shamir-server shell --profile prod --secret-prompt -- connect
-shamir-server shell --profile prod --auth token --secret-env SHAMIR_SHELL_TOKEN -- connect
 shamir-server shell --profile prod --secret-prompt -- ping
 ```
 
-Секреты передаются только одним источником за запуск: интерактивный скрытый prompt (без эха), `--secret-stdin`, Unix-only `--secret-fd N` или `--secret-env` (`SHAMIR_SHELL_PASSWORD` для SCRAM, `SHAMIR_SHELL_TOKEN` для токена). Batch не спрашивает секрет без явного `--secret-prompt`. `--secret-stdin` читает stdin; TTY нельзя использовать как stdin/fd вместо prompt. `--secret-fd` на Windows отвергается, используйте `--secret-stdin`. Значение env может быть видно процессам того же пользователя. `--password` и `--token` в argv запрещены. Секреты не печатаются ни в stdout, ни в stderr; источники ограничены общим пределом чтения.
+Секреты передаются только одним источником за запуск: интерактивный скрытый prompt (без эха), `--secret-stdin`, Unix-only `--secret-fd N` или `--secret-env` (`SHAMIR_SHELL_PASSWORD`). Batch не спрашивает секрет без явного `--secret-prompt`. `--secret-stdin` читает stdin; TTY нельзя использовать как stdin/fd вместо prompt. `--secret-fd` на Windows отвергается, используйте `--secret-stdin`. Значение env может быть видно процессам того же пользователя. `--password` в argv запрещён. Секреты не печатаются ни в stdout, ни в stderr; источники ограничены общим пределом чтения.
 
 ### 3. Ping и каталог
 
@@ -3645,7 +3564,7 @@ shamir-server shell --profile prod --secret-prompt -- function list
 
 ### 4. Состояние и репликация
 
-`status` показывает состояние сервера, наблюдённую при загрузке эпоху и исход штампа, uptime, роль и телеметрию с оговорками; `version show` — версию и состояние штампа. `replication subscriptions` показывает записи подписок, а не живой лаг. Эти команды недоступны токен-сессии.
+`status` показывает состояние сервера, наблюдённую при загрузке эпоху и исход штампа, uptime, роль и телеметрию с оговорками; `version show` — версию и состояние штампа. `replication subscriptions` показывает записи подписок, а не живой лаг.
 
 ```sh
 shamir-server shell --profile prod --secret-prompt -- status
@@ -3654,7 +3573,7 @@ shamir-server shell --profile prod --secret-prompt -- replication subscriptions
 
 ### 5. Просмотр данных
 
-`data head DB REPO TABLE N` возвращает ограниченный первый набор в порядке серверного сканирования — порядок не гарантирован. `data count DB REPO TABLE` возвращает число и доступный признак пути подсчёта. `data get DB REPO TABLE KEY` делает точное чтение по Base58 RecordId. Для всех трёх сервер применяет ACL; незнакомые/закрытые таблицы не раскрывают существование. Токену разрешены только `data head` и `data count`, но не `data get`.
+`data head DB REPO TABLE N` возвращает ограниченный первый набор в порядке серверного сканирования — порядок не гарантирован. `data count DB REPO TABLE` возвращает число и доступный признак пути подсчёта. `data get DB REPO TABLE KEY` делает точное чтение по Base58 RecordId. Для всех трёх сервер применяет ACL; незнакомые/закрытые таблицы не раскрывают существование.
 
 ```sh
 shamir-server shell --profile prod --secret-prompt -- data head billing main invoices 10
@@ -3747,27 +3666,23 @@ export online cancel --yes
 shamir-server shell --profile prod --secret-prompt -- export online start billing --yes
 ```
 
-Стабильные типизированные отказы оболочки: `online_export_already_running` (код 5), `permission_denied` для серверного `export_scope_denied` (код 4), `online_export_unavailable` (включая ненастроенный экспорт; код 5), `online_export_not_found` (код 5), `export_session_only` (только пакетные `status`/`cancel`; код 1) и `token_request_denied` (код 4, до отправки запроса). Причину и фиксированное сообщение выбирает оболочка; текст сервера не воспроизводится. Конкурирующий запуск получает `online_export_already_running`. Полный контракт областей, квитанций и серверных ошибок приведён выше в разделе «Online export job». Онлайн-импорта нет: импорт выполняется только офлайн командами `import logical`/`logical-import`.
+Стабильные типизированные отказы оболочки: `online_export_already_running` (код 5), `permission_denied` для серверного `export_scope_denied` (код 4), `online_export_unavailable` (включая ненастроенный экспорт; код 5), `online_export_not_found` (код 5), `export_session_only` (только пакетные `status`/`cancel`; код 1). Причину и фиксированное сообщение выбирает оболочка; текст сервера не воспроизводится. Конкурирующий запуск получает `online_export_already_running`. Полный контракт областей, квитанций и серверных ошибок приведён выше в разделе «Online export job». Онлайн-импорта нет: импорт выполняется только офлайн командами `import logical`/`logical-import`.
 
-### 12. Токен-сессии
-
-Токен-сессия получает только read-only подмножество команд; точный список и границу (в том числе что `connect` — управление сессией, а интерактивные `help`/`exit` идут вне командного шлюза) см. в [справочнике](#справочник-команд-оболочки). Команда из разрешённого набора всё равно подчинена серверной ACL; клиентских привилегий нет.
-
-### 13. Коды завершения
+### 12. Коды завершения
 
 Коды завершения и их слои (локальный отказ, проводной код и его типизация) сведены в [справочнике](#справочник-команд-оболочки). Две оговорки: код 6 — отказ политики оболочки или неподдерживаемая комбинация, он **не доказывает**, что запрос не был отправлен (сервер может ответить `not_supported` на отправленный запрос); код 7 — таймаут с неизвестным исходом, он не доказывает и того, что запрос был отправлен (бюджет `data head` может истечь до записи кадра), а дедлайн не вытесняет синхронную работу — проекция одной записи и финальная проверка вывода доводятся до конца.
 
-### 14. Что делать, если…
+### 13. Что делать, если…
 
 * **Не подключается:** проверьте адрес, транспорт, доступность сервера и соответствие транспорта профилю; не переключайтесь на plaintext.
 * **Pin mismatch:** остановитесь и сверяйте pin с доверенным каналом; не принимайте новый ключ автоматически.
-* **Permission denied:** проверьте личность/ACL и требуемое право на целевой ресурс; токен не расширяет полномочия.
+* **Permission denied:** проверьте личность/ACL и требуемое право на целевой ресурс.
 * **Копия отклонена на follower:** запускайте `backup start`/`backup cancel` на лидере, не повторяйте их на follower; `backup status` остаётся чтением локального узла.
 * **Export busy:** в интерактивной работе проверьте `export online status` в той же сессии. Повторный `start` в batch всё равно ждёт завершения вызова; второй конкурентный запуск получает `online_export_already_running`.
 
 ## Справочник команд оболочки
 
-Краткий маршрут выше — операторский walkthrough; ниже собраны точные поля и ограничения. Пакетный вызов выполняет одну типизированную команду после `--`. Для разобранной команды, дошедшей до вывода, печатается одна LF-завершённая запись JSON Lines v1 — **если запись на stdout удалась**: неудачная запись оставляет без полной записи и даёт код выхода 1; `data` есть в каждой записи (`null` при ошибке). `op` — метка команды, не индикатор отправки: токенный отказ после разбора несёт `token_request_denied` с `op: null`, а локальный отказ с профилем может нести непустой `op` (например, `op: "Status"` у `status`, отказавшего до подключения). `node` (наблюдённые роль и id) заполняется только в **успешной** записи (`kind: result`) трёх команд с op `Status` — `status`, `version show` и `version stamp`; во всех остальных случаях `node: null`. Внутри `node` поле `node_id` может быть `null` (узел без присвоенного id). Команда и `op` — стабильные идентификаторы; код и фиксированное сообщение включаются только в запись ошибки. Серверные свободные тексты ошибок не воспроизводятся. `-- help` и `--help` печатают справку только в stderr и завершаются с кодом 0 без записи на stdout; команда, не разобранная как таковая, записи на stdout не даёт вовсе. См. [маршрут оператора](#административный-шелл-рабочий-маршрут-оператора).
+Краткий маршрут выше — операторский walkthrough; ниже собраны точные поля и ограничения. Пакетный вызов выполняет одну типизированную команду после `--`. Для разобранной команды, дошедшей до вывода, печатается одна LF-завершённая запись JSON Lines v1 — **если запись на stdout удалась**: неудачная запись оставляет без полной записи и даёт код выхода 1; `data` есть в каждой записи (`null` при ошибке). `op` — метка команды, не индикатор отправки: локальный отказ с профилем может нести непустой `op` (например, `op: "Status"` у `status`, отказавшего до подключения). `node` (наблюдённые роль и id) заполняется только в **успешной** записи (`kind: result`) трёх команд с op `Status` — `status`, `version show` и `version stamp`; во всех остальных случаях `node: null`. Внутри `node` поле `node_id` может быть `null` (узел без присвоенного id). Команда и `op` — стабильные идентификаторы; код и фиксированное сообщение включаются только в запись ошибки. Серверные свободные тексты ошибок не воспроизводятся. `-- help` и `--help` печатают справку только в stderr и завершаются с кодом 0 без записи на stdout; команда, не разобранная как таковая, записи на stdout не даёт вовсе. См. [маршрут оператора](#административный-шелл-рабочий-маршрут-оператора).
 
 ### Состояние, подписки и просмотр данных
 
@@ -3802,13 +3717,11 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 | `activity requests [--all] [--limit N]` | Те же правила области/пагинации. **Запросы ограничены базой**: даже с `--all` показываются только запросы базы маршрутизации. | Строка request: `kind`, `request_exec_id`, `user`, `db`, `op_kind`, `state`, `elapsed_ns` (id и тайминги — десятичные строки), `session_handle` — десятичная строка **или `null`** (у запроса без сессии). |
 | `activity cancel REQUEST_ID [--yes]` | Только SCRAM и **база маршрутизации профиля** (все команды активности несут этот floor); подтверждение обязательно (без него — `confirmation_required`, 6, запрос не отправляется); для чужого запроса сервер требует `ActivityView:Manage`, сравнивая принципала отменяющего с принципалом цели. Отмена кооперативная, успех не означает, что цель уже остановилась. | `{outcome}`: `cancelled` — сервер принял переход в отмену (переход цели может ещё идти; побочные эффекты могли уже начаться); `already_finished` — цель завершилась, не существовала или уже отменена; `already_committing` — цель в фиксации и не отменяется; `not_cancellable` — состояние цели не допускает отмены. |
 
-Поля активности — типизированы; каждое свободное поле (`user`, `db`, `transport`, `op_kind`) проходит собственный список разрешённой формы оболочки (`user` — каноническое имя логина: проходит PRECIS `UsernameCaseMapped` и совпадает со своей нормальной формой (имя `Alice` нормализуется в `alice` и поэтому заменяется), до 255 байт, без управляющих символов, а подстрока `shk1.` недопустима в любом месте значения, не только в начале; `db` — `[A-Za-z0-9_-]` до 255 байт; `transport` — закрытый набор `tcp`/`ws`/`ipc`; `op_kind` — `[a-z0-9_:]` до 64 байт), значение вне списка заменяется фиксированной строкой `<invalid>` — это правило показа, а не правило движка. В интерактивном REPL листинг печатается по строке на запись (`rows[0]`, `rows[1]`, …) с обрезкой значения до 200 символов плюс `...` (метка — до 32); пакетный вывод — прежние JSON Lines. `activity cancel` принимает только ASCII-десятичный ID: без знака, пробелов и префикса, не больше 20 цифр, в пределах u64 (`usage`, 1). Отменяемая работа может уже иметь частичные эффекты; timeout после отправки не доказывает, что операция не выполняется. Интерактивно отклонённое подтверждение (`confirmation_required`) запоминается на время сессии: обычное завершение (`exit`/`quit`/EOF) даст код 6. Прерывание (Ctrl+C, код 130) и ошибка чтения терминала возвращают свой код и запомненное 6 не отменяют, но и не обязаны воспроизводить.
+Поля активности — типизированы; каждое свободное поле (`user`, `db`, `transport`, `op_kind`) проходит собственный список разрешённой формы оболочки (`user` — каноническое имя логина: проходит PRECIS `UsernameCaseMapped` и совпадает со своей нормальной формой (имя `Alice` нормализуется в `alice` и поэтому заменяется), до 255 байт, без управляющих символов; `db` — `[A-Za-z0-9_-]` до 255 байт; `transport` — закрытый набор `tcp`/`ws`/`ipc`; `op_kind` — `[a-z0-9_:]` до 64 байт), значение вне списка заменяется фиксированной строкой `<invalid>` — это правило показа, а не правило движка. В интерактивном REPL листинг печатается по строке на запись (`rows[0]`, `rows[1]`, …) с обрезкой значения до 200 символов плюс `...` (метка — до 32); пакетный вывод — прежние JSON Lines. `activity cancel` принимает только ASCII-десятичный ID: без знака, пробелов и префикса, не больше 20 цифр, в пределах u64 (`usage`, 1). Отменяемая работа может уже иметь частичные эффекты; timeout после отправки не доказывает, что операция не выполняется. Интерактивно отклонённое подтверждение (`confirmation_required`) запоминается на время сессии: обычное завершение (`exit`/`quit`/EOF) даст код 6. Прерывание (Ctrl+C, код 130) и ошибка чтения терминала возвращают свой код и запомненное 6 не отменяют, но и не обязаны воспроизводить.
 
-Права-команды: база маршрутизации — floor; право `Manage` на корне ресурсов проверяет **сервер**; грубый шлюз суперпользователя их не блокирует. Детали — в таблице прав выше.
+Права-команды: база маршрутизации — floor; право `Manage` на корне ресурсов проверяет **сервер**; грубый шлюз суперпользователя их не блокирует. Детали — в таблице прав выше. API-токены удалены; все команды оболочки требуют SCRAM-сессию и проходят серверную ACL.
 
-### Токен-сессии
-
-Токен разрешает только `ping`, `db list`, `repo list`, `table list`, `table describe`, `table schema`, `index list`, `function list`, `data count` и `data head`; кроме этого, `connect` является управлением сессией, а интерактивные `help`/`quit`/`exit` идут вне командного шлюза. В частности, `status`, `version show`, `replication subscriptions`, точечный `data get`, права и активность запрещены политикой токенного подмножества и получают `token_request_denied` до отправки запроса. Это ограничение оболочки; разрешённая команда всё равно проходит серверную ACL. Серверный периметр при этом уже клиентского набора: **само наличие** у токена области баз запрещает глобальные `db list` и `user list` (проводной `token_database_denied`, печатается как `permission_denied`, 4), даже если база маршрутизации входит в область.
+### Коды завершения
 
 | Код | Значение |
 |---:|---|
@@ -3816,7 +3729,7 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 | 1 | Локальная ошибка использования, включая `invalid_record_id`, `export_session_only`. |
 | 2 | Ошибка соединения/транспорта. |
 | 3 | Ошибка аутентификации. |
-| 4 | Отказ прав или токенной политики. Оболочка печатает ровно два кода: `permission_denied` (в него сворачиваются проводные `access_denied` — в том числе отказ смены регистрации `data get`, — `token_database_denied`, `token_read_only`, `token_channel_denied` и `export_scope_denied`) и `token_request_denied`. |
+| 4 | Отказ прав. Оболочка печатает `permission_denied` (в него сворачиваются проводные `access_denied` — в том числе отказ смены регистрации `data get`, — и `export_scope_denied`). |
 | 5 | Типизированная ошибка сервера или операции; в том числе `unknown_table`, `not_found`, `server_error`, `tree_too_large`. Неизвестные оболочке серверные коды сворачиваются в `server_error`. |
 | 6 | Отказ политики оболочки или неподдерживаемая комбинация: неподтверждённая команда, root-мутация, `not_supported` (неверный MODE — это выход 1). Код 6 **не доказывает**, что запрос не был отправлен: сервер может ответить `not_supported` на отправленный запрос. |
 | 7 | Таймаут с неизвестным исходом (`timeout_outcome_unknown` / `head_wall_time`): неизвестно даже, был ли запрос отправен; повтор автоматически небезопасен. |
@@ -3838,7 +3751,6 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 | Локальный предел `group tree` превышен | `tree_too_large` | 5 |
 | Проекция записи глубже 32 уровней (отказ после получения ответа) | `projection_limit` | 5 |
 | Таймаут с неизвестным исходом / `data head` deadline | `timeout_outcome_unknown` / `head_wall_time` | 7 |
-| Токенная сессия вызывает запрещённую команду | `token_request_denied` | 4; до запроса |
 
 **Проводной код → код оболочки** (код выхода — по коду оболочки, см. первую таблицу):
 
@@ -3850,12 +3762,11 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 | `unknown_repo` | **`server_error`** (в списке типизаций нет) | 5 |
 | `resync_required` | `resync_required` | 5 |
 | `result_too_large` | `result_too_large` (кроме `projection_limit` — это локальный код выше) | 5 |
-| `permission_denied`, `access_denied`, `token_database_denied`, `token_read_only`, `token_channel_denied`, `export_scope_denied` | `permission_denied` | 4 |
-| `token_request_denied` (оболочка печатает его и локально, до отправки) | `token_request_denied` | 4 |
+| `permission_denied`, `access_denied`, `export_scope_denied` | `permission_denied` | 4 |
 | `invalid_owner`, `hmac_mismatch`, `hmac_required` | те же | 5 |
 | `read_only_replica` | `read_only_replica` | 5 |
 | `cancelled` (целевой запрос был отменён другим оператором — не путать с успешным ответом отмены `data.outcome: cancelled`) | `cancelled` | 5 |
-| `session_expired`, `session_invalidated`, `token_revoked`, `token_expired` | `authentication_failed` | 3 |
+| `session_expired`, `session_invalidated` | `authentication_failed` | 3 |
 | `not_supported` | `unsupported` | **6** |
 | `backup_already_running`, `backup_invalid_destination`, `backup_unavailable`, `backup_io_error`, `online_backup_follower_read_only`, `schema_migration_follower_read_only`, `online_export_already_running` → `online_export_already_running`, `online_export_unavailable`, `online_export_not_found` (и `online_export_not_configured` → `online_export_unavailable`) | те же | 5 |
 | `invalid_request` (например, имя `db`/`repo`/`table` не 1..=255 байт у `data get`) | **`server_error`** | 5 |
@@ -3863,7 +3774,7 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 | `server_busy` | **`server_error`** | 5 |
 | Любой прочий проводной код | **`server_error`** (список типизаций закрытый) | 5 |
 
-**Сводка по выходам.** Выход 4 — `permission_denied` (включая токенные и ACL-отказы) и `token_request_denied`; выход 3 — отказ аутентификации, включая истёкшую/отозванную сессию; выход 6 — политика оболочки и `unsupported`; выход 7 — таймаут с неизвестным исходом; выход 5 — все остальные типизированные и схлопнутые отказы; выход 1 — локальные ошибки использования (`usage`, `invalid_record_id`, `invalid_mode`, `export_session_only`).
+**Сводка по выходам.** Выход 4 — `permission_denied` (ACL-отказы); выход 3 — отказ аутентификации, включая истёкшую/отозванную сессию; выход 6 — политика оболочки и `unsupported`; выход 7 — таймаут с неизвестным исходом; выход 5 — все остальные типизированные и схлопнутые отказы; выход 1 — локальные ошибки использования (`usage`, `invalid_record_id`, `invalid_mode`, `export_session_only`).
 
 ## Поиск и отмена зависшего запроса
 
@@ -3996,7 +3907,6 @@ wire-команда `DbRequest::CancelCursor` не изменилась и за�
 `crates/server/shamir-server/src/boot/config.rs:295-327`,
 `crates/foundation/shamir-tunables/src/lib.rs:46-53`,
 `crates/server/shamir-server/src/engine/server/server_launcher/support/helpers.rs:164-185`,
-`crates/server/shamir-server/src/engine/server/server_launcher/http/launcher.rs:402`,
 `crates/client/shamir-client/src/client/api/request.rs:815-875`.
 
 Порядок для управляющего соединения и работы, выполняющейся на другом:
@@ -4184,7 +4094,6 @@ runtime), пока вызов отмены ещё ожидает задачу; �
 раскрывает. Транзакционные и курсорные дескрипторы — не секреты: владелец получает
 `tx_handle` в `TxOpened`, а `cursor_id` — в `CursorPage`; активность — не единственный возможный источник их знания. Дескрипторы транзакций — не секреты: это не секретные счётчики на репозиторий, и клиент, видевший предыдущий `TxOpened`, может знать форму счётчика и угадывать следующий. У курсора `CursorPage` может содержать `cursor_id`, которого нет в зеркале активности: если все строки помещаются на первую страницу, `CreateCursor` возвращает id, не регистрируя курсор. Кроме того, `AlreadyFinished` от `CancelCursorAdmin` может означать, что курсор заменён под тем же id: удаление с проверкой идентичности возвращает `AlreadyFinished` при несовпадении строки активности. Для чужой работы дескриптор можно узнать из активности с правом `ActivityView:Manage`; однако знание дескриптора не даёт права отмены. Метаданные активности курсора фиксируются при `CreateCursor`.
 
-
 Если аудит включён, сервер по принципу «лучшее из возможного» пытается
 записать в аудит отказы `already_committing` и `not_cancellable` всех трёх
 операций, а для `cancel_tx` и `cancel_cursor_admin` — успешную отмену
@@ -4194,7 +4103,7 @@ runtime), пока вызов отмены ещё ожидает задачу; �
 чужой. Имена операций в записи — `cancel_tx` и `cancel_cursor_admin`; для
 отказов самой `cancel_request` используется `cancel_request`. Детали
 содержат только целевой дескриптор или id и исход — никогда
-пользовательский текст, литералы или материал токена. Очередь ограничена
+пользовательский текст или литералы. Очередь ограничена
 256 незавершёнными заданиями глобально и 32 заданиями на principal; отказ
 в приёме не задерживает отмену: возвращается тот же типизированный
 `CancelOutcome`, а задание аудита отбрасывается и учитывается. Если
@@ -4357,10 +4266,6 @@ async fn clear_shapes(control: &Client, db: &str, repo: &str) -> Result<(), Clie
 
 ### Права, аудит и границы
 
-* Только SCRAM-сессия. В токенной сессии обе операции отклоняются на
-  сервере фиксированным `token_request_denied`, stateless REST-вызовы —
-  тем же правилом периметра, что и просмотр активности; клиентский метод
-  требует SCRAM ещё до отправки.
 * Обе операции требуют право `ActivityView` с действием `Manage`,
   проверяемое обычным путём авторизации; из грубого superuser-гейта они
   исключены, и это исключение само по себе ничего не разрешает. Своей
@@ -4411,7 +4316,7 @@ The budget excludes inner commit (including asynchronous index-visibility durabi
 awaits), admission and network backpressure; post-ack soft pressure is not a
 hard memory admission guarantee. Reconcile Pending with WaitForVisibility and
 open a new snapshot for reads. Materialization is independent of visibility.
-Protocol v4 gating is current; query-v3 requests are rejected. See [PR1c migration](./PR1C-MIGRATION.md). Supported SDK adoption remains VIS-5 work.
+Query protocol v5 gating is current; v4 and older requests are rejected. See [PR1c migration](./PR1C-MIGRATION.md). Supported SDK adoption remains VIS-5 work.
 Ktav uses `transactions: { visibility_ack_mode: strict ... }` with the same keys.
 
 VIS-4c exposes this policy as metrics: acknowledgement duration histograms

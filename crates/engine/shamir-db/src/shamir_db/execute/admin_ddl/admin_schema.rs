@@ -38,18 +38,23 @@ use crate::shamir_db::shamir_db::schema_management::{
 };
 use crate::shamir_db::ShamirDb;
 use crate::types::value::QueryValue;
-use shamir_types::mpack;
 use shamir_types::types::record_id::RecordId;
 
 use super::admin_dispatch::ShamirAdminExecutor;
-use super::helpers::admin_result;
+use super::helpers::admin_typed_result;
 use super::schema_codec::{
-    checked_catalogue_rules, map_insert, schema_version_of, serialise_rules, serialise_rules_flat,
+    checked_catalogue_rules, map_insert, schema_version_of, serialise_rules,
+};
+use shamir_query_types::read::receipts::{
+    SchemaGetReceipt, SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto,
 };
 
 #[path = "../repo_admin/admin_schema_admission.rs"]
 mod admission;
+#[path = "admin_schema_keyset.rs"]
+mod keyset;
 use admission::{begin_schema_activation_barrier, err_code, schema_lock_key, schema_repo_permit};
+use keyset::stamp_keyset_safe;
 
 fn err_access(e: shamir_types::access::AccessError) -> BatchError {
     err_code("access_denied", e.to_string())
@@ -141,7 +146,7 @@ async fn validate_unique_indexes(
             };
 
             // The field path must be a single segment for a single-field index.
-            if rule.path.len() != 1 {
+            if rule.path.segments().len() != 1 {
                 return Err(err_code(
                     "unique_requires_index",
                     format!(
@@ -152,10 +157,21 @@ async fn validate_unique_indexes(
                 ));
             }
 
-            let field_name = &rule.path[0];
+            let field_id = rule.path.segments()[0].get();
+            let field_name = self_table
+                .info_store_read_view()
+                .interner_str(field_id)
+                .await
+                .map_err(|e| err_code("internal_error", e.to_string()))?
+                .ok_or_else(|| {
+                    err_code(
+                        "internal_error",
+                        format!("field id {field_id} has no dictionary spelling"),
+                    )
+                })?;
             let has_index = self_table
                 .info_store_read_view()
-                .interned_field_id(field_name)
+                .interned_field_id(&field_name)
                 .await
                 .map_err(|e| err_code("internal_error", e.to_string()))?
                 .is_some_and(|field_id| {
@@ -200,7 +216,7 @@ fn validate_nested_path_transforms(rules: &[FieldRuleDto]) -> Result<(), BatchEr
         let has_transform = rule.constraints.default.is_some()
             || rule.constraints.auto_now
             || rule.constraints.auto_now_add;
-        if has_transform && rule.path.len() != 1 {
+        if has_transform && rule.path.segments().len() != 1 {
             return Err(err_code(
                 "nested_path_transform_not_supported",
                 format!(
@@ -289,10 +305,32 @@ async fn validate_fk_indexes(
             };
 
             // Resolve the ref_field to an interner id and check for a
-            // single-field index.
+            // single-field index. The numeric path carries ids only —
+            // reverse-resolve the single-segment spelling first.
+            if fk.ref_field.segments().len() != 1 {
+                return Err(err_code(
+                    "fk_requires_index",
+                    format!(
+                        "foreign_key on {:?}: only single-segment ref_field paths are supported",
+                        rule.path
+                    ),
+                ));
+            }
+            let ref_field_id = fk.ref_field.segments()[0].get();
+            let ref_field_name = ref_table
+                .info_store_read_view()
+                .interner_str(ref_field_id)
+                .await
+                .map_err(|e| err_code("internal_error", e.to_string()))?
+                .ok_or_else(|| {
+                    err_code(
+                        "internal_error",
+                        format!("field id {ref_field_id} has no dictionary spelling"),
+                    )
+                })?;
             let has_index = ref_table
                 .info_store_read_view()
-                .interned_field_id(&fk.ref_field)
+                .interned_field_id(&ref_field_name)
                 .await
                 .map_err(|e| err_code("internal_error", e.to_string()))?
                 .is_some_and(|field_id| {
@@ -303,65 +341,13 @@ async fn validate_fk_indexes(
                 return Err(err_code(
                     "fk_requires_index",
                     format!(
-                        "foreign_key on {:?}: no index on '{}.{}' — \
+                        "foreign_key on {:?}: no index on '{}.{:?}' — \
                          create an index before adding a foreign_key constraint",
                         rule.path, fk.ref_table, fk.ref_field
                     ),
                 ));
             }
         }
-    }
-    Ok(())
-}
-
-/// F-17 (#810) — Stamp the server-computed `keyset_safe` proof onto each
-/// rule in `new_rules` right before persisting.
-///
-/// For each rule:
-/// - If a rule with the **same path AND same type tag** existed in
-///   `prev_rules`, preserve its previously-recorded `keyset_safe` value
-///   (an unchanged rule's proof doesn't expire just because the table is
-///   now non-empty — it was proven at its original bind time).
-/// - Otherwise (genuinely new path, or type-changed), compute a fresh
-///   `table.count().await? == 0` check.  This is O(1) (stored counter),
-///   and captures the table state at the exact moment the rule is bound.
-///
-/// **Client-supplied `keyset_safe` is always ignored** — the server
-/// overwrites it unconditionally here.
-async fn stamp_keyset_safe(
-    shamir: &ShamirDb,
-    permit: &shamir_engine::repo::RepoWritePermit,
-    db: &str,
-    repo: &str,
-    table: &str,
-    prev_rules: &[FieldRuleDto],
-    new_rules: &mut [FieldRuleDto],
-) -> Result<(), BatchError> {
-    let table_handle = match shamir.get_table_admitted(db, repo, table, permit).await {
-        Ok(t) => t,
-        Err(_) => {
-            return Err(err_code(
-                "internal_error",
-                format!("table '{db}/{repo}/{table}' not found for keyset_safe check"),
-            ));
-        }
-    };
-    let count = table_handle
-        .count()
-        .await
-        .map_err(|e| err_code("internal_error", e.to_string()))?;
-    let table_empty = count == 0;
-
-    for rule in new_rules.iter_mut() {
-        let preserved = prev_rules
-            .iter()
-            .find(|prev| prev.path == rule.path && prev.r#type == rule.r#type);
-        rule.keyset_safe = match preserved {
-            // Unchanged rule — preserve its prior proof.
-            Some(prev) => prev.keyset_safe,
-            // New or type-changed rule — fresh emptiness proof.
-            None => table_empty,
-        };
     }
     Ok(())
 }
@@ -576,12 +562,16 @@ impl ShamirAdminExecutor {
             return Err(err_code("internal_error", activation_err.to_string()));
         }
 
-        Ok(admin_result(mpack!({
-            "set_table_schema": @(QueryValue::Str(table.clone())),
-            "repo": @(QueryValue::Str(repo.clone())),
-            "ok": true,
-            "schema_version": @(QueryValue::Int(new_version as i64)),
-        })))
+        admin_typed_result(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+            operation_tag: 52,
+            receipt: SchemaMutationReceipt {
+                table: Some(Some(table.clone())),
+                repo: Some(Some(repo.clone())),
+                ok: Some(Some(true)),
+                schema_version: new_version,
+                removed: None,
+            },
+        }))
     }
 
     pub(super) async fn handle_add_schema_rule(
@@ -778,12 +768,16 @@ impl ShamirAdminExecutor {
             return Err(err_code("internal_error", activation_err.to_string()));
         }
 
-        Ok(admin_result(mpack!({
-            "add_schema_rule": @(QueryValue::Str(table.clone())),
-            "repo": @(QueryValue::Str(repo.clone())),
-            "ok": true,
-            "schema_version": @(QueryValue::Int(new_version as i64)),
-        })))
+        admin_typed_result(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+            operation_tag: 53,
+            receipt: SchemaMutationReceipt {
+                table: Some(Some(table.clone())),
+                repo: Some(Some(repo.clone())),
+                ok: Some(Some(true)),
+                schema_version: new_version,
+                removed: None,
+            },
+        }))
     }
 
     pub(super) async fn handle_remove_schema_rule(
@@ -833,10 +827,16 @@ impl ShamirAdminExecutor {
         rules.retain(|r| r.path != op.path);
         let removed = rules.len() < before;
         if !removed {
-            return Ok(admin_result(mpack!({
-                "removed": false,
-                "schema_version": @(QueryValue::Int(schema_version_of(&rec) as i64)),
-            })));
+            return admin_typed_result(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+                operation_tag: 54,
+                receipt: SchemaMutationReceipt {
+                    table: None,
+                    repo: None,
+                    ok: None,
+                    schema_version: schema_version_of(&rec),
+                    removed: Some(Some(false)),
+                },
+            }));
         }
 
         // RU8: propagate the typed quota code.
@@ -920,13 +920,16 @@ impl ShamirAdminExecutor {
             return Err(err_code("internal_error", activation_err.to_string()));
         }
 
-        Ok(admin_result(mpack!({
-            "remove_schema_rule": @(QueryValue::Str(table.clone())),
-            "repo": @(QueryValue::Str(repo.clone())),
-            "ok": true,
-            "removed": @QueryValue::Bool(removed),
-            "schema_version": @(QueryValue::Int(new_version as i64)),
-        })))
+        admin_typed_result(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+            operation_tag: 54,
+            receipt: SchemaMutationReceipt {
+                table: Some(Some(table.clone())),
+                repo: Some(Some(repo.clone())),
+                ok: Some(Some(true)),
+                schema_version: new_version,
+                removed: Some(Some(removed)),
+            },
+        }))
     }
 
     pub(super) async fn handle_get_table_schema(
@@ -974,14 +977,13 @@ impl ShamirAdminExecutor {
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
 
-        // Serialise the DTO list to a QueryValue List of Maps (flat names).
-        let schema_qv = serialise_rules_flat(&schema_dto);
-
-        Ok(admin_result(mpack!({
-            "get_table_schema": @(QueryValue::Str(table.clone())),
-            "repo": @(QueryValue::Str(repo.clone())),
-            "schema": @schema_qv,
-            "schema_version": @QueryValue::Int(schema_version),
-        })))
+        admin_typed_result(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(
+            SchemaGetReceipt {
+                table: table.clone(),
+                repo: repo.clone(),
+                schema: schema_dto,
+                schema_version: schema_version as u64,
+            },
+        )))
     }
 }

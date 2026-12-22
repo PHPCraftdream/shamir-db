@@ -29,17 +29,22 @@
 //! `schema_activation_barrier`) lives; these tests prove the DDL path above it
 //! actually drives that primitive.
 
+use shamir_query_types::read::receipts::{
+    SchemaGetReceipt, SchemaMutationReceipt, SchemaReceiptDto, TypedReplyDto,
+};
+use shamir_query_types::read::OpSlot;
 use std::time::Duration;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
-use shamir_types::types::value::QueryValue;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::engine::table::TableConfig;
 use crate::query::batch::BatchRequest;
 use crate::ShamirDb;
+
+use crate::shamir_db::dict_scope::field_scope;
 
 // ── helpers ──────────────────────────────────────────────────────────────
 
@@ -54,52 +59,92 @@ async fn setup() -> ShamirDb {
 }
 
 /// Run a `set_table_schema` DDL (one string rule on `email`) and return the
-/// response result map.
-async fn exec_set_schema(db: &ShamirDb) -> QueryValue {
-    let rules: Vec<_> = vec![ddl::field(["email"]).string().required().build()];
+/// typed schema mutation receipt. The success reply is now
+/// `TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation { operation_tag: 52, receipt })`.
+async fn exec_set_schema(db: &ShamirDb) -> SchemaMutationReceipt {
+    let scope = field_scope(db, "testdb", "main", &["email"]).await;
+    let rules: Vec<_> = vec![ddl::field(["email"])
+        .string()
+        .required()
+        .build(scope.resolver.as_ref())
+        .unwrap()];
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([scope.scope.clone()]);
     b.set_table_schema("ss", ddl::set_table_schema("users").rules(rules));
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .expect("set_table_schema should succeed");
-    resp.results["ss"].records[0].as_value().as_ref().clone()
+    match &resp.results[&OpSlot(0)].records[0] {
+        shamir_query_types::read::QueryRecord::TypedReply(dto) => match &**dto {
+            TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation { receipt, .. }) => {
+                receipt.clone()
+            }
+            other => panic!("expected the set-table-schema typed mutation receipt, got: {other:?}"),
+        },
+        other => panic!("expected the set-table-schema typed mutation receipt, got: {other:?}"),
+    }
 }
 
-/// Read back the catalogue schema + version via `GetTableSchema`.
-async fn read_schema(db: &ShamirDb) -> QueryValue {
+/// The wire `GetTableSchema` reply is now a typed GET receipt: assert it
+/// succeeds and that the (single) rule carries `keyset_safe == true`.
+async fn assert_get_table_schema_shows_keyset_safe(db: &ShamirDb) -> SchemaGetReceipt {
     let mut b = Batch::new();
     b.id(1);
     b.get_table_schema("gs", ddl::get_table_schema("users"));
     let resp = db
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
-        .expect("get_table_schema should succeed");
-    resp.results["gs"].records[0].as_value().as_ref().clone()
+        .expect("get_table_schema must succeed with a typed receipt");
+    match &resp.results[&OpSlot(0)].records[0] {
+        shamir_query_types::read::QueryRecord::TypedReply(dto) => match &**dto {
+            TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt)) => {
+                assert_eq!(
+                    receipt.schema.len(),
+                    1,
+                    "expected exactly one declared rule, got: {:?}",
+                    receipt.schema
+                );
+                assert!(
+                    receipt.schema[0].keyset_safe,
+                    "the bound rule must carry keyset_safe = true"
+                );
+                receipt.clone()
+            }
+            other => panic!("expected the get-table-schema typed GET receipt, got: {other:?}"),
+        },
+        other => panic!("expected the get-table-schema typed GET receipt, got: {other:?}"),
+    }
 }
 
-/// Extract the persisted `keyset_safe` flag for the first rule in a
-/// `GetTableSchema` response. Absent (serde default) means `false`.
-fn first_rule_keyset_safe(schema_resp: &QueryValue) -> Option<bool> {
-    let schema = schema_resp.get("schema")?;
-    let first = schema.as_array()?.first()?;
+/// Read the persisted `keyset_safe` flag of the first rule straight from the
+/// system-store catalogue (the wire introspection op refuses its map payload).
+async fn catalogue_first_rule_keyset_safe(db: &ShamirDb) -> Option<bool> {
+    let rec = db
+        .system_store()
+        .load_table_record("testdb", "main", "users")
+        .await
+        .unwrap()
+        .expect("users catalogue row");
+    let schema = rec.get("schema").expect("schema section");
+    let first = schema.as_array()?.first()?.clone();
     first.get("keyset_safe").and_then(|v| v.as_bool())
 }
 
 /// Build a `set_table_schema` request for one string rule on `email`.
-fn set_schema_request() -> BatchRequest {
-    let rules: Vec<_> = vec![ddl::field(["email"]).string().required().build()];
+async fn set_schema_request(db: &ShamirDb) -> BatchRequest {
+    let scope = field_scope(db, "testdb", "main", &["email"]).await;
+    let rules: Vec<_> = vec![ddl::field(["email"])
+        .string()
+        .required()
+        .build(scope.resolver.as_ref())
+        .unwrap()];
     let mut b = Batch::new();
     b.id(1);
+    b.scopes([scope.scope.clone()]);
     b.set_table_schema("ss", ddl::set_table_schema("users").rules(rules));
-    b.to_request_via_msgpack().expect("batch request encoding")
+    b.try_build().expect("batch request encoding")
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -120,13 +165,15 @@ async fn keyset_safe_true_for_empty_table_after_set_table_schema() {
     );
 
     let r = exec_set_schema(&db).await;
-    assert_eq!(r.get("ok"), Some(&QueryValue::Bool(true)));
+    assert_eq!(r.ok, Some(Some(true)), "set_table_schema must report ok");
 
     // The new string rule on `email` must carry keyset_safe = true: the table
     // was empty at bind time, so the count()==0 proof holds.
-    let schema = read_schema(&db).await;
+    let get = assert_get_table_schema_shows_keyset_safe(&db).await;
+    assert_eq!(get.table, "users");
+    assert_eq!(get.repo, "main");
     assert_eq!(
-        first_rule_keyset_safe(&schema),
+        catalogue_first_rule_keyset_safe(&db).await,
         Some(true),
         "F-17/F-37: a new rule bound on an empty table must be keyset_safe = true \
          (no regression to the non-racing proof path)"
@@ -143,21 +190,28 @@ async fn keyset_safe_true_for_empty_table_after_add_schema_rule() {
     assert_eq!(users.counter_for_test().get().await.unwrap(), 0);
 
     // Add a single rule via add_schema_rule.
-    let rule = ddl::field(["name"]).string().required().build();
+    let scope = field_scope(&db, "testdb", "main", &["name"]).await;
+    let rule = ddl::field(["name"])
+        .string()
+        .required()
+        .build(scope.resolver.as_ref())
+        .unwrap();
     let mut b = Batch::new();
     b.id(1);
-    b.try_add_schema_rule("asr", ddl::add_schema_rule("users").rule(rule))
-        .unwrap();
-    db.execute(
-        "testdb",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
+    b.scopes([scope.scope.clone()]);
+    b.try_add_schema_rule(
+        "asr",
+        ddl::add_schema_rule("users").rule(rule),
+        scope.resolver.as_ref(),
     )
-    .await
-    .expect("add_schema_rule should succeed");
+    .unwrap();
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .expect("add_schema_rule should succeed");
 
-    let schema = read_schema(&db).await;
+    assert_get_table_schema_shows_keyset_safe(&db).await;
     assert_eq!(
-        first_rule_keyset_safe(&schema),
+        catalogue_first_rule_keyset_safe(&db).await,
         Some(true),
         "AddSchemaRule's shared stamp_keyset_safe proof must stamp keyset_safe = true \
          for a new rule on an empty table"
@@ -188,8 +242,10 @@ async fn set_table_schema_ddl_acquires_unique_write_barrier() {
 
     // Spawn the DDL; it must block acquiring the lock we hold.
     let db_ddl = db.clone();
-    let ddl_task =
-        tokio::spawn(async move { db_ddl.execute("testdb", &set_schema_request()).await });
+    let ddl_task = tokio::spawn(async move {
+        let request = set_schema_request(&db_ddl).await;
+        db_ddl.execute("testdb", &request).await
+    });
 
     // Give the spawned DDL time to dispatch through execute_batch and reach the
     // lock acquisition in begin_schema_activation_barrier. Robust: the DDL
@@ -213,9 +269,9 @@ async fn set_table_schema_ddl_acquires_unique_write_barrier() {
         .expect("set_table_schema must complete once the lock is released");
 
     // The non-racing proof still held: empty table → keyset_safe = true.
-    let schema = read_schema(&db).await;
+    assert_get_table_schema_shows_keyset_safe(&db).await;
     assert_eq!(
-        first_rule_keyset_safe(&schema),
+        catalogue_first_rule_keyset_safe(&db).await,
         Some(true),
         "after the barrier releases, the DDL must still stamp keyset_safe = true \
          for the empty table"

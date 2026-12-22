@@ -115,12 +115,13 @@ The positional MessagePack `auth_ok` keeps its original 8 fields when neither hi
 
 The server accepts only SCRAM handshake version 2. A version-1 `auth_init` is
 rejected before user lookup or Argon2id work, then closed after `auth_init`
-without a challenge or any other application bytes; no typed error is sent. The HTTP login ceremony
-has its own protocol version, defined in TOKEN_LOGIN_HTTP.md.
+without a challenge or any other application bytes; no typed error is sent.
+HTTP password login and API tokens are removed; only SCRAM-PIN v2 sessions
+remain.
 
-Native auth rate limiting is silent: the server closes before reading the first
+Auth rate limiting is silent: the server closes before reading the first
 frame. Native SCRAM does not return `rate_limited` or `server_busy` in the auth
-phase. HTTP login and token-gate outcomes are documented separately.
+phase.
 
 ---
 
@@ -345,9 +346,9 @@ signature is an additional pre-Argon2id identity check, not a replacement.
 
 5.2.5. На fail → `{"error": "authentication_failed"}`. Backoff per `(client_ip_subnet, username_hash)` где subnet = `/24 IPv4` или `/64 IPv6`. Backoff: `100ms × 2^N` (N = count-1, begins at count 1), cap 30s, reset 5 мин неактивности.
 
-For the proposed shared bounded LockoutStore, retain the native pair digest exactly as `HMAC-SHA256(lockout_secret, canonical_username)[..16]` (no domain prefix), combined with normalized IPv4 /24 or IPv6 /64. The store has 8,192 charged 128-byte pair slots (1 MiB), at most 64 pairs per base prefix and 512 per parent. Pair curve is 100 ms × 2^(count-1) from count 1, capped 30 seconds; failure 50 locks one hour; idle reset after five minutes. Native active-pair pre-challenge rejection and post-proof padding remain unchanged. HTTP pre-backoff is new; native adoption is a separate AUTH-PRE decision. IPv4-mapped IPv6 is normalized to IPv4. No parent states exist.
+For the proposed shared bounded LockoutStore, retain the native pair digest exactly as `HMAC-SHA256(lockout_secret, canonical_username)[..16]` (no domain prefix), combined with normalized IPv4 /24 or IPv6 /64. The store has 8,192 charged 128-byte pair slots (1 MiB), at most 64 pairs per base prefix and 512 per parent. Pair curve is 100 ms × 2^(count-1) from count 1, capped 30 seconds; failure 50 locks one hour; idle reset after five minutes. Native active-pair pre-challenge rejection and post-proof padding remain unchanged. IPv4-mapped IPv6 is normalized to IPv4. No parent states exist.
 
-Accounting is per pair only. On quota exhaustion, evict the lowest-count then oldest unlocked pre-threshold pair within every exhausted owner; active pair count is charged against the 64-per-base-prefix and 512-per-parent quotas. At globally full table without exhausted source quota, evict globally lowest-count then oldest unlocked pre-threshold pair. Active locks never evicted. If none eligible, drop new-pair accounting. `unlockUser` clears the user's pair failures and locks across all subnets. Untracked-pair brute force is limited by HTTP source credits; native uses its own admission.
+Accounting is per pair only. On quota exhaustion, evict the lowest-count then oldest unlocked pre-threshold pair within every exhausted owner; active pair count is charged against the 64-per-base-prefix and 512-per-parent quotas. At globally full table without exhausted source quota, evict globally lowest-count then oldest unlocked pre-threshold pair. Active locks never evicted. If none eligible, drop new-pair accounting. `unlockUser` clears the user's pair failures and locks across all subnets. Untracked-pair brute force is limited by admission rate limits.
 
 **Reset on success** [NORMATIVE]: при **успешной** аутентификации server **немедленно удаляет** запись `FailureState` для `(subnet, username_hash)`. Иначе legitimate user после нескольких typo получит persistent backoff даже после успешного login. Aналогично `lockout_state` для пары (если pre-threshold) — clear at success.
 
@@ -402,7 +403,7 @@ typed server error.
 Источник:
 - (a) URI param: `shamir+tcp://alice@host?pin=base64url(SHA256(pub))` (recommended for prod, native клиенты)
 - (b) `~/.shamir/known_hosts` запись от предыдущего подключения (TOFU, native клиенты)
-- (c) **Embedded constant в JS bundle** (browser admin UI only — см. CLIENT_BROWSER §4.2; известные limitations browser path docs там же + SECURITY_MODEL §4.9)
+- (c) **Embedded constant в JS bundle** (только browser-клиент — см. CLIENT_BROWSER §4.2; известные limitations browser path docs там же + SECURITY_MODEL §4.9)
 
 Для (a) и (b): если ни тот, ни другой not set И `--accept-new-host` не задан → клиент refuses подключение.
 
@@ -530,7 +531,7 @@ Cost: один `u64 <=` compare per request — тривиально.
 
 8.3. **Один TCP/WS connection** = один активный handshake state. Повторный `auth_init` в том же connection → close.
 
-8.4. **Lockout silent**: response identical с `authentication_failed`. Внутреннее состояние не раскрывается. Native lockout remains silent. HTTP login BEGIN returns 429 with `Retry-After` for pair backoff or active pair lock: this is the explicit transport-specific exception (TOKEN_LOGIN_HTTP §4), not a change to native behavior. FINISH skips proof for `last_fail > begin_time` and returns generic 401 without registering failure or advancing `last_fail`.
+8.4. **Lockout silent**: response identical с `authentication_failed`. Внутреннее состояние не раскрывается. Lockout remains silent for every transport; HTTP login and token gates are removed.
 
 8.5. **Latency padding** применяется к **всем** ответам сервера в auth flow (challenge response И negative-path responses). Цель — устранить timing oracle между real-vs-fake user paths (fake уходит в HKDF, real — в DashMap lookup; на microsecond уровне это различимо). Реализация: задержка до `target_constant_time_ms = fixed_floor_ms + uniform[0, jitter_max_ms]` где `fixed_floor_ms = 50` (защищает от LAN/loopback нанo-timing) и `jitter_max_ms = 25` (статистический шум). Эффективный диапазон: `[50, 75]` ms — соответствует диаграмме 01 шаг 14 ("50ms floor + uniform[0,25] jitter").
 
@@ -901,7 +902,7 @@ access.
 - `unsupported_version` — internal auth-attempt classification for the closed handshake; not a live full-SCRAM handshake error response
 - `bootstrap_failed`
 
-14.4. **Никогда не раскрывается:** существование юзера, причина auth_failed, lockout state. Native lockout remains silent. HTTP login BEGIN returns 429 with `Retry-After` for pair backoff or active pair lock: this is the explicit transport-specific exception (TOKEN_LOGIN_HTTP §4), not a change to native behavior.
+14.4. **Никогда не раскрывается:** существование юзера, причина auth_failed, lockout state. Lockout remains silent for every transport; HTTP login and token gates are removed.
 
 ---
 
@@ -1055,6 +1056,6 @@ v1 transcript vectors are not an active handshake compatibility path.
 - **IMPLEMENTATION_GUIDE.md** — operational details (storage, observability, audit log, log redaction, dependencies, recovery runbooks, admin command schemas)
 - **SESSION_RESUMPTION.md** — fast reconnect через ticket
 - **TRANSPORT_TCP.md, TRANSPORT_WS.md** — конкретные transport bindings
-- **ADMIN_UI_HOSTING.md** — static admin UI delivery + REST для активных сессий
+- **ADMIN_UI_HOSTING.md** — removal notice (no HTTP admin UI)
 - **CLIENT_BROWSER.md** — browser SDK guidelines
 - **../roadmap/ROADMAP.md** — v1.1+ planned features

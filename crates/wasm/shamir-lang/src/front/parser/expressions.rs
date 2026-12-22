@@ -274,6 +274,21 @@ fn parse_call(parser: &mut Parser<'_>, target: ExprId) -> Result<ExprId, Diagnos
 
 fn parse_primary(parser: &mut Parser<'_>, allow_min_candidate: bool) -> Result<ExprId, Diagnostic> {
     let span = parser.current_span();
+    let named_record = match parser.current().map(|token| &token.kind) {
+        Some(TokenKind::Identifier(name))
+            if matches!(
+                parser.peek(1).map(|token| &token.kind),
+                Some(TokenKind::Punctuation(Punctuation::LeftBrace))
+            ) =>
+        {
+            Some(name.clone())
+        }
+        _ => None,
+    };
+    if let Some(name) = named_record {
+        let start = parser.advance()?.span;
+        return parse_record_body(parser, start, Some(name));
+    }
     let is_simple = parser.current().is_some_and(|token| {
         matches!(
             &token.kind,
@@ -382,6 +397,14 @@ fn parse_list(parser: &mut Parser<'_>, start: crate::api::Span) -> Result<ExprId
 }
 
 fn parse_record(parser: &mut Parser<'_>, start: crate::api::Span) -> Result<ExprId, Diagnostic> {
+    parse_record_body(parser, start, None)
+}
+
+fn parse_record_body(
+    parser: &mut Parser<'_>,
+    start: crate::api::Span,
+    name: Option<String>,
+) -> Result<ExprId, Diagnostic> {
     parser.reserve_expr(start)?;
     parser.advance()?;
     parser.enter(start)?;
@@ -397,11 +420,11 @@ fn parse_record(parser: &mut Parser<'_>, start: crate::api::Span) -> Result<Expr
                     ));
                 }
                 parser.reserve_record_field(parser.current_span())?;
-                let (name, field_start) = parser.identifier()?;
+                let (field_name, field_start) = parser.identifier()?;
                 parser.expect_punctuation(Punctuation::Colon, "':'")?;
                 let value = parse_expression(parser)?;
                 let field = ValueField {
-                    name,
+                    name: field_name,
                     value,
                     span: join_span(field_start, expr_span(parser, value)),
                     depth: parser
@@ -429,11 +452,15 @@ fn parse_record(parser: &mut Parser<'_>, start: crate::api::Span) -> Result<Expr
             .max()
             .unwrap_or(0)
             .saturating_add(1);
-        parser.add_reserved_expr(Expr {
+        let id = parser.add_reserved_expr(Expr {
             kind: ExprKind::Record(field_ids),
             span,
             depth,
-        })
+        })?;
+        if let Some(name) = name {
+            parser.module.named_records.push((id, name));
+        }
+        Ok(id)
     })();
     parser.leave();
     result

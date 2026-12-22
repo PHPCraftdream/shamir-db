@@ -74,10 +74,12 @@ impl ShamirAdminExecutor {
             )
             .await
             .map_err(err_access)?;
-        let db = self
-            .shamir
-            .get_db(&self.db_name)
-            .ok_or_else(|| err(format!("Database '{}' not found", self.db_name)))?;
+        let db = self.shamir.get_db(&self.db_name).ok_or_else(|| {
+            err_code(
+                "unknown_db",
+                format!("Database '{}' not found", self.db_name),
+            )
+        })?;
 
         let table_name = &op.start_migration;
         let dst_repo_name = &op.dst_repo;
@@ -115,14 +117,17 @@ impl ShamirAdminExecutor {
         };
         // Resolve the registered source and reject a destination name collision
         // before constructing its private instance (including factory recovery).
-        let src_repo = db
-            .get_repo(&op.repo)
-            .ok_or_else(|| err(format!("Repository '{}' not found", op.repo)))?;
+        let src_repo = db.get_repo(&op.repo).ok_or_else(|| {
+            err_code(
+                "unknown_repo",
+                format!("Repository '{}' not found", op.repo),
+            )
+        })?;
         if db.has_repo(dst_repo_name) {
-            return Err(err(format!(
-                "Repository '{}' already exists",
-                dst_repo_name
-            )));
+            return Err(err_code(
+                "exists",
+                format!("Repository '{}' already exists", dst_repo_name),
+            ));
         }
         let dst_repo = crate::engine::repo::RepoInstance::from_factory(
             dst_repo_name.clone(),
@@ -257,7 +262,7 @@ impl ShamirAdminExecutor {
             "src_repo": @(QueryValue::Str(op.repo.clone())),
             "dst_repo": @(QueryValue::Str(op.dst_repo.clone())),
             "dst_engine": @(QueryValue::Str(op.dst_engine.clone())),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_commit_migration(
@@ -289,10 +294,12 @@ impl ShamirAdminExecutor {
             )
             .await
             .map_err(err_access)?;
-        let db = self
-            .shamir
-            .get_db(&self.db_name)
-            .ok_or_else(|| err(format!("Database '{}' not found", self.db_name)))?;
+        let db = self.shamir.get_db(&self.db_name).ok_or_else(|| {
+            err_code(
+                "unknown_db",
+                format!("Database '{}' not found", self.db_name),
+            )
+        })?;
         let active = self
             .shamir
             .active_migrations()
@@ -337,10 +344,16 @@ impl ShamirAdminExecutor {
                         // log and the raw source/destination data-store
                         // handles without exposing them to the facade.
                         let src_repo_instance = db.get_repo(&state.src_repo).ok_or_else(|| {
-                            err(format!("Repository '{}' not found", state.src_repo))
+                            err_code(
+                                "unknown_repo",
+                                format!("Repository '{}' not found", state.src_repo),
+                            )
                         })?;
                         let dst_repo_instance = db.get_repo(&state.dst_repo).ok_or_else(|| {
-                            err(format!("Repository '{}' not found", state.dst_repo))
+                            err_code(
+                                "unknown_repo",
+                                format!("Repository '{}' not found", state.dst_repo),
+                            )
                         })?;
                         let (rec_src_permit, rec_dst_permit) = RepoWriteDomain::admit_pair(
                             src_repo_instance.write_domain(),
@@ -380,12 +393,18 @@ impl ShamirAdminExecutor {
         // Resolve coordinator state before admission; then acquire repository
         // permits before finalisation, consistently with rollback.
         let initial_state = coord.state().await;
-        let src_repo = db
-            .get_repo(&initial_state.src_repo)
-            .ok_or_else(|| err(format!("Repository '{}' not found", initial_state.src_repo)))?;
-        let dst_repo = db
-            .get_repo(&initial_state.dst_repo)
-            .ok_or_else(|| err(format!("Repository '{}' not found", initial_state.dst_repo)))?;
+        let src_repo = db.get_repo(&initial_state.src_repo).ok_or_else(|| {
+            err_code(
+                "unknown_repo",
+                format!("Repository '{}' not found", initial_state.src_repo),
+            )
+        })?;
+        let dst_repo = db.get_repo(&initial_state.dst_repo).ok_or_else(|| {
+            err_code(
+                "unknown_repo",
+                format!("Repository '{}' not found", initial_state.dst_repo),
+            )
+        })?;
         let (src_permit, dst_permit) =
             RepoWriteDomain::admit_pair(src_repo.write_domain(), dst_repo.write_domain())
                 .await
@@ -564,7 +583,7 @@ impl ShamirAdminExecutor {
             "src_records": @(QueryValue::Int(src_count as i64)),
             "dst_records": @(QueryValue::Int(dst_count as i64)),
             "records_copied": @(QueryValue::Int(state.records_copied as i64)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_rollback_migration(
@@ -607,14 +626,19 @@ impl ShamirAdminExecutor {
                 )
             })?
             .clone();
-        let db = self
-            .shamir
-            .get_db(&self.db_name)
-            .ok_or_else(|| err(format!("Database '{}' not found", self.db_name)))?;
+        let db = self.shamir.get_db(&self.db_name).ok_or_else(|| {
+            err_code(
+                "unknown_db",
+                format!("Database '{}' not found", self.db_name),
+            )
+        })?;
         let state = coord.state().await;
-        let src_repo = db
-            .get_repo(&state.src_repo)
-            .ok_or_else(|| err(format!("Repository '{}' not found", state.src_repo)))?;
+        let src_repo = db.get_repo(&state.src_repo).ok_or_else(|| {
+            err_code(
+                "unknown_repo",
+                format!("Repository '{}' not found", state.src_repo),
+            )
+        })?;
         let dst_repo = db.get_repo(&state.dst_repo);
         let src_permit;
         let dst_permit: Option<crate::engine::repo::RepoWritePermit>;
@@ -672,7 +696,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "migration_id": @(QueryValue::Str(op.rollback_migration.clone())),
             "phase": "rolled_back",
-        })))
+        })))?
     }
 
     pub(super) async fn handle_migration_status(
@@ -724,6 +748,6 @@ impl ShamirAdminExecutor {
             "last_lsn_applied": @(QueryValue::Int(state.last_lsn_applied as i64)),
             "records_copied": @(QueryValue::Int(state.records_copied as i64)),
             "shadow_lag": @(QueryValue::Int(shadow_lag as i64)),
-        })))
+        })))?
     }
 }

@@ -8,6 +8,11 @@ pub(crate) const CONTEXT_FRAME_BASE_OFFSET: u32 = 36;
 pub(crate) const CONTEXT_CELL_BASE_OFFSET: u32 = 40;
 pub(crate) const CONTEXT_SCRATCH_OFFSET: u32 = 44;
 pub(crate) const CONTEXT_RESERVED_OFFSET: u32 = 48;
+/// Reserved runtime bookkeeping cell (4 bytes) for the active recursive
+/// frame count. It sits immediately above the zero-filled prefix
+/// `[0, CONTEXT_RESERVED_OFFSET)` and below `CONTEXT_OUTPUT_CAP_OFFSET`, so
+/// context re-initialisation preserves it across database helpers.
+pub(crate) const CONTEXT_RECURSION_DEPTH_OFFSET: u32 = 48;
 /// Output-buffer capacity in bytes, written by the wrapper before encoding;
 /// `emit_append_byte` reads it as the defensive append bound.
 pub(crate) const CONTEXT_OUTPUT_CAP_OFFSET: u32 = 52;

@@ -11,7 +11,6 @@
 //! lives in the read-only-replica gate (`online_backup_follower_read_only`);
 //! `BackupStatus` is allowed anywhere.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -24,6 +23,11 @@ use shamir_db::ShamirDb;
 use shamir_db::{OnlineBackupAdminError, OnlineBackupAdminPort};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{backup_status, cancel_backup, start_backup};
+use shamir_query_types::read::receipts::{
+    BackupProgress, BackupReceiptDto, CancelBackupReceipt, StartBackupReceipt, StatusBackupReceipt,
+    TypedReplyDto,
+};
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryRecord;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
@@ -66,8 +70,29 @@ impl OnlineBackupAdminPort for StubPort {
     async fn status(&self) -> Result<QueryValue, OnlineBackupAdminError> {
         self.record(Call::Status);
         let mut value = new_map();
-        value.insert("backup_id".to_string(), QueryValue::Str(String::new()));
+        value.insert("backup_id".to_string(), QueryValue::Str("ob-1".into()));
+        value.insert(
+            "destination".to_string(),
+            QueryValue::Str("/backups".into()),
+        );
+        value.insert(
+            "started_at_unix_ns".to_string(),
+            QueryValue::Str("123".into()),
+        );
         value.insert("running".to_string(), QueryValue::Bool(false));
+        value.insert("cancel_requested".to_string(), QueryValue::Bool(false));
+        value.insert("stage".to_string(), QueryValue::Str("Idle".into()));
+        let mut progress = new_map();
+        progress.insert("stage".to_string(), QueryValue::Str("Idle".into()));
+        progress.insert(
+            "started_at_unix_ns".to_string(),
+            QueryValue::Str("0".into()),
+        );
+        progress.insert("per_repo".to_string(), QueryValue::List(Vec::new()));
+        value.insert("progress".to_string(), QueryValue::Map(progress));
+        value.insert("excluded_repos".to_string(), QueryValue::List(Vec::new()));
+        value.insert("repos_in_snapshot".to_string(), QueryValue::Int(0));
+        value.insert("repos_created_during".to_string(), QueryValue::Int(0));
         Ok(QueryValue::Map(value))
     }
 
@@ -125,14 +150,18 @@ fn single_op_batch(
     b.build()
 }
 
-/// Pull the single direct record out of a successful single-alias response.
-fn first_record(resp: DbResponse, alias: &str) -> QueryValue {
+/// Pull the single typed reply record out of a successful single-alias
+/// response.
+fn typed_reply(resp: DbResponse) -> TypedReplyDto {
     match resp {
         DbResponse::Batch { mut response } => {
-            let mut result = response.results.shift_remove(alias).expect("alias present");
+            let mut result = response
+                .results
+                .shift_remove(&OpSlot(0))
+                .expect("alias present");
             match result.records.pop() {
-                Some(QueryRecord::Direct(value)) => value,
-                other => panic!("expected one direct record, got: {other:?}"),
+                Some(QueryRecord::TypedReply(reply)) => *reply,
+                other => panic!("expected one typed reply record, got: {other:?}"),
             }
         }
         other => panic!("expected success, got: {other:?}"),
@@ -143,10 +172,7 @@ fn first_record(resp: DbResponse, alias: &str) -> QueryValue {
 async fn start_backup_round_trips_to_registry_boundary() {
     let (handler, stub) = build_handler().await;
     let conn = ConnectionServices::without_push(0);
-    let batch = single_op_batch(
-        "start",
-        start_backup(Path::new("D:/backup-root").display().to_string()),
-    );
+    let batch = single_op_batch("start", start_backup("backup-root".to_string()));
 
     let resp = handler
         .execute(
@@ -158,21 +184,17 @@ async fn start_backup_round_trips_to_registry_boundary() {
         )
         .await;
 
-    let value = first_record(resp, "start");
+    let reply = typed_reply(resp);
     assert_eq!(
         stub.calls.lock().expect("stub lock").as_slice(),
-        [Call::Start("D:/backup-root".to_string())]
-    );
-    let QueryValue::Map(map) = value else {
-        panic!("start must return a map record");
-    };
-    assert_eq!(
-        map.get("backup_id"),
-        Some(&QueryValue::Str("ob-1".to_string()))
+        [Call::Start("backup-root".to_string())]
     );
     assert_eq!(
-        map.get("destination"),
-        Some(&QueryValue::Str("D:/backup-root".to_string()))
+        reply,
+        TypedReplyDto::BackupReceipt(BackupReceiptDto::Start(StartBackupReceipt {
+            backup_id: "ob-1".into(),
+            destination: "backup-root".into()
+        }))
     );
 }
 
@@ -192,16 +214,35 @@ async fn backup_status_round_trips_to_registry_boundary() {
         )
         .await;
 
-    let value = first_record(resp, "status");
+    let reply = typed_reply(resp);
     assert_eq!(
         stub.calls.lock().expect("stub lock").as_slice(),
         [Call::Status]
     );
-    let QueryValue::Map(map) = value else {
-        panic!("status must return a map record");
-    };
-    assert!(map.contains_key("backup_id"));
-    assert_eq!(map.get("running"), Some(&QueryValue::Bool(false)));
+    assert_eq!(
+        reply,
+        TypedReplyDto::BackupReceipt(BackupReceiptDto::Status(Box::new(StatusBackupReceipt {
+            backup_id: "ob-1".into(),
+            destination: "/backups".into(),
+            dest_dir: None,
+            started_at_unix_ns: "123".into(),
+            running: false,
+            cancel_requested: false,
+            stage: "Idle".into(),
+            progress: BackupProgress {
+                stage: "Idle".into(),
+                failed_stage: None,
+                started_at_unix_ns: "0".into(),
+                per_repo: Vec::new(),
+                last_error: None
+            },
+            excluded_repos: Vec::new(),
+            repos_in_snapshot: 0,
+            repos_created_during: 0,
+            last_error: None,
+            schedule: None
+        })))
+    );
 }
 
 #[tokio::test]
@@ -220,15 +261,17 @@ async fn cancel_backup_round_trips_to_registry_boundary() {
         )
         .await;
 
-    let value = first_record(resp, "cancel");
+    let reply = typed_reply(resp);
     assert_eq!(
         stub.calls.lock().expect("stub lock").as_slice(),
         [Call::Cancel]
     );
-    let QueryValue::Map(map) = value else {
-        panic!("cancel must return a map record");
-    };
-    assert_eq!(map.get("cancelled"), Some(&QueryValue::Bool(false)));
+    assert_eq!(
+        reply,
+        TypedReplyDto::BackupReceipt(BackupReceiptDto::Cancel(CancelBackupReceipt {
+            cancelled: false
+        }))
+    );
 }
 
 /// The superuser bridge covers all three ops: a non-superuser session is
@@ -250,7 +293,10 @@ async fn non_superuser_is_refused_before_dispatch() {
         .await;
 
     match resp {
-        DbResponse::Error { code, .. } => assert_eq!(code, "permission_denied"),
+        DbResponse::Error { fault } => {
+            let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "access_denied")
+        }
         other => panic!("non-superuser must be refused, got: {other:?}"),
     }
     assert!(stub.calls.lock().expect("stub lock").is_empty());
@@ -280,7 +326,7 @@ async fn follower_allows_status_but_refuses_start_and_cancel() {
     );
 
     for (alias, op) in [
-        ("start", start_backup("D:/backup-root")),
+        ("start", start_backup("backup-root")),
         ("cancel", cancel_backup()),
     ] {
         let resp = follower
@@ -293,11 +339,9 @@ async fn follower_allows_status_but_refuses_start_and_cancel() {
             )
             .await;
         match resp {
-            DbResponse::Error { code, message } => {
-                assert_eq!(
-                    code, "online_backup_follower_read_only",
-                    "message: {message}"
-                );
+            DbResponse::Error { fault } => {
+                let (code, message) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "invalid_request", "message: {message}");
             }
             other => panic!("follower must refuse {alias}, got: {other:?}"),
         }

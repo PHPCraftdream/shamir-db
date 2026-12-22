@@ -6,6 +6,7 @@
 
 import type { WsFramer } from '../framing.js';
 import type { ChannelBinding } from './binding.js';
+import type { DictionaryCache } from '../../support/dictionary/dictionary-cache.js';
 
 /** Plain data produced by a successful session open/resume; the ShamirClient constructor consumes it. */
 export interface SessionOpened {
@@ -24,4 +25,11 @@ export interface SessionOpened {
    * and pass it back as `trustedPin` on later connections.
    */
   trustedPin: Uint8Array;
+  /**
+   * FK1-D §4: the dictionary cache filled from the `auth_ok.dictionaries`
+   * tail at THIS authorization (wholesale replace on a fresh auth). A
+   * resumed session carries an EMPTY cache — resume never redelivers
+   * dictionaries; the §B.7 fenced-refresh path is a later lane.
+   */
+  dictionaries: DictionaryCache;
 }

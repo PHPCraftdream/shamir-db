@@ -24,7 +24,10 @@
  */
 
 import { WireStrictError } from '../../../../primitives/errors.js';
+import { BridgeUnsupportedError } from './lower-schema.js';
+import { baseAlias } from './lower-batch.js';
 import { isPlainRecord, type BridgeContext, type LowerFn, type TypeLowerer } from './lower-schema.js';
+import { lowerFieldTargetValue } from '../field-path.js';
 
 /** The `$`-sentinel keys of an untagged `FilterValue` object. */
 const SENTINELS = ['$ref', '$query', '$fn', '$expr', '$cond', '$param'] as const;
@@ -33,15 +36,6 @@ type Sentinel = (typeof SENTINELS)[number];
 
 function shapeError(message: string): never {
   throw new WireStrictError('invalid-shape', `FilterValue: ${message}`);
-}
-
-/** The `FieldPath` wire form: a path array, a bare string accepted. */
-function fieldPath(raw: unknown, label: string): string[] {
-  if (typeof raw === 'string') return [raw];
-  if (!Array.isArray(raw) || raw.some((item) => typeof item !== 'string')) {
-    shapeError(`${label} requires a field path array of strings`);
-  }
-  return raw as string[];
 }
 
 /** One untagged `FilterValue`: the scalar/array or a single sentinel object. */
@@ -73,16 +67,30 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
   const body = raw[sentinel];
   switch (sentinel) {
     case '$ref':
-      return { variant: 'FieldRef', path: fieldPath(body, '$ref') };
+      return { variant: 'FieldRef', path: lowerFieldTargetValue(body, ctx, 'FilterValue.$ref', 'named') };
     case '$query': {
       if (typeof body !== 'string') shapeError('$query requires the alias string');
+      const alias = baseAlias(body);
       const path = raw['path'];
       if (path !== undefined && typeof path !== 'string') shapeError('$query path must be a string');
-      return { variant: 'QueryRef', alias: body, path: path ?? null };
+      // The wire QueryRef carries the NUMERIC OpSlot (`RefStep {0: op u64}`):
+      // outside a batch request (no alias assignment) the bare string alias
+      // cannot become a slot and is refused, never guessed.
+      const slot = ctx.aliasSlots?.get(alias);
+      if (slot === undefined) shapeError(`$query references the unknown alias "${alias}"`);
+      if (path !== undefined) {
+        throw new BridgeUnsupportedError('$query path needs a field-id resolver: the wire NavStep field member is a numeric field id');
+      }
+      return { variant: 'QueryRef', op: Number(slot), steps: [] };
     }
-    case '$param':
+    case '$param': {
       if (typeof body !== 'string') shapeError('$param requires the parameter name');
-      return { variant: 'Param', name: body };
+      // The wire Param carries the NUMERIC BindingSlot (TMap<BindingSlot,
+      // FilterValue>): an unbound `$param` name is refused, never guessed.
+      const slot = ctx.bindingSlots?.get(baseAlias(body));
+      if (slot === undefined) shapeError(`$param references the unbound binding "${body}"`);
+      return { variant: 'Param', slot: Number(slot) };
+    }
     case '$fn': {
       if (typeof body === 'string') return { variant: 'FnCall', call: body };
       if (!isPlainRecord(body)) shapeError('$fn requires the function name or a {name,args} object');
@@ -196,7 +204,7 @@ export const FILTER_VARIANTS: readonly string[] = Object.freeze(Object.keys(FILT
 function lowerMember(kind: MemberKind, raw: unknown, ctx: BridgeContext, lower: LowerFn): unknown {
   switch (kind) {
     case 'field':
-      return fieldPath(raw, 'Filter.field');
+      return lowerFieldTargetValue(raw, ctx, 'Filter.field', 'filter');
     case 'value':
     case 'from':
     case 'to':

@@ -180,13 +180,13 @@ describe('ShamirClient rid-demux (unit)', () => {
     await Promise.resolve();
 
     // Deliver rid=2 with payload A and rid=1 with payload B.
-    socket.pushFrame(serverSuccessFrame(2, { kind: 'api_token_revoked' }));
+    socket.pushFrame(serverSuccessFrame(2, { kind: 'shape_stats_reset' }));
     socket.pushFrame(serverSuccessFrame(1, { kind: 'change_password_ok' }));
 
     const [r1, r2] = await Promise.all([p1, p2]);
     // r1 came from rid=1 → payload B (sent last but destined for p1)
     expect((r1 as { kind: string }).kind).toBe('change_password_ok');
-    expect((r2 as { kind: string }).kind).toBe('api_token_revoked');
+    expect((r2 as { kind: string }).kind).toBe('shape_stats_reset');
   });
 
   /**
@@ -294,7 +294,7 @@ describe('ShamirClient rid-demux (unit)', () => {
    * DB-layer error (`kind: "error"` in the inner DbResponse) rejects only
    * the matching request with the db error message.
    */
-  it('db-layer error in inner DbResponse rejects the request with db error message', async () => {
+  it('db-layer error in inner DbResponse rejects only that request with a typed db error', async () => {
     const socket = new FakeSocket();
     const client = buildTestClient(socket);
 
@@ -302,14 +302,14 @@ describe('ShamirClient rid-demux (unit)', () => {
 
     await Promise.resolve();
 
+    // Numeric WireFault (FK1 §15): a real code, message-less on the wire.
     socket.pushFrame(
       serverSuccessFrame(1, {
         kind: 'error',
-        code: 'NotFound',
-        message: 'table does not exist',
+        code: 'unknown_field_id',
       }),
     );
 
-    await expect(p1).rejects.toThrow('db error [NotFound]: table does not exist');
+    await expect(p1).rejects.toThrow('db error [unknown_field_id]: Unknown field id');
   });
 });

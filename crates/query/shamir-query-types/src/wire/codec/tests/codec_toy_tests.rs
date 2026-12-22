@@ -567,8 +567,15 @@ fn recursive_enum_rejects_invalid_wire_shapes_and_ids() {
             0x81, 0x02, 0x84, 0x00, 0x81, 0x00, 0xc0, 0x01, 0x91, 0x81, 0x63, 0xc0, 0x02, 0x00,
             0x04, 0x00,
         ],
-        unknown_recursive,
-    ); // Unknown id nested in Pair.children.
+        |error| {
+            matches!(
+                error,
+                StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(ref message))
+                    if message.starts_with("PairPayload member 1 (children) at [")
+                        && message.ends_with("]: unknown Recursive variant")
+            )
+        },
+    ); // Unknown id nested in Pair.children, with the member/path context chain.
     assert_eq!(
         wire_decode::<Recursive>(&[0x81, 0x00, 0xc0]).unwrap(),
         Recursive::Stop
@@ -599,7 +606,7 @@ fn recursive_enum_rejects_invalid_wire_shapes_and_ids() {
         |error| {
             exact_error(
                 error,
-                "invalid value: integer `5`, expected field index 0 <= i < 5",
+                "PairPayload member 5 at [0, 5]: invalid value: integer `5`, expected field index 0 <= i < 5",
             )
         },
     );
@@ -609,7 +616,7 @@ fn recursive_enum_rejects_invalid_wire_shapes_and_ids() {
     assert_decode_error::<Recursive>(&unknown_numeric, |error| {
         exact_error(
             error,
-            "invalid value: integer `5`, expected field index 0 <= i < 5",
+            "PairPayload member 5 at [5]: invalid value: integer `5`, expected field index 0 <= i < 5",
         )
     });
     let named_unknown =
@@ -664,13 +671,16 @@ fn adjacent_enum_rejects_invalid_wire_shapes_and_ids() {
         type_mismatch(error, rmp::Marker::FixStr(1))
     });
     assert_decode_error::<Adjacent>(&[0x81, 0x02, 0x80], |error| {
-        exact_error(error, "missing field `text`")
+        exact_error(
+            error,
+            "AdjacentNamedPayload member 0 (text) at [0]: missing field `text`",
+        )
     });
     assert_decode_error::<Adjacent>(&[0x81, 0x02, 0x81, 0xa1, b'x', 0x00], invalid_id);
     assert_decode_error::<Adjacent>(&[0x81, 0x02, 0x81, 0x01, 0xc0], |error| {
         exact_error(
             error,
-            "invalid value: integer `1`, expected field index 0 <= i < 1",
+            "AdjacentNamedPayload member 1 at [1]: invalid value: integer `1`, expected field index 0 <= i < 1",
         )
     });
     let unknown_named_field = [
@@ -784,11 +794,17 @@ fn nested_option_struct_matches_derived_twin_and_exact_bytes() {
         )
     });
     assert_decode_error::<NestedOption>(&[0x82, 0x00, 0xc0, 0x00, 0xc0], |error| {
-        exact_error(error, "duplicate field `values`")
+        exact_error(
+            error,
+            "NestedOption member 0 (values) at [0]: duplicate field `values`",
+        )
     });
     assert_decode_error::<NestedOption>(&[0x81, 0xd0, 0x00, 0xc0], invalid_id);
     assert_decode_error::<NestedOption>(&[0x81, 0x00, 0x07], |error| {
-        exact_error(error, "invalid type: integer `7`, expected a sequence")
+        exact_error(
+            error,
+            "NestedOption member 0 (values) at [0]: invalid type: integer `7`, expected a sequence",
+        )
     });
     assert_decode_error::<NestedOption>(&[0x81, 0xa1, b'x', 0xc0], invalid_id);
 }

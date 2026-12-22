@@ -3,8 +3,8 @@
 //! construction recount that sits next to each literal in `common.rs`.
 
 use crate::common::{
-    named_error_invalid_request, token_ws_error_body, INVALID_NUMERIC, NAMED_PING, NAMED_PONG,
-    NUM_PING, NUM_PONG, UNCLASSIFIABLE,
+    named_error_invalid_request, INVALID_NUMERIC, NAMED_PING, NAMED_PONG, NUM_PING, NUM_PONG,
+    UNCLASSIFIABLE,
 };
 
 #[test]
@@ -19,5 +19,4 @@ fn hand_built_literals_have_the_documented_lengths() {
     assert_eq!(INVALID_NUMERIC.len(), 3);
     assert_eq!(UNCLASSIFIABLE.len(), 1);
     assert_eq!(named_error_invalid_request().len(), 57);
-    assert_eq!(token_ws_error_body(0, "invalid_request").len(), 28);
 }

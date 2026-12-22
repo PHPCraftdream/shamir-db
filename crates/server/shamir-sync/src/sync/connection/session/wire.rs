@@ -74,6 +74,10 @@ pub struct AuthOk {
     /// Ask the client to upgrade stored KDF parameters when necessary.
     #[serde(default)]
     pub kdf_upgrade_required: Option<bool>,
+    /// Per-repo dictionary snapshots at authorization (delivery §1).
+    /// Always present on the wire (positional msgpack).
+    #[serde(default)]
+    pub dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
 }
 
 impl Serialize for AuthOk {
@@ -81,8 +85,9 @@ impl Serialize for AuthOk {
     where
         S: Serializer,
     {
-        let has_hints = self.rotation_in_progress.is_some() || self.kdf_upgrade_required.is_some();
-        let mut state = serializer.serialize_struct("AuthOk", if has_hints { 10 } else { 8 })?;
+        // Positional msgpack: every member is always present (nil / empty
+        // when unused) so the client reads one fixed 11-slot layout.
+        let mut state = serializer.serialize_struct("AuthOk", 11)?;
         state.serialize_field(
             "server_signature",
             serde_bytes::Bytes::new(&self.server_signature),
@@ -100,10 +105,9 @@ impl Serialize for AuthOk {
         )?;
         state.serialize_field("resumption_expires_at_ns", &self.resumption_expires_at_ns)?;
         state.serialize_field("server_query_version", &self.server_query_version)?;
-        if has_hints {
-            state.serialize_field("rotation_in_progress", &self.rotation_in_progress)?;
-            state.serialize_field("kdf_upgrade_required", &self.kdf_upgrade_required)?;
-        }
+        state.serialize_field("rotation_in_progress", &self.rotation_in_progress)?;
+        state.serialize_field("kdf_upgrade_required", &self.kdf_upgrade_required)?;
+        state.serialize_field("dictionaries", &self.dictionaries)?;
         state.end()
     }
 }

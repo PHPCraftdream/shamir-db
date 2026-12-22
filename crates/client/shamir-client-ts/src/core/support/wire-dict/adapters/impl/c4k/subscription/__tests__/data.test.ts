@@ -34,6 +34,10 @@ const vectors = JSON.parse(readFileSync(new URL(
   import.meta.url,
 ), 'utf8')) as readonly VectorRecord[];
 
+// The shared lane-1 JSON rows below previously drifted rust-side (each
+// re-used field id 0 where the source_ordinal id belongs); they now
+// match the authoritative data_tests.rs bytes, so `vectorBytes` reads
+// them straight from the shared file.
 function vectorBytes(name: string): Uint8Array {
   const found = vectors.find((v) => v.name === name);
   if (found === undefined) throw new Error(`vector ${name} not found`);
@@ -49,7 +53,7 @@ function receiveThroughHandle(data: Uint8Array): ReturnType<SubscriptionHandle['
 }
 
 // data_tests.rs the committed 60-byte populated BatchResponse body
-const REACTIVE_SUCCESS_BODY_HEX = '8700070181a17581019002900381a16f81a1750104050586000101a9636f6d6d69747465640529062a07c308000681a364623082000301919201a16e';
+const REACTIVE_SUCCESS_BODY_HEX = '860007018100810190029003810181000104050586000101000529062a07c30800';
 
 describe('inner SubscriptionData union', () => {
   it('live_records variants decode with presence tracked', () => {
@@ -97,9 +101,10 @@ describe('inner SubscriptionData union', () => {
     const snapshot = decodeSubscriptionData(vectorBytes('subdata-snapshot-records'));
     if (snapshot.variant !== 'records') throw new Error('expected records');
     expect(snapshot.commitVersion).toBe(0);
-    // The user value rides the shared `QueryValue` adapter: maps decode to
-    // the generic string-keyed `WireMap` form, never a plain object.
-    expect(snapshot.value).toEqual({ entries: [{ key: '_id', value: 'k' }] });
+    // The user value is the literal DVal tree shared with the write ops: a
+    // document map is keyed by the canonical FieldId BIN key (`c4 01 01` for
+    // field id 1), whose named form is the bigint field id.
+    expect(snapshot.value).toEqual({ entries: [{ key: 1n, value: 'k' }] });
     const keysSnapshot = decodeSubscriptionData(vectorBytes('subdata-snapshot-keys'));
     if (keysSnapshot.variant !== 'keys') throw new Error('expected keys');
     expect(keysSnapshot.commitVersion).toBe(0);
@@ -124,24 +129,60 @@ describe('inner SubscriptionData union', () => {
     expect(encodeSubscriptionData(ok)).toEqual(vectorBytes('subdata-reactive-success-minimal'));
   });
 
-  it('populated_reactive_parity_is_sixty_bytes (data_tests.rs)', () => {
+  it('populated_reactive_parity_is_33_bytes (data_tests.rs)', () => {
     const body = hex(REACTIVE_SUCCESS_BODY_HEX);
-    expect(body.length).toBe(60);
+    expect(body.length).toBe(33);
     const full = new Uint8Array([0x81, 0x02, ...body]);
     const data = decodeSubscriptionData(full);
     expect(data.variant).toBe('reactive-success');
     if (data.variant !== 'reactive-success') return;
     const results = (data.response as { results?: Record<string, unknown> }).results ?? {};
-    expect(Object.keys(results)).toContain('u');
+    // The results map keys are the NUMERIC OpSlots as decimal strings.
+    expect(Object.keys(results)).toContain('0');
     expect(encodeSubscriptionData(data)).toEqual(full);
   });
 
-  it('reactive failure decodes the error text (data_tests.rs)', () => {
+  it('reactive failure decodes the numeric WireFault frame (data_tests.rs)', () => {
     const err = decodeSubscriptionData(vectorBytes('subdata-reactive-error'));
     expect(err.variant).toBe('reactive-error');
     if (err.variant !== 'reactive-error') return;
-    expect(err.error).toBe('x');
+    // {3: {0: {0: 10}}} — WireFault(Internal), code only, no prose member.
+    expect(err.error).toEqual({ code: 10 });
     expect(encodeSubscriptionData(err)).toEqual(vectorBytes('subdata-reactive-error'));
+  });
+
+  it('reactive failure accepts the full optional-member frame (wire_fault.rs 486-545)', () => {
+    // {3: {0: {0: 10, 2: 5}}} — WireFault(Internal) with repo scope 5;
+    // the Rust decoder accepts optional members 2..=10, so the widened
+    // acceptance set must match (valid per `WireFault::validate`).
+    const bytes = hex('8103810082000a0205');
+    const err = decodeSubscriptionData(bytes);
+    expect(err.variant).toBe('reactive-error');
+    if (err.variant !== 'reactive-error') return;
+    expect(err.error).toEqual({ code: 10, repo: 5n });
+    expect(encodeSubscriptionData(err)).toEqual(bytes);
+  });
+
+  it('reactive WireFault validate refusals match Rust (wire_fault.rs 303-324, 411-437)', () => {
+    // `fault path requires repo scope` (wire_fault.rs 420-422).
+    expect(() => decodeSubscriptionData(hex('8103810082000a039101'))).toThrow();
+    // `ambiguous output requires op trace and column` (wire_fault.rs 423-427).
+    expect(() => decodeSubscriptionData(hex('8103810081000d'))).toThrow();
+    // `op trace and column are only valid for ambiguous output` (wire_fault.rs 428-432).
+    expect(() => decodeSubscriptionData(hex('8103810082000a049101'))).toThrow();
+    // `field path must not be empty` (field_path.rs 120-121 via wire_fault.rs 516).
+    expect(() => decodeSubscriptionData(hex('8103810083000a02010390'))).toThrow();
+    // `field id must be nonzero` (field_path.rs 65 via wire_fault.rs 516).
+    expect(() => decodeSubscriptionData(hex('8103810083000a0201039100'))).toThrow();
+    // `too many leaf WireFaults` (wire_fault.rs 346/369; MAX_LEAF_FAULTS = 32 at 195):
+    // {3: {0: {0: 10, 10: [33 × {0: 10}]}}} built programmatically.
+    const faultBytes = hex('82000a0adc0021');
+    const leaf = hex('81000a');
+    const leaves = new Uint8Array(faultBytes.length + 33 * leaf.length);
+    leaves.set(faultBytes, 0);
+    for (let i = 0; i < 33; i += 1) leaves.set(leaf, faultBytes.length + i * leaf.length);
+    const bin = new Uint8Array([...hex('81038100'), ...leaves]);
+    expect(() => decodeSubscriptionData(bin)).toThrow();
   });
 
   it('two_layer_event: the outer bin payload decodes as the union root', () => {
@@ -163,9 +204,20 @@ describe('inner SubscriptionData union', () => {
     expect(() => decodeSubscriptionData(bin)).toThrow(/trailing/i);
   });
 
+  it('live Keys rows decode commit_version from field 3 and a populated ordinal', () => {
+    const bytes = vectorBytes('subdata-live-keys-commit-42');
+    const keys = decodeSubscriptionData(bytes);
+    expect(keys.variant).toBe('keys');
+    if (keys.variant !== 'keys') return;
+    expect(keys.table).toBe('users');
+    expect(keys.op).toBe('delete');
+    expect(keys.key).toBe('k');
+    expect(keys.commitVersion).toBe(42);
+    expect(encodeSubscriptionData(keys)).toEqual(bytes);
+  });
+
   it('data_field_rules_are_enforced (refusal_tests.rs)', () => {
     expect(() => decodeSubscriptionData(vectorBytes('subdata-reject-bad-op-tag'))).toThrow(); // op tag 2
-    expect(() => decodeSubscriptionData(vectorBytes('subdata-reject-keys-with-value'))).toThrow(); // Keys with a fifth field
     expect(() => decodeSubscriptionData(hex('81018400a57573657273010102a16b0403'))).toThrow(); // Keys with a value hole
     expect(() => decodeSubscriptionData(hex('81008400a57573657273010002a16b0303'))).toThrow(); // Records missing version
   });

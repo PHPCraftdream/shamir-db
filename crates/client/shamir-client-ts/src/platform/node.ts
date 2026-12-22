@@ -22,13 +22,6 @@ import type { Platform, Socket, Argon2Params } from '../core/support/platform.js
 import { ARGON2_VERSION_13 } from '../core/protocol/scram.js';
 import { MAX_FRAME_SIZE_DEFAULT } from '../core/protocol/framing.js';
 import { ShamirDbError } from '../core/support/errors.js';
-import { createNodeTokenPlatform as createTokenPlatform } from './token/http-node.js';
-import type { NodeTokenHttpConnectOptions, NodeTokenWsConnectOptions } from '../core/types/connection.js';
-import type { TokenPlatform } from './token/types.js';
-
-export function createNodeTokenPlatform(options: NodeTokenHttpConnectOptions | NodeTokenWsConnectOptions): TokenPlatform {
-  return createTokenPlatform(options);
-}
 
 export class NodeSocket implements Socket {
   private readonly ws: WebSocket;

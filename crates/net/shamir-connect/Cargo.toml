@@ -16,7 +16,7 @@ doctest = false
 [features]
 default = ["client", "server"]
 client = []
-server = ["dashmap", "parking_lot", "rustc-hash", "arc-swap"]
+server = ["dashmap", "parking_lot", "rustc-hash", "arc-swap", "scc", "shamir-collections"]
 durable-fjall = ["server", "fjall"]
 
 [dependencies]
@@ -64,6 +64,9 @@ smallvec = "1.11"
 # enforced upstream (rate limiter, auth). fxhash is unmaintained
 # (RUSTSEC-2025-0057); rustc-hash is the actively maintained continuation.
 rustc-hash = { version = "2.1", optional = true }
+# Concurrent session-index containers for the key-based login lane.
+scc = { version = "3.8", optional = true }
+shamir-collections = { path = "../../foundation/shamir-collections", optional = true }
 # Durable counter store (optional: durable-fjall feature)
 fjall = { version = "3.0.1", optional = true }
 

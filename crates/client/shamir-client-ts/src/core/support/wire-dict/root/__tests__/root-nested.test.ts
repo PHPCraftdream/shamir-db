@@ -54,15 +54,9 @@ const NEW_ACCEPT_NAMES = [
   'dbrequest-fetch-next',
   'dbrequest-fetch-next-none',
   'dbrequest-cancel-cursor',
-  'dbrequest-create-api-token',
-  'dbrequest-create-api-token-none',
   'dbrequest-change-password-verify',
   'dbresponse-cancel-outcome',
   'dbresponse-cursor-closed',
-  'dbresponse-api-tokens-listed',
-  'dbresponse-api-tokens-listed-empty',
-  'dbresponse-api-token-created',
-  'dbresponse-api-token-created-some',
   'dbresponse-shape-stats-page',
 ] as const;
 
@@ -88,14 +82,6 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   'dbrequest-fetch-next': { cursor_id: 5, page_size: 7 },
   'dbrequest-fetch-next-none': { cursor_id: 5, page_size: null },
   'dbrequest-cancel-cursor': { cursor_id: 5 },
-  'dbrequest-create-api-token': {
-    label: 'ci', ttl_secs: 60, mode: 'read_only', channels: 'both',
-    databases: ['db0'], for_user: 'bob', hmac: 'f00d',
-  },
-  'dbrequest-create-api-token-none': {
-    label: 'ci', ttl_secs: null, mode: null, channels: null,
-    databases: null, for_user: null, hmac: null,
-  },
   'dbrequest-change-password-verify': {
     client_proof_old: new Uint8Array([2]),
     new_salt: new Uint8Array([3]),
@@ -104,23 +90,6 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   },
   'dbresponse-cancel-outcome': { outcome: 'not_cancellable' },
   'dbresponse-cursor-closed': { cursor_id: 5 },
-  'dbresponse-api-tokens-listed': {
-    tokens: [
-      {
-        id: 'tok', label: 'ci', owner: 'bob', mode: 'read_only', channels: 'rest',
-        databases: null, created_at_ns: 1, expires_at_ns: 2, revoked_at_ns: null,
-      },
-    ],
-  },
-  'dbresponse-api-tokens-listed-empty': { tokens: [] },
-  'dbresponse-api-token-created': {
-    id: 'dG9r', token: 's3cret', label: 'ci', owner: 'bob', mode: 'read_only',
-    channels: 'rest', databases: null, created_at_ns: 1, expires_at_ns: 2,
-  },
-  'dbresponse-api-token-created-some': {
-    id: 'dG9r', token: 's3cret', label: 'ci', owner: 'bob', mode: 'read_only',
-    channels: 'rest', databases: ['db0'], created_at_ns: 1, expires_at_ns: 2,
-  },
   'dbresponse-shape-stats-page': {
     page: {
       rows: [],
@@ -183,7 +152,9 @@ describe('round C3 nested slice: shared root accept vectors', () => {
       }
     }
     expect(failures, `${NEW_ACCEPT_NAMES.length} new vectors`).toEqual([]);
-    expect(NEW_ACCEPT_NAMES.length).toBe(17);
+    // The six retired api-token vectors are now JSON rejects (tombstoned slots
+    // in the frozen manifest), so 17 → 11.
+    expect(NEW_ACCEPT_NAMES.length).toBe(11);
   });
 
   it('the new reject vectors fail with the Rust decode class', () => {
@@ -287,7 +258,10 @@ describe('round C3 nested slice: transparent newtypes and struct recursion', () 
     const trueRound = new StrictReader(trueBytes);
     expect(readSliceValue(trueRound, 'CreateDbOp', 4)).toEqual(trueForm);
     // FkAction::is_no_action: 'no_action' omitted, 'cascade' written.
-    const noAction: Record<string, unknown> = { ref_table: 'users', ref_field: 'id', on_delete: 'no_action', on_update: 'no_action' };
+    // Rust `ForeignKeyDto.ref_field: IdPath` (admin/types/db/schema_ops.rs 337,
+    // serialize check 382-384, deserialize check 424-426): the numeric one-
+    // segment field-id path, never a string.
+    const noAction: Record<string, unknown> = { ref_table: 'users', ref_field: [1], on_delete: 'no_action', on_update: 'no_action' };
     const cascade: Record<string, unknown> = { ...noAction, on_update: 'cascade' };
     const noActionBytes = (() => {
       const writer = new WireWriter();
@@ -338,24 +312,27 @@ describe('round C3 nested slice: transparent newtypes and struct recursion', () 
   });
 
   it('get_record decodes and encodes the Rust GetRecord oracle frame exactly', () => {
-    // Hand-derived from `converted/roots_side/request_tests.rs` lines
-    // 315-322 (GetRecord { db: "db0", repo: "main", table: "users",
-    // key: RecordId([7u8; 16]) }): 81 16 (root map {22:}) | 84 (the FOUR-
-    // member payload map) | 00 a3 "db0" | 01 a4 "main"
-    // | 02 a5 "users" | 03 c4 10 (07 x16). Recount #1: 2 + 1 + 5 + 6 + 7 +
-    // 19 = 40 bytes. Recount #2: 80 hex chars, even.
+    // Numeric round: the Rust golden GET_RECORD_DESIGN_NUMERIC
+    // (fixtures.rs ~line 505, 66 bytes) carries the FIVE-member payload of
+    // db_message.rs `GetRecord`: 81 16 (root map {22:}) | 85 (the FIVE-
+    // member payload map) | 00 a3 "db0" | 01 a4 "main" | 02 a5 "users"
+    // | 03 c4 10 (07 x16) | 04 91 92 a4 "main" c4 10 (00..0f) — the
+    // mandatory scope fence `scopes: [["main", Inc 00..0f]]`.
     const key = new Uint8Array(16).fill(0x07);
+    const incarnation = new Uint8Array([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f]);
     const hex =
-      '81168400a364623001a46d61696e02a5757365727303c410' + '07'.repeat(16);
-    expect(hex.length).toBe(80);
+      '81168500a364623001a46d61696e02a5757365727303c410' + '07'.repeat(16)
+      + '049192a46d61696ec410000102030405060708090a0b0c0d0e0f';
+    expect(hex.length).toBe(132);
     const decoded = decodeDbRequest(bytesOfHex(hex));
     expect(decoded['op']).toBe('get_record');
     expect(decoded['db']).toBe('db0');
     expect(decoded['repo']).toBe('main');
     expect(decoded['table']).toBe('users');
     expect(decoded['key']).toEqual(key);
+    expect(decoded['scopes']).toEqual([{ repo: 'main', incarnation }]);
     expect(
-      hexOf(encodeDbRequest({ op: 'get_record', db: 'db0', repo: 'main', table: 'users', key })),
+      hexOf(encodeDbRequest({ op: 'get_record', db: 'db0', repo: 'main', table: 'users', key, scopes: [{ repo: 'main', incarnation }] })),
     ).toBe(hex);
   });
 
@@ -385,10 +362,12 @@ describe('round C3 nested slice: transparent newtypes and struct recursion', () 
     // TransactionInfo::committed(1, 41, 42, true) } (response_tests.rs lines
     // 283-289) — root map {17: payload}; PAYLOAD map {0: <TransactionInfo>};
     // the TransactionInfo map 6 {0: 1,
-    // 1: "committed", 5: 41, 6: 42, 7: true, 8: Visible = bare id 00}.
+    // 1: committed (the numeric TransactionStatus outcome 0 = committed,
+    // per the transaction_info.rs struct field doc), 5: 41, 6: 42, 7: true,
+    // 8: Visible = bare id 00}.
     // `materialized` (id 7) is ALWAYS serialized even when true; the
     // `None` optional ids 2-4 are omitted, the Some ids 5, 6, 8 present.
-    const hex = '8111810086000101a9636f6d6d69747465640529062a07c30800';
+    const hex = '8111810086000101000529062a07c30800';
     const decoded = decodeDbResponse(bytesOfHex(hex));
     expect(decoded).toEqual({
       kind: 'tx_committed',
@@ -428,41 +407,48 @@ describe('round C3 nested slice: transparent newtypes and struct recursion', () 
 
 describe('round C4c-2: the new adapter-riding root vectors', () => {
   it('the dbrequest-get-record vector keeps the oracle bytes and round trips through the root codec', () => {
-    // Hand-derived from `converted/roots_side/request_tests.rs` lines
-    // 315-322 (GetRecord { db: "db0", repo: "main", table: "users",
-    // key: RecordId([7u8; 16]) }): 81 16 (root map {22:}), 84 (the
-    // FOUR-member payload map), 00 a3 "db0", 01 a4 "main", 02 a5 "users",
-    // 03 c4 10 + 07 x16. Recount #1: 2 + 1 + 5 + 6 + 7 + 19 = 40 bytes.
-    // Recount #2: 80 hex digits, even.
+    // Numeric round: the Rust golden (numeric_vectors.json, `dbrequest-get-record`)
+    // carries the FIVE-member payload of db_message.rs `GetRecord`: 81 16
+    // (root map {22:}), 85 (the FIVE-member payload map), 00 a3 "db0",
+    // 01 a4 "main", 02 a5 "users", 03 c4 10 + 07 x16 (the strict bin-8
+    // `record_id_wire` key), 04 91 92 a4 "main" c4 10 + 00..0f (the
+    // mandatory scope fence `scopes: [[repo: str, incarnation: bin16]]`).
     const vector = vectors.find((candidate) => candidate.name === 'dbrequest-get-record');
     expect(vector?.type, 'dbrequest-get-record type').toBe('DbRequest');
     expect(vector?.variant, 'dbrequest-get-record variant').toBe('get_record');
-    expect(vector!.hex).toBe('81168400a364623001a46d61696e02a5757365727303c410' + '07'.repeat(16));
-    expect(vector!.hex.length).toBe(80);
+    expect(vector!.hex).toBe('81168500a364623001a46d61696e02a5757365727303c410' + '07'.repeat(16)
+      + '049192a46d61696ec410000102030405060708090a0b0c0d0e0f');
+    expect(vector!.hex.length).toBe(132);
     const key = new Uint8Array(16).fill(0x07);
+    const incarnation = new Uint8Array([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f]);
     const decoded = decodeDbRequest(bytesOfHex(vector!.hex));
     expect(decoded['op']).toBe('get_record');
     expect(decoded['db']).toBe('db0');
     expect(decoded['repo']).toBe('main');
     expect(decoded['table']).toBe('users');
     expect(decoded['key']).toEqual(key);
-    expect(hexOf(encodeDbRequest({ op: 'get_record', db: 'db0', repo: 'main', table: 'users', key })))
-      .toBe(vector!.hex);
+    expect(decoded['scopes']).toEqual([{ repo: 'main', incarnation }]);
+    expect(hexOf(encodeDbRequest({
+      op: 'get_record', db: 'db0', repo: 'main', table: 'users', key,
+      scopes: [{ repo: 'main', incarnation }],
+    }))).toBe(vector!.hex);
   });
 
   it('the dbresponse-tx-committed vector keeps the oracle bytes and round trips through the root codec', () => {
     // Hand-derived from `converted/roots_side/response_tests.rs` lines
     // 283-289 (TxCommitted { transaction: TransactionInfo::committed(1, 41,
     // 42, true) }): 81 11 (root map {17:}), 81 00 (the payload map {0:}),
-    // 86 (TransactionInfo map6), 00 01 (tx_id), 01 a9 "committed", 05 29
+    // 86 (TransactionInfo map6), 00 01 (tx_id), 01 00 (status = the numeric
+    // TransactionStatus outcome 0 = committed — transaction_info.rs struct
+    // field doc; the adapter maps it to the label 'committed'), 05 29
     // (snapshot 41), 06 2a (commit 42), 07 c3 (materialized TRUE still
-    // serialized), 08 00 (Visible bare id). Recount #1: 2 + 1 + 1 + 22 = 26
-    // bytes. Recount #2: 52 hex digits, even.
+    // serialized), 08 00 (Visible bare id). Recount #1: 2 + 1 + 1 + 13 = 17
+    // bytes. Recount #2: 34 hex digits, even.
     const vector = vectors.find((candidate) => candidate.name === 'dbresponse-tx-committed');
     expect(vector?.type, 'dbresponse-tx-committed type').toBe('DbResponse');
     expect(vector?.variant, 'dbresponse-tx-committed variant').toBe('tx_committed');
-    expect(vector!.hex).toBe('8111810086000101a9636f6d6d69747465640529062a07c30800');
-    expect(vector!.hex.length).toBe(52);
+    expect(vector!.hex).toBe('8111810086000101000529062a07c30800');
+    expect(vector!.hex.length).toBe(34);
     const decoded = decodeDbResponse(bytesOfHex(vector!.hex));
     expect(decoded['kind']).toBe('tx_committed');
     expect(decoded['transaction']).toEqual({
@@ -477,5 +463,66 @@ describe('round C4c-2: the new adapter-riding root vectors', () => {
       visibility: 'visible',
     });
     expect(hexOf(encodeDbResponse(decoded))).toBe(vector!.hex);
+  });
+});
+
+describe('numeric-fktsraw: QueryResult.value is decoded raw (task #2342 residual)', () => {
+  const DEPTH = sliceDepthBudget();
+
+  it('a raw value with integer map keys decodes as the generic wire tree and round-trips byte for byte', () => {
+    // QueryResult {records: [], value: {0: "a", 7: 1}}:
+    // 82 (map2) | 01 90 (records=[]) | 04 82 00 a1 61 07 01 (value map2, integer keys) = 10 bytes.
+    const hex = '820190048200a1610701';
+    expect(hex.length).toBe(20);
+    const decoded = readSliceValue(new StrictReader(bytesOfHex(hex)), 'QueryResult', DEPTH) as Record<string, unknown>;
+    expect(decoded['records']).toEqual([]);
+    expect(decoded['value']).toEqual({
+      entries: [
+        { key: 0, value: 'a' },
+        { key: 7, value: 1 },
+      ],
+    });
+    const writer = new WireWriter();
+    writeSliceValue(writer, 'QueryResult', decoded, DEPTH);
+    expect(hexOf(writer.finish())).toBe(hex);
+  });
+
+  it('refuses a signed-integer map-key marker in the value subtree with the decode class', () => {
+    // QueryResult {records: [], value: {<int8 7>: 1}}: key marker d0 07 is
+    // signed and refused by raw_value.rs (`in_key`); value positions keep
+    // signed integers.
+    const hex = '8201900481d00701';
+    expect(hex.length).toBe(16);
+    try {
+      readSliceValue(new StrictReader(bytesOfHex(hex)), 'QueryResult', DEPTH);
+      expect.unreachable('a signed map-key marker must be refused');
+    } catch (error) {
+      expect(error).toBeInstanceOf(WireStrictError);
+      expect((error as WireStrictError).kind).toBe('decode');
+    }
+    // {value: {7: <int8 1>}}: the signed marker is in a VALUE position,
+    // which raw_value.rs admits; it decodes to the canonical integer 1.
+    const valueSigned = '820190048107d001';
+    const decoded = readSliceValue(new StrictReader(bytesOfHex(valueSigned)), 'QueryResult', DEPTH) as Record<string, unknown>;
+    expect(decoded['value']).toEqual({ entries: [{ key: 7, value: 1 }] });
+  });
+
+  it('accepts the named-lookalike value slot raw, exactly as grant_tests.rs accepts it', () => {
+    // QueryResult {records: [], value: {"subscription_grant": true, "sources_count": 1}}
+    // (grant_tests.rs NAMED_GRANT_HEX inside the numeric result carrier): the
+    // generic reply decode preserves the named grant lookalike raw and never
+    // interprets it.
+    const valueHex = '82b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401';
+    const hex = `82019004${valueHex}`;
+    const decoded = readSliceValue(new StrictReader(bytesOfHex(hex)), 'QueryResult', DEPTH) as Record<string, unknown>;
+    expect(decoded['value']).toEqual({
+      entries: [
+        { key: 'subscription_grant', value: true },
+        { key: 'sources_count', value: 1 },
+      ],
+    });
+    const writer = new WireWriter();
+    writeSliceValue(writer, 'QueryResult', decoded, DEPTH);
+    expect(hexOf(writer.finish())).toBe(hex);
   });
 });

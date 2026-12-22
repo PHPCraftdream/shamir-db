@@ -1,8 +1,13 @@
 use std::future::{poll_fn, Future};
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
+use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_builder::{select, Query};
+use shamir_query_types::read::{FieldId, OutputSlot, QueryRecord};
+use shamir_query_types::write::DVal;
 use shamir_tx::{IsolationLevel, TxContext};
+use shamir_types::core::interner::TouchInd;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
@@ -23,7 +28,17 @@ async fn scores(table: &TableManager, query: &ReadQuery, tx: &TxContext) -> Vec<
     let mut values: Vec<_> = result
         .records
         .iter()
-        .map(|record| record.get_value_i64("score").unwrap())
+        .map(|record| match record {
+            QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+                Some(DVal::Int(v)) => *v,
+                other => panic!("score output slot must be an integer, got {other:?}"),
+            },
+            QueryRecord::Direct(value) => match value.get("score") {
+                Some(shamir_types::types::value::QueryValue::Int(v)) => *v,
+                other => panic!("score field must be an integer, got {other:?}"),
+            },
+            other => panic!("expected a row carrying the score field, got {other:?}"),
+        })
         .collect();
     // Scan order is not part of the snapshot contract.
     values.sort_unstable();
@@ -37,18 +52,35 @@ async fn observe(
     tx: &TxContext,
 ) -> (InnerValue, Vec<i64>, i64) {
     let table = repo.get_table("w0").await.unwrap();
-    let scan = Query::from("w0").select(["score"]).build();
+    let interner = table.interner().get().await.unwrap();
+    let score_id = match interner.touch_ind("score").unwrap() {
+        TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+    };
+    let mut dict = LocalFieldDictionary::new();
+    dict.touch("score", FieldId::new(score_id).unwrap())
+        .unwrap();
+    let scan = Query::from("w0")
+        .with_scope(Rc::new(dict))
+        .select(["score"])
+        .build()
+        .unwrap();
     let count = Query::from("w0")
-        .select([select::count_all("answer")])
-        .build();
+        .select([select::count_all(0)])
+        .build()
+        .unwrap();
     let point = point_table.read_one_tx(id, Some(tx)).await.unwrap();
     let rows = scores(&table, &scan, tx).await;
-    let interner = table.interner().get().await.unwrap();
     let refs = new_map();
     let context = FilterContext::new(interner, &refs);
     let count = table.read_tx(&count, &context, Some(tx)).await.unwrap();
     assert_eq!(count.records.len(), 1);
-    let count = count.records[0].get_value_i64("answer").unwrap();
+    let count = match &count.records[0] {
+        QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
+            Some(DVal::Int(v)) => *v,
+            other => panic!("count output slot must be an integer, got {other:?}"),
+        },
+        other => panic!("expected a slot-keyed Projection row, got {other:?}"),
+    };
     assert_eq!(usize::try_from(count).unwrap(), rows.len());
     (point, rows, count)
 }

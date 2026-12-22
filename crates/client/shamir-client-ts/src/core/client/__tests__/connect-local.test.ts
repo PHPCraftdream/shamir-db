@@ -298,7 +298,35 @@ describe('ShamirClient.connectLocal', () => {
 
     socket.pushFrame(challengeFrame(clientNonce));
     socket.pushFrame(
-      encode([serverSig, serverPubKey, identitySig, sessionId, expiresAtNs]),
+      encode([
+        serverSig,
+        serverPubKey,
+        identitySig,
+        sessionId,
+        expiresAtNs,
+        // The HINTED 11-member AuthOk form (protocol.ts
+        // OK_DICTIONARIES_HINTED = 10): resumption_ticket?,
+        // resumption_expires_at_ns?, server_query_version,
+        // rotation_in_progress?, kdf_upgrade_required?, dictionaries.
+        // FK1-D §4: the numeric dictionary is delivered at EVERY
+        // authorization — the fixture delivers one complete 'main' snapshot.
+        null,
+        null,
+        2,
+        null,
+        false,
+        [{
+          0: 'app_db',
+          1: 'main',
+          2: new Uint8Array([
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+            0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+          ]),
+          3: 2,
+          4: true,
+          5: [[1, 'alpha'], [2, 'beta']],
+        }],
+      ]),
     );
 
     const client = await ShamirClient.connectLocal(platform, opts);
@@ -306,6 +334,21 @@ describe('ShamirClient.connectLocal', () => {
 
     expect(client.sessionId()).toEqual(sessionId);
     expect(client.serverPubKeyPin()).toEqual(serverPubKey);
+
+    // FK1-D §4: the delivered snapshot fills the session's dictionary cache
+    // (name ↔ id both directions, exact Inc) — the numeric insert path can
+    // lower 'alpha'/'beta' and auto-attach ['main', Inc].
+    expect(client.dictionaries.incarnationOf('app_db', 'main')).toEqual(
+      new Uint8Array([
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+      ]),
+    );
+    expect(client.dictionaries.isComplete('app_db', 'main')).toBe(true);
+    const map = client.dictionaries.fieldMap('app_db', 'main');
+    expect(map?.getId('alpha')).toBe(1n);
+    expect(map?.getId('beta')).toBe(2n);
+    expect(map?.getName(2n)).toBe('beta');
 
     // The auth_init frame sent over the fake socket must carry
     // binding_mode = BINDING_MODE_NONE (0), not the WS default.

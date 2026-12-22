@@ -103,7 +103,8 @@ pub(super) async fn execute(
             let selector = parse_selector(path)?;
             let resource = mutation_resource(&selector)?;
             let result = run_tree(client, db, None).await?;
-            let qv = tree_value(single_direct_value(&result)?)?;
+            let value = single_direct_value(&result)?;
+            let qv = tree_value(&value)?;
             let group_id = group_id(qv, group)?;
             client.chgrp(db, resource, Some(group_id)).await?;
             Ok(json!({
@@ -172,7 +173,8 @@ fn valid_principal(text: &str) -> bool {
 /// `user list` result. An unknown name is `UnknownPrincipal`; a malformed
 /// result is the typed `Server` refusal.
 fn user_id(result: &QueryResult, name: &str) -> Result<u64, ShellError> {
-    let QueryValue::Map(fields) = single_direct_value(result)? else {
+    let value = single_direct_value(result)?;
+    let QueryValue::Map(fields) = &value else {
         return Err(ShellError::Server);
     };
     if fields.len() != 1 {

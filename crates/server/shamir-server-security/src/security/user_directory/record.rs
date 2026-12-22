@@ -134,6 +134,22 @@ pub(crate) struct PersistedUser {
     /// until an operator provisions credentials in a later shell command).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) disabled: bool,
+    /// Account credential epoch (`#[serde(default)]`: old records decode as
+    /// 0). Bumped on every account-wide credential/privilege change.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(crate) credential_epoch: u64,
+    /// Key-only account marker: password (SCRAM) login is disabled.
+    /// `#[serde(default)]`: old records decode as false = enabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) password_login_disabled: bool,
+    /// Restored-backup quarantine marker. `#[serde(default)]`: old records
+    /// decode as false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) credentials_quarantined: bool,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 impl PersistedUser {
@@ -156,6 +172,9 @@ impl PersistedUser {
             replicator: false,
             disabled: false,
             database,
+            credential_epoch: 0,
+            password_login_disabled: false,
+            credentials_quarantined: false,
         }
     }
 
@@ -185,6 +204,9 @@ impl PersistedUser {
             replicator: false,
             disabled: true,
             database,
+            credential_epoch: 0,
+            password_login_disabled: false,
+            credentials_quarantined: false,
         })
     }
 
@@ -256,6 +278,15 @@ pub struct UserDirectoryState {
     /// callers (`PrincipalResolver::resolve`/`list`) don't need a second
     /// `user_id()` lookup on top of an already-decoded record.
     pub user_id: [u8; 16],
+    /// Account credential epoch (0 on old records).
+    pub credential_epoch: u64,
+    /// Whether password (SCRAM) login is explicitly disabled for this
+    /// account.
+    pub password_login_disabled: bool,
+    /// Whether credentials are quarantined after a restore.
+    pub credentials_quarantined: bool,
+    /// Imported-identity disabled marker.
+    pub disabled: bool,
 }
 
 // ----------------------------------------------------------------------------

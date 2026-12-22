@@ -10,22 +10,23 @@ use crate::admin::{
 };
 use crate::auth::{CreateUserOp, DropUserOp, GrantRoleOp, RevokeRoleOp};
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
-use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
+use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use crate::hmac::{
     canonical_batch_op, canonical_db_request, compute_tag_hex, derive_session_hmac_key,
     verify_tag_hex,
 };
 use crate::wire::codec::{is_wire_mode, wire_encode};
 use crate::wire::db_message::CURRENT_QUERY_LANG_VERSION;
-use crate::wire::preflight::{decode_db_request, BodyCodec, DecodedRequest};
+use crate::wire::preflight::{decode_db_request, BodyCodec, DecodedRequest, RequestDecodeError};
 use crate::wire::DbRequest;
 
 #[derive(Deserialize)]
 struct VectorFixture {
     session_id_hex: String,
     vectors: Vec<Vector>,
+    #[serde(default)]
+    retired_vectors: Vec<Vector>,
 }
 
 #[derive(Deserialize)]
@@ -310,56 +311,14 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
         .try_into()
         .expect("32-byte session id");
     let key = derive_session_hmac_key(&session);
-    assert_eq!(fixture.vectors.len(), 35);
+    assert_eq!(fixture.vectors.len(), 31);
     let mut seen = BTreeSet::new();
     for v in &fixture.vectors {
         let tag: u16 = u16::from_str_radix(&v.op_tag, 16).expect("op tag hex");
-        assert!((1..=35).contains(&tag), "unexpected tag {}", v.op_tag);
+        assert!((1..=31).contains(&tag), "unexpected tag {}", v.op_tag);
         assert!(seen.insert(tag), "duplicate op tag {}", v.op_tag);
         let db = opt_string(&v.fields, "db").unwrap_or_default();
         let canonical = match v.op.as_str() {
-            "create_api_token" => canonical_db_request(&DbRequest::CreateApiToken {
-                label: string(&v.fields, "label"),
-                ttl_secs: opt_u64(&v.fields, "ttl_secs"),
-                mode: opt_string(&v.fields, "mode").map(|value| match value.as_str() {
-                    "read_only" => crate::wire::ApiTokenMode::ReadOnly,
-                    "read_write" => crate::wire::ApiTokenMode::ReadWrite,
-                    other => panic!("unknown token mode {other}"),
-                }),
-                channels: opt_string(&v.fields, "channels").map(|value| match value.as_str() {
-                    "rest" => crate::wire::ApiTokenChannels::Rest,
-                    "ws" => crate::wire::ApiTokenChannels::Ws,
-                    "both" => crate::wire::ApiTokenChannels::Both,
-                    other => panic!("unknown token channels {other}"),
-                }),
-                databases: v
-                    .fields
-                    .get("databases")
-                    .filter(|value| !value.is_null())
-                    .map(|_| strings(&v.fields, "databases")),
-                for_user: opt_string(&v.fields, "for_user"),
-                hmac: None,
-            })
-            .map_err(|error| format!("canonical encoding failed: {error:?}"))
-            .expect("create_api_token canonical encoding"),
-            "list_api_tokens" => canonical_db_request(&DbRequest::ListApiTokens {
-                for_user: opt_string(&v.fields, "for_user"),
-                hmac: None,
-            })
-            .map_err(|error| format!("canonical encoding failed: {error:?}"))
-            .expect("list_api_tokens canonical encoding"),
-            "revoke_api_token" => canonical_db_request(&DbRequest::RevokeApiToken {
-                id: string(&v.fields, "id"),
-                hmac: None,
-            })
-            .map_err(|error| format!("canonical encoding failed: {error:?}"))
-            .expect("revoke_api_token canonical encoding"),
-            "revoke_user_tokens" => canonical_db_request(&DbRequest::RevokeUserTokens {
-                user: opt_string(&v.fields, "user"),
-                hmac: None,
-            })
-            .map_err(|error| format!("canonical encoding failed: {error:?}"))
-            .expect("revoke_user_tokens canonical encoding"),
             "set_superuser" => canonical_db_request(&DbRequest::SetSuperuser {
                 user: string(&v.fields, "user"),
                 on: boolean(&v.fields, "on"),
@@ -416,13 +375,66 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
             v.op_tag
         );
     }
-    assert_eq!(seen, (1u16..=35).collect());
+    assert_eq!(seen, (1u16..=31).collect());
+}
+
+/// The fixture's `retired_vectors` array holds exactly the four retired token
+/// vectors, whose op tags are exactly the permanently reserved 0x0020-0x0023;
+/// none of those tags appears in the live `vectors`. Each retired vector's
+/// canonical bytes still carry its reserved tag prefix and its recorded HMAC
+/// still verifies — the fixture is a rejection fixture, not discarded bytes.
+#[test]
+fn retired_token_vectors_hold_exactly_the_reserved_tags_and_still_verify() {
+    let fixture = vector_fixture();
+    let session: [u8; 32] = hex_bytes(&fixture.session_id_hex)
+        .try_into()
+        .expect("32-byte session id");
+    let key = derive_session_hmac_key(&session);
+    let retired = &fixture.retired_vectors;
+    assert_eq!(retired.len(), 4, "exactly four retired token vectors");
+    assert_eq!(
+        retired.iter().map(|v| v.op.as_str()).collect::<Vec<_>>(),
+        [
+            "create_api_token",
+            "list_api_tokens",
+            "revoke_api_token",
+            "revoke_user_tokens"
+        ]
+    );
+    let mut tags = BTreeSet::new();
+    for v in retired {
+        let tag: u16 = u16::from_str_radix(&v.op_tag, 16).expect("op tag hex");
+        assert!((0x0020..=0x0023).contains(&tag), "retired tag {}", v.op_tag);
+        assert!(tags.insert(tag), "duplicate retired tag {}", v.op_tag);
+        assert!(
+            !fixture.vectors.iter().any(|live| live.op_tag == v.op_tag),
+            "reserved tag {} must not appear in the live vectors",
+            v.op_tag
+        );
+        let canonical = hex_bytes(&v.canonical_hex);
+        let prefix_and_tag = format!(
+            "7368616d69722d646220686d61632063616e6f6e6963616c20763200{:04x}",
+            tag
+        );
+        assert!(
+            canonical.starts_with(&hex_bytes(&prefix_and_tag)),
+            "{} canonical bytes must carry the reserved tag prefix",
+            v.op_tag
+        );
+        assert!(
+            verify_tag_hex(&key, &canonical, &v.tag_hex),
+            "{} retired vector HMAC must still verify",
+            v.op_tag
+        );
+    }
+    assert_eq!(tags, (0x0020u16..=0x0023).collect());
 }
 
 // ---------------------------------------------------------------------------
-// Signed-input equivalence: the old named and the numeric DB request encodings
-// of the same signed admin op must decode to the same operation and therefore
-// canonicalize to the same signed bytes the reference vectors already pin.
+// Signed-input refusal: the named serde surface is removed, so a named-form
+// encode of the signed admin op is refused statically; the numeric DB request
+// encoding decodes to exactly that op and canonicalizes to the same signed
+// bytes the reference vectors already pin.
 // ---------------------------------------------------------------------------
 
 /// The reused fixed nonsecret nested/admin vector: drop_table, v2 tag 0x0003
@@ -461,7 +473,7 @@ fn drop_table_op(v: &Vector, cascade_override: Option<bool>) -> (String, BatchOp
 fn single_op_request(db: &str, op: BatchOp) -> DbRequest {
     let mut queries = TMap::default();
     queries.insert(
-        "a".to_owned(),
+        crate::read::OpSlot(0),
         QueryEntry {
             op,
             return_result: true,
@@ -474,7 +486,7 @@ fn single_op_request(db: &str, op: BatchOp) -> DbRequest {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: db.to_owned(),
         batch: BatchRequest {
-            id: QueryValue::Null,
+            id: 0,
             name: None,
             transactional: false,
             isolation: None,
@@ -486,7 +498,7 @@ fn single_op_request(db: &str, op: BatchOp) -> DbRequest {
             return_only: None,
             limits: BatchLimits::default(),
             interner_epochs: TMap::default(),
-            result_encoding: ResultEncoding::default(),
+            scopes: Vec::new(),
         },
     }
 }
@@ -507,8 +519,11 @@ fn decoded_drop_table(decoded: DecodedRequest, expected: BodyCodec) -> (String, 
     }
 }
 
+/// The named request surface is removed: a named body must be refused by the
+/// request decoder, while the numeric encoding decodes to exactly the signed
+/// op and canonicalizes to the pinned reference bytes.
 #[test]
-fn named_and_numeric_execute_decode_to_the_same_signed_canonical() {
+fn named_surface_refused_numeric_execute_decodes_to_the_signed_canonical() {
     let fixture = vector_fixture();
     let session: [u8; 32] = hex_bytes(&fixture.session_id_hex)
         .try_into()
@@ -518,32 +533,29 @@ fn named_and_numeric_execute_decode_to_the_same_signed_canonical() {
     let (db, op) = drop_table_op(&v, None);
     let request = single_op_request(&db, op);
 
-    let named = rmp_serde::to_vec_named(&request).expect("named encode");
+    let named = rmp_serde::to_vec_named(&request).expect("named body stimulus");
+    assert!(
+        matches!(
+            decode_db_request(&named),
+            Err(RequestDecodeError::NamedDecode(
+                rmp_serde::decode::Error::Syntax(ref message)
+            )) if message.as_str() == "numeric request required"
+        ),
+        "a named request body must be refused before any op is decoded"
+    );
+
     let numeric = wire_encode(&request).expect("numeric encode");
-    assert_ne!(named, numeric, "the two encodings must actually differ");
-
-    let named_decoded = decode_db_request(&named).expect("named DB decode");
     let numeric_decoded = decode_db_request(&numeric).expect("numeric DB decode");
-    let (named_db, named_op) = decoded_drop_table(named_decoded, BodyCodec::Named);
-    let (numeric_db, numeric_op) = decoded_drop_table(numeric_decoded, BodyCodec::Numeric);
-    assert_eq!(named_db, numeric_db, "same db decoded from both codecs");
-    assert_eq!(named_op, numeric_op, "same op decoded from both codecs");
+    let (db, op) = decoded_drop_table(numeric_decoded, BodyCodec::Numeric);
 
-    let canonical_named = canonical_batch_op(&named_db, &named_op)
-        .map_err(|error| format!("canonical encoding failed: {error:?}"))
-        .expect("named canonical encoding");
-    let canonical_numeric = canonical_batch_op(&numeric_db, &numeric_op)
+    let canonical = canonical_batch_op(&db, &op)
         .map_err(|error| format!("canonical encoding failed: {error:?}"))
         .expect("numeric canonical encoding");
-    assert_eq!(canonical_named, canonical_numeric, "same canonical bytes");
-    assert_eq!(canonical_named, hex_bytes(&v.canonical_hex), "canonical");
+    assert_eq!(canonical, hex_bytes(&v.canonical_hex), "canonical");
 
-    let signed_tag = compute_tag_hex(&key, &canonical_named);
+    let signed_tag = compute_tag_hex(&key, &canonical);
     assert_eq!(signed_tag, v.tag_hex, "HMAC");
-    assert!(
-        verify_tag_hex(&key, &canonical_named, &v.tag_hex),
-        "verifier"
-    );
+    assert!(verify_tag_hex(&key, &canonical, &v.tag_hex), "verifier");
     assert!(!is_wire_mode(), "wire mode must be restored after decode");
 }
 

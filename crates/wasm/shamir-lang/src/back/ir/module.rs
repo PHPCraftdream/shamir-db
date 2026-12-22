@@ -124,6 +124,8 @@ pub struct IrModule {
     pub entry: u32,
     /// True iff the entry is a validator entry (the wrapper emits the validator contract).
     pub entry_is_validator: bool,
+    /// Parallel to `functions`: true for functions in a recursive component.
+    pub recursive_functions: Vec<bool>,
     /// The finished static image; u32 static ids are byte offsets into it.
     pub static_bytes: Vec<u8>,
     /// Shape index space for `StructEq`.

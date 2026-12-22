@@ -14,11 +14,12 @@ pub mod preflight;
 pub mod replicated;
 pub mod scalars;
 
+pub use crate::auth::auth_key;
+pub use crate::auth::auth_key::{AuthKeyAlgorithm, AuthKeyView};
+
 #[cfg(test)]
 mod tests;
 
-pub use crate::auth::token_admin;
-pub use crate::auth::token_admin::{ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken};
 pub use db_message::{
     error_code, DbRequest, DbResponse, OperatorStatus, StatusReplication, StatusRepository,
     StatusRole, StatusStampOutcome, StatusWal, CURRENT_QUERY_LANG_VERSION,
@@ -30,3 +31,4 @@ pub use scalars::change_password_secrets::ChangePasswordSecrets;
 pub use scalars::cursor_id;
 pub use scalars::cursor_id::CursorId;
 pub use scalars::record_id_string;
+pub use scalars::wire_fault::{WireFault, WireFaultCode};

@@ -1,6 +1,7 @@
-use shamir_query_builder::{batch::Batch, ddl, write::Insert, SchemaMigration};
+use shamir_query_builder::{batch::Batch, ddl, write, SchemaMigration};
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationFunctionDependencies;
-use shamir_types::types::{common::new_map, record_id::RecordId};
+use shamir_query_types::read::OpSlot;
+use shamir_types::types::record_id::RecordId;
 
 use super::helpers::{
     apply_request, body, bounded, create_function, create_validator, history, identity,
@@ -8,6 +9,8 @@ use super::helpers::{
 };
 use crate::query::batch::BatchError;
 use crate::types::value::QueryValue;
+
+use crate::shamir_db::dict_scope::field_scope;
 
 fn message(error: &BatchError) -> &str {
     match error {
@@ -163,7 +166,22 @@ async fn plan_shows_declared_dependents_and_apply_refuses_unresolved_endpoint() 
     .unwrap()
     .unwrap();
     let plan = run_plan(&db, target, &migration).await.unwrap();
-    let summary = plan["recovery_summary"].as_str().unwrap();
+    let QueryValue::List(recovery_summary) = &plan["recovery_summary"] else {
+        panic!(
+            "expected numeric recovery summary codes, got {:?}",
+            plan["recovery_summary"]
+        )
+    };
+    assert!(
+        recovery_summary.contains(&QueryValue::Int(3)),
+        "unresolved dependencies code missing: {:?}",
+        recovery_summary
+    );
+    assert!(
+        recovery_summary.contains(&QueryValue::Int(4)),
+        "review declared dependencies code missing: {:?}",
+        recovery_summary
+    );
     let QueryValue::List(operations) = &plan["operations"] else {
         panic!("expected planned operations")
     };
@@ -172,8 +190,6 @@ async fn plan_shows_declared_dependents_and_apply_refuses_unresolved_endpoint() 
         operations[0]["dependent_functions"],
         QueryValue::List(vec![QueryValue::Str("greeter".into())])
     );
-    assert!(summary.contains("apply is blocked by unresolved function dependencies"));
-    assert!(summary.contains(r#""greeter" depends on ["missing_callee"]"#));
     let error = run_apply(&db, apply_request(target, None, 0, &migration))
         .await
         .expect_err("unresolved dependency must block apply");
@@ -210,16 +226,27 @@ async fn bind_on_a_populated_table_is_deferred_without_binding_or_history_change
     bounded("check seed catalogue", db.check_seed_catalogue())
         .await
         .unwrap();
-    let mut row = new_map();
-    row.insert("_id".into(), QueryValue::Str(RecordId::new().to_string()));
-    row.insert("amount".into(), QueryValue::Int(-1));
+    // The seed row lowers through the repo's real dictionary scope (the
+    // field-ID wire): touch `_id`/`amount`, carry the matching ScopeTable,
+    // and build the insert through the resolver.
+    let scope = field_scope(&db, DB, REPO, &["_id", "amount"]).await;
     let mut batch = Batch::new();
-    batch.insert(
-        "seed",
-        Insert::with_repo(REPO, "items").row(QueryValue::Map(row)),
-    );
+    batch.scopes([scope.scope.clone()]);
+    batch
+        .try_insert(
+            "seed",
+            write::Insert::with_repo(REPO, "items").row(
+                write::doc()
+                    .set("_id", RecordId::new().to_string())
+                    .expect("typed doc field")
+                    .set("amount", -1i64)
+                    .expect("typed doc field"),
+            ),
+            scope.resolver.as_ref(),
+        )
+        .unwrap();
     let inserted = run_batch(&db, batch).await.unwrap();
-    assert_eq!(inserted.results["seed"].records.len(), 1);
+    assert_eq!(inserted.results[&OpSlot(0)].records.len(), 1);
     assert!(bounded(
         "verify validator bindings remain absent",
         db.list_validator_bindings(DB, REPO, "items")

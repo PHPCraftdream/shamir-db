@@ -52,11 +52,15 @@ function expectRejected(hex: string, kind: WireStrictError['kind']): void {
   }
 }
 
-/** The populated BatchResponse payload of response_tests.rs 610-639. */
+/**
+ * The populated BatchResponse payload — the exact Rust oracle bytes
+ * (`response_tests.rs` BATCH_RESPONSE_NUMERIC, 33 bytes): results keyed by
+ * the NUMERIC OpSlot 0, the TransactionInfo six-member numeric frame
+ * (`TXI_NUMERIC`, status/visibility as unit ids), and NO interner delta.
+ */
 const BATCH_RESPONSE_NUMERIC =
-  '8700070181a175810190029003' + '81a16f81a17501' + '0405' +
-  '05860001' + '01a9636f6d6d6974746564' + '0529062a07c30800' +
-  '0681a364623' + '082000301919201a16e';
+  '860007' + '018100810190' + '0290' + '038101810001' + '0405' +
+  '0586000101000529062a07c30800';
 
 const BATCH_RESPONSE_MIN_NUMERIC = '840007018002900405'; // 9 bytes (lines 477-480)
 // The BROKEN golden (lines 483-489): the wrapper decodes, the failure is
@@ -71,17 +75,19 @@ describe('BatchResponse adapter (round C4l)', () => {
     expect(SLICE_CODEC.owns('BatchResponse')).toBe(true);
   });
 
-  it('decodes the populated 60-byte golden and re-encodes it byte for byte', () => {
-    expect(bytesOf(BATCH_RESPONSE_NUMERIC).length).toBe(60);
+  it('decodes the populated 33-byte golden and re-encodes it byte for byte', () => {
+    expect(bytesOf(BATCH_RESPONSE_NUMERIC).length).toBe(33);
     const decoded = decode(BATCH_RESPONSE_NUMERIC) as Record<string, unknown>;
-    // Pinned named-object semantics (response_tests.rs 610-639): the echo id
-    // is the raw QueryValue scalar 7, `results` keys by alias, the committed
-    // TransactionInfo keeps its six written fields, and the interner delta
-    // is the (u64, String) tuple-pair entries form.
+    // Pinned named-object semantics (`response_tests.rs` BATCH_RESPONSE_NUMERIC):
+    // the echo id is the raw QueryValue scalar 7, `results` keys by the
+    // NUMERIC OpSlot (the decimal string), the committed TransactionInfo is
+    // the six-member numeric frame with the unit-id status/visibility named,
+    // and the golden carries no interner delta.
     expect(decoded['id']).toBe(7);
-    expect(Object.keys(decoded['results'] as object)).toEqual(['u']);
+    expect(Object.keys(decoded['results'] as object)).toEqual(['0']);
     expect(decoded['execution_plan']).toEqual([]);
-    expect(decoded['edge_provenance']).toEqual({ o: { u: 'data_flow' } });
+    // The named form of the unit enum is its label (EdgeKind order: explicit, data_flow, both); the golden byte is the index 1.
+    expect(decoded['edge_provenance']).toEqual({ '1': { '0': 'data_flow' } });
     expect(decoded['execution_time_us']).toBe(5);
     expect(decoded['transaction']).toEqual({
       tx_id: 1n,
@@ -94,9 +100,6 @@ describe('BatchResponse adapter (round C4l)', () => {
       materialized: true,
       visibility: 'visible',
     });
-    // The slice `InternerDelta` normalizes small u64 values to `number`
-    // (`normalizeInt` in `root/common.ts`).
-    expect(decoded['interner_delta']).toEqual({ db0: { epoch: 3, entries: [[1, 'n']] } });
     // Roundtrip oracle: re-encoding the decoded named value is byte-exact.
     expect(encode(decoded)).toBe(BATCH_RESPONSE_NUMERIC);
   });
@@ -115,7 +118,7 @@ describe('BatchResponse adapter (round C4l)', () => {
     expect(decode(BATCH_RESPONSE_MIN_NUMERIC)).toEqual(min);
   });
 
-  it('pins the exact 64-byte Batch/TxBatch root frames (ids 3 and 16)', () => {
+  it('pins the exact 37-byte Batch/TxBatch root frames (ids 3 and 16)', () => {
     // response_tests.rs lines 470-486: both variants wrap the SAME payload
     // as {id: {0: body}}. A changed effective root id or payload member id
     // changes these bytes — the drift oracle.
@@ -125,8 +128,8 @@ describe('BatchResponse adapter (round C4l)', () => {
     expect(decodedTx['kind']).toBe('tx_batch');
     expect(encodeDbResponse(decodedBatch as DbResponseValue)).toEqual(bytesOf(BATCH_ROOT_FRAME));
     expect(encodeDbResponse(decodedTx as DbResponseValue)).toEqual(bytesOf(TX_BATCH_ROOT_FRAME));
-    expect(bytesOf(BATCH_ROOT_FRAME).length).toBe(64);
-    expect(bytesOf(TX_BATCH_ROOT_FRAME).length).toBe(64);
+    expect(bytesOf(BATCH_ROOT_FRAME).length).toBe(37);
+    expect(bytesOf(TX_BATCH_ROOT_FRAME).length).toBe(37);
     // The two frames differ ONLY in the variant id (drift-on-changed-ID).
     expect(BATCH_ROOT_FRAME.slice(0, 4)).toBe('8103');
     expect(TX_BATCH_ROOT_FRAME.slice(0, 4)).toBe('8110');

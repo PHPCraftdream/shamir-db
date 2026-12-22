@@ -138,7 +138,6 @@ pub fn make_test_config(temp: &TempDir, addr: &str) -> Config {
     Config {
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),
@@ -155,7 +154,6 @@ pub fn make_test_config(temp: &TempDir, addr: &str) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -207,7 +205,6 @@ pub fn make_ipc_test_config(temp: &TempDir, addr: &str) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         ..make_test_config(temp, "127.0.0.1:0")
     }
@@ -256,7 +253,6 @@ pub fn make_plain_test_config(temp: &TempDir, addr: &str) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         ..make_test_config(temp, addr)
     }
@@ -352,4 +348,95 @@ pub async fn spawn_with_random_token(temp: &TempDir, addr: &str) -> (ServerHandl
     let token = std::fs::read_to_string(temp.path().join("bootstrap_token.txt"))
         .expect("bootstrap token file must exist right after boot");
     (handle, token)
+}
+
+/// FK1 — build a repo-identified dictionary scope for `(db, repo)` from the
+/// client's interner cache: dump the repo's published `(name, id)`
+/// dictionary once, touch any requested spelling that is not yet interned,
+/// and return the [`shamir_query_builder::RepoDictionaryScope`] whose
+/// `[repo, Inc]` table the batch builder attaches automatically (§B.6).
+/// Field ids come only from the server.
+pub async fn repo_field_dict(
+    client: &shamir_client::Client,
+    db: &str,
+    repo: &str,
+    names: &[&str],
+) -> std::rc::Rc<dyn shamir_query_builder::dict::FieldResolver> {
+    client
+        .dump_repo(db, repo)
+        .await
+        .expect("interner dump must succeed");
+    let missing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| client.resolve_field(db, repo, name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        client
+            .touch_fields(db, repo, &missing)
+            .await
+            .expect("interner touch must succeed");
+    }
+    for name in names {
+        assert!(
+            client.resolve_field(db, repo, name).is_some(),
+            "field {name:?} missing from the {db}.{repo} dictionary"
+        );
+    }
+    let scope = client
+        .repo_scope(db, repo)
+        .expect("dump must deliver the dictionary scope and incarnation");
+    std::rc::Rc::new(scope)
+}
+
+/// Read a named string field from a response row. Numeric wire rows arrive
+/// as the id-keyed tag-22 `shamir_query_types::read::QueryRecord::Full`; resolve the spelling through
+/// the repo dictionary scope to the exact field id. De-interned `Direct`
+/// rows are accepted too.
+pub fn record_str<'a>(
+    record: &'a shamir_query_types::read::QueryRecord,
+    dict: &dyn shamir_query_builder::dict::FieldResolver,
+    field: &str,
+) -> Option<&'a str> {
+    match record {
+        shamir_query_types::read::QueryRecord::Direct(value) => {
+            value.get(field).and_then(|v| v.as_str())
+        }
+        shamir_query_types::read::QueryRecord::Full(
+            shamir_query_types::write::DVal::Map(fields),
+            _,
+        ) => {
+            let id = shamir_query_builder::dict::FieldResolver::field(dict, field).ok()?;
+            match fields.get(&id)? {
+                shamir_query_types::write::DVal::String(value) => Some(value.as_str()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Read a named signed-integer field from a response row (`Direct` or the
+/// numeric id-keyed tag-22 `shamir_query_types::read::QueryRecord::Full`).
+pub fn record_i64(
+    record: &shamir_query_types::read::QueryRecord,
+    dict: &dyn shamir_query_builder::dict::FieldResolver,
+    field: &str,
+) -> Option<i64> {
+    match record {
+        shamir_query_types::read::QueryRecord::Direct(value) => {
+            value.get(field).and_then(|v| v.as_i64())
+        }
+        shamir_query_types::read::QueryRecord::Full(
+            shamir_query_types::write::DVal::Map(fields),
+            _,
+        ) => {
+            let id = shamir_query_builder::dict::FieldResolver::field(dict, field).ok()?;
+            match fields.get(&id)? {
+                shamir_query_types::write::DVal::Int(value) => Some(*value),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }

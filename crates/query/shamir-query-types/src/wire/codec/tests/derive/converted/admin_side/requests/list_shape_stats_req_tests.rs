@@ -32,16 +32,10 @@ fn assert_error(bytes: &[u8], expected: typed_error_contract::Expected) {
 }
 
 #[test]
-fn list_shape_stats_req_preserves_named_form_and_uses_numeric_payload() {
+fn list_shape_stats_req_uses_numeric_payload_and_refuses_named_form() {
     let with_limit = value(Some(64));
-    assert_eq!(
-        rmp_serde::to_vec_named(&with_limit).unwrap(),
-        NAMED_WITH_LIMIT
-    );
-    assert_eq!(
-        rmp_serde::from_slice::<ListShapeStatsReq>(NAMED_WITH_LIMIT).unwrap(),
-        with_limit
-    );
+    // The legacy flat-tag named form is refused by the numeric payload decoder.
+    assert!(rmp_serde::from_slice::<ListShapeStatsReq>(NAMED_WITH_LIMIT).is_err());
 
     // Payload only: `repo` is declaration-index field 0 and `limit` is field 1;
     // BatchOp supplies routing separately.
@@ -57,14 +51,7 @@ fn list_shape_stats_req_preserves_named_form_and_uses_numeric_payload() {
     assert!(!crate::wire::codec::is_wire_mode());
 
     let without_limit = value(None);
-    assert_eq!(
-        rmp_serde::to_vec_named(&without_limit).unwrap(),
-        NAMED_WITHOUT_LIMIT
-    );
-    assert_eq!(
-        rmp_serde::from_slice::<ListShapeStatsReq>(NAMED_WITHOUT_LIMIT).unwrap(),
-        without_limit
-    );
+    assert!(rmp_serde::from_slice::<ListShapeStatsReq>(NAMED_WITHOUT_LIMIT).is_err());
     assert_eq!(wire_encode(&without_limit).unwrap(), NUMERIC_WITHOUT_LIMIT);
     // The encoded map has one entry, so id 1 remains absent instead of receiving the server default.
     assert_eq!(

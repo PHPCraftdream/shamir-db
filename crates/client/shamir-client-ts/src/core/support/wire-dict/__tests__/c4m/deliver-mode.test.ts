@@ -3,7 +3,7 @@
  * Rust goldens of `crates/query/shamir-query-types/src/wire/codec/tests/
  * derive/converted/roots_side/write_ops/deliver_mode_tests.rs`:
  * `deliver_mode_variants_have_exact_numeric_bytes` 81-133 (bare unit ids;
- * Batch = `81 02 81 00` + the 89-byte execute FRAME C batch), the derived
+ * Batch = `81 02 81 00` + the 80-byte execute FRAME C batch), the derived
  * decode classes 144-171, `deliver_mode_call_has_exact_numeric_and_named_
  * bytes` 182-283 (CALL_NUMERIC 13 B, CALL_HOLE 7 B, CALL_PARAMS_NUMERIC
  * 18 B) and `deliver_mode_call_rejects_malformed_payloads_with_typed_
@@ -17,16 +17,17 @@ import { sliceDepthBudget, readSliceValue, writeSliceValue } from '../../root/ne
 import { StrictReader } from '../../primitives/reader.js';
 import { WireWriter } from '../../primitives/writer.js';
 
-/** deliver_mode_tests.rs 24-41: the execute FRAME C batch subframe (89 B). */
+/** deliver_mode_tests.rs EXECUTE_FRAME_C_BATCH (80 B) — byte-identical to
+ * the shared `numeric_vectors.json` `delivermode-batch` tail. */
 const FRAME_C_BATCH = [
-  0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07, 0x81, 0xa1, 0x77, 0x83, 0x00, 0x81, 0x00,
+  0x85, 0x00, 0x00, 0x02, 0xc2, 0x07, 0x81, 0x00, 0x83, 0x00, 0x81, 0x00,
   0x82, 0x00, 0xa5, 0x75, 0x73, 0x65, 0x72, 0x73, 0x01, 0x82, 0x00, 0x91, 0x00, 0x01, 0xc2,
   0x01, 0xc3, 0x03,
-  0x81, 0x09, 0x81, 0x00, 0x91, 0xa6, 0x61, 0x63, 0x74, 0x69, 0x76, 0x65,
+  0x81, 0x09, 0x81, 0x00, 0x91, 0x15,
   0x08, 0xc2, 0x0a,
   0x8a, 0x00, 0x32, 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05,
   0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, 0x42, 0x40, 0x08, 0xce, 0x00,
-  0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, 0x42, 0x40, 0x0c, 0x00,
+  0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, 0x42, 0x40,
 ];
 
 function bytes(array: readonly number[]): Uint8Array {
@@ -69,8 +70,8 @@ describe('round C4m: DeliverMode', () => {
 
   it('DeliverMode::Batch (93 B) round trips the copied FRAME C subframe exactly', () => {
     const frame = [0x81, 0x02, 0x81, 0x00, ...FRAME_C_BATCH];
-    expect(frame.length).toBe(93);
-    expect(FRAME_C_BATCH.length).toBe(89);
+    expect(frame.length).toBe(84);
+    expect(FRAME_C_BATCH.length).toBe(80);
     const value = readSlice(frame, 'DeliverMode') as Record<string, unknown>;
     expect(value['variant']).toBe('batch');
     const sub = value['0'] as Record<string, unknown>;

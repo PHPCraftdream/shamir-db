@@ -5,13 +5,17 @@ use tempfile::TempDir;
 use tokio::runtime::Builder;
 
 use shamir_db::engine::tx::ReplicatedEvent;
+use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
+use shamir_query_types::write::DVal;
 use shamir_server::backup;
 use shamir_server::db_handler::{DbRequest, DbResponse};
 use shamir_server::restore;
 use shamir_tx::ChangeOp;
 
-use super::common::{create_table_req, launch, login, read_req, roundtrip, write_req};
+use super::common::{
+    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row, FixtureRow,
+};
 
 #[test]
 fn backup_unclean_server_restore_certifies_before_serving_pull() {
@@ -22,28 +26,58 @@ fn backup_unclean_server_restore_certifies_before_serving_pull() {
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             let handle = launch(PathBuf::from(path), 0, PASSWORD).await;
-            let (mut r, mut w, sid) =
+            let (mut r, mut w, sid, dicts) =
                 login(handle.first_tls_exporter_addr().unwrap(), PASSWORD).await;
-            for (rid, request) in [
-                create_table_req("unclean_backup_items"),
-                write_req("unclean_backup_items", "CRASH", 71),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let response = roundtrip(
-                    &request,
-                    sid,
-                    u32::try_from(rid + 1).unwrap(),
-                    &mut w,
-                    &mut r,
-                )
-                .await;
-                let DbResponse::Batch { response } = response else {
-                    panic!("fixture write failed: {response:?}");
-                };
-                assert!(!response.results.contains_key("__error"), "{response:?}");
-            }
+            let res = roundtrip(
+                &create_table_req("unclean_backup_items"),
+                sid,
+                1,
+                &mut w,
+                &mut r,
+            )
+            .await;
+            let DbResponse::Batch { response } = res else {
+                panic!("fixture create_table failed: {res:?}");
+            };
+            let created = response
+                .results
+                .get(&OpSlot(0))
+                .expect("create_table reply slot");
+            assert_eq!(created.records.len(), 1, "{response:?}");
+            let QueryRecord::Result(DVal::Array(values), None) = &created.records[0] else {
+                panic!("create_table must return the numeric reply array: {response:?}");
+            };
+            let expected = [
+                DVal::String("unclean_backup_items".to_owned()),
+                DVal::String("main".to_owned()),
+                DVal::Bool(true),
+                DVal::Bool(false),
+            ];
+            assert_eq!(
+                values.as_slice(),
+                &expected[..],
+                "create_table reply [table, repo, created, existed]: {response:?}"
+            );
+            let response = write_row(
+                &dicts,
+                FixtureRow {
+                    table: "unclean_backup_items",
+                    sku: "CRASH",
+                    qty: 71,
+                },
+                sid,
+                2,
+                &mut w,
+                &mut r,
+            )
+            .await;
+            let DbResponse::Batch { response } = response else {
+                panic!("fixture write failed: {response:?}");
+            };
+            assert!(
+                response.results.contains_key(&OpSlot(0)),
+                "write_row must return its per-op result: {response:?}"
+            );
             // No ServerHandle::shutdown, flush_all or shutdown_clean. This
             // models unclean termination, not a guaranteed power-loss boundary.
             drop(w);
@@ -74,15 +108,16 @@ fn backup_unclean_server_restore_certifies_before_serving_pull() {
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
         let handle = launch(data.path().to_path_buf(), 0, PASSWORD).await;
-        let (mut r, mut w, sid) = login(handle.first_tls_exporter_addr().unwrap(), PASSWORD).await;
+        let (mut r, mut w, sid, dicts) =
+            login(handle.first_tls_exporter_addr().unwrap(), PASSWORD).await;
         let response = roundtrip(&read_req("unclean_backup_items"), sid, 1, &mut w, &mut r).await;
         let DbResponse::Batch { response } = response else {
             panic!("restored repository did not open: {response:?}");
         };
-        let rows = &response.results["rd"].records;
+        let rows = &response.results[&shamir_query_types::read::OpSlot(0)].records;
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].get_value_str("sku"), Some("CRASH"));
-        assert_eq!(rows[0].get_value_i64("qty"), Some(71));
+        assert_eq!(row_str(&rows[0], &dicts, "sku"), Some("CRASH"));
+        assert_eq!(row_i64(&rows[0], &dicts, "qty"), Some(71));
 
         let response = roundtrip(
             &DbRequest::Repl(ReplRequest::Pull {

@@ -1,5 +1,5 @@
 use crate::read::ReadQuery;
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::TableRef;
 
 const NAMED_STRING: &[u8] = &[0xa5, b'u', b's', b'e', b'r', b's'];
@@ -21,7 +21,7 @@ const READ_QUERY_NAMED: &[u8] = &[
 ];
 
 #[test]
-fn table_ref_named_forms_remain_unchanged() {
+fn table_ref_accepts_only_the_string_and_pair_forms() {
     assert_eq!(
         rmp_serde::to_vec_named(&TableRef::new("users")).unwrap(),
         NAMED_STRING
@@ -38,18 +38,13 @@ fn table_ref_named_forms_remain_unchanged() {
         rmp_serde::from_slice::<TableRef>(NAMED_PAIR).unwrap(),
         TableRef::with_repo("hot", "sessions")
     );
-    assert_eq!(
-        rmp_serde::from_slice::<TableRef>(NAMED_MAP).unwrap(),
-        TableRef::with_repo("hot", "sessions")
-    );
+    // The legacy map form is refused by every deserializer.
+    assert!(rmp_serde::from_slice::<TableRef>(NAMED_MAP).is_err());
 
     let default_repo_map = [
         0x81, 0xa5, b't', b'a', b'b', b'l', b'e', 0xa5, b'u', b's', b'e', b'r', b's',
     ];
-    assert_eq!(
-        rmp_serde::from_slice::<TableRef>(&default_repo_map).unwrap(),
-        TableRef::new("users")
-    );
+    assert!(rmp_serde::from_slice::<TableRef>(&default_repo_map).is_err());
     let duplicate_repo = [
         0x83, 0xa4, b'r', b'e', b'p', b'o', 0xa3, b'h', b'o', b't', 0xa4, b'r', b'e', b'p', b'o',
         0xa4, b'c', b'o', b'l', b'd', 0xa5, b't', b'a', b'b', b'l', b'e', 0xa8, b's', b'e', b's',
@@ -70,15 +65,15 @@ fn table_ref_named_forms_remain_unchanged() {
 }
 
 #[test]
-fn table_ref_wire_bytes_match_named_forms_and_round_trip() {
+fn table_ref_wire_bytes_round_trip() {
     let cases = [
         (TableRef::new("users"), NUMERIC_MAIN),
         (TableRef::with_repo("hot", "sessions"), NUMERIC_OTHER),
     ];
     for (value, expected) in cases {
         assert_eq!(wire_encode(&value).unwrap(), expected);
+        assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), expected);
         assert_eq!(wire_decode::<TableRef>(expected).unwrap(), value);
-        assert!(!is_wire_mode());
     }
 }
 
@@ -89,10 +84,9 @@ fn table_ref_wire_rejects_maps_and_every_non_string_non_pair_shape() {
             wire_decode::<TableRef>(bytes),
             Err(StrictIdsError::InvalidShape)
         ));
-        assert!(!is_wire_mode(), "wire mode must be restored after errors");
     }
 
-    // The map form remains accepted only by the named decoder.
+    // The legacy map form is refused by the numeric wire decoder.
     assert_invalid_shape(NAMED_MAP);
     assert_invalid_shape(&[0xc0]); // nil
     assert_invalid_shape(&[0x01]); // integer
@@ -107,16 +101,14 @@ fn table_ref_wire_rejects_maps_and_every_non_string_non_pair_shape() {
         wire_decode::<TableRef>(&trailing),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(
-        !is_wire_mode(),
-        "wire mode must be restored after trailing bytes"
-    );
 }
 
 #[test]
-fn read_query_named_parent_bytes_remain_unchanged() {
+fn read_query_named_parent_bytes_are_refused() {
+    let value = ReadQuery::new("users");
     assert_eq!(
-        rmp_serde::to_vec_named(&ReadQuery::new("users")).unwrap(),
-        READ_QUERY_NAMED
+        rmp_serde::to_vec_named(&value).unwrap(),
+        wire_encode(&value).unwrap()
     );
+    assert!(rmp_serde::from_slice::<ReadQuery>(READ_QUERY_NAMED).is_err());
 }

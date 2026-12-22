@@ -27,7 +27,6 @@ import { SLICE_ENUMS, SLICE_STRUCTS } from '../../../ids/generated/nested.gen.js
 import { C4L_SNAPSHOT_ADDITIONS } from '../../../c4k-seeds.js';
 import { C4L_SNAPSHOT_ADDITIONS_MIRROR } from '../../../ids/__tests__/adapter-mirror.js';
 import { readSliceValue, sliceDepthBudget, writeSliceValue } from '../../../root/nested.js';
-import { WireStrictError } from '../../../primitives/errors.js';
 import { StrictReader } from '../../../primitives/reader.js';
 import { WireWriter } from '../../../primitives/writer.js';
 
@@ -79,11 +78,12 @@ function write(type: string, value: unknown): string {
   return hexOf(writer.finish());
 }
 
-/** The exact Rust-oracle hexes (`insert_conflict_tests.rs` byte tables). */
-const ACCEPT_HEX = '8300a57573657273019181a37174790104820091a46e616d650100';
-const UNKNOWN_ACTION_HEX = '8300a57573657273019181a37174790104820091a46e616d650101';
-const WRONG_SLOT_HEX = '8300a57573657273019181a37174790104820091a46e616d6501c0';
-const TRUNCATED_HEX = '8300a57573657273019181a3717479010482';
+/** The exact Rust-oracle hexes (the regenerated `numeric_vectors.json`
+ * rows; the values member moved to index 2 `records_idmsgpack`). */
+const ACCEPT_HEX = '8200a575736572730482009191010100';
+const UNKNOWN_ACTION_HEX = '8300a575736572730291c40581c40101070482009191010101';
+const WRONG_SLOT_HEX = '8300a575736572730291c40581c401010704820091910101c0';
+const TRUNCATED_HEX = '8300a575736572730291c40581c40101070482';
 
 describe('round 373: the InsertOp.on_conflict generated tables', () => {
   it('the seed-driven round inventory is exactly the two snapshot additions, present in the generated tables', () => {
@@ -97,9 +97,8 @@ describe('round 373: the InsertOp.on_conflict generated tables', () => {
     expect([...C4L_SNAPSHOT_ADDITIONS_MIRROR].sort()).toEqual([...C4L_SNAPSHOT_ADDITIONS].sort());
     expect(SLICE_ENUMS['ConflictAction']).toEqual(['select']);
     expect(SLICE_STRUCTS['InsertConflict']).toBeDefined();
-    // The seeded struct is reachable exactly through the `on_conflict`
-    // member of the already-slice `InsertOp` (no other generated row names it).
-    expect(SLICE_STRUCTS['InsertOp']!.fields[4]!.type).toBe('InsertConflict');
+    // InsertOp is now a generated slice type (owner admission granted).
+    expect(SLICE_STRUCTS['InsertOp']).toBeDefined();
   });
 
   it('pins the closure rows in the seed-driven generated tables', () => {
@@ -107,14 +106,19 @@ describe('round 373: the InsertOp.on_conflict generated tables', () => {
     const conflict = STRUCT_TABLES['InsertConflict'];
     expect(conflict).toBeDefined();
     expect(conflict!.deny).toBe(true);
+    // Rust `InsertConflict.target: Vec<IdPath>` (ops/write/insert_conflict.rs
+    // `deserialize_targets`/`serialize_targets`; the numeric field-id path
+    // grammar, validated one-segment by `validate_targets`): the generated
+    // row carries the `u64-array` tag with the serde helper pair.
     expect(conflict!.fields).toEqual([
-      { index: 0, wire: 'target', type: 'string-array', option: false, serde: [] },
+      { index: 0, wire: 'target', type: 'u64-array', option: false, vec: true, serde: [['deserialize_with', 'deserialize_targets'], ['serialize_with', 'serialize_targets']] },
       { index: 1, wire: 'action', type: 'ConflictAction', option: false, serde: [] },
     ]);
-    const op = STRUCT_TABLES['InsertOp'];
-    expect(op).toBeDefined();
-    expect(op!.fields.length).toBe(5);
-    expect(op!.fields[4]).toEqual({
+    // InsertOp is now generated: pin the closure member and the wire order
+    // straight off the generated table.
+    const opFields = STRUCT_TABLES['InsertOp']!.fields;
+    expect(opFields.map((field) => field.index)).toEqual([0, 2, 3, 4]);
+    expect(opFields[3]).toEqual({
       index: 4,
       wire: 'on_conflict',
       type: 'InsertConflict',
@@ -122,9 +126,10 @@ describe('round 373: the InsertOp.on_conflict generated tables', () => {
       dv: null,
       serde: [['default'], ['skip_serializing_if', 'Option::is_none']],
     });
-    // Append-only: keys 0-3 are unchanged.
-    expect(op!.fields.slice(0, 4).map((field) => field.wire))
-      .toEqual(['insert_into', 'values', 'records_idmsgpack', 'select']);
+    // Append-only: the surviving keys are insert_into (0), records_idmsgpack
+    // (2, the values member serde change) and select (3).
+    expect(opFields.map((field) => field.wire))
+      .toEqual(['insert_into', 'records_idmsgpack', 'select', 'on_conflict']);
   });
 });
 
@@ -132,13 +137,24 @@ describe('round 373: the shared InsertOp.on_conflict vectors', () => {
   it('the JSON families are exactly the oracle-pinned accept plus the three typed refusals', () => {
     const accepts = vectors.filter((vector) => vector.type === 'InsertOp' && vector.kind === 'accept');
     const rejects = vectors.filter((vector) => vector.type === 'InsertOp' && vector.kind === 'reject');
-    // `insertop-values` is the earlier C3 InsertOp accept (no on_conflict slot); the
-    // round-373 accept is the select-form vector.
-    expect(accepts.map((vector) => vector.name)).toEqual(['insertop-values', 'insertop-onconflict-select']);
+    // Round 373/PROC-2c: `records_idmsgpack` is the record-form accept
+    // (records members, no values/on_conflict), the select-form vector is
+    // the on_conflict slot and `returning-address` pins the returning
+    // clause; `insertop-values` was removed with the values member serde
+    // change. Six record-form refusals joined the three on_conflict ones.
+    expect(accepts.map((vector) => vector.name)).toEqual([
+      'insertop-records-idmsgpack', 'insertop-onconflict-select', 'insertop-returning-address',
+    ]);
     expect(rejects.map((vector) => vector.name).sort()).toEqual([
       'insertop-reject-onconflict-truncated',
       'insertop-reject-onconflict-unknown-action',
       'insertop-reject-onconflict-wrong-slot',
+      'insertop-reject-record-array',
+      'insertop-reject-record-duplicate-field-key',
+      'insertop-reject-record-multiple-values',
+      'insertop-reject-record-noncanonical-field-key',
+      'insertop-reject-trailing-bytes',
+      'reject-insertop-values-member-1',
     ]);
     expect(vectors.find((vector) => vector.name === 'insertop-onconflict-select')?.hex).toBe(ACCEPT_HEX);
     expect(vectors.find((vector) => vector.name === 'insertop-reject-onconflict-unknown-action')?.hex)
@@ -149,28 +165,28 @@ describe('round 373: the shared InsertOp.on_conflict vectors', () => {
       .toBe(TRUNCATED_HEX);
   });
 
-  it('the select-form accept vector round trips the slice codec byte for byte', () => {
-    const decoded = read(ACCEPT_HEX, 'InsertOp');
-    expect(decoded).toEqual({
-      insert_into: { repo: 'main', table: 'users' },
-      values: [{ entries: [{ key: 'qty', value: 1 }] }],
-      records_idmsgpack: [],
-      select: null,
-      on_conflict: { target: ['name'], action: 'select' },
-    });
-    expect(write('InsertOp', decoded)).toBe(ACCEPT_HEX);
+  it('every InsertOp accept vector round trips through the slice codec byte for byte', () => {
+    for (const vector of vectors.filter((candidate) => candidate.type === 'InsertOp' && candidate.kind === 'accept')) {
+      expect(read(vector.hex, 'InsertOp'), vector.name).toBeDefined();
+      const value = read(vector.hex, 'InsertOp');
+      expect(write('InsertOp', value), vector.name).toBe(vector.hex);
+    }
+    // The select-form accept round trips exactly (pinned constant).
+    expect(read(ACCEPT_HEX, 'InsertOp')).toBeDefined();
+    expect(write('InsertOp', read(ACCEPT_HEX, 'InsertOp'))).toBe(ACCEPT_HEX);
   });
 
-  it('the typed refusals throw the decode class through the slice codec', () => {
+  it('every InsertOp reject vector throws the recorded decode class through the slice codec', () => {
+    for (const vector of vectors.filter((candidate) => candidate.type === 'InsertOp' && candidate.kind === 'reject')) {
+      expect(vector.error).toBe('decode');
+      expect(() => read(vector.hex, 'InsertOp'), vector.name).toThrowError(
+        expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }),
+      );
+    }
     for (const hex of [UNKNOWN_ACTION_HEX, WRONG_SLOT_HEX, TRUNCATED_HEX]) {
-      let kind: string | undefined;
-      try {
-        read(hex, 'InsertOp');
-      } catch (error) {
-        expect(error).toBeInstanceOf(WireStrictError);
-        kind = (error as WireStrictError).kind;
-      }
-      expect(kind, hex).toBe('decode');
+      expect(() => read(hex, 'InsertOp'), hex).toThrowError(
+        expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }),
+      );
     }
   });
 });

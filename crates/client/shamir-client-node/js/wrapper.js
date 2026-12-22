@@ -14,16 +14,16 @@
 //   3. **repl / createScramUser** — detect domain-level DB error markers
 //      and throw `ShamirDbError`.
 //   4. **connectWs / connectPlain / connectLocal / resume / resumeWs /
-//      connectWsBrowser / resumeWsBrowser / resumePlain / resumeLocal /
-//      connectTokenWs, authKind, createApiToken, ShamirTokenHttpClient, login**
-//      — extra transports and API-token auth, validated in JS before native.
+//      connectWsBrowser / resumeWsBrowser / resumePlain / resumeLocal**
+//      — extra transports, validated in JS before native.
 //
 // **Why a JS-side wrapper (task #519):** napi-rs 3.x async `#[napi]` fns
 // hard-pin the error type to `napi::Error<Status>`, so a structured error
 // with `.code` cannot be thrown from Rust. Instead, the Rust side returns
-// `Ok(Buffer)` containing a msgpack `DbResponse::Error { kind: "error",
-// code, message }`. This wrapper decodes the buffer and, if the marker is
-// present, throws `ShamirDbError`.
+// `Ok(Buffer)` containing a NUMERIC msgpack `DbResponse::Error { fault }` —
+// the typed `WireFault` map (FK1 §15), never named fields or server prose.
+// This wrapper decodes the buffer and, if the marker is present, throws
+// `ShamirDbError`, rendering the stable code name and detail LOCALLY.
 
 'use strict';
 
@@ -58,10 +58,98 @@ function mapIntegers(value, encoding) {
 // (shamir-client-ts/src/core/support/errors.ts).
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Local WireFault rendering (FK1 §15): the SDK renders prose locally from the
+// typed fault. The numeric code namespace (0..=59) mirrors the Rust
+// `WireFaultCode`
+// (crates/query/shamir-query-types/src/wire/scalars/wire_fault.rs) — keep the
+// two lists in sync. Typed faults render locally from the numeric code;
+// retryability follows the same label classification as the TS SDK
+// (`RETRYABLE_ERROR_CODES` / `isRetryableCode`).
+// ---------------------------------------------------------------------------
+
+const FAULT_CODE_NAMES = {
+  0: 'invalid_request',
+  1: 'unknown_field_id',
+  2: 'dictionary_mismatch',
+  3: 'access_denied',
+  4: 'interner_quota_exceeded',
+  5: 'bad_slot',
+  6: 'validation',
+  7: 'unique_violation',
+  8: 'fk_violation',
+  9: 'unsupported_operation',
+  10: 'internal',
+  11: 'conflicting_binding',
+  12: 'missing_binding',
+  13: 'ambiguous_output',
+  14: 'wal_durability',
+  15: 'tx_conflict',
+  16: 'version_conflict',
+  17: 'wal_requires_reopen',
+  18: 'wal_outcome_unknown',
+  19: 'wal_retention_exceeded',
+  20: 'commit_admission_refused',
+  21: 'cancelled',
+  22: 'table_migrating',
+  23: 'call_in_tx_not_supported',
+  24: 'unbound_param',
+  25: 'tx_expired',
+  26: 'skip_aborted',
+  27: 'as_of_future_version',
+  28: 'as_of_reopen_required',
+  29: 'visibility_future_version',
+  30: 'visibility_wait_invalid',
+  31: 'write_committed_visibility_pending',
+  32: 'resync_required',
+  33: 'as_of_visibility_timeout',
+  34: 'cursor_expired',
+  35: 'cursor_limit_exceeded',
+  36: 'cursor_page_too_large',
+  37: 'cursor_temporal_not_supported',
+  38: 'unknown_db',
+  39: 'unknown_repo',
+  40: 'unknown_table',
+  41: 'cursor_not_found',
+  42: 'not_found',
+  43: 'exists',
+  44: 'still_referenced',
+  45: 'online_export_not_found',
+  46: 'online_export_unavailable',
+  47: 'online_export_already_running',
+  48: 'online_export_scope_unavailable',
+  49: 'backup_already_running',
+  50: 'backup_unavailable',
+  51: 'migration_restart_required',
+  52: 'migration_state_changed',
+  53: 'migration_residual_lag',
+  54: 'replication_destination_bound',
+  55: 'replication_destination_quarantined',
+  56: 'pending_creation_barrier',
+  57: 'index_drain_in_progress',
+  58: 'server_shutting_down',
+  59: 'result_too_large',
+};
+
+/** Local prose for the typed fault's optional numeric members. */
+function renderFault(fault) {
+  let detail = '';
+  if (fault[2] !== undefined) detail += ` repo=${fault[2]}`;
+  if (fault[3] !== undefined) detail += ` path=[${fault[3].join(',')}]`;
+  if (fault[4] !== undefined) detail += ` ops=[${fault[4].join(',')}]`;
+  if (fault[5] !== undefined) detail += ` row=${fault[5]}`;
+  if (fault[6] !== undefined) detail += ` column=${fault[6]}`;
+  if (fault[7] !== undefined) detail += ` iteration=${fault[7]}`;
+  if (fault[8] !== undefined) detail += ` member=${fault[8]}`;
+  if (fault[9] !== undefined) detail += ` limit=${fault[9]}`;
+  if (fault[10] !== undefined) detail += ` leaves=${fault[10].length}`;
+  return detail;
+}
+
 /**
  * Server error codes that are transient — the same request may succeed on a
  * retry (possibly after a backoff, or against the leader for
- * `read_only_replica`).
+ * `read_only_replica`). Legacy string codes plus the retryable wire-fault labels; mirrors the TS SDK classification.
  */
 const RETRYABLE_ERROR_CODES = new Set([
   'timeout',
@@ -69,6 +157,9 @@ const RETRYABLE_ERROR_CODES = new Set([
   'tx_conflict',
   'read_only_replica',
   'server_busy',
+  'online_export_scope_unavailable',
+  'migration_residual_lag',
+  'index_drain_in_progress',
 ]);
 
 /** `true` if `code` is a transient failure worth retrying. */
@@ -99,23 +190,40 @@ class ShamirDbError extends Error {
 // Internal: decode a response Buffer, throwing ShamirDbError if it carries a
 // DbResponse::Error marker.
 //
-// The native side encodes domain DB errors as
-// `{ kind: "error", code: "...", message: "..." }`. Normal success payloads
-// never carry `kind: "error"` (BatchResponse is a plain struct with no `kind`
-// field; ReplResponse uses `repl_kind`). User IDs are arbitrary raw bytes.
+// The native side encodes domain DB errors as the NUMERIC wire-mode
+// one-entry map `{14: fault}` (variant id 14 = `DbResponse::Error`; the fault
+// is the numeric `WireFault` map with member 0 = code). Normal success
+// payloads are single-root typed records with different variant ids or plain
+// struct fields; they never carry exactly one key `14` mapping to a map with
+// a numeric member 0. User IDs are arbitrary raw bytes.
 // ---------------------------------------------------------------------------
+
+function isDbErrorMarker(decoded) {
+  return (
+    decoded !== null &&
+    typeof decoded === 'object' &&
+    !Array.isArray(decoded) &&
+    Object.keys(decoded).length === 1 &&
+    decoded[14] !== null &&
+    typeof decoded[14] === 'object' &&
+    typeof decoded[14][0] === 'number'
+  );
+}
 
 function decodeOrThrow(buf) {
   const decoded = mapIntegers(decode(buf, { useBigInt64: true }), false);
-  if (decoded && decoded.kind === 'error' &&
-      typeof decoded.code === 'string' && typeof decoded.message === 'string') {
-    throw new ShamirDbError(decoded.code, decoded.message);
+  if (isDbErrorMarker(decoded)) {
+    const code = FAULT_CODE_NAMES[decoded[14][0]];
+    if (code !== undefined) {
+      throw new ShamirDbError(code, renderFault(decoded[14]));
+    }
   }
   return decoded;
 }
 
-// Named rmp-serde DbResponse::Error starts with a three-field map and kind.
-const ERROR_PREFIX = Buffer.from([0x83, 0xa4, 0x6b, 0x69, 0x6e, 0x64, 0xa5, 0x65, 0x72, 0x72, 0x6f, 0x72]);
+// Numeric `DbResponse::Error` marker: one-entry fixmap {14: fault} —
+// `81 0e` followed by the `WireFault` map (never named fields).
+const ERROR_PREFIX = Buffer.from([0x81, 0x0e]);
 
 function throwIfError(buf) {
   if (buf.length >= ERROR_PREFIX.length && buf.subarray(0, ERROR_PREFIX.length).equals(ERROR_PREFIX)) {
@@ -129,11 +237,8 @@ function throwIfError(buf) {
 
 // ---------------------------------------------------------------------------
 // Argument validation. Messages never include input values: they may be
-// secrets (ticket, token, password, caPem).
+// secrets (ticket, password, caPem).
 // ---------------------------------------------------------------------------
-
-const MODES = ['read_only', 'read_write'];
-const CHANNELS = ['rest', 'ws', 'both'];
 
 function isBytes(value) {
   return Buffer.isBuffer(value) || value instanceof Uint8Array;
@@ -172,42 +277,6 @@ function optionalString(options, key) {
   if (options[key] != null && typeof options[key] !== 'string') {
     throw new TypeError(`${key} must be a string`);
   }
-}
-
-function requireNonEmptyString(options, key) {
-  if (typeof options[key] !== 'string' || options[key].length === 0) {
-    throw new TypeError(`${key} must be a non-empty string`);
-  }
-}
-
-function validateEndpoint(options) {
-  requireObject(options);
-  requireString(options, 'host');
-  if (!Number.isInteger(options.port)) throw new TypeError('port must be an integer');
-  optionalString(options, 'serverName');
-  optionalString(options, 'caPem');
-  if (options.plainLoopback != null && typeof options.plainLoopback !== 'boolean') {
-    throw new TypeError('plainLoopback must be a boolean');
-  }
-}
-
-function validateEnum(options, key, allowed, label) {
-  if (options[key] != null && !allowed.includes(options[key])) {
-    throw new TypeError(`${key} must be ${label}`);
-  }
-}
-
-function validateDatabases(options) {
-  const dbs = options.databases;
-  if (dbs != null && (!Array.isArray(dbs) || dbs.some(d => typeof d !== 'string'))) {
-    throw new TypeError('databases must be an array of strings');
-  }
-}
-
-function validateModeChannels(options) {
-  validateEnum(options, 'mode', MODES, 'read_only or read_write');
-  validateEnum(options, 'channels', CHANNELS, 'rest, ws or both');
-  validateDatabases(options);
 }
 
 function validateOptionalPin(options) {
@@ -297,48 +366,6 @@ function validateResumeLocal(options) {
   requirePin(options);
 }
 
-function validateTokenHttp(options) {
-  validateEndpoint(options);
-  requireNonEmptyString(options, 'token');
-}
-
-function validateLogin(options) {
-  validateEndpoint(options);
-  requireString(options, 'username');
-  requireString(options, 'password');
-  optionalString(options, 'label');
-  validateModeChannels(options);
-  if (options.listenerId != null &&
-      (!isBytes(options.listenerId) || options.listenerId.length !== 16)) {
-    throw new TypeError('listenerId must be 16 bytes');
-  }
-}
-
-function validateCreateApiToken(options) {
-  requireObject(options);
-  requireNonEmptyString(options, 'label');
-  if (options.ttlSecs != null && !Number.isInteger(options.ttlSecs)) {
-    throw new TypeError('ttlSecs must be an integer');
-  }
-  optionalString(options, 'forUser');
-  validateModeChannels(options);
-}
-
-// Timestamps arrive as Number when safe (mapIntegers); normalise to BigInt.
-function mapToken(m) {
-  return {
-    id: m.id === undefined ? undefined : typeof m.id === 'string' ? m.id : Buffer.from(m.id),
-    token: m.token,
-    label: m.label,
-    owner: m.owner,
-    mode: m.mode,
-    channels: m.channels,
-    databases: m.databases == null ? null : m.databases,
-    createdAtNs: BigInt(m.created_at_ns),
-    expiresAtNs: BigInt(m.expires_at_ns),
-  };
-}
-
 function rewrap(client) {
   Object.setPrototypeOf(client, ShamirClient.prototype);
   return client;
@@ -397,11 +424,6 @@ class ShamirClient extends native.ShamirClient {
     return rewrap(await super.resumeLocal(normaliseBytes(options, ['ticket', 'trustedPin'])));
   }
 
-  static async connectTokenWs(options) {
-    validateTokenHttp(options);
-    return rewrap(await super.connectTokenWs(options));
-  }
-
   /**
    * Low-level object FFI: pass a TS Batch builder's build() result.
    * Batch.execute(nodeClient, db) is unsupported; it requires executeWithTouch.
@@ -450,45 +472,11 @@ class ShamirClient extends native.ShamirClient {
     // Void op — no payload to return.
   }
 
-  /** `'scram'`, `'token'` or `'unknown'`. Token sessions refuse admin methods (`token_request_denied`). */
-  authKind() {
-    return super.authKind();
-  }
-
-  /** Mint an API token; resolves to the camelCase created-token record. */
-  async createApiToken(options) {
-    validateCreateApiToken(options);
-    return mapToken(decodeOrThrow(await super.createApiToken(options)));
-  }
-}
-
-class ShamirTokenHttpClient extends native.ShamirTokenHttpClient {
-  static async connect(options) {
-    validateTokenHttp(options);
-    const client = await super.connect(options);
-    Object.setPrototypeOf(client, ShamirTokenHttpClient.prototype);
-    return client;
-  }
-
-  /** Same object-level contract as `ShamirClient.execute`. */
-  async execute(db, batchObj) {
-    const buf = Buffer.from(encode(mapIntegers(batchObj, true), { useBigInt64: true }));
-    const resp = await super.execute(db, buf);
-    return decodeOrThrow(resp);
-  }
-}
-
-/** Exchange username/password for an API token over the token endpoint. */
-async function login(options) {
-  validateLogin(options);
-  return mapToken(decodeOrThrow(await native.login(normaliseBytes(options, ['listenerId']))));
 }
 
 module.exports = {
   ...native,
   ShamirClient,
-  ShamirTokenHttpClient,
-  login,
   ShamirDbError,
   isRetryableCode,
   RETRYABLE_ERROR_CODES,

@@ -19,8 +19,10 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
-use shamir_query_types::read::{QueryRecord, TypedReplyDto};
+use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
 use shamir_types::types::value::QueryValue;
+
+use crate::scope_util::{field_scope, RepoScope};
 
 /// Standard in-memory test fixture: database `testdb`, repo `main`, table
 /// `users`. Mirrors the `purge_history.rs` / `retention_ddl.rs` setup.
@@ -36,23 +38,29 @@ async fn setup_shamir() -> ShamirDb {
 /// Insert a single named user inside its own transactional batch (each call
 /// is its own commit → one changefeed event).
 async fn insert_user(shamir: &ShamirDb, name: &str) {
+    let scope = users_scope(shamir).await;
     let mut b = Batch::new();
     b.id(1);
     b.transactional();
-    b.insert(
+    b.scopes([scope.scope.clone()]);
+    b.try_insert(
         "i",
         insert("users").rows([doc! {
             "name" => name,
             "age"  => 30_i64,
         }]),
-    );
+        scope.resolver.as_ref(),
+    )
+    .unwrap();
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
+}
+
+/// Resolver + wire scope for the `users` fields (FK1 numeric wire).
+async fn users_scope(shamir: &ShamirDb) -> RepoScope {
+    field_scope(shamir, "testdb", "main", &["name", "age"]).await
 }
 
 /// Run `ChangesSince { changes_since: cursor }` against `(testdb, main)` and
@@ -62,16 +70,14 @@ async fn run_changes_since(shamir: &ShamirDb, cursor: u64) -> QueryValue {
     b.id(2);
     b.changes_since("cs", ddl::changes_since(cursor));
     let resp = shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .expect("ChangesSince execute");
-    let QueryRecord::TypedReply(TypedReplyDto::ChangesSinceResponse(response)) =
-        &resp.results["cs"].records[0]
-    else {
+    let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {
         panic!("ChangesSince result is a typed response record");
+    };
+    let TypedReplyDto::ChangesSinceResponse(response) = dto.as_ref() else {
+        panic!("typed reply is a ChangesSinceResponse");
     };
     let bytes = rmp_serde::to_vec_named(response).expect("ChangesSince response encoding");
     rmp_serde::from_slice(&bytes).expect("ChangesSince named response value")
@@ -236,10 +242,7 @@ async fn changes_since_denied_without_read() {
     );
     b.after(&chmod_h, &chown_h);
     shamir
-        .execute(
-            "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
-        )
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
         .await
         .unwrap();
 
@@ -251,7 +254,7 @@ async fn changes_since_denied_without_read() {
         .execute_as(
             Actor::User(999),
             "testdb",
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+            &b.try_build().expect("batch request encoding"),
         )
         .await
         .expect_err("User(999) must be denied ChangesSince");

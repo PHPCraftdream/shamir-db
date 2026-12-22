@@ -5,18 +5,21 @@
 //! `--full` (integration/e2e scope) since they require a live server.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
-use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
+use shamir_query_types::read::OpSlot;
 
+use shamir_client::builder::dict::FieldResolver;
 use shamir_client::{Client, ConnectOptions};
 
 use shamir_server::config::{
@@ -37,7 +40,6 @@ fn fast_kdf() -> KdfConfig {
 fn make_config(temp: &TempDir) -> Config {
     let data_dir: PathBuf = temp.path().to_path_buf();
     Config {
-        tokens: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),
@@ -56,7 +58,6 @@ fn make_config(temp: &TempDir) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -110,7 +111,7 @@ async fn connect_client(addr: std::net::SocketAddr, password: Vec<u8>) -> Client
 /// Provision a fresh db + repo + table on the server.
 async fn provision_db_table(client: &Client, db: &str) {
     let mut mk_db = Batch::new();
-    mk_db.id("mk-db");
+    mk_db.id(1);
     mk_db.create_db(db, ddl::create_db(db));
     client
         .execute("default", mk_db.build())
@@ -118,13 +119,39 @@ async fn provision_db_table(client: &Client, db: &str) {
         .expect("create db");
 
     let mut mk_table = Batch::new();
-    mk_table.id("mk-table");
+    mk_table.id(2);
     mk_table.create_repo("mr", ddl::create_repo("main"));
     mk_table.create_table("tb", ddl::create_table("items").repo("main"));
     client
         .execute(db, mk_table.build())
         .await
         .expect("create table");
+}
+
+/// Field dictionary for `(db, "main")` lowered through the client's
+/// interner cache (explicit touch via BatchOp 61; ids come only from the
+/// server). A cold client bootstraps with the op-60 dump FIRST — the
+/// op-61 touch is fenced on the Inc the dump delivered (§B.2/§B.4).
+async fn field_dict(client: &Client, db: &str, names: &[&str]) -> Rc<dyn FieldResolver> {
+    client
+        .dump_repo(db, "main")
+        .await
+        .expect("interner bootstrap dump must succeed");
+    let missing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| client.resolve_field(db, "main", name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        client
+            .touch_fields(db, "main", &missing)
+            .await
+            .expect("field touch");
+    }
+    let scope = client
+        .repo_scope(db, "main")
+        .expect("dump must deliver the dictionary scope and incarnation");
+    Rc::new(scope)
 }
 
 /// Boot a server + connect a single client. The closure receives an owned
@@ -176,36 +203,39 @@ async fn v2_e2e_roundtrip_insert_read() {
             "in-tree test server must negotiate query v2"
         );
 
-        // INSERT via execute_with_touch (v2 path: encodes id-keyed internally).
+        // INSERT: dictionary-lowered insert keys (explicit touch first).
+        let dict = field_dict(&client, "v2db", &["name", "price", "active"]).await;
         let mut b = Batch::new();
-        b.id("w1");
-        b.insert(
+        b.id(1);
+        b.try_insert(
             "ins",
-            insert("items").row(mpack!({
-                "name": "widget",
-                "price": 9,
-                "active": true
-            })),
-        );
+            insert("items").row(doc! {
+                "name" => "widget",
+                "price" => 9_i64,
+                "active" => true,
+            }),
+            &dict,
+        )
+        .expect("insert build");
         let ins_resp = client
             .execute_with_touch("v2db", b.build())
             .await
             .expect("insert");
         assert!(
-            ins_resp.results.contains_key("ins"),
+            ins_resp.results.contains_key(&OpSlot(0)),
             "insert op must return a result"
         );
 
-        // READ back via execute_with_touch (sets result_encoding=Id on v2).
+        // READ back (id-keyed rows, de-interned client-side).
         let mut rb = Batch::new();
-        rb.id("r1");
-        rb.query("sel", Query::from("items"));
+        rb.id(2);
+        rb.query("sel", Query::from("items").build().expect("query build"));
         let read_resp = client
             .execute_with_touch("v2db", rb.build())
             .await
             .expect("read");
 
-        let result = read_resp.results.get("sel").expect("sel result");
+        let result = read_resp.results.get(&OpSlot(0)).expect("sel result");
         assert!(
             !result.records.is_empty(),
             "read must return at least one record"
@@ -247,13 +277,16 @@ async fn v2_section_9_4_numeric_string_field_name() {
             "in-tree test server must negotiate query v2"
         );
 
-        // Insert a record with field name "42".
+        // Insert a record with field name "42" (explicit touch first).
+        let dict = field_dict(&client, "v2db", &["42"]).await;
         let mut b = Batch::new();
-        b.id("ins-42");
-        b.insert(
+        b.id(1);
+        b.try_insert(
             "ins",
-            insert("items").row(mpack!({ "42": "numeric-name-value" })),
-        );
+            insert("items").row(doc! { "42" => "numeric-name-value" }),
+            &dict,
+        )
+        .expect("insert build");
         client
             .execute_with_touch("v2db", b.build())
             .await
@@ -261,14 +294,14 @@ async fn v2_section_9_4_numeric_string_field_name() {
 
         // Read back and check the field is present under key "42" (string).
         let mut rb = Batch::new();
-        rb.id("r-42");
-        rb.query("sel", Query::from("items"));
+        rb.id(2);
+        rb.query("sel", Query::from("items").build().expect("query build"));
         let read_resp = client
             .execute_with_touch("v2db", rb.build())
             .await
             .expect("read");
 
-        let result = read_resp.results.get("sel").expect("sel result");
+        let result = read_resp.results.get(&OpSlot(0)).expect("sel result");
         assert!(
             !result.records.is_empty(),
             "read must return at least one record"
@@ -323,14 +356,17 @@ async fn v2_new_field_pre_touch_and_roundtrip() {
             "new field must not be cached before the first execute_with_touch"
         );
 
-        // Insert a record with the new field — execute_with_touch will pre-touch
-        // and mint the field on the server.
+        // Insert a record with the new field — the explicit touch mints
+        // the field on the server; the builder then lowers id-keyed.
+        let dict = field_dict(&client, "v2db", &[unique_field]).await;
         let mut b = Batch::new();
-        b.id("new-f");
-        b.insert(
+        b.id(1);
+        b.try_insert(
             "ins",
-            insert("items").row(mpack!({ unique_field: "hello-new-field" })),
-        );
+            insert("items").row(doc! { unique_field => "hello-new-field" }),
+            &dict,
+        )
+        .expect("insert build");
         client
             .execute_with_touch("v2db", b.build())
             .await
@@ -344,13 +380,13 @@ async fn v2_new_field_pre_touch_and_roundtrip() {
 
         // Read back and verify the field is present in at least one record.
         let mut rb = Batch::new();
-        rb.id("r-new");
-        rb.query("sel", Query::from("items"));
+        rb.id(2);
+        rb.query("sel", Query::from("items").build().expect("query build"));
         let read_resp = client
             .execute_with_touch("v2db", rb.build())
             .await
             .expect("read");
-        let result = read_resp.results.get("sel").expect("sel result");
+        let result = read_resp.results.get(&OpSlot(0)).expect("sel result");
 
         let found = result
             .records
@@ -390,12 +426,15 @@ async fn v2_deintern_unknown_id_refresh() {
     );
 
     {
+        let dict = field_dict(&client_a, "rfdb", &["refresh_field"]).await;
         let mut b = Batch::new();
-        b.id("ins-rf");
-        b.insert(
+        b.id(1);
+        b.try_insert(
             "ins",
-            insert("items").row(mpack!({ "refresh_field": "refresh-value" })),
-        );
+            insert("items").row(doc! { "refresh_field" => "refresh-value" }),
+            &dict,
+        )
+        .expect("insert build");
         client_a
             .execute_with_touch("rfdb", b.build())
             .await
@@ -428,14 +467,14 @@ async fn v2_deintern_unknown_id_refresh() {
     // (result_encoding = Id on v2). deintern_id_bytes will not find the ids
     // in the empty cache, call refresh_repo, and succeed on retry.
     let mut rb = Batch::new();
-    rb.id("r-rf");
-    rb.query("sel", Query::from("items"));
+    rb.id(2);
+    rb.query("sel", Query::from("items").build().expect("query build"));
     let read_resp = client_b
         .execute_with_touch("rfdb", rb.build())
         .await
         .expect("client_b read with cold cache");
 
-    let result = read_resp.results.get("sel").expect("sel result");
+    let result = read_resp.results.get(&OpSlot(0)).expect("sel result");
     assert!(
         !result.records.is_empty(),
         "read must return at least one record"

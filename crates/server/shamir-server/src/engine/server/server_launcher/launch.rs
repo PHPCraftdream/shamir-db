@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 use std::time::Duration;
-use zeroize::Zeroizing;
 
 use shamir_connect::server::argon2_semaphore::Argon2Semaphore;
 use shamir_connect::server::audit_chain::{AuditAppender, AuditChainWriter};
@@ -32,7 +31,6 @@ use crate::connection::ConnTasks;
 use crate::db_handler::{
     AdminGlue, CursorLimitsCap, QueryLimitsCap, ShamirDbHandler, SlowQueryConfig, TxLimitsCap,
 };
-use crate::http_ws::{PreAuthAdmission, TokenWsCancelRegistry};
 use crate::ports::DirectoryPorts;
 use crate::scheduler::{Scheduler, SchedulerConfig, SchedulerInputs};
 use crate::server::boot_error::BootError;
@@ -208,13 +206,13 @@ impl ServerLauncher {
         let lockout_sink: Arc<dyn LockoutSnapshotSink> =
             Arc::new(MetaLockoutSink::new(meta.clone()));
         let lockout_observer: Arc<PairStoreObserver> = Arc::new(|occupied, reason| {
-            metrics::gauge!("shamir_login_http_pair_slots").set(occupied as f64);
+            metrics::gauge!("shamir_auth_pair_slots").set(occupied as f64);
             match reason {
                 Some(PairDropReason::PairQuota) => {
-                    metrics::counter!("shamir_login_http_accounting_dropped", "reason" => "pair_quota").increment(1);
+                    metrics::counter!("shamir_auth_pair_accounting_dropped", "reason" => "pair_quota").increment(1);
                 }
                 Some(PairDropReason::TableFull) => {
-                    metrics::counter!("shamir_login_http_accounting_dropped", "reason" => "pair_table_full").increment(1);
+                    metrics::counter!("shamir_auth_pair_accounting_dropped", "reason" => "pair_table_full").increment(1);
                 }
                 None => {}
             }
@@ -476,50 +474,6 @@ impl ServerLauncher {
         }
         let byte_budget = ByteBudget::new(inflight_cap);
 
-        let token_key = Zeroizing::new(
-            *meta
-                .token_key()
-                .map_err(|e| {
-                    LaunchFailure::after_lock(
-                        BootError::ServerMeta(e.to_string()),
-                        &config.data_dir,
-                        &mut data_dir_lock,
-                    )
-                })?
-                .as_bytes(),
-        );
-        let token_ws_cancel_registry = Arc::new(TokenWsCancelRegistry::default());
-        let pre_auth_admission = Arc::new(PreAuthAdmission::default());
-        let token_service = Arc::new(
-            crate::security::tokens::TokenService::open(
-                crate::security::tokens::TokenServiceOptions {
-                    data_dir: config.data_dir.clone(),
-                    token_key,
-                    owners: Arc::new(crate::security::tokens::DirectoryOwnerFloors::new(
-                        user_dir.clone(),
-                    )),
-                    sessions: Arc::new(shamir_connect::server::TokenSessionStore::new()),
-                    audit: audit_writer.clone(),
-                    config: config.tokens.clone(),
-                    read_only_node: node_mode == crate::db_handler::NodeMode::ReadOnly,
-                    clock: Arc::new(|| {
-                        shamir_connect::common::time::UnixNanos::try_now()
-                            .ok()
-                            .map(|v| v.as_u64())
-                    }),
-                },
-            )
-            .await
-            .map_err(|e| {
-                LaunchFailure::after_lock(
-                    BootError::TokenService(e.to_string()),
-                    &config.data_dir,
-                    &mut data_dir_lock,
-                )
-            })?
-            .with_canceller(token_ws_cancel_registry.clone()),
-        );
-
         // R1c §4.5: lower the node mode into the engine so application-schema
         // apply also fails closed engine-side; the server gate above stays
         // the first refusal.
@@ -551,7 +505,6 @@ impl ServerLauncher {
         .with_byte_budget(byte_budget.clone())
         .with_session_store(session_store.clone())
         .with_node_mode(node_mode)
-        .with_token_service(token_service.clone(), config.tokens.allow_self_service)
         .with_operator_boot(
             started_at,
             observed_format_epoch,
@@ -681,7 +634,6 @@ impl ServerLauncher {
             bound_addrs,
             bound_ipc_paths,
             listener_tasks,
-            http_gates,
         } = match spawn_listeners(
             &ListenerEnv {
                 config: &config,
@@ -697,12 +649,8 @@ impl ServerLauncher {
                 resume_config: &resume_config,
                 handler: &handler,
                 meta: &meta,
-                token_service: &token_service,
-                token_ws_cancel_registry: &token_ws_cancel_registry,
-                pre_auth_admission: &pre_auth_admission,
                 handler_concrete: &handler_concrete,
                 conn_tasks: &conn_tasks,
-                read_only: node_mode == crate::db_handler::NodeMode::ReadOnly,
             },
             &shutdown_token,
         )
@@ -731,7 +679,6 @@ impl ServerLauncher {
                         handler_concrete,
                         shamir,
                         supervisor,
-                        token_service,
                         audit_writer,
                         audit_appender,
                         audit_chain,
@@ -792,13 +739,7 @@ impl ServerLauncher {
                     .upgrade()
                     .map_or_else(Default::default, |handler| handler.activity_counts())
             }));
-            bind_load_source(
-                &state,
-                conn_limiter,
-                &session_store,
-                token_service.counters(),
-                &derivation_gate,
-            );
+            bind_load_source(&state, conn_limiter, &session_store, &derivation_gate);
             // Record what the data-path bound to — `/info` surfaces this.
             state.set_bound_addrs(bound_addrs.iter().filter_map(|a| *a).collect());
             // A duplicate global recorder must not stop boot; the fallback
@@ -846,8 +787,7 @@ impl ServerLauncher {
                 cancel_refusal_audit.close();
                 shutdown_token.cancel();
                 let (connections_settled, listeners_settled) =
-                    drain_listener_producers(listener_tasks, &conn_tasks, http_gates).await;
-                token_service.shutdown_gc().await;
+                    drain_listener_producers(listener_tasks, &conn_tasks).await;
                 let cleanup = shamir_db::ShutdownReport::default();
                 let tail = settle_rollback(rollback_settlement::RollbackSettlement {
                     stage: "observability bind",
@@ -866,7 +806,6 @@ impl ServerLauncher {
                         handler_concrete,
                         shamir,
                         supervisor,
-                        token_service,
                         audit_writer,
                         audit_appender,
                         audit_chain,
@@ -892,8 +831,6 @@ impl ServerLauncher {
                 });
             }
         };
-        token_service.start_gc(shutdown_token.clone()).await;
-
         // 10b. Now that every listener is bound, converge the follower loops
         //      to the declarative `system/subscriptions` catalogue and spawn a
         //      periodic reconcile-tick so a subscription added/paused/dropped
@@ -935,11 +872,9 @@ impl ServerLauncher {
         boot_guard.disarm();
         Ok(ServerHandle {
             backup_schedule_task,
-            token_service,
             bound_addrs,
             bound_ipc_paths,
             listener_tasks,
-            http_gates,
             scheduler,
             audit_appender,
             cancel_refusal_audit,

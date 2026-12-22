@@ -55,8 +55,6 @@ pub(in crate::shell) struct Profile {
     pub(in crate::shell) pin: Option<String>,
     /// Optional TLS SNI override, hostname form.
     pub(in crate::shell) sni: Option<String>,
-    /// Optional CA PEM path, used only for token transports.
-    pub(in crate::shell) ca_path: Option<PathBuf>,
     /// Optional routing database: plain, separator-free name — never a
     /// URL and never a header secret.
     pub(in crate::shell) database: Option<String>,
@@ -67,7 +65,6 @@ const PROFILE_SUFFIX: &str = ".ktav";
 const MAX_NAME_LEN: usize = 64;
 const MAX_ADDRESS_LEN: usize = 255;
 const MAX_HOST_LEN: usize = 255;
-const MAX_PATH_LEN: usize = 1024;
 const MAX_PROFILE_BYTES: usize = 16 * 1024;
 
 /// Loads a profile by name from the verified default directory.
@@ -206,10 +203,6 @@ fn validate_fields(profile: &Profile) -> Result<(), ShellError> {
     if let Some(sni) = profile.sni.as_deref() {
         validate_hostname(sni)?;
     }
-    if let Some(ca_path) = profile.ca_path.as_deref() {
-        let path = ca_path.to_string_lossy();
-        validate_scalar(&path, MAX_PATH_LEN)?;
-    }
     if let Some(database) = profile.database.as_deref() {
         validate_database(database)?;
     }
@@ -222,8 +215,6 @@ pub(in crate::shell::connect) enum Transport {
     TlsTcp,
     Ipc,
     NativeWss,
-    TokenRest,
-    TokenWss,
     Plaintext,
 }
 
@@ -240,8 +231,6 @@ impl Profile {
             "tls" | "tls-tcp" | "tcp-tls" => Ok(Transport::TlsTcp),
             "ipc" | "local" | "unix" | "pipe" => Ok(Transport::Ipc),
             "wss" | "native-wss" => Ok(Transport::NativeWss),
-            "https" | "rest" | "token-rest" => Ok(Transport::TokenRest),
-            "token-wss" => Ok(Transport::TokenWss),
             _ => Err(ShellError::Unsupported),
         }
     }

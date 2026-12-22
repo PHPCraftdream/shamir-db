@@ -3,6 +3,7 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use shamir_query_types::wire::preflight::ReplyDecodeError;
+use shamir_query_types::wire::WireFaultCode;
 use thiserror::Error;
 
 /// Maximum scanner depth for generic peer protocols.
@@ -113,6 +114,172 @@ fn scan_repeated(
         remaining -= 1;
     }
     Some(offset)
+}
+
+/// One-line prose meaning of each stable fault code. The client-side
+/// rendering never relies on server text, so every code names itself in
+/// words here; the message is NEVER empty even when no structured member
+/// is present.
+fn code_words(code: WireFaultCode) -> &'static str {
+    match code {
+        WireFaultCode::InvalidRequest => "the request was refused as invalid",
+        WireFaultCode::UnknownFieldId => "the request named a field id this database does not know",
+        WireFaultCode::DictionaryMismatch => "the wire dictionary does not match the server's",
+        WireFaultCode::AccessDenied => "the caller is not allowed to perform this operation",
+        WireFaultCode::InternerQuotaExceeded => "the interner quota was exceeded",
+        WireFaultCode::BadSlot => "an operation slot is malformed or out of range",
+        WireFaultCode::Validation => "a limit, timeout or validation rule refused the request",
+        WireFaultCode::UniqueViolation => "a uniqueness constraint was violated",
+        WireFaultCode::FkViolation => "a foreign-key constraint was violated",
+        WireFaultCode::UnsupportedOperation => "the requested operation is not supported here",
+        WireFaultCode::Internal => "an internal server error occurred",
+        WireFaultCode::ConflictingBinding => "a parameter binding conflicts with another",
+        WireFaultCode::MissingBinding => "a required parameter binding is missing",
+        WireFaultCode::AmbiguousOutput => "an output name is ambiguous",
+        WireFaultCode::WalDurability => "the write-ahead log could not confirm durability",
+        WireFaultCode::TxConflict => "the transaction conflicted with concurrent work",
+        WireFaultCode::VersionConflict => "an optimistic version check conflicted",
+        WireFaultCode::WalRequiresReopen => "the repository must be reopened after a WAL event",
+        WireFaultCode::WalOutcomeUnknown => "the commit outcome is unknown; reopen to resolve",
+        WireFaultCode::WalRetentionExceeded => "the WAL retention limit was exceeded",
+        WireFaultCode::CommitAdmissionRefused => "the commit was refused by admission control",
+        WireFaultCode::Cancelled => "the operation was cancelled",
+        WireFaultCode::MigrationFrozen => "the table is frozen by a schema migration",
+        WireFaultCode::CallInTxNotSupported => "this call is not supported inside a transaction",
+        WireFaultCode::UnboundParam => "a parameter was used without a bound value",
+        WireFaultCode::TxExpired => "the transaction expired",
+        WireFaultCode::SkipAborted => "a conditional skip aborted the operation",
+        WireFaultCode::AsOfFutureVersion => {
+            "the requested as-of version is ahead of the repository's history"
+        }
+        WireFaultCode::AsOfReopenRequired => "the as-of read requires reopening the repository",
+        WireFaultCode::VisibilityFutureVersion => {
+            "the visibility target version is ahead of the commit history"
+        }
+        WireFaultCode::VisibilityWaitInvalid => "the visibility wait request was invalid",
+        WireFaultCode::WriteCommittedVisibilityPending => {
+            "the write committed; visibility is still pending and the write must never be resent"
+        }
+        WireFaultCode::ResyncRequired => "the repository is quarantined and requires a resync",
+        WireFaultCode::AsOfVisibilityTimeout => "the bounded as-of visibility wait timed out",
+        WireFaultCode::CursorExpired => "the pagination cursor expired",
+        WireFaultCode::CursorLimitExceeded => "the cursor limit was exceeded",
+        WireFaultCode::CursorPageTooLarge => "the requested page exceeds the cursor page limit",
+        WireFaultCode::CursorTemporalNotSupported => {
+            "temporal (as-of) cursors are not supported here"
+        }
+        WireFaultCode::UnknownDb => {
+            "the selected database was not found; correct or refresh the database selection"
+        }
+        WireFaultCode::UnknownRepo => {
+            "the selected repository was not found; correct or refresh the repository selection"
+        }
+        WireFaultCode::UnknownTable => {
+            "the table was not found; refresh schema metadata or correct the table"
+        }
+        WireFaultCode::CursorNotFound => {
+            "the cursor handle was not found; discard it and recreate the query if appropriate"
+        }
+        WireFaultCode::NotFound => {
+            "the requested object was not found; refresh the relevant admin object or operation handle"
+        }
+        WireFaultCode::AlreadyExists => {
+            "the object already exists; inspect it or use the supported idempotent form"
+        }
+        WireFaultCode::StillReferenced => {
+            "the object is still referenced; remove dependencies or explicitly request permitted cascading"
+        }
+        WireFaultCode::OnlineExportNotFound => {
+            "the online export job was not found; discard the stale export handle"
+        }
+        WireFaultCode::OnlineExportUnavailable => {
+            "online export is unavailable; check server configuration, transport or feature availability"
+        }
+        WireFaultCode::OnlineExportAlreadyRunning => {
+            "an online export job is already running; inspect or wait for the existing job"
+        }
+        WireFaultCode::OnlineExportScopeUnavailable => {
+            "the export scope is temporarily unavailable; refresh the scope or retry later with bounded backoff"
+        }
+        WireFaultCode::BackupAlreadyRunning => {
+            "a backup is already running; inspect or wait for the existing backup"
+        }
+        WireFaultCode::BackupUnavailable => {
+            "backup is unavailable; check backup configuration or node capability"
+        }
+        WireFaultCode::MigrationRestartRequired => {
+            "the migration requires a restart through the supported recovery procedure"
+        }
+        WireFaultCode::MigrationStateChanged => {
+            "the migration state changed; refresh migration state before deciding the next action"
+        }
+        WireFaultCode::MigrationResidualLag => {
+            "migration shadow lag remains; retry the migration commit after catch-up"
+        }
+        WireFaultCode::ReplicationDestinationBound => {
+            "the replication destination is bound; resolve the replication binding before lifecycle changes"
+        }
+        WireFaultCode::ReplicationDestinationQuarantined => {
+            "the replication destination is quarantined; perform the required quarantine recovery"
+        }
+        WireFaultCode::PendingCreationBarrier => {
+            "the subscription has an unfinished creation barrier; complete or remove the unfinished creation"
+        }
+        WireFaultCode::IndexDrainInProgress => {
+            "an index lifecycle transition is draining; wait for it before retrying"
+        }
+        WireFaultCode::ServerShuttingDown => {
+            "the server is shutting down; reconnect or select another server and reconcile writes before replay"
+        }
+        WireFaultCode::ResultTooLarge => {
+            "the result is too large; reduce the result size, projection or page size"
+        }
+    }
+}
+
+/// Typed `WireFault` rendering (FK1 §15): the SDK renders prose locally
+/// from the structured fault — no persisted server text travels. Returns
+/// the stable `(code, message)` pair the public `ClientError::Db` shape
+/// has always carried; the numeric code value is unchanged. The message
+/// names the code and every present member; it is never empty.
+pub(crate) fn render_fault(fault: &shamir_query_types::wire::WireFault) -> (String, String) {
+    let code = fault.code.label();
+    let mut detail = String::new();
+    if let Some(repo) = fault.repo {
+        detail.push_str(&format!(" repo={repo}"));
+    }
+    if let Some(path) = &fault.path {
+        let segments: Vec<String> = path
+            .segments()
+            .iter()
+            .map(|id| id.get().to_string())
+            .collect();
+        detail.push_str(&format!(" path=[{}]", segments.join(",")));
+    }
+    if let Some(trace) = &fault.op_trace {
+        let slots: Vec<String> = trace.iter().map(|slot| slot.0.to_string()).collect();
+        detail.push_str(&format!(" ops=[{}]", slots.join(",")));
+    }
+    if let Some(row) = fault.row_index {
+        detail.push_str(&format!(" row={row}"));
+    }
+    if let Some(column) = fault.column {
+        detail.push_str(&format!(" column={}", column.0));
+    }
+    if let Some(iteration) = fault.iteration_index {
+        detail.push_str(&format!(" iteration={iteration}"));
+    }
+    if let Some(member) = fault.grammar_member {
+        detail.push_str(&format!(" member={member}"));
+    }
+    if let Some(limit) = fault.numeric_limit {
+        detail.push_str(&format!(" limit={limit}"));
+    }
+    if let Some(leaves) = &fault.faults {
+        detail.push_str(&format!(" leaves={}", leaves.len()));
+    }
+    let message = format!("{} ({}){}", code_words(fault.code), code, detail);
+    (code.to_owned(), message)
 }
 
 fn refuse_decode(reason: &str) -> ClientError {
@@ -319,25 +486,24 @@ pub enum ClientError {
     /// elapsed (`dns`, `tcp`, `tls`, `scram`, `kdf`) — never guessed.
     #[error("handshake timed out after {0:?} (phase: {1})")]
     HandshakeTimeout(std::time::Duration, std::sync::Arc<str>),
-
-    /// HTTP-level failure of the token REST client (status table). `code` is
-    /// set only when it matches `[a-z][a-z0-9_]{0,63}`. Display never contains
-    /// a body or headers.
-    #[error("http: status {status}{}", http_code_suffix(.code))]
-    Http {
-        status: u16,
-        code: Option<String>,
-        retry_after: Option<std::time::Duration>,
-    },
-
-    #[error("invalid api token")]
-    InvalidToken,
 }
 
-fn http_code_suffix(code: &Option<String>) -> String {
-    match code {
-        Some(c) => format!(" (code {c})"),
-        None => String::new(),
+impl ClientError {
+    /// Typed abort reason carried by a non-committed transactional outcome.
+    ///
+    /// The client renders other `WireFault` codes locally (`render_fault`);
+    /// a transaction outcome keeps its closed numeric reason on
+    /// [`shamir_query_types::batch::TransactionInfo`] and exposes it here.
+    pub fn abort_reason(&self) -> Option<shamir_query_types::batch::TransactionAbortReason> {
+        match self {
+            ClientError::TransactionOutcome(info) => info.abort_reason(),
+            _ => None,
+        }
+    }
+
+    /// Stable numeric abort code carried by a non-committed transactional outcome.
+    pub fn abort_reason_code(&self) -> Option<WireFaultCode> {
+        self.abort_reason().map(|reason| reason.code())
     }
 }
 
@@ -361,15 +527,6 @@ pub enum CloseCause {
     /// The background reader task was aborted/cancelled before its loop ran
     /// to completion.
     ReaderCancelled,
-    /// The server sent a WebSocket Close frame with a code. Codes: 4003 no
-    /// pong, 4010 sid mismatch, 4011 token revoked, 4012 token/session
-    /// expired, 1013 server busy, 1000 normal.
-    PeerClosed {
-        /// WebSocket close code.
-        code: u16,
-        /// Sanitised close reason.
-        reason: Arc<str>,
-    },
 }
 
 impl std::fmt::Display for CloseCause {
@@ -382,9 +539,6 @@ impl std::fmt::Display for CloseCause {
             CloseCause::LocalClose => write!(f, "local close"),
             CloseCause::ClientDropped => write!(f, "client dropped"),
             CloseCause::ReaderCancelled => write!(f, "reader cancelled"),
-            CloseCause::PeerClosed { code, reason } => {
-                write!(f, "peer closed: {code} {reason}")
-            }
         }
     }
 }

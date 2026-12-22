@@ -67,7 +67,7 @@ impl ShamirAdminExecutor {
         })?;
         Ok(admin_result(mpack!({
             "created_user": @(QueryValue::Str(op.create_user.clone())),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_drop_user(
@@ -111,7 +111,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "dropped_user": @(QueryValue::Str(op.drop_user.clone())),
             "existed": @(QueryValue::Bool(existed)),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_grant_role(
@@ -159,7 +159,7 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "granted_role": @(QueryValue::Str(op.grant_role.clone())),
             "user": @(QueryValue::Str(op.user.clone())),
-        })))
+        })))?
     }
 
     pub(super) async fn handle_revoke_role(
@@ -198,6 +198,6 @@ impl ShamirAdminExecutor {
         Ok(admin_result(mpack!({
             "revoked_role": @(QueryValue::Str(op.revoke_role.clone())),
             "user": @(QueryValue::Str(op.user.clone())),
-        })))
+        })))?
     }
 }

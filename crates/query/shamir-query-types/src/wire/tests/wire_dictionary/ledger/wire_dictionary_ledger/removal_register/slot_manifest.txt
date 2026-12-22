@@ -1,12 +1,16 @@
 # Lane A1 (task #2031, plan section 3 row A1): frozen semantic slot and role manifest.
 # Format: root<TAB>id<TAB>role<TAB>state, sorted and unique by (root, id).
 # state=live     the id carries this role today;
-# state=reserved a deliberate tombstone (reply-record id 3 and the record-only
-#                hole 0..=8 that the grant union skips), never a free id.
+# state=reserved a deliberate tombstone (retired token ids DbRequest 13-16 and
+#                DbResponse 7-10, reply-record id 3 and the record-only hole
+#                0..=8 that the grant union skips), never a free id.
 # Every id is DERIVED from production and compared by
 # crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/
 # wire_dictionary_ledger/removal_register/manifest.rs (fn expected_slots):
-#   DbRequest, DbResponse   declaration order of the snapshot (23 + 28 ids);
+#   DbRequest, DbResponse   EXPLICIT production ids: live `wire_codec(id = N)`
+#                           tags (23 + 28 ids) plus the reserved tombstones
+#                           DbRequest 13–16 and DbResponse 7–10 (old role
+#                           names kept); NOT declaration order;
 #   ReplyRecord             ReplyTypeId discriminants, id 3 reserved;
 #   GrantResult             the same 0..=8 ids as reserved plus the
 #                           SUBSCRIBE_GRANT_TAG / UNSUBSCRIBE_GRANT_TAG live tags;
@@ -32,16 +36,20 @@ DbRequest	9	ChangePasswordChallenge	live
 DbRequest	10	ChangePasswordVerify	live
 DbRequest	11	SetSuperuser	live
 DbRequest	12	SetReplicator	live
-DbRequest	13	CreateApiToken	live
-DbRequest	14	ListApiTokens	live
-DbRequest	15	RevokeApiToken	live
-DbRequest	16	RevokeUserTokens	live
+DbRequest	13	CreateApiToken	reserved
+DbRequest	14	ListApiTokens	reserved
+DbRequest	15	RevokeApiToken	reserved
+DbRequest	16	RevokeUserTokens	reserved
 DbRequest	17	CreateCursor	live
 DbRequest	18	FetchNext	live
 DbRequest	19	CancelCursor	live
 DbRequest	20	GetDdlOpStatus	live
 DbRequest	21	Status	live
 DbRequest	22	GetRecord	live
+DbRequest	28	ListAuthKeys	live
+DbRequest	29	BeginAuthKeyEnrollment	live
+DbRequest	30	AddAuthKey	live
+DbRequest	31	RevokeAuthKey	live
 DbResponse	0	Pong	live
 DbResponse	1	VisibilityObserved	live
 DbResponse	2	AsOfVisibilityTimeout	live
@@ -49,10 +57,10 @@ DbResponse	3	Batch	live
 DbResponse	4	UserCreated	live
 DbResponse	5	SuperuserSet	live
 DbResponse	6	ReplicatorSet	live
-DbResponse	7	ApiTokenCreated	live
-DbResponse	8	ApiTokensListed	live
-DbResponse	9	ApiTokenRevoked	live
-DbResponse	10	ApiUserTokensRevoked	live
+DbResponse	7	ApiTokenCreated	reserved
+DbResponse	8	ApiTokensListed	reserved
+DbResponse	9	ApiTokenRevoked	reserved
+DbResponse	10	ApiUserTokensRevoked	reserved
 DbResponse	11	ActivityPage	live
 DbResponse	12	ShapeStatsPage	live
 DbResponse	13	ShapeStatsReset	live
@@ -70,6 +78,10 @@ DbResponse	24	DdlOpStatus	live
 DbResponse	25	CancelOutcome	live
 DbResponse	26	Status	live
 DbResponse	27	Record	live
+DbResponse	28	AuthKeysListed	live
+DbResponse	29	AuthKeyEnrollmentChallenge	live
+DbResponse	30	AuthKeyAdded	live
+DbResponse	31	AuthKeyRevoked	live
 GrantResult	0	ExportStartReceipt	reserved
 GrantResult	1	ExportStatusReceipt	reserved
 GrantResult	2	ExportCancelReceipt	reserved
@@ -95,6 +107,20 @@ ReplyRecord	5	SchemaMigrationApplyResultDeferred	live
 ReplyRecord	6	SchemaMigrationPlanResultDeferred	live
 ReplyRecord	7	SchemaMigrationStatusResultDeferred	live
 ReplyRecord	8	SeedRepositoryStatusLive	live
+ReplyRecord	11	ListSubscriptions	live
+ReplyRecord	12	ListPublications	live
+ReplyRecord	13	ListIndexes	live
+ReplyRecord	14	TableIndexDdlReceipt	reserved
+ReplyRecord	15	RepoReceipt	live
+ReplyRecord	16	AccessTree	live
+ReplyRecord	17	FunctionValidatorReceipt	live
+ReplyRecord	18	SchemaReceipt	live
+ReplyRecord	19	RetentionReceipt	reserved
+ReplyRecord	20	BufferConfig	live
+ReplyRecord	21	DictionaryReceipt	live
+ReplyRecord	25	DescribeTable	live
+ReplyRecord	26	ListDirectory	live
+ReplyRecord	27	BackupReceipt	live
 SubscribeGrant	0	subscription_grant	live
 SubscribeGrant	1	sources_count	live
 SubscribeGrant	2	sub	live
@@ -109,6 +135,7 @@ SubscriptionKeyRecord	0	table	live
 SubscriptionKeyRecord	1	op	live
 SubscriptionKeyRecord	2	key	live
 SubscriptionKeyRecord	3	commit_version	live
+SubscriptionKeyRecord	4	source_ordinal	live
 SubscriptionPush	0	kind	live
 SubscriptionPush	1	sub	live
 SubscriptionPush	2	seq	live
@@ -119,5 +146,6 @@ SubscriptionRecord	1	op	live
 SubscriptionRecord	2	key	live
 SubscriptionRecord	3	value	live
 SubscriptionRecord	4	commit_version	live
+SubscriptionRecord	5	source_ordinal	live
 UnsubscribeGrant	0	unsubscribe_grant	live
 UnsubscribeGrant	1	sub_id	live

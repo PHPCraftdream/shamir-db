@@ -19,10 +19,11 @@
 
 use std::time::Duration;
 
-use shamir_client::{BodyCodec, Client};
+use shamir_client::Client;
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::db_message::DbResponse;
 use shamir_query_types::wire::preflight::{sniff_root, BodyCodec as SniffCodec};
+use shamir_query_types::wire::WireFaultCode;
 use shamir_test_diag::FlakeGuard;
 
 use crate::numeric::native_wire::RawNative;
@@ -49,12 +50,14 @@ async fn close(client: Client, guard: &FlakeGuard, phase: &str) {
 /// numeric-vs-named whole-row equality and the equality with the
 /// expected typed row.
 async fn batch_equality(numeric: &Client, named: &Client, guard: &FlakeGuard, db: (&str, &str)) {
-    let numeric_resp = tokio::time::timeout(AWAIT, numeric.execute(db.0, roundtrip_batch()))
+    let numeric_batch = roundtrip_batch(numeric, db.0).await;
+    let numeric_resp = tokio::time::timeout(AWAIT, numeric.execute_with_touch(db.0, numeric_batch))
         .await
         .expect("numeric batch timeout")
         .expect("numeric round-trip batch");
     guard.mark("numeric batch done");
-    let named_resp = tokio::time::timeout(AWAIT, named.execute(db.1, roundtrip_batch()))
+    let named_batch = roundtrip_batch(named, db.1).await;
+    let named_resp = tokio::time::timeout(AWAIT, named.execute_with_touch(db.1, named_batch))
         .await
         .expect("named batch timeout")
         .expect("named round-trip batch");
@@ -118,9 +121,8 @@ fn assert_named_request_refusal(res: &[u8]) {
     assert_eq!(sniff_root(res), Ok(SniffCodec::Numeric));
     let decoded = wire_decode::<DbResponse>(res).expect("numeric refusal decodes strictly");
     match decoded {
-        DbResponse::Error { code, message } => {
-            assert_eq!(code, "invalid_request");
-            assert_eq!(message, "numeric request required");
+        DbResponse::Error { fault } => {
+            assert_eq!(fault.code, WireFaultCode::InvalidRequest);
         }
         other => panic!("expected Error, got {other:?}"),
     }
@@ -135,12 +137,8 @@ fn assert_refusal_body(request: &[u8], res: &[u8]) {
         );
         let decoded = wire_decode::<DbResponse>(res).expect("numeric refusal decodes strictly");
         match decoded {
-            DbResponse::Error { code, message } => {
-                assert_eq!(code, "invalid_request");
-                assert!(
-                    message.starts_with("numeric body failed strict decode: "),
-                    "numeric refusal message carries the strict-decode diagnostic: {message}"
-                );
+            DbResponse::Error { fault } => {
+                assert_eq!(fault.code, WireFaultCode::InvalidRequest);
             }
             other => panic!("expected Error, got {other:?}"),
         }
@@ -158,15 +156,10 @@ async fn numeric_plain_tcp_ping_with_named_control_and_batch_equality() {
     let matrix = boot().await;
     guard.mark("boot done");
 
-    let numeric = tokio::time::timeout(
-        AWAIT,
-        Client::connect_plain_with_body_codec(
-            options(matrix.plain).with_body_codec(BodyCodec::Numeric),
-        ),
-    )
-    .await
-    .expect("numeric plain connect timeout")
-    .expect("numeric plain connect");
+    let numeric = tokio::time::timeout(AWAIT, Client::connect_plain(options(matrix.plain)))
+        .await
+        .expect("numeric plain connect timeout")
+        .expect("numeric plain connect");
     let named = tokio::time::timeout(AWAIT, Client::connect_plain(options(matrix.plain)))
         .await
         .expect("named plain connect timeout")
@@ -210,13 +203,10 @@ async fn numeric_native_ws_ping_with_named_control_and_batch_equality() {
     let matrix = boot().await;
     guard.mark("boot done");
 
-    let numeric = tokio::time::timeout(
-        AWAIT,
-        Client::connect_ws_with_body_codec(options(matrix.ws).with_body_codec(BodyCodec::Numeric)),
-    )
-    .await
-    .expect("numeric ws connect timeout")
-    .expect("numeric ws connect");
+    let numeric = tokio::time::timeout(AWAIT, Client::connect_ws(options(matrix.ws)))
+        .await
+        .expect("numeric ws connect timeout")
+        .expect("numeric ws connect");
     let named = tokio::time::timeout(AWAIT, Client::connect_ws(options(matrix.ws)))
         .await
         .expect("named ws connect timeout")

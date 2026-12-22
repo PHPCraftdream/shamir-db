@@ -2,7 +2,7 @@
 
 # Node.js-клиент (`shamir-client`, napi)
 
-Как подключиться к серверу из Node.js нативным биндингом `shamir-client` (крейт `crates/client/shamir-client-node`). Какие способы входа и транспорты вообще есть — в [`client-matrix.md`](./client-matrix.md); про токены и вход по паролю на стороне сервера — в [`token-api.md`](./token-api.md).
+Как подключиться к серверу из Node.js нативным биндингом `shamir-client` (крейт `crates/client/shamir-client-node`). Какие способы входа и транспорты вообще есть — в [`client-matrix.md`](./client-matrix.md).
 
 Батчи собираются билдерами из `@shamir/client` (`Batch`, `ddl`, `write`, `Query`, `filter`): `Batch.create(id).add(alias, операция)....build()`. Объект `{ id, queries }` руками не пишется.
 
@@ -43,8 +43,6 @@ console.log(resp.results.r.records);
 
 await client.close();
 ```
-
-`client.authKind()` возвращает `'scram'` для сессии и `'token'` для токенной сессии.
 
 ## WebSocket, plain loopback, IPC
 
@@ -127,75 +125,8 @@ const e = await ShamirClient.resumeLocal({
 
 Неверный пин или испорченный билет — ошибка; текст ошибки не содержит ни билета, ни пина.
 
-## Токены
-
-Токен выпускает любой пользователь SCRAM из своей сессии для самого себя (настройка `tokens.allow_self_service`, по умолчанию включена); суперпользователь нужен только для выпуска токена другому пользователю (`forUser`):
-
-```js
-const issued = await client.createApiToken({
-  label: 'ci-bot',
-  ttlSecs: 3600,
-  mode: 'read_write',   // или 'read_only'
-  channels: 'both',     // 'rest' | 'ws' | 'both'
-});
-// issued.token — строка вида shk1.<id>.<secret>; показывается один раз
-```
-
-### REST: `ShamirTokenHttpClient`
-
-```js
-const { ShamirTokenHttpClient } = require('shamir-client');
-
-const http = await ShamirTokenHttpClient.connect({
-  host: 'db.example.com', port: 7340,
-  serverName: 'db.example.com',
-  caPem: fs.readFileSync('ca.pem', 'utf8'), // доверять этому сертификату
-  token: issued.token,
-});
-await http.ping();
-await http.execute('shop', Batch.create('r').add('r', Query.from('items')).build());
-await http.close();
-```
-
-### WebSocket: `connectTokenWs`
-
-```js
-const tokenWs = await ShamirClient.connectTokenWs({
-  host: 'db.example.com', port: 7340, serverName: 'db.example.com',
-  caPem, token: issued.token,
-});
-console.log(tokenWs.authKind()); // 'token'
-```
-
-Токенная сессия **не умеет админские вызовы**: `createScramUser`, `createApiToken`, `repl`, `setReplicator` завершаются `ShamirDbError` с кодом `token_request_denied`. Токен с `channels: 'rest'` по WebSocket не принимается. `serverPubKeyPin()` у такой сессии — 32 нулевых байта: пина сервера в токенном обмене нет.
-
-### Опции адреса: `caPem` и `plainLoopback`
-
-Они общие для `ShamirTokenHttpClient.connect`, `connectTokenWs` и `login`:
-
-- `caPem` — PEM-строка сертификата (или CA), которому доверять при TLS.
-- `plainLoopback: true` — подключиться без TLS. Разрешено только для loopback-адреса; для остальных запрос отклоняется.
-
-## Вход по паролю → токен
-
-```js
-const { login } = require('shamir-client');
-
-const t = await login({
-  host: '127.0.0.1', port: 7340, serverName: 'localhost', caPem,
-  username: 'alice', password: 'secret',
-  label: 'laptop', mode: 'read_only', channels: 'rest',
-});
-// t.token, t.id (Buffer, 16 байт), t.owner, t.expiresAtNs, ...
-const http = await ShamirTokenHttpClient.connect({
-  host: '127.0.0.1', port: 7340, serverName: 'localhost', caPem, token: t.token,
-});
-```
-
-Сервер запрещает вход по паролю для суперпользователя и для аккаунтов репликатора (`login_account_denied`); `read_write` токен выдаётся, только если сервер разрешил его в настройках токенов. Слушатель должен включать вход: `login: { enabled: true }`.
-
 ## Ошибки и секреты
 
 - Ошибки уровня базы приходят как `ShamirDbError` с полем `.code`; ошибки транспорта и входа — обычный `Error`.
-- Тексты ошибок не содержат пароль, токен, билет и пин.
-- **Строку или `Buffer` в JavaScript нельзя гарантированно затереть**: пароль, токен и билет остаются в памяти процесса, пока их не соберёт сборщик мусора, и могут попасть в дамп. Держите их как можно короче и не логируйте. Это ограничение среды JavaScript, а не биндинга.
+- Тексты ошибок не содержат пароль, билет и пин.
+- **Строку или `Buffer` в JavaScript нельзя гарантированно затереть**: пароль и билет остаются в памяти процесса, пока их не соберёт сборщик мусора, и могут попасть в дамп. Держите их как можно короче и не логируйте. Это ограничение среды JavaScript, а не биндинга.

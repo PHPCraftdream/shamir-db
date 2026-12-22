@@ -71,11 +71,16 @@ export const C4J_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // Members 2 (records_idmsgpack, skip-empty), 3 (select, skip-None) and
   // 4 (on_conflict, skip-None — round 373) are ABSENT (holes). 1 + 7 + 8 = 16.
   // Second recount: 32 hex digits.
-  { name: 'insertop-values', type: 'InsertOp', expected: {
+  { name: 'insertop-records-idmsgpack', type: 'InsertOp', expected: {
       insert_into: USERS,
-      values: [qvMap([['qty', 1]])],
-      records_idmsgpack: [],
+      records_idmsgpack: [new Uint8Array([0x81, 0xc4, 0x01, 0x01, 0x07])],
       select: null,
+      on_conflict: null,
+    } },
+  { name: 'insertop-returning-address', type: 'InsertOp', expected: {
+      insert_into: USERS,
+      records_idmsgpack: [new Uint8Array([0x81, 0xc4, 0x01, 0x01, 0x07])],
+      select: { fields: [[17]] },
       on_conflict: null,
     } },
   // Recount (11 bytes): 82 = fixmap(2); [00 + a5 "users" = 7]; [02 + a1 "v"
@@ -94,7 +99,21 @@ export const C4J_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       update: USERS,
       where: null,
       set: 'v',
-      select: { return_mode: 'changed', fields: ['a'] },
+      select: { return_mode: 'changed', fields: [[1]] },
+      expected_version: null,
+    } },
+  { name: 'updateop-map-field1-int1', type: 'UpdateOp', expected: {
+      update: USERS,
+      where: null,
+      set: { entries: [{ key: 1n, value: 1 }] },
+      select: null,
+      expected_version: null,
+    } },
+  { name: 'updateop-executable-param-p', type: 'UpdateOp', expected: {
+      update: USERS,
+      where: null,
+      set: { extType: 1, data: new Uint8Array([0x81, 0x0c, 0x81, 0x00, 0x01]) },
+      select: null,
       expected_version: null,
     } },
   // Recount (18 bytes): 83; [00 + "users" = 7]; [01 + a1 "k" = 3];
@@ -102,26 +121,31 @@ export const C4J_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   { name: 'setop-plain', type: 'SetOp', expected: {
       set: USERS,
       key: 'k',
-      value: qvMap([['qty', 1]]),
+      value: { entries: [{ key: 1n, value: 1 }] },
     } },
   // Recount (20 bytes): 83; [00 + "users" = 7]; [01 + 81 a2 "$x" 01 = 6];
   // [02 + 81 a2 "$y" 02 = 6]. `$` keys travel verbatim (SET_DOLLAR,
   // set_op_tests.rs lines 31-45).
-  { name: 'setop-dollar-slot-map', type: 'SetOp', expected: {
+  { name: 'setop-map-field1-int1', type: 'SetOp', expected: {
       set: USERS,
-      key: qvMap([['$x', 1]]),
-      value: qvMap([['$y', 2]]),
+      key: { entries: [{ key: 1n, value: 1 }] },
+      value: { entries: [{ key: 2n, value: 1 }] },
     } },
-  // Recount (7 bytes): 82 a1 "a" 01 a1 "b" 02 — the SORTED field map
-  // (inserted_record_tests.rs line 28; the serializer sorts, line 33).
-  { name: 'insertedrecord-map', type: 'InsertedRecord', expected: qvMap([['a', 1], ['b', 2]]) },
-  // Recount (1 byte): the scalar frame IS the value (line 45).
-  { name: 'insertedrecord-scalar', type: 'InsertedRecord', expected: 1 },
-  // Recount (7 bytes): 82 00 01 01 91 a1 "a" — {0: changed(1), 1: ["a"]}.
+  { name: 'setop-map-field1-int2', type: 'SetOp', expected: {
+      set: USERS,
+      key: { entries: [{ key: 1n, value: 1 }] },
+      value: { entries: [{ key: 2n, value: 2 }] },
+    } },
+  { name: 'setop-executable-param-p', type: 'SetOp', expected: {
+      set: USERS,
+      key: 'k',
+      value: { extType: 1, data: new Uint8Array([0x81, 0x0c, 0x81, 0x00, 0x01]) },
+    } },
+  // Recount (7 bytes): 82 00 01 01 91 a1 "a" — {0: changed(1), 1: [[1]]}.
   // (UPDATE_SELECT member value, lines 49-56.) Second recount: 14 digits.
   { name: 'update-select-changed-fields', type: 'UpdateSelect', expected: {
       return_mode: 'changed',
-      fields: ['a'],
+      fields: [[1]],
     } },
   // Recount (3 bytes): 81 00 00 — {0: all(0)}; `fields` is skip-None.
   // (UPDATE_DEFAULTS member value, lines 60-72.)

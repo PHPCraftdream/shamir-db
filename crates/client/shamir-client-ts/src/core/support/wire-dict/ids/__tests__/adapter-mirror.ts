@@ -88,6 +88,10 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   BatchOp: 'batch-op',
   DeliverMode: 'deliver-mode',
   SubscribeOp: 'subscribe-op',
+  SubscriptionSource: 'subscription-source',
+  // Round numeric-fktsgen (task #2331): the hand-written custom numeric codecs.
+  DVal: 'dval',
+  WireFault: 'wire-fault',
 };
 export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set(Object.keys(ADAPTER_MODULE_NAMES));
 export const C4L_ROOT_ENUM_ADAPTER_MIRROR: Readonly<Record<string, string>> = {
@@ -106,13 +110,14 @@ export const C4L_ADAPTER_MODULES: Readonly<Record<string, string>> = {
 // snapshot `impl` each C4m seed must carry (BatchOp/QueryEntry are
 // hand_written; the derived four are `derived`).
 export const C4M_ADAPTER_IMPL_MIRROR: Readonly<Record<string, string>> = {
-  BatchRequest: 'derived',
+  BatchRequest: 'hand_written',
   QueryEntry: 'hand_written',
-  SubBatchOp: 'derived',
+  SubBatchOp: 'hand_written',
   ForEachOp: 'derived',
   BatchOp: 'hand_written',
   DeliverMode: 'derived',
   SubscribeOp: 'derived',
+  SubscriptionSource: 'custom numeric codec',
 };
 export const C4M_ADAPTER_MODULES_MIRROR: Readonly<Record<string, string>> = {
   BatchRequest: 'batch-request',
@@ -122,6 +127,7 @@ export const C4M_ADAPTER_MODULES_MIRROR: Readonly<Record<string, string>> = {
   BatchOp: 'batch-op',
   DeliverMode: 'deliver-mode',
   SubscribeOp: 'subscribe-op',
+  SubscriptionSource: 'subscription-source',
 };
 export const ADAPTER_ORACLE_SEEDS_C4L: ReadonlySet<string> = new Set(Object.keys(C4L_ADAPTER_MODULES));
 export const ADAPTER_ORACLE_SEEDS_C4M: ReadonlySet<string> = new Set(Object.keys(C4M_ADAPTER_MODULES_MIRROR));
@@ -135,7 +141,7 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   // `ADAPTER_MEMBER_STRUCT_SEEDS` in `../nested-seeds.ts`; set_op_tests.rs
   // 17-19, update_op_tests.rs 15-82, execute_oracle_tests.rs 330-333).
   'SetOp', 'UpdateOp', 'InsertOp',
-  'DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp',
+  'DeleteOp', 'CallOp', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp', // SubscriptionSource: C4m adapter family
   // Round C4j2: the two structs riding the adapter-owned `QueryValue`/`FilterValue`
   // members (constraints_dto_wire_tests.rs 92-347, create_index_op_tests.rs 92-302).
   'ConstraintsDto', 'CreateIndexOp',
@@ -145,7 +151,17 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   // `AddSchemaRuleOp`/`CreateTableOp`/`SetTableSchemaOp` (FieldRuleDto;
   // ddl_ops_side/*_op_tests.rs exact literals).
   'ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp',
+  // Round numeric-fktsgen: ReactiveError rides the adapter-owned WireFault member.
+  'ReactiveError',
 ]);
+// Round numeric-fktsgen mirror of the closed hand-written seed lists.
+const HANDWRITTEN_EXT_ENUM_SEEDS: ReadonlySet<string> = new Set(['SelectItem', 'SelectExpr', 'AggregateField', 'SelectExprValue']);
+const PLAIN_HANDWRITTEN_STRUCT_SEEDS: ReadonlySet<string> = new Set(['UpdateSelect', 'DeleteSelect', 'InsertSelect', 'ReadQuery', 'Select', 'GroupBy', 'OrderBy', 'OrderByItem', 'ForeignKeyDto', 'CompareDto', 'UpdateOp', 'SetOp', 'DeleteOp']);
+const PINNED_WITH_FACTS: Readonly<Record<string, string>> = { pagination_key: 'Vec<DVal>' };
+function fieldRidesPinnedWith(field: { readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }): boolean {
+  const facts = (field.serde ?? []).filter((fact) => fact.name === 'with');
+  return facts.length === 1 && PINNED_WITH_FACTS[facts[0]!.value ?? ''] === field.type;
+}
 // Round C4hi MEMBER-LEVEL pair gate (independent mirror of
 // `VEC_FIELD_PATH_MEMBER_SEEDS` in `../nested-seeds.ts`): exact
 // `${typeName}.${field.wire}` pairs whose membership rides the exact
@@ -162,7 +178,21 @@ export const VEC_VEC_STRING_MEMBER_SEEDS: ReadonlySet<string> = new Set(['Create
 export const PINNED_DESERIALIZE_WITH: Readonly<Record<string, string>> = {
   deserialize_aggregate_input: 'Option<FilterValue>', deserialize_fts_tokenizer: 'Option<String>',
   deserialize_vector_metric: 'Option<String>', deserialize_vector_quantization: 'Option<String>',
+  nil_preserving_query_result_value: 'Option<QueryResultValue>',
 };
+// Round numeric-fkts27 mirror (of `../pinned-member-facts.ts`): the
+// artifact-refusal serde pair on the function/validator `source`/`wasm`
+// members (function_ops.rs 11-32, validator_ops.rs 8-29) rides its exact
+// `Type.member` seed set — a PRESENT artifact is refused on the wire path,
+// the member is admitted only absent; any other member key or hook value
+// fails closed.
+export const ARTIFACT_REFUSAL_SERIALIZE_WITH = 'serialize_artifact_refusal';
+export const ARTIFACT_REFUSAL_DESERIALIZE_WITH = 'deserialize_artifact_refusal';
+export const ARTIFACT_REFUSAL_MEMBER_KEYS: ReadonlySet<string> = new Set([
+  'CreateFunctionOp.source', 'CreateFunctionOp.wasm',
+  'CheckFunctionSpec.source', 'CheckFunctionSpec.wasm',
+  'CreateValidatorOp.source', 'CreateValidatorOp.wasm',
+]);
 // Round batch-l O8 mirror (of `PINNED_WRITE_SLOT_OPERAND_HELPERS` in
 // `../pinned-member-facts.ts`): the CLOSED write-slot operand helper pairs
 // (`types.rs` 102-103/146-147/186-194; operand.rs 23 + the literal
@@ -170,9 +200,13 @@ export const PINNED_DESERIALIZE_WITH: Readonly<Record<string, string>> = {
 // `Type.member`, value = `[raw type, serialize fn, deserialize fn]`.
 export const PINNED_WRITE_SLOT_OPERAND_HELPERS: Readonly<Record<string, readonly [string, string, string]>> = {
   'InsertOp.values': ['Vec<QueryValue>', 'serialize_values', 'deserialize_values'],
-  'UpdateOp.set': ['QueryValue', 'serialize_value', 'deserialize_value'],
-  'SetOp.key': ['QueryValue', 'serialize_value', 'deserialize_value'],
-  'SetOp.value': ['QueryValue', 'serialize_value', 'deserialize_value'],
+  // Round numeric-fktsgen mirror: the DVal write-slot members and the two hook pairs.
+  'UpdateOp.set': ['crate::write::DVal', 'serialize_write_dval', 'deserialize_write_dval'],
+  'SetOp.key': ['crate::write::DVal', 'serialize_write_dval', 'deserialize_write_dval'],
+  'SetOp.value': ['crate::write::DVal', 'serialize_write_dval', 'deserialize_write_dval'],
+  'CreateIndexOp.functional_args': ['Option<Vec<QueryValue>>', 'crate::ops::write::operand::serialize_literal_dvals', 'deserialize_nonnull_literal_dvals'],
+  'ConstraintsDto.one_of': ['Option<Vec<DVal>>', 'crate::ops::write::operand::serialize_literal_dvals', 'crate::ops::write::operand::deserialize_literal_dvals'],
+  'InsertConflict.target': ['Vec<IdPath>', 'serialize_targets', 'deserialize_targets'],
 };
 export const QUALIFIED_SKIP_VALUES: ReadonlySet<string> = new Set([
   'crate::admin::types::schema_ops::is_false',
@@ -293,8 +327,8 @@ export function sliceSelection(
       // Round C4m mirror (of `../generate-nested.ts`): the batch request
       // graph adapter seeds stay out of the slice exactly like the C4l ones.
       if (ADAPTER_ORACLE_SEEDS_C4M.has(name)) continue;
-      const extCandidate =
-        entry.kind === 'enum' && entry.impl === 'derived' && EXT_ENUM_ORACLE_SEEDS.has(name);
+      const extCandidate = entry.kind === 'enum' &&
+        (entry.impl === 'derived' || HANDWRITTEN_EXT_ENUM_SEEDS.has(name)) && EXT_ENUM_ORACLE_SEEDS.has(name);
       if (entry.verdict !== 'indexed' && !extCandidate) continue;
       if (entry.kind === 'enum') {
         const variants = entry.variants ?? [];
@@ -319,7 +353,34 @@ export function sliceSelection(
           changed = true;
         }
       } else if (entry.kind === 'struct') {
-        if (entry.impl !== 'derived') continue;
+        // Round fkts5 mirror (of `../generate-nested.ts`): the STRICT NUMERIC
+        // oracle seeds are NOT derived — `InsertOp` is `hand_written`
+        // (`strict_numeric_keys`, tombstone member 1) and a `custom numeric
+        // codec` struct with fixed `numeric_id` members may join through its
+        // own STRUCT_ORACLE_SEEDS entry. Everything else non-derived fails
+        // closed exactly as before.
+        const handWrittenPlain = entry.impl === 'hand_written' && PLAIN_HANDWRITTEN_STRUCT_SEEDS.has(name) &&
+          !(entry.serde ?? []).some((fact) => fact.name === 'strict_numeric_keys') && !HAND_WRITTEN_DENY_UNKNOWN_STRUCT_ORACLE_SEEDS.has(name);
+        if (entry.impl !== 'derived' && !handWrittenPlain) {
+          const fields = entry.fields ?? [];
+          const seedOk =
+            (STRUCT_ORACLE_SEEDS.has(name) || NUMERIC_CODEC_STRUCT_ORACLE_SEEDS.has(name) || HAND_WRITTEN_DENY_UNKNOWN_STRUCT_ORACLE_SEEDS.has(name)) && fields.length > 0 &&
+            fields.every((field) =>
+              (field.serde ?? []).some((fact) => fact.name === 'tombstone') ||
+              fieldRidesBin16(field, `${name}.${field.wire}`) ||
+              structMemberAdmissible(field, slice, `${name}.${field.wire}`));
+          const strictNumeric = entry.impl === 'hand_written' && seedOk &&
+            (entry.serde ?? []).some((fact) => fact.name === 'strict_numeric_keys');
+          const denyUnknownNumeric = entry.impl === 'hand_written' && seedOk && HAND_WRITTEN_DENY_UNKNOWN_STRUCT_ORACLE_SEEDS.has(name) &&
+            (entry.serde ?? []).some((fact) => fact.name === 'deny_unknown_fields'); // round numeric-fkts20: the deny_unknown_fields (no strict_numeric_keys) hand_written ops ride HAND_WRITTEN_DENY_UNKNOWN_STRUCT_ORACLE_SEEDS instead (mirror of `../generate-nested.ts`)
+          const customNumeric = entry.impl === 'custom numeric codec' && seedOk &&
+            fields.every((field) => typeof (field as { readonly numeric_id?: number }).numeric_id === 'number');
+          if (strictNumeric || customNumeric || denyUnknownNumeric) {
+            slice.add(name);
+            changed = true;
+          }
+          continue;
+        }
         const fields = entry.fields ?? [];
         if (fields.length === 0) continue;
         const pinnedBytes = fields.every((field) => {
@@ -340,8 +401,9 @@ export function sliceSelection(
                   PINNED_DESERIALIZE_WITH[fact.value ?? ''] === field.type ||
                   (PINNED_WRITE_SLOT_OPERAND_HELPERS[`${name}.${field.wire}`] !== undefined &&
                     PINNED_WRITE_SLOT_OPERAND_HELPERS[`${name}.${field.wire}`]![0] === field.type &&
-                    PINNED_WRITE_SLOT_OPERAND_HELPERS[`${name}.${field.wire}`]![2] === fact.value)) &&
-                (fact.name !== 'with' || (fact.value === 'serde_bytes' && field.type === 'Vec<u8>') || fieldRidesOptionalBin(field, `${name}.${field.wire}`) ||
+                    PINNED_WRITE_SLOT_OPERAND_HELPERS[`${name}.${field.wire}`]![2] === fact.value) ||
+                  (fact.value === ARTIFACT_REFUSAL_DESERIALIZE_WITH && ARTIFACT_REFUSAL_MEMBER_KEYS.has(`${name}.${field.wire}`))) &&
+                (fact.name !== 'with' || (fact.value === 'serde_bytes' && field.type === 'Vec<u8>') || fieldRidesOptionalBin(field, `${name}.${field.wire}`) || fieldRidesPinnedWith(field) ||
                   // Round C4f: the closed base58 `RecordId` member forms are
                   // pinned byte rules (scalars/record_id_string.rs and the
                   // cited converted oracles). Audit hardening: the WHOLE
@@ -405,8 +467,8 @@ function structNeedsC4C1Seed(fields: readonly { readonly type: string; readonly 
     if (base === 'usize' || base === 'f64' || /^\[String; \d+\]$/.test(base) || /^\[u8; \d+\]$/.test(base)) return true;
     // Round C4gh: the `FieldPath` alias admission is a widened fact too.
     if (base === 'FieldPath') return true;
-    // Round C4j2: the exact `Vec<Vec<String>>` member form is a widened fact too.
-    if (field.type === 'Vec<Vec<String>>') return true;
+    // Round C4j2: the exact `Vec<Vec<String>>` member form is a widened fact too; round numeric-fkts20: the exact `Vec<IdPath>` form.
+    if (field.type === 'Vec<Vec<String>>' || field.type === 'Vec<IdPath>') return true;
     if (structRidesDoubleOption([field]) || structRidesTuplePair([field])) return true; // round grammar
     if (C4C1_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
     if (C4GH_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
@@ -478,16 +540,17 @@ export function structMemberAdmissible(
   }
   const base = shortName(vecMatch === null ? unwrapBase(field.type) : vecMatch[1]!);
   if (vecMatch === null) {
-    // Round C4gh: the closed `FieldPath` alias is a plain (non-`Vec`) member.
-    return baseIsTerminal(base) || base === 'FieldPath' || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base);
+    // Round C4gh: the closed `FieldPath`/`IdPath` aliases are plain members.
+    return baseIsTerminal(base) || base === 'FieldPath' || base === 'IdPath' || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base) || base === 'QueryResultValue';
   }
   if (base === 'u8') {
     return field.type === 'Vec<u8>' && (field.serde ?? []).some((fact) => fact.name === 'with' && fact.value === 'serde_bytes');
   }
   // Round C4hi: the exact `Vec<FieldPath>` alias-element form (the seeded
-  // `GroupBy` widening; memberTag parity); round C4j2: `Vec<Vec<String>>` too.
-  if (field.type === 'Vec<FieldPath>' || field.type === 'Vec<Vec<String>>') return true;
-  return base === 'String' || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base);
+  // `GroupBy` widening; memberTag parity); round C4j2: `Vec<Vec<String>>` too;
+  // round numeric-fkts20: `Vec<IdPath>` (the retyped CreateIndexOp members).
+  if (field.type === 'Vec<FieldPath>' || field.type === 'Vec<Vec<String>>' || field.type === 'Vec<IdPath>') return true;
+  return base === 'String' || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base) || base === 'QueryResultValue';
 }
 
 /** The closed C4a/C4c-1 externals mirror of `EXT_ENUM_ORACLE_SEEDS`. */
@@ -544,6 +607,18 @@ const C4GH_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
   'OrderBy', 'ChgrpOp', 'ChmodOp', 'ChownOp', 'PurgeHistoryOp', 'AlterSubscriptionOp',
 ]);
 
+// Mirror of `../pinned-member-facts.ts` `NUMERIC_CODEC_STRUCT_ORACLE_SEEDS` /
+// `BIN16_MEMBER_SEEDS` / `fieldRidesBin16`: the two hand-written interner op
+// structs (batch_op_tests.rs 831-851) whose `Inc` members are fixed BIN16.
+const NUMERIC_CODEC_STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set(['InternerDumpOp', 'InternerTouchOp']); const HAND_WRITTEN_DENY_UNKNOWN_STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set(['CreateIndexOp']); // round numeric-fkts20: the ONE deny_unknown_fields hand_written admission seed (mirror of `HAND_WRITTEN_DENY_UNKNOWN_STRUCT_ORACLE_SEEDS` in `../pinned-member-facts.ts`; the Vec<IdPath> CreateIndexOp fields/include members, create_index_op_tests.rs MINIMAL_NUMERIC 30-45 / FULL_NUMERIC 49-83)
+const BIN16_MEMBER_SEEDS: Readonly<Record<string, string>> = {
+  'InternerTouchOp.incarnation': '[u8; 16]',
+  'InternerDumpOp.incarnation': 'Option<[u8; 16]>',
+};
+function fieldRidesBin16(field: { readonly type: string }, memberKey: string): boolean {
+  return BIN16_MEMBER_SEEDS[memberKey] === field.type;
+}
+
 const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // Replicated Pull DTOs: numeric event vectors in the shared Rust oracle
   // (`wire/replicated/event_tests.rs`, `vectors/numeric_vectors.json`).
@@ -572,7 +647,7 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // `../nested-seeds.ts`; delete_op_tests.rs 21-24/106-244,
   // call_op_tests.rs 12-14/34-85, subscription_tests.rs 59-75/183-403,
   // group_by_tests.rs 16-29/42-96, repo_ops_tests.rs 36-81/94-301).
-  'DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp',
+  'DeleteOp', 'CallOp', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp', // SubscriptionSource: C4m adapter family
   // Round C4j: the struct closing over the C4F base58 addition
   // `SchemaMigrationTarget` (mirror of `../nested-seeds.ts`; the
   // STATUS_NUMERIC payload, schema_migration_admin_op_tests.rs 158-163,
@@ -593,12 +668,17 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // `QueryResult` rides the C4gh addition `DdlOpState` plus the exact
   // `Option<Vec<u64>>` versions form (query_result_tests.rs 44-279).
   'ReadQuery', 'QueryResult',
+  // Round fkts5: `InsertOp` is `hand_written` (`strict_numeric_keys`, the
+  // tombstone member 1); execute_oracle_tests.rs ENTRY_I_NUMERIC pins its
+  // values slot (mirror of `../nested-seeds.ts` STRUCT_ORACLE_SEEDS).
+  'InsertOp',
   // Round C4l mirrors: `ReplRepoInfo` rides the exact `Option<[u8; 16]>`
   // lineage-id member (repl_response_tests.rs Hello goldens); the five
   // adapter-owned C4l types mirror the `../nested-seeds.ts` additions
   // (`batch_response_tests.rs`, `schema_migration_*_tests.rs` literals).
   'ReplRepoInfo',
   'BatchResponse', 'SchemaMigrationSubmission', 'SchemaMigrationMetadata', 'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp',
+  'InsertConflict', // round numeric-fktsgen: target is the Vec<IdPath> widening.
 ]);
 // Round C4f item 4 addition-gate mirror (of `C4F_SLICE_ADDITIONS` in
 // `../nested-seeds.ts`): a struct closing over `StatusRepository` OR the
@@ -805,6 +885,21 @@ export function memberAdmissible<F extends {
     ) {
       return false;
     }
+    // Round numeric-fkts20 mirror (of `memberTag` in `../generate-nested.ts`):
+    // a `serialize_with` fact is a pinned byte rule ONLY in the closed
+    // serde_bytes bin form on the exact `Vec<u8>` (the `FilterValue::Binary`
+    // member); any other one fails closed.
+    if (
+      fact.name === 'serialize_with' &&
+      !(fact.value === 'serde_bytes::serialize' && field.type === 'Vec<u8>') &&
+      // Round numeric-fkts27 mirror: the artifact-refusal write hook VALUE is
+      // admissible here (memberAdmissible carries no member key; the exact
+      // `Type.member` key gate lives in `memberTag`/`../generate-nested.ts`
+      // and in the `sliceSelection` struct gate above).
+      fact.value !== ARTIFACT_REFUSAL_SERIALIZE_WITH
+    ) {
+      return false;
+    }
     if (fact.name === 'skip_serializing_if' && (fact.value === undefined || !PINNED_SKIP_VALUES.has(fact.value))) return false;
     // Round C4j2: the pinned named-default functions (mirror of `DEFAULT_FNS`
     // in `../nested-seeds.ts`; the bare-default pinning below mirrors
@@ -850,7 +945,7 @@ export function memberAdmissible<F extends {
       // Round C4f: the closed base58 `RecordId` member forms (mirror of
       // `memberTag` in `../generate-nested.ts`; audit hardening: the WHOLE
       // field must be an exact single-fact rider).
-      !fieldRidesBase58(field)
+      !fieldRidesBase58(field) && !fieldRidesPinnedWith(field)
     ) {
       return false;
     }
@@ -873,9 +968,10 @@ export function memberAdmissible<F extends {
   if (field.type === 'Box<SelectExpr>') return true;
   const vecMatch = /^Vec<(.+)>$/.exec(type);
   const base = shortName(vecMatch === null ? type : vecMatch[1]!);
-  // Round C4hi: the exact `Vec<FieldPath>` alias-element form (memberTag parity).
-  if (field.type === 'Vec<FieldPath>') return true;
-  return (vecMatch === null && base === 'FieldPath') || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base);
+  // Round C4hi: the exact `Vec<FieldPath>` alias-element form (memberTag parity);
+  // round numeric-fkts20: the exact `Vec<IdPath>` alias-element form too.
+  if (field.type === 'Vec<FieldPath>' || field.type === 'Vec<IdPath>') return true;
+  return (vecMatch === null && (base === 'FieldPath' || base === 'IdPath')) || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base) || base === 'QueryResultValue';
 }
 
 // Import-time selection: MUST stay below every const `sliceSelection()` reads (TDZ).

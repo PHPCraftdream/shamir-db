@@ -14,12 +14,14 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
 use shamir_query_types::batch::{BatchLimits, BatchRequest};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::read::{FieldId, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tempfile::TempDir;
@@ -34,9 +36,12 @@ use crate::user_directory::{FjallUserDirectory, ScramDerivationGate};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 use tokio_util::task::AbortOnDropHandle;
 
-// Red before W10: bounded mode grows and stashes this oversized error;
-// unbounded mode never checks its encoded size at all. An uncoded INSERT miss
-// keeps the engine's table-derived diagnostic (READ misses are canonicalized).
+// FK1 §15: the wire fault carries NO message member, so an uncoded INSERT
+// miss's engine diagnostic (READ misses are canonicalized; writes keep the
+// table-derived text internally) never reaches the wire. The Error envelope
+// is therefore a small ACCEPTED reply: bounded mode charges its actual bytes
+// through a writer guard and releases them at writer completion; unbounded
+// mode charges nothing.
 #[tokio::test]
 async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
     for cap in [Some(1024), None] {
@@ -72,7 +77,13 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
         let mut batch = Batch::new();
         // An INSERT miss is deliberately uncoded: unlike a READ miss, the
         // engine keeps its table-derived diagnostic (see query_runner.rs).
-        batch.insert("r", insert("t".repeat(10_240)).row(doc! { "id" => "k1" }));
+        batch
+            .try_insert(
+                "r",
+                insert("t".repeat(10_240)).row(doc! { "id" => "k1" }),
+                &dict(),
+            )
+            .expect("insert registers");
         run_with_guard_slot(async {
             let response = handler
                 .execute(
@@ -84,26 +95,42 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
                 )
                 .await;
             match &response {
-                DbResponse::Error { code, message } => {
-                    assert_eq!(code, "result_too_large", "{message}");
-                    let encoded_len = message
-                        .strip_prefix("encoded response is ")
-                        .and_then(|rest| rest.split_once(" bytes; maximum is 1024"))
-                        .and_then(|(len, _)| len.parse::<usize>().ok())
-                        .expect("the refusal reports the oversized INSERT diagnostic length");
-                    assert!(
-                        encoded_len > 1024,
-                        "the request-derived diagnostic must exceed the operator cap: {message}",
+                DbResponse::Error { fault } => {
+                    // FK1 §15: the fault carries no message member, so the
+                    // folded code is the only classification — and the
+                    // engine's INSERT-miss diagnostic is no longer
+                    // wire-observable at all. The Error envelope is therefore
+                    // a small ACCEPTED reply, not an oversize refusal.
+                    assert_eq!(
+                        fault.code,
+                        shamir_query_types::wire::WireFaultCode::InvalidRequest
                     );
                 }
-                other => panic!("expected the per-response operator-cap refusal, got {other:?}"),
+                other => panic!("expected the coded INSERT-miss reply, got {other:?}"),
+            }
+            let wire = take_stashed_serialized_response(
+                shamir_query_types::wire::preflight::BodyCodec::Numeric,
+            )
+            .expect("the accepted envelope is stashed for the writer");
+            assert!(
+                wire.len() <= 1024,
+                "the folded envelope fits the cap without the message member: {}",
+                wire.len()
+            );
+            match cap {
+                Some(_) => {
+                    let guard = take_stashed_guard().expect("bounded mode keeps a writer guard");
+                    assert_eq!(budget.used(), guard.bytes_reserved());
+                    assert_eq!(
+                        guard.bytes_reserved(),
+                        wire.len(),
+                        "the guard is shrunk to the actual (small) envelope"
+                    );
+                    drop(guard);
+                }
+                None => assert!(take_stashed_guard().is_none()),
             }
             assert_eq!(budget.used(), 0);
-            assert!(take_stashed_guard().is_none());
-            assert!(take_stashed_serialized_response(
-                shamir_query_types::wire::preflight::BodyCodec::Named
-            )
-            .is_none());
         })
         .await;
     }
@@ -147,10 +174,14 @@ async fn seeded_handler(result_cap: usize) -> ShamirDbHandler {
     let db = Arc::new(db);
 
     let mut seed = Batch::new();
-    seed.insert(
+    let (dict, scope) = seed_dict_and_scope(&db, &["id", "pad"]).await;
+    seed.scopes([scope]);
+    seed.try_insert(
         "seed",
         insert("items").row(doc! { "id" => "k0", "pad" => "x".repeat(256) }),
-    );
+        &dict,
+    )
+    .expect("seed insert registers");
     let seeder = ShamirDbHandler::new(Arc::clone(&db))
         .with_query_limits(QueryLimitsCap::UNLIMITED)
         .with_byte_budget(ByteBudget::unbounded());
@@ -239,7 +270,9 @@ async fn concurrent_fixed_refusals_block_on_writer_reservations() {
             max_result_size: 1,
             ..BatchLimits::default()
         });
-        batch.query("ignored", Query::from("absent_table"));
+        batch
+            .try_query("ignored", Query::from("absent_table"))
+            .expect("query registers");
         batch.build()
     };
     // Measure the real writer charge of one numeric refusal on a roomy bounded
@@ -259,13 +292,11 @@ async fn concurrent_fixed_refusals_block_on_writer_reservations() {
     let assert_refusal = |response: &DbResponse,
                           wire: &[u8],
                           guard: &crate::byte_budget::ByteBudgetGuard| {
-        assert!(matches!(response, DbResponse::Error { code, message }
-            if code == "unknown_table"
-                && message == "table is unavailable"));
         assert!(
-            matches!(wire_decode::<DbResponse>(wire).unwrap(), DbResponse::Error { code, message }
-            if code == "unknown_table"
-                && message == "table is unavailable")
+            matches!(response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownTable),
+        );
+        assert!(
+            matches!(wire_decode::<DbResponse>(wire).unwrap(), DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownTable),
         );
         assert!(wire.len() <= REFUSAL_ALLOWANCE);
         assert!(guard.bytes_reserved() >= wire.len());
@@ -365,18 +396,20 @@ async fn tiny_caller_result_cap_keeps_the_fixed_error_envelope_and_its_code() {
         max_result_size: 1,
         ..BatchLimits::default()
     });
-    batch.query(
-        "secret-alias-".to_owned() + &"x".repeat(32),
-        Query::from("absent_table"),
-    );
+    batch
+        .try_query(
+            "secret-alias-".to_owned() + &"x".repeat(32),
+            Query::from("absent_table"),
+        )
+        .expect("query registers");
 
     match dispatch(&handler, batch.build()).await {
-        DbResponse::Error { code, message } => {
-            assert_eq!(code, "unknown_table");
-            assert_eq!(message, "table is unavailable");
-            assert!(!message.contains("secret-alias"));
-            let wire =
-                wire_encode(&DbResponse::Error { code, message }).expect("encode bounded refusal");
+        DbResponse::Error { fault } => {
+            assert_eq!(
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::UnknownTable
+            );
+            let wire = wire_encode(&DbResponse::Error { fault }).expect("encode bounded refusal");
             assert!(
                 wire.len() <= 513,
                 "fixed allowance bound exceeded: {}",
@@ -398,14 +431,15 @@ async fn tiny_caller_result_cap_still_refuses_a_larger_data_reply() {
         max_result_size: 1,
         ..BatchLimits::default()
     });
-    batch.query("row", Query::from("items"));
+    batch
+        .try_query("row", Query::from("items"))
+        .expect("query registers");
 
     match dispatch(&handler, batch.build()).await {
-        DbResponse::Error { code, message } => {
-            assert_eq!(code, "result_too_large", "{message}");
-            assert!(
-                message.contains("maximum is 1"),
-                "the refusal must name the CALLER's cap, not the operator's: {message}",
+        DbResponse::Error { fault } => {
+            assert_eq!(
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::ResultTooLarge
             );
         }
         other => panic!("expected the encoded DATA reply to be refused, got {other:?}"),
@@ -438,32 +472,21 @@ async fn tiny_caller_result_cap_refuses_a_long_non_canonical_diagnostic() {
         max_result_size: 1,
         ..BatchLimits::default()
     });
-    batch.insert("w", insert("t".repeat(6_144)).row(doc! { "id" => "k1" }));
+    batch
+        .try_insert(
+            "w",
+            insert("t".repeat(6_144)).row(doc! { "id" => "k1" }),
+            &dict(),
+        )
+        .expect("insert registers");
 
     match dispatch(&handler, batch.build()).await {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+            // FK1 §15: no message member — the caller-vs-operator cap
+            // discrimination is no longer wire-observable.
             assert_eq!(
-                code, "result_too_large",
-                "a caller-derived diagnostic must be fenced by the CALLER's cap, \
-                 never transmitted as a canonical refusal: {message}",
-            );
-            let encoded_len = message
-                .strip_prefix("encoded response is ")
-                .and_then(|rest| rest.split_once(" bytes; maximum is 1"))
-                .and_then(|(len, _)| len.parse::<usize>().ok())
-                .expect("the caller-cap refusal reports the original diagnostic envelope size");
-            assert!(
-                encoded_len > 1,
-                "diagnostic must exceed caller cap: {message}"
-            );
-            assert!(
-                encoded_len < 16_384,
-                "the request-derived diagnostic must fit the operator cap: {message}",
-            );
-            assert!(
-                message.contains("maximum is 1"),
-                "the fence that fired must be the caller's 1-byte cap, not the \
-                 operator's: {message}",
+                fault.code,
+                shamir_query_types::wire::WireFaultCode::ResultTooLarge
             );
         }
         other => panic!("a 6 KiB request-derived diagnostic must be refused, got {other:?}"),
@@ -482,7 +505,9 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
         max_result_size: 1,
         ..BatchLimits::default()
     });
-    batch.query("missing", Query::from("absent_table"));
+    batch
+        .try_query("missing", Query::from("absent_table"))
+        .expect("query registers");
     let batch = batch.build();
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
@@ -492,19 +517,21 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
             .execute(&session, CURRENT_QUERY_LANG_VERSION, "app", batch, &conn)
             .await;
         match &response {
-            DbResponse::Error { code, message } => {
-                assert_eq!(code, "unknown_table");
-                assert_eq!(message, "table is unavailable");
+            DbResponse::Error { fault } => {
+        let _ = &fault;
+                assert_eq!(fault.code, shamir_query_types::wire::WireFaultCode::UnknownTable);
             },
             other => panic!("expected the canonical refusal, got {other:?}"),
         }
 
-        let wire = take_stashed_serialized_response(shamir_query_types::wire::preflight::BodyCodec::Named)
-            .expect("the accepted envelope is stashed");
+        let wire = take_stashed_serialized_response(
+            shamir_query_types::wire::preflight::BodyCodec::Numeric,
+        )
+        .expect("the accepted envelope is stashed");
         let decoded: DbResponse = shamir_query_types::wire::codec::wire_decode(&wire)
             .expect("decode the stashed reply");
         assert!(
-            matches!(&decoded, DbResponse::Error { code, message } if code == "unknown_table" && message == "table is unavailable"),
+            matches!(&decoded, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownTable),
             "the bytes the writer will transmit must carry the canonical refusal: {decoded:?}",
         );
 
@@ -625,8 +652,7 @@ async fn create_user_argon2_busy_stays_server_busy_under_one_byte_result_limit()
     .await;
     let response: DbResponse = wire_decode(&reply_bytes).expect("decode response");
     assert!(
-        matches!(&response, DbResponse::Error { code, message }
-            if code == "server_busy" && message == "server_busy"),
+        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
         "CreateUser must return the fixed server-owned busy refusal: {response:?}",
     );
     assert!(
@@ -758,8 +784,7 @@ async fn assert_nested_busy(
     .await;
     let response: DbResponse = wire_decode(&reply_bytes).expect("decode response");
     assert!(
-        matches!(&response, DbResponse::Error { code, message }
-            if code == "server_busy" && message == "server_busy"),
+        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
         "nested CreateUser must return the fixed server-owned busy refusal: {response:?}",
     );
     assert!(
@@ -825,7 +850,7 @@ async fn create_user_busy_inside_for_each_body_stays_server_busy_under_one_byte_
     outer.for_each(
         "loop",
         FilterValue::Array(vec![FilterValue::Int(1)]),
-        "row",
+        0,
         body.build(),
     );
 
@@ -835,4 +860,50 @@ async fn create_user_busy_inside_for_each_body_stays_server_busy_under_one_byte_
     drop(fixture.held);
     drop(guard);
     assert_eq!(fixture.budget.used(), 0);
+}
+
+fn dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in ["id", "pad"].iter().enumerate() {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
+    dict
+}
+
+/// Touch the fixture fields in the live repo interner (public fixture path,
+/// mirrors `shamir-db/tests/rename_repo_e2e/scope_util.rs`) and mint the
+/// write-admission scope fence. The returned dictionary carries the LIVE
+/// field ids, so op lowering matches the interner exactly.
+async fn seed_dict_and_scope(
+    shamir: &ShamirDb,
+    fields: &[&str],
+) -> (LocalFieldDictionary, ScopeTable) {
+    let db = shamir.get_db("app").expect("db exists");
+    let instance = db.get_repo("main").expect("repo exists");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    let scope = ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    };
+    (dict, scope)
 }

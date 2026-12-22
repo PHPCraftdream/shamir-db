@@ -1,16 +1,15 @@
 //! S8 end-to-end leg: the Rust client's ID 8 expected-slot reader
 //! (`Client::replication_status`) decodes what the real PRODUCER emits —
-//! over the same loopback TCP listener, once on a numeric connection
-//! (typed reply-record ID 8) and once on a named connection (the legacy
-//! Direct record) — and the two decoded envelopes are equal. One paused
-//! subscription whose profile stream points at a repo that does NOT
-//! resolve locally yields the catalogue-fallback row variant, so BOTH the
-//! empty-catalogue form and the fallback row selection are covered without
-//! a peer database.
+//! over the same loopback TCP listener, on two independent numeric
+//! connections (both decoding the typed reply-record ID 8) — and the two
+//! decoded envelopes are equal. One paused subscription whose profile
+//! stream points at a repo that does NOT resolve locally yields the
+//! catalogue-fallback row variant, so BOTH the empty-catalogue form and the
+//! fallback row selection are covered without a peer database.
 
 use std::time::Duration;
 
-use shamir_client::{BodyCodec, Client};
+use shamir_client::Client;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{paused_subscription, repl_scope, replication_profile};
 use shamir_query_types::admin::{ReplDirection, ReplMode, SeedStatusRow};
@@ -45,7 +44,9 @@ async fn status(
 /// failure, so the CI log names its cause alone.
 async fn run_step(client: &Client, db: &str, step: &str, op: shamir_query_types::batch::BatchOp) {
     let mut batch = Batch::new();
-    batch.id(step);
+    // Request ids are u64 presentation correlation (FK1 row 7); the step
+    // name stays in the panic messages, so a fixed id is fine here.
+    batch.id(0);
     batch.op("mk", op);
     tokio::time::timeout(AWAIT, client.execute(db, batch.build()))
         .await
@@ -90,19 +91,14 @@ async fn replication_status_slot_decodes_numeric_and_named_producer_output() {
     let matrix = boot().await;
     guard.mark("boot done");
 
-    let numeric = tokio::time::timeout(
-        AWAIT,
-        Client::connect_plain_with_body_codec(
-            options(matrix.plain).with_body_codec(BodyCodec::Numeric),
-        ),
-    )
-    .await
-    .expect("step connect numeric: timeout")
-    .expect("step connect numeric: connect");
-    let named = tokio::time::timeout(AWAIT, Client::connect_plain(options(matrix.plain)))
+    let numeric = tokio::time::timeout(AWAIT, Client::connect_plain(options(matrix.plain)))
         .await
-        .expect("step connect named: timeout")
-        .expect("step connect named: connect");
+        .expect("step connect numeric: timeout")
+        .expect("step connect numeric: connect");
+    let peer = tokio::time::timeout(AWAIT, Client::connect_plain(options(matrix.plain)))
+        .await
+        .expect("step connect peer: timeout")
+        .expect("step connect peer: connect");
     guard.mark("clients connected");
 
     // DDL through the fixture's shared setup helper (db + repo + table).
@@ -114,27 +110,27 @@ async fn replication_status_slot_decodes_numeric_and_named_producer_output() {
     .expect("step ddl: timeout");
     guard.mark("ddl done");
 
-    // EMPTY catalogue: both codecs decode the same empty envelope.
+    // EMPTY catalogue: both numeric connections decode the same empty envelope.
     let numeric_empty = status(&numeric, "status_db", "num").await;
-    let named_empty = status(&named, "status_db", "named").await;
-    guard.mark("empty status decoded both codecs");
+    let peer_empty = status(&peer, "status_db", "peer").await;
+    guard.mark("empty status decoded on both connections");
     assert!(
         numeric_empty.subscriptions.is_empty(),
         "the empty catalogue is the legitimate empty status: {numeric_empty:?}"
     );
     assert_eq!(
-        numeric_empty, named_empty,
-        "numeric and named produce the same empty envelope"
+        numeric_empty, peer_empty,
+        "both numeric connections decode the same empty envelope"
     );
 
     // FALLBACK row: profile resolves, its repo does not resolve locally.
-    create_fallback_subscription(&named, "status_db", &guard).await;
+    create_fallback_subscription(&peer, "status_db", &guard).await;
     let numeric_one = status(&numeric, "status_db", "num").await;
-    let named_one = status(&named, "status_db", "named").await;
-    guard.mark("fallback status decoded both codecs");
+    let peer_one = status(&peer, "status_db", "peer").await;
+    guard.mark("fallback status decoded on both connections");
     assert_eq!(
-        numeric_one, named_one,
-        "numeric and named produce the same fallback envelope"
+        numeric_one, peer_one,
+        "both numeric connections decode the same fallback envelope"
     );
     assert_eq!(
         numeric_one.subscriptions.len(),
@@ -151,7 +147,7 @@ async fn replication_status_slot_decodes_numeric_and_named_producer_output() {
     );
 
     close(numeric, &guard, "closing numeric client").await;
-    close(named, &guard, "closing named client").await;
+    close(peer, &guard, "closing peer client").await;
     guard.mark("shutting down");
     tokio::time::timeout(AWAIT, matrix.shutdown())
         .await

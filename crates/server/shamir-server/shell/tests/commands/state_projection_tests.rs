@@ -272,8 +272,9 @@ fn head_row_markers_follow_request_cap_and_pagination() {
 #[test]
 fn count_path_follows_query_stats() {
     let row = || {
+        // The engine labels the COUNT(*) cell `count` in the row map.
         let mut fields = shamir_collections::new_map();
-        fields.insert(String::from("result"), QueryValue::Int(7));
+        fields.insert(String::from("count"), QueryValue::Int(7));
         result_with(vec![QueryRecord::Direct(QueryValue::Map(fields))])
     };
 
@@ -418,8 +419,10 @@ fn subscriptions_render_a_present_but_empty_identity() {
 }
 
 /// A `u64` identity epoch above `i64::MAX` is `QueryValue::Big` in-process
-/// and canonical decimal TEXT on the wire; the real named codec round trip
-/// must keep it projectable and exact (no float, no wraparound).
+/// and canonical decimal TEXT on the wire; the `to_qv`-equivalent named
+/// msgpack encode/decode round trip must keep it projectable and exact (no
+/// float, no wraparound). The record stays a local `Direct` row (not
+/// wire-serializable).
 #[test]
 fn subscriptions_project_a_large_unsigned_identity_through_the_wire_codec() {
     // The SAME two calls the engine's `to_qv` runs
@@ -444,11 +447,7 @@ fn subscriptions_project_a_large_unsigned_identity_through_the_wire_codec() {
     );
     let result = subscriptions_result(recorded_identity);
 
-    let record = result.records.into_iter().next().expect("one record");
-    let bytes = rmp_serde::to_vec_named(&record).expect("encode");
-    let decoded: QueryRecord = rmp_serde::from_slice(&bytes).expect("decode");
-    let out = project_subscriptions(&result_with(vec![decoded]))
-        .expect("the wire-decoded identity renders");
+    let out = project_subscriptions(&result).expect("the decoded identity renders");
     let recorded = &out["subscriptions"][0]["recorded_identity"];
     assert_eq!(
         recorded["history_epoch"].as_str(),
@@ -577,9 +576,9 @@ fn optional_version_accepts_only_encoder_shapes() {
 // ── numeric response protocol is exercised here.
 
 fn typed_result(envelope: SeedSubscriptionLiveStatus) -> QueryResult {
-    result_with(vec![QueryRecord::TypedReply(
+    result_with(vec![QueryRecord::TypedReply(Box::new(
         TypedReplyDto::SeedRepositoryStatusLive(envelope),
-    )])
+    ))])
 }
 
 fn one_repository_envelope() -> SeedSubscriptionLiveStatus {
@@ -689,11 +688,11 @@ fn typed_id8_subscription_output_projection() {
 /// never silently read as status data.
 #[test]
 fn a_foreign_typed_record_is_not_the_subscription_slot() {
-    let foreign = result_with(vec![QueryRecord::TypedReply(
+    let foreign = result_with(vec![QueryRecord::TypedReply(Box::new(
         TypedReplyDto::ExportStartReceipt(shamir_query_types::admin::ExportStartReceipt {
             export_id: String::from("e"),
         }),
-    )]);
+    ))]);
     assert_eq!(
         project_subscriptions(&foreign).expect_err("a foreign typed record is refused"),
         ShellError::Server

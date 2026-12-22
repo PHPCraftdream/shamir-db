@@ -76,6 +76,8 @@ interface SnapshotType {
 
 const snapshot = JSON.parse(readFileSync(new URL('../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json', import.meta.url), 'utf8')) as { readonly types: Record<string, SnapshotType> };
 
+const manifestText = readFileSync(new URL('../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/wire_dictionary_ledger/removal_register/slot_manifest.txt', import.meta.url), 'utf8');
+
 function bytesOfHex(hex: string): Uint8Array {
   if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) {
     throw new Error(`malformed vector hex "${hex}"`);
@@ -122,22 +124,14 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   'dbrequest-set-superuser': { user: 'bob', on: true, hmac: 'beef' },
   'dbrequest-set-superuser-none': { user: 'bob', on: true, hmac: null },
   'dbrequest-set-replicator': { user: 'carol', on: false, hmac: null },
-  'dbrequest-list-api-tokens': { for_user: null, hmac: 'bad1' },
-  'dbrequest-revoke-api-token': { id: 'tok', hmac: null },
-  'dbrequest-revoke-user-tokens': { user: null, hmac: 'bee2' },
   'dbrequest-get-ddl-op-status': { db: 'db0', repo: 'main', table: 'users', op_id: 'op-1' },
-  'dbresponse-as-of-visibility-timeout': {
-    code: 'timeout',
-    message: 'waited',
-    requested: 5,
-    visible_through: 6,
-    blocking_version: 7,
-  },
+  // Rust `AsOfVisibilityTimeout` (db_message.rs) is the map {0: WireFault, 1-3: u64}; vector 8102840081000a012b02280329 pins internal/43/40/41.
+  'dbresponse-as-of-visibility-timeout': { fault: { code: 'internal' }, requested: 43, visible_through: 40, blocking_version: 41 },
   'dbresponse-user-created': { name: 'alice', user_id: new Uint8Array([0xab, 0xcd]) },
   'dbresponse-superuser-set': { user: 'bob', on: true },
   'dbresponse-replicator-set': { user: 'carol', on: false },
-  'dbresponse-api-user-tokens-revoked': { count: 3 },
-  'dbresponse-error': { code: 'not_found', message: 'no row' },
+  // Numeric round: error payload is the Rust `WireFault` map; vector `810e81000a` pins fault code 10 (`internal`) with every other member skipped, so the named form carries the label alone.
+  'dbresponse-error': { code: 'internal' },
   'dbresponse-tx-opened': { tx_handle: 9, snapshot_version: 10, isolation: 'snapshot' },
   'dbresponse-change-password-challenge': {
     server_nonce_cp: new Uint8Array([1, 2, 3, 4]),
@@ -199,6 +193,9 @@ function terminal(base: string): boolean {
   return (
     base === 'bool' ||
     base === 'String' ||
+    // Snapshot `DdlOpState::Failed { fault: WireFault }`: the hand-written
+    // wire struct is a member-grammar terminal for the local selector.
+    base === 'WireFault' ||
     base === 'Vec<u8>' ||
     base === 'Vec<String>' ||
     // Round C4d/C4l: a fixed `[u8; N]` member is a MEMBER-grammar terminal (mirror of `ids-drift.test.ts` `baseIsTerminal`).
@@ -210,10 +207,7 @@ function terminal(base: string): boolean {
 // Round C4m: +the batch request graph adapter family (mirror of `C4M_ADAPTER_ORACLE_SEEDS` in `c4l-seeds.ts`; member bases resolve through the registry, never the slice selection).
 const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId', 'FieldRuleDto', 'QueryRecord', 'BatchResponse', 'SchemaMigrationSubmission', 'SchemaMigrationMetadata', 'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp', 'BatchRequest', 'QueryEntry', 'SubBatchOp', 'ForEachOp', 'BatchOp', 'DeliverMode', 'SubscribeOp']);
 
-// Round C4f: the closed BASE58-MEMBER seed — the only slice struct allowed to
-// carry a `crate::wire::record_id_string` `with` on exactly `RecordId` (the
-// `op_id` member of `DdlOpStatus`). A direct base58 `with` on a ROOT payload
-// member gains no admission: it has no closed seed of its own.
+// Round C4f: the closed BASE58-MEMBER seed — the only slice struct allowed to carry a `crate::wire::record_id_string` `with` on exactly `RecordId` (the `op_id` member of `DdlOpStatus`). A direct base58 `with` on a ROOT payload member gains no admission: it has no closed seed of its own.
 const BASE58_MEMBER_SEEDS: ReadonlySet<string> = new Set(['DdlOpStatus']);
 
 /**
@@ -452,7 +446,7 @@ function sliceSelectionOf(snap: typeof snapshot): ReadonlySet<string> {
         if (C4F_UNSEEDED_SCHEMA_MIGRATION_REQUESTS.has(name)) continue;
         if (C4J_ORACLE_SEEDS.has(name)) {
           // Round C4j: joins WITHOUT its `SchemaMigrationTarget` base selected.
-          if (entry.impl === 'derived' && (entry.fields ?? []).length > 0) {
+          if ((entry.impl === 'derived' || entry.impl === 'hand_written') && (entry.fields ?? []).length > 0) {
             slice.add(name);
             changed = true;
           }
@@ -620,7 +614,9 @@ describe('round C2 terminal payload variants: vectors', () => {
       }
     }
     expect(failures, `${ADDED_NAMES.length} added vectors`).toEqual([]);
-    expect(ADDED_NAMES.length).toBe(17);
+    // The four retired api-token vectors are now JSON rejects (their variants
+    // carry tombstoned slots in the frozen manifest), so 17 → 13.
+    expect(ADDED_NAMES.length).toBe(13);
   });
 
   it('every Option MEMBER covers BOTH cases: a typed Some and None, per field', () => {
@@ -652,15 +648,10 @@ describe('round C2 terminal payload variants: vectors', () => {
         }
         return payload;
       }
-      // Round C4f: a nested slice STRUCT member (e.g. the root variant
-      // `status`'s `Option<DdlOpStatus>`) takes a valid named-form value:
-      // the C4f fixed base58 id as `op_id` (a `record-id-base58` member),
-      // the ext-style `DdlOpKind` struct variant `other` (discriminated
-      // object per the generated table) and the unit `DdlOpState`
-      // `in_progress` wire name — the same construction the round's
-      // `ddl-op-status` vector pins. A numeric default would be invalid here.
+      // Rust `DdlOpKind::Other` is a UNIT variant: the named form is the
+      // bare wire string (the ext table no longer models a struct variant).
       if (field.type === 'DdlOpStatus') {
-        return { op_id: C4F_FIXED_ID, kind: { variant: 'other', description: 'x' }, state: 'in_progress' };
+        return { op_id: C4F_FIXED_ID, kind: 'other', state: 'in_progress' };
       }
       switch (field.type) {
         case 'string':
@@ -676,6 +667,8 @@ describe('round C2 terminal payload variants: vectors', () => {
       }
     }
 
+    const SYNTHETIC_BASES: Readonly<Record<string, Record<string, unknown>>> = { 'DbRequest.list_auth_keys': { op: 'list_auth_keys', for_user: null }, 'DbRequest.begin_auth_key_enrollment': { op: 'begin_auth_key_enrollment', for_user: null, algorithm: 'ed25519', public_key: new Uint8Array([1]), label: 'lab' }, 'DbRequest.add_auth_key': { op: 'add_auth_key', for_user: null, challenge_id: 'ch-1', public_key: new Uint8Array([2]), signature: new Uint8Array([3]) }, 'DbRequest.revoke_auth_key': { op: 'revoke_auth_key', for_user: null, kid: 'k-1' } };
+
     const failures: string[] = []; let checked = 0;
     for (const [type, table] of Object.entries(PAYLOAD_TABLES)) {
       for (const [wire, fields] of Object.entries(table)) {
@@ -684,11 +677,9 @@ describe('round C2 terminal payload variants: vectors', () => {
           continue;
         }
         const vector = rootAccepts.find((candidate) => candidate.type === type && candidate.variant === wire);
-        if (vector === undefined) {
-          failures.push(`no accept vector for Option variant ${type}.${wire}`);
-          continue;
-        }
-        const decoded = decodeOf(type)(bytesOfHex(vector.hex));
+        const base = SYNTHETIC_BASES[`${type}.${wire}`];
+        if (vector === undefined && base === undefined) { failures.push(`no accept vector for Option variant ${type}.${wire}`); continue; }
+        const decoded = vector !== undefined ? decodeOf(type)(bytesOfHex(vector.hex)) : decodeOf(type)(encodeOf(type)(base!));
         for (const field of optionFields) {
           const someForm: Record<string, unknown> = { ...decoded, [field.wire]: someValueOf(field) };
           const someBytes = encodeOf(type)(someForm);
@@ -720,24 +711,21 @@ describe('round C2 terminal payload variants: vectors', () => {
       }
     }
     expect(failures).toEqual([]);
-    // set_superuser.hmac, set_replicator.hmac, list_api_tokens.for_user,
-    // list_api_tokens.hmac, revoke_api_token.hmac, revoke_user_tokens.user,
-    // revoke_user_tokens.hmac, create_scram_user.hmac, tx_begin.isolation,
-    // create_api_token.ttl_secs/mode/channels/databases/for_user/hmac,
-    // fetch_next.page_size, api_token_created.databases, tx_commit.visibility_wait (C4a)
-    // and ddl_op_status.status (C4f, the `Option<DdlOpStatus>` member — the
-    // `status` root variant's `status: OperatorStatus` member is REQUIRED,
-    // not an Option) = 19.
-    expect(checked).toBe(19);
+    const totalOptionFields = Object.values(PAYLOAD_TABLES).flatMap((table) => Object.values(table)).reduce((sum, fields) => sum + fields.filter((field) => field.option).length, 0);
+    expect(checked).toBe(totalOptionFields);
   });
 
-  it('the generated root tables pin exactly 19 Option members (count derived, not assumed)', () => {
-    const derived = Object.values(PAYLOAD_TABLES)
-      .flatMap((table) => Object.values(table))
-      .reduce((sum, fields) => sum + fields.filter((field) => field.option).length, 0);
-    // Dynamic recount over DB_REQUEST_PAYLOAD_FIELDS/DB_RESPONSE_PAYLOAD_FIELDS
-    // (18 pre-C4f + the C4f root variant `ddl_op_status`'s `Option<DdlOpStatus>`).
-    expect(derived).toBe(19);
+  it('every generated Option member is covered, and the count matches the snapshot-derived selection', () => {
+    const derived = Object.values(PAYLOAD_TABLES).flatMap((table) => Object.values(table)).reduce((sum, fields) => sum + fields.filter((field) => field.option).length, 0);
+    let snapshotDerived = 0;
+    for (const root of ['DbRequest', 'DbResponse'] as const) for (const wire of selectedPayloadVariantsOf(root, snapshot)) {
+      if (!(wire in PAYLOAD_TABLES[root])) continue;
+      const variant = rootVariantsOf(root, snapshot.types).find((candidate) => candidate.wire === wire);
+      if (variant?.fields === undefined) continue;
+      const fields = variant.shape === 'newtype' && variant.fields.length === 1 ? snapshot.types[shortName(variant.fields[0]!.type)]?.fields ?? variant.fields : variant.fields;
+      snapshotDerived += fields.filter((field) => /^Option<.+>$/.test(field.type)).length;
+    }
+    expect(snapshotDerived).toBe(derived);
   });
 
   it('an ABSENT Option member decodes to null (serde missing_field → None) and re-encodes as the None bytes', () => {
@@ -779,7 +767,7 @@ describe('round C2 terminal payload variants: vectors', () => {
 
   it('strictness on the encode side: wrong member type is a TypeError, missing required member is invalid-shape', () => {
     expect(() => encodeDbResponse({ kind: 'error', code: 7, message: 'no row' })).toThrowError(TypeError);
-    expect(() => encodeDbResponse({ kind: 'error', code: 'not_found' })).toThrowError(
+    expect(() => encodeDbResponse({ kind: 'error', code: 'unknown_code' })).toThrowError(
       expect.objectContaining({ kind: 'invalid-shape' }),
     );
     expect(() => encodeDbResponse({ kind: 'error', code: 'x', message: 'y', extra: 1 })).toThrowError(
@@ -885,9 +873,9 @@ describe('round C2 terminal payload variants: vectors', () => {
     // PRODUCTION generator truth: `generateIdTables` over EACH mutated
     // snapshot must also drop the `get_record` payload-field entry, while the
     // original snapshot still selects it — the difference is the mutation alone.
-    expect(generateIdTables(mutatedWithFact)).not.toContain(`'get_record': Object.freeze([`);
-    expect(generateIdTables(mutatedBare)).not.toContain(`'get_record': Object.freeze([`);
-    expect(generateIdTables(snapshot)).toContain(`'get_record': Object.freeze([`);
+    expect(generateIdTables(mutatedWithFact, manifestText)).not.toContain(`'get_record': Object.freeze([`);
+    expect(generateIdTables(mutatedBare, manifestText)).not.toContain(`'get_record': Object.freeze([`);
+    expect(generateIdTables(snapshot, manifestText)).toContain(`'get_record': Object.freeze([`);
   });
 
   it('C4f control: a duplicated `op_id` member or a doubled base58 `with` fact fails the DdlOpStatus seed closed', () => {
@@ -941,15 +929,15 @@ describe('round C2 terminal payload variants: vectors', () => {
     expect(sliceSelectionOf(snapshot).has('DdlOpKind')).toBe(true);
     expect(sliceSelectionOf(snapshot).has('DdlOpState')).toBe(true);
     expect(selectedPayloadVariantsOf('DbResponse', snapshot)).toContain('ddl_op_status');
-    // MUTATION: the plain `String` `description` of the `other` variant becomes
-    // `Option<Box<DdlOpKind>>` (neither terminal, slice, nor adapter seed). The
-    // structural check fails `DdlOpKind` closed; `DdlOpStatus` loses its `kind`
-    // base and leaves; `ddl_op_status` drops; `DdlOpState` stays in.
+    // MUTATION: the plain `String` `index_name` of the `drop_hash_index` variant
+    // becomes `Option<Box<DdlOpKind>>` (neither terminal, slice, nor adapter
+    // seed). The structural check fails `DdlOpKind` closed; `DdlOpStatus` loses
+    // its `kind` base and leaves; `ddl_op_status` drops; `DdlOpState` stays in.
     const mutated = JSON.parse(JSON.stringify(snapshot)) as typeof snapshot;
-    const other = mutated.types.DdlOpKind!.variants!.find((variant) => variant.wire === 'other')!;
-    const description = other.fields!.find((field) => field.wire === 'description')! as { type: string };
-    expect(description.type).toBe('String');
-    description.type = 'Option<Box<DdlOpKind>>';
+    const dropHashIndex = mutated.types.DdlOpKind!.variants!.find((variant) => variant.wire === 'drop_hash_index')!;
+    const indexName = dropHashIndex.fields!.find((field) => field.wire === 'index_name')! as { type: string };
+    expect(indexName.type).toBe('String');
+    indexName.type = 'Option<Box<DdlOpKind>>';
     const mutatedSlice = sliceSelectionOf(mutated);
     expect(mutatedSlice.has('DdlOpKind')).toBe(false);
     expect(mutatedSlice.has('DdlOpState')).toBe(true);
@@ -989,12 +977,17 @@ describe('round C2 terminal payload variants: vectors', () => {
   });
 
   it('a string with a lone surrogate is rejected on encode instead of being silently replaced', () => {
-    expect(() => encodeDbResponse({ kind: 'error', code: '\uD800', message: 'x' })).toThrowError(TypeError);
-    expect(() => encodeDbResponse({ kind: 'error', code: 'ok', message: 'a\uDC00b' })).toThrowError(TypeError);
+    // Numeric round: the error payload is the `WireFault` map, so a lone surrogate never reaches `writeStr` — an unknown fault-code label (or the retired `message` member) is refused as invalid-shape, exactly like Rust's `WireFault::validate` on the serialize path.
+    expect(() => encodeDbResponse({ kind: 'error', code: '\uD800' })).toThrowError(expect.objectContaining({ kind: 'invalid-shape' }));
+    expect(() => encodeDbResponse({ kind: 'error', code: 'ok', message: 'a\uDC00b' })).toThrowError(expect.objectContaining({ kind: 'invalid-shape' }));
   });
 
   it('every root accept vector is handled — the outside list is empty after the C4m execute admission', () => {
-    expect(rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant))
-      .map((vector) => vector.name)).toEqual([]);
+    // Routed: variant-carrying vectors outside the slice count as outside; no-variant ones stay HANDLED only if they round-trip byte for byte.
+    const failures: string[] = [];
+    const tryRound = (vector: (typeof rootAccepts)[number]) => { try { const decoded = decodeOf(vector.type)(bytesOfHex(vector.hex)); if (hexOf(encodeOf(vector.type)(decoded)) !== vector.hex) failures.push(`${vector.name}: re-encoded bytes differ from the vector hex`); } catch (error) { failures.push(`${vector.name}: ${(error as Error).message}`); } };
+    const outside = rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant) && (vector.variant !== undefined || (tryRound(vector), false)));
+    expect(outside.map((vector) => vector.name)).toEqual([]);
+    expect(failures).toEqual([]);
   });
 });

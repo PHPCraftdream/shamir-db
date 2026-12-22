@@ -170,11 +170,16 @@ fn assert_store_probes(dir: Arc<TempDir>, seeded_damaged_id: [u8; 16], mutation:
         .and_then(|damaged| damaged.user_id_array());
 
     // Authentication surface: `lookup_by_name` is `None` for an undecodable
-    // (or disabled) blob; a decodable, enabled blob may authenticate but
-    // must yield EXACTLY the decoder's credentials.
+    // (or disabled / password-disabled / quarantined) blob; a decodable,
+    // fully usable blob may authenticate but must yield EXACTLY the
+    // decoder's credentials.
     let expected_record = decoded_damaged
         .as_ref()
-        .filter(|damaged| !damaged.disabled)
+        .filter(|damaged| {
+            !damaged.disabled
+                && !damaged.password_login_disabled
+                && !damaged.credentials_quarantined
+        })
         .and_then(|damaged| damaged.to_record());
     match (expected_record, directory.lookup_by_name(DAMAGED_NAME)) {
         (None, None) => {}

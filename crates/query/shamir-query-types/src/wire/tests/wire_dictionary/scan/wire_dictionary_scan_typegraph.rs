@@ -18,13 +18,13 @@ pub(super) use super::wire_dictionary_scan_tests::{Corpus, SnapshotType, PRIMITI
 /// (`&T`, slices `[T]`, arrays `[T; N]` and tuples `(A, B, ...)` are handled
 /// structurally by the syn walker; `()` contributes nothing and must NOT
 /// fail.)
-const WRAPPER_HEADS: &[&str] = &["Box", "Arc", "Rc", "Option", "Vec", "VecDeque"];
-
-/// Map/set heads: the head name IS an edge (the container has its own
-/// snapshot entry, e.g. TMap/TSet) AND all type arguments are followed.
-const MAPSET_HEADS: &[&str] = &[
-    "TMap", "TSet", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "IndexMap", "IndexSet",
+const WRAPPER_HEADS: &[&str] = &[
+    "Box", "Arc", "Rc", "Option", "Vec", "VecDeque", "HashMap", "BTreeMap", "HashSet", "BTreeSet",
+    "IndexMap", "IndexSet",
 ];
+
+/// Map/set heads with their own snapshot entry (e.g. TMap/TSet); args followed.
+const MAPSET_HEADS: &[&str] = &["TMap", "TSet"];
 
 pub(in crate::wire::tests::wire_dictionary) fn source_impl_kind_from_source(
     source: &str,
@@ -443,7 +443,7 @@ fn path_edges(
     let qualified = path.segments.len() > 1;
     if qualified {
         // Only an AMBIGUOUS name needs the exact pin; a unique definition resolves by name (re-exports such as
-        // `crate::auth::token_admin::X` name a module that is not the defining file's own path).
+        // `crate::wire::repl::ReplRequest` name a module that is not the defining file's own path).
         if let Some(paths) = definitions.get(&head).filter(|paths| paths.len() > 1) {
             let display = super::wire_dictionary_scan_typegraph::path_to_string(&None, path);
             let candidates: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
@@ -595,24 +595,40 @@ pub(in super::super) fn validate_snapshot_path_pin(
     Err(format!("wire type {name} exact path pin `{pinned}` does not match definitions {paths:?}; update the snapshot path pin for {name}"))
 }
 
+/// Exact match, or a retired flat-file pin (`<module>.rs`) matching a file
+/// under the folder module `<module>/` that replaced it.
+fn pin_matches_definition(pin_norm: &str, def_norm: &str) -> bool {
+    def_norm == pin_norm
+        || (pin_norm.ends_with(".rs")
+            && def_norm
+                .strip_prefix(pin_norm.trim_end_matches(".rs"))
+                .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\')))
+}
+
+/// Normalized crate-relative form (`src/...` slash-separated) of a scanned
+/// definition path, absolute or already relative.
+fn definition_norm(def: &Path, crate_src: &Path) -> Option<String> {
+    let relative = if def.is_absolute() {
+        def.strip_prefix(crate_src).ok()?
+    } else {
+        def.strip_prefix("src").unwrap_or(def)
+    };
+    Some(
+        Path::new("src")
+            .join(relative)
+            .to_string_lossy()
+            .replace('\\', "/"),
+    )
+}
+
 fn snapshot_pinned_path_from_value(snapshot_path: &str, paths: &[PathBuf]) -> bool {
     let normalized = snapshot_path.replace('\\', "/");
     let crate_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let matches = paths
         .iter()
         .filter(|def| {
-            let relative = if def.is_absolute() {
-                def.strip_prefix(&crate_src).ok()
-            } else {
-                Some(def.strip_prefix("src").unwrap_or(def.as_path()))
-            };
-            relative.is_some_and(|relative| {
-                Path::new("src")
-                    .join(relative)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    == normalized
-            })
+            definition_norm(def, &crate_src)
+                .is_some_and(|def_norm| pin_matches_definition(&normalized, &def_norm))
         })
         .count();
     matches == 1
@@ -625,21 +641,8 @@ pub(in super::super) fn snapshot_pinned_path<'a>(
     let snapshot_path = t.path.as_deref()?.replace('\\', "/");
     let crate_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut matching = paths.iter().filter(|definition| {
-        let relative = if definition.is_absolute() {
-            let Ok(relative) = definition.strip_prefix(&crate_src) else {
-                return false;
-            };
-            relative
-        } else {
-            definition
-                .strip_prefix("src")
-                .unwrap_or(definition.as_path())
-        };
-        Path::new("src")
-            .join(relative)
-            .to_string_lossy()
-            .replace('\\', "/")
-            == snapshot_path
+        definition_norm(definition, &crate_src)
+            .is_some_and(|def_norm| pin_matches_definition(&snapshot_path, &def_norm))
     });
     let selected = matching.next()?;
     matching.next().is_none().then_some(selected)

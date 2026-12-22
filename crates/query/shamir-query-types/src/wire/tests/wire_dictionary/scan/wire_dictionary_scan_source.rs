@@ -31,6 +31,8 @@ pub(in super::super) struct VariantRec {
     pub(in super::super) wire: String,
     pub(in super::super) shape: &'static str, // "unit" | "newtype" | "tuple" | "struct"
     pub(in super::super) flags: SerdeFlags,
+    /// Explicit wire id from `#[wire_codec(id = N)]`, when present.
+    pub(in super::super) id: Option<u64>,
     pub(in super::super) fields: Vec<Member>,
 }
 
@@ -41,6 +43,9 @@ pub(in super::super) struct ScanEntry {
     pub(in super::super) container: SerdeFlags,
     pub(in super::super) fields: Vec<Member>,
     pub(in super::super) variants: Vec<VariantRec>,
+    /// Reserved ids from the container `#[wire_codec(reserved(N, ...))]`
+    /// (empty for entries without such a list).
+    pub(in super::super) reserved_ids: Vec<u64>,
 }
 
 fn fields_to_members(
@@ -108,6 +113,123 @@ fn fields_to_members(
             .collect(),
         syn::Fields::Unit => Vec::new(),
     }
+}
+
+/// Parse container `#[wire_codec(...)]` `reserved(N, ...)` integer lists.
+/// Other `wire_codec` metas (`crate`, `named_with`, `explicit_ids`) are
+/// deliberately ignored here: they carry no numeric slot information.
+fn parse_wire_codec_reserved(
+    attrs: &[syn::Attribute],
+    owner: &str,
+    file: &Path,
+    errs: &mut Vec<String>,
+) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for attr in attrs.iter().filter(|a| a.path().is_ident("wire_codec")) {
+        let metas = match attr.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::token::Comma>::parse_terminated,
+        ) {
+            Ok(metas) => metas,
+            Err(error) => {
+                errs.push(format!(
+                    "{}: wire type {owner}: cannot parse wire_codec attribute: {error}",
+                    file.display()
+                ));
+                continue;
+            }
+        };
+        for meta in metas {
+            let syn::Meta::List(list) = meta else {
+                continue;
+            };
+            if !list.path.is_ident("reserved") {
+                continue;
+            }
+            let parsed = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::LitInt, syn::token::Comma>::parse_terminated,
+            );
+            match parsed {
+                Ok(lits) => {
+                    for lit in lits {
+                        match lit.base10_parse::<u64>() {
+                            Ok(id) => {
+                                if ids.contains(&id) {
+                                    errs.push(format!(
+                                        "{}: wire type {owner}: duplicate reserved id {id}",
+                                        file.display()
+                                    ));
+                                } else {
+                                    ids.push(id);
+                                }
+                            }
+                            Err(error) => errs.push(format!(
+                                "{}: wire type {owner}: reserved id `{lit}` is malformed: {error}",
+                                file.display()
+                            )),
+                        }
+                    }
+                }
+                Err(error) => errs.push(format!(
+                    "{}: wire type {owner}: malformed reserved(...) list — expected \"reserved(N, ...)\" integer literals: {error}",
+                    file.display()
+                )),
+            }
+        }
+    }
+    ids
+}
+
+/// Parse one variant `#[wire_codec(id = N)]` integer literal. Other
+/// `wire_codec` metas are ignored; a missing, malformed or DUPLICATE id
+/// is a clear error (explicit_ids enums need exactly one id per variant).
+fn parse_wire_codec_variant_id(
+    attrs: &[syn::Attribute],
+    shape: &str,
+    file: &Path,
+    errs: &mut Vec<String>,
+) -> Option<u64> {
+    let mut found: Option<u64> = None;
+    for attr in attrs.iter().filter(|a| a.path().is_ident("wire_codec")) {
+        let metas = match attr.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::token::Comma>::parse_terminated,
+        ) {
+            Ok(metas) => metas,
+            Err(error) => {
+                errs.push(format!(
+                    "{}: {shape}: cannot parse wire_codec attribute: {error}",
+                    file.display()
+                ));
+                continue;
+            }
+        };
+        for meta in metas {
+            let syn::Meta::NameValue(name_value) = meta else {
+                continue;
+            };
+            if !name_value.path.is_ident("id") {
+                continue;
+            }
+            let parsed = match &name_value.value {
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Int(lit),
+                    ..
+                }) => lit.base10_parse::<u64>().ok(),
+                _ => None,
+            };
+            match parsed {
+                Some(id) if found.is_none() => found = Some(id),
+                Some(id) => errs.push(format!(
+                    "{}: {shape}: duplicate wire_codec id {id}",
+                    file.display()
+                )),
+                None => errs.push(format!(
+                    "{}: {shape}: malformed wire_codec id — expected \"id = N\" integer literal",
+                    file.display()
+                )),
+            }
+        }
+    }
+    found
 }
 
 /// Structural kind, shared by structs and enum variants: named fields →
@@ -231,6 +353,9 @@ fn collect_items_scoped(items: &[Item], context: &mut ScanContext<'_>) {
                     container,
                     fields: members,
                     variants: Vec::new(),
+                    // Structs carry no reserved list (explicit ids are an
+                    // enum-level scheme).
+                    reserved_ids: Vec::new(),
                 });
             }
             Item::Enum(e) => {
@@ -260,6 +385,8 @@ fn collect_items_scoped(items: &[Item], context: &mut ScanContext<'_>) {
                 check_rename_rule(container.rule_deserialize(), context.errs);
                 // VARIANT names use the container rename_all (deserialize
                 // direction wins)
+                let reserved_ids =
+                    parse_wire_codec_reserved(&e.attrs, &name, context.file, context.errs);
                 let rule = container.rule_deserialize();
                 let variants = e
                     .variants
@@ -286,10 +413,26 @@ fn collect_items_scoped(items: &[Item], context: &mut ScanContext<'_>) {
                             .or(container.rename_all_fields_deserialize.as_deref())
                             .or(container.rename_all_fields.as_deref());
                         let vname = v.ident.unraw().to_string();
+                        let shape = format!("wire variant {name}::{vname}");
+                        let id = parse_wire_codec_variant_id(
+                            &v.attrs,
+                            &shape,
+                            context.file,
+                            context.errs,
+                        );
+                        if let Some(id) = id {
+                            if reserved_ids.contains(&id) {
+                                context.errs.push(format!(
+                                    "{}: {shape}: wire_codec id {id} collides with a reserved id",
+                                    context.file.display()
+                                ));
+                            }
+                        }
                         VariantRec {
                             name: vname.clone(),
                             wire: variant_wire(&vname, flags.rename(), rule),
                             shape: shape_of_fields(&v.fields),
+                            id,
                             fields: fields_to_members(
                                 &v.fields,
                                 field_rule,
@@ -314,6 +457,7 @@ fn collect_items_scoped(items: &[Item], context: &mut ScanContext<'_>) {
                     container,
                     fields: Vec::new(),
                     variants,
+                    reserved_ids,
                 });
             }
             // Crate aliases expand in the completeness closure.

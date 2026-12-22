@@ -40,19 +40,13 @@ pub(super) enum SlotClass {
 /// the fixed-roots reachability closure in `operand_edges`).
 const ROWS: &[(&str, SlotClass)] = &[
     // Literal slots — data, no in-crate recognizer application.
-    ("BatchRequest.id", SlotClass::Literal),
-    ("BatchResponse.id", SlotClass::Literal),
     ("InsertedRecord.fields", SlotClass::Literal),
-    ("QueryResult.value", SlotClass::Literal),
     ("QueryRecord.Direct.0", SlotClass::Literal),
-    ("Pagination.After.key", SlotClass::Literal),
-    ("ConstraintsDto.one_of", SlotClass::Literal),
     // NOTE: `FieldRuleWire.one_of` is deliberately NOT a row: `FieldRuleWire`
     // is a decode-only helper with a non-empty `unreachable_reason` in the
     // shared snapshot — it is unreachable from the fixed roots, so its
     // members are not reachable dynamic operand edges (see
     // `operand_edges::derive_operand_edges`).
-    ("CreateIndexOp.functional_args", SlotClass::Literal),
     // The seed-status lane's raw catalogue record (`catalogue_row.rs:100`):
     // `fields` is the record MAP as stored — marker-shaped data is DATA, and
     // `from_record` only validates the modelled protocol keys (an
@@ -62,10 +56,9 @@ const ROWS: &[(&str, SlotClass)] = &[
     // Executable slots — operands decoded as filter grammar. QueryValue
     // write slots first (same classes as before), then every reachable
     // FilterValue-typed edge.
-    ("InsertOp.values", SlotClass::Executable),
-    ("UpdateOp.set", SlotClass::Executable),
-    ("SetOp.key", SlotClass::Executable),
-    ("SetOp.value", SlotClass::Executable),
+    // Write-slot operands are typed DVal now, not QueryValue edges; only the
+    // FilterValue-carrying DVal extension variant is a reachable operand edge.
+    ("DVal.Executable.0", SlotClass::Executable),
     // FilterValue-typed edges — grammar by construction, all Executable.
     ("ConstraintsDto.default", SlotClass::Executable),
     ("CallOp.params", SlotClass::Executable),

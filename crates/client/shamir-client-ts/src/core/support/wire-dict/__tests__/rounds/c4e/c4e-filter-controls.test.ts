@@ -13,6 +13,7 @@ import { WireStrictError } from '../../../primitives/errors.js';
 import { StrictReader } from '../../../primitives/reader.js';
 import { WireWriter } from '../../../primitives/writer.js';
 import { ADAPTERS, FILTER_ADAPTER, FILTER_VALUE_ADAPTER } from '../../../adapters/index.js';
+import { readDVal } from '../../../adapters/impl/c4e/dval.js';
 import { SLICE_ADAPTERS } from '../../../ids/generated/nested.gen.js';
 import { ADAPTER_ORACLE_SEEDS, ADAPTER_MODULE_NAMES } from '../../../ids/nested-seeds.js';
 import { C4E_ACCEPT_GOLDENS } from './c4e-standalone-vectors.js';
@@ -80,7 +81,7 @@ describe('round C4e controls: registry, mirrors and exhaustiveness', () => {
     const component = vectors.filter(
       (candidate) => candidate.kind === 'accept' && (candidate.type === 'Filter' || candidate.type === 'FilterValue'),
     );
-    expect(component.length).toBe(26); // 13 Filter accepts (6 pre-existing + 7 new shapes) + 13 FilterValue ids (12 pre-existing + the new Null).
+    expect(component.length).toBe(40); // 13 Filter accepts + 27 FilterValue accepts (navigation/literal/fn-call shapes joined).
     const failures: string[] = [];
     const budget = sliceDepthBudget();
     for (const vector of component) {
@@ -109,9 +110,15 @@ describe('round C4e controls: registry, mirrors and exhaustiveness', () => {
     // plus trailing bytes, i.e. `decode`, not `multiple-entries`) is gone.
     // Every class is an exact oracle case:
     // - FilterValue: the Binary integer-array reject `81 04 92 01 02` is
-    //   `decode` (`filter_value_tests.rs` line 131) and the unknown id
-    //   `81 0d c0` is `invalid-identifier`; the second-entry class stays
-    //   pinned by the PRE-EXISTING `reject-second-entry` `82 00 c0 01 c0`.
+    //   `decode` (`filter_value_tests.rs` line 131); the unknown id `81 0d c0`
+    //   is `decode` — `Single<T>` (filter_value_decoder.rs lines 230-262)
+    //   exposes only visit_map/visit_seq, so the nil payload is a serde
+    //   `invalid type` custom error, which entry.rs map_decode_error (lines
+    //   231-265) leaves as `StrictIdsError::Decode`; the second-entry class
+    //   stays pinned by the PRE-EXISTING `reject-second-entry` `82 00 c0 01 c0`.
+    //   The three fn-call rows are `decode` too: the frames decode cleanly,
+    //   then `validate_arguments` (fn_call.rs lines 68-95) refuses via serde
+    //   `custom` at filter_value.rs:149-156 -> `Decode`.
     // - Filter: the signed identifier is `invalid-identifier` (oracle lines
     //   345-350), the missing-required-value case and trailing bytes are
     //   `decode` (lines 344, 355, 336-341; the hex `81 01 81 00 a1 78` is
@@ -122,13 +129,16 @@ describe('round C4e controls: registry, mirrors and exhaustiveness', () => {
     //   (`adapters/__tests__/c4e/filter.test.ts`).
     const expectations: Readonly<Record<string, { type: string; kind: WireStrictError['kind'] }>> = {
       'filter-value-reject-binary-int-array': { type: 'FilterValue', kind: 'decode' },
-      'filter-value-reject-unknown-id': { type: 'FilterValue', kind: 'invalid-identifier' },
+      'filter-value-reject-unknown-id': { type: 'FilterValue', kind: 'decode' },
+      'reject-filter-value-fn-call-pick-bare-literal-key': { type: 'FilterValue', kind: 'decode' },
+      'reject-filter-value-fn-call-has-key-literal-key-array': { type: 'FilterValue', kind: 'decode' },
+      'reject-filter-value-fn-call-exists-literal-key': { type: 'FilterValue', kind: 'decode' },
       'filter-reject-signed-identifier': { type: 'Filter', kind: 'invalid-identifier' },
       'filter-reject-missing-required-value': { type: 'Filter', kind: 'decode' },
       'filter-reject-multiple-entries': { type: 'Filter', kind: 'multiple-entries' },
       'filter-reject-trailing-bytes': { type: 'Filter', kind: 'decode' },
     };
-    expect(Object.keys(expectations).length).toBe(6);
+    expect(Object.keys(expectations).length).toBe(9);
     const budget = sliceDepthBudget();
     for (const [name, expected] of Object.entries(expectations)) {
       const vector = vectors.find((candidate) => candidate.name === name);
@@ -145,6 +155,49 @@ describe('round C4e controls: registry, mirrors and exhaustiveness', () => {
         expect((error as WireStrictError).kind, name).toBe(expected.kind);
       }
     }
+  });
+
+  it('the seven shared DVal reject rows refuse through readDVal with the Rust `decode` class', () => {
+    // Rust oracle (operand.rs decode_dval): every malformed ext-tag shape and
+    // every bad document map key is a `String` custom error ->
+    // `StrictIdsError::Decode` (strict_ids.rs:13; entry.rs map_decode_error
+    // lines 231-265 reclassifies only the StrictIds/EXTERNAL_ENUM texts):
+    // - non-BIN map key (line 193), key width/canonicality (137-138, 145-147);
+    // - unexpected ext tag (225), reflective-key payload (217-222) and
+    //   operand-slot refusals (207-214) — inner wire_decode failures are
+    //   stringified at operand.rs 209/219, so the class stays `decode`.
+    // The TS readDVal path throws WireStrictError('decode') for each; the
+    // non-canonical 2-byte key bin (`81 c4 02 0100 01`) is refused by the
+    // fieldKeyToId canonical re-encode check (operand.rs 145-147 parity).
+    const expectations: Readonly<Record<string, string>> = {
+      'reject-dval-ext-plus2-wrong-shape': 'c702029101',
+      'reject-dval-ext-plus2-noncanonical-integer': 'c7040292cc0101',
+      'reject-dval-malformed-ext-plus1': 'd40102',
+      'reject-dval-ext-plus1-signed-slot': 'c70601810c8100d001',
+      'reject-dval-wrong-ext-tag': 'c70303920101',
+      'reject-dval-map-non-bin-key': '81a17801',
+      'reject-dval-map-noncanonical-key-width': '81c402010001',
+    };
+    expect(Object.keys(expectations).length).toBe(7);
+    const failures: string[] = [];
+    for (const [name, hex] of Object.entries(expectations)) {
+      const vector = vectors.find((candidate) => candidate.name === name);
+      if (vector === undefined) {
+        failures.push(`${name}: missing from the shared fixture`);
+        continue;
+      }
+      if (vector.error !== 'decode') failures.push(`${name}: JSON class ${String(vector.error)} != decode`);
+      if (vector.hex !== hex) failures.push(`${name}: hex ${vector.hex} != ${hex}`);
+      if (vector.type !== 'DVal') failures.push(`${name}: type ${String(vector.type)} != DVal`);
+      try {
+        readDVal(new StrictReader(bytesOfHex(vector.hex)), 'DVal');
+        failures.push(`${name}: decoded successfully`);
+      } catch (error) {
+        if (!(error instanceof WireStrictError)) failures.push(`${name}: expected WireStrictError, got ${String(error)}`);
+        else if (error.kind !== 'decode') failures.push(`${name}: expected decode, got ${error.kind}`);
+      }
+    }
+    expect(failures).toEqual([]);
   });
 
   it('the shared fixture totals include the C4e block', () => {
@@ -241,7 +294,7 @@ describe('round C4e standalone Filter component goldens', () => {
         && (candidate.type === 'Filter' || candidate.type === 'FilterValue')
         && !C4E_ACCEPT_GOLDENS.some((row) => row.name === candidate.name),
     );
-    expect(existing.length).toBe(18);
+    expect(existing.length).toBe(32);
     const failures: string[] = [];
     for (const vector of existing) {
       try {

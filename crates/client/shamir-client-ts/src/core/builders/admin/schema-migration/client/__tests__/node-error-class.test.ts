@@ -83,15 +83,22 @@ function transport(behavior: Behavior): {
       const queries = (
         batch as { queries?: Record<string, unknown> } | undefined
       )?.queries;
-      const aliases = Object.keys(queries ?? {});
-      seenAliases.push(...aliases);
-      for (const alias of aliases) {
-        const outcome = behavior(alias);
+      // Sent batches key queries by zero-based op slot; the ALIAS is the
+      // key this fake transport received — `sendSingle` builds the batch
+      // through the public builder, so the entries are still the NAMED
+      // wire maps (`{application_schema: true, operation, payload}`) and
+      // the operation name rides the entry's own `operation` member.
+      const slots = Object.keys(queries ?? {});
+      const aliasOf = (slot: string): string =>
+        (queries?.[slot] as { operation?: unknown })?.operation as string;
+      seenAliases.push(...slots.map(aliasOf));
+      for (const slot of slots) {
+        const outcome = behavior(aliasOf(slot));
         if (!outcome.ok) throw outcome.error;
         return {
           id: 1,
           results: {
-            [alias]: { records: [outcome.record as Record<string, never>] },
+            [slot]: { records: [outcome.record as Record<string, never>] },
           },
           execution_plan: [],
           execution_time_us: 0,
@@ -494,15 +501,18 @@ async function realApplyOutcome(
     },
   );
   // Valid preflight status reply for the first request (rid 1).
-  pushReply(socket, 1, {
+  // The status record rides the numeric typed-reply envelope (reply kind 7),
+  // pre-encoded: the named adapter would re-key its members.
+  pushReply(socket, 1, encodeDbResponse({
     kind: 'batch',
     response: {
       id: 1,
-      results: { [STATUS_ALIAS]: { records: [emptyJournal()] } },
+      // Single-op batch: the numeric wire keys results by slot 0.
+      results: { 0: { records: [{ typedReply: 7, ...emptyJournal() }] } },
       execution_plan: [],
       execution_time_us: 0,
     },
-  });
+  } as never));
   // Wait until at least baseline + 2 request frames are actually on the
   // wire (status + apply), bounded so a stalled client fails fast.
   for (let spins = 0; socket.sent.length < baseline + 2; spins++) {
@@ -517,14 +527,15 @@ async function realApplyOutcome(
   expect(statusQueries).toBeDefined();
   expect(statusReq['op']).toBe('execute');
   expect(statusReq['db']).toBe('db');
-  expect(Object.keys(statusQueries!)).toEqual([STATUS_ALIAS]);
+  // Single-op batch: the sent queries are keyed by slot 0.
+  expect(Object.keys(statusQueries!)).toEqual(['0']);
   const queries = requestQueries(req);
   expect(queries, `apply frame req shape: ${JSON.stringify(req, (_key, value) =>
     typeof value === 'bigint' ? value.toString() : value,
   )}`).toBeDefined();
   expect(req['op']).toBe('execute');
   expect(req['db']).toBe('db');
-  expect(Object.keys(queries!)).toEqual([APPLY_ALIAS]);
+  expect(Object.keys(queries!)).toEqual(['0']);
   // Answer the exact observed rid with the (possibly malformed) nested reply.
   pushReply(socket, rid, nested);
   // The rejection handler is already attached above; drain the promise so
@@ -561,16 +572,18 @@ describe('real ShamirClient transport: malformed framed replies after the apply 
     }
   }, 120000);
 
-  it('control: a valid coded error reply still maps to server with code+message preserved', async () => {
+  it('control: a valid coded error reply still maps to server with the code preserved', async () => {
+    // The numeric wire carries a message-less WireFault from a closed code
+    // namespace: the code survives verbatim, the prose is rendered locally.
     const caught = await realApplyOutcome({
       kind: 'error',
-      code: 'some_future_code',
-      message: 'refused',
+      code: 'internal',
     });
     expect(caught).toBeInstanceOf(MigrationError);
     expect(caught?.code).toBe('server');
-    expect(caught?.serverCode).toBe('some_future_code');
-    expect(caught?.message).toBe('refused');
+    expect(caught?.serverCode).toBe('internal');
+    expect(typeof caught?.message).toBe('string');
+    expect(caught?.message.length).toBeGreaterThan(0);
     expect(caught?.attempt).toBeUndefined();
   }, 120000);
 });

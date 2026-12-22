@@ -45,3 +45,39 @@ pub const TICKET_V1: &[u8] = b"SHAMIR-TICKET-v1";
 /// Ed25519 identity key so a resuming client can authenticate the peer
 /// BEFORE disclosing the bearer ticket.
 pub const RESUME_PROOF_V1: &[u8] = b"SHAMIR-RESUME-PROOF-v1";
+
+/// User public-key fingerprint prefix (`SHA256(tag || public_key)`).
+pub const AUTH_KEY_FINGERPRINT_V1: &[u8] = b"SHAMIR-AUTH-KEY-FINGERPRINT-v1";
+
+/// Key-based login hello transcript tag.
+pub const KEY_LOGIN_HELLO_V1: &[u8] = b"SHAMIR-KEY-LOGIN-HELLO-v1";
+
+/// Key-based login challenge transcript tag.
+pub const KEY_LOGIN_CHALLENGE_V1: &[u8] = b"SHAMIR-KEY-LOGIN-CHALLENGE-v1";
+
+/// Key-based login credential-proof transcript tag.
+pub const KEY_LOGIN_CREDENTIAL_PROOF_V1: &[u8] = b"SHAMIR-KEY-LOGIN-CREDENTIAL-PROOF-v1";
+
+/// Key-based login session-key proof transcript tag.
+pub const KEY_LOGIN_SESSION_KEY_V1: &[u8] = b"SHAMIR-KEY-LOGIN-SESSION-KEY-v1";
+
+/// Key-based login receipt transcript tag.
+pub const KEY_LOGIN_RECEIPT_V1: &[u8] = b"SHAMIR-KEY-LOGIN-RECEIPT-v1";
+
+/// Session activation transcript tag.
+pub const SESSION_ACTIVATION_V1: &[u8] = b"SHAMIR-SESSION-ACTIVATION-v1";
+
+/// HKDF info for the session activation holder key.
+pub const SESSION_ACTIVATION_HOLDER_V1: &[u8] = b"SHAMIR-SESSION-ACTIVATION-HOLDER-v1";
+
+/// Session handle digest prefix.
+pub const SESSION_HANDLE_DIGEST_V1: &[u8] = b"SHAMIR-SESSION-HANDLE-DIGEST-v1";
+
+/// Session request transcript tag.
+pub const SESSION_REQUEST_V1: &[u8] = b"SHAMIR-SESSION-REQUEST-v1";
+
+/// Session reconnect challenge transcript tag.
+pub const SESSION_RECONNECT_CHALLENGE_V1: &[u8] = b"SHAMIR-SESSION-RECONNECT-CHALLENGE-v1";
+
+/// Session reconnect proof transcript tag.
+pub const SESSION_RECONNECT_PROOF_V1: &[u8] = b"SHAMIR-SESSION-RECONNECT-PROOF-v1";

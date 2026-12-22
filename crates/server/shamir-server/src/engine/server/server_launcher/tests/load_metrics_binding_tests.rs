@@ -50,7 +50,6 @@ fn boot_config(data_dir: PathBuf) -> Config {
         },
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         kdf_defaults: KdfConfig {
             memory_kb: 19_456,
             time: 2,
@@ -62,7 +61,6 @@ fn boot_config(data_dir: PathBuf) -> Config {
             kind: ListenerKind::Tcp,
             addr: "127.0.0.1:0".into(),
             profile: Some(ProfileKind::Plain),
-            http: Default::default(),
             path: None,
             kdf_override: None,
             browser_origin_allowlist: Vec::new(),
@@ -318,9 +316,14 @@ async fn run(guard: &FlakeGuard) {
     let shamir_client::ClientError::Db { code, message } = wire_error else {
         panic!("wire refusal must be a typed Db error")
     };
-    assert_eq!(code, "server_busy", "wire busy code");
+    assert_eq!(code, "invalid_request", "wire busy code");
+    // FK1 §15: the wire fault carries no server prose — `server_busy` has no
+    // dedicated numeric code, so it folds onto the generic `InvalidRequest`
+    // refusal and the client renders the code locally (see
+    // `repo_admin/support/wire_faults.rs`). The in-process port path below
+    // still carries the full `ScramDerivationError::Busy` text.
     assert_eq!(
-        message, "password derivation is busy; retry later",
+        message, "the request was refused as invalid (invalid_request)",
         "wire busy message"
     );
     assert_argon2(&scrape(obs).await, 0, 1);

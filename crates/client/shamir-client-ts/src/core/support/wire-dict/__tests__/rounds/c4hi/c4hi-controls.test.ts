@@ -82,17 +82,20 @@ function expectRejected(hex: string, type: string, kind: WireStrictError['kind']
 describe('round C4hi slice additions: closed covered set and generated tables', () => {
   it('the six seeded structs are exactly the round additions, in snapshot key order', () => {
     const structKeys = Object.keys(SLICE_STRUCTS);
-    for (const name of ['DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']) {
+    // `SubscriptionSource` left the struct table: the regenerated tables
+    // own it as the C4m ADAPTER family row (`SLICE_ADAPTERS`), so the six
+    // list narrows to five structs plus the adapter-owned member.
+    for (const name of ['DeleteOp', 'CallOp', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']) {
       expect(structKeys, name).toContain(name);
     }
+    expect(Object.hasOwn(SLICE_ADAPTERS, 'SubscriptionSource'), 'SubscriptionSource adapter').toBe(true);
     // Snapshot-key-order positions of the six new keys (indices into the
     // committed struct table; the snapshot key order is UpdateSelect,
     // DeleteSelect, InsertSelect, DeleteOp, CallOp, SubscriptionSource,
     // UnsubscribeOp, GroupBy, ..., CreateDbOp, DropDbOp, CreateRepoOp,
     // DropRepoOp, AlterRepoOp, RenameRepoOp).
-    expect(structKeys.indexOf('DeleteOp')).toBe(structKeys.indexOf('InsertSelect') + 4); // C4j adds InsertOp, UpdateOp, SetOp in between
+    expect(structKeys.indexOf('DeleteOp')).toBe(structKeys.indexOf('InsertSelect') + 4); // C4j adds UpdateOp and SetOp in between and round fkts5 ADMITS `InsertOp` as the strict-numeric slice struct (snapshot key order: InsertSelect, InsertOp, UpdateOp, SetOp, DeleteOp)
     expect(structKeys.indexOf('CallOp')).toBe(structKeys.indexOf('DeleteOp') + 2); // round 373 (`InsertOp.on_conflict` wire closure) adds `InsertConflict` in between (pure snapshot insertion right after `WriteResult`)
-    expect(structKeys.indexOf('SubscriptionSource')).toBe(structKeys.indexOf('CallOp') + 1);
     // Round C4k remainder inserts `ReadQuery` and `Select` between
     // `UnsubscribeOp` and `GroupBy` (pure snapshot key order: UnsubscribeOp,
     // ReadQuery, Select, ... — both admitted by the C4k remainder closure),
@@ -118,11 +121,9 @@ describe('round C4hi slice additions: closed covered set and generated tables', 
         { wire: 'params', type: 'FilterValue', vec: true, dv: [] },
         { wire: 'repo', type: 'string', dv: 'main' },
       ],
-      SubscriptionSource: [
-        { wire: 'table', type: 'TableRef' },
-        { wire: 'filter', type: 'Filter', dv: null },
-        { wire: 'events', type: 'EventMask', dv: 'all' },
-      ],
+      // `SubscriptionSource` reads through the C4m adapter now (the
+      // regenerated tables carry it as `SLICE_ADAPTERS['subscription-source']`,
+      // members 3), not as a struct row.
       GroupBy: [
         { wire: 'fields', type: 'string-array', vec: true },
         { wire: 'having', type: 'Filter', dv: null },
@@ -190,10 +191,14 @@ describe('round C4hi slice additions: closed covered set and generated tables', 
 
   it('the ByteBuf adapter row joins the closed family and the registry', () => {
     const keys = Object.keys(SLICE_ADAPTERS);
-    expect(keys[keys.length - 1]).toBe('ByteBuf'); // snapshot key order: ByteBuf is the LAST adapter type
+    // Snapshot key order: ByteBuf is followed by the numeric-round `DVal`
+    // and `WireFault` adapter rows (the generated family tail).
+    expect(keys.slice(-3)).toEqual(['ByteBuf', 'DVal', 'WireFault']);
     expect(SLICE_ADAPTERS['ByteBuf']).toEqual({ adapter: 'byte-buf', members: 1 });
     expect(Object.keys(ADAPTERS).sort()).toEqual(Object.keys(SLICE_ADAPTERS).sort());
     expect(getAdapter('ByteBuf')).toBe(BYTE_BUF_ADAPTER);
+    expect(getAdapter('DVal').typeName).toBe('DVal');
+    expect(getAdapter('WireFault').typeName).toBe('WireFault');
   });
 
   it('an unseeded adapter-riding struct still stays out (mutated snapshot)', () => {
@@ -214,11 +219,12 @@ describe('round C4hi: omission defaults and canonical re-encodes', () => {
   const DEPTH = sliceDepthBudget();
 
   it('DeleteOp with both Option members omitted re-encodes the oracle both-skipped frame', () => {
-    const empty: Record<string, unknown> = { delete_from: { repo: 'main', table: 'users' }, where: { variant: 'eq', field: ['x'], value: { variant: 'String', value: 'y' } } };
+    // Round fkts5: Filter Target segments are FIELD-ID integers (nonzero u64), never strings.
+    const empty: Record<string, unknown> = { delete_from: { repo: 'main', table: 'users' }, where: { variant: 'eq', field: [1], value: { variant: 'String', value: 'y' } } };
     const writer = new WireWriter();
     writeSliceValue(writer, 'DeleteOp', empty, DEPTH);
-    expect(hexOf(writer.finish())).toBe('8200a57573657273018100820091a178018105a179'); // 21 bytes; recount #2: 42 hex digits, even
-    const decoded = readSliceValue(new StrictReader(bytesOfHex('8200a57573657273018100820091a178018105a179')), 'DeleteOp', DEPTH) as Record<string, unknown>;
+    expect(hexOf(writer.finish())).toBe('8200a5757365727301810082009101018105a179'); // 20 bytes; recount #2: 40 hex digits, even
+    const decoded = readSliceValue(new StrictReader(bytesOfHex('8200a5757365727301810082009101018105a179')), 'DeleteOp', DEPTH) as Record<string, unknown>;
     expect(decoded['select']).toBe(null);
     expect(decoded['expected_version']).toBe(null);
   });
@@ -236,18 +242,19 @@ describe('round C4hi: omission defaults and canonical re-encodes', () => {
   });
 
   it('GroupBy with an omitted having decodes null and re-encodes canonically', () => {
-    const value = { fields: [['team']], having: null };
+    const value = { fields: [[1]], having: null, output_slots: [0] };
     const writer = new WireWriter();
     writeSliceValue(writer, 'GroupBy', value, DEPTH);
-    expect(hexOf(writer.finish())).toBe('81009191a47465616d'); // 9 bytes; recount #2: 18 hex digits, even
-    const decoded = readSliceValue(new StrictReader(bytesOfHex('81009191a47465616d')), 'GroupBy', DEPTH) as Record<string, unknown>;
-    expect(decoded).toEqual({ fields: [['team']], having: null });
-    // The canonical re-encode of the team + having frame is the 22-byte
-    // oracle golden GROUP_TEAM_HAVING_EQ (group_by_tests.rs lines 26-29).
-    const withHaving: Record<string, unknown> = { fields: [['team']], having: { variant: 'eq', field: ['x'], value: { variant: 'String', value: 'y' } } };
+    expect(hexOf(writer.finish())).toBe('8200919101029100'); // recount #2: 16 hex digits, even
+    const decoded = readSliceValue(new StrictReader(bytesOfHex('8200919101029100')), 'GroupBy', DEPTH) as Record<string, unknown>;
+    expect(decoded).toEqual({ fields: [[1]], having: null, output_slots: [0] });
+    // The canonical re-encode of the field-1 + having frame is the oracle
+    // golden (group_by_tests.rs; round numeric-fktsvec: Filter Target
+    // segments are FIELD-ID integers and output_slots are required).
+    const withHaving: Record<string, unknown> = { fields: [[1]], having: { variant: 'eq', field: [1], value: { variant: 'String', value: 'y' } }, output_slots: [0] };
     const writer2 = new WireWriter();
     writeSliceValue(writer2, 'GroupBy', withHaving, DEPTH);
-    expect(hexOf(writer2.finish())).toBe('82009191a47465616d018100820091a178018105a179'); // 22 bytes; recount #2: 44 hex digits, even
+    expect(hexOf(writer2.finish())).toBe('830091910101810082009101018105a179029100'); // recount #2: 40 hex digits, even
   });
 
   it('CreateRepoOp with every defaulted member omitted re-encodes CREATE_MINIMAL', () => {
@@ -276,12 +283,14 @@ describe('round C4hi: omission defaults and canonical re-encodes', () => {
     const writer = new WireWriter();
     writeSliceValue(writer, 'SubscriptionSource', value, DEPTH);
     expect(hexOf(writer.finish())).toBe('8200a575736572730200'); // SOURCE_MINIMAL, 10 bytes; recount #2: 20 hex digits, even
-    // The id-2-less decode hole fills the pinned `all` default
-    // (subscription_tests.rs lines 103-107) and re-encodes SOURCE_MINIMAL.
-    const decoded = readSliceValue(new StrictReader(bytesOfHex('8100a57573657273')), 'SubscriptionSource', DEPTH) as Record<string, unknown>;
-    expect(decoded).toEqual({ table: { repo: 'main', table: 'users' }, filter: null, events: 'all' });
+    // Round fkts5 (source.rs 74-120): the custom numeric codec requires
+    // member 0 (table) AND member 2 (events) — the id-2-less frame is the
+    // `decode` class, NOT a default-filled hole (events has no decode
+    // default; fail closed).
+    expect(() => readSliceValue(new StrictReader(bytesOfHex('8100a57573657273')), 'SubscriptionSource', DEPTH))
+      .toThrowError(expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }));
     const writer2 = new WireWriter();
-    writeSliceValue(writer2, 'SubscriptionSource', decoded, DEPTH);
+    writeSliceValue(writer2, 'SubscriptionSource', value, DEPTH);
     expect(hexOf(writer2.finish())).toBe('8200a575736572730200');
   });
 });
@@ -356,11 +365,13 @@ describe('round C4hi: wrong-shape tests and oracle-exact rejects', () => {
     const roundRejects = vectors.filter(
       (vector) => vector.kind === 'reject' && (roundFamilies.includes(vector.family) || vector.type === 'serde_bytes::ByteBuf'),
     );
-    expect(roundRejects.length).toBe(19);
+    expect(roundRejects.length).toBe(24);
     for (const vector of roundRejects) {
       expect(vector.error, vector.name).toBeDefined();
       if (vector.type !== 'serde_bytes::ByteBuf') {
-        expect(isSliceStruct(vector.type), vector.type).toBe(true);
+        // `SubscriptionSource` rides the C4m adapter family since the
+        // regenerated tables, not the struct table.
+        expect(isSliceStruct(vector.type) || Object.hasOwn(SLICE_ADAPTERS, vector.type), vector.type).toBe(true);
       }
     }
   });

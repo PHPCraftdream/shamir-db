@@ -302,8 +302,8 @@ async fn rv_db_c58706f9_chmod_between_requests_is_not_memoized() {
     .expect("open table");
     let mut batch = Batch::new();
     batch.id(1);
-    batch.query("first", Query::with_repo("main", "items"));
-    let request = batch.to_request_via_msgpack().expect("request");
+    batch.query("first", Query::with_repo("main", "items").unwrap_build());
+    let request = batch.try_build().expect("request");
     assert!(db
         .execute_as(Actor::User(7), "authdb", &request)
         .await
@@ -361,9 +361,15 @@ async fn rv_db_c58706f9_batch_denial_names_table() {
     }
     let mut batch = Batch::new();
     batch.id(1);
-    batch.query("public-read", Query::with_repo("main", "allowed"));
-    batch.query("private-read", Query::with_repo("main", "private"));
-    let request = batch.to_request_via_msgpack().expect("request");
+    batch.query(
+        "public-read",
+        Query::with_repo("main", "allowed").unwrap_build(),
+    );
+    batch.query(
+        "private-read",
+        Query::with_repo("main", "private").unwrap_build(),
+    );
+    let request = batch.try_build().expect("request");
     let error = db
         .execute_as(Actor::User(7), "authdb", &request)
         .await
@@ -412,9 +418,12 @@ async fn rv_db_c58706f9_batch_auth_reads_shared_ancestors_once() {
     let mut batch = Batch::new();
     batch.id(1);
     for i in 0..8 {
-        batch.query(format!("q{i}"), Query::with_repo("main", format!("t{i}")));
+        batch.query(
+            format!("q{i}"),
+            Query::with_repo("main", format!("t{i}")).unwrap_build(),
+        );
     }
-    let request = batch.to_request_via_msgpack().expect("build batch");
+    let request = batch.try_build().expect("build batch");
     let result = db.execute_as(Actor::User(7), "authdb", &request).await;
     assert!(result.is_ok());
     assert_eq!(store.catalogue_access_count(), 11);

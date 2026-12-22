@@ -28,6 +28,9 @@
     {
      "name": "rename_all",
      "value": "snake_case"
+    },
+    {
+     "name": "deny_unknown_fields"
     }
    ],
    "variants": [
@@ -398,120 +401,6 @@
      ]
     },
     {
-     "name": "CreateApiToken",
-     "wire": "create_api_token",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "label",
-       "wire": "label",
-       "type": "String",
-       "serde": []
-      },
-      {
-       "name": "ttl_secs",
-       "wire": "ttl_secs",
-       "type": "Option<u64>",
-       "serde": [
-        {
-         "name": "default"
-        }
-       ]
-      },
-      {
-       "name": "mode",
-       "wire": "mode",
-       "type": "Option<ApiTokenMode>",
-       "serde": []
-      },
-      {
-       "name": "channels",
-       "wire": "channels",
-       "type": "Option<ApiTokenChannels>",
-       "serde": []
-      },
-      {
-       "name": "databases",
-       "wire": "databases",
-       "type": "Option<Vec<String>>",
-       "serde": []
-      },
-      {
-       "name": "for_user",
-       "wire": "for_user",
-       "type": "Option<String>",
-       "serde": []
-      },
-      {
-       "name": "hmac",
-       "wire": "hmac",
-       "type": "Option<String>",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "ListApiTokens",
-     "wire": "list_api_tokens",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "for_user",
-       "wire": "for_user",
-       "type": "Option<String>",
-       "serde": []
-      },
-      {
-       "name": "hmac",
-       "wire": "hmac",
-       "type": "Option<String>",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "RevokeApiToken",
-     "wire": "revoke_api_token",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "id",
-       "wire": "id",
-       "type": "String",
-       "serde": []
-      },
-      {
-       "name": "hmac",
-       "wire": "hmac",
-       "type": "Option<String>",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "RevokeUserTokens",
-     "wire": "revoke_user_tokens",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "user",
-       "wire": "user",
-       "type": "Option<String>",
-       "serde": []
-      },
-      {
-       "name": "hmac",
-       "wire": "hmac",
-       "type": "Option<String>",
-       "serde": []
-      }
-     ]
-    },
-    {
      "name": "CreateCursor",
      "wire": "create_cursor",
      "shape": "struct",
@@ -658,6 +547,119 @@
          "value": "record_id_wire"
         }
        ]
+      }
+     ]
+    },
+    {
+     "name": "ListAuthKeys",
+     "wire": "list_auth_keys",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "for_user",
+       "wire": "for_user",
+       "type": "Option<String>",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "BeginAuthKeyEnrollment",
+     "wire": "begin_auth_key_enrollment",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "for_user",
+       "wire": "for_user",
+       "type": "Option<String>",
+       "serde": []
+      },
+      {
+       "name": "algorithm",
+       "wire": "algorithm",
+       "type": "AuthKeyAlgorithm",
+       "serde": []
+      },
+      {
+       "name": "public_key",
+       "wire": "public_key",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "label",
+       "wire": "label",
+       "type": "String",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "AddAuthKey",
+     "wire": "add_auth_key",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "for_user",
+       "wire": "for_user",
+       "type": "Option<String>",
+       "serde": []
+      },
+      {
+       "name": "challenge_id",
+       "wire": "challenge_id",
+       "type": "String",
+       "serde": []
+      },
+      {
+       "name": "public_key",
+       "wire": "public_key",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "signature",
+       "wire": "signature",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "name": "RevokeAuthKey",
+     "wire": "revoke_auth_key",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "for_user",
+       "wire": "for_user",
+       "type": "Option<String>",
+       "serde": []
+      },
+      {
+       "name": "kid",
+       "wire": "kid",
+       "type": "String",
+       "serde": []
       }
      ]
     }
@@ -828,54 +830,6 @@
        "name": "on",
        "wire": "on",
        "type": "bool",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "ApiTokenCreated",
-     "wire": "api_token_created",
-     "shape": "newtype",
-     "serde": [],
-     "fields": [
-      {
-       "name": "0",
-       "wire": "0",
-       "type": "crate::auth::token_admin::CreatedApiToken",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "ApiTokensListed",
-     "wire": "api_tokens_listed",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "tokens",
-       "wire": "tokens",
-       "type": "Vec<ApiTokenView>",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "ApiTokenRevoked",
-     "wire": "api_token_revoked",
-     "shape": "unit",
-     "serde": []
-    },
-    {
-     "name": "ApiUserTokensRevoked",
-     "wire": "api_user_tokens_revoked",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "count",
-       "wire": "count",
-       "type": "u64",
        "serde": []
       }
      ]
@@ -1168,6 +1122,79 @@
        "name": "record",
        "wire": "record",
        "type": "QueryRecord",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "AuthKeysListed",
+     "wire": "auth_keys_listed",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "keys",
+       "wire": "keys",
+       "type": "Vec<AuthKeyView>",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "AuthKeyEnrollmentChallenge",
+     "wire": "auth_key_enrollment_challenge",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "challenge_id",
+       "wire": "challenge_id",
+       "type": "String",
+       "serde": []
+      },
+      {
+       "name": "nonce",
+       "wire": "nonce",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "expires_at_ns",
+       "wire": "expires_at_ns",
+       "type": "u64",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "AuthKeyAdded",
+     "wire": "auth_key_added",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "key",
+       "wire": "key",
+       "type": "AuthKeyView",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "AuthKeyRevoked",
+     "wire": "auth_key_revoked",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "kid",
+       "wire": "kid",
+       "type": "String",
        "serde": []
       }
      ]
@@ -1986,15 +2013,9 @@
        "serde": []
       },
       {
-       "name": "code",
-       "wire": "code",
-       "type": "String",
-       "serde": []
-      },
-      {
-       "name": "message",
-       "wire": "message",
-       "type": "String",
+       "name": "fault_code",
+       "wire": "fault_code",
+       "type": "crate::wire::WireFaultCode",
        "serde": []
       }
      ]
@@ -2404,17 +2425,10 @@
    "path": "src/admin/activity/list_activity_req.rs",
    "kind": "struct",
    "impl": "hand_written",
-   "verdict": "named",
-   "reason": "hand-written serde impl: writes a presence-only list_activity bool discriminator next to the typed fields (flat tag)",
+   "verdict": "indexed",
+   "reason": "hand-written numeric-only serde pair (list_activity_req.rs): private Wire mirrors the four fields by declaration order through the typed serializer; no flat tag",
    "serde": [],
    "fields": [
-    {
-     "name": "list_activity",
-     "wire": "list_activity",
-     "type": "bool",
-     "serde": [],
-     "note": "presence-only discriminator, value ignored on deserialize"
-    },
     {
      "name": "scope",
      "wire": "scope",
@@ -2623,17 +2637,10 @@
    "path": "src/admin/shape_stats/list_shape_stats_req.rs",
    "kind": "struct",
    "impl": "hand_written",
-   "verdict": "named",
-   "reason": "hand-written serde impl: writes a presence-only list_shape_stats bool discriminator next to the typed fields (flat tag)",
+   "verdict": "indexed",
+   "reason": "hand-written numeric-only serde pair (list_shape_stats_req.rs): private Wire mirrors repo and limit by declaration order with deny_unknown_fields; no flat tag",
    "serde": [],
    "fields": [
-    {
-     "name": "list_shape_stats",
-     "wire": "list_shape_stats",
-     "type": "bool",
-     "serde": [],
-     "note": "presence-only discriminator, value ignored on deserialize"
-    },
     {
      "name": "repo",
      "wire": "repo",
@@ -2654,17 +2661,10 @@
    "path": "src/admin/shape_stats/reset_shape_stats_req.rs",
    "kind": "struct",
    "impl": "hand_written",
-   "verdict": "named",
-   "reason": "hand-written serde impl: writes a presence-only reset_shape_stats bool discriminator next to repo (flat tag)",
+   "verdict": "indexed",
+   "reason": "hand-written numeric-only serde pair (reset_shape_stats_req.rs): private Wire mirrors repo through the typed serializer with deny_unknown_fields; no flat tag",
    "serde": [],
    "fields": [
-    {
-     "name": "reset_shape_stats",
-     "wire": "reset_shape_stats",
-     "type": "bool",
-     "serde": [],
-     "note": "presence-only discriminator, value ignored on deserialize"
-    },
     {
      "name": "repo",
      "wire": "repo",
@@ -3382,7 +3382,7 @@
    "kind": "struct",
    "impl": "hand_written",
    "verdict": "named",
-   "reason": "hand-written multi-shape Deserialize (deserialize_any visitor accepts str | [repo, table] seq | {repo, table} map, table_ref.rs:71-109); Serialize emits ONLY a string (default repo) OR a 2-element tuple (repo, table) (table_ref.rs:42-50) - it NEVER emits the accepted {repo, table} map form, so the map arm is deserialize-only.",
+   "reason": "hand-written numeric-only serde impl: Serialize emits the default-repo table string or [repo, table] tuple; Deserialize accepts only those two forms (map form removed)",
    "serde": [],
    "fields": [
     {
@@ -3429,7 +3429,7 @@
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "named",
-   "reason": "hand-written serde impl: Serialize forwards the WHOLE payload map verbatim (op.serialize(serializer), batch_op.rs:263-330) - payloads do NOT sit under an op-name key; Deserialize buffers the whole map and picks the operation by its DISCRIMINATOR FIELD (op_kind.rs define_op_kinds!, see the ops array for the exact per-op key set). A FEW ops have special serializers: ApplicationSchema emits a 3-entry map (application_schema:true marker, \"operation\", \"payload\"; the marker is stripped before the typed op deserializes), and the Cancel* ops (CancelRequest/CancelTx/CancelCursorAdmin) are hand-written single-key maps (batch_op.rs:370-384). ApplicationSchema's activity op-name varies by inner SchemaMigrationAdminOp tag: admin:application_schema_status / admin:application_schema_plan / admin:apply_application_schema_migration. Update and Set share overlapping keys and are merged to Update when both discriminators are present.",
+   "reason": "hand-written numeric-only serde impl generated by the batch_op_table! macro_rules table: one-entry map {variant id: payload} for variant ids 0..=92; named keys refused",
    "serde": [],
    "variants": [
     {
@@ -4654,659 +4654,654 @@
     {
      "variant": "Read",
      "keys": [
-      "from"
+      "0"
      ],
      "payload": "ReadQuery"
     },
     {
      "variant": "Insert",
      "keys": [
-      "insert_into"
+      "1"
      ],
      "payload": "InsertOp"
     },
     {
      "variant": "Update",
      "keys": [
-      "update"
+      "2"
      ],
      "payload": "UpdateOp"
     },
     {
      "variant": "Set",
      "keys": [
-      "set"
+      "3"
      ],
      "payload": "SetOp"
     },
     {
      "variant": "Delete",
      "keys": [
-      "delete_from"
+      "4"
      ],
      "payload": "DeleteOp"
     },
     {
      "variant": "CreateDb",
      "keys": [
-      "create_db"
+      "5"
      ],
      "payload": "CreateDbOp"
     },
     {
      "variant": "DropDb",
      "keys": [
-      "drop_db"
+      "6"
      ],
      "payload": "DropDbOp"
     },
     {
      "variant": "CreateRepo",
      "keys": [
-      "create_repo"
+      "7"
      ],
      "payload": "CreateRepoOp"
     },
     {
      "variant": "DropRepo",
      "keys": [
-      "drop_repo"
+      "8"
      ],
      "payload": "DropRepoOp"
     },
     {
      "variant": "RenameRepo",
      "keys": [
-      "rename_repo"
+      "9"
      ],
      "payload": "RenameRepoOp"
     },
     {
      "variant": "AlterRepo",
      "keys": [
-      "alter_repo"
+      "10"
      ],
      "payload": "AlterRepoOp"
     },
     {
      "variant": "RenameDb",
      "keys": [
-      "rename_db"
+      "11"
      ],
      "payload": "RenameDbOp"
     },
     {
      "variant": "CreateTable",
      "keys": [
-      "create_table"
+      "12"
      ],
      "payload": "CreateTableOp"
     },
     {
      "variant": "DropTable",
      "keys": [
-      "drop_table"
+      "13"
      ],
      "payload": "DropTableOp"
     },
     {
      "variant": "RenameTable",
      "keys": [
-      "rename_table"
+      "14"
      ],
      "payload": "RenameTableOp"
     },
     {
      "variant": "CreateIndex",
      "keys": [
-      "create_index"
+      "15"
      ],
      "payload": "CreateIndexOp"
     },
     {
      "variant": "DropIndex",
      "keys": [
-      "drop_index"
+      "16"
      ],
      "payload": "DropIndexOp"
     },
     {
      "variant": "RenameIndex",
      "keys": [
-      "rename_index"
+      "17"
      ],
      "payload": "RenameIndexOp"
     },
     {
      "variant": "SetBufferConfig",
      "keys": [
-      "set_buffer_config"
+      "18"
      ],
      "payload": "SetBufferConfigOp"
     },
     {
      "variant": "GetBufferConfig",
      "keys": [
-      "get_buffer_config"
+      "19"
      ],
      "payload": "GetBufferConfigOp"
     },
     {
      "variant": "AlterBufferConfig",
      "keys": [
-      "alter_buffer_config"
+      "20"
      ],
      "payload": "AlterBufferConfigOp"
     },
     {
      "variant": "List",
      "keys": [
-      "list"
+      "21"
      ],
      "payload": "ListOp"
     },
     {
      "variant": "StartMigration",
      "keys": [
-      "start_migration"
+      "22"
      ],
      "payload": "StartMigrationOp"
     },
     {
      "variant": "CommitMigration",
      "keys": [
-      "commit_migration"
+      "23"
      ],
      "payload": "CommitMigrationOp"
     },
     {
      "variant": "RollbackMigration",
      "keys": [
-      "rollback_migration"
+      "24"
      ],
      "payload": "RollbackMigrationOp"
     },
     {
      "variant": "MigrationStatus",
      "keys": [
-      "migration_status"
+      "25"
      ],
      "payload": "MigrationStatusOp"
     },
     {
      "variant": "CreateUser",
      "keys": [
-      "create_user"
+      "26"
      ],
      "payload": "CreateUserOp"
     },
     {
      "variant": "DropUser",
      "keys": [
-      "drop_user"
+      "27"
      ],
      "payload": "DropUserOp"
     },
     {
      "variant": "GrantRole",
      "keys": [
-      "grant_role"
+      "28"
      ],
      "payload": "GrantRoleOp"
     },
     {
      "variant": "RevokeRole",
      "keys": [
-      "revoke_role"
+      "29"
      ],
      "payload": "RevokeRoleOp"
     },
     {
      "variant": "Chmod",
      "keys": [
-      "chmod"
+      "30"
      ],
      "payload": "ChmodOp"
     },
     {
      "variant": "Chown",
      "keys": [
-      "chown"
+      "31"
      ],
      "payload": "ChownOp"
     },
     {
      "variant": "Chgrp",
      "keys": [
-      "chgrp"
+      "32"
      ],
      "payload": "ChgrpOp"
     },
     {
      "variant": "CreateGroup",
      "keys": [
-      "create_group"
+      "33"
      ],
      "payload": "CreateGroupOp"
     },
     {
      "variant": "DropGroup",
      "keys": [
-      "drop_group"
+      "34"
      ],
      "payload": "DropGroupOp"
     },
     {
      "variant": "RenameGroup",
      "keys": [
-      "rename_group"
+      "35"
      ],
      "payload": "RenameGroupOp"
     },
     {
      "variant": "AddGroupMember",
      "keys": [
-      "add_group_member"
+      "36"
      ],
      "payload": "AddGroupMemberOp"
     },
     {
      "variant": "RemoveGroupMember",
      "keys": [
-      "remove_group_member"
+      "37"
      ],
      "payload": "RemoveGroupMemberOp"
     },
     {
      "variant": "AccessTree",
      "keys": [
-      "access_tree"
+      "38"
      ],
      "payload": "AccessTreeOp"
     },
     {
      "variant": "CreateFunction",
      "keys": [
-      "create_function"
+      "39"
      ],
      "payload": "CreateFunctionOp"
     },
     {
      "variant": "DropFunction",
      "keys": [
-      "drop_function"
+      "40"
      ],
      "payload": "DropFunctionOp"
     },
     {
      "variant": "RenameFunction",
      "keys": [
-      "rename_function"
+      "41"
      ],
      "payload": "RenameFunctionOp"
     },
     {
      "variant": "DescribeFunction",
      "keys": [
-      "describe_function"
+      "42"
      ],
      "payload": "DescribeFunctionOp"
     },
     {
      "variant": "ExportFunction",
      "keys": [
-      "export_function"
+      "43"
      ],
      "payload": "ExportFunctionOp"
     },
     {
      "variant": "CheckFunction",
      "keys": [
-      "check_function"
+      "44"
      ],
      "payload": "CheckFunctionOp"
     },
     {
      "variant": "AlterFunction",
      "keys": [
-      "alter_function"
+      "45"
      ],
      "payload": "AlterFunctionOp"
     },
     {
      "variant": "CreateValidator",
      "keys": [
-      "create_validator"
+      "46"
      ],
      "payload": "CreateValidatorOp"
     },
     {
      "variant": "DropValidator",
      "keys": [
-      "drop_validator"
+      "47"
      ],
      "payload": "DropValidatorOp"
     },
     {
      "variant": "RenameValidator",
      "keys": [
-      "rename_validator"
+      "48"
      ],
      "payload": "RenameValidatorOp"
     },
     {
      "variant": "BindValidator",
      "keys": [
-      "bind_validator"
+      "49"
      ],
      "payload": "BindValidatorOp"
     },
     {
      "variant": "UnbindValidator",
      "keys": [
-      "unbind_validator"
+      "50"
      ],
      "payload": "UnbindValidatorOp"
     },
     {
      "variant": "ListValidators",
      "keys": [
-      "list_validators"
+      "51"
      ],
      "payload": "ListValidatorsOp"
     },
     {
      "variant": "SetTableSchema",
      "keys": [
-      "set_table_schema"
+      "52"
      ],
      "payload": "SetTableSchemaOp"
     },
     {
      "variant": "AddSchemaRule",
      "keys": [
-      "add_schema_rule"
+      "53"
      ],
      "payload": "AddSchemaRuleOp"
     },
     {
      "variant": "RemoveSchemaRule",
      "keys": [
-      "remove_schema_rule"
+      "54"
      ],
      "payload": "RemoveSchemaRuleOp"
     },
     {
      "variant": "GetTableSchema",
      "keys": [
-      "get_table_schema"
+      "55"
      ],
      "payload": "GetTableSchemaOp"
     },
     {
      "variant": "DescribeTable",
      "keys": [
-      "describe_table"
+      "56"
      ],
      "payload": "DescribeTableOp"
     },
     {
      "variant": "DescribeRepo",
      "keys": [
-      "describe_repo"
+      "57"
      ],
      "payload": "DescribeRepoOp"
     },
     {
      "variant": "CreateFunctionFolder",
      "keys": [
-      "create_function_folder"
+      "58"
      ],
      "payload": "CreateFunctionFolderOp"
     },
     {
      "variant": "RenameFunctionFolder",
      "keys": [
-      "rename_function_folder"
+      "59"
      ],
      "payload": "RenameFunctionFolderOp"
     },
     {
      "variant": "InternerDump",
      "keys": [
-      "interner_dump"
+      "60"
      ],
      "payload": "InternerDumpOp"
     },
     {
      "variant": "InternerTouch",
      "keys": [
-      "interner_touch"
+      "61"
      ],
      "payload": "InternerTouchOp"
     },
     {
      "variant": "PurgeHistory",
      "keys": [
-      "purge_history"
+      "62"
      ],
      "payload": "PurgeHistoryOp"
     },
     {
      "variant": "SetRetention",
      "keys": [
-      "set_retention"
+      "63"
      ],
      "payload": "SetRetentionOp"
     },
     {
      "variant": "ChangesSince",
      "keys": [
-      "changes_since"
+      "64"
      ],
      "payload": "ChangesSinceOp"
     },
     {
      "variant": "Call",
      "keys": [
-      "call"
+      "65"
      ],
      "payload": "CallOp"
     },
     {
      "variant": "Batch",
      "keys": [
-      "batch"
+      "66"
      ],
      "payload": "SubBatchOp"
     },
     {
      "variant": "ForEach",
      "keys": [
-      "for_each"
+      "67"
      ],
      "payload": "ForEachOp"
     },
     {
      "variant": "Subscribe",
      "keys": [
-      "subscribe"
+      "68"
      ],
      "payload": "SubscribeOp"
     },
     {
      "variant": "Unsubscribe",
      "keys": [
-      "unsubscribe"
+      "69"
      ],
      "payload": "UnsubscribeOp"
     },
     {
      "variant": "CreateReplicationProfile",
      "keys": [
-      "create_replication_profile"
+      "70"
      ],
      "payload": "CreateReplicationProfileOp"
     },
     {
      "variant": "DropReplicationProfile",
      "keys": [
-      "drop_replication_profile"
+      "71"
      ],
      "payload": "DropReplicationProfileOp"
     },
     {
      "variant": "CreatePublication",
      "keys": [
-      "create_publication"
+      "72"
      ],
      "payload": "CreatePublicationOp"
     },
     {
      "variant": "DropPublication",
      "keys": [
-      "drop_publication"
+      "73"
      ],
      "payload": "DropPublicationOp"
     },
     {
      "variant": "CreateSubscription",
      "keys": [
-      "create_subscription"
+      "74"
      ],
      "payload": "CreateSubscriptionOp"
     },
     {
      "variant": "DropSubscription",
      "keys": [
-      "drop_subscription"
+      "75"
      ],
      "payload": "DropSubscriptionOp"
     },
     {
      "variant": "AlterSubscription",
      "keys": [
-      "alter_subscription"
+      "76"
      ],
      "payload": "AlterSubscriptionOp"
     },
     {
      "variant": "ListPublications",
      "keys": [
-      "list_publications"
+      "77"
      ],
      "payload": "ListPublicationsOp"
     },
     {
      "variant": "ListSubscriptions",
      "keys": [
-      "list_subscriptions"
+      "78"
      ],
      "payload": "ListSubscriptionsOp"
     },
     {
      "variant": "ReplicationStatus",
      "keys": [
-      "replication_status"
+      "79"
      ],
      "payload": "ReplicationStatusOp"
     },
     {
      "variant": "ApplicationSchema",
      "keys": [
-      "application_schema"
+      "80"
      ],
      "payload": "SchemaMigrationAdminOp"
     },
     {
      "variant": "StartBackup",
      "keys": [
-      "start_backup"
+      "81"
      ],
      "payload": "StartBackupOp"
     },
     {
      "variant": "BackupStatus",
      "keys": [
-      "backup_status"
+      "82"
      ],
      "payload": "BackupStatusOp"
     },
     {
      "variant": "CancelBackup",
      "keys": [
-      "cancel_backup"
+      "83"
      ],
      "payload": "CancelBackupOp"
     },
     {
      "variant": "ListActivity",
      "keys": [
-      "list_activity"
+      "84"
      ],
      "payload": "ListActivityReq"
     },
     {
      "variant": "StartExport",
      "keys": [
-      "start_export"
+      "85"
      ],
      "payload": "StartExportOp"
     },
     {
      "variant": "ExportStatus",
      "keys": [
-      "export_status"
+      "86"
      ],
      "payload": "ExportStatusOp"
     },
     {
      "variant": "CancelExport",
      "keys": [
-      "cancel_export"
+      "87"
      ],
      "payload": "CancelExportOp"
     },
     {
      "variant": "CancelRequest",
      "keys": [
-      "cancel_request"
+      "88"
      ],
      "payload": "RequestExecId"
     },
     {
      "variant": "CancelTx",
      "keys": [
-      "cancel_tx"
+      "89"
      ],
      "payload": "u64"
     },
     {
      "variant": "CancelCursorAdmin",
      "keys": [
-      "cancel_cursor_admin"
+      "90"
      ],
      "payload": "CursorId"
     },
     {
      "variant": "ListShapeStats",
      "keys": [
-      "list_shape_stats"
+      "91"
      ],
      "payload": "ListShapeStatsReq"
     },
     {
      "variant": "ResetShapeStats",
      "keys": [
-      "reset_shape_stats"
+      "92"
      ],
      "payload": "ResetShapeStatsReq"
     }
-   ],
-   "requires": [
-    "CancelRequestWire",
-    "CancelTxWire",
-    "CancelCursorAdminWire"
    ]
   },
   "QueryEntry": {
@@ -5315,7 +5310,7 @@
    "kind": "struct",
    "impl": "hand_written",
    "verdict": "named",
-   "reason": "hand-written mode-aware serde pair (query_entry.rs): the named branch keeps the flattened op next to return_result, after, when and abort_on_skip through private mirror structs; the wire branch writes op as an ordinary field of id 0 followed by the options by declaration index",
+   "reason": "hand-written numeric-only serde pair: declaration-indexed map 0 op, 1 return_result, 2 after, 3 when, 4 abort_on_skip (flatten removed)",
    "serde": [],
    "fields": [
     {
@@ -5377,7 +5372,7 @@
     {
      "name": "bind_row",
      "wire": "bind_row",
-     "type": "String",
+     "type": "BindingSlot",
      "serde": []
     },
     {
@@ -5388,6 +5383,14 @@
       {
        "name": "rename",
        "value": "for_each"
+      },
+      {
+       "name": "serialize_with",
+       "value": "reject_nested_scopes_ser"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "reject_nested_scopes_de"
       }
      ]
     }
@@ -5397,7 +5400,7 @@
    "crate": "shamir-query-types",
    "path": "src/ops/batch/ops/sub_batch_op.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
@@ -5557,7 +5560,7 @@
    "crate": "shamir-query-types",
    "path": "src/ops/batch/req/batch_request.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain struct (skip_serializing_if / deserialize_with are index-safe)",
    "serde": [
@@ -5749,7 +5752,7 @@
    "crate": "shamir-query-types",
    "path": "src/ops/batch/req/batch_response.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [],
@@ -5841,19 +5844,14 @@
    ],
    "variants": [
     {
-     "name": "Name",
-     "wire": "name",
-     "shape": "unit",
-     "serde": []
-    },
-    {
      "name": "Id",
      "wire": "id",
      "shape": "unit",
      "serde": []
     }
    ],
-   "note": "round-2 audit: unit-variant enum VALUES reached through a buffered context (flatten/internally-tagged payloads) stay string-named - serde's ContentDeserializer::deserialize_enum accepts a string or a single-entry map, not a bare integer (serde-1.0.229 src/private/de.rs:1429-1459)"
+   "note": "round-2 audit: unit-variant enum VALUES reached through a buffered context (flatten/internally-tagged payloads) stay string-named - serde's ContentDeserializer::deserialize_enum accepts a string or a single-entry map, not a bare integer (serde-1.0.229 src/private/de.rs:1429-1459)",
+   "unreachable_reason": "fixed ID-encoding compatibility marker: BatchRequest member 12 is tombstoned and no live wire type references ResultEncoding after the numeric wire"
   },
   "TransactionInfo": {
    "crate": "shamir-query-types",
@@ -5873,13 +5871,13 @@
     {
      "name": "status",
      "wire": "status",
-     "type": "String",
+     "type": "TransactionStatus",
      "serde": []
     },
     {
      "name": "reason",
      "wire": "reason",
-     "type": "Option<String>",
+     "type": "Option<WireFault>",
      "serde": [
       {
        "name": "default"
@@ -5893,7 +5891,7 @@
     {
      "name": "abort_code",
      "wire": "abort_code",
-     "type": "Option<String>",
+     "type": "Option<u64>",
      "serde": [
       {
        "name": "default"
@@ -5907,7 +5905,7 @@
     {
      "name": "error",
      "wire": "error",
-     "type": "Option<String>",
+     "type": "Option<WireFault>",
      "serde": [
       {
        "name": "default"
@@ -6250,7 +6248,7 @@
    "kind": "struct",
    "impl": "hand_written",
    "verdict": "named",
-   "reason": "hand-written serde impl: writes a sorted map of record fields plus injected _id (or {_id,_value} for non-map); deserializes as a bare QueryValue",
+   "reason": "no numeric wire representation: manual Serialize and Deserialize unconditionally refuse with a fixed typed error; numeric rows travel through QueryRecord",
    "serde": [],
    "fields": [
     {
@@ -6275,7 +6273,7 @@
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "hand-written serde impl: wire mode serializes as the one-entry externally tagged map {reply_type_id: payload}, named mode as the inner DTO payload projection; reply ids 0-2 (ExportStartReceipt / ExportStatusReceipt / ExportCancelReceipt), 4 (ChangesSinceResponse), 5-7 (SchemaMigrationApplyResult / PlanResult / StatusResult) and 8 (SeedRepositoryStatusLive) are supported, 3 stays reserved (neither emitted nor accepted); the hand-written Deserialize half lives in the sibling file src/read/receipts/typed_reply_dto_decode.rs",
+   "reason": "hand-written serde impl: wire mode serializes as the one-entry externally tagged map {reply_type_id: payload}, named mode as the inner DTO payload projection; reply ids 0-2, 4-8, 11-13, 15-18, 20-21, 25-26 are supported; reserved ids 3, 14 and 19 are refused on decode; the hand-written Deserialize half lives in the sibling file src/read/receipts/typed_reply_dto_decode.rs",
    "serde": [],
    "variants": [
     {
@@ -6392,13 +6390,40 @@
     }
    ]
   },
+  "SchemaMutationReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/schema_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl (numeric_serde macro over the private numeric mirror): wire mode is the declaration-order numeric map, named mode is the named field map; the double-option members preserve omitted versus explicit nil",
+   "serde": []
+  },
+  "DescribeTableReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/schema_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl (numeric_serde macro over the private numeric mirror): numeric record-25 DESCRIBE TABLE body, members 0 through 10; the five double-option members preserve omitted versus explicit nil",
+   "serde": []
+  },
+  "ListIndexesReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/schema_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl (numeric_serde macro over the private numeric mirror): target is pinned to 3 and decoded only from strict unsigned markers that fit u8; table/repo are recovered from the request",
+   "serde": []
+  },
   "UpdateReturnMode": {
    "crate": "shamir-query-types",
    "path": "src/ops/write/types.rs",
    "kind": "enum",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain unit enum",
+   "reason": "hand-written numeric-only serde impl: bare unsigned variant id 0..=2 (All..Unchanged)",
    "serde": [
     {
      "name": "rename_all",
@@ -6430,7 +6455,7 @@
    "crate": "shamir-query-types",
    "path": "src/ops/write/types.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
@@ -6469,7 +6494,7 @@
    "crate": "shamir-query-types",
    "path": "src/ops/write/types.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
@@ -6498,7 +6523,7 @@
    "crate": "shamir-query-types",
    "path": "src/ops/write/types.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
@@ -6527,10 +6552,13 @@
    "crate": "shamir-query-types",
    "path": "src/ops/write/types.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written strict numeric Serialize/Deserialize; numeric map keys are fixed at indices 0..4; values is a tombstone retained only for index accounting and is neither emitted nor accepted",
    "serde": [
+    {
+     "name": "strict_numeric_keys"
+    },
     {
      "name": "deny_unknown_fields"
     }
@@ -6545,15 +6573,11 @@
     {
      "name": "values",
      "wire": "values",
-     "type": "Vec<QueryValue>",
+     "type": "tombstone: Vec<QueryValue> (index retained only; not emitted or accepted)",
      "serde": [
       {
-       "name": "serialize_with",
-       "value": "serialize_values"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_values"
+       "name": "tombstone",
+       "value": "index 1 only; omitted by Serialize and rejected by Deserialize"
       }
      ]
     },
@@ -6605,9 +6629,9 @@
    "crate": "shamir-query-types",
    "path": "src/ops/write/types.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written numeric-only serde impl: declaration-indexed map 0..=4 with optional members omitted (where=1, select=3, expected_version=4)",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -6641,15 +6665,15 @@
     {
      "name": "set",
      "wire": "set",
-     "type": "QueryValue",
+     "type": "crate::write::DVal",
      "serde": [
       {
        "name": "serialize_with",
-       "value": "serialize_value"
+       "value": "serialize_write_dval"
       },
       {
        "name": "deserialize_with",
-       "value": "deserialize_value"
+       "value": "deserialize_write_dval"
       }
      ]
     },
@@ -6687,9 +6711,9 @@
    "crate": "shamir-query-types",
    "path": "src/ops/write/types.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written numeric-only serde impl: declaration-indexed map 0..=2",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -6705,30 +6729,30 @@
     {
      "name": "key",
      "wire": "key",
-     "type": "QueryValue",
+     "type": "crate::write::DVal",
      "serde": [
       {
        "name": "serialize_with",
-       "value": "serialize_value"
+       "value": "serialize_write_dval"
       },
       {
        "name": "deserialize_with",
-       "value": "deserialize_value"
+       "value": "deserialize_write_dval"
       }
      ]
     },
     {
      "name": "value",
      "wire": "value",
-     "type": "QueryValue",
+     "type": "crate::write::DVal",
      "serde": [
       {
        "name": "serialize_with",
-       "value": "serialize_value"
+       "value": "serialize_write_dval"
       },
       {
        "name": "deserialize_with",
-       "value": "deserialize_value"
+       "value": "deserialize_write_dval"
       }
      ]
     }
@@ -6738,9 +6762,9 @@
    "crate": "shamir-query-types",
    "path": "src/ops/write/types.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written numeric-only serde impl: declaration-indexed map 0..=3 with optional members omitted (where=1, select=2, expected_version=3)",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -6840,8 +6864,17 @@
     {
      "name": "target",
      "wire": "target",
-     "type": "Vec<String>",
-     "serde": []
+     "type": "Vec<IdPath>",
+     "serde": [
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_targets"
+      },
+      {
+       "name": "serialize_with",
+       "value": "serialize_targets"
+      }
+     ]
     },
     {
      "name": "action",
@@ -7014,44 +7047,31 @@
    "crate": "shamir-query-types",
    "path": "src/ops/subscribe/source.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "custom numeric codec",
    "verdict": "indexed",
-   "reason": "plain struct",
-   "serde": [
-    {
-     "name": "deny_unknown_fields"
-    }
-   ],
+   "reason": "FK1 §16 fixed member ids (table 0, events 2, filter 4); members 1 and 3 are forbidden",
+   "serde": [],
    "fields": [
     {
      "name": "table",
      "wire": "table",
      "type": "TableRef",
-     "serde": []
+     "serde": [],
+     "numeric_id": 0
     },
     {
      "name": "filter",
      "wire": "filter",
      "type": "Option<Filter>",
-     "serde": [
-      {
-       "name": "default"
-      },
-      {
-       "name": "skip_serializing_if",
-       "value": "Option::is_none"
-      }
-     ]
+     "serde": [],
+     "numeric_id": 4
     },
     {
      "name": "events",
      "wire": "events",
      "type": "EventMask",
-     "serde": [
-      {
-       "name": "default"
-      }
-     ]
+     "serde": [],
+     "numeric_id": 2
     }
    ]
   },
@@ -7135,7 +7155,7 @@
    "crate": "shamir-query-types",
    "path": "src/read/core/read_query.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
@@ -7279,7 +7299,7 @@
    "crate": "shamir-query-types",
    "path": "src/read/core/select.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
@@ -7310,9 +7330,9 @@
    "crate": "shamir-query-types",
    "path": "src/read/core/select.rs",
    "kind": "enum",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "named",
-   "reason": "internally tagged enum (tag = \"type\")",
+   "reason": "hand-written numeric-only serde impl: bare unsigned id 0 for All, one-entry maps {variant id: payload} for ids 1..=6; named keys refused",
    "serde": [
     {
      "name": "remote",
@@ -7598,9 +7618,9 @@
    "crate": "shamir-query-types",
    "path": "src/read/core/select_expr.rs",
    "kind": "enum",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "named",
-   "reason": "internally tagged enum (tag = \"op\")",
+   "reason": "hand-written numeric-only serde impl: one-entry map {variant id: payload} for variant ids 0..=5; named keys refused",
    "serde": [
     {
      "name": "remote",
@@ -7733,9 +7753,9 @@
    "crate": "shamir-query-types",
    "path": "src/read/core/select_expr.rs",
    "kind": "enum",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "named",
-   "reason": "untagged enum",
+   "reason": "hand-written numeric-only serde impl: bare unsigned id 0 for Null, one-entry maps {1: bool} .. {4: string}",
    "serde": [
     {
      "name": "remote",
@@ -7814,9 +7834,9 @@
    "crate": "shamir-query-types",
    "path": "src/read/clause/agg.rs",
    "kind": "enum",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain unit enum",
+   "reason": "hand-written numeric-only serde impl: bare unsigned variant id 0..=4 (Count..Max)",
    "serde": [
     {
      "name": "rename_all",
@@ -7860,9 +7880,9 @@
    "crate": "shamir-query-types",
    "path": "src/read/clause/agg.rs",
    "kind": "enum",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "named",
-   "reason": "untagged enum",
+   "reason": "hand-written numeric-only serde impl: one-entry map {0: FieldTarget} or bare unsigned id 1 for All; named decode refused",
    "serde": [
     {
      "name": "remote",
@@ -7899,7 +7919,7 @@
    "crate": "shamir-query-types",
    "path": "src/read/clause/group_by.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
@@ -8012,8 +8032,13 @@
       {
        "name": "key",
        "wire": "key",
-       "type": "Vec<QueryValue>",
-       "serde": []
+       "type": "Vec<DVal>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "pagination_key"
+        }
+       ]
       },
       {
        "name": "limit",
@@ -8140,7 +8165,7 @@
    "crate": "shamir-query-types",
    "path": "src/read/clause/order_by.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
@@ -8161,7 +8186,7 @@
    "crate": "shamir-query-types",
    "path": "src/read/clause/order_by.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
@@ -8206,7 +8231,7 @@
    "crate": "shamir-query-types",
    "path": "src/read/clause/order_by.rs",
    "kind": "enum",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
@@ -8234,7 +8259,7 @@
    "crate": "shamir-query-types",
    "path": "src/read/clause/order_by.rs",
    "kind": "enum",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
@@ -8411,11 +8436,11 @@
   },
   "QueryRecord": {
    "crate": "shamir-query-types",
-   "path": "src/read/core/query_record.rs",
+   "path": "src/read/core/results/query_record.rs",
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "named",
-   "reason": "hand-written serde impl (also shared with QueryValue bridge): serializes as the inner payload (QueryValue / InsertedRecord / bin bytes), except TypedReply is named DTO projection in Named mode and {reply_type_id: DTO} in numeric mode; deserialize_any routes bytes to IdBytes and strict unsigned reply envelopes to typed DTOs; other maps/scalars/sequences remain Direct.",
+   "reason": "hand-written numeric-only serde impl: numeric row tags 22/23/24 and strict one-entry reply record envelopes; Direct/Inserted/IdBytes rows are local-only and refused",
    "serde": [],
    "variants": [
     {
@@ -8464,7 +8489,7 @@
   },
   "PlanType": {
    "crate": "shamir-query-types",
-   "path": "src/read/core/query_result.rs",
+   "path": "src/read/core/results/query_result.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "indexed",
@@ -8529,7 +8554,7 @@
   },
   "ExplainPlan": {
    "crate": "shamir-query-types",
-   "path": "src/read/core/query_result.rs",
+   "path": "src/read/core/results/query_result.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -8574,7 +8599,7 @@
   },
   "QueryStats": {
    "crate": "shamir-query-types",
-   "path": "src/read/core/query_result.rs",
+   "path": "src/read/core/results/query_result.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -8609,7 +8634,7 @@
   },
   "CorruptRecordRef": {
    "crate": "shamir-query-types",
-   "path": "src/read/core/query_result.rs",
+   "path": "src/read/core/results/query_result.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -8637,7 +8662,7 @@
   },
   "QueryResult": {
    "crate": "shamir-query-types",
-   "path": "src/read/core/query_result.rs",
+   "path": "src/read/core/results/query_result.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -8695,7 +8720,7 @@
     {
      "name": "value",
      "wire": "value",
-     "type": "Option<QueryValue>",
+     "type": "Option<QueryResultValue>",
      "serde": [
       {
        "name": "default"
@@ -8703,6 +8728,10 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "nil_preserving_query_result_value"
       }
      ]
     },
@@ -9023,16 +9052,8 @@
     {
      "name": "Other",
      "wire": "other",
-     "shape": "struct",
-     "serde": [],
-     "fields": [
-      {
-       "name": "description",
-       "wire": "description",
-       "type": "String",
-       "serde": []
-      }
-     ]
+     "shape": "unit",
+     "serde": []
     }
    ]
   },
@@ -9091,9 +9112,9 @@
      "serde": [],
      "fields": [
       {
-       "name": "detail",
-       "wire": "detail",
-       "type": "String",
+       "name": "fault",
+       "wire": "fault",
+       "type": "crate::wire::WireFault",
        "serde": []
       }
      ]
@@ -9108,11 +9129,11 @@
   },
   "Filter": {
    "crate": "shamir-query-types",
-   "path": "src/read/filter/filter_enum.rs",
+   "path": "src/read/filter/filter_enum/filter_type.rs",
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "named",
-   "reason": "derived Serialize DTO; derived Deserialize delegates FieldPath decoding to the hand-written de_field_path helper (string or sequence); internally tagged (tag = \"op\")",
+   "reason": "hand-written numeric-only serde impl: one-entry map {variant id: payload} for variant ids 0..=26; named keys refused",
    "serde": [
     {
      "name": "remote",
@@ -9844,16 +9865,11 @@
      ]
     }
    ],
-   "decode_helpers": [
-    {
-     "name": "StringOrSeq",
-     "file": "src/read/filter/filter_enum.rs"
-    }
-   ]
+   "decode_helpers": []
   },
   "ValueCompareOp": {
    "crate": "shamir-query-types",
-   "path": "src/read/filter/filter_enum.rs",
+   "path": "src/read/filter/filter_enum/value_compare_op.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "indexed",
@@ -9909,7 +9925,7 @@
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "named",
-   "reason": "hand-written Deserialize (filter_value_decoder.rs, also shared with QueryValue bridge); derived Serialize carries untagged attr; discriminator keys are $ref/$query/$fn/$expr/$cond/$param",
+   "reason": "hand-written numeric-only serde pair backed by the typed FilterValue decoder: untagged wire tags 0..=16, one-entry payload maps; named decoder removed",
    "serde": [
     {
      "name": "untagged"
@@ -10145,9 +10161,9 @@
    "crate": "shamir-query-types",
    "path": "src/read/filter/fn_call.rs",
    "kind": "enum",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "named",
-   "reason": "untagged enum",
+   "reason": "hand-written numeric-only serde impl: one-entry map {0: simple name} or {1: {name, args}}",
    "serde": [
     {
      "name": "remote",
@@ -10368,7 +10384,11 @@
    "impl": "derived",
    "verdict": "indexed",
    "reason": "plain struct",
-   "serde": [],
+   "serde": [
+    {
+     "name": "deny_unknown_fields"
+    }
+   ],
    "fields": [
     {
      "name": "condition",
@@ -11369,8 +11389,8 @@
    "path": "src/admin/types/db/schema_ops.rs",
    "kind": "struct",
    "impl": "hand_written",
-   "verdict": "named",
-   "reason": "hand-written mode-aware serde pair (schema_ops.rs): the named path serializes through a private borrowed mirror with the flattened constraints and decodes through the decode-only FieldRuleWire and its From conversion (deny_unknown_fields on the flat object); the wire path writes the 21 fields of FieldRuleWire flat by declaration index (path=0 .. auto_now_add=20, a map16 header above 15 entries) and reads them back through FieldRuleWire",
+   "verdict": "indexed",
+   "reason": "hand-written numeric-only serde pair (schema_ops.rs): serializes the private 21-field mirror flat by declaration index through serialize_indexed and decodes through the numeric-keyed FieldRuleWire and its From conversion (deny_unknown_fields on the flat object)",
    "serde": [],
    "fields": [
     {
@@ -11390,14 +11410,14 @@
      "wire": "constraints",
      "type": "ConstraintsDto",
      "serde": [],
-     "note": "flattened into the parent map on the named path (the 18 constraint fields of FieldRuleWire); the wire path writes them flat by FieldRuleWire index"
+     "note": "the 18 constraint fields of FieldRuleWire are written flat by declaration index"
     },
     {
      "name": "keyset_safe",
      "wire": "keyset_safe",
      "type": "bool",
      "serde": [],
-     "note": "skipped when false on both paths (named: skip_serializing_if is_false; wire: omitted, id 2 stays unused)"
+     "note": "skipped when false (omitted, id 2 stays unused)"
     }
    ]
   },
@@ -11408,7 +11428,11 @@
    "impl": "derived",
    "verdict": "indexed",
    "reason": "plain struct (only flattened INTO FieldRuleDto, which carries the named verdict)",
-   "serde": [],
+   "serde": [
+    {
+     "name": "deny_unknown_fields"
+    }
+   ],
    "fields": [
     {
      "name": "required",
@@ -11525,7 +11549,7 @@
     {
      "name": "one_of",
      "wire": "one_of",
-     "type": "Option<Vec<QueryValue>>",
+     "type": "Option<Vec<DVal>>",
      "serde": [
       {
        "name": "default"
@@ -11533,6 +11557,14 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "crate::ops::write::operand::deserialize_literal_dvals"
+      },
+      {
+       "name": "serialize_with",
+       "value": "crate::ops::write::operand::serialize_literal_dvals"
       }
      ]
     },
@@ -11668,9 +11700,9 @@
    "crate": "shamir-query-types",
    "path": "src/admin/types/db/schema_ops.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written numeric-only serde pair: serialize_indexed writes the Wire struct by declaration index and Wire deserializes it with deny_unknown_fields; ref_field must be one segment",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -11723,9 +11755,9 @@
    "crate": "shamir-query-types",
    "path": "src/admin/types/db/schema_ops.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written numeric-only serde pair: serialize_indexed writes the Wire struct by declaration index and Wire deserializes it with deny_unknown_fields",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -11869,7 +11901,7 @@
     {
      "name": "path",
      "wire": "path",
-     "type": "Vec<String>",
+     "type": "IdPath",
      "serde": []
     }
    ]
@@ -12130,7 +12162,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "plain struct; the source/wasm artifact members carry serialize_with/deserialize_with = *_artifact_refusal (function_ops.rs 11-32): on the numeric wire path a PRESENT artifact is refused (function source and module artifacts are not admitted on the network) and the members are admitted only absent",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -12154,6 +12186,14 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
+      },
+      {
+       "name": "serialize_with",
+       "value": "serialize_artifact_refusal"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -12168,6 +12208,14 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
+      },
+      {
+       "name": "serialize_with",
+       "value": "serialize_artifact_refusal"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -12405,7 +12453,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "plain struct; the wasm/source artifact members carry serialize_with/deserialize_with = *_artifact_refusal (function_ops.rs 11-32): on the numeric wire path a PRESENT artifact is refused (function source and module artifacts are not admitted on the network) and the members are admitted only absent",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -12437,6 +12485,14 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
+      },
+      {
+       "name": "serialize_with",
+       "value": "serialize_artifact_refusal"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -12451,6 +12507,14 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
+      },
+      {
+       "name": "serialize_with",
+       "value": "serialize_artifact_refusal"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -12476,7 +12540,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "plain struct; member check_function is the CheckFunctionSpec struct whose wasm/source artifact members carry serialize_with/deserialize_with = *_artifact_refusal (function_ops.rs 11-32)",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -12570,9 +12634,9 @@
    "crate": "shamir-query-types",
    "path": "src/admin/types/ddl/index_ops.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written numeric-only serde pair (index_ops.rs): the 16-field Wire struct is written and read flat by declaration index (create_index=0 .. if_not_exists=15) with deny_unknown_fields",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -12594,7 +12658,7 @@
     {
      "name": "fields",
      "wire": "fields",
-     "type": "Vec<Vec<String>>",
+     "type": "Vec<IdPath>",
      "serde": []
     },
     {
@@ -12699,6 +12763,14 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
+      },
+      {
+       "name": "serialize_with",
+       "value": "crate::ops::write::operand::serialize_literal_dvals"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_nonnull_literal_dvals"
       }
      ]
     },
@@ -12755,7 +12827,7 @@
     {
      "name": "include",
      "wire": "include",
-     "type": "Vec<Vec<String>>",
+     "type": "Vec<IdPath>",
      "serde": [
       {
        "name": "default"
@@ -12946,10 +13018,13 @@
    "crate": "shamir-query-types",
    "path": "src/admin/types/ddl/interner_ops.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written strict numeric Serialize/Deserialize; numeric map keys are fixed at 0 repo:str, 1 since?:u64, 2 Inc?:BIN16; members 1/2 are skipped when None by Serialize and decode accepts ANY presence combination of them (only member 0 is required); duplicate, unknown or missing member 0, signed/string keys and noncanonical Inc widths are refused",
    "serde": [
+    {
+     "name": "strict_numeric_keys"
+    },
     {
      "name": "deny_unknown_fields"
     }
@@ -12959,17 +13034,26 @@
      "name": "interner_dump",
      "wire": "interner_dump",
      "type": "String",
-     "serde": [
-      {
-       "name": "default",
-       "value": "default_repo"
-      }
-     ]
+     "serde": []
     },
     {
      "name": "since",
      "wire": "since",
      "type": "Option<u64>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
+     ]
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "Option<[u8; 16]>",
      "serde": [
       {
        "name": "default"
@@ -12986,10 +13070,13 @@
    "crate": "shamir-query-types",
    "path": "src/admin/types/ddl/interner_ops.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written strict numeric Serialize/Deserialize; numeric map keys are fixed at 0 repo:str, 1 names:[str], 2 Inc:BIN16; ALL members are required (Serialize always emits the three-entry map, decode refuses a missing one); duplicate, unknown or missing members, signed/string keys and noncanonical Inc widths are refused",
    "serde": [
+    {
+     "name": "strict_numeric_keys"
+    },
     {
      "name": "deny_unknown_fields"
     }
@@ -12999,17 +13086,18 @@
      "name": "interner_touch",
      "wire": "interner_touch",
      "type": "String",
-     "serde": [
-      {
-       "name": "default",
-       "value": "default_repo"
-      }
-     ]
+     "serde": []
     },
     {
      "name": "names",
      "wire": "names",
      "type": "Vec<String>",
+     "serde": []
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "[u8; 16]",
      "serde": []
     }
    ]
@@ -13805,7 +13893,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "plain struct; the source/wasm artifact members carry serialize_with/deserialize_with = *_artifact_refusal (validator_ops.rs 8-29): on the numeric wire path a PRESENT artifact is refused (validator source and module artifacts are not admitted on the network) and the members are admitted only absent",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -13829,6 +13917,14 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
+      },
+      {
+       "name": "serialize_with",
+       "value": "serialize_artifact_refusal"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -13843,6 +13939,14 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
+      },
+      {
+       "name": "serialize_with",
+       "value": "serialize_artifact_refusal"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -15066,13 +15170,49 @@
    "reason": "numeric Pull event; field_bindings is the sanctioned interner-rule download channel (id-to-name pairs)",
    "serde": [],
    "fields": [
-    {"name":"repo","wire":"repo","type":"String","serde":[]},
-    {"name":"commit_version","wire":"commit_version","type":"u64","serde":[]},
-    {"name":"tx_id","wire":"tx_id","type":"u64","serde":[]},
-    {"name":"actor","wire":"actor","type":"Actor","serde":[]},
-    {"name":"timestamp_ns","wire":"timestamp_ns","type":"u64","serde":[]},
-    {"name":"changes","wire":"changes","type":"Vec<ReplicatedRecordChange>","serde":[]},
-    {"name":"field_bindings","wire":"field_bindings","type":"Vec<(u64, String)>","serde":[],"note":"Interner-rule download channel: names bind numeric field ids only."}
+    {
+     "name": "repo",
+     "wire": "repo",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "commit_version",
+     "wire": "commit_version",
+     "type": "u64",
+     "serde": []
+    },
+    {
+     "name": "tx_id",
+     "wire": "tx_id",
+     "type": "u64",
+     "serde": []
+    },
+    {
+     "name": "actor",
+     "wire": "actor",
+     "type": "Actor",
+     "serde": []
+    },
+    {
+     "name": "timestamp_ns",
+     "wire": "timestamp_ns",
+     "type": "u64",
+     "serde": []
+    },
+    {
+     "name": "changes",
+     "wire": "changes",
+     "type": "Vec<ReplicatedRecordChange>",
+     "serde": []
+    },
+    {
+     "name": "field_bindings",
+     "wire": "field_bindings",
+     "type": "Vec<(u64, String)>",
+     "serde": [],
+     "note": "Interner-rule download channel: names bind numeric field ids only."
+    }
    ]
   },
   "ReplicatedRecordChange": {
@@ -15084,10 +15224,40 @@
    "reason": "Pull event record DTO; byte fields use MessagePack bin in the new numeric format",
    "serde": [],
    "fields": [
-    {"name":"table","wire":"table","type":"String","serde":[]},
-    {"name":"key","wire":"key","type":"Vec<u8>","serde":[{"name":"with","value":"serde_bytes"}]},
-    {"name":"op","wire":"op","type":"ReplicatedChangeOp","serde":[]},
-    {"name":"value","wire":"value","type":"Option<Vec<u8>>","serde":[{"name":"with","value":"optional_bin"}]}
+    {
+     "name": "table",
+     "wire": "table",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "key",
+     "wire": "key",
+     "type": "Vec<u8>",
+     "serde": [
+      {
+       "name": "with",
+       "value": "serde_bytes"
+      }
+     ]
+    },
+    {
+     "name": "op",
+     "wire": "op",
+     "type": "ReplicatedChangeOp",
+     "serde": []
+    },
+    {
+     "name": "value",
+     "wire": "value",
+     "type": "Option<Vec<u8>>",
+     "serde": [
+      {
+       "name": "with",
+       "value": "optional_bin"
+      }
+     ]
+    }
    ]
   },
   "ReplicatedChangeOp": {
@@ -15099,8 +15269,18 @@
    "reason": "plain unit enum; declaration-order variants are numeric ids",
    "serde": [],
    "variants": [
-    {"name":"Put","wire":"Put","shape":"unit","serde":[]},
-    {"name":"Delete","wire":"Delete","shape":"unit","serde":[]}
+    {
+     "name": "Put",
+     "wire": "Put",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Delete",
+     "wire": "Delete",
+     "shape": "unit",
+     "serde": []
+    }
    ]
   },
   "ChangesSinceEvent": {
@@ -15609,7 +15789,7 @@
     {
      "name": "operation_kind",
      "wire": "operation_kind",
-     "type": "String",
+     "type": "SchemaMigrationOperationKind",
      "serde": []
     },
     {
@@ -15742,7 +15922,7 @@
     {
      "name": "recovery_summary",
      "wire": "recovery_summary",
-     "type": "Option<String>",
+     "type": "Option<Vec<SchemaMigrationRecoveryAdvice>>",
      "serde": [
       {
        "name": "default"
@@ -15979,7 +16159,7 @@
     {
      "name": "in_doubt_reason",
      "wire": "in_doubt_reason",
-     "type": "Option<String>",
+     "type": "Option<WireFault>",
      "serde": [
       {
        "name": "default"
@@ -17092,200 +17272,6 @@
    ],
    "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
-  "ApiTokenMode": {
-   "crate": "shamir-query-types",
-   "path": "src/security/auth/token_admin/mode.rs",
-   "kind": "enum",
-   "impl": "derived",
-   "verdict": "indexed",
-   "reason": "plain unit enum (externally tagged); reachable from DbRequest::CreateApiToken.mode",
-   "serde": [
-    {
-     "name": "rename_all",
-     "value": "snake_case"
-    }
-   ],
-   "variants": [
-    {
-     "name": "ReadOnly",
-     "wire": "read_only",
-     "shape": "unit",
-     "serde": []
-    },
-    {
-     "name": "ReadWrite",
-     "wire": "read_write",
-     "shape": "unit",
-     "serde": []
-    }
-   ],
-   "note": "round-2 audit: unit-variant enum VALUES reached through a buffered context (flatten/internally-tagged payloads) stay string-named - serde's ContentDeserializer::deserialize_enum accepts a string or a single-entry map, not a bare integer (serde-1.0.229 src/private/de.rs:1429-1459)"
-  },
-  "ApiTokenChannels": {
-   "crate": "shamir-query-types",
-   "path": "src/security/auth/token_admin/channels.rs",
-   "kind": "enum",
-   "impl": "derived",
-   "verdict": "indexed",
-   "reason": "plain unit enum (externally tagged); reachable from DbRequest::CreateApiToken.channels",
-   "serde": [
-    {
-     "name": "rename_all",
-     "value": "snake_case"
-    }
-   ],
-   "variants": [
-    {
-     "name": "Rest",
-     "wire": "rest",
-     "shape": "unit",
-     "serde": []
-    },
-    {
-     "name": "Ws",
-     "wire": "ws",
-     "shape": "unit",
-     "serde": []
-    },
-    {
-     "name": "Both",
-     "wire": "both",
-     "shape": "unit",
-     "serde": []
-    }
-   ],
-   "note": "round-2 audit: unit-variant enum VALUES reached through a buffered context (flatten/internally-tagged payloads) stay string-named - serde's ContentDeserializer::deserialize_enum accepts a string or a single-entry map, not a bare integer (serde-1.0.229 src/private/de.rs:1429-1459)"
-  },
-  "ApiTokenView": {
-   "crate": "shamir-query-types",
-   "path": "src/security/auth/token_admin/view.rs",
-   "kind": "struct",
-   "impl": "derived",
-   "verdict": "indexed",
-   "reason": "plain struct; reachable from DbResponse::ApiTokensListed.tokens",
-   "serde": [],
-   "fields": [
-    {
-     "name": "id",
-     "wire": "id",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "label",
-     "wire": "label",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "owner",
-     "wire": "owner",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "mode",
-     "wire": "mode",
-     "type": "ApiTokenMode",
-     "serde": []
-    },
-    {
-     "name": "channels",
-     "wire": "channels",
-     "type": "ApiTokenChannels",
-     "serde": []
-    },
-    {
-     "name": "databases",
-     "wire": "databases",
-     "type": "Option<Vec<String>>",
-     "serde": []
-    },
-    {
-     "name": "created_at_ns",
-     "wire": "created_at_ns",
-     "type": "u64",
-     "serde": []
-    },
-    {
-     "name": "expires_at_ns",
-     "wire": "expires_at_ns",
-     "type": "u64",
-     "serde": []
-    },
-    {
-     "name": "revoked_at_ns",
-     "wire": "revoked_at_ns",
-     "type": "Option<u64>",
-     "serde": []
-    }
-   ]
-  },
-  "CreatedApiToken": {
-   "crate": "shamir-query-types",
-   "path": "src/security/auth/token_admin/created.rs",
-   "kind": "struct",
-   "impl": "derived",
-   "verdict": "indexed",
-   "reason": "plain struct; reachable from DbResponse::ApiTokenCreated",
-   "serde": [],
-   "fields": [
-    {
-     "name": "id",
-     "wire": "id",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "token",
-     "wire": "token",
-     "type": "SecretString",
-     "serde": []
-    },
-    {
-     "name": "label",
-     "wire": "label",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "owner",
-     "wire": "owner",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "mode",
-     "wire": "mode",
-     "type": "ApiTokenMode",
-     "serde": []
-    },
-    {
-     "name": "channels",
-     "wire": "channels",
-     "type": "ApiTokenChannels",
-     "serde": []
-    },
-    {
-     "name": "databases",
-     "wire": "databases",
-     "type": "Option<Vec<String>>",
-     "serde": []
-    },
-    {
-     "name": "created_at_ns",
-     "wire": "created_at_ns",
-     "type": "u64",
-     "serde": []
-    },
-    {
-     "name": "expires_at_ns",
-     "wire": "expires_at_ns",
-     "type": "u64",
-     "serde": []
-    }
-   ]
-  },
   "FieldRuleWire": {
    "crate": "shamir-query-types",
    "path": "src/admin/types/db/schema_ops.rs",
@@ -17440,69 +17426,6 @@
    ],
    "unreachable_reason": "unvisited: decode-only helper of FieldRuleDto (its hand-written Deserialize and From conversion read the flat rule object through it); no reachable field type names it, the constraint field types stay pinned through ConstraintsDto"
   },
-  "CancelRequestWire": {
-   "crate": "shamir-query-types",
-   "path": "src/ops/batch/ops/batch_op.rs",
-   "kind": "struct",
-   "impl": "derived",
-   "verdict": "named",
-   "reason": "private decode-target struct for BatchOp::CancelRequest (batch_op.rs:245-249): #[derive(Deserialize)] #[serde(deny_unknown_fields)]; single field maps 1:1 to the cancel_request discriminator key. Deserialize-only: the Serialize path for this op is a hand-written single-key map (batch_op.rs:370-374).",
-   "serde": [
-    {
-     "name": "deny_unknown_fields"
-    }
-   ],
-   "fields": [
-    {
-     "name": "cancel_request",
-     "wire": "cancel_request",
-     "type": "RequestExecId",
-     "serde": []
-    }
-   ]
-  },
-  "CancelTxWire": {
-   "crate": "shamir-query-types",
-   "path": "src/ops/batch/ops/batch_op.rs",
-   "kind": "struct",
-   "impl": "derived",
-   "verdict": "named",
-   "reason": "private decode-target struct for BatchOp::CancelTx (batch_op.rs:251-255): #[derive(Deserialize)] #[serde(deny_unknown_fields)]; single field maps 1:1 to the cancel_tx discriminator key. Deserialize-only; Serialize is a hand-written single-key map (batch_op.rs:375-379).",
-   "serde": [
-    {
-     "name": "deny_unknown_fields"
-    }
-   ],
-   "fields": [
-    {
-     "name": "cancel_tx",
-     "wire": "cancel_tx",
-     "type": "u64",
-     "serde": []
-    }
-   ]
-  },
-  "CancelCursorAdminWire": {
-   "crate": "shamir-query-types",
-   "path": "src/ops/batch/ops/batch_op.rs",
-   "kind": "struct",
-   "impl": "derived",
-   "verdict": "named",
-   "reason": "private decode-target struct for BatchOp::CancelCursorAdmin (batch_op.rs:257-261): #[derive(Deserialize)] #[serde(deny_unknown_fields)]; single field maps 1:1 to the cancel_cursor_admin discriminator key. Deserialize-only; Serialize is a hand-written single-key map (batch_op.rs:380-384).",
-   "serde": [
-    {
-     "name": "deny_unknown_fields"
-    }
-   ],
-   "fields": [
-    {
-     "name": "cancel_cursor_admin",
-     "wire": "cancel_cursor_admin",
-     "type": "CursorId",
-     "serde": []
-    }
-   ]
-  },
   "serde_bytes::ByteArray<16>": {
    "crate": "serde_bytes",
    "kind": "newtype",
@@ -17574,12 +17497,16 @@
    "impl": "derived",
    "verdict": "indexed",
    "reason": "plain struct",
-   "serde": [],
+   "serde": [
+    {
+     "name": "deny_unknown_fields"
+    }
+   ],
    "fields": [
     {
      "name": "error",
      "wire": "error",
-     "type": "String",
+     "type": "crate::wire::WireFault",
      "serde": []
     }
    ]
@@ -17905,6 +17832,1810 @@
     {
      "name": "sub_id",
      "wire": "sub_id",
+     "type": "u64",
+     "serde": []
+    }
+   ]
+  },
+  "FieldId": {
+   "crate": "shamir-query-types",
+   "path": "src/read/core/field_path.rs",
+   "kind": "newtype",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "numeric field identifier; manual numeric Serialize/Deserialize pair",
+   "serde": [],
+   "fields": [
+    {
+     "name": "0",
+     "wire": "0",
+     "type": "u64",
+     "serde": []
+    }
+   ]
+  },
+  "IdPath": {
+   "crate": "shamir-query-types",
+   "path": "src/read/core/field_path.rs",
+   "kind": "newtype",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "ordered field-id path; derived Serialize with manual numeric Deserialize",
+   "serde": [],
+   "fields": [
+    {
+     "name": "0",
+     "wire": "0",
+     "type": "Vec<FieldId>",
+     "serde": []
+    }
+   ]
+  },
+  "OpSlot": {
+   "crate": "shamir-query-types",
+   "path": "src/read/core/field_path.rs",
+   "kind": "newtype",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "request-local operation slot; derived Serialize with manual numeric Deserialize",
+   "serde": [],
+   "fields": [
+    {
+     "name": "0",
+     "wire": "0",
+     "type": "u64",
+     "serde": []
+    }
+   ]
+  },
+  "BindingSlot": {
+   "crate": "shamir-query-types",
+   "path": "src/read/core/field_path.rs",
+   "kind": "newtype",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "request-local binding slot; derived Serialize with manual numeric Deserialize",
+   "serde": [],
+   "fields": [
+    {
+     "name": "0",
+     "wire": "0",
+     "type": "u64",
+     "serde": []
+    }
+   ]
+  },
+  "OutputSlot": {
+   "crate": "shamir-query-types",
+   "path": "src/read/core/field_path.rs",
+   "kind": "newtype",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "request-local output-column slot; derived Serialize with manual numeric Deserialize",
+   "serde": [],
+   "fields": [
+    {
+     "name": "0",
+     "wire": "0",
+     "type": "u64",
+     "serde": []
+    }
+   ]
+  },
+  "FieldTarget": {
+   "crate": "shamir-query-types",
+   "path": "src/read/core/field_path.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "field source, output slot or record-identity target; manual numeric codec",
+   "serde": [],
+   "variants": [
+    {
+     "name": "Source",
+     "wire": "Source",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "IdPath",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Output",
+     "wire": "Output",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "OutputSlot",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "RecordIdentity",
+     "wire": "RecordIdentity",
+     "shape": "unit",
+     "serde": []
+    }
+   ]
+  },
+  "ScopeTable": {
+   "crate": "shamir-query-types",
+   "path": "src/read/core/field_path.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "request-local repository scope entry",
+   "serde": [],
+   "fields": [
+    {
+     "name": "repo",
+     "wire": "repo",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "Vec<u8>",
+     "serde": []
+    }
+   ]
+  },
+  "DVal": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/write/operand.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "document value with write-slot EXT extensions; manual numeric codec",
+   "serde": [],
+   "variants": [
+    {
+     "name": "Null",
+     "wire": "Null",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Bool",
+     "wire": "Bool",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "bool",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Int",
+     "wire": "Int",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "i64",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Uint",
+     "wire": "Uint",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "u64",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Float",
+     "wire": "Float",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "f64",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Binary",
+     "wire": "Binary",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "Vec<u8>",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "String",
+     "wire": "String",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "String",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Array",
+     "wire": "Array",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "Vec<DVal>",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Map",
+     "wire": "Map",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "TMap<FieldId, DVal>",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Executable",
+     "wire": "Executable",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "FilterValue",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "ReflectiveKey",
+     "wire": "ReflectiveKey",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "scope",
+       "wire": "scope",
+       "type": "u64",
+       "serde": []
+      },
+      {
+       "name": "field",
+       "wire": "field",
+       "type": "FieldId",
+       "serde": []
+      }
+     ]
+    }
+   ]
+  },
+  "WireFaultCode": {
+   "crate": "shamir-query-types",
+   "path": "src/wire/scalars/wire_fault.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "stable numeric fault-code namespace (FK1 section 15)",
+   "serde": [],
+   "variants": [
+    {
+     "name": "InvalidRequest",
+     "wire": "InvalidRequest",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnknownFieldId",
+     "wire": "UnknownFieldId",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "DictionaryMismatch",
+     "wire": "DictionaryMismatch",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "AccessDenied",
+     "wire": "AccessDenied",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "InternerQuotaExceeded",
+     "wire": "InternerQuotaExceeded",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BadSlot",
+     "wire": "BadSlot",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Validation",
+     "wire": "Validation",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UniqueViolation",
+     "wire": "UniqueViolation",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "FkViolation",
+     "wire": "FkViolation",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnsupportedOperation",
+     "wire": "UnsupportedOperation",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Internal",
+     "wire": "Internal",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ConflictingBinding",
+     "wire": "ConflictingBinding",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "MissingBinding",
+     "wire": "MissingBinding",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "AmbiguousOutput",
+     "wire": "AmbiguousOutput",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "WalDurability",
+     "wire": "WalDurability",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxConflict",
+     "wire": "TxConflict",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "VersionConflict",
+     "wire": "VersionConflict",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "WalRequiresReopen",
+     "wire": "WalRequiresReopen",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "WalOutcomeUnknown",
+     "wire": "WalOutcomeUnknown",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "WalRetentionExceeded",
+     "wire": "WalRetentionExceeded",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CommitAdmissionRefused",
+     "wire": "CommitAdmissionRefused",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Cancelled",
+     "wire": "Cancelled",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "MigrationFrozen",
+     "wire": "MigrationFrozen",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CallInTxNotSupported",
+     "wire": "CallInTxNotSupported",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnboundParam",
+     "wire": "UnboundParam",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxExpired",
+     "wire": "TxExpired",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SkipAborted",
+     "wire": "SkipAborted",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "AsOfFutureVersion",
+     "wire": "AsOfFutureVersion",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "AsOfReopenRequired",
+     "wire": "AsOfReopenRequired",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "VisibilityFutureVersion",
+     "wire": "VisibilityFutureVersion",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "VisibilityWaitInvalid",
+     "wire": "VisibilityWaitInvalid",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "WriteCommittedVisibilityPending",
+     "wire": "WriteCommittedVisibilityPending",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ResyncRequired",
+     "wire": "ResyncRequired",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "AsOfVisibilityTimeout",
+     "wire": "AsOfVisibilityTimeout",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CursorExpired",
+     "wire": "CursorExpired",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CursorLimitExceeded",
+     "wire": "CursorLimitExceeded",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CursorPageTooLarge",
+     "wire": "CursorPageTooLarge",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CursorTemporalNotSupported",
+     "wire": "CursorTemporalNotSupported",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnknownDb",
+     "wire": "UnknownDb",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnknownRepo",
+     "wire": "UnknownRepo",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnknownTable",
+     "wire": "UnknownTable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CursorNotFound",
+     "wire": "CursorNotFound",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "NotFound",
+     "wire": "NotFound",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "AlreadyExists",
+     "wire": "AlreadyExists",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "StillReferenced",
+     "wire": "StillReferenced",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "OnlineExportNotFound",
+     "wire": "OnlineExportNotFound",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "OnlineExportUnavailable",
+     "wire": "OnlineExportUnavailable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "OnlineExportAlreadyRunning",
+     "wire": "OnlineExportAlreadyRunning",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "OnlineExportScopeUnavailable",
+     "wire": "OnlineExportScopeUnavailable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BackupAlreadyRunning",
+     "wire": "BackupAlreadyRunning",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BackupUnavailable",
+     "wire": "BackupUnavailable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "MigrationRestartRequired",
+     "wire": "MigrationRestartRequired",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "MigrationStateChanged",
+     "wire": "MigrationStateChanged",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "MigrationResidualLag",
+     "wire": "MigrationResidualLag",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ReplicationDestinationBound",
+     "wire": "ReplicationDestinationBound",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ReplicationDestinationQuarantined",
+     "wire": "ReplicationDestinationQuarantined",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "PendingCreationBarrier",
+     "wire": "PendingCreationBarrier",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "IndexDrainInProgress",
+     "wire": "IndexDrainInProgress",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ServerShuttingDown",
+     "wire": "ServerShuttingDown",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ResultTooLarge",
+     "wire": "ResultTooLarge",
+     "shape": "unit",
+     "serde": []
+    }
+   ]
+  },
+  "WireFault": {
+   "crate": "shamir-query-types",
+   "path": "src/wire/scalars/wire_fault.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "numeric fault contract (FK1 section 15)",
+   "serde": [],
+   "fields": [
+    {
+     "name": "code",
+     "wire": "code",
+     "type": "WireFaultCode",
+     "serde": []
+    },
+    {
+     "name": "repo",
+     "wire": "repo",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "path",
+     "wire": "path",
+     "type": "Option<IdPath>",
+     "serde": []
+    },
+    {
+     "name": "op_trace",
+     "wire": "op_trace",
+     "type": "Option<Vec<OpSlot>>",
+     "serde": []
+    },
+    {
+     "name": "row_index",
+     "wire": "row_index",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "column",
+     "wire": "column",
+     "type": "Option<OutputSlot>",
+     "serde": []
+    },
+    {
+     "name": "iteration_index",
+     "wire": "iteration_index",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "grammar_member",
+     "wire": "grammar_member",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "numeric_limit",
+     "wire": "numeric_limit",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "faults",
+     "wire": "faults",
+     "type": "Option<Vec<WireFault>>",
+     "serde": []
+    }
+   ]
+  },
+  "ReactiveEventField": {
+   "crate": "shamir-query-types",
+   "path": "src/read/filter/filter_value.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "built-in reactive event member selector (wire tags 0..=3)",
+   "serde": [],
+   "variants": [
+    {
+     "name": "Table",
+     "wire": "Table",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Op",
+     "wire": "Op",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Key",
+     "wire": "Key",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CommitVersion",
+     "wire": "CommitVersion",
+     "shape": "unit",
+     "serde": []
+    }
+   ]
+  },
+  "NavStep": {
+   "crate": "shamir-query-types",
+   "path": "src/read/core/query_ref.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "typed navigation step in a query reference (FK1 section 7)",
+   "serde": [],
+   "variants": [
+    {
+     "name": "Field",
+     "wire": "Field",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "FieldId",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Index",
+     "wire": "Index",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "u64",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "IndexFromEnd",
+     "wire": "IndexFromEnd",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "i64",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "All",
+     "wire": "All",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Count",
+     "wire": "Count",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ProjectedColumn",
+     "wire": "ProjectedColumn",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "OutputSlot",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Identity",
+     "wire": "Identity",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "NestedResult",
+     "wire": "NestedResult",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "OpSlot",
+       "serde": []
+      }
+     ]
+    }
+   ]
+  },
+  "RefStep": {
+   "crate": "shamir-query-types",
+   "path": "src/read/core/query_ref.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "query reference root and navigation steps (FK1 section 7)",
+   "serde": [],
+   "fields": [
+    {
+     "name": "op",
+     "wire": "op",
+     "type": "OpSlot",
+     "serde": []
+    },
+    {
+     "name": "steps",
+     "wire": "steps",
+     "type": "Vec<NavStep>",
+     "serde": []
+    }
+   ]
+  },
+  "QueryResultValue": {
+   "crate": "shamir-query-types",
+   "path": "src/read/core/results/query_result.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "request-directed result value (FK1 section 14)",
+   "serde": [],
+   "variants": [
+    {
+     "name": "Unresolved",
+     "wire": "Unresolved",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "rmpv::Value",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "UnresolvedRaw",
+     "wire": "UnresolvedRaw",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "Vec<u8>",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Call",
+     "wire": "Call",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "DVal",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "SubBatch",
+     "wire": "SubBatch",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "BTreeMap<OpSlot, QueryResult>",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Loop",
+     "wire": "Loop",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "Vec<BTreeMap<OpSlot, QueryResult>>",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Grant",
+     "wire": "Grant",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "SubscriptionResultValue",
+       "serde": []
+      }
+     ]
+    }
+   ]
+  },
+  "DictionaryReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/ddl/interner_ops.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written numeric reply record 21: {0:60|61, 1:Inc, 2:W|observed_high, 3:entries|ids}",
+   "serde": []
+  },
+  "DictionaryDumpReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/ddl/interner_ops.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "dictionary dump receipt payload (members 1-3 of reply record 21): incarnation, watermark, entries",
+   "serde": []
+  },
+  "DictionaryTouchReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/ddl/interner_ops.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "dictionary touch receipt payload (members 1-3 of reply record 21): incarnation, observed_high, ids",
+   "serde": []
+  },
+  "SchemaGetReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/schema_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written numeric receipt (numeric_serde macro over the private numeric mirror); members 0-3 table, repo, schema, schema_version",
+   "serde": []
+  },
+  "SchemaIndexEntry": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/schema_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written numeric catalogue index entry; members 0-2 name, unique, kind",
+   "serde": []
+  },
+  "ValidatorBindingDto": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/schema_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written numeric validator binding row; members 0-1 validator_id, priority",
+   "serde": []
+  },
+  "SchemaReceiptDto": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/schema_receipt.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written numeric tag-18 receipt: member 0 is the BatchOp tag (52-55), member 1 is the operation payload chosen by that tag",
+   "serde": []
+  },
+  "SchemaMigrationOperationKind": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/schema_migration/protocol/plan.rs",
+   "kind": "enum",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "numeric migration operation kind code (FK1 section 11)",
+   "serde": [
+    {
+     "name": "into",
+     "value": "u64"
+    },
+    {
+     "name": "try_from",
+     "value": "u64"
+    }
+   ],
+   "variants": [
+    {
+     "name": "CreateTable",
+     "wire": "CreateTable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "DropTable",
+     "wire": "DropTable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "RenameTable",
+     "wire": "RenameTable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CreateIndex",
+     "wire": "CreateIndex",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "DropIndex",
+     "wire": "DropIndex",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "RenameIndex",
+     "wire": "RenameIndex",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SetTableSchema",
+     "wire": "SetTableSchema",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "AddSchemaRule",
+     "wire": "AddSchemaRule",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "RemoveSchemaRule",
+     "wire": "RemoveSchemaRule",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CreateFunction",
+     "wire": "CreateFunction",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "DropFunction",
+     "wire": "DropFunction",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "RenameFunction",
+     "wire": "RenameFunction",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CheckFunction",
+     "wire": "CheckFunction",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "AlterFunction",
+     "wire": "AlterFunction",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CreateValidator",
+     "wire": "CreateValidator",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "DropValidator",
+     "wire": "DropValidator",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "RenameValidator",
+     "wire": "RenameValidator",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BindValidator",
+     "wire": "BindValidator",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnbindValidator",
+     "wire": "UnbindValidator",
+     "shape": "unit",
+     "serde": []
+    }
+   ]
+  },
+  "SchemaMigrationRecoveryAdvice": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/schema_migration/protocol/plan.rs",
+   "kind": "enum",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "numeric recovery-advice code (FK1 section 11)",
+   "serde": [
+    {
+     "name": "into",
+     "value": "u64"
+    },
+    {
+     "name": "try_from",
+     "value": "u64"
+    }
+   ],
+   "variants": [
+    {
+     "name": "ResumeUnderNewFence",
+     "wire": "ResumeUnderNewFence",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Reconcile",
+     "wire": "Reconcile",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Restore",
+     "wire": "Restore",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnresolvedDependencies",
+     "wire": "UnresolvedDependencies",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ReviewDeclaredDependencies",
+     "wire": "ReviewDeclaredDependencies",
+     "shape": "unit",
+     "serde": []
+    }
+   ]
+  },
+  "TransactionStatus": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/batch/req/transaction_info.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "numeric transaction outcome (FK1 section 15)",
+   "serde": [],
+   "variants": [
+    {
+     "name": "Committed",
+     "wire": "Committed",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Aborted",
+     "wire": "Aborted",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Indeterminate",
+     "wire": "Indeterminate",
+     "shape": "unit",
+     "serde": []
+    }
+   ]
+  },
+  "AccessGroup": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "group entry; members 0-2 id, name, members",
+   "serde": []
+  },
+  "AccessPrincipal": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "principal entry; members 0-1 id, name",
+   "serde": []
+  },
+  "AccessPrincipals": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "principals section; members 0-1 users, groups",
+   "serde": []
+  },
+  "AccessTreeNode": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "recursive access node; members 0-9 name, kind, owner, owner_name, group, group_name, mode, setuid, children, builtin",
+   "serde": []
+  },
+  "AccessTreeReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 16: {0: resources, 1: [functions], 2: principals}",
+   "serde": []
+  },
+  "AlterRepoDurabilityReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/repo_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 15 op-kind 1: members 0-2 altered_repo, altered, durability",
+   "serde": []
+  },
+  "BindingDestination": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/replication_catalogue.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "subscription binding destination pair; members 0-1 db, repo",
+   "serde": []
+  },
+  "BufferConfigOpKind": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/buffer_config.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "buffer config op-kind tag; 0 Get, 1 Set, 2 Alter",
+   "serde": []
+  },
+  "BufferConfigReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/buffer_config.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 20: {0: config, 1: op_kind, 2: table, 3: repo}; SET/ALTER echo the post-mutation in-memory config",
+   "serde": []
+  },
+  "DescribeFunctionReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/describe_function.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 17 op-kind 0: members 0-8 name, lang, origin, abi, hash, size, optimize, tier, state",
+   "serde": []
+  },
+  "DescribeFunctionState": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/describe_function.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "function runtime state; member 0 kind (0 loaded, 1 unloadable, 2 corrupt), members 1/2 reason or expected/actual hashes",
+   "serde": []
+  },
+  "DescribeFunctionTier": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/describe_function.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "tier report; members 0-3 tier, mode, calls_observed, upgrade_state",
+   "serde": []
+  },
+  "DescribeRepoReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/repo_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 15 op-kind 0: members 0-7 describe_repo, repo, engine, path, durability, durability_override, lineage_id, history_epoch",
+   "serde": []
+  },
+  "FunctionDirectoryEntry": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/list_directory.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "functions directory entry; members 0-1 name, kind",
+   "serde": []
+  },
+  "FunctionTierKind": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/describe_function.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "tier kind tag; 0 Fast, 1 Optimized",
+   "serde": []
+  },
+  "FunctionTierMode": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/describe_function.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "optimize/tier mode tag; 0 Auto, 1 Now, 2 Never",
+   "serde": []
+  },
+  "FunctionUpgradeState": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/describe_function.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "tier upgrade state tag; 0 Idle, 1 Scheduled, 2 Failed, 3 Done, 4 Exhausted",
+   "serde": []
+  },
+  "FunctionValidatorReceiptDto": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/describe_function.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 17: {0: op_kind, 1: payload} with op-kind 0 DescribeFunction and 1 ListValidators",
+   "serde": []
+  },
+  "ListDirectoryReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/list_directory.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 26: {0: target, 1: [entry]} with ListOp target tags 4 Users, 5 Functions, 6 Validators, 7 FunctionFolders",
+   "serde": []
+  },
+  "ListPublicationsReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/replication_catalogue.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 12: {0: [PublicationCatalogueRow]}",
+   "serde": []
+  },
+  "ListSubscriptionsReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/replication_catalogue.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 11: {0: [SubscriptionCatalogueRow]}",
+   "serde": []
+  },
+  "ListValidatorsReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/list_directory.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 17 op-kind 1 payload: {0: [ValidatorBindingRow], 1: table}",
+   "serde": []
+  },
+  "PublicationCatalogueRow": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/replication_catalogue.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "publications catalogue row; members 0-1 name, scopes",
+   "serde": []
+  },
+  "PublicationScope": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/replication_catalogue.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "publication scope; members 0-2 db, repo, table (double options preserve absent versus nil)",
+   "serde": []
+  },
+  "RepoDurability": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/repo_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "durability record; members 0-3 wal_commit, wal_retention_max_bytes, on_wal_retention_exceeded, replication_serve",
+   "serde": []
+  },
+  "RepoReceiptDto": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/repo_receipt.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 15: {0: op_kind, 1: payload} with op-kind 0 DescribeRepo and 1 AlterRepoDurability",
+   "serde": []
+  },
+  "RepoReplicationServe": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/repo_receipt.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "replication serve tag; 0 durable, 1 completed_reseed",
+   "serde": []
+  },
+  "RepoRetentionOverflow": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/repo_receipt.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "retention overflow tag; 0 refuse_writes, 1 declare_gap",
+   "serde": []
+  },
+  "RepoWalCommit": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/repo_receipt.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "WAL commit tier tag; 0 buffered, 1 synced",
+   "serde": []
+  },
+  "SeedIdentityRow": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/replication_catalogue.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "seed source repository identity; members 0-1 lineage_id, history_epoch",
+   "serde": []
+  },
+  "SeedReceiptRow": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/replication_catalogue.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "seed source receipt; members 0-6 artifact_digest, source_db, source_repo, source_identity, schema_digest, source_version, local_baseline",
+   "serde": []
+  },
+  "SubscriptionCatalogueRow": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/replication_catalogue.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "subscriptions catalogue row, members 0-13 mirroring the catalogue record keys",
+   "serde": []
+  },
+  "UserDirectoryEntry": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/list_directory.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "users directory entry; members 0-3 name, principal64, superuser, database",
+   "serde": []
+  },
+  "ValidatorBindingRow": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/list_directory.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "validator binding row; members 0-1 validator_id, priority",
+   "serde": []
+  },
+  "ValidatorDirectoryEntry": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/list_directory.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "validators directory entry; members 0-3 id, name, kind, bound_in",
+   "serde": []
+  },
+  "AccessAckReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 16 access acknowledgements: op-kind 1 Chmod, 2 Chown, 3 Chgrp",
+   "serde": []
+  },
+  "ChmodAckReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 16 op-kind 1: members 0-1 resource, mode",
+   "serde": []
+  },
+  "ChownAckReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 16 op-kind 2: members 0-1 resource, owner",
+   "serde": []
+  },
+  "ChgrpAckReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/service/access_tree.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 16 op-kind 3: members 0-1 resource, group",
+   "serde": []
+  },
+  "BackupReceiptDto": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 27: {0: op_kind, 1: payload} with op-kind 0 Start, 1 Status, 2 Cancel",
+   "serde": []
+  },
+  "StartBackupReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 27 op-kind 0: members 0-1 backup_id, destination",
+   "serde": []
+  },
+  "StatusBackupReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 27 op-kind 1: members 0-12 backup status snapshot with nested progress and optional schedule",
+   "serde": []
+  },
+  "CancelBackupReceipt": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "reply id 27 op-kind 2: member 0 cancelled",
+   "serde": []
+  },
+  "BackupProgress": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "backup progress; members 0-4 stage, failed_stage, started_at_unix_ns, per_repo, last_error",
+   "serde": []
+  },
+  "BackupRepoProgress": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "backup per-repo progress; members 0-2 repo, bytes_hashed, files_hashed",
+   "serde": []
+  },
+  "BackupSchedule": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "backup schedule snapshot; members 0-7 enabled, interval_seconds, window, keep_last, run_on_start, next_run_unix_ns, last_run, runs",
+   "serde": []
+  },
+  "BackupScheduleLastRun": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "backup schedule last run; members 0-3 started_at_unix_ns, result, stage, reason",
+   "serde": []
+  },
+  "BackupScheduleRuns": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/base/backup_receipt.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "backup schedule counters; members 0-7 scheduled_started, scheduled_skipped_busy, scheduled_skipped_window, scheduled_failed, scheduled_completed, failure_streak, retention_deleted, retention_failed",
+   "serde": []
+  },
+  "AuthKeyAlgorithm": {
+   "crate": "shamir-query-types",
+   "path": "src/security/auth/auth_key/algorithm.rs",
+   "kind": "enum",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain unit enum (externally tagged); reachable from DbRequest::BeginAuthKeyEnrollment.algorithm and AuthKeyView.algorithm",
+   "serde": [
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
+   ],
+   "variants": [
+    {
+     "name": "Ed25519",
+     "wire": "ed25519",
+     "shape": "unit",
+     "serde": []
+    }
+   ]
+  },
+  "AuthKeyView": {
+   "crate": "shamir-query-types",
+   "path": "src/security/auth/auth_key/view.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain struct; reachable from DbResponse::AuthKeysListed.keys",
+   "serde": [],
+   "fields": [
+    {
+     "name": "kid",
+     "wire": "kid",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "algorithm",
+     "wire": "algorithm",
+     "type": "AuthKeyAlgorithm",
+     "serde": []
+    },
+    {
+     "name": "public_key",
+     "wire": "public_key",
+     "type": "Vec<u8>",
+     "serde": [
+      {
+       "name": "with",
+       "value": "serde_bytes"
+      }
+     ]
+    },
+    {
+     "name": "fingerprint",
+     "wire": "fingerprint",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "label",
+     "wire": "label",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "created_at_ns",
+     "wire": "created_at_ns",
+     "type": "u64",
+     "serde": []
+    },
+    {
+     "name": "revoked_at_ns",
+     "wire": "revoked_at_ns",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "credential_version",
+     "wire": "credential_version",
      "type": "u64",
      "serde": []
     }

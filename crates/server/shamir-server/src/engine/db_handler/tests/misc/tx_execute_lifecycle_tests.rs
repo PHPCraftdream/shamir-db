@@ -7,6 +7,7 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_types::batch::{BatchLimits, BatchRequest, VisibilityWait};
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use shamir_query_types::wire::DbRequest;
 
 use shamir_connect::common::types::{BindingMode, TransportKind};
@@ -18,6 +19,7 @@ use shamir_db::query::batch::BatchError;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{repl_scope, replication_profile, subscription};
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::query::Query;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
@@ -107,7 +109,9 @@ async fn quarantine_repo(handler: &ShamirDbHandler) {
 
 fn read(table: &str) -> BatchRequest {
     let mut batch = Batch::new();
-    batch.query("read", Query::from(table));
+    batch
+        .try_query("read", Query::from(table))
+        .expect("query registers");
     batch.build()
 }
 
@@ -148,7 +152,9 @@ where
 
 fn read_from_repo(repo: &str) -> BatchRequest {
     let mut batch = Batch::new();
-    batch.query("read", Query::with_repo(repo, "items").build());
+    batch
+        .try_query("read", Query::with_repo(repo, "items"))
+        .expect("query registers");
     batch.build()
 }
 
@@ -177,9 +183,9 @@ fn tx_execute_explicit_wrong_existing_repo_consumes_handle() {
             other => panic!("begin failed: {other:?}"),
         };
         match execute(&handler, &session, handle, read_from_repo("other")).await {
-            DbResponse::Error { code, message } => {
-                assert_eq!(code, "tx_wrong_repo");
-                assert!(message.contains("targets repo 'other'"));
+            DbResponse::Error { fault } => {
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "invalid_request");
             }
             other => panic!("expected explicit repository refusal, got {other:?}"),
         }
@@ -189,7 +195,7 @@ fn tx_execute_explicit_wrong_existing_repo_consumes_handle() {
         ));
         assert!(matches!(
             execute(&handler, &session, handle, read("items")).await,
-            DbResponse::Error { code, .. } if code == "tx_not_found"
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
         ));
     });
 }
@@ -209,9 +215,9 @@ fn tx_execute_explicit_wrong_missing_repo_consumes_handle() {
             other => panic!("begin failed: {other:?}"),
         };
         match execute(&handler, &session, handle, read_from_repo("missing_repo")).await {
-            DbResponse::Error { code, message } => {
-                assert_eq!(code, "tx_wrong_repo");
-                assert!(message.contains("targets repo 'missing_repo'"));
+            DbResponse::Error { fault } => {
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "invalid_request");
             }
             other => panic!("expected explicit repository refusal, got {other:?}"),
         }
@@ -221,7 +227,7 @@ fn tx_execute_explicit_wrong_missing_repo_consumes_handle() {
         ));
         assert!(matches!(
             execute(&handler, &session, handle, read("items")).await,
-            DbResponse::Error { code, .. } if code == "tx_not_found"
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
         ));
     });
 }
@@ -282,7 +288,10 @@ fn tx_execute_wrong_repo_refusal_preserves_unrelated_transaction() {
             other => panic!("separate begin failed: {other:?}"),
         };
         match execute(&handler, &session, refused, read_from_repo("other")).await {
-            DbResponse::Error { code, .. } => assert_eq!(code, "tx_wrong_repo"),
+            DbResponse::Error { fault } => {
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "invalid_request")
+            }
             other => panic!("expected wrong-repo refusal, got {other:?}"),
         }
         assert!(matches!(
@@ -291,11 +300,11 @@ fn tx_execute_wrong_repo_refusal_preserves_unrelated_transaction() {
         ));
         assert!(matches!(
             execute(&handler, &session, refused, read("items")).await,
-            DbResponse::Error { code, .. } if code == "tx_not_found"
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
         ));
         assert!(matches!(
             handler.tx_rollback(&session, "app", refused).await,
-            DbResponse::Error { code, .. } if code == "tx_not_found"
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
         ));
         assert!(matches!(
             execute(&handler, &other_session, separate, read("items")).await,
@@ -327,14 +336,19 @@ fn tx_execute_refuses_when_bound_repository_name_no_longer_resolves() {
         assert!(handler.db().remove_repo("app", "main").await.unwrap());
 
         match execute(&handler, &session, handle, read("items")).await {
-            DbResponse::Error { code, message } => {
-                assert_eq!(code, "tx_wrong_repo");
-                assert!(message.contains("changed since the transaction began"));
+            DbResponse::Error { fault } => {
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "invalid_request");
             }
             other => panic!("expected repository binding refusal, got {other:?}"),
         }
         match execute(&handler, &session, handle, read("items")).await {
-            DbResponse::Error { code, .. } => assert_eq!(code, "tx_not_found"),
+            DbResponse::Error { fault } => {
+                assert_eq!(
+                    fault.code,
+                    shamir_query_types::wire::WireFaultCode::InvalidRequest
+                )
+            }
             other => panic!("binding refusal did not remove transaction: {other:?}"),
         }
     });
@@ -388,9 +402,9 @@ fn tx_execute_refuses_replacement_repo_and_unchanged_repo_control_works() {
             &replacement.tx_gate().await.unwrap()
         ));
         match execute(&handler, &session, handle, read("items")).await {
-            DbResponse::Error { code, message } => {
-                assert_eq!(code, "tx_wrong_repo");
-                assert!(message.contains("changed since the transaction began"));
+            DbResponse::Error { fault } => {
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "invalid_request");
             }
             other => panic!("expected replacement binding refusal, got {other:?}"),
         }
@@ -453,7 +467,10 @@ fn zero_lifetime_rejects_execute_removes_handle_and_frees_session() {
     on_big_stack(|| async {
         let (handler, session, handle) = fixture(Duration::ZERO).await;
         match execute(&handler, &session, handle, read("items")).await {
-            DbResponse::Error { code, .. } => assert_eq!(code, "tx_expired"),
+            DbResponse::Error { fault } => {
+                let (code, _) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "tx_expired")
+            }
             other => panic!("expected expired transaction, got {other:?}"),
         }
         assert!(matches!(
@@ -461,7 +478,10 @@ fn zero_lifetime_rejects_execute_removes_handle_and_frees_session() {
             Err(TxRegistryError::TxNotFound),
         ));
         match execute(&handler, &session, handle, read("items")).await {
-            DbResponse::Error { code, .. } => assert_eq!(code, "tx_not_found"),
+            DbResponse::Error { fault } => {
+                let (code, _) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "invalid_request")
+            }
             other => panic!("removed handle remained executable: {other:?}"),
         }
         let next = match handler
@@ -490,7 +510,7 @@ fn tx_execute_quarantine_masks_absent_and_closed_table_equally() {
         let open_quarantined = execute(&handler, &session, handle, read("items")).await;
         assert!(matches!(
             open_quarantined,
-            DbResponse::Error { code, .. } if code == "resync_required"
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::ResyncRequired
         ));
 
         let mut close = Batch::new();
@@ -513,24 +533,21 @@ fn tx_execute_quarantine_masks_absent_and_closed_table_equally() {
             .expect("close quarantined table");
         let existing = execute(&handler, &session, handle, read("items")).await;
         let absent = execute(&handler, &session, handle, read("missing")).await;
-        let existing_error = match existing {
-            DbResponse::Error { code, message } => (code, message),
+        let existing_fault = match existing {
+            DbResponse::Error { fault } => *fault,
             other => panic!("expected closed-table quarantine refusal, got {other:?}"),
         };
-        let absent_error = match absent {
-            DbResponse::Error { code, message } => (code, message),
+        let absent_fault = match absent {
+            DbResponse::Error { fault } => *fault,
             other => panic!("expected absent-table quarantine refusal, got {other:?}"),
         };
         assert_eq!(
-            existing_error, absent_error,
+            existing_fault, absent_fault,
             "quarantine refusal must not disclose existence"
         );
         assert_eq!(
-            existing_error,
-            (
-                "unknown_table".into(),
-                "Query '' failed [unknown_table]: table is unavailable".into(),
-            )
+            existing_fault.code,
+            shamir_query_types::wire::WireFaultCode::UnknownTable
         );
         handler.tx_rollback(&session, "app", handle).await;
     });
@@ -543,7 +560,9 @@ fn tx_execute_invalid_pagination_masks_absent_and_closed_and_preserves_handle() 
         let invalid_read = |table: &str| {
             let mut batch = Batch::new();
             batch.limits(BatchLimits::CEILING);
-            batch.query("read", Query::from(table).limit(3));
+            batch
+                .try_query("read", Query::from(table).limit(3))
+                .expect("query registers");
             batch.build()
         };
         let absent = execute(&handler, &session, handle, invalid_read("missing")).await;
@@ -567,24 +586,21 @@ fn tx_execute_invalid_pagination_masks_absent_and_closed_and_preserves_handle() 
             .await
             .expect("close existing table");
         let closed = execute(&handler, &session, handle, invalid_read("items")).await;
-        let absent_error = match absent {
-            DbResponse::Error { code, message } => (code, message),
+        let absent_fault = match absent {
+            DbResponse::Error { fault } => *fault,
             other => panic!("expected absent-table pagination refusal, got {other:?}"),
         };
-        let closed_error = match closed {
-            DbResponse::Error { code, message } => (code, message),
+        let closed_fault = match closed {
+            DbResponse::Error { fault } => *fault,
             other => panic!("expected closed-table pagination refusal, got {other:?}"),
         };
         assert_eq!(
-            absent_error, closed_error,
+            absent_fault, closed_fault,
             "invalid pagination must not disclose table existence"
         );
         assert_eq!(
-            absent_error,
-            (
-                "unknown_table".into(),
-                "Query '' failed [unknown_table]: table is unavailable".into(),
-            )
+            absent_fault.code,
+            shamir_query_types::wire::WireFaultCode::UnknownTable
         );
 
         let mut reopen = Batch::new();
@@ -621,20 +637,20 @@ fn ordinary_query_error_preserves_handle_for_successful_execute() {
     on_big_stack(|| async {
         let (handler, session, handle) = fixture(Duration::from_secs(300)).await;
         match execute(&handler, &session, handle, read("missing")).await {
-            DbResponse::Error { code, message } => {
+            DbResponse::Error { fault } => {
+                let (code, _message) = crate::db_handler::db_fault_parts(&fault);
                 // A missing table on a READ is the same typed, name-hiding
                 // refusal as a closed table (no existence oracle).
                 assert_eq!(code, "unknown_table");
-                assert_eq!(
-                    message,
-                    "Query '' failed [unknown_table]: table is unavailable"
-                );
             }
             other => panic!("expected missing-table query error, got {other:?}"),
         }
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::TxBatch { response } => {
-                let result = response.results.get("read").expect("executed read result");
+                let result = response
+                    .results
+                    .get(&OpSlot(0))
+                    .expect("executed read result");
                 assert!(!result.skipped, "read must actually execute");
                 assert!(result.records.is_empty(), "fixture table is empty");
                 assert!(response.transaction.is_none(), "execute must not commit");
@@ -655,11 +671,16 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
     on_big_stack(|| async {
         let (handler, session, handle) = fixture(Duration::from_secs(300)).await;
         let conn = ConnectionServices::without_push(0);
+        let (dict, scope) = repo_scope_and_dict(&handler, &["marker"]).await;
         let mut write = Batch::new();
-        write.insert(
-            "insert",
-            insert("items").row(doc().set("marker", "vis1").unwrap()),
-        );
+        write.scopes([scope]);
+        write
+            .try_insert(
+                "insert",
+                insert("items").row(doc().set("marker", "vis1").unwrap()),
+                &dict,
+            )
+            .expect("insert registers");
         for query_version in [0, 1, 2, 99] {
             let request = DbRequest::Execute {
                 query_version,
@@ -671,7 +692,7 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
             let response: DbResponse = wire_decode(&reply).unwrap();
             assert!(matches!(
                 response,
-                DbResponse::Error { code, .. } if code == "unsupported_query_version"
+                DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
             ));
             for request in [
                 DbRequest::TxBegin {
@@ -692,14 +713,14 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
                 let response: DbResponse = wire_decode(&reply).unwrap();
                 assert!(matches!(
                     response,
-                    DbResponse::Error { code, .. } if code == "unsupported_query_version"
+                    DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
                 ));
             }
         }
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::TxBatch { response } => {
                 assert!(
-                    response.results["read"].records.is_empty(),
+                    response.results[&OpSlot(0)].records.is_empty(),
                     "nothing staged"
                 );
             }
@@ -723,7 +744,7 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
             let response: DbResponse = wire_decode(&reply).unwrap();
             assert!(matches!(
                 response,
-                DbResponse::Error { code, .. } if code == "unsupported_query_version"
+                DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
             ));
             assert!(handler
                 .tx_registry
@@ -742,7 +763,7 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
         {
             DbResponse::Batch { response } => {
                 assert!(
-                    response.results["read"].records.is_empty(),
+                    response.results[&OpSlot(0)].records.is_empty(),
                     "no write committed"
                 );
             }
@@ -757,36 +778,48 @@ fn vis1_tx_execute_rejects_commit_only_override_without_staging() {
     on_big_stack(|| async {
         let (handler, session, handle) = fixture(Duration::from_secs(300)).await;
         let mut write = Batch::new();
-        write.insert(
-            "insert",
-            insert("items").row(doc().set("marker", "must-not-stage").unwrap()),
-        );
+        write
+            .try_insert(
+                "insert",
+                insert("items").row(doc().set("marker", "must-not-stage").unwrap()),
+                &seed_dict(),
+            )
+            .expect("insert registers");
         for wait in [
             VisibilityWait::Strict,
             VisibilityWait::Bounded { timeout_ms: 0 },
         ] {
             write.visibility_wait(wait);
             match execute(&handler, &session, handle, write.build()).await {
-                DbResponse::Error { code, .. } => assert_eq!(code, "validation"),
+                DbResponse::Error { fault } => {
+                    let (code, _) = crate::db_handler::db_fault_parts(&fault);
+                    assert_eq!(code, "validation")
+                }
                 other => panic!("commit-only override executed: {other:?}"),
             }
         }
         let mut inner = Batch::new();
         inner.visibility_wait(VisibilityWait::Strict);
-        inner.insert(
-            "insert",
-            insert("items").row(doc().set("marker", "nested").unwrap()),
-        );
+        inner
+            .try_insert(
+                "insert",
+                insert("items").row(doc().set("marker", "nested").unwrap()),
+                &seed_dict(),
+            )
+            .expect("insert registers");
         let mut outer = Batch::new();
         outer.sub_batch_no_bind("nested", inner.build());
         match execute(&handler, &session, handle, outer.build()).await {
-            DbResponse::Error { code, .. } => assert_eq!(code, "validation"),
+            DbResponse::Error { fault } => {
+                let (code, _) = crate::db_handler::db_fault_parts(&fault);
+                assert_eq!(code, "validation")
+            }
             other => panic!("nested commit-only override executed: {other:?}"),
         }
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::TxBatch { response } => {
                 assert!(
-                    response.results["read"].records.is_empty(),
+                    response.results[&OpSlot(0)].records.is_empty(),
                     "nothing staged"
                 );
                 assert!(response.transaction.is_none());
@@ -811,7 +844,10 @@ fn validation_query_error_passes_through_to_wire_code() {
     };
     assert_eq!(error_code(&e), "validation");
     match error_response(&e) {
-        DbResponse::Error { code, .. } => assert_eq!(code, "validation"),
+        DbResponse::Error { fault } => {
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "validation")
+        }
         other => panic!("expected wire Error, got {other:?}"),
     }
 }
@@ -834,7 +870,67 @@ fn wal_retention_exceeded_query_error_passes_through_to_wire_code() {
     };
     assert_eq!(error_code(&e), "wal_retention_exceeded");
     match error_response(&e) {
-        DbResponse::Error { code, .. } => assert_eq!(code, "wal_retention_exceeded"),
+        DbResponse::Error { fault } => {
+            let (code, _) = crate::db_handler::db_fault_parts(&fault);
+            assert_eq!(code, "wal_retention_exceeded")
+        }
         other => panic!("expected wire Error, got {other:?}"),
     }
+}
+
+/// Dictionary and live wire scope fence for `app/main`, built the public way
+/// (see `cursor/get_record_tests.rs::repo_scope_named`): touch every field
+/// spelling the batch lowers in the live repo interner and mint the
+/// write-admission dictionary incarnation.
+async fn repo_scope_and_dict(
+    handler: &ShamirDbHandler,
+    fields: &[&str],
+) -> (LocalFieldDictionary, ScopeTable) {
+    let instance = handler
+        .db()
+        .get_db("app")
+        .expect("db exists")
+        .get_repo("main")
+        .expect("repo exists");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    (
+        dict,
+        ScopeTable {
+            repo: "main".to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
+}
+
+fn seed_dict() -> LocalFieldDictionary {
+    let mut dict = LocalFieldDictionary::new();
+    for (i, field) in [
+        "id", "v", "name", "_id", "n", "payload", "note", "tag", "marker",
+    ]
+    .iter()
+    .enumerate()
+    {
+        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
+            .expect("dictionary touch");
+    }
+    dict
 }

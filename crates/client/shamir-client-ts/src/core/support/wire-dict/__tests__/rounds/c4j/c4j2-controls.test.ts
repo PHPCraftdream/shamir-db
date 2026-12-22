@@ -82,13 +82,11 @@ describe('round C4j2: the SelectItem controls', () => {
     }
   });
 
-  it('ConstraintsDto accepts the unknown member id 18 as the default (constraints_dto_wire_tests.rs 331-341)', () => {
-    // No `deny_unknown_fields`: `{18: nil}` is IGNORED and the struct
-    // decodes to the default (the encoder never emits it). Positional
-    // arrays are `positional-struct` (lines 342-346).
-    const decoded = read('8112c0', 'ConstraintsDto') as Record<string, unknown>;
-    expect(decoded['required']).toBeNull();
-    expect(decoded['auto_now']).toBe(false);
+  it('ConstraintsDto refuses the unknown member id 18 (deny_unknown_fields, constraints_dto_wire_tests.rs)', () => {
+    // The regenerated struct carries `deny_unknown_fields` (the snapshot
+    // serde facts): `{18: nil}` is the `decode` class. Positional
+    // arrays stay `positional-struct`.
+    rejects('8112c0', 'ConstraintsDto', 'decode');
     rejects('92c3c2', 'ConstraintsDto', 'positional-struct');
   });
 
@@ -98,20 +96,24 @@ describe('round C4j2: the SelectItem controls', () => {
 
   it('CreateIndexOp rejects an unknown fts_tokenizer at decode time (create_index_op_rejects_unknown_tokenizer, oracle lines 269-282)', () => {
     // The `deserialize_fts_tokenizer` value validator (index_ops.rs 147-161):
-    // the exact oracle frame 85 + minimal members + {07: "bogus"} is `decode`.
-    // Serialization has no validator, so the accepted tokenizer forms of the
-    // shared vectors still re-encode byte for byte.
-    rejects('8500a2697801a174029191a16105a46d61696e07a5626f677573', 'CreateIndexOp', 'decode');
+    // the oracle frame 85 + minimal members + {07: "bogus"} is `decode` —
+    // round numeric-fkts20: retyped to the NUMERIC golden skeleton (the
+    // `fields` member is the u64 IdPath `[[1]]`, per `create_index_op_tests.rs`
+    // MINIMAL_NUMERIC), so the validator — not the member grammar — is what
+    // rejects. Serialization has no validator, so the accepted tokenizer forms
+    // of the shared vectors still re-encode byte for byte.
+    rejects('8500a2697801a1740291910105a46d61696e07a5626f677573', 'CreateIndexOp', 'decode');
   });
 
   it('CreateIndexOp custom-validator accept/reject controls hold (index_ops.rs 98-197, hand-derived frames)', () => {
-    // Every frame below reuses the EXACT oracle frame skeleton of
-    // `create_index_op_rejects_unknown_tokenizer` (lines 269-282):
-    // fixmap5 {0:"ix", 1:"t", 2:[["a"]], 5:"main"} =
-    // 85 00 a2 69 78 01 a1 74 02 91 91 a1 61 05 a4 6d 61 69 6e, plus ONE
+    // Every frame below reuses the numeric golden frame skeleton of
+    // `create_index_op_tests.rs` MINIMAL_NUMERIC (round numeric-fkts20: the
+    // `fields` member is the u64 IdPath `[[1]]`, NOT a string path):
+    // fixmap5 {0:"ix", 1:"t", 2:[[1]], 5:"main"} =
+    // 85 00 a2 69 78 01 a1 74 02 91 91 01 05 a4 6d 61 69 6e, plus ONE
     // validator member. All substituted strings are pure ASCII, so the byte
-    // derivation from the oracle frame is exact (no executed project code).
-    const base = '8500a2697801a174029191a16105a46d61696e';
+    // derivation from the numeric golden frame is exact (no executed project code).
+    const base = '8500a2697801a1740291910105a46d61696e';
     // fts_tokenizer (member 7): the closed literals, a positive `ngram`
     // width (Rust `parse::<u8>` admits ONE optional leading `+`, so
     // `ngram+4` is valid too) and a stemmed snowball language are accepted

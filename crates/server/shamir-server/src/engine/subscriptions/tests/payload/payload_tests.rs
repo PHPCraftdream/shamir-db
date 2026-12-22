@@ -1,102 +1,144 @@
-//! Named-wire byte parity for the Records/Keys payload builders: the bytes
-//! produced by `make_event_data` / `make_keys_data` must be identical to
-//! `rmp_serde::to_vec_named` over the same typed value, preserving the
-//! `EventData`/`KeysData` field order and `Option` omission behavior.
+//! Storage-key identity oracles for the subscription payload builders:
+//! snapshot and live records/keys derive their `key` from the source
+//! storage-key bytes, never from a row `_id` field. Raw non-MessagePack
+//! storage keys ride as `DVal::Binary`; MessagePack-encoded scalar keys
+//! decode to their `DVal` scalar.
 
-use bytes::Bytes;
-use serde::Serialize;
+use std::sync::Arc;
+
+use shamir_db::core::interner::Interner;
+use shamir_db::engine::table::InternerReadView;
 use shamir_db::types::value::QueryValue;
-use shamir_query_types::wire::preflight::BodyCodec;
+use shamir_query_types::read::FieldId;
+use shamir_query_types::subscription_wire::{decode_subscription_data, SubscriptionData};
+use shamir_query_types::write::DVal;
+use shamir_tx::changefeed::RecordChange;
 use shamir_tx::ChangeOp;
 
-use crate::subscriptions::payload::{make_event_data, make_keys_data};
+use crate::subscriptions::payload::{
+    make_event_data, make_keys_data, make_snapshot_data, make_snapshot_keys_data,
+};
 
-#[derive(Serialize)]
-struct ExpectedEventData<'a> {
-    table: &'a str,
-    op: &'a str,
-    key: &'a QueryValue,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    value: Option<&'a QueryValue>,
-    commit_version: u64,
+fn interner_with_id_field() -> Arc<InternerReadView> {
+    let interner = Interner::new();
+    interner.touch_ind("_id").expect("intern _id field");
+    Arc::new(InternerReadView::from_interner_for_test(interner))
 }
 
-#[derive(Serialize)]
-struct ExpectedKeysData<'a> {
-    table: &'a str,
-    op: &'a str,
-    key: &'a QueryValue,
-    commit_version: u64,
-}
-
-fn put_change() -> shamir_tx::changefeed::RecordChange {
-    let key = rmp_serde::encode::to_vec("k").unwrap();
-    shamir_tx::changefeed::RecordChange {
+fn change_with_key(key: Vec<u8>) -> RecordChange {
+    RecordChange {
         table: "users".into(),
-        key: Bytes::from(key),
+        key: bytes::Bytes::from(key),
         op: ChangeOp::Put,
         value: None,
     }
 }
 
-#[test]
-fn event_data_named_bytes_match_to_vec_named_with_value() {
-    let change = put_change();
-    let value = QueryValue::Int(42);
-    let built =
-        make_event_data(&change, Some(&value), 7, BodyCodec::Named).expect("named records encode");
-    let key = rmp_serde::from_slice::<QueryValue>(&change.key).unwrap();
-    let expected = ExpectedEventData {
-        table: "users",
-        op: "put",
-        key: &key,
-        value: Some(&value),
-        commit_version: 7,
-    };
-    assert_eq!(built, rmp_serde::to_vec_named(&expected).unwrap());
+fn decoded_records_key(bytes: &[u8]) -> DVal {
+    match decode_subscription_data(bytes).unwrap() {
+        SubscriptionData::Records(record) => record.key,
+        other => panic!("expected Records payload: {other:?}"),
+    }
+}
+
+fn decoded_keys_key(bytes: &[u8]) -> DVal {
+    match decode_subscription_data(bytes).unwrap() {
+        SubscriptionData::Keys(record) => record.key,
+        other => panic!("expected Keys payload: {other:?}"),
+    }
 }
 
 #[test]
-fn event_data_named_bytes_match_to_vec_named_without_value() {
-    let change = put_change();
-    let built = make_event_data(&change, None, 3, BodyCodec::Named).expect("named records encode");
-    let key = rmp_serde::from_slice::<QueryValue>(&change.key).unwrap();
-    let expected = ExpectedEventData {
-        table: "users",
-        op: "put",
-        key: &key,
-        value: None,
-        commit_version: 3,
-    };
-    assert_eq!(built, rmp_serde::to_vec_named(&expected).unwrap());
+fn source_storage_key_raw_bytes_stay_raw_binary_for_records_and_keys() {
+    let table = "users";
+    let key = [0x11u8; 16];
+    let change = change_with_key(key.to_vec());
+
+    let live_records = make_event_data(&change, None, None, 7, 0).expect("live records encode");
+    let live_keys = make_keys_data(table, &ChangeOp::Put, &key, 7, 0).expect("live keys encode");
+    let snapshot_records = make_snapshot_data(table, &key, &QueryValue::Null, None, 0)
+        .expect("snapshot records encode");
+    let snapshot_keys = make_snapshot_keys_data(table, &key, 0).expect("snapshot keys encode");
+
+    let expected = DVal::Binary(key.to_vec());
+    assert_eq!(decoded_records_key(&live_records), expected);
+    assert_eq!(decoded_records_key(&snapshot_records), expected);
+    assert_eq!(decoded_keys_key(&live_keys), expected);
+    assert_eq!(decoded_keys_key(&snapshot_keys), expected);
 }
 
 #[test]
-fn keys_data_named_bytes_match_to_vec_named() {
-    let key = rmp_serde::encode::to_vec("k").unwrap();
-    let built = make_keys_data("users", &ChangeOp::Delete, &key, 9, BodyCodec::Named)
-        .expect("named keys encode");
-    let key_value = rmp_serde::from_slice::<QueryValue>(&key).unwrap();
-    let expected = ExpectedKeysData {
-        table: "users",
-        op: "delete",
-        key: &key_value,
-        commit_version: 9,
-    };
-    assert_eq!(built, rmp_serde::to_vec_named(&expected).unwrap());
+fn snapshot_key_is_storage_key_not_id_field() {
+    let table = "users";
+    let key = [0x11u8; 16];
+    let cell = interner_with_id_field();
+
+    let no_id_value = QueryValue::Map(shamir_db::types::common::new_map());
+    let records_no_id = make_snapshot_data(table, &key, &no_id_value, Some(&cell), 0)
+        .expect("snapshot records encode");
+    let keys_no_id = make_snapshot_keys_data(table, &key, 0).expect("snapshot keys encode");
+    assert_eq!(
+        decoded_records_key(&records_no_id),
+        DVal::Binary(key.to_vec())
+    );
+    assert_eq!(decoded_keys_key(&keys_no_id), DVal::Binary(key.to_vec()));
+
+    let mut row = shamir_db::types::common::new_map();
+    row.insert("_id".to_owned(), QueryValue::Int(7));
+    let int_id_value = QueryValue::Map(row);
+    let records = make_snapshot_data(table, &key, &int_id_value, Some(&cell), 0)
+        .expect("snapshot records encode");
+    let keys = make_snapshot_keys_data(table, &key, 0).expect("snapshot keys encode");
+    assert_eq!(decoded_records_key(&records), DVal::Binary(key.to_vec()));
+    assert_eq!(decoded_keys_key(&keys), DVal::Binary(key.to_vec()));
+
+    let mut expected_value = shamir_collections::TMap::default();
+    expected_value.insert(FieldId::new(1).expect("field id 1"), DVal::Int(7));
+    match decode_subscription_data(&records).unwrap() {
+        SubscriptionData::Records(record) => {
+            assert_eq!(record.key, DVal::Binary(key.to_vec()));
+            assert_eq!(record.value, Some(DVal::Map(expected_value)));
+        }
+        other => panic!("expected Records payload: {other:?}"),
+    }
 }
 
 #[test]
-fn keys_data_named_bytes_match_to_vec_named_for_unparseable_key() {
-    // 0xc1 is the one MessagePack marker that is never used, so it cannot parse.
-    let key = [0xc1];
-    let built = make_keys_data("users", &ChangeOp::Put, &key, 1, BodyCodec::Named)
-        .expect("named keys encode");
-    let expected = ExpectedKeysData {
-        table: "users",
-        op: "put",
-        key: &QueryValue::Str("c1".into()),
-        commit_version: 1,
-    };
-    assert_eq!(built, rmp_serde::to_vec_named(&expected).unwrap());
+fn snapshot_and_live_agree_on_identity_for_same_row() {
+    let table = "users";
+    let ordinal = 5u64;
+    let key = [0x11u8; 16];
+    let value = QueryValue::Map(shamir_db::types::common::new_map());
+    let change = change_with_key(key.to_vec());
+
+    let snapshot_records =
+        make_snapshot_data(table, &key, &value, None, ordinal).expect("snapshot records encode");
+    let snapshot_keys =
+        make_snapshot_keys_data(table, &key, ordinal).expect("snapshot keys encode");
+    let live_records =
+        make_event_data(&change, Some(&value), None, 7, ordinal).expect("live records encode");
+    let live_keys =
+        make_keys_data(table, &ChangeOp::Put, &key, 7, ordinal).expect("live keys encode");
+
+    let binary_key = DVal::Binary(key.to_vec());
+    assert_eq!(decoded_records_key(&snapshot_records), binary_key);
+    assert_eq!(decoded_records_key(&live_records), binary_key);
+    assert_eq!(decoded_keys_key(&snapshot_keys), binary_key);
+    assert_eq!(decoded_keys_key(&live_keys), binary_key);
+
+    let skey = rmp_serde::encode::to_vec("k").unwrap();
+    let str_change = change_with_key(skey.clone());
+    let str_snap_records =
+        make_snapshot_data(table, &skey, &value, None, ordinal).expect("snapshot records encode");
+    let str_snap_keys = make_snapshot_keys_data(table, &skey, ordinal).expect("snapshot keys");
+    let str_live_records =
+        make_event_data(&str_change, Some(&value), None, 7, ordinal).expect("live records encode");
+    let str_live_keys =
+        make_keys_data(table, &ChangeOp::Put, &skey, 7, ordinal).expect("live keys encode");
+
+    let expected_string = DVal::String("k".into());
+    assert_eq!(decoded_records_key(&str_snap_records), expected_string);
+    assert_eq!(decoded_records_key(&str_live_records), expected_string);
+    assert_eq!(decoded_keys_key(&str_snap_keys), expected_string);
+    assert_eq!(decoded_keys_key(&str_live_keys), expected_string);
 }

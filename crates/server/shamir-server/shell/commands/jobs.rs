@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use shamir_client::{ExportCancelReceipt, ExportFailure, ExportPhase, ExportStatusReceipt};
 use shamir_query_builder::batch::Batch;
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::receipts::{BackupReceiptDto, BackupSchedule, TypedReplyDto};
+use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_types::types::value::QueryValue;
 
 use crate::shell::connect::SessionClient;
@@ -73,7 +74,7 @@ impl JobsCommand {
         match self {
             Self::ScheduleShow => {
                 let mut batch = Batch::new();
-                batch.insert("result", shamir_query_builder::ddl::backup_status());
+                let handle = batch.insert("result", shamir_query_builder::ddl::backup_status());
                 let request = batch.try_build().map_err(|_| ShellError::Usage)?;
                 let db = routing_db.ok_or(ShellError::Usage)?;
                 let mut response = client
@@ -82,16 +83,29 @@ impl JobsCommand {
                     .map_err(crate::shell::connect::request_error)?;
                 let result = response
                     .results
-                    .get_mut("result")
+                    .get_mut(&OpSlot(handle.slot()))
                     .ok_or(ShellError::Server)?;
                 if result.skipped {
                     return Err(ShellError::Server);
                 }
-                let [QueryRecord::Direct(QueryValue::Map(fields))] = result.records.as_slice()
-                else {
-                    return Err(ShellError::Server);
-                };
-                project_schedule(fields.get("schedule"))
+                match result.records.as_slice() {
+                    [QueryRecord::Direct(QueryValue::Map(fields))] => {
+                        project_schedule(fields.get("schedule"))
+                    }
+                    [QueryRecord::TypedReply(reply)] => {
+                        let TypedReplyDto::BackupReceipt(BackupReceiptDto::Status(status)) =
+                            reply.as_ref()
+                        else {
+                            return Err(ShellError::Server);
+                        };
+                        let schedule = match &status.schedule {
+                            Some(Some(schedule)) => Some(schedule_query_value(schedule)?),
+                            _ => None,
+                        };
+                        project_schedule(schedule.as_ref())
+                    }
+                    _ => Err(ShellError::Server),
+                }
             }
             Self::ExportStart {
                 database,
@@ -162,6 +176,63 @@ impl JobsCommand {
             }
         }
     }
+}
+
+fn schedule_query_value(schedule: &BackupSchedule) -> Result<QueryValue, ShellError> {
+    let u64_int = |value: u64| -> Result<QueryValue, ShellError> {
+        i64::try_from(value)
+            .map(QueryValue::Int)
+            .map_err(|_| ShellError::Server)
+    };
+    let mut fields = shamir_collections::new_map();
+    fields.insert("enabled".to_string(), QueryValue::Bool(schedule.enabled));
+    fields.insert(
+        "interval_seconds".to_string(),
+        u64_int(schedule.interval_seconds)?,
+    );
+    if let Some(Some(window)) = &schedule.window {
+        fields.insert("window".to_string(), QueryValue::Str(window.clone()));
+    }
+    fields.insert("keep_last".to_string(), u64_int(schedule.keep_last)?);
+    fields.insert(
+        "run_on_start".to_string(),
+        QueryValue::Bool(schedule.run_on_start),
+    );
+    if let Some(Some(next)) = &schedule.next_run_unix_ns {
+        fields.insert(
+            "next_run_unix_ns".to_string(),
+            QueryValue::Str(next.clone()),
+        );
+    }
+    if let Some(Some(run)) = &schedule.last_run {
+        let mut item = shamir_collections::new_map();
+        item.insert(
+            "started_at_unix_ns".to_string(),
+            QueryValue::Str(run.started_at_unix_ns.clone()),
+        );
+        item.insert("result".to_string(), QueryValue::Str(run.result.clone()));
+        item.insert("stage".to_string(), QueryValue::Str(run.stage.clone()));
+        if let Some(Some(reason)) = &run.reason {
+            item.insert("reason".to_string(), QueryValue::Str(reason.clone()));
+        }
+        fields.insert("last_run".to_string(), QueryValue::Map(item));
+    }
+    let runs = &schedule.runs;
+    let mut run_fields = shamir_collections::new_map();
+    for (key, value) in [
+        ("scheduled_started", runs.scheduled_started),
+        ("scheduled_skipped_busy", runs.scheduled_skipped_busy),
+        ("scheduled_skipped_window", runs.scheduled_skipped_window),
+        ("scheduled_failed", runs.scheduled_failed),
+        ("scheduled_completed", runs.scheduled_completed),
+        ("failure_streak", runs.failure_streak),
+        ("retention_deleted", runs.retention_deleted),
+        ("retention_failed", runs.retention_failed),
+    ] {
+        run_fields.insert(key.to_string(), u64_int(value)?);
+    }
+    fields.insert("runs".to_string(), QueryValue::Map(run_fields));
+    Ok(QueryValue::Map(fields))
 }
 
 fn project_schedule(schedule: Option<&QueryValue>) -> Result<Value, ShellError> {

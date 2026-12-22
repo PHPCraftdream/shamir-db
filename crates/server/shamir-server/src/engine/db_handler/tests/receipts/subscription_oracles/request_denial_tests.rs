@@ -21,6 +21,7 @@ use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 
 use crate::db_handler::handler::ShamirDbHandler;
+use crate::db_handler::tests::handlers::scope_helpers::repo_scope_and_dict;
 use crate::subscriptions::SubscriptionRegistry;
 
 fn admin_session(seed: u8) -> Session {
@@ -73,7 +74,9 @@ async fn whole_request_denial(denied_first: bool) {
     let session = admin_session(21);
     let (db, registry, sink, conn) = denial_fixture().await;
     let handler = ShamirDbHandler::new(db.clone());
+    let (_dict, scope) = repo_scope_and_dict(&db, "test_db", "main", &[]).await;
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     if denied_first {
         batch.subscribe("z_missing", Subscribe::table("missing").build());
         batch.subscribe("a_users", Subscribe::table("users").build());
@@ -95,8 +98,7 @@ async fn whole_request_denial(denied_first: bool) {
     assert!(
         matches!(
             &response,
-            DbResponse::Error { code, message }
-                if code == "unknown_table" && message == "table is unavailable"
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnknownTable
         ),
         "the whole request is denied by the fixed refusal, in either alias order"
     );

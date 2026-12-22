@@ -150,30 +150,34 @@ export const C4_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       materialized: true,
       visibility: null,
     } },
-  // transaction-info-populated (40 bytes): 88 = fixmap(8), 00 07, 01 a7
-  // "aborted" (9), 02 a5 "why-2" (7), 03 a6 "code-3" (8), 04 a5 "err-4" (7),
-  // 05 05, 06 06, 07 c2. Recount #1: 1 + 2 + 9 + 7 + 8 + 7 + 2 + 2 + 2 = 40.
-  // Recount #2: 80 hex digits, even.
+  // transaction-info-populated (21 bytes): 88 = fixmap(8), 00 07 (tx_id 7),
+  // 01 01 (status aborted = bare id 1), 02 81 00 0a (reason = the flat
+  // WireFault map {0: 10}), 03 06 (abort_code 6), 04 81 00 06 (error =
+  // WireFault {0: 6}), 05 05, 06 06, 07 c2. Recount #1 (byte enumeration):
+  // 88 00 07 01 01 02 81 00 0a 03 06 04 81 00 06 05 05 06 06 07 c2 = 21
+  // bytes; recount #2 (groups): 1 + 2 + 2 + 4 + 2 + 4 + 2 + 2 + 2 = 21
+  // bytes, 42 hex digits, even.
   { name: 'transaction-info-populated', type: 'TransactionInfo', expected: {
       tx_id: 7n,
       status: 'aborted',
-      reason: 'why-2',
-      abort_code: 'code-3',
-      error: 'err-4',
+      reason: { code: 10 },
+      abort_code: 6n,
+      error: { code: 6 },
       snapshot_version: 5n,
       commit_version: 6n,
       materialized: false,
       visibility: null,
     } },
-  // transaction-info-indeterminate (45 bytes): 86 = fixmap(6), 00 08, 01 ad
-  // "indeterminate" (15), 04 b3 "wal_outcome_unknown" (21), 05 09, 06 0a,
-  // 07 c2; 1 + 2 + 15 + 21 + 2 + 2 + 2 = 45 bytes, 90 hex digits.
+  // transaction-info-indeterminate (15 bytes): 86 = fixmap(6), 00 08 (tx_id),
+  // 01 02 (status indeterminate = bare id 2), 04 81 00 0a (error = WireFault
+  // {0: 10}), 05 09, 06 0a, 07 c2. Recount #2: 86 00 08 01 02 04 81 00 0a
+  // 05 09 06 0a 07 c2 = 15 bytes, 30 hex digits, even.
   { name: 'transaction-info-indeterminate', type: 'TransactionInfo', expected: {
       tx_id: 8n,
       status: 'indeterminate',
       reason: null,
       abort_code: null,
-      error: 'wal_outcome_unknown',
+      error: { code: 10 },
       snapshot_version: 9n,
       commit_version: 10n,
       materialized: false,

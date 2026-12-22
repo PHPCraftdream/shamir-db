@@ -177,6 +177,8 @@ fn make_ctx_with_session_and_idle_timeout(
         idle_timeout,
         max_in_flight,
         meta,
+        None,
+        0,
         ConnTasks::new(tokio_util::sync::CancellationToken::new()),
     );
 

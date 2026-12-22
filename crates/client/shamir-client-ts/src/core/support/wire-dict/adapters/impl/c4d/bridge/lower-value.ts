@@ -7,7 +7,9 @@
  * (`adapters/impl/c4j/query-value.ts`): scalars untouched, arrays element-
  * wise, a MAP as `{entries:[{key,value},…]}` in insertion order (the Rust
  * `TMap` is an IndexMap, so wire order is preserved), a `bigint` above
- * `i64::MAX` as its exact decimal string (Rust `Value::Big`).
+ * `i64::MAX` as its exact decimal string (Rust `Value::Big`) in a
+ * `QueryValue` slot, while a `DVal` slot keeps that `bigint` unsigned
+ * (Rust `DVal::Uint`).
  *
  * Nothing in a DATA position is interpreted by key: a user field named
  * `entries`, `variant`, `op`, `f64` or `"0"` stays a user field, because the
@@ -32,6 +34,8 @@ import { WireWriter } from '../../../../primitives/writer.js';
 import { OperandExt } from '../../c4j/query-value.js';
 import { sliceCodec } from '../../../slice-codec.js';
 import { isPlainRecord, type BridgeContext, type LowerFn, type TypeLowerer } from './lower-schema.js';
+import { DictionaryFieldError } from '../../../../../dictionary/dictionary-cache.js';
+import { activeDictionary, resolveFieldNames } from '../field-path.js';
 
 const I64_MAX = 0x7fff_ffff_ffff_ffffn;
 const I64_MIN = -0x8000_0000_0000_0000n;
@@ -110,31 +114,68 @@ function lowerOperandMap(
   ctx: BridgeContext,
   lower: LowerFn,
   label: string,
+  dval: boolean,
 ): unknown {
   const keys = Object.keys(raw);
   const reserved = keys.filter((key) => RESERVED_KEYS.includes(key));
   const executable = keys.filter((key) => EXECUTABLE_KEYS.includes(key));
   const isOperand = reserved.length > 0 && !(keys.includes('$ref') && executable.length === 0);
-  if (!isOperand) return lowerEntries(raw, ctx, lower);
+  if (!isOperand) return lowerWriteSlotEntries(raw, ctx, lower, dval);
   if (executable.length !== 1) {
     shapeError(`a reserved operand map must carry exactly one of ${EXECUTABLE_KEYS.join(', ')} (got ${executable.length})`);
   }
-  const operand = lower('FilterValue', raw, {});
+  const operand = lower('FilterValue', raw, ctx);
   validWriteOperand(operand, false, label);
   return new OperandExt(encodeOperand(operand as Record<string, unknown>));
 }
 
 /** Lower one map into the adapter's ordered `{entries}` form. */
-function lowerEntries(raw: Record<string, unknown>, ctx: BridgeContext, lower: LowerFn): unknown {
+function lowerEntries(raw: Record<string, unknown>, ctx: BridgeContext, lower: LowerFn, dval: boolean): unknown {
   const entries: { key: string; value: unknown }[] = [];
   for (const [key, value] of Object.entries(raw)) {
-    entries.push({ key, value: value === undefined ? null : lowerQueryValue(value, ctx, lower) });
+    entries.push({ key, value: value === undefined ? null : lowerQueryValue(value, ctx, lower, dval) });
+  }
+  return { entries };
+}
+
+/**
+ * One DATA map inside a write slot (`UpdateOp.set`, `SetOp.key`/`value`):
+ * the Rust write-slot `DVal` serializes map keys as the canonical `K(F)`
+ * field-key BINs (`ops/write/operand.rs` `serialize_write_dval` +
+ * `field_key`), so the spellings lower through the delivered dictionary
+ * exactly like the INSERT row lane (FK1-D SS4) — a missing spelling fails
+ * closed with a `DictionaryFieldError` naming it, before any byte is
+ * written. Without an active dictionary scope (the harness `numericRequestForm`
+ * lowering, which carries no context) the string-keyed data form is kept
+ * and the ENCODER refuses it at the write slot (`writeWriteDVal`) —
+ * nothing is sent, the same fail-closed boundary the filter lane pins.
+ */
+function lowerWriteSlotEntries(
+  raw: Record<string, unknown>,
+  ctx: BridgeContext,
+  lower: LowerFn,
+  dval: boolean,
+): unknown {
+  const dictionary = activeDictionary(ctx);
+  if (dictionary === undefined) {
+    if (ctx.dictionary !== undefined || (ctx.dictionaries !== undefined && ctx.dictionaries.size > 0)) {
+      throw new DictionaryFieldError(Object.keys(raw)[0] ?? '');
+    }
+    return lowerEntries(raw, ctx, lower, dval);
+  }
+  const names = Object.keys(raw);
+  const ids = resolveFieldNames(dictionary, names);
+  const entries: { key: bigint; value: unknown }[] = [];
+  for (let index = 0; index < names.length; index += 1) {
+    const key = names[index] as string;
+    const value = raw[key];
+    entries.push({ key: ids[index] as bigint, value: value === undefined ? null : lowerQueryValue(value, ctx, lower, dval) });
   }
   return { entries };
 }
 
 /** Lower one value in a DATA position. */
-function lowerQueryValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unknown {
+function lowerQueryValue(raw: unknown, ctx: BridgeContext, lower: LowerFn, dval: boolean): unknown {
   if (raw === null || raw === undefined) return null;
   if (typeof raw === 'boolean' || typeof raw === 'string') return raw;
   if (typeof raw === 'number') {
@@ -145,21 +186,22 @@ function lowerQueryValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unkn
     return raw;
   }
   if (typeof raw === 'bigint') {
-    if (raw > I64_MAX) return raw.toString();
     if (raw < I64_MIN) shapeError('a bigint below i64::MIN has no integer wire form (Rust Value::Big is unsigned)');
-    return raw;
+    if (dval) return raw;
+    return raw > I64_MAX ? raw.toString() : raw;
   }
   if (raw instanceof Uint8Array) return raw;
-  if (Array.isArray(raw)) return raw.map((item) => lowerQueryValue(item, ctx, lower));
+  if (Array.isArray(raw)) return raw.map((item) => lowerQueryValue(item, ctx, lower, dval));
   if (isPlainRecord(raw)) {
     return ctx.operandSlot === true
-      ? lowerOperandMap(raw, ctx, lower, 'write operand')
-      : lowerEntries(raw, ctx, lower);
+      ? lowerOperandMap(raw, ctx, lower, 'write operand', dval)
+      : lowerEntries(raw, ctx, lower, dval);
   }
   return shapeError(`a ${typeof raw} value has no QueryValue form`);
 }
 
 /** The one handler row this module owns. */
 export const VALUE_HANDLERS: Readonly<Record<string, TypeLowerer>> = Object.freeze({
-  QueryValue: (value, ctx, lower) => lowerQueryValue(value, ctx, lower),
+  QueryValue: (value, ctx, lower) => lowerQueryValue(value, ctx, lower, false),
+  DVal: (value, ctx, lower) => lowerQueryValue(value, ctx, lower, true),
 });

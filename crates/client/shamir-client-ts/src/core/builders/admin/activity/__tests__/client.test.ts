@@ -87,8 +87,9 @@ describe('ShamirClient.listActivity', () => {
         expect(sent.query_version).toBe(CURRENT_QUERY_LANG_VERSION);
         expect(sent.db).toBe(db);
         const batch = sent.batch as { queries: Record<string, { op: Record<string, unknown> }> };
-        expect(Object.keys(batch.queries)).toEqual(['list_activity']);
-        expect(batch.queries['list_activity']?.op).toStrictEqual({
+        // BatchRequest.queries is keyed by zero-based op slot, not alias.
+        expect(Object.keys(batch.queries)).toEqual(['0']);
+        expect(batch.queries['0']?.op).toStrictEqual({
           variant: 'list_activity', scope: request.scope, kind: request.kind,
           limit: request.limit, continuation: request.continuation,
         });
@@ -98,11 +99,13 @@ describe('ShamirClient.listActivity', () => {
   });
 
   it.each([
-    { code: 'permission_denied', detail: 'Listing all activity requires permission' },
-    { code: 'invalid_request', detail: 'Unknown operation type' },
-    { code: 'token_request_denied', detail: 'Listing activity requires a SCRAM session' },
-  ])('preserves the server error $code and its detail', async ({ code, detail }) => {
-    const pending = roundTrip({ kind: 'error', code, message: detail });
+    // Numeric WireFault codes (FK1 §15): a permission refusal is
+    // access_denied, an unknown operation is invalid_request — both
+    // message-less on the wire; the detail prose renders locally.
+    { code: 'access_denied', detail: 'Access denied' },
+    { code: 'invalid_request', detail: 'Invalid request' },
+  ])('preserves the server error $code with locally rendered detail', async ({ code, detail }) => {
+    const pending = roundTrip({ kind: 'error', code });
     await expect(pending).rejects.toBeInstanceOf(ShamirDbError);
     await expect(pending).rejects.toMatchObject({ code, detail });
   });
@@ -123,8 +126,8 @@ describe('ShamirClient.listActivity', () => {
     {
       name: 'as_of_visibility_timeout',
       response: {
-        kind: 'as_of_visibility_timeout', code: 'as_of_visibility_timeout',
-        message: 'Visibility wait timed out', requested: 12n, visible_through: 9n, blocking_version: 10n,
+        kind: 'as_of_visibility_timeout', fault: { code: 'as_of_visibility_timeout' },
+        requested: 12n, visible_through: 9n, blocking_version: 10n,
       },
       code: 'unexpected_response',
     },

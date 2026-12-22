@@ -36,6 +36,16 @@ flags = ["ts"]
 reason = "the TypeScript numeric-dial test pins its BatchOp discriminator table against the Rust op_kind list; an op_kind-only change must run ts-unit"
 
 [[edge]]
+paths = [
+  "crates/query/shamir-query-types/src/wire/scalars/wire_fault.rs",
+  "crates/client/shamir-client-node/js/wrapper.js",
+]
+crates = []
+propagate = "tests"
+flags = ["ts"]
+reason = "the TypeScript fault-code test pins the shared WireFaultCode table against the Rust enum source and the Node wrapper's table; a change to either file must run ts-unit"
+
+[[edge]]
 paths = ["crates/query/shamir-query-builder/tests/fixtures/wire_ops_matrix.json"]
 crates = []
 propagate = "tests"
@@ -160,11 +170,11 @@ flags = ["ts"]
 reason = "engine reply projections (typed receipt ids 0-8, admin_result wrappers, nested batch results, per-op result maps) are what the TypeScript typed readers project; a projection-only change keeps the Rust selection unchanged but must run ts-unit"
 
 [[edge]]
-paths = ["crates/net/shamir-connect/src/common/messages/**", "crates/server/shamir-server-security/src/security/perimeter/http_login/**", "crates/server/shamir-server-security/src/security/perimeter/http_ws/**"]
+paths = ["crates/net/shamir-connect/src/common/messages/**"]
 crates = []
 propagate = "tests"
 flags = ["ts"]
-reason = "session envelope, token-WS binding and HTTP login producers are decoded by the TypeScript session/login codecs; those producer crates are not shamir-query-types, so the ts flag never came from the crate closure"
+reason = "session envelope producers are decoded by the TypeScript session codecs; that producer crate is not shamir-query-types, so the ts flag never came from the crate closure"
 
 [[edge]]
 paths = ["crates/query/shamir-query-types/src/ops/subscription_wire/**", "crates/server/shamir-server/src/engine/subscriptions/**", "crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs"]
@@ -174,7 +184,7 @@ flags = ["ts"]
 reason = "subscription grant/data/push bytes are read by the TypeScript grant and push readers, which live in a different language and never appear in the Cargo closure of the producing server crate"
 
 [[edge]]
-paths = ["crates/devtools/shamir-e2e/examples/reference_fixture.rs", "scripts/runners/make_reference_datadir.py", "crates/server/shamir-server/tests/misc/fixtures/reference_epoch_1/**"]
+paths = ["crates/devtools/shamir-e2e/examples/reference_fixture.rs", "crates/devtools/shamir-e2e/examples/reference_fixture_install.rs", "scripts/runners/make_reference_datadir.py", "crates/server/shamir-server/tests/misc/fixtures/reference_epoch_1/**"]
 crates = ["shamir-server"]
 propagate = "tests"
 reason = "the reference data-directory fixture helper and its Python generator produce and re-read the committed fixture that shamir-server's fresh-vs-committed integration test compares; the generator sits under scripts/, which the selector otherwise classifies as no-test, and examples/ only selects a check"

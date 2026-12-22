@@ -2,22 +2,24 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
-use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
+use shamir_client::builder::dict::FieldResolver;
 use shamir_client::builder::doc;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::Query;
 use shamir_client::{
     BatchRequest, BatchResponse, BrowserResumeOptions, BrowserWsOptions, Client, ConnectOptions,
-    ResumeOptions, TokenTrust,
+    ResumeOptions, WssTrust,
 };
+use shamir_query_types::read::OpSlot;
 
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, SecurityConfig,
@@ -47,10 +49,9 @@ pub struct Matrix {
 }
 
 impl Matrix {
-    /// Trust anchor for the server's self-signed certificate (the fixture
-    /// reads it from disk after boot, as the token fixture does).
-    pub fn browser_trust(&self) -> TokenTrust {
-        TokenTrust::pem(&self.cert_pem).expect("trust generated cert")
+    /// Trust anchor for the server's self-signed certificate.
+    pub fn browser_trust(&self) -> WssTrust {
+        WssTrust::pem(&self.cert_pem).expect("trust generated cert")
     }
 
     pub async fn shutdown(self) {
@@ -75,7 +76,6 @@ fn listener(kind: ListenerKind, profile: ProfileKind, path: Option<String>) -> L
         path,
         kdf_override: None,
         browser_origin_allowlist: vec![],
-        http: Default::default(),
     }
 }
 
@@ -109,7 +109,6 @@ fn ipc_listener(path: String) -> ListenerConfig {
         path: None,
         kdf_override: None,
         browser_origin_allowlist: vec![],
-        http: Default::default(),
     }
 }
 
@@ -121,14 +120,12 @@ fn browser_listener(path: String) -> ListenerConfig {
         path: Some(path),
         kdf_override: None,
         browser_origin_allowlist: vec![BROWSER_ORIGIN.to_string()],
-        http: Default::default(),
     }
 }
 
 fn make_config(temp: &TempDir) -> Config {
     let data_dir: PathBuf = temp.path().to_path_buf();
     Config {
-        tokens: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),
@@ -267,43 +264,53 @@ pub fn browser_resume_options(matrix: &Matrix, client: &Client) -> BrowserResume
 /// the existing fixture DDL safely.
 pub async fn create_db_and_items(client: &Client, db: &str) {
     let mut mk_db = Batch::new();
-    mk_db.id("mk-db");
+    mk_db.id(1);
     mk_db.create_db("mk", ddl::create_db(db));
     let resp = client
         .execute("default", mk_db.build())
         .await
         .expect("create db");
-    assert!(resp.results.contains_key("mk"));
+    assert!(resp.results.contains_key(&OpSlot(0)));
 
     let mut mk_table = Batch::new();
-    mk_table.id("mk-table");
+    mk_table.id(2);
     mk_table.create_repo("mr", ddl::create_repo("main"));
     mk_table.create_table("tb", ddl::create_table("items").repo("main"));
     let resp = client
         .execute(db, mk_table.build())
         .await
         .expect("create table");
-    assert!(resp.results.contains_key("mr"));
-    assert!(resp.results.contains_key("tb"));
+    assert!(resp.results.contains_key(&OpSlot(0)));
+    assert!(resp.results.contains_key(&OpSlot(1)));
 }
 
 pub async fn exercise(client: &Client, db: &str) {
     client.ping().await.expect("ping");
     create_db_and_items(client, db).await;
 
+    // Register the write spellings against the repo's dictionary (dump +
+    // touch missing, fenced on the dumped Inc) BEFORE building any op:
+    // the builder refuses names that are not pinned in a registered scope.
+    let dict = repo_field_dict(client, db, "main", &["sku", "qty"]).await;
     let mut batch = Batch::new();
-    batch.id("rw");
+    batch.id(3);
     batch
         .try_upsert(
             "ins",
             upsert("items")
-                .key(mpack!({"sku": "X1"}))
+                .scoped(dict.clone())
+                .key(doc! { "sku" => "X1" })
                 .value(doc! { "sku" => "X1", "qty" => 42 }),
         )
         .unwrap();
-    batch.query("rd", Query::from("items"));
-    let resp = client.execute(db, batch.build()).await.expect("rw");
-    let rd = resp.results.get("rd").expect("rd alias");
+    batch
+        .try_query("rd", Query::from("items").with_scope(dict.clone()))
+        .expect("query build");
+    let resp = client
+        .execute_with_touch(db, batch.build())
+        .await
+        .expect("rw");
+    let rd = resp.results.get(&OpSlot(1)).expect("rd result");
     assert_eq!(rd.records.len(), 1);
     assert_eq!(rd.records[0].get_value_str("sku"), Some("X1"));
     assert_eq!(rd.records[0].get_value_i64("qty"), Some(42));
@@ -312,8 +319,7 @@ pub async fn exercise(client: &Client, db: &str) {
 // --- Numeric-body-codec legs (wire-dict-5): shared derived literals --------
 //
 // Every literal below is recounted byte by byte, twice, and the recount
-// method is stated. These live here (not in `numeric/`) because the token
-// descendant legs under `token/http/` and `token/ws/` need the same bytes.
+// method is stated.
 
 /// Numeric `Ping`: a unit-variant request body is the bare unsigned
 /// variant id. `Ping` owns id 0, so the body is the single positive
@@ -375,69 +381,28 @@ pub fn named_error_invalid_request() -> Vec<u8> {
     out
 }
 
-/// Token-WebSocket outer error envelope: the server encodes
-/// `{ "rid": <fixint>, "error": "invalid_request" }` with
-/// `rmp_serde` named encoding and the WS writer strips the four-byte
-/// length prefix (`token_ws/framer.rs` `write_frame_prereserved`),
-/// so the bytes ON THE WIRE are the unprefixed envelope: fixmap2
-/// (0x82), "rid"(0xa3 72 69 64) + fixint rid, "error"(0xa5 65 72 72
-/// 6f 72) + fixstr15(0xaf) + 15 bytes. `rid`/`res` are 3-character
-/// keys → marker 0xa3; `error` is 5 → 0xa5; `invalid_request` is 15
-/// → 0xaf.
-///
-/// Recount (1): 1 + 4 + 1 + 6 + 1 + 15 = 28 bytes. Recount (2): map
-/// header 1, key `rid` 4 (0xa3 + 3), rid byte 1, key `error` 6 (0xa5
-/// + 5), fixstr marker 1, payload 15 → 28. Only fixint request ids
-///   (< 128) are used by these legs.
-pub fn token_ws_error_body(request_id: u8, code: &str) -> Vec<u8> {
-    assert_eq!(code, "invalid_request", "legs assert only this code");
-    let mut out = Vec::with_capacity(28);
-    out.extend_from_slice(&[
-        0x82, 0xa3, b'r', b'i', b'd', request_id, 0xa5, b'e', b'r', b'r', b'o', b'r', 0xaf,
-    ]);
-    out.extend_from_slice(b"invalid_request");
-    assert_eq!(out.len(), 28, "token ws error body recount");
-    out
-}
-
 /// The ONE batch both codec twins run on every transport: upsert a fixed
 /// key, then read the table back. Idempotent, so the named run and the
 /// numeric run must produce identical rows — a no-op numeric write is
 /// caught because the row it must overwrite carries a different marker.
-pub fn roundtrip_batch() -> BatchRequest {
+pub async fn roundtrip_batch(client: &Client, db: &str) -> BatchRequest {
+    // Register the write spellings against the repo's dictionary (dump +
+    // touch missing, fenced on the dumped Inc) BEFORE building the op.
+    let dict = repo_field_dict(client, db, "main", &["k", "marker", "n"]).await;
     let mut batch = Batch::new();
-    batch.id("num-e2e");
+    batch.id(4);
     batch
         .try_upsert(
             "up",
             upsert("items")
+                .scoped(dict.clone())
                 .key(doc! { "k" => "e2e" })
                 .value(doc! { "k" => "e2e", "marker" => "numeric-roundtrip", "n" => 7 }),
         )
         .expect("upsert op builds");
-    batch.query("rd", Query::from("items"));
-    batch.build()
-}
-
-/// The seed batch for the numeric legs: the SAME fixed key as
-/// [`roundtrip_batch`] — the upsert lookup key (`k == "e2e"`) and the
-/// seeded value's `k` field are identical, so the seed lands on the
-/// record the round-trip batch later upserts (see the engine's MERGE
-/// branch in `shamir-engine-table` `write/set/execute.rs`, which finds
-/// the existing record BY the key and patches it) — but a DIFFERENT
-/// marker and `n`, so a numeric write that never reached the engine
-/// leaves the seed row visible and the full-row comparison fails.
-pub fn seed_numeric_key_batch() -> BatchRequest {
-    let mut batch = Batch::new();
-    batch.id("num-seed");
     batch
-        .try_upsert(
-            "up",
-            upsert("items")
-                .key(doc! { "k" => "e2e" })
-                .value(doc! { "k" => "e2e", "marker" => "numeric-seed", "n" => 0 }),
-        )
-        .expect("seed op builds");
+        .try_query("rd", Query::from("items").with_scope(dict))
+        .expect("query build");
     batch.build()
 }
 
@@ -455,7 +420,7 @@ pub fn seed_numeric_key_batch() -> BatchRequest {
 /// returned row is exactly the three written fields `k`/`marker`/`n` —
 /// nothing more, nothing less.
 pub fn full_row(resp: &BatchResponse) -> QueryValue {
-    let rd = resp.results.get("rd").expect("rd alias");
+    let rd = resp.results.get(&OpSlot(1)).expect("rd result");
     assert_eq!(rd.records.len(), 1, "fixed-key upsert leaves one row");
     let value = rd.records[0].as_value();
     let QueryValue::Map(map) = &*value else {
@@ -490,4 +455,43 @@ pub fn expected_full_row() -> QueryValue {
     );
     m.insert("n".to_string(), QueryValue::Int(7));
     map
+}
+
+/// Local field dictionary for a repo's published fields, resolved through
+/// the client's interner cache (numeric field-ID wire §B). Names absent
+/// from the dumped dictionary are minted first through the client's op-61
+/// touch (an explicit control batch), exactly the way a real caller
+/// registers novel spellings before building any op (field-id-wire §B.2
+/// and §B.4: the builder lowers only against pinned, registered names).
+pub async fn repo_field_dict(
+    client: &Client,
+    db: &str,
+    repo: &str,
+    names: &[&str],
+) -> Rc<dyn FieldResolver> {
+    client
+        .dump_repo(db, repo)
+        .await
+        .expect("interner dump must succeed");
+    let missing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| client.resolve_field(db, repo, name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        client
+            .touch_fields(db, repo, &missing)
+            .await
+            .expect("interner touch must register the novel names");
+    }
+    for name in names {
+        assert!(
+            client.resolve_field(db, repo, name).is_some(),
+            "field {name:?} missing from the {db}.{repo} dictionary"
+        );
+    }
+    let scope = client
+        .repo_scope(db, repo)
+        .expect("dump must deliver the dictionary scope and incarnation");
+    Rc::new(scope)
 }

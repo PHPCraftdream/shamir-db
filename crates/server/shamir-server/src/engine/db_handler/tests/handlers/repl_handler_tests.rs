@@ -25,13 +25,62 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
+use std::rc::Rc;
+
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
+use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER};
+use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
 use shamir_server_security::observability::StreamState;
 
 use crate::db_handler::handler::ShamirDbHandler;
 use crate::db_handler::handlers::repl_handler::FAIL_PULL_HEAD_READ;
+
+/// Resolver + wire scope fence for one repo of `db`, built the public way
+/// (see `cursor/get_record_tests.rs::repo_scope_named`): touch the fields
+/// in the repo interner and mint the write-admission dictionary
+/// incarnation.
+async fn repo_scope_named(
+    shamir: &ShamirDb,
+    db: &str,
+    repo: &str,
+    fields: &[&str],
+) -> (Rc<dyn FieldResolver>, ScopeTable) {
+    let db_handle = shamir.get_db(db).expect("db exists");
+    let instance = db_handle
+        .get_repo(repo)
+        .unwrap_or_else(|| panic!("repo {repo} exists"));
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    (
+        Rc::new(dict),
+        ScopeTable {
+            repo: repo.to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
+}
 
 // ---------------------------------------------------------------------------
 // Session fixtures
@@ -123,27 +172,35 @@ async fn build_handler() -> ShamirDbHandler {
 /// `changefeed_e2e.rs`. The journal writer is asynchronous, so we poll
 /// until all `n` events are durable before returning.
 async fn write_rows(handler: &ShamirDbHandler, n: usize) {
-    use shamir_query_builder::write::insert;
     let db = handler.db();
     let owner = Actor::User(principal64([0xAB; 16]));
+    let (resolver, scope) = repo_scope_named(db, "app", "main", &["id", "v"]).await;
     for i in 0..n {
         let key_str = format!("k{i}");
         let mut batch = Batch::named("ins");
-        batch.id("ins");
+        batch.id(1);
+        batch.scopes([scope.clone()]);
         batch.transactional();
         batch.insert(
             "i",
-            insert("items").rows([doc! {
-                "id" => key_str,
-                "v" => i as i64,
-            }]),
+            insert("items")
+                .rows([doc! {
+                    "id" => key_str,
+                    "v" => i as i64,
+                }])
+                .build(resolver.as_ref())
+                .expect("insert builds"),
         );
         let resp = db
             .execute_as(owner.clone(), "app", &batch.build())
             .await
             .expect("fixture write should succeed");
+        let result = resp
+            .results
+            .get(&OpSlot(0))
+            .unwrap_or_else(|| panic!("write failed: {resp:?}"));
         assert!(
-            !resp.results.contains_key("__error"),
+            !result.skipped && result.value.is_none() && result.records.len() == 1,
             "write failed: {resp:?}",
         );
     }
@@ -191,14 +248,14 @@ async fn deny_without_replicator_role() {
     match resp {
         ReplResponse::Error {
             leader_epoch,
-            code,
-            message,
+            fault_code,
+            ..
         } => {
             assert_eq!(leader_epoch, 1, "default epoch is 1");
-            assert_eq!(code, "bad_role", "wrong code; message: {message}");
-            assert!(
-                message.contains("replicator"),
-                "message should mention the role: {message}",
+            assert_eq!(
+                fault_code,
+                shamir_query_types::wire::WireFaultCode::AccessDenied,
+                "wrong code"
             );
         }
         other => panic!("expected Error(bad_role), got: {other:?}"),
@@ -283,10 +340,9 @@ async fn pull_returns_events_after_writes() {
         other => panic!("expected Pull, got: {other:?}"),
     };
 
-    // Decode the msgpack-encoded events.
-    let decoded: Vec<shamir_db::engine::ChangelogEvent> =
-        rmp_serde::from_slice(&events).expect("events should decode");
-    assert!(!decoded.is_empty(), "pull should return at least one event",);
+    // Decode the numeric Pull event interior.
+    let decoded: Vec<WireReplicatedEvent> = wire_decode(&events).expect("events should decode");
+    assert!(!decoded.is_empty(), "pull should return at least one event");
     assert_eq!(decoded[0].repo, "main");
     assert!(
         current_version > 0,
@@ -320,7 +376,10 @@ async fn pull_returns_read_error_when_head_read_fails() {
         .await;
     assert!(matches!(
         response,
-        ReplResponse::Error { code, .. } if code == "replication_read_error"
+        ReplResponse::Error {
+            fault_code: shamir_query_types::wire::WireFaultCode::Internal,
+            ..
+        }
     ));
 }
 
@@ -347,10 +406,16 @@ async fn pull_denied_without_grant() {
 
     match resp {
         ReplResponse::Error {
-            leader_epoch, code, ..
+            leader_epoch,
+            fault_code,
+            ..
         } => {
             assert_eq!(leader_epoch, 1);
-            assert_eq!(code, "denied_repo", "carol has no grant on main");
+            assert_eq!(
+                fault_code,
+                shamir_query_types::wire::WireFaultCode::AccessDenied,
+                "carol has no grant on main"
+            );
         }
         other => panic!("expected Error(denied_repo), got: {other:?}"),
     }
@@ -394,8 +459,7 @@ async fn long_poll_empty_tail_does_not_hang() {
     };
 
     // Decode to confirm emptiness.
-    let decoded: Vec<shamir_db::engine::ChangelogEvent> =
-        rmp_serde::from_slice(&events).expect("events should decode");
+    let decoded: Vec<WireReplicatedEvent> = wire_decode(&events).expect("events should decode");
     assert!(
         decoded.is_empty(),
         "no events expected at u64::MAX from_version",
@@ -506,13 +570,14 @@ async fn proto_ver_upper_bound_reject_and_accept() {
     match resp {
         ReplResponse::Error {
             leader_epoch,
-            code,
-            message,
+            fault_code,
+            ..
         } => {
             assert_eq!(leader_epoch, 1, "default epoch is 1");
             assert_eq!(
-                code, "proto_ver_unsupported",
-                "wrong code; message: {message}"
+                fault_code,
+                shamir_query_types::wire::WireFaultCode::UnsupportedOperation,
+                "wrong code"
             );
         }
         other => panic!("expected Error(proto_ver_unsupported), got: {other:?}"),
@@ -583,12 +648,9 @@ async fn pull_refused_with_downstream_resync_required() {
             "prof_resync",
         ),
     );
-    db.execute(
-        "app",
-        &b.to_request_via_msgpack().expect("batch request encoding"),
-    )
-    .await
-    .expect("create profile+subscription");
+    db.execute("app", &b.try_build().expect("batch request encoding"))
+        .await
+        .expect("create profile+subscription");
     db.mark_subscription_resync_required("sub_resync", 100, 42)
         .await
         .unwrap();
@@ -608,8 +670,11 @@ async fn pull_refused_with_downstream_resync_required() {
         )
         .await;
     match resp {
-        ReplResponse::Error { code, message, .. } => {
-            assert_eq!(code, "downstream_resync_required", "message: {message}");
+        ReplResponse::Error { fault_code, .. } => {
+            assert_eq!(
+                fault_code,
+                shamir_query_types::wire::WireFaultCode::Validation
+            );
         }
         other => panic!("expected Error(downstream_resync_required), got {other:?}"),
     }
@@ -636,13 +701,18 @@ async fn pull_records_leader_stream_metrics_for_authorized_repo() {
         .await
         .expect("create repo");
 
+    let (resolver, scope) = repo_scope_named(&shamir, db_name, repo_name, &["id"]).await;
     let mut batch = Batch::named("metrics_bridge_insert");
+    batch.scopes([scope]);
     batch.transactional();
     batch.insert(
         "insert_item",
-        insert("items").rows([doc! {
-            "id" => "metrics-bridge-item"
-        }]),
+        insert("items")
+            .rows([doc! {
+                "id" => "metrics-bridge-item"
+            }])
+            .build(resolver.as_ref())
+            .expect("insert builds"),
     );
     shamir
         .execute_as(owner.clone(), db_name, &batch.build())
@@ -665,7 +735,13 @@ async fn pull_records_leader_stream_metrics_for_authorized_repo() {
             },
         )
         .await;
-    assert!(matches!(denied, ReplResponse::Error { ref code, .. } if code == "denied_repo"));
+    assert!(matches!(
+        denied,
+        ReplResponse::Error {
+            fault_code: shamir_query_types::wire::WireFaultCode::AccessDenied,
+            ..
+        }
+    ));
     assert!(shamir_sync::replication::replication_metrics_snapshot()
         .iter()
         .all(|snapshot| snapshot.db != db_name || snapshot.repo != repo_name));
@@ -698,12 +774,11 @@ async fn pull_records_leader_stream_metrics_for_authorized_repo() {
         current_version > 0,
         "fixture commits should advance the version"
     );
-    let pulled: Vec<shamir_db::engine::tx::ReplicatedEvent> =
-        rmp_serde::from_slice(&events).expect("decode Pull events");
+    let pulled: Vec<WireReplicatedEvent> = wire_decode(&events).expect("decode Pull events");
     assert!(
         pulled
             .iter()
-            .any(|event| event.event.commit_version == current_version),
+            .any(|event| event.commit_version == current_version),
         "Pull served the latest event, whose receipt is still unacknowledged"
     );
 
@@ -744,8 +819,7 @@ async fn pull_records_leader_stream_metrics_for_authorized_repo() {
             ..
         } => {
             assert_eq!(observed, current_version);
-            let events: Vec<shamir_db::engine::tx::ReplicatedEvent> =
-                rmp_serde::from_slice(&events).expect("decode empty Pull");
+            let events: Vec<WireReplicatedEvent> = wire_decode(&events).expect("decode empty Pull");
             assert!(events.is_empty(), "all events were acknowledged");
         }
         other => panic!("expected successful acknowledgment Pull, got {other:?}"),

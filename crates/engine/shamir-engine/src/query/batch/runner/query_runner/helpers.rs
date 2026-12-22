@@ -1,5 +1,10 @@
 use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_query_types::batch::BatchLimits;
+use shamir_query_types::batch::{
+    BatchLimits, LimitKind, TransactionAbortReason, TransactionInfo, TransactionStatus,
+};
+use shamir_query_types::read::OpSlot;
+use shamir_query_types::wire::WireFault;
+use shamir_storage::error::DbError;
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -36,13 +41,24 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
     info: &shamir_query_types::batch::TransactionInfo,
     committed_iterations: Option<usize>,
 ) -> Option<BatchError> {
-    match info.status.as_str() {
-        "aborted" => {
+    let fault_text =
+        |fault: &WireFault| format!("fault {} ({})", fault.code.label(), fault.code as u64);
+    match info.status {
+        TransactionStatus::Aborted => {
             let reason = info
                 .reason
-                .as_deref()
-                .unwrap_or("transactional body aborted");
-            let code = info.abort_code.as_deref().unwrap_or("transaction_aborted");
+                .as_ref()
+                .map(fault_text)
+                .or_else(|| {
+                    info.abort_reason()
+                        .map(|r| format!("fault {} ({})", r.code().label(), r.as_u64()))
+                })
+                .unwrap_or_else(|| "transactional body aborted".to_owned());
+            let code = info
+                .abort_reason()
+                .map(|reason| reason.code().label())
+                .unwrap_or("transaction_aborted")
+                .to_owned();
             match committed_iterations {
                 Some(n) if n > 0 => Some(BatchError::query_coded(
                     alias,
@@ -56,10 +72,14 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
                     "transaction_aborted",
                     format!("{reason} (abort code {code})"),
                 )),
-                _ => Some(BatchError::query_coded(alias, code, reason)),
+                _ => Some(BatchError::query_coded(
+                    alias,
+                    code.as_str(),
+                    reason.as_str(),
+                )),
             }
         }
-        "indeterminate" => Some(match info.commit_version {
+        TransactionStatus::Indeterminate => Some(match info.commit_version {
             Some(commit_version) => BatchError::WalOutcomeUnknown {
                 alias: alias.to_string(),
                 commit_version,
@@ -68,27 +88,25 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
                 alias,
                 "wal_requires_reopen",
                 info.reason
-                    .as_deref()
-                    .or(info.error.as_deref())
-                    .unwrap_or("transactional body commit outcome is unknown"),
+                    .as_ref()
+                    .or(info.error.as_ref())
+                    .map(fault_text)
+                    .unwrap_or_else(|| "transactional body commit outcome is unknown".to_owned()),
             ),
         }),
-        "committed" if info.error.is_some() => Some(BatchError::query_coded(
-            alias,
-            "wal_durability",
-            info.error
-                .as_deref()
-                .unwrap_or("synced flush failed after commit"),
-        )),
-        "committed" => None,
-        _ => Some(BatchError::query_coded(
-            alias,
-            "internal",
-            format!(
-                "transactional body returned unrecognised transaction status '{}'",
-                info.status
-            ),
-        )),
+        TransactionStatus::Committed if info.error.is_some() => {
+            let fault = info.error.as_ref();
+            Some(BatchError::query_coded(
+                alias,
+                fault
+                    .map(|fault| fault.code.label())
+                    .unwrap_or("wal_durability"),
+                fault
+                    .map(fault_text)
+                    .unwrap_or_else(|| "synced flush failed after commit".to_owned()),
+            ))
+        }
+        TransactionStatus::Committed => None,
     }
 }
 
@@ -118,18 +136,18 @@ pub(crate) fn effective_max_iterations(limits: &BatchLimits) -> usize {
 /// the dependent op's `FilterContext`. Only edges with a real `$query`
 /// reference (`EdgeKind::DataFlow` or `EdgeKind::Both`) resolve to data.
 pub(in crate::query::batch) fn build_resolved_refs(
-    all_results: &TMap<String, QueryResult>,
-    provenance: Option<&TMap<String, shamir_query_types::batch::EdgeKind>>,
-) -> TMap<String, QueryResult> {
+    all_results: &TMap<OpSlot, QueryResult>,
+    provenance: Option<&TMap<OpSlot, shamir_query_types::batch::EdgeKind>>,
+) -> TMap<OpSlot, QueryResult> {
     let cap = provenance.map_or(0, |p| p.len());
     let mut refs = new_map_wc(cap);
     if let Some(provenance) = provenance {
-        for (dep_alias, kind) in provenance {
+        for (dep_slot, kind) in provenance {
             if !kind.is_data_flow() {
                 continue;
             }
-            if let Some(result) = all_results.get(dep_alias) {
-                refs.insert(dep_alias.clone(), result.clone());
+            if let Some(result) = all_results.get(dep_slot) {
+                refs.insert(*dep_slot, result.clone());
             }
         }
     }
@@ -158,14 +176,14 @@ pub(in crate::query::batch) fn skipped_query_result() -> QueryResult {
 /// (a plain `after` edge), `B` running or not running is independent of
 /// whether `A` ran.
 fn has_skipped_data_flow_dep(
-    all_results: &TMap<String, QueryResult>,
-    provenance: Option<&TMap<String, shamir_query_types::batch::EdgeKind>>,
+    all_results: &TMap<OpSlot, QueryResult>,
+    provenance: Option<&TMap<OpSlot, shamir_query_types::batch::EdgeKind>>,
 ) -> bool {
     let Some(provenance) = provenance else {
         return false;
     };
-    provenance.iter().any(|(dep_alias, kind)| {
-        kind.is_data_flow() && all_results.get(dep_alias).is_some_and(|r| r.skipped)
+    provenance.iter().any(|(dep_slot, kind)| {
+        kind.is_data_flow() && all_results.get(dep_slot).is_some_and(|r| r.skipped)
     })
 }
 
@@ -183,10 +201,10 @@ fn has_skipped_data_flow_dep(
 /// or evaluating `entry.when` at all.
 pub(in crate::query::batch) fn resolve_skip(
     entry: &QueryEntry,
-    all_results: &TMap<String, QueryResult>,
-    provenance: Option<&TMap<String, shamir_query_types::batch::EdgeKind>>,
-    resolved_refs: &TMap<String, QueryResult>,
-    params: &TMap<String, QueryValue>,
+    all_results: &TMap<OpSlot, QueryResult>,
+    provenance: Option<&TMap<OpSlot, shamir_query_types::batch::EdgeKind>>,
+    resolved_refs: &TMap<OpSlot, QueryResult>,
+    params: &TMap<u64, QueryValue>,
     scalars: ScalarResolver,
 ) -> bool {
     // Cascade: a genuine (DataFlow/Both) dependency was itself skipped.
@@ -237,10 +255,302 @@ pub(in crate::query::batch) fn skip_or_abort(
     Ok(skipped)
 }
 
-pub(in crate::query::batch) fn abort_reason(error: &BatchError) -> String {
-    if error.code() == Some("skip_aborted") {
-        "skip_aborted".to_owned()
-    } else {
-        format!("{:?}", error)
+/// Closed numeric classification of a plan-stage abort: every stable
+/// batch-error code keeps its one-to-one abort reason (FK1 §15); only an
+/// unregistered private failure falls back to the fixed safe `Internal`.
+pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> TransactionAbortReason {
+    match error {
+        BatchError::Cancelled => TransactionAbortReason::Cancelled,
+        BatchError::WalOutcomeUnknown { .. } => TransactionAbortReason::WalOutcomeUnknown,
+        BatchError::AsOfVisibilityTimeout { .. } => TransactionAbortReason::AsOfVisibilityTimeout,
+        BatchError::ResyncRequired { .. } => TransactionAbortReason::ResyncRequired,
+        BatchError::CrossRepoNotSupported { .. } => TransactionAbortReason::UnsupportedOperation,
+        BatchError::CursorExpired { .. } => TransactionAbortReason::CursorExpired,
+        BatchError::CursorLimitExceeded { .. } => TransactionAbortReason::CursorLimitExceeded,
+        BatchError::CursorPageTooLarge { .. } => TransactionAbortReason::CursorPageTooLarge,
+        BatchError::CursorTemporalNotSupported => {
+            TransactionAbortReason::CursorTemporalNotSupported
+        }
+        BatchError::CursorWithVersionNotSupported => TransactionAbortReason::UnsupportedOperation,
+        BatchError::CursorNotFound { .. } => TransactionAbortReason::CursorNotFound,
+        // Result-bytes ceilings are a distinct wire fault, not a validation
+        // refusal (#FK1 §15): a tiny client `max_result_size` must surface as
+        // `result_too_large`, not collapse into `validation`.
+        BatchError::LimitExceeded {
+            kind: LimitKind::ResultBytes,
+            ..
+        } => TransactionAbortReason::ResultTooLarge,
+        BatchError::LimitExceeded { .. }
+        | BatchError::TooManyQueries { .. }
+        | BatchError::CircularDependency { .. }
+        | BatchError::TooDeep { .. }
+        | BatchError::UnknownAlias { .. }
+        | BatchError::Timeout { .. }
+        | BatchError::LockTimeout { .. }
+        | BatchError::NestingTooDeep { .. }
+        | BatchError::TooManyIterations { .. }
+        | BatchError::InvalidWhenFilter { .. }
+        | BatchError::InvalidCondCondition { .. }
+        | BatchError::ExecutionTimedOut { .. }
+        | BatchError::InvalidPageSize { .. } => TransactionAbortReason::Validation,
+        BatchError::QueryError { code, .. } => {
+            let Some(code) = code.as_deref() else {
+                log::warn!(
+                    "uncoded batch query error on a plan-stage abort ({error}); mapping to the safe `internal` wire fault"
+                );
+                return TransactionAbortReason::Internal;
+            };
+            let mapped = match code {
+                "skip_aborted" => Some(TransactionAbortReason::SkipAborted),
+                "fk_restrict"
+                | "fk_actions"
+                | "fk_on_update"
+                | "fk_violation"
+                | "fk_cascade_depth"
+                | "set_null_requires_nullable" => Some(TransactionAbortReason::FkViolation),
+                "call_in_tx_not_supported" | "nested_tx_not_supported" => {
+                    Some(TransactionAbortReason::CallInTxNotSupported)
+                }
+                "unique_violation" => Some(TransactionAbortReason::UniqueViolation),
+                "unbound_param" => Some(TransactionAbortReason::UnboundParam),
+                "access_denied" => Some(TransactionAbortReason::AccessDenied),
+                "wal_durability" => Some(TransactionAbortReason::WalDurability),
+                "wal_requires_reopen" | "repo_requires_reopen" | "reopen_required" => {
+                    Some(TransactionAbortReason::WalRequiresReopen)
+                }
+                "wal_outcome_unknown" => Some(TransactionAbortReason::WalOutcomeUnknown),
+                "wal_retention_exceeded" => Some(TransactionAbortReason::WalRetentionExceeded),
+                "commit_admission_refused" => Some(TransactionAbortReason::CommitAdmissionRefused),
+                "version_conflict" => Some(TransactionAbortReason::VersionConflict),
+                "tx_conflict" => Some(TransactionAbortReason::TxConflict),
+                "cancelled" => Some(TransactionAbortReason::Cancelled),
+                "table_migrating" => Some(TransactionAbortReason::MigrationFrozen),
+                "tx_expired" => Some(TransactionAbortReason::TxExpired),
+                "as_of_future_version" => Some(TransactionAbortReason::AsOfFutureVersion),
+                "as_of_reopen_required" => Some(TransactionAbortReason::AsOfReopenRequired),
+                "visibility_future_version" => {
+                    Some(TransactionAbortReason::VisibilityFutureVersion)
+                }
+                "visibility_wait_invalid" => Some(TransactionAbortReason::VisibilityWaitInvalid),
+                "write_committed_visibility_pending" => {
+                    Some(TransactionAbortReason::WriteCommittedVisibilityPending)
+                }
+                "resync_required"
+                | "ephemeral_backend_requires_completed_reseed"
+                | "seed_incomplete_install"
+                | "seed_source_regression" => Some(TransactionAbortReason::ResyncRequired),
+                "as_of_visibility_timeout" => Some(TransactionAbortReason::AsOfVisibilityTimeout),
+                "unique_retry_visibility_wait_timeout" => {
+                    Some(TransactionAbortReason::AsOfVisibilityTimeout)
+                }
+                "invalid_request" => Some(TransactionAbortReason::InvalidRequest),
+                "unknown_repo_scope" | "batch_table_ref" => {
+                    Some(TransactionAbortReason::InvalidRequest)
+                }
+                "unknown_field_id" => Some(TransactionAbortReason::UnknownFieldId),
+                "dictionary_mismatch" => Some(TransactionAbortReason::DictionaryMismatch),
+                "interner_quota_exceeded" => Some(TransactionAbortReason::InternerQuotaExceeded),
+                "bad_slot" => Some(TransactionAbortReason::BadSlot),
+                "conflicting_binding" | "seed_competing_owner" | "seed_conflicting_binding" => {
+                    Some(TransactionAbortReason::ConflictingBinding)
+                }
+                "missing_binding" => Some(TransactionAbortReason::MissingBinding),
+                "ambiguous_output" => Some(TransactionAbortReason::AmbiguousOutput),
+                "unsupported_operation" => Some(TransactionAbortReason::UnsupportedOperation),
+                "multi_repo_subscriptions_not_supported"
+                | "subscription_filter_unsupported_operator"
+                | "fk_nested_path_write_unsupported"
+                | "fk_update_unsupported_new_value"
+                | "cursor_with_version_not_supported" => {
+                    Some(TransactionAbortReason::UnsupportedOperation)
+                }
+                "cursor_expired" => Some(TransactionAbortReason::CursorExpired),
+                "cursor_limit_exceeded" => Some(TransactionAbortReason::CursorLimitExceeded),
+                "cursor_page_too_large" => Some(TransactionAbortReason::CursorPageTooLarge),
+                "cursor_temporal_not_supported" => {
+                    Some(TransactionAbortReason::CursorTemporalNotSupported)
+                }
+                "unknown_table" | "table_not_found" => {
+                    // M1.2: only the missing-table label maps to UnknownTable;
+                    // malformed-reference labels above stay InvalidRequest.
+                    Some(TransactionAbortReason::UnknownTable)
+                }
+                "malformed_marker" | "validation" => Some(TransactionAbortReason::Validation),
+                "unknown_db" => Some(TransactionAbortReason::UnknownDb),
+                "unknown_repo" => Some(TransactionAbortReason::UnknownRepo),
+                "cursor_not_found" => Some(TransactionAbortReason::CursorNotFound),
+                "not_found" => Some(TransactionAbortReason::NotFound),
+                "exists" | "already_exists" => Some(TransactionAbortReason::AlreadyExists),
+                "still_referenced" => Some(TransactionAbortReason::StillReferenced),
+                "online_export_not_found" => Some(TransactionAbortReason::OnlineExportNotFound),
+                "online_export_unavailable" => {
+                    Some(TransactionAbortReason::OnlineExportUnavailable)
+                }
+                "online_export_already_running" => {
+                    Some(TransactionAbortReason::OnlineExportAlreadyRunning)
+                }
+                "online_export_scope_unavailable" => {
+                    Some(TransactionAbortReason::OnlineExportScopeUnavailable)
+                }
+                "backup_already_running" => Some(TransactionAbortReason::BackupAlreadyRunning),
+                "backup_unavailable" => Some(TransactionAbortReason::BackupUnavailable),
+                "migration_restart_required" => {
+                    Some(TransactionAbortReason::MigrationRestartRequired)
+                }
+                "migration_state_changed" => Some(TransactionAbortReason::MigrationStateChanged),
+                "migration_residual_lag" => Some(TransactionAbortReason::MigrationResidualLag),
+                "replication_destination_bound" => {
+                    Some(TransactionAbortReason::ReplicationDestinationBound)
+                }
+                "replication_destination_quarantined" => {
+                    Some(TransactionAbortReason::ReplicationDestinationQuarantined)
+                }
+                "pending_creation_barrier" => Some(TransactionAbortReason::PendingCreationBarrier),
+                "index_drain_in_progress" => Some(TransactionAbortReason::IndexDrainInProgress),
+                "permission_denied"
+                | "auth_failed"
+                | "denied_repo"
+                | "hmac_required"
+                | "hmac_mismatch"
+                | "tx_forbidden"
+                | "read_only_replica"
+                | "export_scope_denied" => Some(TransactionAbortReason::AccessDenied),
+                "bad_schema"
+                | "fk_requires_index"
+                | "pagination_too_large"
+                | "work_budget_exceeded"
+                | "nesting_too_deep"
+                | "too_many_iterations"
+                | "limits"
+                | "timeout"
+                | "lock_timeout"
+                | "invalid_page_size"
+                | "online_export_invalid_scope"
+                | "online_export_invalid_form"
+                | "backup_invalid_destination"
+                | "binding_destination_mismatch"
+                | "seed_ordinary_repository"
+                | "seed_wrong_scope"
+                | "seed_wrong_publication"
+                | "seed_missing_identity"
+                | "seed_wrong_identity"
+                | "seed_wrong_history_epoch"
+                | "seed_wrong_schema"
+                | "seed_horizon_above_bookmark"
+                | "seed_bookmark_overflow" => Some(TransactionAbortReason::Validation),
+                "schema_migration_in_progress"
+                | "schema_migration_in_doubt"
+                | "schema_migration_checksum_mismatch"
+                | "schema_migration_gap"
+                | "schema_migration_predecessor_mismatch"
+                | "schema_migration_follower_read_only"
+                | "schema_migration_durability_unavailable"
+                | "schema_migration_postcondition_failed"
+                | "schema_migration_identity_mismatch" => {
+                    Some(TransactionAbortReason::MigrationFrozen)
+                }
+                "not_supported"
+                | "online_export_not_configured"
+                | "atomic_batch_unsupported"
+                | "unsupported_field"
+                | "experimental_feature_disabled"
+                | "online_export_unsupported" => Some(TransactionAbortReason::UnsupportedOperation),
+                "internal"
+                | "internal_error"
+                | "encode_error"
+                | "persist_failed"
+                | "cascade_drop_failed"
+                | "seed_upstream_unavailable"
+                | "migration_start_error"
+                | "migration_cutover_error"
+                | "subscription_catalogue_invalid"
+                | "backup_io_error" => Some(TransactionAbortReason::Internal),
+                "server_shutting_down" => Some(TransactionAbortReason::ServerShuttingDown),
+                "result_too_large" => Some(TransactionAbortReason::ResultTooLarge),
+                _ => None,
+            };
+            match mapped {
+                Some(reason) => reason,
+                None => {
+                    log::warn!(
+                        "unregistered batch-error code {code:?} on a plan-stage abort ({error}); mapping to the safe `internal` wire fault"
+                    );
+                    TransactionAbortReason::Internal
+                }
+            }
+        }
+    }
+}
+
+/// Typed abort reason for a failed `DbError` at a write/commit boundary.
+fn db_error_abort_reason(error: &shamir_storage::error::DbError) -> Option<TransactionAbortReason> {
+    match error {
+        DbError::Validation(_) | DbError::ValidatorRejected(_) | DbError::ValidatorInvalid(_) => {
+            Some(TransactionAbortReason::Validation)
+        }
+        DbError::DuplicateKey(_) => Some(TransactionAbortReason::UniqueViolation),
+        DbError::Conflict(_) => Some(TransactionAbortReason::TxConflict),
+        DbError::VersionConflict(_) => Some(TransactionAbortReason::VersionConflict),
+        DbError::Storage(_) | DbError::Io(_) => Some(TransactionAbortReason::WalDurability),
+        DbError::RepoRequiresReopen(_) => Some(TransactionAbortReason::WalRequiresReopen),
+        DbError::MigrationFrozen { .. } => Some(TransactionAbortReason::MigrationFrozen),
+        DbError::InternerQuotaExceeded { .. } => {
+            Some(TransactionAbortReason::InternerQuotaExceeded)
+        }
+        DbError::AsOfFutureVersion { .. } => Some(TransactionAbortReason::AsOfFutureVersion),
+        DbError::AsOfReopenRequired { .. } => Some(TransactionAbortReason::AsOfReopenRequired),
+        DbError::VisibilityFutureVersion { .. } => {
+            Some(TransactionAbortReason::VisibilityFutureVersion)
+        }
+        DbError::VisibilityWaitInvalid { .. } => {
+            Some(TransactionAbortReason::VisibilityWaitInvalid)
+        }
+        DbError::WriteCommittedVisibilityPending { .. } => {
+            Some(TransactionAbortReason::WriteCommittedVisibilityPending)
+        }
+        DbError::AsOfVisibilityTimeout { .. } => {
+            Some(TransactionAbortReason::AsOfVisibilityTimeout)
+        }
+        DbError::ResyncRequired { .. } => Some(TransactionAbortReason::ResyncRequired),
+        DbError::NotFound(_) => Some(TransactionAbortReason::NotFound),
+        DbError::IndexDrainInProgress(_) => Some(TransactionAbortReason::IndexDrainInProgress),
+        DbError::ReplicationDestinationBound { .. } => {
+            Some(TransactionAbortReason::ReplicationDestinationBound)
+        }
+        DbError::ReplicationDestinationQuarantined { .. } => {
+            Some(TransactionAbortReason::ReplicationDestinationQuarantined)
+        }
+        DbError::AtomicBatchUnsupported(_) => Some(TransactionAbortReason::UnsupportedOperation),
+        _ => None,
+    }
+}
+
+/// Stable wire code string for a `DbError` mapped at a write/commit boundary.
+pub(in crate::query::batch) fn db_error_code(
+    error: &shamir_storage::error::DbError,
+) -> Option<String> {
+    match db_error_abort_reason(error) {
+        Some(reason) => Some(reason.code().label().to_owned()),
+        None => error.code().map(str::to_owned),
+    }
+}
+
+/// Convert a failed commit into `TransactionInfo`, upgrading storage
+/// classifications (`DbError::Storage`/`Io`, left uncoded by
+/// `DbError::code()`) to their closed numeric abort reasons instead of
+/// collapsing a disk/WAL write failure into `Internal`.
+pub(in crate::query::batch) fn commit_error_transaction_info(
+    error: crate::tx::CommitError,
+    tx_id: u64,
+    snapshot_version: u64,
+) -> TransactionInfo {
+    let storage_reason = match &error {
+        crate::tx::CommitError::Storage(db) => db_error_abort_reason(db),
+        _ => None,
+    };
+    let info = error.into_transaction_info(tx_id, snapshot_version);
+    match storage_reason {
+        Some(reason) if !info.is_committed() => TransactionInfo::aborted_reason(tx_id, reason),
+        _ => info,
     }
 }

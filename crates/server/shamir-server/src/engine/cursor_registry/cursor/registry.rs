@@ -380,6 +380,7 @@ impl CursorRegistry {
 
     /// Remove all cursors owned by a disconnecting session. The O(N) scan is
     /// deliberate and confined to teardown, keeping hot registration O(1).
+    #[cfg(test)]
     pub(crate) fn remove_all_for_session(&self, sid: &[u8; 32]) -> Vec<Arc<Cursor>> {
         self.remove_all_for_session_selected(sid, |_, _| {})
     }
@@ -393,6 +394,7 @@ impl CursorRegistry {
         self.remove_all_for_session_selected(sid, after_selection)
     }
 
+    #[cfg(test)]
     fn remove_all_for_session_selected(
         &self,
         sid: &[u8; 32],

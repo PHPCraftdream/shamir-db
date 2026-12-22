@@ -116,47 +116,38 @@ describe('round C4j: the write-op and data-terminal controls', () => {
     // The Rust decoder expects the keyed member map at every new struct
     // site; a scalar marker is the `decode` class (`readStructPayload`, the
     // same conversion the oracle pins for the SetOp/UpdateOp scalar sites).
-    for (const type of ['InsertOp', 'SetOp', 'UpdateOp', 'SchemaMigrationStatusRequest', 'UpdateSelect']) {
+    for (const type of ['SetOp', 'UpdateOp', 'SchemaMigrationStatusRequest', 'UpdateSelect', 'InsertOp']) {
       expect(() => read('c0', type), type).toThrowError(expect.objectContaining({ kind: 'decode' }));
     }
   });
 
   it('UpdateOp omitted select decodes through the pinned defaults and re-encodes canonically', () => {
-    // The oracle frame (`update_op_tests.rs` lines 246-276): the `select`
-    // member present but EMPTY — `return_mode` has `#[serde(default)]`
+    // The oracle frame (`update_op_tests.rs` lines 246-276): the `set`
+    // member is the scalar DVal String "v" and the `select` member is
+    // present but EMPTY — `return_mode` has `#[serde(default)]`
     // (default `changed`, ops/write/types.rs lines 17-25) and `fields` is
-    // skip-None. INPUT `83 00 a5 "users" 02 81 a1 "v" 01 03 80` = 15 bytes
-    // (second recount: 30 hex digits, even); the canonical re-encode ALWAYS
-    // writes the defaulted `changed(1)`: `83 00 a5 "users" 02 81 a1 "v" 01
-    // 03 81 00 01` = 17 bytes (second recount: 34 hex digits, even).
-    const decoded = read('8300a5757365727302 81a17601 0380'.replace(/ /g, ''), 'UpdateOp') as Record<string, unknown>;
+    // skip-None. INPUT `83 00 a5 "users" 02 a1 "v" 03 80` = 14 bytes
+    // (second recount: 28 hex digits, even); the canonical re-encode ALWAYS
+    // writes the defaulted `changed(1)`: `83 00 a5 "users" 02 a1 "v" 03
+    // 81 00 01` = 16 bytes (second recount: 32 hex digits, even).
+    const decoded = read('8300a5757365727302a1760380', 'UpdateOp') as Record<string, unknown>;
     expect(decoded).toEqual({
       update: { repo: 'main', table: 'users' },
       where: null,
-      set: { entries: [{ key: 'v', value: 1 }] },
+      set: 'v',
       select: { return_mode: 'changed', fields: null },
       expected_version: null,
     });
-    expect(write('UpdateOp', decoded)).toBe('8300a57573657273 02 81a17601 03 810001'.replace(/ /g, ''));
+    expect(write('UpdateOp', decoded)).toBe('8300a5757365727302a17603810001');
   });
 
-  it('InsertOp skipped records_idmsgpack and select stay holes and re-encode canonically', () => {
-    // The frame with only members 0 and 1: `records_idmsgpack` (skip-empty),
-    // `select` (skip-None) and `on_conflict` (skip-None, round 373) are
-    // ABSENT (holes) on BOTH sides — the map header counts only the EMITTED
-    // members (`insert_conflict_tests.rs`: serde computes the serialized
-    // field count at runtime, so `on_conflict: None` re-encodes as omitted).
-    // `82 00 a5 "users" 01 90` = 9 bytes (1 + 7 + 1; second recount: 18 hex
-    // digits, even).
-    const decoded = read('8200a575736572730190', 'InsertOp') as Record<string, unknown>;
-    expect(decoded).toEqual({
-      insert_into: { repo: 'main', table: 'users' },
-      values: [],
-      records_idmsgpack: [],
-      select: null,
-      on_conflict: null,
-    });
-    expect(write('InsertOp', decoded)).toBe('8200a575736572730190');
+  it('the InsertOp tombstone member 1 is refused with the decode class (owner admission granted)', () => {
+    // InsertOp is now a generated slice struct (round fkts5); the skipped
+    // tombstone hole frame `82 00 a5 "users" 01 90` is refused by
+    // `deny_unknown_fields` (the tombstone member id 1 owns NO row), the
+    // `decode` class.
+    expect(() => read('8200a575736572730190', 'InsertOp'))
+      .toThrowError(expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }));
   });
 
   it('QueryValue rejects the ext and integer-key forms as decode (round C4j2 D1 moved the f32 and UTF-8 bin-key forms to ACCEPT)', () => {
@@ -200,18 +191,20 @@ describe('round C4j: the write-op and data-terminal controls', () => {
     );
   });
 
-  it('InsertedRecord sorts the top-level map keys on encode', () => {
-    // The serializer sorts the field pairs (inserted_record.rs line 33:
-    // `pairs.sort_unstable_by_key`), so the named form with unsorted keys
-    // encodes SORTED (`_id` = 5f sorts before `a` = 61). The decode of
-    // `82 a1 "b" 02 a1 "a" 01` (7 bytes) keeps wire order; the re-encode is
-    // the sorted oracle frame `82 a1 "a" 01 a1 "b" 02` (7 bytes;
-    // inserted_record_tests.rs line 28). The QueryValue adapter does NOT
-    // sort (IndexMap insertion order) — the second assertion pins that
-    // difference.
-    const decoded = read('82a16202a16101', 'InsertedRecord') as { entries: { key: string; value: unknown }[] };
-    expect(decoded.entries.map((entry) => entry.key)).toEqual(['b', 'a']);
-    expect(write('InsertedRecord', decoded)).toBe('82a16101a16202');
-    expect(write('QueryValue', decoded)).toBe('82a16202a16101');
+  it('InsertedRecord is refused in wire mode in both directions', () => {
+    // Rust `ops/write/inserted_record.rs`: `Serialize` (lines 32-36) and
+    // `Deserialize` (lines 89-95) return the custom error "InsertedRecord
+    // requires numeric wire encoding" whenever `is_wire_mode()` — the
+    // numeric wire has NO InsertedRecord form (`wire/codec/entry.rs` maps
+    // the custom error to `Decode`). The named-form encode refuses too.
+    expect(() => read('82a16202a16101', 'InsertedRecord')).toThrowError(
+      expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }),
+    );
+    expect(() => write('InsertedRecord', { entries: [{ key: 'b', value: 2 }, { key: 'a', value: 1 }] }))
+      .toThrowError(expect.objectContaining({ name: 'WireStrictError', kind: 'decode' }));
+    // The QueryValue adapter keeps the unsorted wire order (IndexMap
+    // insertion order) — the second assertion pins that difference.
+    expect(write('QueryValue', { entries: [{ key: 'b', value: 2 }, { key: 'a', value: 1 }] }))
+      .toBe('82a16202a16101');
   });
 });

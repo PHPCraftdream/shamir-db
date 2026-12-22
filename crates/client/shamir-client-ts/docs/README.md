@@ -2,7 +2,7 @@
 
 Pure-TypeScript client for **S.H.A.M.I.R. Database** — one shared platform-agnostic core with thin Node.js and Browser adapters over WebSocket + MessagePack + SCRAM-Argon2id authentication. No native bindings required.
 
-For bearer-token connections, token administration limitations, and password login, see [Tokens and token-based connections](./TOKENS.md). Tokens are issued with fixed mode/channel/database scope; `connect` does not widen it. Node IPC `connectLocal` is not available in the browser entry.
+Node IPC `connectLocal` is not available in the browser entry.
 
 For authoring and applying application schema migrations (`ApplicationMigrationSet`, `status` / `plan` / `applyNext`, the no-blind-retry rule), see [Application schema migrations](./SCHEMA_MIGRATIONS.md).
 
@@ -569,8 +569,7 @@ admin.revokeRole('reader', 'alice')
 
 Use a SCRAM-authenticated client to list live activity. `scope: 'own'` returns
 only the authenticated user's rows across their sessions; `scope: 'all'` requires
-`ActivityView:Manage`. Token and REST clients do not expose `listActivity`;
-the server rejects API-token requests for this operation with `token_request_denied`.
+`ActivityView:Manage`.
 
 ```ts
 import { listAllActivity, type ActivityPage } from '@shamir/client';
@@ -599,6 +598,45 @@ are `bigint`; counts are `number`. Optional fields can be absent (for example,
 `session_handle` on a request row). Activity rows contain metadata only: no
 bearer tokens or prefixes, credentials, request filter values or literals,
 database row contents, or message bodies.
+
+### Authentication keys
+
+Manage a principal's Ed25519 authentication keys on `ShamirClient`:
+`listAuthKeys`, `beginAuthKeyEnrollment`, `addAuthKey`, `revokeAuthKey`. The same
+builders are available standalone (and on `admin`) as `listAuthKeys`,
+`beginAuthKeyEnrollment`, `addAuthKey`, `revokeAuthKey`. Types: `AuthKeyView`,
+`AuthKeysListed`, `AuthKeyEnrollmentChallenge`, `AuthKeyAdded`, `AuthKeyRevoked`;
+request/option types `ListAuthKeysOp`, `BeginAuthKeyEnrollmentOp`,
+`AddAuthKeyOp`, `RevokeAuthKeyOp`, `AuthKeyListOptions`,
+`AuthKeyEnrollmentOptions`, `AuthKeyAddOptions`, `AuthKeyRevokeOptions`;
+constants `MAX_AUTH_KEY_LABEL_BYTES`, `MAX_AUTH_KEY_KID_BYTES`,
+`ED25519_PUBLIC_KEY_BYTES`, `ED25519_SIGNATURE_BYTES`.
+Errors: `AuthKeyChannelError` / `AuthKeyProtocolError`.
+
+```ts
+const publicKeyBytes = new Uint8Array(32); // your Ed25519 public key
+const challenge = await client.beginAuthKeyEnrollment(publicKeyBytes, 'laptop');
+const signatureBytes = sign(challenge.nonce); // Ed25519 over the nonce
+const added = await client.addAuthKey(challenge.challenge_id, publicKeyBytes, signatureBytes);
+
+const keys = await client.listAuthKeys({ forUser: 'alice' });
+await client.revokeAuthKey('k-1');
+```
+
+Policy: credential administration is NEVER available over REST or an ordinary
+browser-profile channel. The client methods refuse the browser-profile channel
+(`WS + BINDING_MODE_TLS_NO_EXPORT` binding) with `AuthKeyChannelError`
+(`code: 'auth_key_channel_forbidden'`) before sending anything; the current
+client has no REST channel, so a REST refusal is left to the server. The server
+enforces the same policy, and a client that cannot determine its channel leaves
+the refusal to the server.
+
+Wire details: `public_key` / `signature` are `Uint8Array` bytes (never hex
+strings); labels are capped at 128 UTF-8 bytes with no control characters; the client methods enforce length-checked Ed25519 key material (32-byte public
+key, 64-byte signature) before sending. `AuthKeyView` is public material only: `kid`,
+`algorithm: 'ed25519'`, `public_key`, `fingerprint`, `label`,
+`created_at_ns: bigint`, `revoked_at_ns: bigint | null`,
+`credential_version: bigint`.
 
 ---
 

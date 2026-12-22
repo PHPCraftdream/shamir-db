@@ -21,17 +21,15 @@ pub(super) type Outcome = (&'static str, Option<&'static str>, Result<Json, Shel
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(super) enum AuthKind {
     Scram,
-    Token,
     Browser,
-    HttpLogin,
     Resume,
 }
 
 impl AuthKind {
     pub(super) fn check(self) -> Result<(), ShellError> {
         match self {
-            Self::Scram | Self::Token => Ok(()),
-            Self::Browser | Self::HttpLogin => Err(ShellError::Deferred),
+            Self::Scram => Ok(()),
+            Self::Browser => Err(ShellError::Deferred),
             Self::Resume => Err(ShellError::Resume),
         }
     }

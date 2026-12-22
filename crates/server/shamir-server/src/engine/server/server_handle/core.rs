@@ -29,7 +29,6 @@ use crate::audit_appender::FjallAuditAppender;
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
 use crate::db_handler::CancelRefusalAudit;
 use crate::db_handler::MutationTasks;
-use crate::http_rest::RestGate;
 use crate::scheduler::Scheduler;
 use crate::server::server_launcher::audit_teardown::{teardown_audit, AuditTeardown};
 use crate::server::store_release_barrier::release_stores_until;
@@ -137,8 +136,6 @@ pub(in crate::engine::server) struct ActivityGaugeTestSeam {
 
 /// Owner of the runtime state of a launched server.
 pub struct ServerHandle {
-    /// Live token service, including token mirror and GC lifecycle.
-    pub token_service: Arc<crate::security::tokens::TokenService>,
     /// Addresses the server actually bound, in the same order as
     /// `config.listeners`. `None` entries correspond to either a skipped
     /// listener (an unsupported `(kind, profile)` combination — see the
@@ -150,8 +147,6 @@ pub struct ServerHandle {
     /// for each `kind: unix` listener (filesystem path / pipe name), `None`
     /// for all others.
     pub bound_ipc_paths: Vec<Option<String>>,
-    /// HTTP REST gate maintenance workers, retained until connections have drained.
-    pub(in crate::engine::server) http_gates: Vec<Arc<RestGate>>,
     /// Per-listener accept-loop join handles.
     pub(in crate::engine::server) listener_tasks: Vec<JoinHandle<HttpListenerOutcome>>,
     /// Background task scheduler.
@@ -459,31 +454,6 @@ impl ServerHandle {
             Settlement::Unsettled(ShutdownWaitStage::TeardownQuiescence)
         };
 
-        // Gates stop after transport and connection tasks drain, so the final
-        // audit flush includes their notices.
-        for gate in &self.http_gates {
-            if early_cutoff.is_some() {
-                let (gate_deadline, budget) = early_stage_bound(early_cutoff, CONN_DRAIN_TIMEOUT);
-                if tokio::time::timeout_at(gate_deadline, gate.shutdown())
-                    .await
-                    .is_err()
-                {
-                    report.add_error(format!("HTTP gate shutdown exceeded {budget:?}"));
-                }
-            } else {
-                gate.shutdown().await;
-            }
-        }
-        drop(self.http_gates);
-        // Bounded with or without an outer deadline: a GC pass is a blocking job.
-        tracing::debug!(stage = "token_gc", "shutdown stage");
-        let (gc_deadline, gc_budget) = early_stage_bound(early_cutoff, CONN_DRAIN_TIMEOUT);
-        if tokio::time::timeout_at(gc_deadline, self.token_service.shutdown_gc())
-            .await
-            .is_err()
-        {
-            report.add_error(format!("token GC shutdown exceeded {gc_budget:?}"));
-        }
         // 2b. Stop the follower-replication supervisor: latch the stop admission
         //     and signal every follower first (no lifecycle or registry lock, no
         //     await; delivering the signal is synchronous and is not what the cap
@@ -839,7 +809,6 @@ impl ServerHandle {
         drop(self.shamir);
         drop(self.audit_appender);
         drop(self.repl_supervisor);
-        drop(self.token_service);
         // The barrier's outcome belongs in the report, not only in a log line,
         // and the two failures stay distinct: a lock that is still HELD names
         // the store, while an unknown release state identifies whether the

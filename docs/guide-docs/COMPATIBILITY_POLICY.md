@@ -10,9 +10,8 @@ The workspace version in the release workflow is `0.1.0-alpha.1`. The workflow m
 
 There are distinct protocol version axes:
 
-- The authentication handshake server currently supports version 1 only (`SUPPORTED_HANDSHAKE_PROTO_VERSIONS`, `crates/server/shamir-sync/src/version.rs:25–38`). Unknown versions are rejected before Argon2id work (`version.rs:74–80`).
-- The query language currently advertises version 4 (`CURRENT_QUERY_LANG_VERSION`, `crates/query/shamir-query-types/src/wire/db_message.rs:23–39`); the server supports `[4]` only (`SUPPORTED_QUERY_LANG_VERSIONS`, `crates/server/shamir-sync/src/version.rs:40–48`). Unsupported versions receive a typed error before database execution. Version 4 introduced typed options and strict unknown-field handling; older versions are rejected (`db_message.rs:32–39`; `version.rs:62–68`).
-- The HTTP password-login transcript separately accepts protocol version 1 (`crates/net/shamir-connect/src/server/auth/http_login/transcript.rs:36–40`).
+- The authentication handshake server currently supports version 2 only (`SUPPORTED_HANDSHAKE_PROTO_VERSIONS`, `crates/server/shamir-sync/src/version.rs:25–29`). Unknown versions are rejected before Argon2id work (`version.rs:71–80`).
+- The query language currently advertises version 5 (`CURRENT_QUERY_LANG_VERSION`, `crates/query/shamir-query-types/src/wire/db_message.rs:23–49`); the server supports `[5]` only (`SUPPORTED_QUERY_LANG_VERSIONS`, `crates/server/shamir-sync/src/version.rs:31–36`). Unsupported versions receive a typed `unsupported_query_version` error before database execution (`crates/server/shamir-server/src/engine/db_handler/repo_admin/execute.rs:147–153`). Version 4 introduced typed options and strict unknown-field handling; version 5 introduced the field-ID/scope request grammar and the flat typed numeric error response; v4 and older are rejected (`db_message.rs:33–49`; `version.rs:53–57`).
 
 These are current supported versions, not a promise that the server supports current and previous versions across future releases. For each release, only handshake and query-language versions with compatibility tests are supported; no automatic current-plus-previous policy applies. No general multi-version deprecation window is encoded in the release workflow.
 

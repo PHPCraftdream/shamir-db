@@ -35,11 +35,11 @@
 //!     `iter_batched` design).
 
 use std::hint::black_box;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bench_scale_tool::Harness;
-use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
+use shamir_query_types::read::{FieldId, ScopeTable};
 
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::{BindingMode, TransportKind};
@@ -53,8 +53,10 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::write::upsert;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
 
@@ -85,7 +87,7 @@ fn fixture_session() -> Session {
     s
 }
 
-async fn build_handler() -> ShamirDbHandler {
+async fn build_handler() -> (ShamirDbHandler, Rc<dyn FieldResolver>, ScopeTable) {
     let shamir = ShamirDb::init_memory().await.expect("init shamir");
     // `create_db`/`add_repo` (System-owned) persist ResourceMeta::owned_enforced
     // (owner-only 0o700) rather than the old open 0o777 default. `fixture_session()`
@@ -103,15 +105,16 @@ async fn build_handler() -> ShamirDbHandler {
         .add_repo_as("app", cfg, bench_user)
         .await
         .expect("add repo");
-    ShamirDbHandler::new(Arc::new(shamir))
+    let (resolver, scope) = live_scope(&shamir, &["id", "qty"]).await;
+    (ShamirDbHandler::new(Arc::new(shamir)), resolver, scope)
 }
 
 fn encode(req: &DbRequest) -> Vec<u8> {
-    rmp_serde::to_vec_named(req).expect("encode req")
+    wire_encode(req).expect("encode req")
 }
 
 fn decode(bytes: &[u8]) -> DbResponse {
-    rmp_serde::from_slice(bytes).expect("decode response")
+    wire_decode(bytes).expect("decode response")
 }
 
 fn tx_begin_bytes() -> Vec<u8> {
@@ -125,16 +128,23 @@ fn tx_begin_bytes() -> Vec<u8> {
 
 /// Build a `TxExecute` payload with `n` upserts via the typed batch
 /// builder — no hand-assembled query shape.
-fn tx_execute_bytes(tx_handle: u64, n: usize) -> Vec<u8> {
+fn tx_execute_bytes(
+    tx_handle: u64,
+    n: usize,
+    resolver: &Rc<dyn FieldResolver>,
+    scope: &ScopeTable,
+) -> Vec<u8> {
     let mut b = Batch::new();
-    b.id("w");
+    b.id(1);
+    b.scopes([scope.clone()]);
     b.return_only(std::iter::empty::<String>());
     for i in 0..n {
         let id = format!("k{i}");
         b.try_upsert(
             format!("s{i}"),
             upsert("items")
-                .key(mpack!({ "id": @(QueryValue::from(id.as_str())) }))
+                .scoped(resolver.clone())
+                .key(doc! { "id" => id.as_str() })
                 .value(doc! { "id" => id.clone(), "qty" => i as i64 }),
         )
         .unwrap();
@@ -258,7 +268,8 @@ fn main() {
     // Group 1: interactive_tx_lifecycle
     // -----------------------------------------------------------------
     {
-        let handler = Arc::new(setup_block_on(build_handler()));
+        let (handler, resolver, scope) = setup_block_on(build_handler());
+        let handler = Arc::new(handler);
         let session = Arc::new(fixture_session());
 
         // -- begin_only: cost of opening a tx, then rolling back so the
@@ -280,6 +291,10 @@ fn main() {
                     // cost; the rollback adds a constant offset.
                     let rb = tx_rollback_bytes(tx);
                     let r = call(&handler, &session, &rb).await;
+                    assert!(
+                        matches!(&r, DbResponse::TxRolledBack { tx_handle } if *tx_handle == tx),
+                        "expected TxRolledBack for tx {tx}, got {r:?}",
+                    );
                     black_box(r);
                 }
             });
@@ -289,22 +304,34 @@ fn main() {
         {
             let handler = handler.clone();
             let session = session.clone();
+            let resolver = resolver.clone();
+            let scope = scope.clone();
             let begin_bytes = tx_begin_bytes();
             h.bench_async(
                 "interactive_tx_lifecycle/begin_execute_commit_minimal",
                 move || {
                     let handler = handler.clone();
                     let session = session.clone();
+                    let resolver = resolver.clone();
+                    let scope = scope.clone();
                     let begin_bytes = begin_bytes.clone();
                     async move {
                         let tx = expect_tx_handle(
                             call(&handler, &session, black_box(&begin_bytes)).await,
                         );
-                        let exec = tx_execute_bytes(tx, 1);
+                        let exec = tx_execute_bytes(tx, 1, &resolver, &scope);
                         let r1 = call(&handler, &session, &exec).await;
+                        assert!(
+                            matches!(&r1, DbResponse::TxBatch { .. }),
+                            "expected TxBatch for tx {tx}, got {r1:?}",
+                        );
                         black_box(&r1);
                         let c1 = tx_commit_bytes(tx);
                         let r2 = call(&handler, &session, &c1).await;
+                        assert!(
+                            matches!(&r2, DbResponse::TxCommitted { .. }),
+                            "expected TxCommitted for tx {tx}, got {r2:?}",
+                        );
                         black_box(r2);
                     }
                 },
@@ -315,22 +342,34 @@ fn main() {
         {
             let handler = handler.clone();
             let session = session.clone();
+            let resolver = resolver.clone();
+            let scope = scope.clone();
             let begin_bytes = tx_begin_bytes();
             h.bench_async(
                 "interactive_tx_lifecycle/begin_execute_n_commit",
                 move || {
                     let handler = handler.clone();
                     let session = session.clone();
+                    let resolver = resolver.clone();
+                    let scope = scope.clone();
                     let begin_bytes = begin_bytes.clone();
                     async move {
                         let tx = expect_tx_handle(
                             call(&handler, &session, black_box(&begin_bytes)).await,
                         );
-                        let exec = tx_execute_bytes(tx, 10);
+                        let exec = tx_execute_bytes(tx, 10, &resolver, &scope);
                         let r1 = call(&handler, &session, &exec).await;
+                        assert!(
+                            matches!(&r1, DbResponse::TxBatch { .. }),
+                            "expected TxBatch for tx {tx}, got {r1:?}",
+                        );
                         black_box(&r1);
                         let c1 = tx_commit_bytes(tx);
                         let r2 = call(&handler, &session, &c1).await;
+                        assert!(
+                            matches!(&r2, DbResponse::TxCommitted { .. }),
+                            "expected TxCommitted for tx {tx}, got {r2:?}",
+                        );
                         black_box(r2);
                     }
                 },
@@ -460,4 +499,32 @@ fn main() {
     // `setup_block_on`'s throwaway runtime) since the accept-loop tasks
     // `shutdown()` cancels/joins were themselves spawned on `server_rt`.
     server_rt.block_on(handle.shutdown());
+}
+
+async fn live_scope(shamir: &ShamirDb, fields: &[&str]) -> (Rc<dyn FieldResolver>, ScopeTable) {
+    let db = shamir.get_db("app").expect("db exists");
+    let repo = db.get_repo("main").expect("repo exists");
+    let permit = repo.write_domain().admit().await.expect("write admission");
+    let fence = repo
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = repo.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in fields {
+        let key = interner
+            .touch_ind(field)
+            .unwrap_or_else(|e| panic!("interner touch {field:?}: {e}"))
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch failed");
+    }
+    (
+        Rc::new(dict),
+        ScopeTable {
+            repo: "main".to_string(),
+            incarnation: fence.incarnation.to_vec(),
+        },
+    )
 }

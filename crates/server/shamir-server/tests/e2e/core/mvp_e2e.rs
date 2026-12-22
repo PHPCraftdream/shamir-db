@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use shamir_types::mpack;
+use shamir_query_types::read::OpSlot;
 use tempfile::TempDir;
 use tokio::io::{split, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -37,6 +37,8 @@ use shamir_connect::common::crypto::sha256;
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
+
+use shamir_scram_test_support::decode_auth_ok;
 
 use shamir_transport_tcp::framing::{read_frame, write_frame, FrameError, MAX_FRAME_SIZE_DEFAULT};
 use shamir_transport_tcp::tls::{
@@ -64,31 +66,6 @@ struct WireAuthInit {
 struct WireClientProof {
     #[serde(with = "serde_bytes")]
     client_proof: Vec<u8>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct WireAuthOk {
-    #[serde(with = "serde_bytes")]
-    server_signature: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    server_pub_key: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    identity_sig: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    session_id: Vec<u8>,
-    expires_at_ns: u64,
-    /// Resumption ticket — present iff issued. An empty `Vec` means issuance
-    /// failed (warned in server logs) and the client must re-auth from scratch.
-    #[serde(default, with = "serde_bytes")]
-    resumption_ticket: Vec<u8>,
-    #[serde(default)]
-    resumption_expires_at_ns: u64,
-    #[serde(default)]
-    server_query_version: u8,
-    #[serde(default)]
-    _rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
-    #[serde(default)]
-    _kdf_upgrade_required: Option<bool>,
 }
 
 // --------------------------------------------------------------------------
@@ -299,7 +276,7 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
     let ok_bytes = read_frame(&mut r, MAX_FRAME_SIZE_DEFAULT)
         .await
         .expect("read auth_ok");
-    let ok_wire: WireAuthOk = rmp_serde::from_slice(&ok_bytes).unwrap();
+    let ok_wire = decode_auth_ok(&ok_bytes).unwrap();
 
     let mut sig32 = [0u8; 32];
     sig32.copy_from_slice(&ok_wire.server_signature);
@@ -370,7 +347,7 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
 
     // --- Step A: create `prod` db ---
     let mut mk_batch = shamir_query_builder::batch::Batch::new();
-    mk_batch.id("mk-db");
+    mk_batch.id(1);
     mk_batch.create_db("mk", shamir_query_builder::ddl::create_db("prod"));
     let req_a = DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
@@ -380,14 +357,14 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
     let resp_a = roundtrip(&req_a, session_id, &mut next_rid, &mut w, &mut r).await;
     match resp_a {
         DbResponse::Batch { response } => {
-            assert!(response.results.contains_key("mk"), "create_db ok");
+            assert!(response.results.contains_key(&OpSlot(0)), "create_db ok");
         }
         other => panic!("step A expected Batch, got {:?}", other),
     }
 
     // --- Step B: create repo+table, set, then read ---
     let mut work_batch = shamir_query_builder::batch::Batch::new();
-    work_batch.id("work");
+    work_batch.id(2);
     work_batch.create_repo("mr", shamir_query_builder::ddl::create_repo("main"));
     work_batch.create_table("tb", shamir_query_builder::ddl::create_table("items"));
     let req_b = DbRequest::Execute {
@@ -398,24 +375,47 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
     let resp_b = roundtrip(&req_b, session_id, &mut next_rid, &mut w, &mut r).await;
     match resp_b {
         DbResponse::Batch { response } => {
-            assert!(response.results.contains_key("mr"), "create_repo ok");
-            assert!(response.results.contains_key("tb"), "create_table ok");
+            assert!(response.results.contains_key(&OpSlot(0)), "create_repo ok");
+            assert!(response.results.contains_key(&OpSlot(1)), "create_table ok");
         }
         other => panic!("step B expected Batch, got {:?}", other),
     }
 
     // --- Step C: write a record, read it back ---
+    // Register the write/read spellings through a dictionary client against
+    // the same server so the batch carries the real `[repo, Inc]` scope table
+    // and the numeric rows can be checked by field name.
+    let dict_client = shamir_client::Client::connect(shamir_client::ConnectOptions {
+        addr: server_addr,
+        server_name: "localhost".to_string(),
+        username: "admin".to_string(),
+        password: zeroize::Zeroizing::new(password.clone()),
+        accept_new_host: true,
+        trusted_pin: None,
+        connect_timeout: None,
+        handshake_timeout: None,
+        request_timeout: None,
+    })
+    .await
+    .expect("dictionary client connect");
+    let dict = common::repo_field_dict(&dict_client, "prod", "main", &["sku", "qty"]).await;
     let mut rw_batch = shamir_query_builder::batch::Batch::new();
-    rw_batch.id("rw");
+    rw_batch.id(3);
     rw_batch
         .try_upsert(
             "ins",
             shamir_query_builder::write::upsert("items")
-                .key(mpack!({"sku": "X1"}))
+                .scoped(dict.clone())
+                .key(shamir_query_builder::doc! { "sku" => "X1" })
                 .value(shamir_query_builder::doc! { "sku" => "X1", "qty" => 42 }),
         )
         .unwrap();
-    rw_batch.query("rd", shamir_query_builder::Query::from("items"));
+    rw_batch.query(
+        "rd",
+        shamir_query_builder::Query::from("items")
+            .build()
+            .expect("query build"),
+    );
     let req_c = DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
         db: "prod".into(),
@@ -424,13 +424,21 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
     let resp_c = roundtrip(&req_c, session_id, &mut next_rid, &mut w, &mut r).await;
     match resp_c {
         DbResponse::Batch { response } => {
-            let rd = response.results.get("rd").expect("rd alias");
+            let rd = response.results.get(&OpSlot(1)).expect("rd alias");
             assert_eq!(rd.records.len(), 1, "one record present");
-            assert_eq!(rd.records[0].get_value_str("sku"), Some("X1"));
-            assert_eq!(rd.records[0].get_value_i64("qty"), Some(42));
+            assert_eq!(
+                common::record_str(&rd.records[0], dict.as_ref(), "sku"),
+                Some("X1")
+            );
+            assert_eq!(
+                common::record_i64(&rd.records[0], dict.as_ref(), "qty"),
+                Some(42)
+            );
         }
         other => panic!("step C expected Batch, got {:?}", other),
     }
+
+    dict_client.close().await;
 
     // Clean shutdown.
     let _ = w.shutdown().await;

@@ -11,6 +11,7 @@ import { WireStrictError } from '../primitives/errors.js';
 import { MAX_SKIP_DEPTH, SLICE_DEPTH_BUDGET, type StrictReader } from '../primitives/reader.js';
 import { type WireWriter } from '../primitives/writer.js';
 import { normalizeInt } from './common.js';
+import { readDVal, writeDVal } from '../adapters/impl/c4e/dval.js';
 import {
   NIL,
   type RootPayloadFieldTables,
@@ -18,6 +19,24 @@ import {
   readTerminalValue,
   writeTerminalValue,
 } from './common.js';
+
+/** Round numeric-fkts27: the artifact-refusal hook pair on the function /
+ * validator `source`/`wasm` members (function_ops.rs 11-32,
+ * validator_ops.rs 8-29). On the numeric wire path a PRESENT artifact is
+ * refused with the Rust custom error text — the members are admitted ONLY
+ * absent (`None`); the nil option path already returns before any artifact
+ * check, so only a present value reaches the refusal. */
+const ARTIFACT_REFUSAL_SERIALIZE_WITH = 'serialize_artifact_refusal';
+const ARTIFACT_REFUSAL_DESERIALIZE_WITH = 'deserialize_artifact_refusal';
+
+function ridesArtifactRefusal(field: RootStructField, hook: string): boolean {
+  return (field.serde ?? []).some((fact) =>
+    fact[0] === (hook === ARTIFACT_REFUSAL_SERIALIZE_WITH ? 'serialize_with' : 'deserialize_with') && fact[1] === hook);
+}
+
+function artifactRefusalError(field: RootStructField): WireStrictError {
+  return new WireStrictError('decode', `${field.wire}: function/validator source and module artifacts are not admitted on the network`);
+}
 
 /**
  * The nested slice codec: reads and writes the value of a member whose type
@@ -55,6 +74,30 @@ function freshDefault(value: unknown): unknown {
 
 function defaultValue(field: RootStructField): unknown {
   return freshDefault(field.dv);
+}
+
+/**
+ * Round numeric-fkts20: the pinned literal-dval operand slot — the EXACT
+ * serde fact pair of `CreateIndexOp.functional_args` (index_ops.rs 195-199
+ * `serialize_with = crate::ops::write::operand::serialize_literal_dvals`, 260
+ * `deserialize_with = deserialize_nonnull_literal_dvals`), pinned in the
+ * generated table by `PINNED_WRITE_SLOT_OPERAND_HELPERS`
+ * (`../ids/pinned-member-facts.ts`). The member is `Option<Vec<DVal>>`: its
+ * wire bytes are the literal `DVal` tree (`ops/write/operand.rs`), whose MAP
+ * keys are the canonical `K(F)` field-key BINs — the string-keyed
+ * `QueryValue` named form cannot round-trip them, so the member MUST ride the
+ * `DVal` reader/writer (`../adapters/impl/c4e/dval.ts`), NOT the
+ * `QueryValue` adapter. The exact pair on the exact member wire only: any
+ * other member keeps the plain path.
+ */
+function ridesLiteralDvals(field: RootStructField): boolean {
+  let serialize = false;
+  let deserialize = false;
+  for (const fact of field.serde) {
+    if (fact[0] === 'serialize_with' && fact[1] === 'crate::ops::write::operand::serialize_literal_dvals') serialize = true;
+    if (fact[0] === 'deserialize_with' && fact[1] === 'deserialize_nonnull_literal_dvals') deserialize = true;
+  }
+  return serialize && deserialize && field.wire === 'functional_args' && field.type === 'QueryValue';
 }
 
 /**
@@ -174,6 +217,18 @@ export function readFieldValue(reader: StrictReader, field: RootStructField, cod
     reader.readNil();
     return null;
   }
+  // Round numeric-fkts20: the pinned literal-dval operand slot decodes
+  // through the `DVal` tree reader (see `ridesLiteralDvals`), never the
+  // string-keyed `QueryValue` adapter.
+  if (ridesLiteralDvals(field)) {
+    if (field.vec === true) {
+      const count = reader.readArrayHeader();
+      const items: unknown[] = [];
+      for (let i = 0; i < count; i += 1) items.push(readDVal(reader, field.wire));
+      return items;
+    }
+    return readDVal(reader, field.wire);
+  }
   const value = readBaseValue(reader, field, codec, depth);
   // The shared reader narrows every safe-range terminal integer exactly like
   // `readTerminalValue` (`normalizeInt`, `root/common.ts`); larger values stay `bigint`.
@@ -197,6 +252,13 @@ export function readFieldValue(reader: StrictReader, field: RootStructField, cod
   return value;
 }
 
+/** Per-member read override that replaces `readFieldValue` for the named
+ * wire member; routes numeric-grammar overrides (see `./nested.ts`). */
+export type StructMemberReadOverride = (reader: StrictReader, field: RootStructField) => unknown;
+/** Per-member write override that replaces `writeBaseValue` for the named
+ * wire member; routes numeric-grammar overrides (see `./nested.ts`). */
+export type StructMemberWriteOverride = (writer: WireWriter, field: RootStructField, raw: unknown) => void;
+
 export function readStructPayload(
   reader: StrictReader,
   fields: readonly RootStructField[],
@@ -204,6 +266,9 @@ export function readStructPayload(
   depth = SLICE_DEPTH_BUDGET,
   denyUnknownFields = false,
   what = 'struct',
+  /** Per-member read overrides keyed by wire name; routes numeric-grammar
+   * overrides (see `./nested.ts`). */
+  memberOverrides?: Readonly<Record<string, StructMemberReadOverride>>,
 ): Record<string, unknown> {
   let count: number;
   try {
@@ -238,7 +303,18 @@ export function readStructPayload(
       throw new WireStrictError('decode', `duplicate struct field index ${key}`);
     }
     seen.add(key);
-    values.set(key, readFieldValue(reader, field, codec, depth));
+    const override = memberOverrides?.[field.wire];
+    const value = override !== undefined ? override(reader, field) : readFieldValue(reader, field, codec, depth);
+    // Round numeric-fkts27: the artifact-refusal `deserialize_with` hook — a
+    // PRESENT `source`/`wasm` artifact is refused (`decode` class, the exact
+    // oracle of the shared `*-network-refused` reject vectors); the member is
+    // admitted only absent.
+    // The Rust hook deserialises `Option<String>` first and refuses only
+    // `Some`, so an explicit nil stays the admitted `None`.
+    if (ridesArtifactRefusal(field, ARTIFACT_REFUSAL_DESERIALIZE_WITH) && value !== null && value !== undefined) {
+      throw artifactRefusalError(field);
+    }
+    values.set(key, value);
   }
   const out: Record<string, unknown> = {};
   for (const field of fields) {
@@ -328,6 +404,18 @@ function skippedMember(field: RootStructField, raw: unknown): boolean {
 /** The unwrapped base value of one member (slice codec or terminal). Exported
  * for the NEWTYPE-variant payload engine of `./nested.ts` (round C4c-1). */
 export function writeBaseValue(writer: WireWriter, field: RootStructField, raw: unknown, codec: SliceCodec | undefined, depth: number): void {
+  // Round numeric-fkts20: the pinned literal-dval operand slot writes through
+  // the canonical `DVal` writer (see `ridesLiteralDvals`). An `Option` None is
+  // already handled by `writeStructPayload` (the nil), so `raw` here is the
+  // present `Vec<DVal>` array.
+  if (ridesLiteralDvals(field)) {
+    if (!Array.isArray(raw)) {
+      throw new TypeError(`struct field "${field.wire}" requires an array of DVal literals`);
+    }
+    writer.writeArrayHeader(raw.length);
+    for (const item of raw) writeDVal(writer, item, field.wire);
+    return;
+  }
   if (codec !== undefined && codec.owns(field.type)) {
     if (field.vec === true) {
       if (!Array.isArray(raw)) {
@@ -361,6 +449,9 @@ export function writeStructPayload(
   value: Record<string, unknown>,
   codec?: SliceCodec,
   depth = Number.MAX_SAFE_INTEGER,
+  /** Per-member write overrides keyed by wire name; routes numeric-grammar
+   * overrides (see `./nested.ts`). */
+  memberOverrides?: Readonly<Record<string, StructMemberWriteOverride>>,
 ): void {
   const declared = new Set(fields.map((field) => field.wire));
   for (const key of Object.keys(value)) {
@@ -388,6 +479,12 @@ export function writeStructPayload(
     if (skippedMember(field, raw)) {
       continue;
     }
+    // Round numeric-fkts27: the artifact-refusal `serialize_with` hook — a
+    // PRESENT `source`/`wasm` artifact is refused on the write path too (the
+    // Rust serializer's custom error); the member is written only absent.
+    if (ridesArtifactRefusal(field, ARTIFACT_REFUSAL_SERIALIZE_WITH)) {
+      throw artifactRefusalError(field);
+    }
     entries.push({ field, raw });
   }
   writer.writeMapHeader(entries.length);
@@ -400,7 +497,12 @@ export function writeStructPayload(
       writer.writeNil();
       continue;
     }
-    writeBaseValue(writer, field, raw, codec, depth);
+    const override = memberOverrides?.[field.wire];
+    if (override !== undefined) {
+      override(writer, field, raw);
+    } else {
+      writeBaseValue(writer, field, raw, codec, depth);
+    }
   }
 }
 

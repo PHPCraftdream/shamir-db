@@ -286,7 +286,7 @@ async fn foreign_fenced_validator_rename() {
         "table",
         ddl::create_table(FOREIGN_TABLE).repo(FOREIGN_REPO).build(),
     );
-    db.execute(FOREIGN, &table.to_request_via_msgpack().unwrap())
+    db.execute(FOREIGN, &table.try_build().unwrap())
         .await
         .unwrap();
 

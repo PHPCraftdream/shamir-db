@@ -19,20 +19,17 @@ use shamir_connect::common::types::{BindingMode, ProtocolVersion};
 use shamir_connect::common::username::NormalizedUsername;
 
 use crate::client::handshake::{
-    read_binding, resume_wire_exchange, resume_wire_exchange_unbound, run_scram, ScramRequest,
+    resume_wire_exchange, resume_wire_exchange_unbound, run_scram, ScramRequest,
 };
 use crate::client::session::client::{Client, SessionMeta};
 use crate::client::session::entry::resume_security::ProtectedResumeBuffer;
 use crate::client::session::entry::{phase_name, session_meta, PHASE_TCP};
 use crate::client::session::options::{
-    BodyCodecLocalResumeOptions, BodyCodecResumeOptions, BrowserResumeOptions, BrowserWsOptions,
-    ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
+    BrowserResumeOptions, BrowserWsOptions, ConnectOptions, ResumeLocalOptions, ResumeOptions,
+    SecureResumeOptions,
 };
-use crate::client::session::token::{AuthKind, TokenWsOptions};
-use crate::client::transport::token::dial_token_ws;
 use crate::client::transport::{
-    dial_ipc, dial_tcp_plain, dial_ws_browser, dial_ws_native, Dialed, LifecycleHooks, WriteSink,
-    WsByteStream,
+    dial_ipc, dial_tcp_plain, dial_ws_browser, dial_ws_native, Dialed, LifecycleHooks,
 };
 use crate::error::ClientError;
 
@@ -175,7 +172,9 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
-                auth: AuthKind::Scram,
+                // FK1-D §4: a resumed session does NOT redeliver
+                // dictionaries; only a fresh authorization does.
+                dictionaries: Vec::new(),
             },
             LifecycleHooks::default(),
         ))
@@ -191,18 +190,12 @@ impl Client {
     /// whole sequence including the upgrade.
     pub async fn connect_ws_browser(opts: BrowserWsOptions) -> Result<Self, ClientError> {
         let _ = default_provider().install_default();
-        // wire-dict-3: read the caller's codec selection before the options
-        // are moved into the handshake (same post-assemble carry pattern as
-        // `connect_with_body_codec`).
-        let body_codec = opts.body_codec;
         let username = NormalizedUsername::from_raw(&opts.inner.username)
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let handshake_timeout = opts.inner.handshake_timeout;
         let fut = Self::handshake_ws_browser(opts, username, phase.clone());
-        let mut client = bound_handshake(handshake_timeout, &phase, fut).await?;
-        client.body_codec = body_codec;
-        Ok(client)
+        bound_handshake(handshake_timeout, &phase, fut).await
     }
 
     async fn handshake_ws_browser(
@@ -214,7 +207,6 @@ impl Client {
             inner,
             origin,
             trust,
-            ..
         } = opts;
         let dialed = dial_ws_browser(
             inner.addr,
@@ -235,9 +227,6 @@ impl Client {
     /// authenticated by the TLS certificate check against `opts.trust`, and
     /// the pinned hash is carried onto the resumed session unchanged.
     pub async fn resume_ws_browser(opts: BrowserResumeOptions) -> Result<Self, ClientError> {
-        // wire-dict-3: carry the caller's codec selection onto the resumed
-        // session (same additive post-assemble pattern as `connect_ws_browser`).
-        let body_codec = opts.body_codec;
         let ticket = ProtectedResumeBuffer(Zeroizing::new(opts.inner.ticket));
         let _ = default_provider().install_default();
         let mut dialed = dial_ws_browser(
@@ -258,7 +247,7 @@ impl Client {
         )
         .await?;
 
-        let mut client = Self::assemble(
+        Ok(Self::assemble(
             dialed.read,
             dialed.write,
             SessionMeta {
@@ -271,12 +260,12 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
-                auth: AuthKind::Scram,
+                // FK1-D §4: a resumed session does NOT redeliver
+                // dictionaries; only a fresh authorization does.
+                dictionaries: Vec::new(),
             },
             LifecycleHooks::default(),
-        );
-        client.body_codec = body_codec;
-        Ok(client)
+        ))
     }
 
     /// [`Client::resume`] over the plain loopback TCP listener (`kind: tcp`,
@@ -314,7 +303,9 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
-                auth: AuthKind::Scram,
+                // FK1-D §4: a resumed session does NOT redeliver
+                // dictionaries; only a fresh authorization does.
+                dictionaries: Vec::new(),
             },
             LifecycleHooks::default(),
         ))
@@ -351,122 +342,11 @@ impl Client {
                 request_timeout: None,
                 rotation_in_progress: None,
                 kdf_upgrade_required: false,
-                auth: AuthKind::Scram,
+                // FK1-D §4: a resumed session does NOT redeliver
+                // dictionaries; only a fresh authorization does.
+                dictionaries: Vec::new(),
             },
             LifecycleHooks::default(),
         ))
-    }
-
-    /// [`Client::resume_ws`] with an explicit request body codec
-    /// (wire-dict-3, additive); `Named` keeps today's bytes.
-    pub async fn resume_ws_with_body_codec(
-        opts: BodyCodecResumeOptions,
-    ) -> Result<Self, ClientError> {
-        Self::resume_ws_secure_with_body_codec(opts).await
-    }
-
-    /// [`Client::resume_ws_secure`] with an explicit request body codec
-    /// (wire-dict-3, additive); the resume wire exchange and its
-    /// transcript are unchanged and `Named` keeps today's bytes.
-    pub async fn resume_ws_secure_with_body_codec(
-        opts: BodyCodecResumeOptions,
-    ) -> Result<Self, ClientError> {
-        let mut client = Self::resume_ws_secure(opts.inner).await?;
-        client.body_codec = opts.body_codec;
-        Ok(client)
-    }
-
-    /// [`Client::resume_plain`] with an explicit request body codec
-    /// (wire-dict-3, additive); `Named` keeps today's bytes.
-    pub async fn resume_plain_with_body_codec(
-        opts: BodyCodecResumeOptions,
-    ) -> Result<Self, ClientError> {
-        // `resume_plain` takes the plain-`Vec` options; the ticket copy moves
-        // straight into its wiped buffer, the secure original wipes on drop.
-        let secure = opts.inner;
-        let plain = ResumeOptions {
-            addr: secure.addr,
-            server_name: secure.server_name,
-            ticket: secure.ticket.to_vec(),
-            pinned_hash: secure.pinned_hash,
-        };
-        let mut client = Self::resume_plain(plain).await?;
-        client.body_codec = opts.body_codec;
-        Ok(client)
-    }
-
-    /// [`Client::resume_local`] with an explicit request body codec
-    /// (wire-dict-3, additive); `Named` keeps today's bytes.
-    pub async fn resume_local_with_body_codec(
-        opts: BodyCodecLocalResumeOptions,
-    ) -> Result<Self, ClientError> {
-        let mut client = Self::resume_local(opts.inner).await?;
-        client.body_codec = opts.body_codec;
-        Ok(client)
-    }
-
-    /// Open a session with an API token over the native token WebSocket
-    /// (`GET /shamir/v1/ws` on a `kind: http` listener, binding mode none).
-    /// TLS uses WebPKI trust of the endpoint (no Ed25519 pin). The data plane
-    /// is identical to [`Client::connect`]; admin operations
-    /// (`create_api_token`, ..., `repl`) are refused locally with
-    /// `Db { code: "token_request_denied" }`. Server closes arrive as
-    /// `ClientError::ConnectionClosed(CloseCause::PeerClosed { code, .. })`
-    /// (4011 revoked, 4012 expired, ...).
-    pub async fn connect_token_ws(opts: TokenWsOptions) -> Result<Self, ClientError> {
-        let _ = default_provider().install_default();
-        // The codec field is private to `client::session::token`; it is read
-        // via the `pub(in crate::client::session)` accessor on `TokenWsOptions` before
-        // the public fields are destructured.
-        let body_codec = opts.body_codec();
-        let TokenWsOptions {
-            endpoint,
-            token,
-            connect_timeout,
-            handshake_timeout,
-            request_timeout,
-            ..
-        } = opts;
-        let authorization = token.authorization_header();
-        drop(token);
-        let authorization = authorization?;
-        let phase = Arc::new(AtomicU8::new(PHASE_TCP));
-        let fut = async {
-            let mut ws = dial_token_ws(
-                &endpoint,
-                authorization,
-                connect_timeout,
-                Some(phase.as_ref()),
-            )
-            .await?;
-            let binding = read_binding(&mut ws).await?;
-            Ok::<_, ClientError>((binding, tokio::io::split(WsByteStream::raw(ws))))
-        };
-        let (binding, (read, write)) = bound_handshake(handshake_timeout, &phase, fut).await?;
-
-        let mut client = Self::assemble(
-            read,
-            WriteSink::TokenWs(write),
-            SessionMeta {
-                session_id: binding.sid,
-                pinned_hash: [0u8; 32],
-                expires_at_ns: binding.expires_at_ns,
-                resumption_ticket: None,
-                resumption_expires_at_ns: None,
-                server_query_version: 0,
-                request_timeout,
-                rotation_in_progress: None,
-                kdf_upgrade_required: false,
-                auth: AuthKind::Token,
-            },
-            LifecycleHooks::default(),
-        );
-        // wire-dict-3: carry the caller's codec selection onto the session
-        // (same additive post-assemble pattern as `connect_with_body_codec`).
-        // Everything else — dial, binding read, timeout semantics — is
-        // unchanged, and the session keeps the shared request encoder and
-        // sniffing reply decoder in `roundtrip`.
-        client.body_codec = body_codec;
-        Ok(client)
     }
 }

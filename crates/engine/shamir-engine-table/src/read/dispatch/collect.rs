@@ -18,6 +18,7 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::record_id::RecordId;
 
 use crate::read::execution::dispatch::{collect_versions, DynBatchStream};
+use crate::read::numeric_row::RowContract;
 
 impl TableManager {
     /// Collecting path: streams batches, accumulates what's needed, then applies
@@ -37,6 +38,7 @@ impl TableManager {
         batch_size: usize,
         start: Instant,
         tx: Option<&shamir_tx::TxContext>,
+        contract: RowContract,
     ) -> DbResult<QueryResult> {
         // Use bytes-level pre-filter when a compiled filter is present: rows
         // that definitely don't match are skipped before full InnerValue decode.
@@ -55,9 +57,16 @@ impl TableManager {
             Box::pin(self.list_stream(batch_size))
         };
 
-        Box::pin(self.read_collecting_from(query, ctx, interner, filter_cb, stream, start)).await
+        Box::pin(
+            self.read_collecting_from(query, ctx, interner, filter_cb, stream, start, contract),
+        )
+        .await
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "row contract added as the eighth input of the shared collecting path"
+    )]
     pub(in crate::read) async fn read_collecting_from(
         &self,
         query: &ReadQuery,
@@ -66,7 +75,14 @@ impl TableManager {
         filter_cb: Option<&FilterNode>,
         mut stream: DynBatchStream<'_>,
         start: Instant,
+        contract: RowContract,
     ) -> DbResult<QueryResult> {
+        if query.pagination.keyset().is_some() {
+            return Err(shamir_storage::error::DbError::Validation(
+                "Pagination::After (keyset pagination) is not supported on the collecting read path"
+                    .to_string(),
+            ));
+        }
         let has_group_by = query.group_by.is_some();
         let has_agg = exec::has_aggregates(&query.select);
         let needs_raw = has_group_by || has_agg;
@@ -123,7 +139,11 @@ impl TableManager {
         // client asked for versions AND this table is MVCC-backed (mirrors the
         // tracking_versions pattern in read_counting and the index2 path).
         let tracking_versions = query.with_version && self.mvcc_store_ref().is_some();
-        let mut id_acc: Vec<RecordId> = if tracking_versions {
+        let keep_ids = (contract.is_numeric() || tracking_versions)
+            && !has_group_by
+            && !has_agg
+            && !query.select.distinct;
+        let mut id_acc: Vec<RecordId> = if keep_ids {
             Vec::with_capacity(16)
         } else {
             Vec::new()
@@ -143,6 +163,15 @@ impl TableManager {
         // `use_topk`; the scan loop pushes into it instead of `rec_acc`.
         // `with_ids` mirrors `tracking_versions` so the post-heap version
         // rebuild (`collect_versions`) still gets the surviving page's ids.
+        let slot_keys = if use_topk {
+            Some(crate::read::dispatch::explain::select_slot_keys(
+                &query.select,
+                interner,
+                ctx.interner_overlay_reverse(),
+            )?)
+        } else {
+            None
+        };
         let mut topk_heap: Option<exec::TopKHeap<'_>> = if use_topk {
             #[expect(
                 clippy::unwrap_used,
@@ -154,11 +183,18 @@ impl TableManager {
                 reason = "guard: use_topk proves finite take is present"
             )]
             let take = take_resolved.unwrap() as usize;
-            Some(exec::TopKHeap::new(
+            Some(exec::TopKHeap::new_with_overlay(
                 order_by,
+                interner,
+                ctx.interner_overlay_reverse(),
+                slot_keys.as_ref().ok_or_else(|| {
+                    shamir_storage::error::DbError::Validation(
+                        "top-K output slot keys are unavailable".to_string(),
+                    )
+                })?,
                 skip_resolved as usize,
                 take,
-                tracking_versions,
+                keep_ids,
             ))
         } else {
             None
@@ -218,7 +254,7 @@ impl TableManager {
                                 {
                                     meter.charge(ValueBytes::row_bytes(&qv))?;
                                 }
-                                heap.push(qv, tracking_versions.then_some(id));
+                                heap.push(qv, keep_ids.then_some(id));
                             } else if needs_raw {
                                 // S4: push raw bytes; the aggregate pipeline
                                 // builds a RecordView per row. No InnerValue
@@ -248,7 +284,7 @@ impl TableManager {
                                     meter.charge_record(&row)?;
                                 }
                                 rec_acc.push(row);
-                                if tracking_versions {
+                                if keep_ids {
                                     id_acc.push(id);
                                 }
                             }
@@ -276,7 +312,7 @@ impl TableManager {
                                 {
                                     meter.charge(ValueBytes::row_bytes(&qv))?;
                                 }
-                                heap.push(qv, tracking_versions.then_some(id));
+                                heap.push(qv, keep_ids.then_some(id));
                             } else if needs_raw {
                                 // S4: the Owned arm carries an already-decoded
                                 // InnerValue (e.g. from MVCC). Re-encode to
@@ -318,7 +354,7 @@ impl TableManager {
                                     meter.charge_record(&row)?;
                                 }
                                 rec_acc.push(row);
-                                if tracking_versions {
+                                if keep_ids {
                                     id_acc.push(id);
                                 }
                             }
@@ -343,7 +379,7 @@ impl TableManager {
             // `paged_ids` so the existing `collect_versions` call below
             // rebuilds the per-record versions array unchanged.
             let (qvs, ids) = heap.into_sorted();
-            if tracking_versions {
+            if keep_ids {
                 paged_ids = ids;
             }
             (
@@ -387,17 +423,35 @@ impl TableManager {
                 qv_result = exec::apply_distinct_qv(qv_result);
             }
             if let Some(ref order_by) = query.order_by {
-                if tracking_versions {
+                let slot_keys = crate::read::dispatch::explain::select_slot_keys(
+                    &query.select,
+                    interner,
+                    ctx.interner_overlay_reverse(),
+                )?;
+                if keep_ids {
                     // F-7 (#797): plain ORDER BY + with_version — sort the
                     // records AND the companion id_acc with the SAME
                     // permutation so the per-record versions array stays
                     // aligned with records after the reorder.
-                    exec::apply_order_by_qv_with_ids(&mut qv_result, &mut id_acc, order_by);
+                    shamir_engine_query::query::read::order::apply_order_by_qv_with_ids_with_overlay(
+                        &mut qv_result,
+                        &mut id_acc,
+                        order_by,
+                        interner,
+                        ctx.interner_overlay_reverse(),
+                        &slot_keys,
+                    );
                 } else {
-                    exec::apply_order_by_qv(&mut qv_result, order_by);
+                    shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
+                        &mut qv_result,
+                        order_by,
+                        interner,
+                        ctx.interner_overlay_reverse(),
+                        &slot_keys,
+                    );
                 }
             }
-            if tracking_versions {
+            if keep_ids {
                 // Zip records+ids so a single `apply_pagination` slices BOTH
                 // in lockstep (skip/take), keeping versions[i] aligned with
                 // records[i] after pagination. Unzip into the page and the
@@ -416,10 +470,43 @@ impl TableManager {
                 exec::apply_pagination(qv_result, &query.pagination, query.count_total)
             }
         };
-        let final_records: Vec<shamir_engine_query::query::read::QueryRecord> = paged
-            .into_iter()
-            .map(shamir_engine_query::query::read::QueryRecord::Direct)
-            .collect();
+        let final_records: Vec<shamir_engine_query::query::read::QueryRecord>;
+        if let RowContract::Numeric(_) = contract {
+            let ids: Vec<RecordId> = std::mem::take(&mut paged_ids);
+            final_records = crate::read::numeric_row::records_from_qvs(
+                paged,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &ids,
+                interner,
+                ctx,
+            )?;
+            paged_ids = ids;
+        } else if has_agg && query.group_by.is_none() {
+            // §6/§14: an aggregate projection stays output-slot keyed even
+            // under the local row contract (no single record id after the
+            // collapse); `records_from_qvs` emits the slot-keyed Projection.
+            final_records = crate::read::numeric_row::records_from_qvs(
+                paged,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &[],
+                interner,
+                ctx,
+            )?;
+        } else {
+            final_records = crate::read::numeric_row::records_from_qvs(
+                paged,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &paged_ids,
+                interner,
+                ctx,
+            )?;
+        }
 
         if !needs_raw {
             if let Some(meter) = ctx

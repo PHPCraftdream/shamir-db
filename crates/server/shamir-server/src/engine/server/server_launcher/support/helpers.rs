@@ -25,15 +25,33 @@ use shamir_transport_ws::browser::BrowserOriginPolicy;
 
 use shamir_db::access::Actor;
 use shamir_db::ShamirDb;
+use shamir_sync::DictionaryProvider;
+use shamir_transport_tcp::MAX_FRAME_SIZE_DEFAULT;
 
 use crate::config::{Config, ResolvedSchedule};
 use crate::connection::{ConnTasks, ConnectionContext};
+use crate::db_handler::DictionarySnapshotService;
 use crate::server::boot_error::BootError;
 use crate::server_meta::ServerMetaStore;
 use crate::sync::durability::backup::provision_snapshot_lease;
 use crate::user_directory::FjallUserDirectory;
 
 use crate::bootstrap::BootstrapOutcome;
+
+/// Bridge the production snapshot reader onto the shamir-sync-owned
+/// `DictionaryProvider` seam (delivery §5) — the inherent
+/// `DictionarySnapshotService::snapshots_for` is what the body calls
+/// (inherent methods win over the trait method at the call site).
+#[async_trait::async_trait]
+impl DictionaryProvider for DictionarySnapshotService {
+    async fn snapshots_for(
+        &self,
+        actor: &Actor,
+        frame_budget_bytes: usize,
+    ) -> Vec<shamir_connect::common::wire::RepoDictionarySnapshot> {
+        self.snapshots_for(actor, frame_budget_bytes).await
+    }
+}
 
 pub(super) fn resolve_backup(
     config: &Config,
@@ -154,10 +172,17 @@ pub(super) fn build_ctx(
     kdf_override: Option<KdfParams>,
     auth_init_timeout: Duration,
     meta: &Arc<ServerMetaStore>,
+    db: &Arc<ShamirDb>,
     tasks: ConnTasks,
 ) -> Arc<ConnectionContext> {
     let max_in_flight = shamir_tunables::instance_defaults::CONN_MAX_IN_FLIGHT;
     let idle_timeout = shamir_tunables::instance_defaults::CONN_IDLE_TIMEOUT;
+    // Dictionary delivery at authorization (field-id-dictionary-delivery §5):
+    // every listener context carries the production snapshot reader bound by
+    // the post-auth frame budget (the transport MAX_FRAME_SIZE_DEFAULT). The
+    // trait is not
+    // named here — coercion into the ConnectionContext field type applies.
+    let dictionary_provider = DictionarySnapshotService::new(db.clone());
     ConnectionContext::new(
         identity.clone(),
         secrets.clone(),
@@ -178,6 +203,8 @@ pub(super) fn build_ctx(
         idle_timeout,
         max_in_flight,
         meta.clone(),
+        Some(Arc::new(dictionary_provider)),
+        MAX_FRAME_SIZE_DEFAULT,
         tasks,
     )
 }

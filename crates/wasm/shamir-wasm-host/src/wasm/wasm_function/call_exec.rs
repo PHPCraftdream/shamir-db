@@ -8,7 +8,7 @@ use crate::wasm::fuel::{pool_refund, FuelLease};
 use async_trait::async_trait;
 use shamir_types::types::value::QueryValue;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use wasmtime::{Store, StoreLimitsBuilder};
 
@@ -207,6 +207,7 @@ impl ShamirFunction for WasmFunction {
             fuel_pool: fuel_pool.clone(),
             fuel_baseline: AtomicU64::new(lease.amount()),
             own_cap_left: AtomicU64::new(effective_limit),
+            dictionary_snapshot: OnceLock::new(),
             #[cfg(test)]
             observer: observer.clone(),
             #[cfg(test)]
@@ -447,6 +448,15 @@ impl Drop for DurationGuard {
     }
 }
 
+/// Guest kind-2 depth failure text (`bindings/raise.rs` rendering).
+const CALL_DEPTH_EXCEEDED: &str = "call depth exceeded";
+
+fn call_depth_error(context: &str) -> FunctionError {
+    FunctionError::Compute(format!(
+        "{context}: compute error: guest invalid argument: {CALL_DEPTH_EXCEEDED}"
+    ))
+}
+
 /// Map a surfaced [`wasmtime::Error`] onto the typed [`FunctionError`].
 pub(in crate::wasm) fn map_wasm_error(e: wasmtime::Error, context: &str) -> FunctionError {
     // Typed classification (P0.2): a nested `FunctionError` wrapped by
@@ -478,6 +488,7 @@ pub(in crate::wasm) fn map_wasm_error(e: wasmtime::Error, context: &str) -> Func
         return match trap {
             wasmtime::Trap::OutOfFuel => FunctionError::FuelExhausted,
             wasmtime::Trap::Interrupt => FunctionError::Interrupted,
+            wasmtime::Trap::StackOverflow => call_depth_error(context),
             _ => FunctionError::Compute(format!("{context} trap: {e:#}")),
         };
     }

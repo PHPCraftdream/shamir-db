@@ -1,26 +1,22 @@
-//! Oracle set 3 (brief 464) — nested and TxBatch subscribe markers are
-//! never live handles: a subscribe inside a sub-batch body and a
-//! subscribe executed inside an interactive transaction (`TxBatch`)
-//! reserve no slot, spawn no bridge and carry no subscription id.
+//! Oracle set 3 (brief 464) — nested and TxBatch subscribes are refused
+//! and never live handles: a subscribe inside a sub-batch body is refused
+//! at pre-validation with `unsupported_operation`, and a subscribe
+//! executed inside an interactive transaction (`TxBatch`) is refused by
+//! the engine. Neither reserves a slot, spawns a bridge or carries a
+//! subscription id.
 
 use std::time::Duration;
 
-use shamir_collections::TMap;
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::session::{Session, SessionPermissions};
-use shamir_db::types::common::new_map;
-use shamir_db::types::value::QueryValue;
+use shamir_db::access::Actor;
 use shamir_query_builder::batch::subscribe::Subscribe;
 use shamir_query_builder::batch::Batch;
-use shamir_query_types::batch::BatchResponse;
-use shamir_query_types::read::QueryResult;
-use shamir_query_types::wire::preflight::BodyCodec;
-use shamir_query_types::wire::{DbResponse, CURRENT_QUERY_LANG_VERSION};
+use shamir_query_types::wire::{DbResponse, WireFaultCode, CURRENT_QUERY_LANG_VERSION};
 
 use crate::db_handler::handler::ShamirDbHandler;
-use crate::db_handler::subscribe_handler::{
-    activate_subscriptions, ActivationRequest, CohortSelector,
-};
+use crate::db_handler::subscribe_prevalidate::prepare;
+use crate::db_handler::tests::handlers::scope_helpers::repo_scope_and_dict;
 use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap;
 use crate::subscriptions::SubscriptionRegistry;
 
@@ -36,81 +32,31 @@ fn admin_session(seed: u8) -> Session {
     )
 }
 
-fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchResponse {
-    let mut results: TMap<String, QueryResult> = Default::default();
-    for (alias, value) in entries {
-        results.insert(
-            alias.to_string(),
-            QueryResult {
-                value,
-                ..Default::default()
-            },
-        );
-    }
-    BatchResponse {
-        id: QueryValue::Int(1),
-        results,
-        execution_plan: vec![],
-        edge_provenance: Default::default(),
-        execution_time_us: 5,
-        transaction: None,
-        interner_delta: Default::default(),
-    }
-}
-
-/// The engine's subscribe grant marker WITHOUT a subscription id.
-fn marker_without_sub() -> QueryValue {
-    let mut map = new_map();
-    map.insert("subscription_grant".to_string(), QueryValue::Bool(true));
-    map.insert("sources_count".to_string(), QueryValue::Int(1));
-    QueryValue::Map(map)
-}
-
 #[tokio::test]
-async fn nested_sub_batch_subscribe_is_a_marker_never_a_live_handle() {
-    let (db, registry, conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
+async fn nested_sub_batch_subscribe_is_refused_at_prevalidation() {
+    let (db, registry, _conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
+    let (_dict, scope) = repo_scope_and_dict(&db, "test_db", "main", &[]).await;
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     let mut inner = Batch::new();
     inner.subscribe("inner_s", Subscribe::table("users").build());
     batch.sub_batch_no_bind("nested", inner.build());
     let request = batch.build();
-    let mut response = response_with_results(vec![("nested", Some(marker_without_sub()))]);
-    let activation = activate_subscriptions(
-        ActivationRequest {
-            conn: &conn,
-            db: &db,
-            db_name: "test_db",
-            batch: &request,
-            actor: shamir_db::access::Actor::System,
-            codec: BodyCodec::Numeric,
-            selector: CohortSelector::DEFAULT,
-        },
-        &mut response,
-    )
-    .await;
+    let result = prepare(&db, "test_db", &Actor::System, &request).await;
+    let Err(refusal) = result else {
+        panic!("nested subscribe must be refused at pre-validation");
+    };
     assert!(
-        !activation.failed(),
-        "a nested subscribe to an existing table does not deny the request"
-    );
-    assert!(
-        activation.grants().is_empty(),
-        "a nested subscribe marker produces no grant leaf"
+        matches!(
+            *refusal,
+            DbResponse::Error { ref fault } if fault.code == WireFaultCode::UnsupportedOperation
+        ),
+        "nested subscribe is refused with unsupported_operation, got {refusal:?}"
     );
     assert_eq!(
         registry.count(),
         0,
-        "a nested subscribe marker reserves no slot and spawns no bridge"
-    );
-    let value = response.results["nested"]
-        .value
-        .as_ref()
-        .expect("value present");
-    let QueryValue::Map(map) = value else {
-        panic!("the alias value stays the marker map");
-    };
-    assert!(
-        map.get("sub").is_none(),
-        "no live subscription id is injected into a nested alias"
+        "a refused nested subscribe reserves no slot and spawns no bridge"
     );
 }
 
@@ -137,13 +83,14 @@ where
 }
 
 #[test]
-fn tx_batch_subscribe_is_a_marker_never_a_live_handle() {
+fn tx_batch_subscribe_is_refused_and_never_a_live_handle() {
     on_big_stack(|| async { tx_batch_subscribe_body().await });
 }
 
 async fn tx_batch_subscribe_body() {
     let session = admin_session(32);
     let (db, registry, _conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
+    let (_dict, scope) = repo_scope_and_dict(&db, "test_db", "main", &[]).await;
     let handler = ShamirDbHandler::new(db.clone());
     let DbResponse::TxOpened { tx_handle, .. } = handler
         .tx_begin(
@@ -158,6 +105,7 @@ async fn tx_batch_subscribe_body() {
         panic!("the transaction opens");
     };
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     batch.subscribe("s", Subscribe::table("users").build());
     let response = handler
         .tx_execute(
@@ -168,25 +116,16 @@ async fn tx_batch_subscribe_body() {
             batch.build(),
         )
         .await;
-    let DbResponse::TxBatch { response } = response else {
-        panic!("the tx execute replies with the TxBatch shape");
-    };
-    let value = response.results["s"]
-        .value
-        .as_ref()
-        .expect("grant marker value");
-    let QueryValue::Map(map) = value else {
-        panic!("the engine produced the subscribe grant marker");
+    let DbResponse::Error { fault } = &response else {
+        panic!(
+            "a TxBatch has no activation handler: the subscribe must be refused, got {response:?}"
+        );
     };
     assert_eq!(
-        map.get("subscription_grant"),
-        Some(&QueryValue::Bool(true)),
-        "the marker is present"
-    );
-    assert_eq!(map.get("sources_count"), Some(&QueryValue::Int(1)));
-    assert!(
-        map.get("sub").is_none(),
-        "a TxBatch marker never carries a live handle"
+        fault.code,
+        WireFaultCode::UnsupportedOperation,
+        "the engine refuses the un-activatable subscribe (unsupported_operation) instead of \
+         synthesizing a grant"
     );
     assert_eq!(
         registry.count(),

@@ -20,6 +20,7 @@ describe('subscribe', () => {
       subscribe: [
         {
           table: 'messages',
+          events: 'all',
           filter: { op: 'eq', field: ['thread_id'], value: 42 },
         },
       ],
@@ -36,6 +37,7 @@ describe('subscribe', () => {
       subscribe: [
         {
           table: 'messages',
+          events: 'all',
           filter: { op: 'eq', field: ['thread_id'], value: 42 },
         },
       ],

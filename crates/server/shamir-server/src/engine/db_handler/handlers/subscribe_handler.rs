@@ -8,16 +8,16 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, BatchTreeVisitor};
-use shamir_query_types::read::QueryResult;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{OpSlot, QueryResult};
 use shamir_query_types::subscription_wire::{
     SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
 };
 use shamir_query_types::wire::codec::serialize_indexed_struct;
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec, ReplyEncodeError};
-use shamir_query_types::wire::DbResponse;
-use shamir_types::types::value::QueryValue;
+use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
 
-use crate::subscriptions::{bridge, BridgeProfile, SubscriptionRegistry};
+use crate::subscriptions::{bridge, SubscriptionRegistry};
 
 #[cfg(test)]
 use crate::subscriptions::core::test_hooks as activation_test_hooks;
@@ -50,29 +50,6 @@ impl Drop for RequestActivationGateReleaseGuard {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CohortSelector;
-
-impl CohortSelector {
-    /// Default selector for the numeric service contract.
-    pub(crate) const DEFAULT: Self = Self;
-
-    /// Compatibility test constructor; numeric requests use typed grants
-    /// regardless of cohort selection.
-    #[cfg(test)]
-    pub(crate) const fn opted_in() -> Self {
-        Self
-    }
-
-    pub(crate) fn profile_for(&self, request_codec: BodyCodec) -> BridgeProfile {
-        BridgeProfile::numeric(request_codec)
-    }
-
-    pub(crate) fn numeric_selected(&self, request_codec: BodyCodec) -> bool {
-        request_codec == BodyCodec::Numeric
-    }
-}
-
 /// Per-request activation parameters, grouped to keep
 /// [`activate_subscriptions`] under the argument-count gate.
 pub(crate) struct ActivationRequest<'a> {
@@ -81,10 +58,6 @@ pub(crate) struct ActivationRequest<'a> {
     pub db_name: &'a str,
     pub batch: &'a BatchRequest,
     pub actor: Actor,
-    /// The sniffed request body codec (the ack body codec).
-    pub codec: BodyCodec,
-    /// The default-off cohort selector snapshot for this request.
-    pub selector: CohortSelector,
 }
 
 /// Outcome of [`activate_subscriptions`] for one request: the request's
@@ -97,8 +70,7 @@ pub(crate) struct ActivationRequest<'a> {
 /// without success and removes nothing.
 pub(crate) struct SubscriptionActivation {
     failed: bool,
-    numeric_selected: bool,
-    grants: Vec<(String, SubscriptionResultValue)>,
+    grants: Vec<(OpSlot, SubscriptionResultValue)>,
     registry: Option<Arc<SubscriptionRegistry>>,
     reserved: Vec<u64>,
     gate: Arc<bridge::RequestActivationGate>,
@@ -113,14 +85,8 @@ impl SubscriptionActivation {
         self.failed
     }
 
-    /// Whether the selector built the typed numeric triple for this
-    /// request (the precondition for the typed grant projection).
-    pub(crate) fn numeric_selected(&self) -> bool {
-        self.numeric_selected
-    }
-
     /// The request's typed grant leaves, in request alias order.
-    pub(crate) fn grants(&self) -> &[(String, SubscriptionResultValue)] {
+    pub(crate) fn grants(&self) -> &[(OpSlot, SubscriptionResultValue)] {
         &self.grants
     }
 
@@ -231,8 +197,9 @@ where
 /// sibling (`when=false`, cascade-skip — `QueryResult::skipped`) and a
 /// filtered sibling (`return_result=false` / `return_only` — value
 /// cleared) spawn no bridge and reserve no slot. Nested `Batch`/`ForEach`
-/// subscribe markers are never live handles (only top-level aliases are
-/// visited); `TxBatch` never reaches this handler. An actual executed
+/// subscribes are refused at pre-validation and never reach this handler
+/// (only top-level aliases are visited); `TxBatch` never reaches this
+/// handler. An actual executed
 /// unsubscribe is preserved even when its result is suppressed — but a
 /// skipped unsubscribe removes nothing. Named/embedded grant results and
 /// the all-source authorization/denial precedence are unchanged.
@@ -257,7 +224,6 @@ pub(crate) async fn activate_subscriptions(
 ) -> SubscriptionActivation {
     let no_op = || SubscriptionActivation {
         failed: false,
-        numeric_selected: false,
         grants: Vec::new(),
         registry: None,
         reserved: Vec::new(),
@@ -270,8 +236,6 @@ pub(crate) async fn activate_subscriptions(
         db_name,
         batch,
         actor,
-        selector,
-        codec,
     } = request;
     let Some(push) = conn.push.as_ref() else {
         return no_op(); // No push channel — can't activate subscriptions.
@@ -294,12 +258,6 @@ pub(crate) async fn activate_subscriptions(
         return no_op();
     };
 
-    // Cohort selection (report 451 §3.4): decided BEFORE the bridge
-    // spawn from this request's codec and the default-off selector; a
-    // Named request always selects the legacy named triple — nothing
-    // here turns a bridge numeric without the explicit opt-in.
-    let numeric_selected = selector.numeric_selected(codec);
-    let profile = selector.profile_for(codec);
     let request_activation_gate = Arc::new(bridge::RequestActivationGate::new());
     let mut activation_gate_guard =
         RequestActivationGateReleaseGuard::new(Arc::clone(&request_activation_gate));
@@ -312,39 +270,37 @@ pub(crate) async fn activate_subscriptions(
     let mut ready_waiters = Vec::new();
     let mut own_reservations: Vec<u64> = Vec::new();
     // Subscription ids minted by THIS batch (see the Unsubscribe arm).
-    let mut grants: Vec<(String, SubscriptionResultValue)> = Vec::new();
-    for (alias, entry) in &batch.queries {
+    let mut grants: Vec<(OpSlot, SubscriptionResultValue)> = Vec::new();
+    for (slot, entry) in &batch.queries {
         // Executed = the engine produced a non-skipped result for the
-        // alias (a `when=false` / cascade-skipped op did NOT run).
-        let executed = response.results.get(alias).is_some_and(|qr| !qr.skipped);
+        // slot (a `when=false` / cascade-skipped op did NOT run).
+        let executed = response.results.get(slot).is_some_and(|qr| !qr.skipped);
         // Returned = the result survived the request's return filters.
-        let returned = response.results.get(alias).and_then(|qr| qr.value.as_ref());
+        let returned = response.results.get(slot).and_then(|qr| qr.value.as_ref());
         match &entry.op {
             BatchOp::Subscribe(op) => {
-                // Register only an EXECUTED, RETURNED live subscribe.
+                // Register only an EXECUTED, returned live subscribe:
+                // the pre-activation rewrite replaced the engine-refused
+                // Subscribe op with a placeholder and filled the executed
+                // slot with a typed pre-activation grant, so a skipped or
+                // suppressed slot reaching this arm registers nothing.
                 if !executed {
                     continue;
                 }
-                let Some(QueryValue::Map(_)) = returned else {
+                if returned.is_none() {
                     continue;
-                };
+                }
                 // Per-connection subscription cap (finding 2b-i). Reserve a
                 // slot BEFORE spawning the bridge; if the connection is
                 // already at its cap, reject this Subscribe (surface the
-                // rejection in the alias result) instead of spawning an
-                // unbounded bridge task + broadcast receiver.
+                // rejection in the slot's typed grant) instead of spawning
+                // an unbounded bridge task + broadcast receiver.
                 if let Err(cap) = registry.try_reserve() {
-                    let refusal = format!("subscription limit reached ({cap} per connection)");
-                    if let Some(qr) = response.results.get_mut(alias) {
-                        if let Some(QueryValue::Map(map)) = &mut qr.value {
-                            map.insert("error".to_string(), QueryValue::Str(refusal.clone()));
-                        }
-                    }
                     grants.push((
-                        alias.clone(),
+                        *slot,
                         SubscriptionResultValue::Subscribe(SubscribeGrant::refused(
                             op.subscribe.len() as u64,
-                            refusal,
+                            WireFault::code(WireFaultCode::UnsupportedOperation),
                         )),
                     ));
                     tracing::warn!(cap, "subscription rejected: per-connection limit reached");
@@ -380,18 +336,12 @@ pub(crate) async fn activate_subscriptions(
                         initial: op.initial,
                         query_limits: batch.limits.clone(),
                         registry: Arc::clone(&registry),
-                        profile,
                     },
                     Arc::clone(&request_activation_gate),
                 ));
                 registry.attach_handle(sub_id, handle);
-                if let Some(qr) = response.results.get_mut(alias) {
-                    if let Some(QueryValue::Map(map)) = &mut qr.value {
-                        map.insert("sub".to_string(), QueryValue::Int(sub_id as i64));
-                    }
-                }
                 grants.push((
-                    alias.clone(),
+                    *slot,
                     SubscriptionResultValue::Subscribe(SubscribeGrant::granted(
                         op.subscribe.len() as u64,
                         sub_id,
@@ -422,7 +372,7 @@ pub(crate) async fn activate_subscriptions(
                 // the accepted ack or this request's abort cleanup.
                 if own_reservations.contains(&op.unsubscribe) {
                     grants.push((
-                        alias.clone(),
+                        *slot,
                         SubscriptionResultValue::Unsubscribe(UnsubscribeGrant::new(op.unsubscribe)),
                     ));
                     tracing::info!(
@@ -433,7 +383,7 @@ pub(crate) async fn activate_subscriptions(
                 }
                 let removed = registry.remove(op.unsubscribe);
                 grants.push((
-                    alias.clone(),
+                    *slot,
                     SubscriptionResultValue::Unsubscribe(UnsubscribeGrant::new(op.unsubscribe)),
                 ));
                 if removed {
@@ -506,7 +456,6 @@ pub(crate) async fn activate_subscriptions(
     }
     let activation = SubscriptionActivation {
         failed: activation_failed,
-        numeric_selected,
         grants,
         registry: Some(Arc::clone(&registry)),
         reserved: if activation_failed {
@@ -539,36 +488,30 @@ fn grant_slot_compatible(result: &QueryResult) -> bool {
         && result.corrupt_records.is_empty()
         && result.op_id.is_none()
         && result.ddl_status.is_none()
-        && match &result.value {
-            Some(QueryValue::Map(map)) => {
-                map.get("subscription_grant") == Some(&QueryValue::Bool(true))
-                    || map.get("unsubscribe_grant") == Some(&QueryValue::Bool(true))
-            }
-            _ => false,
-        }
+        && matches!(&result.value, Some(QueryResultValue::Grant(_)))
 }
 
 /// Serialize the alias results map, substituting the typed grant union at
 /// each designated grant leaf and delegating every other entry (and every
 /// other `QueryResult` field) to the existing codecs byte-identically.
 struct GrantProjectedResults<'a> {
-    results: &'a shamir_collections::TMap<String, QueryResult>,
-    grants: &'a [(String, SubscriptionResultValue)],
+    results: &'a shamir_collections::TMap<OpSlot, QueryResult>,
+    grants: &'a [(OpSlot, SubscriptionResultValue)],
 }
 
 impl Serialize for GrantProjectedResults<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(self.results.len()))?;
-        for (alias, result) in self.results {
+        for (slot, result) in self.results {
             let grant = self
                 .grants
                 .iter()
-                .find(|(grant_alias, _)| grant_alias == alias)
+                .find(|(grant_slot, _)| grant_slot == slot)
                 .filter(|_| grant_slot_compatible(result))
                 .map(|(_, grant)| grant);
             match grant {
-                Some(grant) => map.serialize_entry(alias, &GrantSlotResult { result, grant })?,
-                None => map.serialize_entry(alias, result)?,
+                Some(grant) => map.serialize_entry(slot, &GrantSlotResult { result, grant })?,
+                None => map.serialize_entry(slot, result)?,
             }
         }
         map.end()
@@ -628,8 +571,6 @@ pub(crate) fn activation_request<'a>(
     db_name: &'a str,
     batch: &'a BatchRequest,
     actor: Actor,
-    codec: BodyCodec,
-    selector: CohortSelector,
 ) -> ActivationRequest<'a> {
     ActivationRequest {
         conn,
@@ -637,8 +578,6 @@ pub(crate) fn activation_request<'a>(
         db_name,
         batch,
         actor,
-        codec,
-        selector,
     }
 }
 
@@ -646,14 +585,12 @@ pub(crate) fn activation_request<'a>(
 pub(crate) fn encode_activation_reply(
     final_response: &DbResponse,
     activation: Option<&SubscriptionActivation>,
-    _codec: BodyCodec,
 ) -> (Result<Vec<u8>, ReplyEncodeError>, bool) {
-    let projected = activation
-        .is_some_and(|activation| activation.numeric_selected() && !activation.grants().is_empty());
+    let projected = activation.is_some_and(|activation| !activation.grants().is_empty());
     let encoded = match final_response {
         DbResponse::Batch { response } if projected => {
             let activation = activation.expect("projected implies an activation");
-            project_reply_bytes(response, activation.grants(), BodyCodec::Numeric)
+            project_reply_bytes(response, activation.grants())
         }
         _ => encode_reply(final_response, BodyCodec::Numeric),
     };
@@ -679,8 +616,7 @@ pub(crate) fn finalize_reply(
     size_cap: usize,
     budget_guard: Option<crate::byte_budget::ByteBudgetGuard>,
 ) -> Option<DbResponse> {
-    let (encoded, projected) =
-        encode_activation_reply(final_response, activation.as_deref(), BodyCodec::Numeric);
+    let (encoded, projected) = encode_activation_reply(final_response, activation.as_deref());
     match encoded {
         Ok(bytes) => {
             if !control_op && bytes.len() > size_cap {
@@ -690,13 +626,13 @@ pub(crate) fn finalize_reply(
                     held.abort();
                 }
                 drop(budget_guard);
-                return Some(DbResponse::Error {
-                    code: "result_too_large".to_string(),
-                    message: format!(
+                return Some(crate::db_handler::db_error_response(
+                    "result_too_large".to_string(),
+                    format!(
                         "encoded response is {} bytes; maximum is {size_cap}",
-                        bytes.len(),
+                        bytes.len()
                     ),
-                });
+                ));
             }
             let mut guard = budget_guard;
             if let Some(guard) = guard.as_mut() {
@@ -747,13 +683,13 @@ pub(crate) fn failed_projection_reply(error: &ReplyEncodeError) -> DbResponse {
     // unrecoverable internal failures (`repo_admin/execute.rs`); there is
     // no constant for it in `wire::error_code` (only `CANCELLED`), so the
     // established literal is reused — no new wire code is introduced.
-    DbResponse::Error {
-        code: "internal_error".to_string(),
-        message: format!(
+    crate::db_handler::db_error_response(
+        "internal_error".to_string(),
+        format!(
             "failed to encode the subscription-projected reply: {}",
             error.source
         ),
-    }
+    )
 }
 
 /// The reply bytes for one batch with the typed grant unions substituted
@@ -761,13 +697,10 @@ pub(crate) fn failed_projection_reply(error: &ReplyEncodeError) -> DbResponse {
 /// derived field order and skip rules; the whole reply is wrapped in the
 /// full numeric `DbResponse::Batch` envelope (variant id 3, one-field
 /// payload map, field id 0 holding the batch — the `DB_RESPONSE_BATCH_*`
-/// oracle literals), never a bare `BatchResponse`. Under
-/// [`BodyCodec::Named`] this is never called (the named path stays
-/// byte-identical to the legacy producer).
+/// oracle literals), never a bare `BatchResponse`.
 pub(crate) fn project_reply_bytes(
     response: &BatchResponse,
-    grants: &[(String, SubscriptionResultValue)],
-    _codec: BodyCodec,
+    grants: &[(OpSlot, SubscriptionResultValue)],
 ) -> Result<Vec<u8>, ReplyEncodeError> {
     encode_reply(
         &ProjectedBatchReply {
@@ -781,8 +714,8 @@ pub(crate) fn project_reply_bytes(
 /// same externally-tagged shape the `DbResponse` derive emits for
 /// `Batch { response }`. Variant id 3 and the field id 0 follow the
 /// declaration order pinned by the shared oracle literals; serialization
-/// goes through `serialize_struct_variant`, so both codecs reproduce the
-/// derive's bytes for the same payload.
+/// goes through `serialize_struct_variant`, so the numeric codec
+/// reproduces the derive's bytes for the same payload.
 struct ProjectedBatchReply<'a> {
     body: GrantProjectedBatch<'a>,
 }
@@ -797,7 +730,7 @@ impl Serialize for ProjectedBatchReply<'_> {
 
 struct GrantProjectedBatch<'a> {
     response: &'a BatchResponse,
-    grants: &'a [(String, SubscriptionResultValue)],
+    grants: &'a [(OpSlot, SubscriptionResultValue)],
 }
 
 impl Serialize for GrantProjectedBatch<'_> {
@@ -808,14 +741,16 @@ impl Serialize for GrantProjectedBatch<'_> {
         // emitting a pair), so a constant length over a skipped optional
         // member would be a malformed map — exactly what the derived
         // serializer computes for the same value.
-        let fields: [(&'static str, bool); 7] = [
+        // Member 6 `interner_delta` is a tombstone on `BatchResponse`:
+        // never emitted, so the projected body writes exactly the six
+        // live members (ids 0..=5), matching the shared encoder.
+        let fields: [(&'static str, bool); 6] = [
             ("id", true),
             ("results", true),
             ("execution_plan", true),
             ("edge_provenance", !self.response.edge_provenance.is_empty()),
             ("execution_time_us", true),
             ("transaction", self.response.transaction.is_some()),
-            ("interner_delta", !self.response.interner_delta.is_empty()),
         ];
         let response = self.response;
         serialize_indexed_struct(
@@ -842,7 +777,6 @@ impl Serialize for GrantProjectedBatch<'_> {
                         )
                     })?,
                 ),
-                6 => state.serialize_field("interner_delta", &response.interner_delta),
                 _ => Err(<S::Error as serde::ser::Error>::custom(
                     "indexed body wrote an unexpected field",
                 )),

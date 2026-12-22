@@ -1,7 +1,7 @@
 //! Deterministic serde tests for the `ListActivity` DTOs (R4b step 1).
 //!
 //! Fixed fixtures only — no randomness, no timing: the assertions pin the
-//! exact wire shape (flat `list_activity` tag, `kind`-tagged rows,
+//! exact wire shape (numeric payload member ids, `kind`-tagged rows,
 //! snake_case enums, transparent `RequestExecId`) so a shape change is a
 //! conscious protocol change.
 
@@ -12,7 +12,7 @@ use crate::admin::activity::{
     CancelOutcome, ListActivityReq, RequestExecId,
 };
 use crate::batch::BatchOp;
-use crate::wire::{error_code, DbResponse};
+use crate::wire::DbResponse;
 
 fn full_request() -> ListActivityReq {
     ListActivityReq {
@@ -24,12 +24,11 @@ fn full_request() -> ListActivityReq {
 }
 
 #[test]
-fn list_activity_req_wire_shape_is_flat_tagged() {
+fn list_activity_req_wire_shape_is_untagged_payload() {
     let value = serde_json::to_value(full_request()).expect("serialize");
     assert_eq!(
         value,
         json!({
-            "list_activity": true,
             "scope": "own",
             "kind": "requests",
             "limit": 64,
@@ -50,7 +49,6 @@ fn list_activity_req_omits_unset_options() {
     assert_eq!(
         value,
         json!({
-            "list_activity": true,
             "scope": "all",
             "kind": "all",
         })
@@ -68,7 +66,6 @@ fn list_activity_req_msgpack_round_trips() {
 #[test]
 fn list_activity_req_rejects_unknown_fields() {
     let bytes = rmp_serde::to_vec_named(&json!({
-        "list_activity": true,
         "scope": "all",
         "kind": "all",
         "filter_value": "secret-literal",
@@ -81,14 +78,12 @@ fn list_activity_req_rejects_unknown_fields() {
 #[test]
 fn list_activity_req_requires_scope_and_kind() {
     let bytes = rmp_serde::to_vec_named(&json!({
-        "list_activity": true,
         "kind": "all",
     }))
     .expect("encode");
     let result: Result<ListActivityReq, _> = rmp_serde::from_slice(&bytes);
     assert!(result.is_err(), "missing scope must be rejected");
     let bytes = rmp_serde::to_vec_named(&json!({
-        "list_activity": true,
         "scope": "own",
     }))
     .expect("encode");
@@ -263,22 +258,12 @@ fn db_response_activity_page_round_trips() {
 
 #[test]
 fn cancel_request_wire_shape_and_classification() {
+    // Numeric wire round-trip (the named JSON surface is removed); the
+    // u64::MAX request id must survive losslessly.
     let op = BatchOp::CancelRequest(RequestExecId(u64::MAX));
-    let expected = json!({"cancel_request": u64::MAX});
-    assert_eq!(serde_json::to_value(&op).expect("encode JSON"), expected);
-    assert_eq!(
-        serde_json::from_value::<BatchOp>(expected.clone()).expect("decode JSON"),
-        op
-    );
-    let bytes = rmp_serde::to_vec_named(&op).expect("encode MessagePack");
-    assert_eq!(
-        rmp_serde::from_slice::<Value>(&bytes).expect("wire map"),
-        expected
-    );
-    assert_eq!(
-        rmp_serde::from_slice::<BatchOp>(&bytes).expect("decode MessagePack"),
-        op
-    );
+    let bytes = crate::wire::codec::wire_encode(&op).expect("encode MessagePack");
+    let back: BatchOp = crate::wire::codec::wire_decode(&bytes).expect("decode MessagePack");
+    assert_eq!(back, op);
     assert!(op.is_admin());
     assert!(!op.is_write());
     assert_eq!(op.table_ref(), None);
@@ -336,13 +321,14 @@ fn cancel_outcomes_have_exact_tagged_response_shape() {
 }
 
 #[test]
-fn cancelled_is_an_ordinary_wire_error_code() {
+fn error_json_has_string_member_keys_for_numeric_wire_fault() {
     let response = DbResponse::Error {
-        code: error_code::CANCELLED.to_string(),
-        message: "request cancelled".to_string(),
+        fault: Box::new(crate::wire::WireFault::code(
+            crate::wire::WireFaultCode::Internal,
+        )),
     };
     assert_eq!(
         serde_json::to_value(response).expect("encode error"),
-        json!({"kind": "error", "code": "cancelled", "message": "request cancelled"})
+        json!({"kind": "error", "fault": {"0": 10}})
     );
 }

@@ -1,13 +1,19 @@
 //! Strict shared request/reply body boundary tests.
 
+use std::collections::BTreeMap;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use shamir_collections::TMap;
+use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{OpSlot, QueryResult};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::raw_cursor::{RawCursorError, MAX_RAW_WIRE_DEPTH};
 use shamir_query_types::wire::preflight::{decode_db_request, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::write::DVal;
 
 use crate::builder::batch::Batch;
 use crate::builder::Query;
@@ -17,30 +23,62 @@ use crate::{ClientError, CURRENT_QUERY_LANG_VERSION};
 const CHILD_SENTINEL: &str = "SHAMIR_REPLY_DEPTH_CHILD";
 const CHILD_CODEC: &str = "SHAMIR_REPLY_DEPTH_CODEC";
 
-fn deep_record(depth: usize) -> DbResponse {
-    let value = (0..depth).fold(shamir_types::types::value::QueryValue::Null, |value, _| {
-        shamir_types::types::value::QueryValue::List(vec![value])
-    });
-    DbResponse::Record {
-        record: shamir_query_types::read::QueryRecord::Direct(value),
+/// Numeric depth-bound reply: one batch result whose `value` is `levels`
+/// nested `QueryResultValue::Loop` layers above a leaf `Call` `DVal`
+/// carrying `leaf_arrays` nested arrays. Every `QueryResult` map also
+/// carries an empty `records` array sibling; the exact bound is asserted
+/// at the call site.
+fn deep_loop_reply(levels: usize, leaf_arrays: usize) -> DbResponse {
+    let mut value = QueryResultValue::Call(
+        (0..leaf_arrays).fold(DVal::Null, |value, _| DVal::Array(vec![value])),
+    );
+    for _ in 0..levels {
+        let mut slots = BTreeMap::new();
+        slots.insert(
+            OpSlot(0),
+            QueryResult {
+                value: Some(value),
+                ..Default::default()
+            },
+        );
+        value = QueryResultValue::Loop(vec![slots]);
+    }
+    let mut results: TMap<OpSlot, QueryResult> = TMap::default();
+    results.insert(
+        OpSlot(0),
+        QueryResult {
+            value: Some(value),
+            ..Default::default()
+        },
+    );
+    DbResponse::Batch {
+        response: BatchResponse {
+            id: 1,
+            results,
+            execution_plan: Vec::new(),
+            edge_provenance: TMap::default(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: TMap::default(),
+        },
     }
 }
 
-fn expect_decode_refusal(result: Result<(DbResponse, BodyCodec), ClientError>) {
+fn expect_decode_refusal(result: Result<DbResponse, ClientError>) {
     match result {
         Err(ClientError::Decode(_)) => {}
         other => panic!("expected typed ClientError::Decode refusal, got {other:?}"),
     }
 }
 
-fn expect_depth_refusal(result: Result<(DbResponse, BodyCodec), ClientError>) {
+fn expect_depth_refusal(result: Result<DbResponse, ClientError>) {
+    let expected = format!(
+        "strict decode refused: messagepack nesting exceeds the depth bound ({MAX_RAW_WIRE_DEPTH})"
+    );
     match result {
-        Err(ClientError::Decode(error)) => assert!(
-            error
-                .to_string()
-                .contains("messagepack container nesting exceeds raw wire depth bound"),
-            "expected typed depth refusal, got {error}"
-        ),
+        Err(ClientError::Decode(error)) => {
+            assert_eq!(error.to_string(), expected, "expected typed depth refusal")
+        }
         other => panic!("expected typed depth refusal, got {other:?}"),
     }
 }
@@ -68,8 +106,9 @@ fn reply_depth_child_entrypoint() {
 
 fn extreme_reply_fixture(codec: BodyCodec) -> Vec<u8> {
     let response = DbResponse::Record {
-        record: shamir_query_types::read::QueryRecord::Direct(
-            shamir_types::types::value::QueryValue::Null,
+        record: shamir_query_types::read::QueryRecord::Result(
+            shamir_query_types::write::DVal::Null,
+            None,
         ),
     };
     let mut body = match codec {
@@ -127,18 +166,19 @@ fn wait_child(mut child: Child) -> (std::process::ExitStatus, String) {
 
 #[test]
 fn reply_depth_100000_is_refused_in_child_process() {
-    for codec in [BodyCodec::Named, BodyCodec::Numeric] {
-        let (status, output) = spawn_depth_child(codec);
-        assert!(
-            status.success(),
-            "child failed for {codec:?}: {status:?}\n{output}"
-        );
-        let marker = format!("reply-depth-child-complete:{codec:?}");
-        assert!(
-            output.contains(&marker),
-            "child marker missing for {codec:?}: {output}"
-        );
-    }
+    // Only the numeric codec exists on the wire now (§14 removed the named
+    // surface), so the depth ceiling is pinned on the numeric fixture.
+    let codec = BodyCodec::Numeric;
+    let (status, output) = spawn_depth_child(codec);
+    assert!(
+        status.success(),
+        "child failed for {codec:?}: {status:?}\n{output}"
+    );
+    let marker = format!("reply-depth-child-complete:{codec:?}");
+    assert!(
+        output.contains(&marker),
+        "child marker missing for {codec:?}: {output}"
+    );
 }
 
 #[test]
@@ -151,19 +191,73 @@ fn reply_consumption_depth_and_kind_refusals_are_typed() {
     numeric_trailing.push(0xff);
     expect_decode_refusal(decode_db_response(&numeric_trailing));
 
+    // The named depth arms are gone with the named surface (§14): the
+    // depth ceiling is pinned on the numeric frames only. The exact
+    // nesting is calibrated by MEASURING the encoded depth (see
+    // `leaf_arrays_for_depth` in shamir-query-types' strict_body_tests),
+    // never by formula: DVal itself refuses nesting beyond 64 levels, so
+    // the depth must come from the loop envelope, not from one deep DVal.
+    const LEAF_ARRAYS: usize = 2;
     let limit = MAX_RAW_WIRE_DEPTH;
-    let named_ok = rmp_serde::to_vec_named(&deep_record(limit - 1)).expect("named depth limit");
-    let (named, codec) = decode_db_response(&named_ok).expect("named depth 256 passes");
-    assert!(matches!(named, DbResponse::Record { .. }));
-    assert_eq!(codec, BodyCodec::Named);
-    let named_over = rmp_serde::to_vec_named(&deep_record(limit)).expect("named depth 257");
-    expect_depth_refusal(decode_db_response(&named_over));
 
-    let numeric_ok = wire_encode(&deep_record(limit - 2)).expect("numeric depth limit");
-    let (numeric, codec) = decode_db_response(&numeric_ok).expect("numeric depth 256 passes");
-    assert!(matches!(numeric, DbResponse::Record { .. }));
-    assert_eq!(codec, BodyCodec::Numeric);
-    let numeric_over = wire_encode(&deep_record(limit - 1)).expect("numeric depth 257");
+    /// Deepest container nesting of an encoded fixture, counted from the
+    /// body root (scalar = 0, root container = 1). Decodes via `rmpv`, so
+    /// the measurement is independent of the production depth walker.
+    fn measured_depth(bytes: &[u8]) -> usize {
+        fn depth(value: &rmpv::Value) -> usize {
+            match value {
+                rmpv::Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+                rmpv::Value::Map(entries) => {
+                    1 + entries
+                        .iter()
+                        .map(|(key, val)| depth(key).max(depth(val)))
+                        .max()
+                        .unwrap_or(0)
+                }
+                _ => 0,
+            }
+        }
+        let decoded =
+            rmpv::decode::read_value(&mut &bytes[..]).expect("fixture must decode as msgpack");
+        depth(&decoded)
+    }
+
+    // Start one loop layer below the formula estimate so the measured
+    // depth is at or under the bound, then fill the remainder with leaf
+    // arrays (each contributes exactly one container).
+    let mut levels = (limit.saturating_sub(5 + LEAF_ARRAYS)) / 3 + 1;
+    loop {
+        let bytes = wire_encode(&deep_loop_reply(levels, 1)).expect("numeric depth probe");
+        if measured_depth(&bytes) + (LEAF_ARRAYS - 1) <= limit {
+            break;
+        }
+        levels -= 1;
+    }
+
+    // Smallest leaf-array count whose encoded reply nests exactly at the
+    // bound (measured on the produced bytes, never derived by formula).
+    let ok_leaf_arrays = (LEAF_ARRAYS..=LEAF_ARRAYS + 64)
+        .find(|&leaf_arrays| {
+            let bytes = wire_encode(&deep_loop_reply(levels, leaf_arrays)).expect("numeric reply");
+            measured_depth(&bytes) == limit
+        })
+        .expect("a leaf-array count reaches the depth bound");
+    let numeric_ok =
+        wire_encode(&deep_loop_reply(levels, ok_leaf_arrays)).expect("numeric depth limit");
+    assert_eq!(
+        measured_depth(&numeric_ok),
+        limit,
+        "fixture must encode exactly at the depth bound"
+    );
+    let numeric = decode_db_response(&numeric_ok).expect("numeric depth limit passes");
+    assert!(matches!(numeric, DbResponse::Batch { .. }));
+    let numeric_over =
+        wire_encode(&deep_loop_reply(levels, ok_leaf_arrays + 1)).expect("numeric depth 257");
+    assert_eq!(
+        measured_depth(&numeric_over),
+        limit + 1,
+        "over-bound fixture must exceed the depth bound by one"
+    );
     expect_depth_refusal(decode_db_response(&numeric_over));
 
     let numeric_kind = [0x81, 0xa4, b'k', b'i', b'n', b'd', 0x00];
@@ -182,16 +276,22 @@ fn reply_consumption_depth_and_kind_refusals_are_typed() {
 #[test]
 fn realistic_builder_request_bodies_pass_shared_preflight() {
     let mut batch = Batch::new();
-    batch.query("items", Query::from("items"));
+    batch.query("items", Query::from("items").unwrap_build());
     let request = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "main".to_string(),
         batch: batch.build(),
     };
 
-    let named = rmp_serde::to_vec_named(&request).expect("named request body");
-    let decoded = decode_db_request(&named).expect("builder named request passes");
-    assert_eq!(decoded.codec, BodyCodec::Named);
+    // The BatchOp payload now serializes numerically through any msgpack
+    // serializer, so a named-root frame still encodes — but the numeric-only
+    // preflight refuses any Named root at the boundary.
+    let named = rmp_serde::to_vec_named(&request)
+        .expect("named outer frame encodes with the numeric batch payload");
+    assert!(
+        decode_db_request(&named).is_err(),
+        "a named-root request frame must be refused by the numeric-only preflight"
+    );
 
     let numeric = wire_encode(&request).expect("numeric request body");
     let decoded = decode_db_request(&numeric).expect("builder numeric request passes");

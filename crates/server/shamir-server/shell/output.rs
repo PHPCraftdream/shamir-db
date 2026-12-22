@@ -9,6 +9,7 @@ use std::io::{self, IsTerminal, Write};
 use serde::Serialize;
 use serde_json::{json, Value as Json};
 
+use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
 
 /// Projection recursion bound; exceeding it is a typed error, not a stack
@@ -49,11 +50,8 @@ pub(crate) enum ShellError {
     ProjectionLimit,
     Unsupported,
     Plaintext,
-    /// Token auth on a transport that does not support it.
-    Token,
-    TokenRequestDenied,
     /// `data get` KEY that is not a well-formed Base58 `RecordId` (typed,
-    /// refused pre-connect after the token gate).
+    /// refused pre-connect after the auth-kind gate).
     InvalidRecordId,
     /// `data head` local monotonic projection budget expired after the
     /// request was sent: outcome unknown, never a partial success.
@@ -151,8 +149,6 @@ impl ShellError {
             ShellError::ProjectionLimit => "projection_limit",
             ShellError::Unsupported => "unsupported",
             ShellError::Plaintext => "plaintext_refused",
-            ShellError::Token => "token_transport_refused",
-            ShellError::TokenRequestDenied => "token_request_denied",
             ShellError::InvalidRecordId => "invalid_record_id",
             ShellError::HeadWallTime => "head_wall_time",
             ShellError::Deferred => "deferred",
@@ -220,19 +216,13 @@ impl ShellError {
             ShellError::Plaintext => {
                 "refusing plaintext admin connection; use TLS TCP, WSS, or local IPC"
             }
-            ShellError::Token => "API tokens require HTTPS REST or the native token WSS listener",
-            ShellError::TokenRequestDenied => {
-                "token sessions expose only the read-only shell subset; log in with SCRAM for this command"
-            }
             ShellError::InvalidRecordId => {
                 "the KEY is not a valid Base58 record id"
             }
             ShellError::HeadWallTime => {
                 "the read exceeded its local wall-time budget after send; its outcome is unknown and no result is reported"
             }
-            ShellError::Deferred => {
-                "browser profile and HTTP password login are deferred; HTTP login mints a reusable API token, not a session"
-            }
+            ShellError::Deferred => "browser profile is deferred",
             ShellError::Resume => "session resume is never used by the admin shell; log in fresh",
             ShellError::MissingPin => {
                 "SCRAM server identity pin is required; configure a verified pin in the profile"
@@ -331,7 +321,7 @@ impl ShellError {
             ShellError::ExportSessionOnly => 1,
             ShellError::Connection => 2,
             ShellError::Authentication | ShellError::ChallengeLayout => 3,
-            ShellError::Denied | ShellError::TokenRequestDenied => 4,
+            ShellError::Denied => 4,
             ShellError::Server
             | ShellError::ProjectionLimit
             | ShellError::NotFound
@@ -357,7 +347,6 @@ impl ShellError {
             | ShellError::ExportNotFound => 5,
             ShellError::Unsupported
             | ShellError::Plaintext
-            | ShellError::Token
             | ShellError::Deferred
             | ShellError::Resume
             | ShellError::MissingPin
@@ -669,6 +658,58 @@ fn display_cell(text: &str, max_chars: usize) -> String {
 /// sanitized strings throughout. Depth-bounded.
 pub(super) fn value(item: &QueryValue) -> Result<Json, ShellError> {
     project(item, 0)
+}
+
+/// Projects a numeric `DVal` row body onto the same v1 payload conventions
+/// as [`value`]. The shell carries no repo dictionary, so a `DVal::Map`
+/// keyed by [`FieldId`] is spelled by its numeric id — never an invented
+/// field name. Executable and reflective forms carry no display value and
+/// are refused, not rendered.
+pub(super) fn dval_value(item: &DVal) -> Result<Json, ShellError> {
+    dval_project(item, 0)
+}
+
+fn dval_project(item: &DVal, depth: usize) -> Result<Json, ShellError> {
+    if depth > MAX_PROJECTION_DEPTH {
+        return Err(ShellError::ProjectionLimit);
+    }
+    match item {
+        DVal::Null => Ok(Json::Null),
+        DVal::Bool(flag) => Ok(Json::Bool(*flag)),
+        DVal::Int(number) => Ok(Json::String(number.to_string())),
+        DVal::Uint(number) => Ok(Json::String(number.to_string())),
+        DVal::Float(number) => {
+            if number.is_nan() {
+                Ok(tagged_nonfinite("nan"))
+            } else if number.is_infinite() {
+                Ok(tagged_nonfinite(if *number > 0.0 { "inf" } else { "-inf" }))
+            } else {
+                Ok(Json::Number(
+                    serde_json::Number::from_f64(*number).ok_or(ShellError::ProjectionLimit)?,
+                ))
+            }
+        }
+        DVal::Binary(bytes) => Ok(Json::String(hex::encode(bytes))),
+        DVal::String(text) => Ok(Json::String(sanitize(text))),
+        DVal::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for element in items {
+                out.push(dval_project(element, depth + 1)?);
+            }
+            Ok(Json::Array(out))
+        }
+        DVal::Map(fields) => {
+            let mut out = serde_json::Map::new();
+            for (key, element) in fields {
+                out.insert(
+                    escape_reserved_key(&key.get().to_string()),
+                    dval_project(element, depth + 1)?,
+                );
+            }
+            Ok(Json::Object(out))
+        }
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => Err(ShellError::Server),
+    }
 }
 
 fn project(item: &QueryValue, depth: usize) -> Result<Json, ShellError> {

@@ -6,6 +6,7 @@ use napi_derive::napi;
 use tokio::sync::{watch, RwLock};
 
 use shamir_client as core;
+use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::repl::ReplRequest;
 use shamir_query_types::wire::DbResponse;
 
@@ -15,9 +16,8 @@ use crate::connect_variants::{
 };
 use crate::request_state::State;
 use crate::secrets::{self, Snapshots};
-use crate::token::{self, CreateApiTokenOptions, TokenWsOptions};
 use crate::{
-    checked_port, encode_buffer, encode_db_error, infra_error, millis, optional_pin,
+    checked_port, encode_db_error, encode_wire_buffer, infra_error, millis, optional_pin,
     request_timeout_error, run_request, snapshot_bytes, unresolved_addr,
 };
 
@@ -99,7 +99,7 @@ pub(crate) type SharedState = State<core::Client>;
 // --------------------------------------------------------------------------
 
 /// Connected, authenticated client (SCRAM over TLS / WebSocket / plain
-/// loopback / local IPC, or an API-token WebSocket session).
+/// loopback / local IPC).
 #[napi]
 pub struct ShamirClient {
     inner: SharedState,
@@ -110,8 +110,6 @@ pub struct ShamirClient {
     secrets: Snapshots<Vec<u8>>,
     expires_at_ns: u64,
     resumption_expires_at_ns: Option<u64>,
-    /// Cached at connect time: `"scram"`, `"token"` or `"unknown"`.
-    auth_kind: &'static str,
     /// Cached at connect time: the terminal per-request deadline — bounds
     /// each JS call (lock wait + write + response wait) from the moment it
     /// starts (RV-CLIENT-NODE-1CFB3796). `None` = unbounded (prior behaviour).
@@ -126,11 +124,6 @@ pub(crate) fn from_core(client: core::Client, request_timeout: Option<Duration>)
     let expires_at_ns = client.expires_at_ns();
     let resumption_ticket = client.resumption_ticket().map(|s| s.to_vec());
     let resumption_expires_at_ns = client.resumption_expires_at_ns();
-    let auth_kind = match client.auth_kind() {
-        core::AuthKind::Scram => "scram",
-        core::AuthKind::Token => "token",
-        _ => "unknown",
-    };
     let (shutdown, _) = watch::channel(false);
 
     ShamirClient {
@@ -140,7 +133,6 @@ pub(crate) fn from_core(client: core::Client, request_timeout: Option<Duration>)
         secrets: Snapshots::new(session_id, resumption_ticket),
         expires_at_ns,
         resumption_expires_at_ns,
-        auth_kind,
         request_timeout,
     }
 }
@@ -260,15 +252,6 @@ impl ShamirClient {
         connect_variants::resume_local(env, opts)
     }
 
-    /// Open an API-token session over the token WebSocket.
-    #[napi]
-    pub fn connect_token_ws<'env>(
-        env: &'env Env,
-        opts: TokenWsOptions,
-    ) -> Result<PromiseRaw<'env, ShamirClient>> {
-        token::connect_token_ws(env, opts)
-    }
-
     /// `SHA256(server_ed25519_pub_key)` — persist this and pass back
     /// as `trustedPin` on subsequent connections.
     #[napi]
@@ -306,13 +289,6 @@ impl ShamirClient {
         self.resumption_expires_at_ns.map(BigInt::from)
     }
 
-    /// How the session was authenticated: `"scram"`, `"token"` or
-    /// `"unknown"` for kinds this binding does not know yet.
-    #[napi]
-    pub fn auth_kind(&self) -> String {
-        self.auth_kind.to_owned()
-    }
-
     /// Health check.
     #[napi(ts_return_type = "Promise<void>")]
     pub fn ping<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
@@ -342,9 +318,9 @@ impl ShamirClient {
         // this call returns but before the worker reads it (067017c8).
         let batch = snapshot_bytes(&batch);
         env.spawn_future(async move {
-            // Sanctioned FFI boundary: deserialize caller-supplied wire bytes,
-            // rather than constructing a query in the binding.
-            let request: core::BatchRequest = rmp_serde::from_slice(&batch)
+            // Strict numeric acceptor: the FFI boundary admits the numeric
+            // grammar only — no named decode, no sniff fallback (FK1 §D).
+            let request: core::BatchRequest = wire_decode(&batch)
                 .map_err(|error| Error::from_reason(format!("invalid batch payload: {error}")))?;
             let result: std::result::Result<core::BatchResponse, core::ClientError> =
                 run_request(&state, &mut shutdown, deadline, timeout, |client| {
@@ -352,7 +328,7 @@ impl ShamirClient {
                 })
                 .await?;
             match result {
-                Ok(response) => encode_buffer(&response, "encode response"),
+                Ok(response) => encode_wire_buffer(&response, "encode response"),
                 Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
                 Err(error) => Err(infra_error(error)),
             }
@@ -373,15 +349,16 @@ impl ShamirClient {
         let mut shutdown = self.shutdown.subscribe();
         env.spawn_future(async move {
             // Sanctioned FFI boundary: deserialize caller-supplied wire bytes,
-            // rather than constructing a query in the binding.
-            let request: ReplRequest = rmp_serde::from_slice(&req)
+            // rather than constructing a query in the binding. Strict numeric
+            // acceptor — no named decode, no sniff fallback (FK1 §D).
+            let request: ReplRequest = wire_decode(&req)
                 .map_err(|error| Error::from_reason(format!("invalid repl payload: {error}")))?;
             let result = run_request(&state, &mut shutdown, deadline, timeout, |client| {
                 Box::pin(async move { client.repl(request).await })
             })
             .await?;
             match result {
-                Ok(response) => encode_buffer(&response, "encode repl response"),
+                Ok(response) => encode_wire_buffer(&response, "encode repl response"),
                 Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
                 Err(error) => Err(infra_error(error)),
             }
@@ -417,17 +394,6 @@ impl ShamirClient {
         })
     }
 
-    /// Mint an API token for the current user (or `forUser`). Resolves to the
-    /// msgpack of the created token view, or a DB-error marker `Buffer`.
-    #[napi]
-    pub fn create_api_token<'env>(
-        &self,
-        env: &'env Env,
-        opts: CreateApiTokenOptions,
-    ) -> Result<PromiseRaw<'env, Buffer>> {
-        token::create_api_token(self, env, opts)
-    }
-
     /// Grant or revoke the `replicator` role on an existing SCRAM user via
     /// the dedicated `SetReplicator` wire op (the `replicator` pseudo-role is
     /// reserved — it cannot be attached through `create_scram_user`'s generic
@@ -460,10 +426,8 @@ impl ShamirClient {
                         user: user_for_echo,
                         on,
                     };
-                    let bytes = rmp_serde::to_vec_named(&resp).map_err(|e| {
-                        Error::from_reason(format!("encode set_replicator response: {e}"))
-                    })?;
-                    Ok(Buffer::from(bytes))
+                    let bytes = encode_wire_buffer(&resp, "encode set_replicator response")?;
+                    Ok(bytes)
                 }
                 Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
                 Err(error) => Err(infra_error(error)),

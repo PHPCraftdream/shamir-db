@@ -22,12 +22,15 @@ use shamir_connect::server::rate_limit::RateDecision;
 use shamir_connect::server::session::{Session, SessionPermissions, MAX_SESSIONS_PER_USER};
 use shamir_connect::server::user_record::UserRecord;
 
+use shamir_db::access::Actor;
+
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 
 use crate::framer::Framer;
 
 use super::request_loop::request_loop;
 use super::session::auth_ok_hints::auth_ok_hints;
+use super::session::dict::auth_ok_dictionaries;
 use super::session::resume::{run_resume, run_resume_proof};
 use super::strict_decode::decode_strict;
 use super::wire;
@@ -111,6 +114,12 @@ async fn bounded_close<F: Framer>(framer: &mut F, err: &crate::framer::FramerErr
     }
 }
 
+/// Failure-only diagnostics: debug level so an unauthenticated peer cannot
+/// amplify the log; the test tracing ring captures debug.
+fn note_pre_challenge_close(rule: &'static str) {
+    tracing::debug!(rule, "connection closed before SCRAM challenge");
+}
+
 pub(super) fn prefix_8(sid: &[u8; 32]) -> [u8; 8] {
     let mut out = [0u8; 8];
     out.copy_from_slice(&sid[..8]);
@@ -165,7 +174,10 @@ async fn run_handshake<F: Framer>(
     //    by the caller — no second size check needed here.
     let init: wire::AuthInit = match decode_strict(first_frame) {
         Ok(v) => v,
-        Err(_) => return Err(HandshakeError::Decode),
+        Err(_) => {
+            note_pre_challenge_close("auth_init_decode");
+            return Err(HandshakeError::Decode);
+        }
     };
     // Version dispatch — fast reject on unsupported versions BEFORE any
     // Argon2id work or username lookup. Hardcoded list lives in
@@ -176,30 +188,42 @@ async fn run_handshake<F: Framer>(
             err = %e,
             "handshake rejected: unsupported protocol version",
         );
+        note_pre_challenge_close("unsupported_version");
         return Err(HandshakeError::UnsupportedVersion);
     }
     if init.client_nonce.len() != 32 {
+        note_pre_challenge_close("auth_init_nonce_length");
         return Err(HandshakeError::Decode);
     }
     let mut client_nonce = [0u8; 32];
     client_nonce.copy_from_slice(&init.client_nonce);
     let username = match NormalizedUsername::from_raw(&init.user) {
         Ok(u) => u,
-        Err(_) => return Err(HandshakeError::Decode),
+        Err(_) => {
+            note_pre_challenge_close("auth_init_username_decode");
+            return Err(HandshakeError::Decode);
+        }
     };
     let binding_mode = match BindingMode::from_u8(init.binding_mode) {
         Ok(b) => b,
-        Err(_) => return Err(HandshakeError::Policy),
+        Err(_) => {
+            note_pre_challenge_close("policy_binding_mode");
+            return Err(HandshakeError::Policy);
+        }
     };
-    let snapshot = ctx
-        .identity
-        .snapshot_at(now_unix_nanos(ctx).map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?);
+    let snapshot = ctx.identity.snapshot_at(now_unix_nanos(ctx).map_err(|_| {
+        note_pre_challenge_close("clock_unavailable");
+        HandshakeError::BadProof { backoff_ms: 0 }
+    })?);
 
     // 2. Lockout pre-check (silent reject — same wire as auth_failed).
     // RV-SERVER-17329FC9: `mut` — re-captured after the awaited proof read
     // (see the `ProofOutcome::Accepted` arm) so the bootstrap-TTL gate below
     // is evaluated at proof time, not at authentication-start time.
-    let mut now_ns = now_unix_nanos(ctx).map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?;
+    let mut now_ns = now_unix_nanos(ctx).map_err(|_| {
+        note_pre_challenge_close("clock_unavailable");
+        HandshakeError::BadProof { backoff_ms: 0 }
+    })?;
     let uhash = username_hash(&ctx.secrets.lockout_secret, username.as_bytes());
     let pair: PairKey = (subnet, uhash);
     if ctx.lockout.is_locked_out(pair, now_ns) {
@@ -219,6 +243,7 @@ async fn run_handshake<F: Framer>(
             None,
             "locked_out",
         );
+        note_pre_challenge_close("lockout");
         return Err(HandshakeError::LockedOut);
     }
 
@@ -250,7 +275,10 @@ async fn run_handshake<F: Framer>(
         lookup_user,
     ) {
         Ok(h) => h,
-        Err(_) => return Err(HandshakeError::Policy),
+        Err(_) => {
+            note_pre_challenge_close("policy_handshake_init");
+            return Err(HandshakeError::Policy);
+        }
     };
 
     // RV-TRANSPORT-TCP-B5244FA2: the WHOLE post-challenge handshake —
@@ -265,9 +293,10 @@ async fn run_handshake<F: Framer>(
     // framer borrow) and the caller's error path closes the connection.
     let budget = handshake_budget(hs.effective_kdf_params().time);
     tokio::time::timeout(budget, async {
-        let ch = hs
-            .challenge_signed(&snapshot)
-            .map_err(|_| HandshakeError::Io)?;
+        let ch = hs.challenge_signed(&snapshot).map_err(|_| {
+            note_pre_challenge_close("challenge_build");
+            HandshakeError::Io
+        })?;
         let bytes = rmp_serde::to_vec(&wire::ChallengeV2 {
             salt: ch.salt.to_vec(),
             memory_kb: ch.kdf_params.memory_kb,
@@ -275,8 +304,20 @@ async fn run_handshake<F: Framer>(
             parallelism: ch.kdf_params.parallelism,
             argon2_version: ch.kdf_params.argon2_version,
             server_nonce: ch.server_nonce.to_vec(),
-            server_pub_key: ch.server_pub_key.ok_or(HandshakeError::Io)?.to_vec(),
-            challenge_sig: ch.challenge_sig.ok_or(HandshakeError::Io)?.to_vec(),
+            server_pub_key: ch
+                .server_pub_key
+                .ok_or_else(|| {
+                    note_pre_challenge_close("challenge_build");
+                    HandshakeError::Io
+                })?
+                .to_vec(),
+            challenge_sig: ch
+                .challenge_sig
+                .ok_or_else(|| {
+                    note_pre_challenge_close("challenge_build");
+                    HandshakeError::Io
+                })?
+                .to_vec(),
             challenge_rotation: ch
                 .challenge_rotation
                 .map(|payload| {
@@ -290,12 +331,16 @@ async fn run_handshake<F: Framer>(
                 })
                 .unwrap_or_default(),
         })
-        .map_err(|_| HandshakeError::Decode)?;
+        .map_err(|_| {
+            note_pre_challenge_close("challenge_encode");
+            HandshakeError::Decode
+        })?;
     if framer
         .write_frame_into(&bytes, write_scratch)
         .await
         .is_err()
     {
+        note_pre_challenge_close("challenge_write");
         return Err(HandshakeError::Io);
     }
 
@@ -488,6 +533,16 @@ async fn run_handshake<F: Framer>(
     // from step 2) and passed to both `Session::new` and `admit`, so the
     // all-active/idle classification uses the true login instant.
     let admit_ns = UnixNanos::try_now().map_err(|_| HandshakeError::BadProof { backoff_ms: 0 })?.as_u64();
+    // Dictionary delivery (task #2333): build the authorization actor exactly
+    // like the production db_handler path (session_actor) — captured BEFORE
+    // `user_state.roles` is moved into `SessionPermissions::new`.
+    let is_superuser = user_state.superuser;
+    let id = shamir_types::access::principal64(user_id);
+    let actor = if is_superuser {
+        Actor::Admin(id)
+    } else {
+        Actor::User(id)
+    };
     let session = Session::new(
         user_id,
         username.as_str().to_string(),
@@ -643,6 +698,7 @@ async fn run_handshake<F: Framer>(
         };
 
     let (rotation_hint, kdf_hint) = auth_ok_hints(&hs, &auth_ok, &snapshot, kdf);
+    let dictionaries = auth_ok_dictionaries(ctx, &actor).await;
     let bytes = match rmp_serde::to_vec(&wire::AuthOk {
         server_signature: auth_ok.server_signature.to_vec(),
         server_pub_key: auth_ok.server_pub_key.to_vec(),
@@ -655,6 +711,7 @@ async fn run_handshake<F: Framer>(
             .map_err(|_| HandshakeError::Io)?,
         rotation_in_progress: rotation_hint.map(|payload| (&payload).into()),
         kdf_upgrade_required: kdf_hint,
+        dictionaries,
     }) {
         Ok(b) => b,
         Err(_) => return Err(HandshakeError::Io),
@@ -706,6 +763,7 @@ pub async fn handle_connection<F>(
     let now_ns = match UnixNanos::try_now() {
         Ok(now) => now.as_u64(),
         Err(_) => {
+            note_pre_challenge_close("clock_unavailable");
             bounded_shutdown(&mut framer).await;
             return;
         }
@@ -727,6 +785,7 @@ pub async fn handle_connection<F>(
                 "rate_limited",
             );
             record_auth_attempt("rate_limited");
+            note_pre_challenge_close("rate_limit");
             // Best-effort drop — peer hasn't sent anything yet.
             bounded_shutdown(&mut framer).await;
             return;
@@ -751,6 +810,7 @@ pub async fn handle_connection<F>(
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             tracing::debug!(?e, "first frame read failed");
+            note_pre_challenge_close("first_frame_read_error");
             bounded_close(&mut framer, &e).await;
             return;
         }
@@ -760,6 +820,7 @@ pub async fn handle_connection<F>(
                 ?subnet,
                 "first frame timeout (slow-loris)",
             );
+            note_pre_challenge_close("auth_init_timeout");
             bounded_shutdown(&mut framer).await;
             return;
         }
@@ -776,6 +837,7 @@ pub async fn handle_connection<F>(
                 .await
                 .is_err()
         {
+            note_pre_challenge_close("resume_proof_rejected");
             bounded_shutdown(&mut framer).await;
             return;
         }
@@ -784,11 +846,13 @@ pub async fn handle_connection<F>(
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
                 tracing::debug!(?e, "post-proof first frame read failed");
+                note_pre_challenge_close("post_proof_first_frame_read_error");
                 bounded_close(&mut framer, &e).await;
                 return;
             }
             Err(_elapsed) => {
                 tracing::info!(?subnet, "post-proof first frame timeout (slow-loris)",);
+                note_pre_challenge_close("post_proof_first_frame_timeout");
                 bounded_shutdown(&mut framer).await;
                 return;
             }
@@ -837,6 +901,7 @@ pub async fn handle_connection<F>(
                 if pad > Duration::ZERO {
                     tokio::time::sleep(pad).await;
                 }
+                note_pre_challenge_close("resume_rejected");
                 bounded_shutdown(&mut framer).await;
                 return;
             }

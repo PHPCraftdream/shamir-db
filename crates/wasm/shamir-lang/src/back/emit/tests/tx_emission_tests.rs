@@ -1,5 +1,5 @@
 use crate::api::{CompileLimits, Stage};
-use crate::back::emit::module::emit_compiled_module;
+use crate::back::emit::core::module::emit_compiled_module;
 use crate::back::ir::IrModule;
 use crate::front;
 use crate::front::CompileBudget;

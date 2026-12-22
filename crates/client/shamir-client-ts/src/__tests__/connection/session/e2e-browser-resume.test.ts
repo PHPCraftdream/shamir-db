@@ -22,9 +22,9 @@ import {
   ADMIN_PASSWORD,
   startMultiListenerServer,
 } from '../../e2e-harness.js';
-import { installBrowserSocket } from '../token/support/browser-socket.js';
-import { FailureRecorder, withFailureDiagnostics } from '../token/support/failure-diagnostics.js';
-import type { BrowserSocketObserver } from '../token/support/browser-socket.js';
+import { installBrowserSocket } from '../support/browser-socket.js';
+import { FailureRecorder, withFailureDiagnostics } from '../support/failure-diagnostics.js';
+import type { BrowserSocketObserver } from '../support/browser-socket.js';
 import type { MultiServerHandle } from '../../e2e-harness.js';
 
 describe.skipIf(!SERVER_AVAILABLE)(

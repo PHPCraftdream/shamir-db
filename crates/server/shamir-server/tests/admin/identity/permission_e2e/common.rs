@@ -15,6 +15,8 @@ use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 
+use shamir_scram_test_support::decode_auth_ok;
+
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 use shamir_transport_tcp::tls::{
     extract_tls_exporter, make_client_config_app_authenticated, AppLayerServerAuth,
@@ -46,29 +48,6 @@ pub(crate) struct WireClientProof {
     client_proof: Vec<u8>,
 }
 
-#[derive(Serialize, Deserialize)]
-pub(crate) struct WireAuthOk {
-    #[serde(with = "serde_bytes")]
-    server_signature: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    server_pub_key: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    identity_sig: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    session_id: Vec<u8>,
-    expires_at_ns: u64,
-    #[serde(default, with = "serde_bytes")]
-    resumption_ticket: Vec<u8>,
-    #[serde(default)]
-    resumption_expires_at_ns: u64,
-    #[serde(default)]
-    server_query_version: u8,
-    #[serde(default)]
-    _rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
-    #[serde(default)]
-    _kdf_upgrade_required: Option<bool>,
-}
-
 // --------------------------------------------------------------------------
 // Helpers
 // --------------------------------------------------------------------------
@@ -87,7 +66,6 @@ pub(crate) fn make_test_config(temp: &TempDir) -> Config {
     Config {
         durability: Default::default(),
         transactions: Default::default(),
-        tokens: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),
@@ -104,7 +82,6 @@ pub(crate) fn make_test_config(temp: &TempDir) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
-            http: Default::default(),
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -225,7 +202,7 @@ pub(crate) async fn scram_login(
     let ok_bytes = read_frame(&mut r, MAX_FRAME_SIZE_DEFAULT)
         .await
         .expect("read auth_ok");
-    let ok_wire: WireAuthOk = rmp_serde::from_slice(&ok_bytes).unwrap();
+    let ok_wire = decode_auth_ok(&ok_bytes).unwrap();
 
     let mut sig32 = [0u8; 32];
     sig32.copy_from_slice(&ok_wire.server_signature);
@@ -257,8 +234,8 @@ pub(crate) async fn scram_login(
 /// Build a simple `BatchRequest` that reads from a table.
 pub(crate) fn read_batch(table: &str) -> shamir_db::query::batch::BatchRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("read");
-    b.query("rd", shamir_query_builder::Query::from(table));
+    b.try_query("rd", shamir_query_builder::Query::from(table))
+        .expect("query registers");
     b.build()
 }
 
@@ -283,7 +260,6 @@ pub(crate) fn chmod_batch(
         &shamir_query_types::hmac::canonical_batch_op(db, &op).expect("chmod canonical form"),
     );
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("chmod");
     b.chmod(
         "cm",
         shamir_query_builder::ddl::chmod(resource, mode)
@@ -313,7 +289,6 @@ pub(crate) fn chmod_db_batch(session_id: [u8; 32], db: &str, mode: u16) -> DbReq
         &shamir_query_types::hmac::canonical_batch_op(db, &op).expect("chmod canonical form"),
     );
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("chmod_db");
     b.chmod(
         "cm",
         shamir_query_builder::ddl::chmod(resource, mode)
@@ -348,7 +323,6 @@ pub(crate) fn chmod_store_batch(
         &shamir_query_types::hmac::canonical_batch_op(db, &op).expect("chmod canonical form"),
     );
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("chmod_store");
     b.chmod(
         "cm",
         shamir_query_builder::ddl::chmod(resource, mode)
@@ -384,7 +358,6 @@ pub(crate) fn chgrp_batch(
         &shamir_query_types::hmac::canonical_batch_op(db, &op).expect("chgrp canonical form"),
     );
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("chgrp");
     b.chgrp(
         "cg",
         shamir_query_builder::ddl::chgrp(resource, Some(group))
@@ -414,7 +387,6 @@ pub(crate) fn create_group_req(session_id: [u8; 32], db: &str, name: &str) -> Db
             .expect("create-group canonical form"),
     );
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("mkgrp");
     b.create_group(
         "mk",
         shamir_query_builder::ddl::create_group(name)
@@ -454,7 +426,6 @@ pub(crate) fn add_group_member_req(
             .expect("add-group-member canonical form"),
     );
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("addmember");
     b.add_group_member(
         "am",
         shamir_query_builder::ddl::add_group_member(group, user_id)
@@ -472,7 +443,6 @@ pub(crate) fn add_group_member_req(
 /// Build a create_db request.
 pub(crate) fn create_db_req(db_name: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("mkdb");
     b.create_db("mk", shamir_query_builder::ddl::create_db(db_name));
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -484,7 +454,6 @@ pub(crate) fn create_db_req(db_name: &str) -> DbRequest {
 /// Build a create_repo + create_table request.
 pub(crate) fn create_repo_table_req(db_name: &str, table_name: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("setup");
     b.create_repo("mr", shamir_query_builder::ddl::create_repo("main"));
     b.create_table("tb", shamir_query_builder::ddl::create_table(table_name));
     DbRequest::Execute {
@@ -497,7 +466,6 @@ pub(crate) fn create_repo_table_req(db_name: &str, table_name: &str) -> DbReques
 /// Build a create_table-only request (assumes `main` repo already exists).
 pub(crate) fn create_table_only_req(db_name: &str, table_name: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("setup2");
     b.create_table("tb2", shamir_query_builder::ddl::create_table(table_name));
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -519,7 +487,6 @@ pub(crate) fn read_req(db_name: &str, table_name: &str) -> DbRequest {
 /// coarse-gate allowlist tests).
 pub(crate) fn describe_table_req(db_name: &str, table: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("describe");
     b.describe_table("dt", shamir_query_builder::ddl::describe_table(table));
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -531,7 +498,6 @@ pub(crate) fn describe_table_req(db_name: &str, table: &str) -> DbRequest {
 /// Build a single-`GetTableSchema`-op `DbRequest::Execute`.
 pub(crate) fn get_table_schema_req(db_name: &str, table: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("getschema");
     b.get_table_schema("gs", shamir_query_builder::ddl::get_table_schema(table));
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -543,7 +509,6 @@ pub(crate) fn get_table_schema_req(db_name: &str, table: &str) -> DbRequest {
 /// Build a single-`AccessTree`-op `DbRequest::Execute`.
 pub(crate) fn access_tree_req(db_name: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("tree");
     b.access_tree("at", shamir_query_builder::ddl::access_tree());
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -555,7 +520,6 @@ pub(crate) fn access_tree_req(db_name: &str) -> DbRequest {
 /// Build a single-`List(Databases)`-op `DbRequest::Execute`.
 pub(crate) fn list_databases_req(db_name: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("lsdb");
     b.list_databases("ld", shamir_query_builder::ddl::list_databases());
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -567,7 +531,6 @@ pub(crate) fn list_databases_req(db_name: &str) -> DbRequest {
 /// Build a single-`List(Users)`-op `DbRequest::Execute`.
 pub(crate) fn list_users_req(db_name: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("lsusers");
     b.list_users("lu", shamir_query_builder::ddl::list_users());
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -583,7 +546,6 @@ pub(crate) fn list_users_req(db_name: &str) -> DbRequest {
 /// still be denied outright by the coarse gate itself.
 pub(crate) fn nested_batch_read_req(db_name: &str, table: &str) -> DbRequest {
     let mut outer = shamir_query_builder::batch::Batch::new();
-    outer.id("outer");
     let inner = read_batch(table);
     outer.sub_batch_no_bind("sub", inner);
     DbRequest::Execute {
@@ -597,7 +559,6 @@ pub(crate) fn nested_batch_read_req(db_name: &str, table: &str) -> DbRequest {
 /// superuser-only).
 pub(crate) fn create_db_only_req(db_name: &str, new_db: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("mkdb2");
     b.create_db("mk", shamir_query_builder::ddl::create_db(new_db));
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -612,7 +573,6 @@ pub(crate) fn create_db_only_req(db_name: &str, new_db: &str) -> DbRequest {
 pub(crate) fn chmod_only_req(db_name: &str, store: &str, table: &str) -> DbRequest {
     let resource = shamir_query_builder::ddl::res::table(db_name, store, table);
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("cm2");
     b.chmod(
         "cm",
         // Unsigned on purpose: the builder requires a tag, so strip it.
@@ -638,7 +598,6 @@ pub(crate) fn chmod_only_req(db_name: &str, store: &str, table: &str) -> DbReque
 /// Build a request with a single `CreateUser` op, unsigned.
 pub(crate) fn create_user_only_req(db_name: &str, new_user: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("mkuser2");
     b.create_user(
         "cu",
         // Unsigned on purpose: the builder requires a tag, so strip it.
@@ -666,7 +625,6 @@ pub(crate) fn create_user_only_req(db_name: &str, new_user: &str) -> DbRequest {
 /// exempted; must remain superuser-only under the explicit allowlist.
 pub(crate) fn get_buffer_config_only_req(db_name: &str, table: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("gbc");
     b.get_buffer_config("gb", shamir_query_builder::ddl::get_buffer_config(table));
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -678,7 +636,6 @@ pub(crate) fn get_buffer_config_only_req(db_name: &str, table: &str) -> DbReques
 /// Build a request with a single `MigrationStatus` op.
 pub(crate) fn migration_status_only_req(db_name: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("mst");
     b.migration_status("ms", shamir_query_builder::ddl::migration_status("m1"));
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -699,7 +656,6 @@ pub(crate) fn interner_dump_only_req(db_name: &str) -> DbRequest {
 /// Build a request with a single `ChangesSince` op.
 pub(crate) fn changes_since_only_req(db_name: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("chs");
     b.changes_since("cs", shamir_query_builder::ddl::changes_since(0));
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -711,7 +667,6 @@ pub(crate) fn changes_since_only_req(db_name: &str) -> DbRequest {
 /// Build a request with a single `ListValidators` op.
 pub(crate) fn list_validators_only_req(db_name: &str, table: &str) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
-    b.id("lv");
     b.list_validators("lv1", shamir_query_builder::ddl::list_validators(table));
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
@@ -728,12 +683,13 @@ pub(crate) fn list_validators_only_req(db_name: &str, table: &str) -> DbRequest 
 /// wire DTOs, so this is still "through the builder", not raw JSON.
 pub(crate) fn single_batch_op_req(
     db_name: &str,
-    alias: &str,
+    _alias: &str,
     op: shamir_query_types::batch::BatchOp,
 ) -> DbRequest {
     let mut queries = shamir_collections::TMap::default();
+    let slot = 0_u64;
     queries.insert(
-        alias.to_string(),
+        shamir_query_types::read::OpSlot(slot),
         shamir_query_types::batch::QueryEntry {
             op,
             return_result: true,
@@ -743,7 +699,7 @@ pub(crate) fn single_batch_op_req(
         },
     );
     let batch = shamir_query_types::batch::BatchRequest {
-        id: shamir_types::types::value::QueryValue::Str(alias.to_string()),
+        id: 0,
         name: None,
         transactional: false,
         isolation: None,
@@ -755,7 +711,7 @@ pub(crate) fn single_batch_op_req(
         return_only: None,
         limits: Default::default(),
         interner_epochs: shamir_collections::TMap::default(),
-        result_encoding: Default::default(),
+        scopes: Vec::new(),
     };
     DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,

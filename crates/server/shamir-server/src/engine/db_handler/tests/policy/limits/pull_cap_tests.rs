@@ -1,7 +1,9 @@
 //! Wire-dispatched Pull characterization with an authorized repo-owner session.
 //! These pass existing behavior; removing bounds or breaking resume must fail.
 
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
@@ -13,8 +15,10 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::engine::ChangelogEvent;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
+use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
 use shamir_query_types::wire::{DbRequest, DbResponse};
@@ -53,23 +57,64 @@ async fn committed_fixture(
         .await
         .expect("add repo");
     let payload = "x".repeat(payload_bytes);
+    let instance = db
+        .get_db("app")
+        .expect("db exists")
+        .get_repo("main")
+        .expect("repo exists");
+    let permit = instance
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let mgr = instance.repo_interner().await.expect("repo interner");
+    let interner = mgr.get().await.expect("interner");
+    let mut dict = LocalFieldDictionary::new();
+    for field in ["id", "payload"] {
+        let key = interner
+            .touch_ind(field)
+            .expect("interner touch")
+            .into_key();
+        let id = FieldId::new(key.id()).expect("interner issued a zero id");
+        dict.touch(field, id).expect("dictionary touch");
+    }
+    let resolver: Rc<dyn FieldResolver> = Rc::new(dict);
+    let scope = ScopeTable {
+        repo: "main".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    };
+    // Resolving the cold table in `execute_as` below admits this same
+    // non-reentrant write domain (`RepoCore::get_table`), so release the
+    // permit before the batch executes.
+    drop(permit);
     let mut committed = Vec::with_capacity(n);
     for i in 0..n {
         let mut batch = Batch::named("insert");
+        batch.scopes([scope.clone()]);
         batch.transactional();
         batch.insert(
             "row",
-            insert("items").rows([doc! {
-                "id" => format!("k{i}"),
-                "payload" => payload.clone(),
-            }]),
+            insert("items")
+                .rows([doc! {
+                    "id" => format!("k{i}"),
+                    "payload" => payload.clone(),
+                }])
+                .build(resolver.as_ref())
+                .expect("insert builds"),
         );
-        let response = db
-            .execute_as(owner.clone(), "app", &batch.build())
-            .await
-            .expect("commit row");
+        let response = tokio::time::timeout(
+            Duration::from_secs(30),
+            db.execute_as(owner.clone(), "app", &batch.build()),
+        )
+        .await
+        .expect("fixture commit reply within 30s")
+        .expect("commit row");
         assert!(
-            !response.results.contains_key("__error"),
+            response.results.get(&OpSlot(0)).is_none_or(|r| !r.skipped),
             "fixture commit failed: {response:?}",
         );
         let version = db
@@ -79,11 +124,14 @@ async fn committed_fixture(
         // Exact-version readiness avoids both capped-tail polling and overflow.
         let mut landed = None;
         for _ in 0..READINESS_ATTEMPTS {
-            let journal = db
-                .read_changelog_from_journal("app", "main", version, 1)
-                .await
-                .expect("journal read")
-                .expect("journal present");
+            let journal = tokio::time::timeout(
+                Duration::from_secs(30),
+                db.read_changelog_from_journal("app", "main", version, 1),
+            )
+            .await
+            .expect("fixture journal read within 30s")
+            .expect("journal read")
+            .expect("journal present");
             assert_eq!(journal.gap_at, None, "fixture journal gap");
             if let Some(event) = journal.events.into_iter().next() {
                 assert_eq!(event.commit_version, version);
@@ -120,10 +168,13 @@ async fn wire_pull(
     });
     let bytes = wire_encode(&request).expect("encode wire Pull");
     let connection = ConnectionServices::without_push(1);
-    let reply = handler
-        .handle(session, &bytes, &connection)
-        .await
-        .expect("dispatch wire Pull");
+    let reply = tokio::time::timeout(
+        Duration::from_secs(30),
+        handler.handle(session, &bytes, &connection),
+    )
+    .await
+    .expect("wire Pull reply within 30s")
+    .expect("dispatch wire Pull");
     let response: DbResponse =
         shamir_query_types::wire::codec::wire_decode(&reply).expect("decode wire response");
     match response {

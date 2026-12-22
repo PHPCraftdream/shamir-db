@@ -15,14 +15,16 @@
 //! Inventing one for a single warning is explicitly out of scope for this
 //! task.
 
-use shamir_query_types::filter::FnCall;
-use shamir_query_types::read::QueryResult;
-use shamir_types::types::value::QueryValue;
-
+use crate::query::admin::{ConstraintsDto, FieldRuleDto};
 use crate::query::FilterValue;
-use crate::types::common::TMap;
-
 use crate::shamir_db::execute::helpers::filter_value_to_query_value;
+use crate::shamir_db::execute::schema_codec::{dto_list_from_catalogue, serialise_rules};
+use crate::types::common::TMap;
+use shamir_query_types::filter::{FilterExpr, FilterExprOp, FnCall};
+use shamir_query_types::read::query_result::{QueryResult, QueryResultValue};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
+use shamir_query_types::write::DVal;
+use shamir_types::types::value::QueryValue;
 
 #[test]
 fn malformed_foreign_key_actions_do_not_round_trip() {
@@ -51,14 +53,14 @@ fn malformed_foreign_key_actions_do_not_round_trip() {
 #[test]
 fn literal_int_resolves_unchanged() {
     let refs = TMap::default();
-    let qv = filter_value_to_query_value(&FilterValue::Int(7), &refs);
+    let qv = filter_value_to_query_value(&FilterValue::Int(7), &refs, &|_| None);
     assert_eq!(qv, QueryValue::Int(7));
 }
 
 #[test]
 fn literal_string_resolves_unchanged() {
     let refs = TMap::default();
-    let qv = filter_value_to_query_value(&FilterValue::String("hi".into()), &refs);
+    let qv = filter_value_to_query_value(&FilterValue::String("hi".into()), &refs, &|_| None);
     assert_eq!(qv, QueryValue::Str("hi".into()));
 }
 
@@ -67,7 +69,7 @@ fn array_of_literals_resolves_elementwise() {
     // Arrays recurse through the resolver — literals pass through untouched.
     let arr = FilterValue::Array(vec![FilterValue::Int(1), FilterValue::Int(2)]);
     let refs = TMap::default();
-    let qv = filter_value_to_query_value(&arr, &refs);
+    let qv = filter_value_to_query_value(&arr, &refs, &|_| None);
     assert_eq!(
         qv,
         QueryValue::List(vec![QueryValue::Int(1), QueryValue::Int(2)])
@@ -79,21 +81,21 @@ fn array_of_literals_resolves_elementwise() {
 #[test]
 fn query_ref_resolves_value_from_resolved_refs() {
     // A Call result lives in `value` (value-first rule).
-    let mut refs: TMap<String, QueryResult> = TMap::default();
+    let mut refs: TMap<OpSlot, QueryResult> = TMap::default();
     refs.insert(
-        "q1".to_string(),
-        QueryResult::with_value(QueryValue::Int(42)),
+        OpSlot(1),
+        QueryResult::with_value(QueryResultValue::Call(DVal::Int(42))),
     );
 
-    let qv = filter_value_to_query_value(&FilterValue::query_ref("q1"), &refs);
+    let qv = filter_value_to_query_value(&FilterValue::query_ref(OpSlot(1)), &refs, &|_| None);
     assert_eq!(qv, QueryValue::Int(42));
 }
 
 #[test]
 fn query_ref_missing_alias_collapses_to_null() {
-    // No entry under the alias → Null (pre-existing behavior, unchanged).
-    let refs: TMap<String, QueryResult> = TMap::default();
-    let qv = filter_value_to_query_value(&FilterValue::query_ref("nope"), &refs);
+    // No entry under the op slot → Null (pre-existing behavior, unchanged).
+    let refs: TMap<OpSlot, QueryResult> = TMap::default();
+    let qv = filter_value_to_query_value(&FilterValue::query_ref(OpSlot(9)), &refs, &|_| None);
     assert_eq!(qv, QueryValue::Null);
 }
 
@@ -103,11 +105,25 @@ fn query_ref_missing_alias_collapses_to_null() {
 // UNCHANGED by this fix).  The fix adds a `warn!` log naming the marker; the
 // log is confirmed by code inspection (see module doc-comment above).
 
+fn test_field_target() -> FieldTarget {
+    FieldTarget::Source(
+        IdPath::new(vec![FieldId::new(11).expect("nonzero field id")]).expect("nonempty path"),
+    )
+}
+
+#[test]
+fn test_field_target_constructs() {
+    assert!(matches!(test_field_target(), FieldTarget::Source(_)));
+}
+
 #[test]
 fn field_ref_collapses_to_null() {
     // $ref — no record context to resolve a field path against here.
     let refs = TMap::default();
-    let qv = filter_value_to_query_value(&FilterValue::field_ref("some_field"), &refs);
+    let qv =
+        filter_value_to_query_value(&FilterValue::field_ref(test_field_target()), &refs, &|_| {
+            None
+        });
     assert_eq!(qv, QueryValue::Null);
 }
 
@@ -118,7 +134,7 @@ fn fn_call_collapses_to_null() {
     let fv = FilterValue::FnCall {
         call: FnCall::simple("NOW"),
     };
-    let qv = filter_value_to_query_value(&fv, &refs);
+    let qv = filter_value_to_query_value(&fv, &refs, &|_| None);
     assert_eq!(qv, QueryValue::Null);
 }
 
@@ -126,11 +142,104 @@ fn fn_call_collapses_to_null() {
 fn array_with_nested_dynamic_marker_collapses_element_to_null() {
     // Recursion edge case: a dynamic marker nested inside an Array collapses
     // to Null element-wise — the surrounding list is still built.
-    let arr = FilterValue::Array(vec![FilterValue::Int(1), FilterValue::field_ref("missing")]);
+    let arr = FilterValue::Array(vec![
+        FilterValue::Int(1),
+        FilterValue::field_ref(test_field_target()),
+    ]);
     let refs = TMap::default();
-    let qv = filter_value_to_query_value(&arr, &refs);
+    let qv = filter_value_to_query_value(&arr, &refs, &|_| None);
     assert_eq!(
         qv,
         QueryValue::List(vec![QueryValue::Int(1), QueryValue::Null])
     );
+}
+
+// ── catalogue default round-trip (named marker maps) ─────────────────────────
+
+#[test]
+fn expression_default_round_trips_through_catalogue() {
+    let interner = shamir_types::core::interner::Interner::new();
+
+    let marker = |name: &str, body: QueryValue| {
+        let mut m = crate::types::common::new_map();
+        m.insert(name.to_string(), body);
+        QueryValue::Map(m)
+    };
+
+    let cases: Vec<(FilterValue, QueryValue)> = vec![
+        // FnCall::Simple → {"$fn": "NOW"}
+        (
+            FilterValue::FnCall {
+                call: FnCall::simple("NOW"),
+            },
+            marker("$fn", QueryValue::Str("NOW".into())),
+        ),
+        // FnCall::Complex → {"$fn": {"name": ..., "args": [...]}}
+        (
+            FilterValue::FnCall {
+                call: FnCall::Complex {
+                    name: "COALESCE".into(),
+                    args: vec![FilterValue::String("x".into())],
+                },
+            },
+            marker(
+                "$fn",
+                QueryValue::Map({
+                    let mut m = crate::types::common::new_map();
+                    m.insert("name".to_string(), QueryValue::Str("COALESCE".into()));
+                    m.insert(
+                        "args".to_string(),
+                        QueryValue::List(vec![QueryValue::Str("x".into())]),
+                    );
+                    m
+                }),
+            ),
+        ),
+        // Expr → {"$expr": {"op": ..., "args": [...]}}
+        (
+            FilterValue::Expr {
+                expr: FilterExpr::new(
+                    FilterExprOp::Lower,
+                    vec![FilterValue::String("NAME".into())],
+                ),
+            },
+            marker(
+                "$expr",
+                QueryValue::Map({
+                    let mut m = crate::types::common::new_map();
+                    m.insert("op".to_string(), QueryValue::Str("lower".into()));
+                    m.insert(
+                        "args".to_string(),
+                        QueryValue::List(vec![QueryValue::Str("NAME".into())]),
+                    );
+                    m
+                }),
+            ),
+        ),
+    ];
+
+    for (fv, expected_qv) in cases {
+        let rule = FieldRuleDto {
+            path: IdPath::new(vec![FieldId::new(1).expect("nonzero field id")])
+                .expect("nonempty path"),
+            r#type: "string".into(),
+            constraints: ConstraintsDto {
+                default: Some(fv.clone()),
+                ..Default::default()
+            },
+            keyset_safe: false,
+        };
+        let catalogue = serialise_rules(&[rule], &interner).expect("serialise rules");
+        // The persisted catalogue form must be the historical named marker map.
+        let QueryValue::List(items) = &catalogue else {
+            panic!("catalogue schema must be a List");
+        };
+        let QueryValue::Map(item) = &items[0] else {
+            panic!("catalogue rule must be a Map");
+        };
+        assert_eq!(item.get("default"), Some(&expected_qv));
+        // The default survives the read path as the same typed FilterValue.
+        let back = dto_list_from_catalogue(&catalogue, &interner).expect("parse back");
+        assert_eq!(back[0].constraints.default, Some(fv));
+    }
 }

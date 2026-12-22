@@ -1,37 +1,16 @@
 import { ShamirClient } from './core/client/client.js';
-import { loginNode } from './login/node/node.js';
-import type { LoginOptions, LoginResult } from './login/types.js';
-export function login(options: LoginOptions): Promise<LoginResult> {
-  return loginNode(options);
-}
-export { LoginError } from './login/errors.js';
-export type { LoginErrorCode } from './login/errors.js';
-export type { LoginOptions, LoginResult, LoginMetadata, LoginScope } from './login/types.js';
 
 import { NodePlatform } from './platform/node.js';
 import { NodeSessionPlatform } from './platform/session/native-platform.js';
-import type { ConnectOptions, ConnectLocalOptions, ResumeOptions, ResumeLocalOptions, NodeConnectOptions, NodeTokenConnectOptions } from './core/types/connection.js';
-import { connectTokenNode } from './platform/connect/node-connect.js';
-import type { TokenHttpClient } from './entry/token-client.js';
-import type { TokenWsClient, PublicTokenClient } from './entry/ws/token-client.js';
-import { TokenTransportError } from './core/protocol/token/errors.js';
+import type { ConnectOptions, ConnectLocalOptions, ResumeOptions, ResumeLocalOptions } from './core/types/connection.js';
+import { ShamirDbError } from './core/support/errors.js';
 
 /**
  * Open an authenticated ShamirDB connection from Node.js.
  * Uses `ws` for the socket and `node:crypto` for HMAC/SHA256.
  */
-export function connect(opts: ConnectOptions): Promise<ShamirClient>;
-export function connect(opts: NodeTokenConnectOptions & ({ channel: 'http' } | { url: `http://${string}` | `https://${string}` })): Promise<TokenHttpClient>;
-export function connect(opts: NodeTokenConnectOptions & ({ channel: 'ws' } | { url: `ws://${string}` | `wss://${string}` })): Promise<TokenWsClient>;
-export function connect(opts: NodeTokenConnectOptions): Promise<PublicTokenClient>;
-export function connect(opts: NodeConnectOptions): Promise<ShamirClient | PublicTokenClient>;
-export async function connect(opts: NodeConnectOptions): Promise<ShamirClient | PublicTokenClient> {
-  if (!opts || typeof opts !== 'object') throw new TokenTransportError('invalid_request', 'Invalid connection options');
-  if ('auth' in opts) {
-    if (opts.auth !== 'token' || !('token' in opts) || !('url' in opts)) throw new TokenTransportError('invalid_request', 'Invalid token connection options');
-    return connectTokenNode(opts);
-  }
-  if ('token' in opts) throw new TokenTransportError('invalid_request', 'Token authentication must be explicit');
+export async function connect(opts: ConnectOptions): Promise<ShamirClient> {
+  if (!opts || typeof opts !== 'object') throw new ShamirDbError('invalid_request', 'Invalid connection options');
   return ShamirClient.connect(NodeSessionPlatform, opts);
 }
 
@@ -64,15 +43,6 @@ export async function resumeLocal(opts: ResumeLocalOptions): Promise<ShamirClien
   return ShamirClient.resumeLocal(NodePlatform, opts);
 }
 
-export { ApiToken } from './entry/api-token.js';
-export { TokenTransportError } from './core/protocol/token/errors.js';
-export type { TokenTransportErrorCode, TokenTransportErrorOptions } from './core/protocol/token/errors.js';
-export type { TokenConnectOptions, NodeTokenConnectOptions, NodeConnectOptions, NodeTokenHttpConnectOptions, NodeTokenWsConnectOptions, TokenTlsOptions } from './core/types/connection.js';
-export type { TokenWsClient, PublicTokenClient } from './entry/ws/token-client.js';
-export type { TokenHttpClient } from './entry/token-client.js';
-export type { TokenCursor } from './entry/ws/token-cursor.js';
-export type { TokenHttpDb, TokenLiveResult, TokenLiveSubscription, TokenTransactionContext } from './entry/token-db.js';
-export type { TokenWsDb } from './entry/ws/token-client.js';
 export { VisibilityError } from './core/visibility/errors.js';
 export type { TransactionResult, TransactionOptions } from './core/visibility/types.js';
 export {
@@ -97,11 +67,11 @@ export {
   HandshakeVersionMismatchError,
   isRetryableCode,
   isVersionConflict,
+  faultCodeClientAction,
+  isCursorHandleLost,
   RETRYABLE_ERROR_CODES,
-  TOKEN_ADMIN_ERROR_CODES,
-  isTokenAdminError,
 } from './core/support/errors.js';
-export type { TokenAdminErrorCode } from './core/support/errors.js';
+export type { FaultClientAction } from './core/support/errors.js';
 export type {
   TxOpened,
   ScramUserCreated,
@@ -117,4 +87,5 @@ export type { Db, Tx } from './core/client/db.js';
 export * from './core/builders/index.js';
 export * from './core/builders/admin/schema-migration/index.js';
 export * from './core/builders/admin/activity/index.js';
+export * from './core/builders/admin/auth-key/index.js';
 export type * from './core/types/index.js';

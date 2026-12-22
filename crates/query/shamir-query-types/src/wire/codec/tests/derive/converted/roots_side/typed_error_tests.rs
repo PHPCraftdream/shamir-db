@@ -10,13 +10,11 @@
 //! Unlike [`typed_error_contract::assert_cases`] (which panics at the
 //! first mismatch), this file loops through EVERY case for BOTH root
 //! types, accumulates all errors into one vector, and asserts once at
-//! the end. After every case it also verifies that the wire-mode flag
-//! has been restored (`!is_wire_mode()`), accumulating a [`Failure`]
-//! (rather than panicking) if a `wire_decode` leaked strict-mode state
-//! into later calls.
+//! the end, accumulating a [`Failure`] (rather than panicking) for each
+//! mismatched `wire_decode` result.
 
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode};
+use crate::wire::codec::wire_decode;
 use crate::wire::{DbRequest, DbResponse};
 
 /// One collected failure, rendered eagerly so the final assertion can
@@ -73,22 +71,6 @@ fn run_cases<T: serde::de::DeserializeOwned + std::fmt::Debug>(
                 }
             }
         }
-        // A failed (or falsely succeeding) `wire_decode` must restore
-        // the thread-local wire-mode flag via its guard. Accumulate a
-        // leak as a failure instead of panicking, so remaining cases
-        // (and the other root) still get exercised.
-        if is_wire_mode() {
-            failures.push(Failure {
-                root,
-                bytes_hex: bytes
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                error_debug: "wire mode leaked after this case".into(),
-                expected,
-            });
-        }
     }
 }
 
@@ -114,6 +96,4 @@ fn both_roots_follow_the_shared_typed_error_contract() {
             .collect::<Vec<_>>()
             .join("\n")
     );
-    // And the flag is still clean after the whole run.
-    assert!(!is_wire_mode());
 }

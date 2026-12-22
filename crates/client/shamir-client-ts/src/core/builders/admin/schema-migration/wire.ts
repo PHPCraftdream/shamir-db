@@ -46,6 +46,86 @@ import type {
   U64,
 } from '../../../types/schema/migration-protocol.js';
 import type { SchemaMigrationBody } from '../../../types/schema/migration-body.js';
+import { MigrationDictionaries } from './canonical/dictionary.js';
+
+// ── Numeric IdPath lowering ─────────────────────────────────────────
+
+/** One DDL path segment as the numeric wire accepts it: a FieldId integer. */
+type WirePath = readonly (number | bigint)[];
+
+/** Lower one authored path: string segments resolve through the pin. */
+function lowerPath(
+  path: readonly unknown[],
+  repo: unknown,
+  dictionaries: MigrationDictionaries,
+): WirePath {
+  const dictionary = dictionaries.forRepo(
+    typeof repo === 'string' && repo.length > 0 ? repo : 'main',
+  );
+  return path.map((segment) =>
+    typeof segment === 'string'
+      ? dictionary.idOf(segment)
+      : (segment as number | bigint),
+  );
+}
+
+/**
+ * Clone one typed operation with its pinned DDL field paths lowered to the
+ * numeric FieldId form. The five members whose numeric grammar is
+ * `u64-array` are touched — `create_index.fields`/`include`,
+ * `remove_schema_rule.path`, `add_schema_rule.rule.path` and
+ * `set_table_schema.schema[].path` (all `FieldRuleDto.path`/`IdPath` on the
+ * Rust side, `crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs`);
+ * every other member is copied verbatim.
+ */
+function lowerPinnedPaths(
+  op: SchemaMigrationBody['operations'][number],
+  dictionaries: MigrationDictionaries,
+): SchemaMigrationBody['operations'][number] {
+  const payload = { ...(op.payload as Record<string, unknown>) };
+  const repo = payload['repo'];
+  if (op.operation === 'create_index') {
+    if (Array.isArray(payload['fields'])) {
+      payload['fields'] = (payload['fields'] as unknown[]).map((path) =>
+        lowerPath(path as readonly unknown[], repo, dictionaries),
+      );
+    }
+    if (Array.isArray(payload['include'])) {
+      payload['include'] = (payload['include'] as unknown[]).map((path) =>
+        lowerPath(path as readonly unknown[], repo, dictionaries),
+      );
+    }
+  } else if (op.operation === 'remove_schema_rule') {
+    if (Array.isArray(payload['path'])) {
+      payload['path'] = lowerPath(
+        payload['path'] as readonly unknown[],
+        repo,
+        dictionaries,
+      );
+    }
+  } else if (op.operation === 'add_schema_rule') {
+    const rule = payload['rule'];
+    if (typeof rule === 'object' && rule !== null && Array.isArray((rule as Record<string, unknown>)['path'])) {
+      const record = rule as Record<string, unknown>;
+      payload['rule'] = {
+        ...record,
+        path: lowerPath(record['path'] as readonly unknown[], repo, dictionaries),
+      };
+    }
+  } else if (op.operation === 'set_table_schema') {
+    if (Array.isArray(payload['schema'])) {
+      payload['schema'] = (payload['schema'] as unknown[]).map((entry) => {
+        const record = entry as Record<string, unknown>;
+        return Array.isArray(record['path'])
+          ? { ...record, path: lowerPath(record['path'] as readonly unknown[], repo, dictionaries) }
+          : entry;
+      });
+    }
+  } else {
+    return op;
+  }
+  return { ...op, payload } as unknown as SchemaMigrationBody['operations'][number];
+}
 
 // ── Normalization helpers ───────────────────────────────────────────
 
@@ -77,11 +157,20 @@ function checksumWire(checksum: ChecksumRequest | Uint8Array): number[] {
 export function schemaMigrationSubmission(
   body: SchemaMigrationBody,
   checksum: ChecksumRequest | Uint8Array,
+  dictionaries?: MigrationDictionaries,
 ): SchemaMigrationSubmission {
   const { metadata, function_dependencies, operations } = body;
   const wire: SchemaMigrationSubmission = {
     metadata,
-    operations,
+    // The numeric wire's DDL `IdPath` members (`CreateIndexOp.fields` /
+    // `include`, `RemoveSchemaRuleOp.path`) carry UNSIGNED FIELD IDS — the
+    // shared c4d `u64-array` terminal refuses a string segment. Authored
+    // spellings resolve through the set's pinned repository dictionary —
+    // the SAME pin the canonical checksum was computed over (fail closed
+    // on an unpinned spelling, mirroring the canonical encoder).
+    operations: dictionaries === undefined
+      ? operations
+      : operations.map((op) => lowerPinnedPaths(op, dictionaries)),
     checksum: checksumWire(checksum),
   };
   if (function_dependencies !== undefined && function_dependencies.length > 0) {

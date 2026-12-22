@@ -25,8 +25,8 @@ use crate::shell::terminal::secret::Terminal;
 use super::harness::{
     boot, overwrite_profile, profile_env, profile_text, run_shell, run_shell_ok, seed_catalogue,
     seed_shell_user, write_profile, write_profile_with_pin, ShellFixture, ShellRun, DB_NAME,
-    FN_NAME, INDEXED_TABLE, INDEX_NAME, INDEX_ODD_NAME, PLAIN_TABLE, PROFILE_NAME, REPO_NAME,
-    SCHEMA_TABLE, SHELL_USER,
+    INDEXED_TABLE, INDEX_NAME, INDEX_ODD_NAME, PLAIN_TABLE, PROFILE_NAME, REPO_NAME, SCHEMA_TABLE,
+    SHELL_USER,
 };
 
 /// `shell/output.rs` `sanitize` (upper hex `{:04X}`) of [`super::harness::INDEX_ODD_NAME`]: the DECODED record string the projection emits — backslash-u literals, the exact expected text.
@@ -223,9 +223,9 @@ fn run_catalogue_matrix(fixture: &ShellFixture) {
         .expect("functions array");
     let seeded = functions
         .iter()
-        .find(|entry| entry.get("name").and_then(Value::as_str) == Some(FN_NAME))
-        .expect("function list must contain the seeded function");
-    // WASM artifact; the server's `ArtifactKind::Wasm.as_str()` is "wasm".
+        .find(|entry| entry.get("name").and_then(Value::as_str) == Some("argon2id"))
+        .expect("function list must contain the server's builtin function");
+    // Builtin without a catalogue row defaults to the `wasm` kind label.
     assert_eq!(seeded.get("kind").and_then(Value::as_str), Some("wasm"));
     for entry in functions {
         let entry = entry.as_object().expect("function entries are objects");
@@ -377,13 +377,8 @@ fn pinned_profile(
     )
 }
 
-/// The §3.2 typed refusals for `--auth token` (fixed local message).
-const TOKEN_REFUSAL_MESSAGE: &str =
-    "API tokens require HTTPS REST or the native token WSS listener";
-
-/// The §3.2 typed deferral for browser/http-login auth (fixed local message).
-const DEFERRAL_MESSAGE: &str =
-    "browser profile and HTTP password login are deferred; HTTP login mints a reusable API token, not a session";
+/// The §3.2 typed deferral for browser auth (fixed local message).
+const DEFERRAL_MESSAGE: &str = "browser profile is deferred";
 
 /// The typed resume refusal (fixed local message).
 const RESUME_MESSAGE: &str = "session resume is never used by the admin shell; log in fresh";
@@ -427,8 +422,8 @@ fn shell_transport_typed_refusals() {
     // Plaintext alias (loopback included): refused before any socket.
     refuse_profile_text(&fixture, pinned("plain", DB_NAME), "plaintext_refused", 6);
 
-    // Token-only spellings still refuse the default SCRAM auth; native WSS
-    // is now supported and its pin checks live in the PR2 refusal tests.
+    // Removed token/HTTP transport spellings refuse; native WSS is now
+    // supported and its pin checks live in the PR2 refusal tests.
     for (transport, code) in [
         ("token", "unsupported"),
         ("https", "unsupported"),
@@ -437,28 +432,6 @@ fn shell_transport_typed_refusals() {
         ("tls-resume", "resume_refused"),
     ] {
         refuse_profile_text(&fixture, pinned(transport, DB_NAME), code, 6);
-    }
-
-    // Token auth via `--auth token` is refused after the command parse —
-    // one batch error record, the fixed local message, exit 6, no dial —
-    // against a valid IPC profile AND (identically) the TLS-TCP profile.
-    for (transport, address, sni) in [
-        ("ipc", fixture.ipc_addr.clone(), None),
-        ("tls-tcp", fixture.tls_addr.to_string(), Some("localhost")),
-    ] {
-        let profile = pinned_profile(&fixture, transport, &address, sni, DB_NAME);
-        overwrite_profile(&fixture, &profile);
-        let run = run_shell(&fixture, &["--auth", "token", "--", "ping"]);
-        assert_no_leak(&fixture, &run);
-        let record = parse_one_record(&run);
-        expect_error(
-            &run,
-            &record,
-            "ping",
-            "token_transport_refused",
-            6,
-            Some(TOKEN_REFUSAL_MESSAGE),
-        );
     }
 
     // Wrong credentials: a profile whose username does not exist — the live server rejects SCRAM → exit 3.
@@ -490,15 +463,19 @@ fn shell_transport_typed_refusals() {
 
 // ── `connect --auth` routing and `--resume` (design §3.2/§4.1) ───────
 
-/// Production auth-kind routing as `parser.rs` dispatches it: browser/http-login defer; resume routes are the typed refusal (exit 6) BEFORE any dial (server never contacted).
+/// Production auth-kind routing as `parser.rs` dispatches it: browser
+/// defers; the removed `http-login` spelling is an unknown --auth value
+/// (pre-parse usage refusal, exit 1, stderr-only); resume routes are the
+/// typed refusal (exit 6) BEFORE any dial (server never contacted).
 #[test]
 fn shell_transport_connect_auth_and_resume_routing() {
     let fixture = boot("shell_transport_connect_auth_and_resume_routing");
     // The good profile is written first (valid, but never dialed here).
     write_profile(&fixture);
 
-    // `connect --auth browser` / `--auth http-login`: the typed deferral.
-    for auth in ["browser", "http-login"] {
+    // `connect --auth browser`: the typed deferral.
+    {
+        let auth = "browser";
         let run = run_shell(&fixture, &["connect", "--auth", auth]);
         assert_no_leak(&fixture, &run);
         let record = parse_one_record(&run);
@@ -511,6 +488,17 @@ fn shell_transport_connect_auth_and_resume_routing() {
             Some(DEFERRAL_MESSAGE),
         );
     }
+
+    // `connect --auth http-login` no longer parses (HTTP login was removed):
+    // the pre-parse typed usage refusal - stderr-only fixed line, exit 1,
+    // no stdout record, no argv echo.
+    let run = run_shell(&fixture, &["connect", "--auth", "http-login"]);
+    assert_no_leak(&fixture, &run);
+    assert!(run.stdout.is_empty(), "no record for a pre-parse refusal");
+    assert_eq!(run.exit_code, 1, "wrong exit for the unknown --auth value");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("error: usage invalid command usage"));
+    assert!(!stderr.contains("http-login"), "argv echoed in the refusal");
 
     // `connect --auth resume` (connect command shape) and top-level
     // `--resume -- ping` (after the batch command parse): the typed resume

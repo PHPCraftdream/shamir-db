@@ -35,12 +35,10 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   { name: 'fk-action-canonical', type: 'FkAction', expected: 'cascade' },
   { name: 'isolation-level-canonical', type: 'IsolationLevel', expected: 'snapshot' },
   { name: 'order-direction-canonical', type: 'OrderDirection', expected: 'asc' },
-  { name: 'result-encoding-canonical', type: 'ResultEncoding', expected: 'name' },
+  { name: 'result-encoding-canonical', type: 'ResultEncoding', expected: 'id' },
   { name: 'value-compare-op-canonical', type: 'ValueCompareOp', expected: 'eq' },
   { name: 'visibility-pending-reason-canonical', type: 'VisibilityPendingReason', expected: 'timeout' },
   { name: 'write-op-canonical', type: 'WriteOp', expected: 'insert' },
-  { name: 'api-token-channels-canonical', type: 'ApiTokenChannels', expected: 'rest' },
-  { name: 'api-token-mode-canonical', type: 'ApiTokenMode', expected: 'read_only' },
   { name: 'status-role-canonical', type: 'StatusRole', expected: 'follower' },
   { name: 'status-stamp-outcome-canonical', type: 'StatusStampOutcome', expected: 'created' },
   { name: 'cursor-id-canonical', type: 'CursorId', expected: 5 },
@@ -49,17 +47,6 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   { name: 'alter-function-op-canonical', type: 'AlterFunctionOp', expected: {
       alter_function: 'db0',
       optimize: 'db0',
-    } },
-  { name: 'api-token-view-canonical', type: 'ApiTokenView', expected: {
-      id: 'db0',
-      label: 'db0',
-      owner: 'db0',
-      mode: 'read_only',
-      channels: 'rest',
-      databases: ['db0'],
-      created_at_ns: 3,
-      expires_at_ns: 3,
-      revoked_at_ns: 3,
     } },
   { name: 'bind-validator-op-canonical', type: 'BindValidatorOp', expected: {
       bind_validator: 'db0',
@@ -75,54 +62,69 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       new_stored_key: new Uint8Array([1, 2]),
       new_server_key: new Uint8Array([1, 2]),
     } },
+  // Round numeric-fkts27: the canonical Rust golden `810080` — member 0 is
+  // the EMPTY `CheckFunctionSpec` map (every member omitted), and the absent
+  // `Option` members decode as `null` in the named form (they re-encode as
+  // omitted). The artifact members are admitted only absent.
   { name: 'check-function-op-canonical', type: 'CheckFunctionOp', expected: {
       check_function: {
-        lang: 'db0',
-        wasm: 'db0',
-        source: 'db0',
-        optimize: 'db0',
+        lang: null,
+        wasm: null,
+        source: null,
+        optimize: null,
+      },
+    } },
+  { name: 'check-function-op-metadata-only', type: 'CheckFunctionOp', expected: {
+      check_function: {
+        lang: null,
+        wasm: null,
+        source: null,
+        optimize: null,
       },
     } },
   { name: 'check-function-spec-canonical', type: 'CheckFunctionSpec', expected: {
-      lang: 'db0',
-      wasm: 'db0',
-      source: 'db0',
-      optimize: 'db0',
+      lang: null,
+      wasm: null,
+      source: null,
+      optimize: null,
     } },
-  { name: 'compare-dto-canonical', type: 'CompareDto', expected: {
-      other: ['db0'],
-      op: 'db0',
+  { name: 'check-function-spec-metadata-only', type: 'CheckFunctionSpec', expected: {
+      lang: null,
+      wasm: null,
+      source: null,
+      optimize: null,
     } },
+  { name: 'compare-dto-numeric-path', type: 'CompareDto', expected: {
+      other: [1],
+      op: '>',
+    } },
+  // Round numeric-fkts27: the canonical Rust golden `8200a16603c2` — the
+  // declaration-order members with every `skip_serializing_if` member
+  // omitted: only member 0 (`create_function`) and member 3 (`replace`, a
+  // `default` bool with NO skip predicate, written as `false`) ride the
+  // frame. The artifact members are admitted only absent.
   { name: 'create-function-op-canonical', type: 'CreateFunctionOp', expected: {
-      create_function: 'db0',
-      source: 'db0',
-      wasm: 'db0',
-      replace: true,
-      visibility: 'db0',
-      security: 'db0',
-      secret_grants: ['db0'],
-      net_grants: ['db0'],
-      lang: 'db0',
-      optimize: 'db0',
-      hmac: 'db0',
+      create_function: 'f',
+      source: null,
+      wasm: null,
+      replace: false,
+      visibility: null,
+      security: null,
+      secret_grants: [],
+      net_grants: [],
+      lang: null,
+      optimize: null,
+      hmac: null,
     } },
+  // Round numeric-fkts27: the canonical Rust golden `8200a17603c2` — member
+  // 0 (`create_validator`) and member 3 (`replace`, always written `false`);
+  // every skip-listed member omitted, the artifact members only absent.
   { name: 'create-validator-op-canonical', type: 'CreateValidatorOp', expected: {
-      create_validator: 'db0',
-      source: 'db0',
-      wasm: 'db0',
-      replace: true,
-      hmac: 'db0',
-    } },
-  { name: 'created-api-token-canonical', type: 'CreatedApiToken', expected: {
-      id: 'db0',
-      token: 'pw',
-      label: 'db0',
-      owner: 'db0',
-      mode: 'read_only',
-      channels: 'rest',
-      databases: ['db0'],
-      created_at_ns: 3,
-      expires_at_ns: 3,
+      create_validator: 'v',
+      source: null,
+      wasm: null,
+      replace: false,
+      hmac: null,
     } },
   { name: 'drop-function-op-canonical', type: 'DropFunctionOp', expected: {
       drop_function: 'db0',
@@ -141,16 +143,16 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       if_exists: true,
       hmac: 'db0',
     } },
-  { name: 'foreign-key-dto-canonical', type: 'ForeignKeyDto', expected: {
-      ref_table: 'db0',
-      ref_field: 'db0',
-      on_delete: 'cascade',
-      on_update: 'cascade',
+  { name: 'foreign-key-dto-numeric-ref-field', type: 'ForeignKeyDto', expected: {
+      ref_table: 't',
+      ref_field: [3],
+      on_delete: 'restrict',
+      on_update: 'no_action',
     } },
-  { name: 'remove-schema-rule-op-canonical', type: 'RemoveSchemaRuleOp', expected: {
-      remove_schema_rule: 'db0',
-      repo: 'db0',
-      path: ['db0'],
+  { name: 'remove-schema-rule-numeric-path', type: 'RemoveSchemaRuleOp', expected: {
+      remove_schema_rule: 't',
+      repo: 'main',
+      path: [1],
     } },
   { name: 'rename-function-op-canonical', type: 'RenameFunctionOp', expected: {
       rename_function: 'db0',
@@ -388,14 +390,9 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // `converted/roots_side/execute_oracle_tests.rs` lines 200-220 (BatchLimits).
   // Recount (5 bytes): 81 00 = {variant id 0 (Field)}, 91 = fixarray(1),
   // a1 78 = "x". 2 + 1 + 2 = 5.
-  { name: 'aggregate-field-x', type: 'AggregateField', expected: {
+  { name: 'aggregate-field-path-one', type: 'AggregateField', expected: {
       variant: 'Field',
-      '0': ['x'],
-    } },
-  // Recount (3 bytes): 81 00 {Field}, 90 = fixarray(0). 2 + 1 = 3.
-  { name: 'aggregate-field-empty', type: 'AggregateField', expected: {
-      variant: 'Field',
-      '0': [],
+      '0': [1],
     } },
   // Recount (1 byte): the bare unit id 01 (All).
   { name: 'aggregate-field-all', type: 'AggregateField', expected: 'All' },
@@ -520,6 +517,25 @@ export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   { name: 'resource-ref-function-namespace', type: 'ResourceRef', expected: {
       variant: 'FunctionNamespace',
       function_namespace: true,
+    } },
+  { name: 'delete-select-source-and-record-identity', type: 'DeleteSelect', expected: {
+      fields: [[17], { identity: true }],
+    } },
+  { name: 'insert-select-source-and-record-identity', type: 'InsertSelect', expected: {
+      fields: [[17], { identity: true }],
+    } },
+  { name: 'insertconflict-select', type: 'InsertConflict', expected: {
+      target: [[1]],
+      action: 'select',
+    } },
+  { name: 'batch-response-minimal', type: 'BatchResponse', expected: {
+      id: 7,
+      results: {},
+      execution_plan: [],
+      edge_provenance: {},
+      execution_time_us: 5,
+      transaction: null,
+      interner_delta: {},
     } },
 ];
 

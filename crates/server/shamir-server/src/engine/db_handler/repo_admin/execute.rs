@@ -27,8 +27,9 @@ use super::handlers::backup_handlers;
 use super::operator_state::table_unavailable_response;
 use super::repo_audit;
 use super::subscribe_handler::{
-    self, activate_subscriptions, activation_request, CohortSelector, SubscriptionActivation,
+    self, activate_subscriptions, activation_request, SubscriptionActivation,
 };
+use super::subscribe_prevalidate as subpre;
 use super::ShamirDbHandler;
 
 /// Maintenance admission includes operations that can write durable state
@@ -77,8 +78,6 @@ pub(super) struct ExecuteCtx<'a> {
     conn: &'a ConnectionServices,
     client_rid: Option<u32>,
     codec: BodyCodec,
-    /// Default-off cohort selector snapshot (report 451 §3.4) — production is always `DEFAULT`.
-    pub(super) cohort: CohortSelector,
 }
 
 impl<'a> ExecuteCtx<'a> {
@@ -93,20 +92,12 @@ impl<'a> ExecuteCtx<'a> {
             conn,
             client_rid,
             codec,
-            cohort: CohortSelector::DEFAULT,
         }
     }
 
     /// The OPTIONAL transport request id.
     pub(super) fn client_rid(&self) -> Option<u32> {
         self.client_rid
-    }
-
-    /// Test seam: the same context with an explicitly opted-in cohort selector.
-    #[cfg(test)]
-    pub(super) fn with_cohort(mut self, cohort: CohortSelector) -> Self {
-        self.cohort = cohort;
-        self
     }
 
     /// The sniffed request body codec (S8: also the additive admin reply
@@ -145,10 +136,10 @@ impl ShamirDbHandler {
         let codec = ctx.codec;
         // Query-language version dispatch — fast reject before any DB work.
         if let Err(e) = crate::version::check_query_lang(query_version) {
-            return DbResponse::Error {
-                code: "unsupported_query_version".into(),
-                message: e.to_string(),
-            };
+            return crate::db_handler::db_error_response(
+                "unsupported_query_version",
+                e.to_string(),
+            );
         }
 
         // R3-2b — online-export dispatch (replaces the fail-closed
@@ -309,16 +300,16 @@ impl ShamirDbHandler {
         match policy {
             Ok(wait) => batch.visibility_wait = Some(wait),
             Err(PreFlightError::Db(e)) => {
-                return DbResponse::Error {
-                    code: "visibility_wait_invalid".into(),
-                    message: e.to_string(),
-                };
+                return crate::db_handler::db_error_response(
+                    "visibility_wait_invalid",
+                    e.to_string(),
+                );
             }
             Err(PreFlightError::ActivityForm(name, reason)) => {
-                return DbResponse::Error {
-                    code: "invalid_request".into(),
-                    message: format!("{name} {reason}"),
-                };
+                return crate::db_handler::db_error_response(
+                    "invalid_request",
+                    format!("{name} {reason}"),
+                );
             }
         }
 
@@ -331,12 +322,12 @@ impl ShamirDbHandler {
             for visit in
                 BatchTreeVisitor::new(&batch.queries).filter(|visit| visit.body_depth().is_none())
             {
-                let (alias, entry) = (visit.alias, visit.entry);
+                let (alias, entry) = (visit.op.0.to_string(), visit.entry);
                 if entry.op.is_admin() && !is_coarse_admin_gate_exempt(&entry.op) {
-                    return DbResponse::Error {
-                        code: "permission_denied".into(),
-                        message: format!("query '{}' requires superuser (admin/auth op)", alias),
-                    };
+                    return crate::db_handler::db_error_response(
+                        "permission_denied",
+                        format!("query '{}' requires superuser (admin/auth op)", alias),
+                    );
                 }
             }
         }
@@ -354,19 +345,19 @@ impl ShamirDbHandler {
             for visit in
                 BatchTreeVisitor::new(&batch.queries).filter(|visit| visit.body_depth().is_none())
             {
-                let (alias, entry) = (visit.alias, visit.entry);
+                let (alias, entry) = (visit.op.0.to_string(), visit.entry);
                 if matches!(entry.op, BatchOp::ApplicationSchema(_)) {
-                    return DbResponse::Error {
-                        code: "schema_migration_follower_read_only".into(),
-                        message: format!(
+                    return crate::db_handler::db_error_response(
+                        "schema_migration_follower_read_only",
+                        format!(
                             "query '{}': application-schema operations are refused on a \
                              follower/read replica (no consistent journal+schema view)",
                             alias
                         ),
-                    };
+                    );
                 }
                 if entry.op.is_write() {
-                    return backup_handlers::follower_write_refusal(&entry.op, alias);
+                    return backup_handlers::follower_write_refusal(&entry.op, &alias);
                 }
             }
         }
@@ -380,11 +371,18 @@ impl ShamirDbHandler {
         // before execution; signatures cover unresolved template operations,
         // not per-iteration values injected through bind_row.
         if let Err((alias, code, message)) = check_destructive_hmacs(session, db_name, &batch) {
-            return DbResponse::Error {
-                code: code.into(),
-                message: format!("query '{}': {}", alias, message),
-            };
+            return crate::db_handler::db_error_response(
+                code,
+                format!("query '{}': {}", alias, message),
+            );
         }
+
+        let actor = super::handler::session_actor(session);
+        let engine_batch = match subpre::prepare(&self.db, db_name, &actor, &batch).await {
+            Ok(engine_batch) => engine_batch,
+            Err(refusal) => return *refusal,
+        };
+        let engine_batch = engine_batch.as_ref().unwrap_or(&batch);
 
         let reserve_bytes = batch
             .limits
@@ -487,7 +485,6 @@ impl ShamirDbHandler {
                 }
             } else {
                 // Always await the DB; dropping it can interrupt a commit.
-                let actor = super::handler::session_actor(session);
                 let repo_observer = self
                     .audit
                     .as_ref()
@@ -508,7 +505,7 @@ impl ShamirDbHandler {
                     };
                     let db = self.db.clone();
                     let worker_db_name = db_name.to_owned();
-                    let worker_batch = batch.clone();
+                    let worker_batch = (*engine_batch).clone();
                     let worker_actor = actor.clone();
                     let worker_policy = self.execution_policy();
                     let worker_cancel = std::sync::Arc::clone(&cancel);
@@ -600,7 +597,7 @@ impl ShamirDbHandler {
                         .execute_with_admin_options(
                             actor.clone(),
                             db_name,
-                            &batch,
+                            engine_batch,
                             shamir_db::AdminExecOptions {
                                 policy: self.execution_policy(),
                                 repo_admin_observer: repo_observer,
@@ -652,18 +649,11 @@ impl ShamirDbHandler {
                                     &batch,
                                 );
                             }
+                            subpre::fill_subscribe_placeholders(&batch, &mut response);
                             // Boxed: keeps the (large) activation future off the
                             // worker stack of the debug request path.
                             let activation = Box::pin(activate_subscriptions(
-                                activation_request(
-                                    conn,
-                                    &self.db,
-                                    db_name,
-                                    &batch,
-                                    actor.clone(),
-                                    codec,
-                                    ctx.cohort,
-                                ),
+                                activation_request(conn, &self.db, db_name, &batch, actor.clone()),
                                 &mut response,
                             ))
                             .await;
@@ -687,12 +677,8 @@ impl ShamirDbHandler {
                                 // Preserve the typed outcome so its stable code survives caller caps;
                                 // bounded server-owned text fits fixed headroom and claims only the attempted version.
                                 typed_canonical_refusal = true;
-                                DbResponse::Error {
-                                    code: "wal_requires_reopen".to_string(),
-                                    message: format!(
-                                        "WAL outcome indeterminate (commit_version {commit_version}); repository must be reopened",
-                                    ),
-                                }
+                                crate::db_handler::db_error_response("wal_requires_reopen".to_string(), format!(
+                                        "WAL outcome indeterminate (commit_version {commit_version}); repository must be reopened"))
                             } else {
                                 error_response(&e)
                             }
@@ -704,10 +690,18 @@ impl ShamirDbHandler {
 
         // Fixed cancellation error remains a fixed-limit exception, but its
         // bytes are covered by the pre-execution allowance above.
+        //
+        // OWNER DECISION PENDING (FK-PROD-FOLLOWUP): the 14-code `WireFault`
+        // namespace has no `Cancelled` code, so `db_fault_label` can never
+        // yield the legacy "cancelled" string — this guard is currently
+        // dead and the abort path below is unreachable until the owner
+        // picks a mapping (an existing code such as
+        // `WireFaultCode::UnsupportedOperation`, or a new namespace entry).
+        // The surrounding structure is kept so the mapping is a one-line
+        // change when decided; do not fold this arm into another branch.
         if matches!(
             &final_response,
-            DbResponse::Error { code, .. }
-                if code == shamir_query_types::wire::error_code::CANCELLED
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == shamir_query_types::wire::error_code::CANCELLED
         ) {
             if let Some(activation) = pending_activation.as_mut() {
                 activation.abort();
@@ -769,10 +763,10 @@ impl ShamirDbHandler {
             return super::export_gate::not_configured_refusal();
         };
         // The single entry's alias (the form validator guaranteed exactly
-        // one top-level entry); the receipt result is keyed under it.
-        let alias = BatchTreeVisitor::new(&batch.queries)
+        // one top-level entry); the receipt result is keyed under its op slot.
+        let slot = BatchTreeVisitor::new(&batch.queries)
             .next()
-            .map(|visit| visit.alias);
+            .map(|visit| *visit.op);
         match dispatch {
             super::export_gate::ExportDispatch::Start(op) => {
                 // The supervisor binds the job's cancellation to the
@@ -789,7 +783,7 @@ impl ShamirDbHandler {
                 match service.start(session, op.clone(), connection_closed).await {
                     Ok(receipt) => receipt_response(
                         batch,
-                        alias,
+                        slot,
                         super::export_gate::typed_receipt(
                             shamir_query_types::read::TypedReplyDto::ExportStartReceipt(receipt),
                         ),
@@ -801,7 +795,7 @@ impl ShamirDbHandler {
                 match service.status_for(session, db_name) {
                     Some(receipt) => receipt_response(
                         batch,
-                        alias,
+                        slot,
                         super::export_gate::typed_receipt(
                             shamir_query_types::read::TypedReplyDto::ExportStatusReceipt(receipt),
                         ),
@@ -816,7 +810,7 @@ impl ShamirDbHandler {
                 match service.cancel_for(session, db_name) {
                     Some(receipt) => receipt_response(
                         batch,
-                        alias,
+                        slot,
                         super::export_gate::typed_receipt(
                             shamir_query_types::read::TypedReplyDto::ExportCancelReceipt(receipt),
                         ),
@@ -895,7 +889,6 @@ impl ShamirDbHandler {
                 conn,
                 client_rid: None,
                 codec: BodyCodec::Named,
-                cohort: CohortSelector::DEFAULT,
             },
             query_version,
             db_name,
@@ -920,10 +913,7 @@ fn connection_closed_token(conn: &ConnectionServices) -> Option<CancellationToke
 
 /// A fixed error carrying no alias, database name, or peer text.
 fn static_error(code: &str, message: &str) -> DbResponse {
-    DbResponse::Error {
-        code: code.to_string(),
-        message: message.to_string(),
-    }
+    crate::db_handler::db_error_response(code.to_string(), message.to_string())
 }
 
 /// R3-2b — typed mapping of [`ServiceError`] onto stable wire codes.
@@ -963,13 +953,13 @@ fn service_error_response(e: ServiceError) -> DbResponse {
 /// named projection or strict numeric envelope when the reply is encoded.
 fn receipt_response(
     batch: &BatchRequest,
-    alias: Option<&str>,
+    slot: Option<shamir_query_types::read::OpSlot>,
     record: shamir_query_types::read::QueryRecord,
 ) -> DbResponse {
-    let alias = alias.unwrap_or_default();
+    let slot = slot.unwrap_or(shamir_query_types::read::OpSlot(0));
     let mut results = shamir_collections::TMap::default();
     results.insert(
-        alias.to_string(),
+        slot,
         QueryResult {
             records: vec![record],
             ..QueryResult::default()
@@ -977,9 +967,9 @@ fn receipt_response(
     );
     DbResponse::Batch {
         response: shamir_query_types::batch::BatchResponse {
-            id: batch.id.clone(),
+            id: batch.id,
             results,
-            execution_plan: vec![vec![alias.to_string()]],
+            execution_plan: vec![vec![slot]],
             edge_provenance: shamir_collections::TMap::default(),
             execution_time_us: 0,
             transaction: None,

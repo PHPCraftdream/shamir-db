@@ -19,6 +19,7 @@ use crate::shamir_db::system_store::{
     DatabaseIdentity, JournalEvent, JournalEventKind, SchemaMigrationStep, SystemStoreConfig,
 };
 use crate::{DbError, ShamirDb};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 const BUDGET: Duration = Duration::from_secs(120);
 
@@ -60,7 +61,8 @@ async fn started() -> (tempfile::TempDir, ShamirDb, DatabaseIdentity) {
             identity,
             0,
             migration.metadata.clone(),
-            migration,
+            migration.clone(),
+            checksum(&migration),
             false,
             &context(),
         )
@@ -139,18 +141,18 @@ async fn malformed_event_reopen(trailing: bool) {
     let Some(QueryValue::Bin(raw)) = row.get("event") else {
         panic!("started row must carry a binary event");
     };
-    let mut event: JournalEvent = rmp_serde::from_slice(raw).unwrap();
+    let mut event: JournalEvent = wire_decode(raw).unwrap();
     if !trailing {
         event.database_identity = DatabaseIdentity::new();
     }
-    let mut bytes = rmp_serde::to_vec_named(&event).unwrap();
+    let mut bytes = wire_encode(&event).unwrap();
     let diagnostic = if trailing {
         bytes.push(0xc0);
         "trailing bytes after event payload"
     } else {
         // The identity field is intact; the final fence_generation is not.
         bytes.pop().unwrap();
-        assert!(rmp_serde::from_slice::<JournalEvent>(&bytes).is_err());
+        assert!(wire_decode::<JournalEvent>(&bytes).is_err());
         "event decode failed"
     };
     let mut patch = new_map();
@@ -480,7 +482,15 @@ fn applied_tail_seeds_fence_without_entering_operation_recovery() {
                         let mut m = new_map();
                         m.insert("migration_id".into(), QueryValue::Str("alpha-001".into()));
                         m.insert("ordinal".into(), QueryValue::Int(1));
-                        m.insert("checksum".into(), QueryValue::Bin(digest.to_vec()));
+                        m.insert(
+                            "checksum".into(),
+                            QueryValue::List(
+                                digest
+                                    .iter()
+                                    .map(|byte| QueryValue::Int(i64::from(*byte)))
+                                    .collect(),
+                            ),
+                        );
                         m
                     })
                 );

@@ -30,7 +30,10 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::table_token_for;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::write;
+use shamir_query_types::read::{FieldId, ScopeTable};
+use shamir_query_types::write::DVal;
 use shamir_server::logical_import;
 use shamir_server::logical_import::CommitBoundary;
 use shamir_server_security::user_directory::FjallUserDirectory;
@@ -39,7 +42,6 @@ use shamir_sync::replication_seed::{
 };
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
 use shamir_wal::{WalEntryV2, WalEventHeader, WalOpV2};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -322,20 +324,18 @@ fn import_load_flushes_on_bytes_not_only_records() {
 // commits, and the commit-boundary cancellation seam.
 // ---------------------------------------------------------------------------
 
-/// Distinct interner name bytes per custom-fixture row (`bulk/fields`): each
-/// ASCII map key is exactly 409,600 bytes. Projection charges map keys and
-/// binary payloads against the 512 KiB scoped budget, but not string payload;
-/// the name alone leaves 114,688 B for binary data.
-const NAME_BYTES: usize = 400 * 1024;
+/// Distinct legal field names per custom-fixture row (`bulk/fields`), each
+/// exactly [`NAME_BYTES`] UTF-8 bytes (the 256-byte registration cap): 1,600
+/// names charge 409,600 map-key bytes per row and 1,602 projection nodes.
+/// Projection counts map keys (not string payload) against its 512 KiB
+/// budget, leaving 114,684 B for binary data.
+const NAMES_PER_ROW: usize = 1_600;
+const NAME_BYTES: usize = 256;
 
-/// String body bytes per custom-fixture row (600,000 B). The key and body
-/// total 1,009,600 B; even allowing a conservative 1 KiB for the canonical
-/// record envelope plus its 16-byte sort key, the row is at most 1,010,640 B,
-/// leaving 37,936 B below the sorter's 1 MiB row cap. It is over 15 MiB under
-/// the 16 MiB frame limit. Projection excludes the string body, so the key
-/// charges 409,600 B and leaves 114,688 B for binary data. The streaming
-/// per-row canonical MessagePack working estimate is 3×(409,600 + 600,000) B
-/// plus <1 KiB of node/envelope overhead (<3.04 MiB, below 64 MiB).
+/// Shared short field name carrying each row's 600,000-byte string body
+/// (total key bytes 409,604; serialized row ≤1,028,300 B, ~20 KiB below the
+/// 1 MiB sort-row cap, and over 15 MiB below the 16 MiB frame limit).
+const BODY_FIELD: &str = "body";
 const BODY_BYTES: usize = 600_000;
 
 /// Ops per Batch (mirrors fixture.rs `STREAM_BATCH_OPS` ≤ the 50-query cap).
@@ -346,15 +346,14 @@ const BOUNDARY_DEADLINE: Duration = Duration::from_secs(240);
 
 /// Build a custom fixture (does NOT touch fixture.rs): db `app`, repo
 /// `bulk` (fjall_raw), table `fields` (enable_indexes = false), then
-/// `rows` inserts where row i carries ONE distinct 409,600-byte UTF-8 field
-/// name and a 600,000-byte string body (1,009,600 B combined), in batches
-/// of [`CUSTOM_BATCH_OPS`] ops. Projection counts the map-key bytes but
-/// excludes string payload bytes; this record charges only 409,600 B of the
-/// 512 KiB key/binary budget, leaving 114,688 B for binary data. With a
-/// conservative 1 KiB canonical envelope plus the 16-byte sort key, its
-/// serialized row is at most 1,010,640 B: 37,936 B below the 1 MiB sort-row
-/// cap and over 15 MiB below the 16 MiB frame limit. The streaming per-row
-/// canonical MessagePack working estimate is under 3.04 MiB.
+/// `rows` inserts, each with [`NAMES_PER_ROW`] distinct 256-byte field names
+/// (bool values) plus a 600,000-byte string body under [`BODY_FIELD`], in
+/// batches of [`CUSTOM_BATCH_OPS`] ops. Projection charges 409,604 key bytes
+/// and 1,602 nodes (within 512 KiB / 2048 nodes). The canonical row is
+/// 1,009,604 B of keys and body plus ~17.2 KiB of entry framing, a
+/// conservative 1 KiB envelope and the 16-byte sort key: ≤1,028,300 B,
+/// ~20 KiB below the 1 MiB sorter row cap; the canonical working charge is
+/// ~3.9 MiB, far below the 64 MiB working limit.
 async fn build_field_fixture(root: &Path, rows: usize) {
     let owner = create_owner_user(root).await;
     let home = ShamirDb::init(SystemStoreConfig::Fjall(system_store_path(root)))
@@ -383,18 +382,58 @@ async fn build_field_fixture(root: &Path, rows: usize) {
     .unwrap();
     let instance = home.get_db(fixture::DB_NAME).unwrap();
     instance.get_table("bulk", "fields").await.unwrap();
+    // Live per-repo dictionary: fence the incarnation, then intern every
+    // row's distinct field name through the repo interner (public path,
+    // mirroring `logical_dump/fixture.rs::scope_of`).
+    let repo_handle = instance.get_repo("bulk").unwrap();
+    let permit = repo_handle
+        .write_domain()
+        .admit()
+        .await
+        .expect("write admission");
+    let fence = repo_handle
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .expect("dictionary fence");
+    let scope = ScopeTable {
+        repo: "bulk".to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    };
+    let mgr = repo_handle.repo_interner().await.unwrap();
+    let interner = mgr.get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
     let body = "y".repeat(BODY_BYTES);
+    let body_key = interner
+        .touch_ind(BODY_FIELD)
+        .unwrap_or_else(|e| panic!("interner touch {BODY_FIELD:?}: {e}"))
+        .into_key();
+    let body_id = FieldId::new(body_key.id()).expect("interner issued a zero id");
+    dict.touch(BODY_FIELD, body_id)
+        .expect("dictionary touch failed");
     for start in (0..rows).step_by(CUSTOM_BATCH_OPS) {
         let mut batch = Batch::new();
+        batch.scopes([scope.clone()]);
         for i in start..(start + CUSTOM_BATCH_OPS).min(rows) {
-            // Distinct ASCII name, exactly NAME_BYTES UTF-8 bytes per row.
-            let name = format!("f{i:020}_{}", "n".repeat(NAME_BYTES - 22));
-            assert_eq!(name.len(), NAME_BYTES);
             let mut row = new_map();
-            row.insert(name, QueryValue::Str(body.clone()));
+            for slot in 0..NAMES_PER_ROW {
+                // Legal 256-byte ASCII name, distinct per (row, slot).
+                let name = format!("f{i:04}_{slot:05}_{}", "n".repeat(NAME_BYTES - 12));
+                assert_eq!(name.len(), NAME_BYTES);
+                let key = interner
+                    .touch_ind(&name)
+                    .unwrap_or_else(|e| panic!("interner touch {name:?}: {e}"))
+                    .into_key();
+                let id = FieldId::new(key.id()).expect("interner issued a zero id");
+                dict.touch(&name, id).expect("dictionary touch failed");
+                row.insert(id, DVal::Bool(true));
+            }
+            row.insert(body_id, DVal::String(body.clone()));
             batch.op(
                 format!("put_field_{i:06}"),
-                write::Insert::with_repo("bulk", "fields").row(QueryValue::Map(row)),
+                write::Insert::with_repo("bulk", "fields")
+                    .row_dval(DVal::Map(row))
+                    .build(&dict)
+                    .expect("row lowers"),
             );
         }
         home.execute(fixture::DB_NAME, &batch.build())
@@ -642,20 +681,16 @@ fn make_simulation_entry_for(
     }
 }
 
-/// With 400 KiB names, the encoded 20-name delta is 8,192,480 B and the
-/// 21st raises it to 8,602,104 B (>8 MiB), so persistence triggers at row 21
-/// before admission. The complete-entry simulator calls the WAL encoder for
-/// every candidate: row 21 is admitted after persistence clears that delta.
-/// Rows 22–41 add 20 names after row 21's persistence; row 42's 21st name
-/// triggers persistence again. With the delta reset, rows 43–50 contribute eight 409,624-byte tuples; the 50 puts plus those
-/// tuples fit under 32 MiB, but row 51's put and ninth tuple push the encoded
-/// entry over the cap. Thus the encoder-measured positions are [51, 60].
-/// Projection counts map-key bytes and binary bytes, not string payload; the
-/// 409,600-byte key leaves 114,688 B under 512 KiB for binary data. The
-/// conservative 1,010,640 B serialized-row bound is 37,936 B below the 1 MiB
-/// sorter row cap and over 15 MiB below the 16 MiB frame limit. Per-row
-/// canonical MessagePack working bytes (3×(key + string) plus node/envelope
-/// overhead) remain under 3.04 MiB, below the 64 MiB working limit.
+/// Each row contributes 1,600 legal 256-byte names, so the encoded delta
+/// crosses the 8 MiB persistence trigger every ~19 rows; the simulator runs
+/// that same persistence ordering over every row via the WAL encoder. The
+/// encoder-measured commit positions are derived from the artifact, not
+/// hard-coded: the assertions require a trigger, at least two commits, a
+/// tail at row 60, and observed boundary submissions equal to the simulated
+/// positions. Projection charges 409,604 map-key bytes (not string payload)
+/// and 1,602 nodes, inside the 512 KiB / 2048-node budget; the serialized
+/// row is ≤1,028,300 B (~20 KiB below the 1 MiB sorter cap) and its working
+/// charge is ~3.9 MiB, far below the 64 MiB limit.
 #[test]
 fn import_load_splits_large_interner_delta() {
     let rt = runtime();
@@ -667,6 +702,23 @@ fn import_load_splits_large_interner_delta() {
     let artifact = root.join("dump.mpack");
     fixture::export_on(&rt, &root, &fixture::export_args("app", &artifact, false));
     let target = root.join("target");
+    let records = field_import_rows(&artifact);
+    let simulation = expected_commit_positions(&records);
+    assert_eq!(records.len(), 60, "every custom-fixture row exported");
+    assert!(
+        simulation.trigger_position.is_some(),
+        "the interner-delta persistence trigger must fire"
+    );
+    assert!(
+        simulation.positions.len() >= 2,
+        "the import must split across at least two byte-cap commits: {:?}",
+        simulation.positions
+    );
+    assert_eq!(
+        simulation.positions.last().copied(),
+        Some(60),
+        "the simulated commits must end at the row-60 tail"
+    );
     let boundary = CommitBoundary::armed();
     let reached = boundary.at_boundary.clone();
     let resume = boundary.resume.clone();
@@ -676,7 +728,9 @@ fn import_load_splits_large_interner_delta() {
         CancellationToken::new(),
         boundary,
     ));
-    for _ in 0..2 {
+    // Every simulated commit — each mid-stream commit and the row-60 tail —
+    // waits once at the attempt-local commit boundary.
+    for _ in 0..simulation.positions.len() {
         rt.block_on(timeout(BOUNDARY_DEADLINE, reached.notified()))
             .unwrap();
         resume.notify_one();
@@ -685,13 +739,7 @@ fn import_load_splits_large_interner_delta() {
         .block_on(timeout(IMPORT_BUDGET, async { handle.await.unwrap() }))
         .unwrap()
         .unwrap();
-    let records = field_import_rows(&artifact);
-    let simulation = expected_commit_positions(&records);
-    assert_eq!(simulation.trigger_position, Some(21));
-    assert_eq!(simulation.positions, vec![51, 60]);
-    assert_eq!(imported.tx_commits, 2);
-    // The exact encoder-simulated positions must equal submissions observed
-    // at the attempt-local commit boundary: row 51, then the row-60 tail.
+    assert_eq!(imported.tx_commits, simulation.positions.len() as u64);
     assert_eq!(*positions.lock().unwrap(), simulation.positions);
     assert!(imported.peak_staged_bytes <= RECORD_TX_MAX_BYTES);
     let published = read_published_records(&rt, &target, &[("bulk", "fields")]);

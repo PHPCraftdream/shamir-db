@@ -5,7 +5,20 @@
 //! walker validates full extent on every container it opens; it never
 //! decodes payload semantics.
 
+use shamir_collections::new_map;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::subscription_wire::{CheckedGrant, ExpectedGrant, GrantSlot};
+
+/// Re-key a builder-ordered alias map onto sequential operation slots.
+pub(crate) fn remap_slots<V>(
+    map: impl IntoIterator<Item = (String, V)>,
+) -> shamir_collections::TMap<OpSlot, V> {
+    let mut out = new_map();
+    for (index, (_alias, value)) in map.into_iter().enumerate() {
+        out.insert(OpSlot(index as u64), value);
+    }
+    out
+}
 
 /// Why a raw projected reply could not be walked structurally.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,30 +158,10 @@ fn read_uint(bytes: &[u8]) -> Result<(u64, usize), WalkError> {
     }
 }
 
-fn read_str(bytes: &[u8]) -> Result<(&str, usize), WalkError> {
-    let len_bytes = value_len(bytes)?;
-    let (head, len) = match bytes[0] {
-        0xa0..=0xbf => (1, usize::from(bytes[0] & 0x1f)),
-        0xd9 => (2, usize::from(bytes[1])),
-        0xda => (3, usize::from(u16::from_be_bytes([bytes[1], bytes[2]]))),
-        0xdb => (
-            5,
-            usize::try_from(u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]))
-                .map_err(|_| WalkError::Unsupported)?,
-        ),
-        _ => return Err(WalkError::Unsupported),
-    };
-    let text =
-        core::str::from_utf8(&bytes[head..head + len]).map_err(|_| WalkError::Unsupported)?;
-    debug_assert_eq!(head + len, len_bytes);
-    Ok((text, len_bytes))
-}
-
-/// One raw map entry: the numeric or string key as it appears on the
-/// wire, and the exact byte slice of the value.
+/// One raw map entry: the numeric key as it appears on the wire, and the
+/// exact byte slice of the value.
 pub(crate) struct RawEntry<'a> {
     pub id: Option<u64>,
-    pub name: Option<&'a str>,
     pub value: &'a [u8],
 }
 
@@ -190,14 +183,10 @@ pub(crate) fn raw_map_entries(bytes: &[u8]) -> Result<Vec<RawEntry<'_>>, WalkErr
     let mut entries = Vec::with_capacity(len);
     for _ in 0..len {
         let key_len = value_len(&bytes[pos..]).map_err(|_| WalkError::Truncated)?;
-        let (id, name) = match bytes[pos] {
+        let id = match bytes[pos] {
             0x00..=0x7f | 0xcc..=0xcf => {
                 let (value, _) = read_uint(&bytes[pos..])?;
-                (Some(value), None)
-            }
-            0xa0..=0xbf | 0xd9 | 0xda | 0xdb => {
-                let (text, _) = read_str(&bytes[pos..])?;
-                (None, Some(text))
+                Some(value)
             }
             _ => return Err(WalkError::Unsupported),
         };
@@ -205,7 +194,6 @@ pub(crate) fn raw_map_entries(bytes: &[u8]) -> Result<Vec<RawEntry<'_>>, WalkErr
         let value_len = value_len(&bytes[pos..])?;
         entries.push(RawEntry {
             id,
-            name,
             value: &bytes[pos..pos + value_len],
         });
         pos += value_len;
@@ -220,13 +208,6 @@ fn entry_by_id<'b>(entries: &[RawEntry<'b>], id: u64) -> Option<&'b [u8]> {
     entries
         .iter()
         .find(|entry| entry.id == Some(id))
-        .map(|entry| entry.value)
-}
-
-fn entry_by_name<'b>(entries: &[RawEntry<'b>], name: &str) -> Option<&'b [u8]> {
-    entries
-        .iter()
-        .find(|entry| entry.name == Some(name))
         .map(|entry| entry.value)
 }
 
@@ -250,10 +231,12 @@ pub(crate) fn results_field(body: &[u8]) -> Result<&[u8], WalkError> {
     entry_by_id(&entries, 1).ok_or(WalkError::Unsupported)
 }
 
-/// The raw `QueryResult` map slice of one alias inside `results`.
-pub(crate) fn alias_result<'a>(results: &'a [u8], alias: &str) -> Result<&'a [u8], WalkError> {
+/// The raw `QueryResult` map slice of one operation slot inside `results`.
+/// Aliases are presentation-only and never present on the numeric wire, so
+/// callers address results by their declaration-order operation slot.
+pub(crate) fn slot_result(results: &[u8], slot: u64) -> Result<&[u8], WalkError> {
     let entries = raw_map_entries(results)?;
-    entry_by_name(&entries, alias).ok_or(WalkError::Unsupported)
+    entry_by_id(&entries, slot).ok_or(WalkError::Unsupported)
 }
 
 /// The raw value-slot bytes (field id 4) of one walked `QueryResult`.

@@ -9,7 +9,7 @@
 //! shared [`ShamirDb`] instance and routes the payload straight into
 //! [`ShamirDb::execute`] — i.e. into the canonical, fully-featured query
 //! entry point of the database.
-//! # Wire schema (msgpack, `rmp_serde::to_vec_named` / `from_slice`)
+//! # Wire schema (msgpack, numeric field-id encoding)
 //!
 //! - [`DbRequest::Ping`] — health check (zero DB cost; useful for keepalive).
 //! - [`DbRequest::Execute { db, batch }`] — wraps a complete
@@ -84,7 +84,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
 use crate::byte_budget::ByteBudget;
-use crate::security::tokens::TokenService;
 
 // Wire DTOs are defined once in `shamir-query-types::wire` so that the
 // SDK (`shamir-client`) and the server share the same definition. Re-
@@ -106,7 +105,6 @@ use super::super::config::{
 };
 use super::super::cursor_handlers::error_response;
 use super::super::cursor_support::{authorize_cursor_read, resolve_repo};
-use super::super::handlers::token_admin;
 use super::super::operator_state::table_unavailable_response;
 use super::super::repo_audit::CancelRefusalAudit;
 use super::OperatorBootContext;
@@ -227,10 +225,6 @@ pub struct ShamirDbHandler {
     /// restructuring `dispatch_request_view`'s signature or the
     /// `RequestHandler` trait.
     pub(in crate::engine::db_handler) session_store: Option<Arc<SessionStore>>,
-    /// Shared server token service; absent in handlers constructed without token administration.
-    pub(in crate::engine::db_handler) token_service: Option<Arc<TokenService>>,
-    /// Whether users may create their own tokens. Listing and revocation remain allowed.
-    pub(in crate::engine::db_handler) allow_self_service: bool,
     /// R4b-1 — in-flight request table backing the activity view's
     /// `Requests` rows and the `shamir_active_requests` gauge. Shared
     /// across all clones of the handler (`Arc`). One checked id mint
@@ -251,7 +245,7 @@ pub struct ShamirDbHandler {
     /// ALL clones of the handler share the SAME gate (`MaintenanceGate` is
     /// internally `Arc`-backed and `Clone`). Enrollment covers only this
     /// native/REST request boundary: `Execute` writes, `TxBegin`, mutating
-    /// `TxExecute`, `TxCommit` and the top-level identity/token mutations.
+    /// `TxExecute`, `TxCommit` and the top-level identity mutations.
     pub(in crate::engine::db_handler) maintenance: Option<MaintenanceGate>,
     // Bound owned mutation tasks across all connection clones, even when
     // the response byte budget is unbounded or reserves zero bytes.
@@ -348,8 +342,6 @@ impl ShamirDbHandler {
             cursor_registry: Arc::new(CursorRegistry::new()),
             cursor_limits: CursorLimitsCap::DEFAULT,
             next_cursor_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
-            token_service: None,
-            allow_self_service: true,
             session_store: None,
             activity_requests: Arc::new(ActivityRequests::new()),
             cancel_counters: Arc::new(CancelCounters::new()),
@@ -392,8 +384,6 @@ impl ShamirDbHandler {
             cursor_registry: Arc::new(CursorRegistry::new()),
             cursor_limits: CursorLimitsCap::DEFAULT,
             next_cursor_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
-            token_service: None,
-            allow_self_service: true,
             session_store: None,
             activity_requests: Arc::new(ActivityRequests::new()),
             cancel_counters: Arc::new(CancelCounters::new()),
@@ -544,8 +534,7 @@ impl RequestHandler for ShamirDbHandler {
         conn: &'a ConnectionServices,
     ) -> shamir_connect::server::dispatch::HandlerFuture<'a> {
         // R4b-1 — the raw native wire entry point has no transport request id and
-        // forwards `None`; token REST and token WebSocket reach the SAME execution
-        // through the already-decoded native handler (see `NativeDbHandler`).
+        // forwards `None`.
         self.handle_with_request_id(session, req, conn, None)
     }
 
@@ -557,18 +546,17 @@ impl RequestHandler for ShamirDbHandler {
         request_id: Option<u32>,
     ) -> shamir_connect::server::dispatch::HandlerFuture<'a> {
         Box::pin(async move {
-            let DecodedRequest { request, codec } =
+            let DecodedRequest { request, .. } =
                 match super::super::native_handler::decode_request_gated(req) {
                     Ok(decoded) => decoded,
-                    Err((message, reply_codec)) => {
-                        let response = DbResponse::Error {
-                            code: "invalid_request".into(),
-                            message,
-                        };
-                        return encode_reply(&response, reply_codec)
+                    Err((message, _)) => {
+                        let response =
+                            crate::db_handler::db_error_response("invalid_request", message);
+                        return encode_reply(&response, BodyCodec::Numeric)
                             .map_err(|encode_err| format!("response encode: {}", encode_err));
                     }
                 };
+            let codec = BodyCodec::Numeric;
             #[cfg(test)]
             self.begin_pause.note_decoded_request();
             crate::db_handler::subscribe_handler::with_projected_reply_slot(|| {
@@ -581,6 +569,7 @@ impl RequestHandler for ShamirDbHandler {
 
 impl ShamirDbHandler {
     /// Handle an already decoded request through the native authorization and execution path.
+    #[cfg(test)]
     pub(crate) async fn handle_decoded(
         &self,
         session: &Session,
@@ -610,10 +599,10 @@ impl ShamirDbHandler {
             Ok(bytes) => Some(bytes),
             Err(canon::CanonicalOpError::UnsupportedOperation) => None,
             Err(canon::CanonicalOpError::Encoding(_)) => {
-                let response = DbResponse::Error {
-                    code: "hmac_required".into(),
-                    message: "request canonical encoding failed".into(),
-                };
+                let response = crate::db_handler::db_error_response(
+                    "hmac_required",
+                    "request canonical encoding failed",
+                );
                 return encode_reply(&response, codec)
                     .map_err(|encode_err| format!("response encode: {}", encode_err));
             }
@@ -720,10 +709,7 @@ impl ShamirDbHandler {
                 tx_handle,
             } => {
                 if let Err(e) = crate::version::check_query_lang(query_version) {
-                    DbResponse::Error {
-                        code: "unsupported_query_version".into(),
-                        message: e.to_string(),
-                    }
+                    crate::db_handler::db_error_response("unsupported_query_version", e.to_string())
                 } else {
                     match visibility_wait {
                         None => self.tx_commit(session, &db, tx_handle).await,
@@ -761,26 +747,15 @@ impl ShamirDbHandler {
                 )
                 .await
             }
-            // R3-2b — token administration: only the MUTATING ops
-            // (`CreateApiToken`, `RevokeApiToken`, `RevokeUserTokens`) are
-            // enrolled; `ListApiTokens` is a read and stays available
-            // during a freeze.
-            DbRequest::CreateApiToken { .. }
-            | DbRequest::ListApiTokens { .. }
-            | DbRequest::RevokeApiToken { .. }
-            | DbRequest::RevokeUserTokens { .. } => {
-                let _maintenance = if matches!(
-                    &request,
-                    DbRequest::CreateApiToken { .. }
-                        | DbRequest::RevokeApiToken { .. }
-                        | DbRequest::RevokeUserTokens { .. }
-                ) {
-                    self.maintenance_admission().await
-                } else {
-                    None
-                };
-                token_admin::handle(self, session, &request, top_level_canonical.as_deref()).await
-            }
+            // AUTH-KEY-IMPL: placeholder only — lane 5 replaces this with the
+            // real auth-key administration behaviour.
+            DbRequest::ListAuthKeys { .. }
+            | DbRequest::BeginAuthKeyEnrollment { .. }
+            | DbRequest::AddAuthKey { .. }
+            | DbRequest::RevokeAuthKey { .. } => crate::db_handler::db_error_response(
+                "not_supported",
+                "auth key administration is not implemented",
+            ),
             // --- FG-5b: server-side result cursors ---
             // See `crate::cursor_registry` and `db_handler::cursor_handlers`
             // for the registry + snapshot-pinning + keyset-pagination
@@ -790,8 +765,9 @@ impl ShamirDbHandler {
                 db,
                 query,
                 page_size,
+                scopes,
             } => {
-                self.create_cursor(session, query_version, &db, query, page_size, codec)
+                self.create_cursor(session, query_version, &db, query, page_size, scopes, codec)
                     .await
             }
             DbRequest::FetchNext {
@@ -817,8 +793,9 @@ impl ShamirDbHandler {
                 repo,
                 table,
                 key,
+                scopes,
             } => {
-                self.get_record(session, &db, &repo, &table, key, codec)
+                self.get_record(session, &db, &repo, &table, key, scopes, codec)
                     .await
             }
             // Admin-shell PR3, P1 — the typed operator status snapshot.
@@ -846,8 +823,9 @@ impl ShamirDbHandler {
 /// When the error carries a structured `code` (DDL / admin errors set one
 /// since §5 error-codes; the engine's implicit-commit receipt mapping sets
 /// the commit-admission codes `wal_requires_reopen` /
-/// `wal_retention_exceeded`), that code is returned verbatim. Unclassified
-/// errors fall back to heuristic string-matching for backward compat.
+/// `wal_retention_exceeded`), that code is returned verbatim. Untagged
+/// errors use the safe generic fallback (`"query"` or `"access_denied"`),
+/// never a new dedicated code inferred from prose.
 pub(in crate::engine::db_handler) fn error_code(e: &BatchError) -> &str {
     match e {
         BatchError::LimitExceeded { kind, .. } => match kind {
@@ -866,24 +844,18 @@ pub(in crate::engine::db_handler) fn error_code(e: &BatchError) -> &str {
         | BatchError::ExecutionTimedOut { .. } => "limits",
         BatchError::CircularDependency { .. }
         | BatchError::UnknownAlias { .. }
-        | BatchError::AfterPathIgnored { .. }
         | BatchError::InvalidWhenFilter { .. }
         | BatchError::InvalidCondCondition { .. } => "validation",
         BatchError::Timeout { .. } => "timeout",
         BatchError::LockTimeout { .. } => "lock_timeout",
-        BatchError::QueryError {
-            alias,
-            message,
-            code,
-        } => {
+        BatchError::QueryError { message, code, .. } => {
             // Prefer structured code when present.
             if let Some(c) = code {
                 return c.as_str();
             }
-            // Legacy heuristic for untagged errors.
-            if alias.is_empty() && message.contains("not found") {
-                "unknown_db"
-            } else if message.starts_with("access denied:") {
+            // Safe generic fallback for untagged errors; never a dedicated
+            // code inferred from prose.
+            if message.starts_with("access denied:") {
                 "access_denied"
             } else {
                 "query"
@@ -987,10 +959,10 @@ impl ShamirDbHandler {
                         shamir_db::DbError::Validation(_) => "validation",
                         _ => "query",
                     };
-                    DbResponse::Error {
-                        code: code.to_string(),
-                        message: format!("Failed to read DDL op status: {}", other),
-                    }
+                    crate::db_handler::db_error_response(
+                        code.to_string(),
+                        format!("Failed to read DDL op status: {}", other),
+                    )
                 }
             },
         }

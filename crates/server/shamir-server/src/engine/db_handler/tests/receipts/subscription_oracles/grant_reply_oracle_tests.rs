@@ -10,28 +10,32 @@ use shamir_db::access::Actor;
 use shamir_query_types::batch::{
     BatchOp, BatchRequest, BatchResponse, EdgeKind, InternerDelta, TransactionInfo,
 };
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource, UnsubscribeOp};
-use shamir_query_types::subscription_wire::ExpectedGrant;
+use shamir_query_types::subscription_wire::{
+    ExpectedGrant, SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
+};
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::DbResponse;
+use shamir_query_types::write::DVal;
 use shamir_query_types::TableRef;
 use shamir_types::types::value::QueryValue;
 
 use crate::db_handler::subscribe_handler::{
     activate_subscriptions, encode_activation_reply, failed_projection_reply, project_reply_bytes,
-    ActivationRequest, CohortSelector,
+    ActivationRequest,
 };
 use crate::db_handler::tests::handlers::subscribe_handler_tests::sub_db_with_cap;
 use crate::subscriptions::SubscriptionRegistry;
 
 use super::projected_reply_walk::{
-    alias_result, projected_envelope_body, raw_map_entries, read_slot, results_field, value_len,
-    value_slot,
+    projected_envelope_body, raw_map_entries, read_slot, remap_slots, results_field, slot_result,
+    value_len, value_slot,
 };
 
 use shamir_collections::TMap;
-use shamir_db::types::common::new_map;
 
 fn subscribe_op() -> SubscribeOp {
     SubscribeOp {
@@ -50,10 +54,10 @@ fn subscribe_op() -> SubscribeOp {
 }
 
 fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
-    let mut queries: TMap<String, shamir_query_types::batch::QueryEntry> = Default::default();
-    for (alias, op) in ops {
+    let mut queries: TMap<OpSlot, shamir_query_types::batch::QueryEntry> = Default::default();
+    for (index, (_alias, op)) in ops.into_iter().enumerate() {
         queries.insert(
-            alias.to_string(),
+            OpSlot(index as u64),
             shamir_query_types::batch::QueryEntry {
                 op,
                 return_result: true,
@@ -64,7 +68,7 @@ fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
         );
     }
     BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -76,24 +80,23 @@ fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
         return_only: None,
         limits: shamir_query_types::batch::BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: shamir_query_types::batch::ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 
-fn legacy_grant_marker() -> QueryValue {
-    let mut map = new_map();
-    map.insert("subscription_grant".to_string(), QueryValue::Bool(true));
-    map.insert("sources_count".to_string(), QueryValue::Int(1));
-    QueryValue::Map(map)
+fn grant_placeholder() -> QueryResultValue {
+    QueryResultValue::Grant(SubscriptionResultValue::Subscribe(SubscribeGrant::granted(
+        1, 0,
+    )))
 }
 
-fn legacy_unsub_marker() -> QueryValue {
-    let mut map = new_map();
-    map.insert("unsubscribe_grant".to_string(), QueryValue::Bool(true));
-    QueryValue::Map(map)
+fn unsub_placeholder() -> QueryResultValue {
+    QueryResultValue::Grant(SubscriptionResultValue::Unsubscribe(UnsubscribeGrant::new(
+        0,
+    )))
 }
 
-fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchResponse {
+fn response_with_results(entries: Vec<(&str, Option<QueryResultValue>)>) -> BatchResponse {
     let mut results: TMap<String, QueryResult> = Default::default();
     for (alias, value) in entries {
         results.insert(
@@ -105,8 +108,8 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchRespo
         );
     }
     BatchResponse {
-        id: QueryValue::Int(1),
-        results,
+        id: 1,
+        results: remap_slots(results),
         execution_plan: vec![],
         edge_provenance: Default::default(),
         execution_time_us: 5,
@@ -130,11 +133,14 @@ fn projected_reply_without_grants_equals_the_db_response_batch_encode() {
     // (a) all optional members absent (skipped).
     let minimal = response_with_results(vec![("s", None)]);
     // (b) all optional members present.
-    let mut populated = response_with_results(vec![("s", Some(QueryValue::Str("kept".into())))]);
+    let mut populated = response_with_results(vec![(
+        "s",
+        Some(QueryResultValue::Call(DVal::String("kept".into()))),
+    )]);
     let mut edge = TMap::default();
     let mut inner = TMap::default();
-    inner.insert("s".to_string(), EdgeKind::DataFlow);
-    edge.insert("s".to_string(), inner);
+    inner.insert(OpSlot(0), EdgeKind::DataFlow);
+    edge.insert(OpSlot(0), inner);
     populated.edge_provenance = edge;
     populated.transaction = Some(committed.clone());
     let mut delta = TMap::default();
@@ -148,21 +154,20 @@ fn projected_reply_without_grants_equals_the_db_response_batch_encode() {
     populated.interner_delta = delta;
     // (c) a result with present optional members next to a lean one.
     let mut mixed = response_with_results(vec![("lean", None)]);
-    let mut rich_results: TMap<String, QueryResult> = Default::default();
+    let mut rich_results: TMap<OpSlot, QueryResult> = Default::default();
     rich_results.insert(
-        "rich".to_string(),
+        OpSlot(0),
         QueryResult {
             receipt: Some(committed),
-            value: Some(QueryValue::Str("kept".into())),
+            value: Some(QueryResultValue::Call(DVal::String("kept".into()))),
             ..Default::default()
         },
     );
-    rich_results.insert("lean".to_string(), QueryResult::default());
+    rich_results.insert(OpSlot(1), QueryResult::default());
     mixed.results = rich_results;
 
     for response in [minimal, populated, mixed] {
-        let projected = project_reply_bytes(&response, &[], BodyCodec::Numeric)
-            .expect("the projected reply encodes");
+        let projected = project_reply_bytes(&response, &[]).expect("the projected reply encodes");
         let reference = encode_reply(
             &DbResponse::Batch {
                 response: response.clone(),
@@ -191,9 +196,14 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
         ("u", BatchOp::Unsubscribe(UnsubscribeOp { unsubscribe: 1 })),
     ]);
     let mut response = response_with_results(vec![
-        ("s", Some(legacy_grant_marker())),
-        ("u", Some(legacy_unsub_marker())),
-        ("o", Some(QueryValue::Str("ordinary content".into()))),
+        ("s", Some(grant_placeholder())),
+        ("u", Some(unsub_placeholder())),
+        (
+            "o",
+            Some(QueryResultValue::Call(DVal::String(
+                "ordinary content".into(),
+            ))),
+        ),
     ]);
     let mut activation = activate_subscriptions(
         ActivationRequest {
@@ -202,8 +212,6 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
             db_name: "test_db",
             batch: &batch,
             actor: Actor::System,
-            codec: BodyCodec::Numeric,
-            selector: CohortSelector::opted_in(),
         },
         &mut response,
     )
@@ -219,11 +227,8 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
             _ => None,
         })
         .expect("one granted subscribe");
-    let (encoded, projected) = encode_activation_reply(
-        &DbResponse::Batch { response },
-        Some(&activation),
-        BodyCodec::Numeric,
-    );
+    let (encoded, projected) =
+        encode_activation_reply(&DbResponse::Batch { response }, Some(&activation));
     assert!(projected, "the numeric cohort projects the reply");
     let bytes = encoded.expect("the projected reply encodes");
 
@@ -247,7 +252,7 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
     let results = results_field(body).expect("the batch body carries the results map");
     // Ordinary alias with distinct content: unchanged, still a plain
     // string value at its slot.
-    let ordinary = alias_result(results, "o").expect("the ordinary alias is present");
+    let ordinary = slot_result(results, 2).expect("the ordinary alias is present");
     let ordinary_slot = value_slot(ordinary).expect("the ordinary alias keeps a value slot");
     let ordinary_value: QueryValue =
         rmp_serde::from_slice(ordinary_slot).expect("the ordinary value decodes");
@@ -257,7 +262,7 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
         "the ordinary alias content is unchanged"
     );
     // Granted subscribe slot: the typed union with the real id.
-    let granted = alias_result(results, "s").expect("the granted alias is present");
+    let granted = slot_result(results, 0).expect("the granted alias is present");
     let granted_slot = value_slot(granted).expect("the granted alias has a typed value slot");
     let checked = read_slot(
         "s",
@@ -271,7 +276,7 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
         "the wire slot carries the real registered id"
     );
     // Unsubscribe slot: the typed union echoing the ORIGINAL unsigned id.
-    let unsub = alias_result(results, "u").expect("the unsubscribed alias is present");
+    let unsub = slot_result(results, 1).expect("the unsubscribed alias is present");
     let unsub_slot = value_slot(unsub).expect("the unsubscribed alias has a typed value slot");
     let checked = read_slot("u", unsub_slot, ExpectedGrant::Unsubscribe { sub_id: 1 })
         .expect("the unsubscribe slot is the expected typed grant");
@@ -305,9 +310,9 @@ fn a_failed_projection_encode_maps_to_the_internal_error_response() {
         source: rmp_serde::encode::Error::DepthLimitExceeded,
     };
     let reply = failed_projection_reply(&error);
-    let DbResponse::Error { code, message } = reply else {
+    let DbResponse::Error { fault } = reply else {
         panic!("a failed encode must surface as a DbResponse::Error");
     };
+    let (code, _) = crate::db_handler::db_fault_parts(&fault);
     assert_eq!(code, "internal_error");
-    assert!(message.contains("subscription-projected reply"));
 }

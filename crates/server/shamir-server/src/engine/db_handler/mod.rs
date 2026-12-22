@@ -20,6 +20,8 @@ mod repo_audit;
 mod tx_binding;
 #[path = "repo_admin/tx_handlers.rs"]
 mod tx_handlers;
+#[path = "repo_admin/support/wire_faults.rs"]
+mod wire_faults;
 
 #[cfg(test)]
 mod tests;
@@ -28,7 +30,7 @@ mod tests;
 // `super::visibility_handlers` / `super::repl_handler` keep resolving for
 // sibling modules (`handler.rs`, `cursor_handlers.rs`, `repo_admin/*`)
 // and for the tests under `tests/`.
-pub(crate) use handlers::{admin, subscribe_handler, visibility_handlers};
+pub(crate) use handlers::{admin, subscribe_handler, subscribe_prevalidate, visibility_handlers};
 
 pub(crate) use crate::security::user_directory::derive_scram_record;
 pub use config::{CursorLimitsCap, NodeMode, QueryLimitsCap, SlowQueryConfig, TxLimitsCap};
@@ -36,4 +38,7 @@ pub use handler::{DbRequest, DbResponse, ShamirDbHandler};
 pub(in crate::engine) use handler::{DisconnectCancel, MutationTasks};
 pub(crate) use handler::{ExportActivityProjection, ExportJobActivityGuard};
 pub use handlers::admin::AdminGlue;
+/// Authorization-time repo dictionary snapshot reader (field-id-dictionary-delivery §5).
+pub use handlers::dictionary_snapshot::DictionarySnapshotService;
 pub(crate) use repo_audit::CancelRefusalAudit;
+pub use wire_faults::{db_error_response, db_fault_label, db_fault_parts, fault_code};
