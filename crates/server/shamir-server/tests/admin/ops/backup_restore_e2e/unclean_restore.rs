@@ -5,14 +5,14 @@ use tempfile::TempDir;
 use tokio::runtime::Builder;
 use zeroize::Zeroizing;
 
-use shamir_db::engine::tx::ReplicatedEvent;
 use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
+use shamir_query_types::wire::replicated::{ReplicatedChangeOp, ReplicatedEvent};
 use shamir_query_types::write::DVal;
 use shamir_server::backup;
 use shamir_server::db_handler::{DbRequest, DbResponse};
 use shamir_server::restore;
-use shamir_tx::ChangeOp;
 
 use super::common::{
     create_table_req, fast_kdf, launch, login, read_req, roundtrip, row_i64, row_str, write_row,
@@ -170,13 +170,14 @@ fn backup_unclean_server_restore_certifies_before_serving_pull() {
         };
         assert!(current_version >= 1, "restored committed horizon");
         assert_eq!(gap_at, None, "surviving WAL commits are recoverable");
-        let decoded: Vec<ReplicatedEvent> = rmp_serde::from_slice(&events).unwrap();
+        let decoded: Vec<ReplicatedEvent> =
+            wire_decode(&events).expect("Pull events are numeric frames");
         assert_eq!(decoded.len(), 1);
-        assert_eq!(decoded[0].event.commit_version, current_version);
-        assert_eq!(decoded[0].event.changes.len(), 1);
-        let change = &decoded[0].event.changes[0];
+        assert_eq!(decoded[0].commit_version, current_version);
+        assert_eq!(decoded[0].changes.len(), 1);
+        let change = &decoded[0].changes[0];
         assert_eq!(change.table, "unclean_backup_items");
-        assert_eq!(change.op, ChangeOp::Put);
+        assert_eq!(change.op, ReplicatedChangeOp::Put);
         assert!(change.value.is_some());
         drop(w);
         drop(r);

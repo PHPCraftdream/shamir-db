@@ -21,7 +21,7 @@ async fn operator_calls_answer_on_a_live_server() {
     create_db_and_items(&admin, db).await;
 
     let status = admin
-        .get_ddl_op_status(db, "main", "items", "no-such-operation")
+        .get_ddl_op_status(db, "main", "items", "8C2kCzsB2fJy9MiZos1mS")
         .await
         .expect("ddl operation status");
     assert!(status.is_none(), "{status:?}");

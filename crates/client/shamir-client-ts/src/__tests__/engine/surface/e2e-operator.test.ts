@@ -108,7 +108,7 @@ describe.skipIf(!SERVER_AVAILABLE)('e2e operator calls', () => {
   });
 
   it('getDdlOpStatus answers null for an unknown operation', async () => {
-    expect(await admin.getDdlOpStatus(db, 'main', 'items', 'no-such-operation')).toBeNull();
+    expect(await admin.getDdlOpStatus(db, 'main', 'items', '8C2kCzsB2fJy9MiZos1mS')).toBeNull();
   });
 
   it('waitForVisibility observes a committed position', async () => {

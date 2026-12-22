@@ -144,7 +144,7 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
     assertDeepEq(found.results.r.records[0], row);
 
     assert(typeof (await admin.operatorStatus()) === 'object', 'status record');
-    assertEq(await admin.getDdlOpStatus(db, 'main', 'items', 'no-such-operation'), null);
+    assertEq(await admin.getDdlOpStatus(db, 'main', 'items', '8C2kCzsB2fJy9MiZos1mS'), null);
   });
 
   test('superuser calls, signing and cancellation', async () => {

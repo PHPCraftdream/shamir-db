@@ -37,10 +37,10 @@ const ALL_SCALARS: &str = r#"@entry procedure copy() -> i64 {
 
 const READ_TO_READ_I64: &str = r#"@entry procedure match_value() -> i64 {
     let b0 = batch_read(batch(), "source", "source_rows", { id: 1 });
-    const filter: { value: i64 } = {
+    const wanted: { value: i64 } = {
         value: query_ref_field(b0, "source", 0, "value")
     };
-    let b1 = batch_read(b0, "matched", "match_rows", filter);
+    let b1 = batch_read(b0, "matched", "match_rows", wanted);
     let response = db_execute(request(b1));
     let rows: [{ id: i64, value: i64 }]? = response_rows(response, "matched");
     if (is_null(rows)) { return -1; }
