@@ -36,7 +36,7 @@
 
 const { decode } = require('@msgpack/msgpack');
 const native = require('../native/index.js');
-const { errorClasses, typed } = require('./errors.js');
+const { errorClasses, repeatable, typed } = require('./errors.js');
 const { snapshot, publicNumbers, executorCache } = require('./numeric.js');
 const { operations } = require('./operations.js');
 const {
@@ -268,6 +268,41 @@ class ShamirDbError extends Error {
   }
 }
 
+/** Fault codes after which a write may or may not be applied (as in the TS SDK). */
+const UNKNOWN_OUTCOME_CODES = new Set([
+  'wal_outcome_unknown',
+  'internal',
+  'timeout',
+  'schema_migration_postcondition_failed',
+  'protocol_violation',
+  'decode',
+]);
+
+/**
+ * `true` when a write sent with the failed call may have been applied. Such a
+ * write must not be repeated before it is reconciled.
+ */
+function isOutcomeUnknown(error) {
+  if (error === null || typeof error !== 'object') return false;
+  if (typeof error.unknownOutcome === 'boolean') return error.unknownOutcome;
+  if (error.transaction !== undefined) return error.transaction.status === 'indeterminate';
+  return error instanceof ShamirDbError && UNKNOWN_OUTCOME_CODES.has(error.code);
+}
+
+/**
+ * `true` for an optimistic-concurrency refusal: read the record again, then
+ * write with its new `expected_version`.
+ */
+function isVersionConflict(error) {
+  return error instanceof ShamirDbError && error.code === 'version_conflict';
+}
+
+/** `true` when a cursor handle was rejected as not found or expired: discard it. */
+function isCursorHandleLost(error) {
+  return error instanceof ShamirDbError
+    && (error.code === 'cursor_not_found' || error.code === 'cursor_expired');
+}
+
 /** Fault codes of the read-visibility family, as the TS SDK groups them. */
 const VISIBILITY_CODES = new Set([
   'as_of_visibility_timeout',
@@ -390,8 +425,10 @@ const restExecutorFor = executorCache((session) => ({
 }));
 
 /** A named batch in, named results out, through the executor of `owner`. */
-async function executeNamed(executorOf, owner, db, batchObj) {
-  const batch = snapshot(batchObj);
+async function executeNamed(executorOf, owner, db, batchObj, visibilityWait) {
+  const batch = snapshot(visibilityWait === undefined
+    ? batchObj
+    : { ...batchObj, visibility_wait: visibilityWait });
   const executor = await executorOf(owner);
   try {
     return publicNumbers(await executor.execute(db, batch));
@@ -528,7 +565,7 @@ class ShamirClient extends native.ShamirClient {
   }
 
   async ping() {
-    await typed(super.ping());
+    await repeatable(super.ping());
   }
 
   /**
@@ -586,8 +623,8 @@ class ShamirClient extends native.ShamirClient {
    * Safe decoded integers are Numbers, otherwise BigInts; unsafe integer input
    * must be BigInt within the int64/uint64 range. Throws ShamirDbError for DB errors.
    */
-  async execute(db, batchObj) {
-    return executeNamed(executorFor, this, db, batchObj);
+  async execute(db, batchObj, visibilityWait) {
+    return executeNamed(executorFor, this, db, batchObj, visibilityWait);
   }
 
   /**
@@ -644,5 +681,8 @@ module.exports = {
   RestSession,
   VisibilityError,
   isRetryableCode,
+  isOutcomeUnknown,
+  isVersionConflict,
+  isCursorHandleLost,
   RETRYABLE_ERROR_CODES,
 };

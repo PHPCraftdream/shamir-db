@@ -32,7 +32,6 @@ import {
 } from '../builders/ddl/ddl-misc.js';
 import type { Platform } from '../support/platform.js';
 import type { ConnectOptions as ScramConnectOptions, ConnectLocalOptions } from '../types/connection.js';
-import { DEFAULT_REQUEST_TIMEOUT_MS } from '../types/connection.js';
 import type { BatchResponse, TransactionInfo, IsolationLevel, DdlOpStatus } from '../types/write/batch.js';
 import type { WireValue } from '../types/write/write.js';
 import type { ReadQuery } from '../types/read/query.js';
@@ -211,7 +210,7 @@ export class ShamirClient {
       },
       this.subscriptionRouter,
       opened.dictionaries,
-      requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      requestTimeoutMs,
       // The dictionary control ops ride this session's execute (FK1-D §2).
       (db, batch) => this.execute(db, batch),
       (frame) => this.onUnroutedFrame?.(frame),

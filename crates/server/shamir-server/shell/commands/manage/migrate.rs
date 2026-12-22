@@ -611,6 +611,11 @@ async fn migration_set(
 }
 
 impl SchemaMigrationWork {
+    /// `apply` runs the migration; `status` and `plan` only read.
+    pub(super) fn is_apply(&self) -> bool {
+        self.step == MigrationStep::Apply
+    }
+
     pub(super) fn awaits_document(&self) -> bool {
         self.file.is_none()
     }

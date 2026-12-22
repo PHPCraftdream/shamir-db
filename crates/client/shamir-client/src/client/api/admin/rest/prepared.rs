@@ -1,5 +1,7 @@
 //! A signed REST request, ready to be carried over HTTPS.
 
+use std::time::Duration;
+
 /// One signed `POST /shamir/v1/request`. Its nonce works once, for at most
 /// 30 seconds, and the proof covers method, path, body and the other headers:
 /// send it unchanged to the session's authority.
@@ -14,6 +16,8 @@ pub struct RestPreparedRequest {
     pub headers: Vec<(&'static str, String)>,
     /// Numeric wire bytes of the request.
     pub body: Vec<u8>,
+    /// Deadline of the exchange, decided from the request.
+    pub(super) deadline: Option<Duration>,
 }
 
 impl core::fmt::Debug for RestPreparedRequest {

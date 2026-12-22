@@ -339,8 +339,9 @@ test('a changed identity is one error, a signed rotation riding on it', async ()
     throw new Error('no refusal');
   };
 
-  const rotated = await fail(`server_identity_changed:${presented}:${previous}:${next}:7`);
+  const rotated = await fail(`server_identity_changed:pin_mismatch:${presented}:${previous}:${next}:7`);
   assert.ok(rotated instanceof wrapper.ServerIdentityChangedError);
+  assert.equal(rotated.reason, 'pin_mismatch');
   assert.deepStrictEqual(rotated.presentedPin, Buffer.from(presented, 'hex'));
   assert.deepStrictEqual(rotated.rotation, {
     previousPin: Buffer.from(previous, 'hex'),
@@ -348,8 +349,9 @@ test('a changed identity is one error, a signed rotation riding on it', async ()
     transitionUntilNs: 7n,
   });
 
-  const changed = await fail('server_identity_changed::');
+  const changed = await fail('server_identity_changed:identity_sig_invalid::');
   assert.ok(changed instanceof wrapper.ServerIdentityChangedError);
+  assert.equal(changed.reason, 'identity_sig_invalid');
   assert.equal(changed.presentedPin, undefined);
   assert.equal(changed.rotation, undefined);
 });
@@ -360,7 +362,7 @@ test('session, envelope and deadline reasons are typed and never retryable', asy
     ['connection_closed:peer eof', wrapper.ConnectionClosedError, 'connection_closed'],
     ['server_error:rate_limited', wrapper.ServerEnvelopeError, 'rate_limited'],
     ['reconnect_required', wrapper.ReconnectRequiredError, 'reconnect_required'],
-    [`server_identity_changed:${pin}:${pin}:${pin}:7`, wrapper.ServerIdentityChangedError, 'server_identity_changed'],
+    [`server_identity_changed:pin_mismatch:${pin}:${pin}:${pin}:7`, wrapper.ServerIdentityChangedError, 'server_identity_changed'],
     ['request_timeout:request timed out after 1s', wrapper.RequestTimeoutError, 'client_timeout'],
   ];
   try {
@@ -369,6 +371,31 @@ test('session, envelope and deadline reasons are typed and never retryable', asy
       await assert.rejects(() => new wrapper.ShamirClient().ping(), error =>
         error instanceof type && error.code === code && error.retryable === false);
     }
+  } finally {
+    nativeFailure = undefined;
+  }
+});
+
+test('the questions about an error have the TypeScript meaning', async () => {
+  const db = code => new wrapper.ShamirDbError(code, '');
+  assert.ok(wrapper.isOutcomeUnknown(new wrapper.ConnectionClosedError('peer eof')));
+  assert.ok(wrapper.isOutcomeUnknown(new wrapper.ServerEnvelopeError('application_error')));
+  assert.ok(!wrapper.isOutcomeUnknown(new wrapper.ServerEnvelopeError('rate_limited')));
+  assert.ok(wrapper.isOutcomeUnknown(db('wal_outcome_unknown')));
+  assert.ok(!wrapper.isOutcomeUnknown(db('validation')));
+  assert.ok(wrapper.isVersionConflict(db('version_conflict')));
+  assert.ok(!wrapper.isVersionConflict(db('tx_conflict')));
+  assert.ok(wrapper.isCursorHandleLost(db('cursor_expired')));
+  try {
+    // A ping changes nothing.
+    nativeFailure = 'connection_closed:peer eof';
+    await assert.rejects(() => new wrapper.ShamirClient().ping(),
+      error => !wrapper.isOutcomeUnknown(error));
+    nativeFailure = 'handshake_timeout:handshake timed out after 30s (phase: scram)';
+    const opts = { host: '127.0.0.1', port: 1, username: 'u', password: SECRET };
+    await assert.rejects(() => wrapper.ShamirClient.connectPlain(opts), error =>
+      error instanceof wrapper.ConnectTimeoutError && error.phase === 'handshake' &&
+      error.retryable && !wrapper.isOutcomeUnknown(error));
   } finally {
     nativeFailure = undefined;
   }

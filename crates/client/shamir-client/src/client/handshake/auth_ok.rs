@@ -1,9 +1,10 @@
 use shamir_connect::client::handshake::{ClientHandshake, HandshakeSuccess, ServerAuthOk};
 use shamir_connect::common::auth_message::AuthMessage;
+use shamir_connect::common::crypto::sha256;
 use shamir_connect::common::scram::DerivedKeys;
 
 use super::wire::WireAuthOk;
-use crate::error::{ClientError, PendingRotation};
+use crate::error::{ClientError, IdentityFailure, PendingRotation};
 
 pub(crate) struct VerifiedAuthOk {
     pub(crate) auth_ok: ServerAuthOk,
@@ -86,14 +87,22 @@ pub(super) fn verify_auth_ok(
                 .min(u64::MAX as u128) as u64;
             let recovery = hs
                 .verify_rotation_recovery(&auth_ok, derived, auth_message, now_ns)
-                .map_err(|error| ClientError::handshake_with(error.to_string(), error))?;
+                .map_err(|error| {
+                    // A chain that does not hold leaves the pin mismatched.
+                    ClientError::handshake_with(error.to_string(), error)
+                        .presenting(sha256(&auth_ok.server_pub_key))
+                        .failed_as(IdentityFailure::PinMismatch)
+                })?;
             return Err(ClientError::rotation_pending(PendingRotation {
                 previous_pin: recovery.previous_pin,
                 new_pin: recovery.new_pin,
                 transition_until_ns: recovery.transition_until_ns,
             }));
         }
-        Err(error) => return Err(ClientError::handshake_with(error.to_string(), error)),
+        Err(error) => {
+            return Err(ClientError::handshake_with(error.to_string(), error)
+                .presenting(sha256(&auth_ok.server_pub_key)))
+        }
     };
     let pinned_hash = pin_capture.expect("either trusted_pin pre-set or TOFU callback fired");
     Ok(VerifiedAuthOk {

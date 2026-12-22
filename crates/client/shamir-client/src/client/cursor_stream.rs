@@ -33,7 +33,9 @@
 //!   default: 60s) — the SAME backstop-for-abandoned-resources philosophy
 //!   FG-5b's own design already documents, not an afterthought here either.
 
+use std::num::NonZeroU32;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
@@ -114,6 +116,14 @@ async fn best_effort_cancel(client: &Client, cursor_id: CursorId) {
     }
 }
 
+/// The size of the next page: the one set on the stream, else the opening one.
+fn asked_size(resized: &AtomicU32, page_size: u32) -> u32 {
+    match resized.load(Ordering::Relaxed) {
+        0 => page_size,
+        set => set,
+    }
+}
+
 /// One step of the `unfold` state machine: `Some((item, next_state))` to
 /// yield `item` and continue, or `None` to end the stream.
 ///
@@ -129,6 +139,7 @@ async fn best_effort_cancel(client: &Client, cursor_id: CursorId) {
 async fn step<'a>(
     mut state: State<'a>,
     cursor_cell: &OnceLock<CursorId>,
+    resized: &AtomicU32,
 ) -> Option<(Result<QueryRecord, ClientError>, State<'a>)> {
     loop {
         state = match state {
@@ -169,7 +180,8 @@ async fn step<'a>(
                     pinned: vec![(fence.repo.clone(), incarnation)],
                 });
                 let repo = fence.repo.clone();
-                let req = create_cursor(db.as_str(), *query, page_size, &repo, incarnation);
+                let asked = asked_size(resized, page_size);
+                let req = create_cursor(db.as_str(), *query, asked, &repo, incarnation);
                 match client.roundtrip(&req).await {
                     Ok(DbResponse::CursorPage {
                         cursor_id,
@@ -231,7 +243,7 @@ async fn step<'a>(
                 if !has_more {
                     return None;
                 }
-                let req = fetch_next(cursor_id, Some(page_size));
+                let req = fetch_next(cursor_id, Some(asked_size(resized, page_size)));
                 match client.roundtrip(&req).await {
                     Ok(DbResponse::CursorPage { page, has_more, .. }) => {
                         let page = match client.name_page(&db, &naming, &page).await {
@@ -292,6 +304,8 @@ pub struct CursorStream<'a> {
     /// `None` until the first page has been fetched (a `close()` before
     /// any poll is then a no-op — nothing to cancel).
     cursor_id: Arc<OnceLock<CursorId>>,
+    /// The page size set after opening; `0` while there is none.
+    resized: Arc<AtomicU32>,
     inner: Pin<Box<dyn Stream<Item = Result<QueryRecord, ClientError>> + 'a>>,
 }
 
@@ -353,16 +367,26 @@ impl<'a> CursorStream<'a> {
         initial: State<'a>,
     ) -> Self {
         let cursor_id_for_stream = cursor_id.clone();
+        let resized = Arc::new(AtomicU32::new(0));
+        let resized_for_stream = resized.clone();
         let inner = stream::unfold(initial, move |state| {
             let cursor_id_cell = cursor_id_for_stream.clone();
-            async move { step(state, &cursor_id_cell).await }
+            let resized = resized_for_stream.clone();
+            async move { step(state, &cursor_id_cell, &resized).await }
         });
 
         Self {
             client,
             cursor_id,
+            resized,
             inner: Box::pin(inner),
         }
+    }
+
+    /// Records per page for every fetch from now on; a page already buffered
+    /// is handed out first.
+    pub fn set_page_size(&self, page_size: NonZeroU32) {
+        self.resized.store(page_size.get(), Ordering::Relaxed);
     }
 
     /// The server-assigned cursor id, once known.

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::client::transport::{ChannelBinding, WireAuthInit, WireChallenge, WireClientProof};
 use crate::client::{run_scram, ScramRequest};
-use crate::error::ClientError;
+use crate::error::{ClientError, IdentityFailure};
 use shamir_connect::common::credential::HolderKind;
 use shamir_connect::common::crypto::{sha256, Ed25519Keypair};
 use shamir_connect::common::handle::{
@@ -220,6 +220,13 @@ async fn run_negative_case(case: ChallengeCase) {
                 matches!(change.cause, shamir_connect::Error::ServerIdentityChanged),
                 "expected ServerIdentityChanged, got {change:?}"
             );
+            // Only a genuine signature of another key is a pin mismatch.
+            let reason = if matches!(case, ChallengeCase::ForeignSignedKey) {
+                IdentityFailure::PinMismatch
+            } else {
+                IdentityFailure::IdentitySigInvalid
+            };
+            assert_eq!(change.reason, reason);
         }
         Ok(_) => panic!("expected typed handshake error, got a completed handshake"),
         Err(other) => panic!("expected typed handshake error, got {other:?}"),

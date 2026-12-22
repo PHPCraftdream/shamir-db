@@ -555,14 +555,13 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     separately-scoped task. See `create_unique_index_body`'s F-78 deferral
     comment in `crates/engine/shamir-engine/src/table/table_manager_index_mgmt.rs`.
   - **Operational recommendation: run `CREATE INDEX` (unique/sorted/index2) on
-    large tables during a maintenance window.** Connect the client that carries
-    the `create_index`/`create_unique_index`/`create_sorted_index` op with a
-    generous request deadline, or `0` for none (`requestTimeoutMs` in TypeScript
-    and Node, `ConnectOptions::request_timeout` in Rust): the default 35 s of
-    every SDK ends the wait long before a 100k-row build completes, and the
-    outcome is then unknown. There is NO server-side per-DDL timeout, so the only
-    timeout that can fire is the client's. See the JSDoc on `createIndex` in
-    `crates/client/shamir-client-ts/src/core/builders/ddl/`.
+    large tables during a maintenance window.** There is NO server-side per-DDL
+    timeout, and every SDK and the shell wait for a request that carries an
+    index build without a deadline of their own. A request deadline set on the
+    connection (`requestTimeoutMs` in TypeScript and Node,
+    `ConnectOptions::request_timeout` in Rust) does apply to it: one shorter
+    than the build ends the wait with an unknown outcome while the build runs
+    on.
   - **Progress visibility + post-crash recovery.** The backfill now emits
     periodic `log::info!` progress lines (rows processed so far, elapsed time)
     so an operator watching logs can confirm the DDL is progressing, not hung.

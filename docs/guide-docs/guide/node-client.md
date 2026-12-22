@@ -61,9 +61,9 @@ await client.close();
 
 ## WebSocket, plain loopback, IPC
 
-Параметры похожи на `connect` (`host`, `port`, `username`, `password`, `acceptNewHost`, таймауты), но не одинаковы: у `connectPlain` нет `serverName` (TLS нет), а `connectLocal` вместо `host`/`port` принимает `addr` и не имеет `handshakeTimeoutMs`. Точные имена опций — в `js/wrapper.d.ts`.
+Параметры похожи на `connect` (`host`, `port`, `username`, `password`, `acceptNewHost`, таймауты), но не одинаковы: у `connectPlain` нет `serverName` (TLS нет), а `connectLocal` вместо `host`/`port` принимает `addr`. Точные имена опций — в `js/wrapper.d.ts`.
 
-Таймауты те же, что в Rust и TypeScript: `0` — без ограничения. Без опции `connectTimeoutMs` — 10 000 мс, `requestTimeoutMs` — 35 000 мс, а у `handshakeTimeoutMs` ограничения нет. Долгому вызову (построение индекса, `mode: 'strict'`) задайте `requestTimeoutMs` больше или `0`; REST-сессия берёт дедлайн соединения.
+Таймауты те же, что в Rust и TypeScript: `0` — без ограничения. Без опции `connectTimeoutMs` — 10 000 мс, `handshakeTimeoutMs` — 30 000 мс, `requestTimeoutMs` — 35 000 мс; у [долгой операции](./client-matrix.md#дедлайны-и-исход-commit) (построение индекса, миграция, очистка истории) без заданного `requestTimeoutMs` дедлайна нет. Долгому ожиданию `mode: 'strict'` задайте `requestTimeoutMs` больше или `0`; REST-сессия берёт дедлайн соединения.
 
 ```js
 // Сессия по WebSocket (слушатель ws, profile: tls_exporter).
@@ -296,8 +296,9 @@ const reply = await rest.execute('my_app', batch.build()); // тот же объ
 ## Ошибки и секреты
 
 - Ошибки уровня базы приходят как `ShamirDbError` с полями `.code` и `.retryable`; ошибки чтения по версии — его подкласс `VisibilityError` (у `as_of_visibility_timeout` есть `requested`, `visible_through`, `blocking_version`).
-- Сессия и конверт: `ServerEnvelopeError` (`.code` от сервера), `ReconnectRequiredError`, `ConnectionClosedError` (`.cause`), `ServerIdentityChangedError`, `RequestTimeoutError`, `UnknownServerError`, `PasswordChangedError`. Ни одна из них не помечена `retryable`: после потери ответа исход запроса неизвестен. Прочие ошибки транспорта и входа — обычный `Error`.
-- `ServerIdentityChangedError` — ключ сервера не тот, что в пине, или подпись не сошлась (`presentedPin`, где он известен). Подписанная смена ключа лежит в `.rotation` (`previousPin`, `newPin`, `transitionUntilNs`); сама она не принимается — сверьте `newPin` по доверенному каналу.
+- Сессия и конверт: `ServerEnvelopeError` (`.code` от сервера), `ReconnectRequiredError`, `ConnectionClosedError` (`.cause`), `ServerIdentityChangedError`, `RequestTimeoutError`, `UnknownServerError`, `PasswordChangedError`. Ни одна из них не помечена `retryable`: после потери ответа исход запроса неизвестен. `ConnectTimeoutError` (`.phase`: `connect` или `handshake`) — `retryable`: запрос ещё не отправлялся. Прочие ошибки транспорта и входа — обычный `Error`.
+- `isOutcomeUnknown(error)` — могла ли запись примениться (смысл тот же, что в TypeScript); `isVersionConflict(error)` — перечитайте запись и пишите с новым `expected_version`; `isCursorHandleLost(error)` — бросьте дескриптор курсора.
+- `ServerIdentityChangedError` — ключ сервера не тот, что в пине, или подпись не сошлась (`.reason`: `pin_mismatch` или `identity_sig_invalid`; `presentedPin`, где он известен). Подписанная смена ключа лежит в `.rotation` (`previousPin`, `newPin`, `transitionUntilNs`); сама она не принимается — сверьте `newPin` по доверенному каналу.
 - Текста от сервера в ошибке нет, только числовой код (и место отказа, когда сервер его назвал): разные серверные причины с одним кодом неразличимы. Например, `pagination_too_large` и `work_budget_exceeded` приходят как `validation`, чужой дескриптор транзакции — как `access_denied`, а выключенная миграция движка — как `unsupported_operation`.
 - Запись, не прошедшая схему, приходит с кодом нарушенного правила (`missing_required`, `type_mismatch`, …). `error.faults` — отказы по полям: код и путь из номеров полей.
 - Батч, который нельзя записать (например, ссылка на неизвестный алиас), отклоняется до отправки как `ShamirDbError` с `code: 'validation'`.

@@ -15,6 +15,7 @@ import { RestConfigError, ShamirDbError } from '../../support/errors.js';
 import { responseError } from '../../visibility/errors.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../scram.js';
 import { RestClient, type RestFetch } from './client.js';
+import { requestDeadline } from '../../client/api/deadline.js';
 import { REST_NONCE_BYTES, restAudienceForAuthority } from './proof.js';
 
 type Reply = Record<string, unknown>;
@@ -41,7 +42,10 @@ export interface RestSessionOptions {
    * the certificate the server names, in a browser `globalThis.fetch`.
    */
   fetch?: RestFetch;
-  /** Per-request deadline; `0` disables it. Default: the connection's. */
+  /**
+   * Per-request deadline; `0` disables it. Default: the connection's, and
+   * without one as `ShamirClient.execute` (none for a long operation).
+   */
   requestTimeoutMs?: number;
 }
 
@@ -78,14 +82,23 @@ function expectKind(reply: Reply, kind: string): Reply {
 export class RestSession {
   readonly #host: RestSessionHost;
   readonly #client: RestClient;
+  /** The caller's deadline, if any. */
+  readonly #requestTimeoutMs: number | undefined;
   /** The `host[:port]` requests are sent to. */
   readonly authority: string;
   /** Absolute session expiry (unix nanoseconds). */
   readonly expiresAtNs: bigint;
 
-  private constructor(host: RestSessionHost, client: RestClient, authority: string, expiresAtNs: bigint) {
+  private constructor(
+    host: RestSessionHost,
+    client: RestClient,
+    requestTimeoutMs: number | undefined,
+    authority: string,
+    expiresAtNs: bigint,
+  ) {
     this.#host = host;
     this.#client = client;
+    this.#requestTimeoutMs = requestTimeoutMs;
     this.authority = authority;
     this.expiresAtNs = expiresAtNs;
   }
@@ -103,6 +116,7 @@ export class RestSession {
     );
     const certificate = bytes32(opened['certificate_sha256'], 'certificate hash');
     const fetch = options.fetch ?? host.platform.restFetch?.(certificate);
+    const requestTimeoutMs = options.requestTimeoutMs ?? host.requestTimeoutMs;
     const client = new RestClient({
       platform: host.platform,
       session: {
@@ -114,9 +128,10 @@ export class RestSession {
         holder: host.holder,
       },
       ...(fetch !== undefined ? { fetch } : {}),
-      requestTimeoutMs: options.requestTimeoutMs ?? host.requestTimeoutMs,
+      ...(requestTimeoutMs !== undefined ? { requestTimeoutMs } : {}),
     });
-    return new RestSession(host, client, authority, u64(opened['expires_at_ns'], 'expiry'));
+    const expiresAtNs = u64(opened['expires_at_ns'], 'expiry');
+    return new RestSession(host, client, requestTimeoutMs, authority, expiresAtNs);
   }
 
   /** `GET /shamir/v1/ping`. */
@@ -138,7 +153,10 @@ export class RestSession {
       if (!(nonces instanceof Uint8Array) || nonces.length < REST_NONCE_BYTES) {
         throw new ShamirDbError('protocol_violation', 'no REST nonce issued');
       }
-      return this.#client.request(body, { requestNonce: nonces.slice(0, REST_NONCE_BYTES) });
+      return this.#client.request(body, {
+        requestNonce: nonces.slice(0, REST_NONCE_BYTES),
+        requestTimeoutMs: requestDeadline(this.#requestTimeoutMs, request),
+      });
     });
     if (reply['kind'] === 'error' || reply['kind'] === 'as_of_visibility_timeout') {
       throw responseError(reply);

@@ -25,7 +25,7 @@ let client = Client::connect(options).await?;
 client.ping().await?;
 ```
 
-Таймауты одинаковы во всех SDK: `None` — значение по умолчанию, `Some(Duration::ZERO)` — без ограничения. Подключение (`connect_timeout`) — 10 с, запрос (`request_timeout`) — 35 с, у всего рукопожатия (`handshake_timeout`) ограничения по умолчанию нет.
+Таймауты одинаковы во всех SDK: `None` — значение по умолчанию, `Some(Duration::ZERO)` — без ограничения. Подключение (`connect_timeout`) — 10 с, всё рукопожатие (`handshake_timeout`) — 30 с, запрос (`request_timeout`) — 35 с. У [долгой операции](./client-matrix.md#дедлайны-и-исход-commit) (построение индекса, миграция, очистка истории; `is_long_operation`) без заданного `request_timeout` дедлайна нет.
 
 `connect_ws`, `connect_plain` (только loopback), `connect_ws_browser` и `connect_local` — те же правила на других транспортах; `connect_key*` — вход по ключу Ed25519, пин для него обязателен.
 
@@ -342,7 +342,7 @@ let CommitResult::Committed { visibility, .. } = tx.commit(None).await?;
 | изоляция: `Snapshot` (по умолчанию), `Serializable`, `Pessimistic` | `transaction` / `tx_begin` |
 | ожидание видимости (`VisibilityWait`) | `commit` / `tx_commit`; в пакете внутри транзакции сервер его отклоняет |
 | лимиты и предельное время выполнения | `limits` пакета, переданного в `execute` |
-| таймаут ответа на клиенте | `ConnectOptions::request_timeout` (по умолчанию 35 с, `Some(Duration::ZERO)` — без ограничения) |
+| таймаут ответа на клиенте | `ConnectOptions::request_timeout` (по умолчанию 35 с, у долгой операции — нет; `Some(Duration::ZERO)` — без ограничения) |
 | `durability` | поля у интерактивной транзакции в протоколе нет: значение `durability` пакета внутри неё сервер не применяет; действует настройка репозитория |
 
 Транзакция из одного пакета без интерактивности — `execute_transactional`.

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use napi::bindgen_prelude::*;
 
 use shamir_client as core;
@@ -7,7 +9,10 @@ use crate::connect_variants::{
     browser_trust, ConnectKeyOptions, ConnectKeyPlainOptions, ConnectKeyWsBrowserOptions,
 };
 use crate::secrets;
-use crate::{bounded, checked_port, copy_pin, copy_seed, infra_error, millis, unresolved_addr};
+use crate::{
+    bounded, checked_port, copy_pin, copy_seed, handshake_budget, infra_error, millis,
+    unresolved_addr,
+};
 
 enum KeyTransport {
     Tls,
@@ -93,7 +98,7 @@ fn login(
         secrets::protect_before(copy_seed(&opts.private_key)?, || {
             Ok::<_, Error>((checked_port(opts.port)?, copy_pin(&opts.trusted_pin)?))
         })?;
-    let budget = millis(opts.handshake_timeout_ms);
+    let budget = handshake_budget(millis(opts.handshake_timeout_ms));
     let req_timeout = millis(opts.request_timeout_ms);
     let host = opts.host;
     // Default: the host and port the caller dials.
@@ -113,7 +118,8 @@ fn login(
             _ => None,
         },
         connect_timeout: millis(opts.connect_timeout_ms),
-        handshake_timeout: None,
+        // `budget` below bounds DNS and the login together.
+        handshake_timeout: Some(Duration::ZERO),
         request_timeout: req_timeout,
     };
     env.spawn_future(async move {

@@ -420,6 +420,17 @@ test('a commit with no reply is an unknown outcome, never retryable', async () =
     error.acknowledgement === 'unknown');
 });
 
+test('a lost reply leaves a write unknown and a read not', async () => {
+  const { Batch, Query, ddl } = await builders();
+  const lost = () => new Error('connection_closed:peer eof');
+  const read = Batch.create('r').add('r', Query.from('items')).build();
+  await assert.rejects(() => start(lost()).execute('shop', read), error =>
+    error instanceof wrapper.ConnectionClosedError && !wrapper.isOutcomeUnknown(error));
+  const write = Batch.create('mk').add('mk', ddl.createDb('shop')).build();
+  await assert.rejects(() => start(lost()).execute('default', write), error =>
+    error instanceof wrapper.ConnectionClosedError && wrapper.isOutcomeUnknown(error));
+});
+
 test('an aborted commit rejects with its reason and outcome', async () => {
   const { reply } = await codec();
   const client = start(reply({

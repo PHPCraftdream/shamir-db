@@ -79,6 +79,7 @@ fn key_login_options_debug_hides_credentials_and_pins() {
         canonical_authority: "localhost:7331".to_owned(),
         origin: None,
         connect_timeout: None,
+        handshake_timeout: None,
         request_timeout: None,
     };
     let debug = format!("{local:?}");

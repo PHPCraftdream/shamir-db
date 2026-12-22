@@ -9,6 +9,10 @@ use shamir_connect::common::activation::{
 };
 use shamir_connect::common::credential::HolderSigner;
 use shamir_connect::common::crypto::sha256;
+use shamir_connect::common::identity::{
+    build_challenge_identity_input, verify_challenge_identity as verify_signature,
+    ChallengeIdentityTransport,
+};
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::transcript::SessionBindingProfile;
@@ -28,7 +32,7 @@ use super::wire::{
     decode_auth_ok_envelope, login_reply_error, WireAuthInit, WireChallenge, WireClientProof,
 };
 use crate::client::transport::ChannelBinding;
-use crate::error::{decode_strict, ClientError};
+use crate::error::{decode_strict, ClientError, IdentityFailure};
 
 pub(in crate::client) const PHASE_SCRAM: u8 = 3;
 pub(in crate::client) const PHASE_KDF: u8 = 4;
@@ -285,7 +289,8 @@ where
             return Err(ClientError::handshake_with(
                 "invalid challenge signature",
                 shamir_connect::Error::ServerIdentityChanged,
-            ));
+            )
+            .failed_as(IdentityFailure::IdentitySigInvalid));
         }
         let challenge_rotation = if ch_wire.challenge_rotation.is_empty() {
             None
@@ -310,7 +315,27 @@ where
             .min(u64::MAX as u128) as u64;
         hs.verify_challenge_identity(&challenge_v2, now_ns)
             .map_err(|error| {
-                ClientError::handshake_with(error.to_string(), error).presenting(sha256(&key))
+                // A signature the key does not cover is not a pin mismatch.
+                let input = build_challenge_identity_input(
+                    &key,
+                    hs.client_nonce(),
+                    &server_nonce,
+                    &salt,
+                    challenge.kdf_params,
+                    ChallengeIdentityTransport {
+                        transport_kind: req.binding.transport,
+                        binding_mode: req.binding.mode,
+                        tls_exporter_or_zeros: &req.binding.exporter,
+                    },
+                );
+                let reason = if verify_signature(&key, &input, &challenge_sig) {
+                    IdentityFailure::PinMismatch
+                } else {
+                    IdentityFailure::IdentitySigInvalid
+                };
+                ClientError::handshake_with(error.to_string(), error)
+                    .presenting(sha256(&key))
+                    .failed_as(reason)
             })?;
         // Nothing derived from the password has been sent yet.
         if req.trusted_pin.is_none() && !req.accept_new_host {

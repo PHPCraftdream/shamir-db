@@ -2,6 +2,7 @@
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use shamir_client::is_long_operation;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
@@ -142,6 +143,18 @@ impl Work {
 
     pub(in crate::shell) fn needs_session(&self) -> bool {
         matches!(self, Self::Tx(_))
+    }
+
+    /// The server runs this to completion however long it takes, so it gets
+    /// no deadline (the SDK rule, `is_long_operation`).
+    pub(in crate::shell) fn is_long(&self) -> bool {
+        match self {
+            Self::Op { op, .. } => is_long_operation(op),
+            // Of the definitions only `create table` is quick.
+            Self::Ddl(work) => !matches!(**work, DdlWork::CreateTable { .. }),
+            Self::Migration(work) => work.is_apply(),
+            _ => false,
+        }
     }
 
     /// cancel-safe: NO — a sent request may still execute.

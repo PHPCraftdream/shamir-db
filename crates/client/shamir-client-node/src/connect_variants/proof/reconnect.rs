@@ -11,7 +11,8 @@ use crate::connect_variants::{
     ReconnectWsBrowserOptions,
 };
 use crate::{
-    bounded, checked_port, infra_error, millis, run_request, unresolved_addr, ClientFuture,
+    bounded, checked_port, handshake_budget, infra_error, millis, run_request, unresolved_addr,
+    ClientFuture,
 };
 
 /// Run one reconnect over the live core client. Closing the client while the
@@ -49,16 +50,17 @@ fn reconnect_host<'env>(
     transport: ReconnectTransport,
 ) -> Result<PromiseRaw<'env, ShamirClient>> {
     let port = checked_port(opts.port)?;
-    let budget = millis(opts.handshake_timeout_ms);
-    let (state, shutdown, _, inherited) = client.request_parts();
-    // An inherited `None` is "no deadline", which the core spells zero.
-    let request_timeout = millis(opts.request_timeout_ms).or(Some(inherited.unwrap_or_default()));
+    let budget = handshake_budget(millis(opts.handshake_timeout_ms));
+    let (state, shutdown, _, _) = client.request_parts();
+    let inherited = client.configured_timeout();
+    let request_timeout = millis(opts.request_timeout_ms).or(inherited);
     let host = opts.host;
     let mut core_opts = core::ReconnectOptions {
         addr: unresolved_addr(),
         server_name: opts.server_name,
         connect_timeout: millis(opts.connect_timeout_ms),
-        handshake_timeout: None,
+        // `budget` below bounds DNS and the reconnect together.
+        handshake_timeout: Some(Duration::ZERO),
         request_timeout,
     };
     spawn_reconnect(env, state, shutdown, request_timeout, move |client| {
@@ -139,18 +141,16 @@ pub(crate) fn reconnect_local<'env>(
     client: &ShamirClient,
     opts: ReconnectLocalOptions,
 ) -> Result<PromiseRaw<'env, ShamirClient>> {
-    let budget = millis(opts.handshake_timeout_ms);
-    let (state, shutdown, _, inherited) = client.request_parts();
-    // An inherited `None` is "no deadline", which the core spells zero.
-    let request_timeout = millis(opts.request_timeout_ms).or(Some(inherited.unwrap_or_default()));
+    let (state, shutdown, _, _) = client.request_parts();
+    let inherited = client.configured_timeout();
+    let request_timeout = millis(opts.request_timeout_ms).or(inherited);
     let core_opts = core::ReconnectLocalOptions {
         addr: opts.addr,
         connect_timeout: millis(opts.connect_timeout_ms),
+        handshake_timeout: millis(opts.handshake_timeout_ms),
         request_timeout,
     };
     spawn_reconnect(env, state, shutdown, request_timeout, move |client| {
-        Box::pin(
-            async move { bounded(budget, "reconnect", client.reconnect_local(core_opts)).await },
-        )
+        Box::pin(async move { client.reconnect_local(core_opts).await })
     })
 }

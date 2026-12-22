@@ -604,7 +604,9 @@ Rust reconciliation is `client.wait_for_visibility(db, repo, version,
 VisibilityWait::Bounded { timeout_ms: 0 }).await?`. Zero is an immediate
 predicate check, not infinity. Strict is explicit and waits on the server
 without a bound; the client's request deadline (35 s by default, `0` for none)
-still ends the wait, with an unknown acknowledgement.
+still ends the wait, with an unknown acknowledgement. A long operation (index
+build, migration, history purge) has no default deadline: see
+[client-matrix](./client-matrix.md#дедлайны-и-исход-commit).
 Use the SAME repository incarnation; names cannot detect deletion/recreation.
 Observation proves settlement through a position, not whether an unknown write
 committed, and upgrades neither durability nor `async` index visibility.

@@ -431,9 +431,15 @@ outcome**: it is never marked retryable; reconcile before repeating it.
 | `ShamirAbortError` (`name: 'AbortError'`) | the call's `AbortSignal` fired | no |
 
 Deadlines are the same in every SDK, and `0` is none: `connectTimeoutMs`
-defaults to 10 s, `requestTimeoutMs` to 35 s, `handshakeTimeoutMs` (the whole
-login) to none. A reconnect from `reconnectState()` keeps the request deadline,
-and `openRestSession` takes it.
+defaults to 10 s, `handshakeTimeoutMs` (the whole login, dial included) to
+30 s, `requestTimeoutMs` to 35 s. A reconnect from `reconnectState()` keeps the
+request deadline, and `openRestSession` takes it.
+
+A long operation is run by the server to completion, so a request that carries
+one has no deadline unless `requestTimeoutMs` is set, and a set one applies to
+it too: index create or rename, table rename, a schema change, migration start,
+apply and commit, history purge, function and validator compilation, also
+inside a nested batch or `for_each`.
 
 The last four carry `unknownOutcome`, `true` for a write that was already sent
 (for `ShamirServerError` only with `application_error`: the others are refused

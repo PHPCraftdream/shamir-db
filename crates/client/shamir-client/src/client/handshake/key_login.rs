@@ -23,7 +23,7 @@ use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFA
 
 use super::wire::login_reply_error;
 use crate::client::transport::ChannelBinding;
-use crate::error::{ClientError, PendingRotation};
+use crate::error::{ClientError, IdentityFailure, PendingRotation};
 
 pub(crate) const PHASE_KEY_LOGIN: u8 = 5;
 
@@ -207,14 +207,17 @@ where
     let challenge_frame = KeyLoginChallengeFrame::decode(&challenge_bytes)
         .map_err(|e| ClientError::handshake_with(e.to_string(), e))?;
 
-    let client = KeyLoginClient::new(
-        hello.clone(),
-        req.canonical_authority.clone(),
-        req.origin.clone(),
-        profile,
-        challenge_frame.connection_nonce,
-        req.trusted_pin,
-    );
+    let client_pinned_to = |pin: [u8; 32]| {
+        KeyLoginClient::new(
+            hello.clone(),
+            req.canonical_authority.clone(),
+            req.origin.clone(),
+            profile.clone(),
+            challenge_frame.connection_nonce,
+            pin,
+        )
+    };
+    let client = client_pinned_to(req.trusted_pin);
 
     let now_ns = UnixNanos::try_now()
         .map_err(|e| {
@@ -225,8 +228,20 @@ where
     let verified = client
         .verify_challenge(&challenge_frame.challenge, now_ns)
         .map_err(|e| {
+            let presented = sha256(&challenge_frame.challenge.server_identity_key);
+            // Pinned to the presented key, only the signature can still fail.
+            let unsigned = matches!(
+                client_pinned_to(presented).verify_challenge(&challenge_frame.challenge, now_ns),
+                Err(shamir_connect::Error::ServerIdentityChanged)
+            );
+            let reason = if unsigned {
+                IdentityFailure::IdentitySigInvalid
+            } else {
+                IdentityFailure::PinMismatch
+            };
             ClientError::handshake_with(e.to_string(), e)
-                .presenting(sha256(&challenge_frame.challenge.server_identity_key))
+                .presenting(presented)
+                .failed_as(reason)
         })?;
 
     // Another key passes `verify_challenge` only over a signed rotation chain.

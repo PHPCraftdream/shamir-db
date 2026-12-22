@@ -30,6 +30,7 @@ fn local_options(matrix: &crate::common::Matrix) -> ConnectLocalOptions {
         accept_new_host: true,
         trusted_pin: None,
         connect_timeout: Some(Duration::from_secs(10)),
+        handshake_timeout: None,
         request_timeout: Some(Duration::from_secs(30)),
     }
 }
@@ -38,6 +39,7 @@ fn local_reconnect_options(matrix: &crate::common::Matrix) -> ReconnectLocalOpti
     ReconnectLocalOptions {
         addr: matrix.ipc.clone(),
         connect_timeout: Some(Duration::from_secs(10)),
+        handshake_timeout: None,
         request_timeout: Some(Duration::from_secs(30)),
     }
 }

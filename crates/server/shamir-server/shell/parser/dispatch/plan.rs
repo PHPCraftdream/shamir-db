@@ -3,7 +3,7 @@
 
 use super::super::grammar::{Mode, Outcome, ShellArgs};
 use super::super::session::{
-    guarded, password_input, read_new_password, with_session, Ctx, Session,
+    bounded, password_input, read_new_password, with_session, Ctx, Session,
 };
 use super::security::CONFIRM_PROMPT;
 use crate::shell::commands::data::document::read_bounded;
@@ -65,10 +65,12 @@ pub(super) fn plan_outcome(
         return (id, Some(op), Err(ShellError::Connection));
     };
     let mut tx = state.tx.take();
+    let long = work.is_long();
     let outcome = match state.live.as_ref() {
-        Some((profile, client)) => runtime.block_on(guarded(on_heap(|| {
-            work.run(client, profile.database.as_deref(), &mut tx)
-        }))),
+        Some((profile, client)) => runtime.block_on(bounded(
+            long,
+            on_heap(|| work.run(client, profile.database.as_deref(), &mut tx)),
+        )),
         None => Err(ShellError::Connection),
     };
     state.tx = tx;

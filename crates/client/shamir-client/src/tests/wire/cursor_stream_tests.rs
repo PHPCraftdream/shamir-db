@@ -2,6 +2,8 @@
 //! first `FetchNext` frame leaves the demux, proven against an emulated
 //! server over `Client::for_test` duplex pipes.
 
+use std::num::NonZeroU32;
+
 use futures::StreamExt;
 use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_query_builder::query::Query;
@@ -52,7 +54,10 @@ async fn empty_first_page_publishes_cursor_before_fetch_completes() {
             let envelope = TestRequestFrame::from_msgpack(&fetch).expect("fetch envelope");
             assert!(matches!(
                 wire_decode::<DbRequest>(&envelope.req).unwrap(),
-                DbRequest::FetchNext { .. }
+                DbRequest::FetchNext {
+                    page_size: Some(2),
+                    ..
+                }
             ));
         };
         let next = stream.next();
@@ -63,4 +68,37 @@ async fn empty_first_page_publishes_cursor_before_fetch_completes() {
         }
     }
     assert_eq!(stream.cursor_id(), Some(CursorId(19)));
+}
+
+#[tokio::test]
+async fn a_page_size_set_on_the_stream_is_asked_for() {
+    let (client_io, mut server_io) = tokio::io::duplex(65536);
+    let (reader, writer) = tokio::io::split(client_io);
+    let client = Client::for_test(reader, writer, crate::client::LifecycleHooks::default());
+    let mut stream = client.stream_cursor(
+        "db",
+        Query::from("items").unwrap_build(),
+        2,
+        vec![shamir_query_types::read::ScopeTable {
+            repo: "db".into(),
+            incarnation: vec![0u8; 16],
+        }],
+    );
+    stream.set_page_size(NonZeroU32::new(5).expect("nonzero"));
+    let server = async {
+        let frame = read_frame(&mut server_io, MAX_FRAME_SIZE_DEFAULT)
+            .await
+            .expect("create");
+        let req = TestRequestFrame::from_msgpack(&frame).expect("envelope");
+        assert!(matches!(
+            wire_decode::<DbRequest>(&req.req).unwrap(),
+            DbRequest::CreateCursor { page_size: 5, .. }
+        ));
+    };
+    let next = stream.next();
+    tokio::pin!(next);
+    tokio::select! {
+        _ = server => {},
+        result = &mut next => panic!("unexpected stream result: {result:?}"),
+    }
 }

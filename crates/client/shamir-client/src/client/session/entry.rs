@@ -35,9 +35,10 @@ use crate::client::handshake::{
     ScramOutcome, ScramRequest, PHASE_KDF, PHASE_KEY_LOGIN, PHASE_SCRAM,
 };
 use crate::client::session::client::{Client, SessionMeta};
+use crate::client::session::entry_ws::bound_handshake;
 use crate::client::session::options::{
     effective_timeout, ConnectLocalOptions, ConnectOptions, KeyConnectOptions, KeyLocalOptions,
-    ReconnectLocalOptions, ReconnectOptions,
+    ReconnectLocalOptions, ReconnectOptions, DEFAULT_HANDSHAKE_TIMEOUT,
 };
 use crate::client::transport::{
     dial_ipc, dial_tcp_plain, dial_tcp_tls, ChannelBinding, Dialed, LifecycleHooks,
@@ -116,7 +117,7 @@ pub(super) struct KeyLoginInputs {
 impl Client {
     /// Run the full TCP→TLS→SCRAM handshake and return a ready client.
     pub async fn connect(opts: ConnectOptions) -> Result<Self, ClientError> {
-        let limit = effective_timeout(opts.handshake_timeout, None);
+        let limit = effective_timeout(opts.handshake_timeout, Some(DEFAULT_HANDSHAKE_TIMEOUT));
         let budget = limit.unwrap_or_default();
         let deadline = limit.map(|d| tokio::time::Instant::now() + d);
         on_heap(|| Self::connect_until(opts, budget, deadline)).await
@@ -169,7 +170,7 @@ impl Client {
         port: u16,
         mut opts: ConnectOptions,
     ) -> Result<Self, ClientError> {
-        let limit = effective_timeout(opts.handshake_timeout, None);
+        let limit = effective_timeout(opts.handshake_timeout, Some(DEFAULT_HANDSHAKE_TIMEOUT));
         let budget = limit.unwrap_or_default();
         let deadline = limit.map(|d| tokio::time::Instant::now() + d);
 
@@ -265,7 +266,17 @@ impl Client {
     pub async fn connect_local(opts: ConnectLocalOptions) -> Result<Self, ClientError> {
         let username = NormalizedUsername::from_raw(&opts.username)
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
+        let limit = opts.handshake_timeout;
+        let phase = AtomicU8::new(PHASE_SCRAM);
+        let fut = on_heap(|| Self::handshake_local(opts, username, &phase));
+        bound_handshake(limit, &phase, fut).await
+    }
 
+    async fn handshake_local(
+        opts: ConnectLocalOptions,
+        username: NormalizedUsername,
+        phase: &AtomicU8,
+    ) -> Result<Self, ClientError> {
         // ---- IPC connect (no TLS) ----
         let mut dialed = on_heap(|| dial_ipc(&opts.addr, opts.connect_timeout)).await?;
         let account = username.as_str().to_owned();
@@ -282,7 +293,7 @@ impl Client {
                     accept_new_host: opts.accept_new_host,
                     password: &opts.password,
                     origin: None,
-                    phase: None,
+                    phase: Some(phase),
                 },
             )
         })
@@ -372,7 +383,7 @@ impl Client {
         let _ = default_provider().install_default();
         let username = NormalizedUsername::from_raw(&opts.username)
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
-        let limit = effective_timeout(opts.handshake_timeout, None);
+        let limit = effective_timeout(opts.handshake_timeout, Some(DEFAULT_HANDSHAKE_TIMEOUT));
         let budget = limit.unwrap_or_default();
         let deadline = limit.map(|d| tokio::time::Instant::now() + d);
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
@@ -430,7 +441,7 @@ impl Client {
         }
         let username = NormalizedUsername::from_raw(&opts.username)
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
-        let limit = effective_timeout(opts.handshake_timeout, None);
+        let limit = effective_timeout(opts.handshake_timeout, Some(DEFAULT_HANDSHAKE_TIMEOUT));
         let budget = limit.unwrap_or_default();
         let deadline = limit.map(|d| tokio::time::Instant::now() + d);
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
@@ -472,10 +483,21 @@ impl Client {
     }
 
     /// Key login over local IPC (Unix domain socket / Windows Named Pipe).
-    /// No TLS and no phase tracking — matching [`Client::connect_local`].
+    /// No TLS — matching [`Client::connect_local`].
     pub async fn connect_key_local(opts: KeyLocalOptions) -> Result<Self, ClientError> {
         let username = NormalizedUsername::from_raw(&opts.username)
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
+        let limit = opts.handshake_timeout;
+        let phase = AtomicU8::new(PHASE_KEY_LOGIN);
+        let fut = on_heap(|| Self::key_login_local(opts, username, &phase));
+        bound_handshake(limit, &phase, fut).await
+    }
+
+    async fn key_login_local(
+        opts: KeyLocalOptions,
+        username: NormalizedUsername,
+        phase: &AtomicU8,
+    ) -> Result<Self, ClientError> {
         let dialed = on_heap(|| dial_ipc(&opts.addr, opts.connect_timeout)).await?;
         // The server's default authority of a local listener is its endpoint.
         let canonical_authority = if opts.canonical_authority.is_empty() {
@@ -495,7 +517,7 @@ impl Client {
                     origin: opts.origin,
                     request_timeout: opts.request_timeout,
                 },
-                None,
+                Some(phase),
             )
         })
         .await
@@ -700,7 +722,7 @@ impl Client {
     /// [`ClientError::PrimaryLoginRequired`].
     pub async fn reconnect(&self, opts: ReconnectOptions) -> Result<Self, ClientError> {
         let _ = default_provider().install_default();
-        let limit = effective_timeout(opts.handshake_timeout, None);
+        let limit = effective_timeout(opts.handshake_timeout, Some(DEFAULT_HANDSHAKE_TIMEOUT));
         let budget = limit.unwrap_or_default();
         let deadline = limit.map(|d| tokio::time::Instant::now() + d);
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
@@ -749,7 +771,7 @@ impl Client {
         if !opts.addr.ip().to_canonical().is_loopback() {
             return Err(ClientError::handshake("plain TCP is loopback-only"));
         }
-        let limit = effective_timeout(opts.handshake_timeout, None);
+        let limit = effective_timeout(opts.handshake_timeout, Some(DEFAULT_HANDSHAKE_TIMEOUT));
         let budget = limit.unwrap_or_default();
         let deadline = limit.map(|d| tokio::time::Instant::now() + d);
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
@@ -784,11 +806,27 @@ impl Client {
     }
 
     /// Reconnect over local IPC (Unix domain socket / Windows Named Pipe).
-    /// No TLS and no phase tracking — matching [`Client::connect_local`].
+    /// No TLS — matching [`Client::connect_local`].
     pub async fn reconnect_local(&self, opts: ReconnectLocalOptions) -> Result<Self, ClientError> {
+        let limit = opts.handshake_timeout;
+        let phase = AtomicU8::new(PHASE_RECONNECT);
+        let fut = on_heap(|| self.resume_local(opts, &phase));
+        bound_handshake(limit, &phase, fut).await
+    }
+
+    async fn resume_local(
+        &self,
+        opts: ReconnectLocalOptions,
+        phase: &AtomicU8,
+    ) -> Result<Self, ClientError> {
         let mut dialed = on_heap(|| dial_ipc(&opts.addr, opts.connect_timeout)).await?;
         let mut meta = on_heap(|| {
-            self.reconnect_exchange(&mut dialed.read, &mut dialed.write, dialed.binding, None)
+            self.reconnect_exchange(
+                &mut dialed.read,
+                &mut dialed.write,
+                dialed.binding,
+                Some(phase),
+            )
         })
         .await?;
         meta.request_timeout = opts.request_timeout.or(self.request_timeout);

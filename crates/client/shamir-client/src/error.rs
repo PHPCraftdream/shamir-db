@@ -545,12 +545,31 @@ pub struct PendingRotation {
     pub transition_until_ns: u64,
 }
 
+/// What failed about the server's identity, with the names every SDK reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityFailure {
+    /// The server's key is not the pinned one.
+    PinMismatch,
+    /// The server did not prove the key it presented.
+    IdentitySigInvalid,
+}
+
+impl IdentityFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PinMismatch => "pin_mismatch",
+            Self::IdentitySigInvalid => "identity_sig_invalid",
+        }
+    }
+}
+
 /// Why [`ClientError::ServerIdentityChanged`] was raised.
 #[derive(Debug, Error)]
 #[error("handshake: {context}")]
 pub struct ServerIdentityChange {
     /// Failure description, naming the handshake step.
     pub context: String,
+    pub reason: IdentityFailure,
     /// `SHA256(server_pub_key)` the server presented, where the step knows it.
     pub presented_pin: Option<[u8; 32]>,
     /// The server's signed rotation away from the pinned key, when there is
@@ -775,6 +794,28 @@ impl ClientError {
     pub fn abort_reason_code(&self) -> Option<WireFaultCode> {
         self.abort_reason().map(|reason| reason.code())
     }
+
+    /// An optimistic-concurrency refusal: read the record again, then write
+    /// with its new `expected_version`.
+    pub fn is_version_conflict(&self) -> bool {
+        matches!(self.fault_code(), Some(WireFaultCode::VersionConflict))
+    }
+
+    /// A cursor handle that is not found or expired: discard it.
+    pub fn is_cursor_handle_lost(&self) -> bool {
+        matches!(
+            self.fault_code(),
+            Some(WireFaultCode::CursorNotFound | WireFaultCode::CursorExpired)
+        )
+    }
+
+    /// The code of the server's refusal, or of the abort it gave.
+    fn fault_code(&self) -> Option<WireFaultCode> {
+        match self {
+            ClientError::Db { code, .. } => WireFaultCode::from_label(code),
+            _ => self.abort_reason_code(),
+        }
+    }
 }
 
 /// Why the connection reached its terminal closed state. Shared by every
@@ -884,8 +925,14 @@ impl ClientError {
                         | shamir_connect::Error::ServerSignatureInvalid
                 ) =>
             {
+                let reason = if matches!(*cause, shamir_connect::Error::ServerSignatureInvalid) {
+                    IdentityFailure::IdentitySigInvalid
+                } else {
+                    IdentityFailure::PinMismatch
+                };
                 Self::ServerIdentityChanged(Box::new(ServerIdentityChange {
                     context,
+                    reason,
                     presented_pin: None,
                     rotation: None,
                     cause: *cause,
@@ -910,6 +957,14 @@ impl ClientError {
         self
     }
 
+    /// Name the failure where the step knows better than its cause does.
+    pub(crate) fn failed_as(mut self, reason: IdentityFailure) -> Self {
+        if let Self::ServerIdentityChanged(change) = &mut self {
+            change.reason = reason;
+        }
+        self
+    }
+
     /// The pinned key was rotated: the server proved `rotation` and the caller
     /// decides.
     pub(crate) fn rotation_pending(rotation: PendingRotation) -> Self {
@@ -918,6 +973,7 @@ impl ClientError {
                 "server identity rotation pending: transition until {}",
                 rotation.transition_until_ns
             ),
+            reason: IdentityFailure::PinMismatch,
             presented_pin: Some(rotation.new_pin),
             rotation: Some(rotation),
             cause: shamir_connect::Error::ServerIdentityChanged,

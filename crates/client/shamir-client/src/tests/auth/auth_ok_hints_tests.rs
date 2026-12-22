@@ -428,6 +428,7 @@ mod unix_tests {
             accept_new_host: pin.is_none(),
             trusted_pin: pin,
             connect_timeout: None,
+            handshake_timeout: None,
             request_timeout: None,
         })
         .await

@@ -5,6 +5,7 @@ import type { KdfParams } from '../../protocol/scram.js';
 import type { ChannelBinding } from '../../protocol/session/binding.js';
 import type { ActiveKeysChoice } from '../../builders/admin/auth-key/model.js';
 import { ShamirTimeoutError, ShamirDbError, dbFaultDetail } from '../../support/errors.js';
+import { DEFAULT_HANDSHAKE_TIMEOUT_MS } from '../../types/connection.js';
 import {
   buildAuthMessageCp,
   computeClientProof,
@@ -26,15 +27,17 @@ import {
 } from '../../support/interner-ops.js';
 
 /**
- * Bound a whole login, dial included, by `timeoutMs`; absent or `0` is no
- * deadline. `open` reports the socket it dialed; it is closed when the
- * deadline wins, and a session that opens afterwards is closed too.
+ * Bound a whole login, dial included, by `timeoutMs`; absent is
+ * {@link DEFAULT_HANDSHAKE_TIMEOUT_MS}, `0` no deadline. `open` reports the
+ * socket it dialed; it is closed when the deadline wins, and a session that
+ * opens afterwards is closed too.
  */
 export async function withHandshakeTimeout<T extends { framer: { close(): Promise<unknown> } }>(
-  timeoutMs: number | undefined,
+  configured: number | undefined,
   open: (dialed: (socket: Socket) => void) => Promise<T>,
 ): Promise<T> {
-  if (timeoutMs === undefined || timeoutMs <= 0) return open(() => {});
+  const timeoutMs = configured ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+  if (timeoutMs <= 0) return open(() => {});
   let socket: Socket | undefined;
   let expired = false;
   const attempt = open((dialed) => {

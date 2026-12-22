@@ -4,7 +4,7 @@
 
 'use strict';
 
-const { typed } = require('./errors.js');
+const { repeatable, typed } = require('./errors.js');
 const { snapshot, publicNumbers, loadNumeric, loadSdk } = require('./numeric.js');
 const { Subscription } = require('./subscription.js');
 const { isBytes, requireText, toU64, toBuffer } = require('./validate.js');
@@ -102,6 +102,11 @@ function operations({ native, executorFor, ownError, throwIfError, faultError })
             throw ownError(error);
           }
         },
+        /** Records per page for every fetch from now on. */
+        setPageSize(size) {
+          cursor.setPageSize(size);
+          return this;
+        },
         return: () => cursor.return(),
         close: () => cursor.close(),
         [Symbol.asyncIterator]() {
@@ -165,19 +170,19 @@ function operations({ native, executorFor, ownError, throwIfError, faultError })
     },
     async cancelRequest(db, requestExecId) {
       const id = toU64(requestExecId, 'requestExecId');
-      return (await reply(this, call(this, 'cancelRequest', db, id))).outcome;
+      return (await reply(this, repeatable(call(this, 'cancelRequest', db, id)))).outcome;
     },
     async cancelTx(db, txHandle) {
       const handle = toU64(txHandle, 'txHandle');
-      return (await reply(this, call(this, 'cancelTx', db, handle))).outcome;
+      return (await reply(this, repeatable(call(this, 'cancelTx', db, handle)))).outcome;
     },
     async cancelCursorAdmin(db, cursorId) {
       const id = toU64(cursorId, 'cursorId');
-      return (await reply(this, call(this, 'cancelCursorAdmin', db, id))).outcome;
+      return (await reply(this, repeatable(call(this, 'cancelCursorAdmin', db, id)))).outcome;
     },
     async listShapeStats(db, { repo, limit } = {}) {
       requireText(repo, 'repo');
-      return (await reply(this, call(this, 'listShapeStats', db, repo, limit))).page;
+      return (await reply(this, repeatable(call(this, 'listShapeStats', db, repo, limit)))).page;
     },
     async resetShapeStats(db, { repo } = {}) {
       requireText(repo, 'repo');

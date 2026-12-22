@@ -137,7 +137,7 @@
 | `ping`, батч (`execute`) | да | да | да |
 | Интерактивные транзакции: begin, execute, commit (с ожиданием видимости), rollback | да | да (тест: tests/e2e/tests/26-node-parity.test.js) | да |
 | Ожидание видимости версии | да (тест: crates/devtools/shamir-e2e/tests/matrix/ops/admin/operator_calls.rs) | да: `waitForVisibility` (тест: tests/e2e/tests/26-node-parity.test.js) | да (тест: `__tests__/engine/surface/e2e-operator.test.ts`) |
-| Курсоры: размер страницы, свой размер на `fetch_next`, отмена | да | да: `streamCursor`, `createCursor`, `fetchNext`, `cancelCursor` | да |
+| Курсоры: размер страницы, свой размер на следующие выборки, отмена | да: `CursorStream::set_page_size` | да: `streamCursor` (`setPageSize`), `createCursor`, `fetchNext`, `cancelCursor` | да: `setPageSize` |
 | Подписки с доставкой по именам | да: `named_subscription` | да: `subscribe` | да: `runLive` + `nameData` |
 | Точечное чтение по id | да: `get_record` | да: `getRecord` | да: `getRecord` |
 | Статус оператора | да: `operator_status` | да: `operatorStatus` | да: `operatorStatus` |
@@ -157,12 +157,26 @@
 | Что | По умолчанию | `0` | Rust | Node и TypeScript |
 |---|---|---|---|---|
 | Подключение | 10 с | без ограничения | `connect_timeout` | `connectTimeoutMs` |
-| Всё рукопожатие | без ограничения | без ограничения | `handshake_timeout` (локальный IPC такой опции не имеет) | `handshakeTimeoutMs` |
-| Запрос | 35 с | без ограничения | `request_timeout` | `requestTimeoutMs` |
+| Всё рукопожатие, включая локальный IPC | 30 с | без ограничения | `handshake_timeout` | `handshakeTimeoutMs` |
+| Запрос | 35 с; у долгой операции — без ограничения | без ограничения | `request_timeout` | `requestTimeoutMs` |
 
 REST-сессия берёт дедлайн запроса своего соединения, `reconnect` — прежнего соединения. Ушедшая запись после дедлайна имеет неизвестный исход.
 
+**Долгие операции.** Сервер выполняет их до конца, сколько бы это ни заняло, поэтому без заданного вызывающим дедлайна запрос с такой операцией ждёт ответа: создание индекса (построение и перестроение), переименование индекса и таблицы, изменение схемы (`set_table_schema`, `add_schema_rule`, `remove_schema_rule`), старт и завершение переноса таблицы на другой движок, применение миграции схемы приложения, очистка истории, создание, изменение и проверка функций, создание валидаторов. То же для такой операции внутри вложенного пакета или `for_each`. Заданный дедлайн действует на них так же, как на остальные запросы. Копия и экспорт стартуют фоновой задачей и отвечают сразу; всё прочее, в том числе ожидание видимости `strict` и удаление таблицы или базы, получает обычный дедлайн. Оболочка ограничивает команду 60 с, а долгую операцию ждёт до ответа или Ctrl+C.
+
 `commit` успешен только для закоммиченной транзакции: `aborted` и `indeterminate` — ошибка (Rust `ClientError::TransactionOutcome`; Node и TypeScript — `ShamirDbError` с `transaction`). Оболочка сообщает их как `transaction_aborted` и `timeout_outcome_unknown`. Транзакционный пакет через `execute` разрешается с `transaction.status`.
+
+## Оставшиеся различия клиентов
+
+| Чего нет | Где | Почему и чем заменить |
+|---|---|---|
+| Объект базы `db(name)` с `tx` и `runLive` | Rust, Node | фасад билдеров есть только в TypeScript; Rust — `transaction` клиента, Node — `txBegin`/`txExecute`/`txCommit`, откат при ошибке пишет вызывающий |
+| `AbortSignal` на вызов | Rust, Node | в Rust достаточно уронить future; нативный вызов Node не отменяется — ограничьте дедлайном, выполнение на сервере останавливает `cancelRequest` |
+| Свои `executeWithReceipts`/`reconcileReceipts` | Node | функции `@shamir/client` принимают клиента Node как есть |
+| Свойство `clientAction` у ошибки | Node | `faultCodeClientAction(error.code)` из `@shamir/client` |
+| `request` у REST-сессии | Node | нативная REST-сессия передаёт только пакеты: `ping` и `execute` |
+
+Вопросы об ошибке одни и те же: `is_outcome_unknown`, `is_retryable`, `is_version_conflict`, `is_cursor_handle_lost` у `ClientError` в Rust; `isOutcomeUnknown`, `isRetryableCode`, `isVersionConflict`, `isCursorHandleLost` в Node и TypeScript. Отличий два. Чтение, не дождавшееся ответа, TypeScript и Node помечают как безопасное (`isOutcomeUnknown` — `false`), а Rust не знает по ошибке вида запроса и отвечает «неизвестно». `retryable` у таймаута такого чтения ставит только TypeScript. У `ServerIdentityChanged` во всех трёх есть `reason`: `pin_mismatch` или `identity_sig_invalid`.
 
 ## REST
 
