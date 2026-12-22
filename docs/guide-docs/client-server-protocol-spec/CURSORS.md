@@ -83,6 +83,10 @@ for a consumer deciding between a cursor and a single large `Read` with
 many round-trips, but it does not make any individual `FetchNext` cheaper or
 lighter on the server than the equivalent one-shot read over the same data.
 
+A cursor belongs to the table its name held at `CreateCursor`. Once that table
+is dropped or renamed, the next `FetchNext` answers `unknown_table` and closes
+the cursor, also when another table holds the name by then.
+
 ### 1.1. Keyset pagination mode: data-dependent fallback and residual limitations
 
 A cursor over a query with a single, simple (top-level-field) `ORDER BY` column

@@ -17,7 +17,9 @@ impl JournalSource for DbJournalSource<'_> {
     }
 
     async fn end_cut(&self, repo: &str) -> Option<u64> {
-        if !self.watch.source_gone(self.db, self.name, Some(repo)) {
+        // One source gone ends the stream: every repository is drained to what
+        // it holds now.
+        if !self.watch.source_gone(self.db, self.name, None) {
             return None;
         }
         // The drop waited for the table's writes: none has a later version. A

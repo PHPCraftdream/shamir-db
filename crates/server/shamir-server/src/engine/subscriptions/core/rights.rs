@@ -2,14 +2,20 @@
 //! activation and again before a delivery once the catalogue has moved, so a
 //! chmod, chown, chgrp or membership change ends the subscriptions it shuts
 //! out and no others.
+//!
+//! A table that left its name has no record to check: an absent one reads as
+//! open, and the last one read may predate a revocation. Nothing more of such a
+//! table is delivered, except to a superuser.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::ShamirDb;
 use shamir_query_types::subscribe::source::SubscriptionSource;
 use shamir_tx::RepoTxGate;
+
+use super::dictionary_watch::DictionaryWatch;
 
 /// Read rights of one subscription. An unchanged catalogue costs two atomic
 /// loads per delivery; no other subscription or session is looked at.
@@ -22,6 +28,9 @@ pub(crate) struct SourceRights<'a> {
     catalogue: Option<Arc<RepoTxGate>>,
     /// Catalogue positions the rights are known to hold at.
     held_at: [AtomicU64; 2],
+    /// Parallel to `sources`: the table left its name, nothing more of it goes
+    /// to this subscriber.
+    withheld: Vec<AtomicBool>,
 }
 
 impl<'a> SourceRights<'a> {
@@ -42,11 +51,25 @@ impl<'a> SourceRights<'a> {
             sources,
             catalogue,
             held_at: [AtomicU64::new(published), AtomicU64::new(settled)],
+            withheld: sources.iter().map(|_| AtomicBool::new(false)).collect(),
         }
     }
 
-    /// Whether every source is still readable.
-    pub(crate) async fn hold(&self) -> bool {
+    /// A superuser passes every check, whatever the record says.
+    pub(crate) fn unrestricted(&self) -> bool {
+        matches!(self.actor, Actor::System | Actor::Admin(_))
+    }
+
+    /// Whether changes of source `ordinal` still go to this subscriber.
+    pub(crate) fn delivers(&self, ordinal: usize) -> bool {
+        self.withheld
+            .get(ordinal)
+            .is_some_and(|withheld| !withheld.load(Ordering::Acquire))
+    }
+
+    /// Whether every source whose table is still under its name is readable.
+    /// Sources whose table left it are marked withheld.
+    pub(crate) async fn hold(&self, watch: &DictionaryWatch) -> bool {
         let now = positions(self.catalogue.as_deref());
         let held_at = [
             self.held_at[0].load(Ordering::Acquire),
@@ -55,19 +78,25 @@ impl<'a> SourceRights<'a> {
         if now == Some(held_at) {
             return true;
         }
-        for source in self.sources {
+        for (ordinal, source) in self.sources.iter().enumerate() {
             let path = ResourcePath::Table {
                 db: self.db_name.to_string(),
                 store: source.table.repo.clone(),
                 table: source.table.table.clone(),
             };
-            if self
+            let readable = self
                 .db
                 .authorize_access(self.actor, &path, Action::Read)
                 .await
-                .is_err()
-            {
-                return false;
+                .is_ok();
+            // Looked up after the check: a drop removes the table before its
+            // record, so a check that found no record finds no table either.
+            if watch.holds(self.db, self.db_name, ordinal) {
+                if !readable {
+                    return false;
+                }
+            } else if !self.unrestricted() {
+                self.withheld[ordinal].store(true, Ordering::Release);
             }
         }
         if let Some([published, settled]) = now {

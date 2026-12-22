@@ -383,7 +383,8 @@ not a power-loss guarantee beyond the configured storage durability.
   [guide 08](./08-interconnect.md)), also before the first pull. A format 1
   artifact does not name them: such a follower takes them from the leader's first
   Hello, and a table replaced between the export and that contact goes unnoticed;
-  its subscription's `status_message` names the tables taken on trust.
+  its subscription's `status_message` names the tables taken on trust, after a
+  restart too, until the table is re-created or the replica is seeded anew.
   Reseed from a format 2 artifact where that matters. An installer refuses a
   format newer than it reads and says so.
 * **Unix-only publication.** Install requires directory fsync and refuses

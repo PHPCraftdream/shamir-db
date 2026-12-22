@@ -323,6 +323,16 @@ async fn apply_fresh(
         {
             Ok(event) => {
                 let replica = |table: &str| repo.table_incarnation(table).map(|id| id.0);
+                // Rows that are there before anything is recorded are taken
+                // on trust.
+                for (table, _) in &event.source_incarnations {
+                    if repo.has_table(table) && !sources.records(table, replica(table)) {
+                        let opened = repo.get_table_admitted(table, permit).await?;
+                        if opened.count().await? > 0 {
+                            sources.take_on_trust(table, replica(table));
+                        }
+                    }
+                }
                 if let Err(table) = sources.take(&event.source_incarnations, replica) {
                     // What precedes the replacement still belongs to our table.
                     if prepared.is_empty() {

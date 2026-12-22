@@ -404,6 +404,71 @@ async fn an_upgraded_replica_says_which_tables_it_takes_on_trust() {
     sup.stop_all().await;
 }
 
+/// Waits for the status to name `items` as taken on trust.
+async fn wait_for_trust_note(db: &ShamirDb) {
+    let mut status = None;
+    for _ in 0..300 {
+        status = read_status(db).await;
+        if status
+            .as_deref()
+            .is_some_and(|s| s.contains("replica tables 'items'"))
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the status does not say what is taken on trust: {status:?}");
+}
+
+async fn binding_generation(db: &ShamirDb) -> u64 {
+    let table = db.system_store().subscriptions_table().await.unwrap();
+    let refs = shamir_db::types::common::new_map();
+    let ctx = table
+        .info_store_read_view()
+        .filter_context(&refs)
+        .await
+        .unwrap();
+    let query = shamir_db::query::read::ReadQuery::new("subscriptions");
+    let result = table.read(&query, &ctx).await.unwrap();
+    let row = result.records[0].as_value().into_owned();
+    row.get("binding_generation")
+        .and_then(|value| value.as_u64())
+        .expect("the row has its generation")
+}
+
+// The first run records the table, so a later one finds a record like any
+// other: only what was noted with it can keep the status saying so.
+#[tokio::test]
+async fn what_was_taken_on_trust_is_still_said_after_a_restart() {
+    let leader = build_db().await;
+    put(&leader, "old-1").await;
+    let follower = upgraded_follower(&leader).await;
+    put(&leader, "old-2").await;
+    let rows = item_ids(&leader).await;
+
+    let current = || {
+        let source_db = Arc::clone(&leader);
+        supervisor(&follower, move || {
+            Arc::new(InProcessReplSource::new((*source_db).clone()))
+        })
+    };
+    let first = current();
+    first.reconcile().await;
+    wait_for_ids(&follower, &rows).await;
+    wait_for_trust_note(&follower).await;
+    first.stop_all().await;
+
+    let generation = binding_generation(&follower).await;
+    follower
+        .set_subscription_status_message("sub_a", "cleared", generation)
+        .await
+        .expect("clear the status");
+    let second = current();
+    second.reconcile().await;
+    wait_for_trust_note(&follower).await;
+    second.stop_all().await;
+}
+
 #[tokio::test]
 async fn a_hello_that_failed_at_start_is_asked_again() {
     let leader = build_db().await;

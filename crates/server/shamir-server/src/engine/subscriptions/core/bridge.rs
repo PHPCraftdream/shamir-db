@@ -22,7 +22,7 @@ use shamir_query_types::subscribe::event_mask::EventMask;
 use shamir_query_types::subscribe::source::SubscriptionSource;
 use tracing::Instrument;
 
-use crate::subscriptions::core::dictionary_watch::DictionaryWatch;
+use crate::subscriptions::core::dictionary_watch::{Admission, DictionaryWatch};
 #[cfg(test)]
 use crate::subscriptions::core::test_hooks as activation_gate_test_hooks;
 use crate::subscriptions::db_journal_source::DbJournalSource;
@@ -449,7 +449,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                     if gate.closed_now() {
                         return false;
                     }
-                    if !rights.hold().await {
+                    if !rights.hold(watch).await {
                         tracing::info!(
                             sub_id,
                             "subscription closed: a source is no longer readable"
@@ -473,6 +473,33 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                 table = ?change.table,
                                 "change skipped: no interested target",
                             );
+                            continue;
+                        }
+                        let source_ordinal = target_index
+                            .get(&(ri, change.table.clone()))
+                            .and_then(|indices| indices.first().copied())
+                            .unwrap_or(0);
+                        // Before the record is looked at: whether a filter
+                        // matched must not tell what another table held.
+                        match watch.admits_change(
+                            db,
+                            db_name,
+                            source_ordinal,
+                            written,
+                            event.commit_version,
+                            rights.unrestricted(),
+                        ) {
+                            Admission::Deliver => {}
+                            Admission::Pass => continue,
+                            Admission::End => {
+                                tracing::info!(
+                                    sub_id,
+                                    "subscription closed: a change is not of the subscribed table"
+                                );
+                                return false;
+                            }
+                        }
+                        if !rights.delivers(source_ordinal) {
                             continue;
                         }
                         let at = ChangeAt {
@@ -503,26 +530,12 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                             );
                             continue;
                         }
-                        let source_ordinal = target_index
-                            .get(&(ri, change.table.clone()))
-                            .and_then(|indices| indices.first().copied())
-                            .map_or(0, |index| index as u64);
-                        if !watch.admits_table(
-                            db,
-                            db_name,
-                            source_ordinal as usize,
-                            written,
-                            Some(event.commit_version),
-                        ) {
-                            tracing::info!(sub_id, "subscription closed: a source was replaced");
-                            return false;
-                        }
                         let data = match change_payload(ChangeDelivery {
                             at,
                             deliver,
                             actor,
                             record: bytes_ref,
-                            source_ordinal,
+                            source_ordinal: source_ordinal as u64,
                             incarnations,
                             written,
                             query_limits,
@@ -669,7 +682,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                 #[cfg(test)]
                                 bridge_snapshot_cut_tests::pause(4, cut).await;
                                 // The rows were read by name.
-                                if !watch.admits_table(&db, &db_name, source_ordinal, None, None) {
+                                if !watch.holds(&db, &db_name, source_ordinal) {
                                     return;
                                 }
                                 let carried =
@@ -734,8 +747,11 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                         if delivery_gates[ri].closed_now() || watch.is_replaced() {
                                             return;
                                         }
-                                        if !rights.hold().await {
+                                        if !rights.hold(watch).await {
                                             return;
+                                        }
+                                        if !rights.delivers(source_ordinal) {
+                                            continue;
                                         }
                                         if !try_push_event_gated(
                                             &delivery_gates[ri],
