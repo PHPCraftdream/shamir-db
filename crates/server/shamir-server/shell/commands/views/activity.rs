@@ -1,7 +1,8 @@
 //! Activity commands (design `admin-shell.md` §4.5, §9 PR4):
-//! `activity sessions`, `activity requests` and `activity cancel`.
+//! `activity sessions|requests|transactions|cursors`, `activity cancel`,
+//! `activity cancel-tx` and `activity cancel-cursor`.
 //!
-//! - `activity sessions` / `activity requests` send the typed
+//! - The four listings send the typed
 //!   `BatchOp::ListActivity` op through `Client::list_activity` and project
 //!   the one requested registry. The listing is paged: at most
 //!   [`MAX_PAGES`] pages of at most [`MAX_PAGE`] rows, never more than
@@ -25,15 +26,16 @@
 
 use serde_json::{json, Value};
 use shamir_query_types::admin::activity::{
-    ActivityKind, ActivityPage, ActivityRequestState, ActivityRow, ActivityScope, CancelOutcome,
-    ListActivityReq, RequestExecId,
+    ActivityKind, ActivityPage, ActivityRequestState, ActivityRow, ActivityScope, ActivityTxState,
+    CancelOutcome, ListActivityReq, RequestExecId,
 };
+use shamir_query_types::wire::CursorId;
 
 use shamir_connect::common::types::limits::USERNAME_MAX_BYTES;
 use shamir_connect::common::username::NormalizedUsername;
 
 use super::super::output::{self, ShellError};
-use crate::shell::connect::SessionClient;
+use crate::shell::connect::{request_error, SessionClient};
 
 /// Page size used when the operator does not pass `--limit`.
 const DEFAULT_PAGE: u32 = 50;
@@ -98,6 +100,14 @@ pub(in crate::shell) enum ActivityCommand {
     Requests { all: bool, limit: Option<u32> },
     /// `activity cancel REQUEST_ID [--yes]` — cooperative cancellation.
     Cancel { request: String, yes: bool },
+    /// `activity transactions [--all] [--limit N]` — open transactions.
+    Transactions { all: bool, limit: Option<u32> },
+    /// `activity cursors [--all] [--limit N]` — open result cursors.
+    Cursors { all: bool, limit: Option<u32> },
+    /// `activity cancel-tx HANDLE [--yes]` — abort an open transaction.
+    CancelTx { handle: String, yes: bool },
+    /// `activity cancel-cursor CURSOR_ID [--yes]` — close another cursor.
+    CancelCursor { cursor: String, yes: bool },
 }
 
 impl ActivityCommand {
@@ -107,14 +117,23 @@ impl ActivityCommand {
             ActivityCommand::Sessions { .. } => "activity sessions",
             ActivityCommand::Requests { .. } => "activity requests",
             ActivityCommand::Cancel { .. } => "activity cancel",
+            ActivityCommand::Transactions { .. } => "activity transactions",
+            ActivityCommand::Cursors { .. } => "activity cursors",
+            ActivityCommand::CancelTx { .. } => "activity cancel-tx",
+            ActivityCommand::CancelCursor { .. } => "activity cancel-cursor",
         }
     }
 
     /// Wire operation label (JSON v1 `op` field, §5).
     pub(in crate::shell) fn op(&self) -> &'static str {
         match self {
-            ActivityCommand::Sessions { .. } | ActivityCommand::Requests { .. } => "ListActivity",
+            ActivityCommand::Sessions { .. }
+            | ActivityCommand::Requests { .. }
+            | ActivityCommand::Transactions { .. }
+            | ActivityCommand::Cursors { .. } => "ListActivity",
             ActivityCommand::Cancel { .. } => "CancelRequest",
+            ActivityCommand::CancelTx { .. } => "CancelTx",
+            ActivityCommand::CancelCursor { .. } => "CancelCursorAdmin",
         }
     }
 
@@ -124,24 +143,42 @@ impl ActivityCommand {
         true
     }
 
-    /// Only `activity cancel` changes server-side state, so only it needs a
+    /// The cancellations change server-side state, so only they need a
     /// confirmation.
     pub(in crate::shell) fn wants_confirm(&self) -> bool {
-        matches!(self, ActivityCommand::Cancel { .. })
+        matches!(
+            self,
+            ActivityCommand::Cancel { .. }
+                | ActivityCommand::CancelTx { .. }
+                | ActivityCommand::CancelCursor { .. }
+        )
+    }
+
+    /// An explicit `--yes` on a cancellation.
+    pub(in crate::shell) fn yes(&self) -> bool {
+        matches!(
+            self,
+            ActivityCommand::Cancel { yes: true, .. }
+                | ActivityCommand::CancelTx { yes: true, .. }
+                | ActivityCommand::CancelCursor { yes: true, .. }
+        )
     }
 
     /// Pre-connection validation: a `--limit` of zero is a local usage
-    /// error, and the `activity cancel` request id must be a strict decimal
-    /// `u64`. Both are refused before any dial.
+    /// error, and the id of a cancellation must be a strict decimal `u64`.
+    /// Both are refused before any dial.
     pub(in crate::shell) fn validate(&self) -> Result<(), ShellError> {
         match self {
-            ActivityCommand::Sessions { limit, .. } | ActivityCommand::Requests { limit, .. } => {
-                match limit {
-                    Some(0) => Err(ShellError::Usage),
-                    _ => Ok(()),
-                }
-            }
-            ActivityCommand::Cancel { request, .. } => parse_exec_id(request).map(|_| ()),
+            ActivityCommand::Sessions { limit, .. }
+            | ActivityCommand::Requests { limit, .. }
+            | ActivityCommand::Transactions { limit, .. }
+            | ActivityCommand::Cursors { limit, .. } => match limit {
+                Some(0) => Err(ShellError::Usage),
+                _ => Ok(()),
+            },
+            ActivityCommand::Cancel { request: id, .. }
+            | ActivityCommand::CancelTx { handle: id, .. }
+            | ActivityCommand::CancelCursor { cursor: id, .. } => parse_exec_id(id).map(|_| ()),
         }
     }
 
@@ -182,6 +219,38 @@ impl ActivityCommand {
                     }
                 }
             }
+            ActivityCommand::Transactions { all, limit } => {
+                let listed =
+                    list_rows(client, routing_db, *all, ActivityKind::Transactions, *limit).await;
+                listed.and_then(|(rows, truncated)| {
+                    project_page("transactions", *all, &rows, truncated, project_transaction)
+                })
+            }
+            ActivityCommand::Cursors { all, limit } => {
+                let listed =
+                    list_rows(client, routing_db, *all, ActivityKind::Cursors, *limit).await;
+                listed.and_then(|(rows, truncated)| {
+                    project_page("cursors", *all, &rows, truncated, project_cursor)
+                })
+            }
+            ActivityCommand::CancelTx { handle, .. } => match parse_exec_id(handle) {
+                Err(error) => Err(error),
+                Ok(raw) => client
+                    .sdk()
+                    .cancel_tx(routing_db, raw)
+                    .await
+                    .map(|outcome| json!({ "outcome": outcome_name(outcome) }))
+                    .map_err(request_error),
+            },
+            ActivityCommand::CancelCursor { cursor, .. } => match parse_exec_id(cursor) {
+                Err(error) => Err(error),
+                Ok(raw) => client
+                    .sdk()
+                    .cancel_cursor_admin(routing_db, CursorId(raw))
+                    .await
+                    .map(|outcome| json!({ "outcome": outcome_name(outcome) }))
+                    .map_err(request_error),
+            },
         };
         output::finish_command(started, payload, |payload| {
             client.check_catalogue_output(payload)
@@ -348,6 +417,59 @@ fn project_request(row: &ActivityRow) -> Result<Value, ShellError> {
     }
 }
 
+/// Project one transaction row; any other row kind is `ShellError::Server`.
+fn project_transaction(row: &ActivityRow) -> Result<Value, ShellError> {
+    match row {
+        ActivityRow::Transaction {
+            tx_handle,
+            session_handle,
+            user,
+            state,
+            idle_ns,
+        } => Ok(json!({
+            "kind": "transaction",
+            "tx_handle": tx_handle.to_string(),
+            "session_handle": session_handle.to_string(),
+            "user": output::sanitize(&user_field(user, MAX_USER_NAME_BYTES)),
+            "state": tx_state_name(*state),
+            "idle_ns": idle_ns.to_string(),
+        })),
+        _ => Err(ShellError::Server),
+    }
+}
+
+/// Project one cursor row; any other row kind is `ShellError::Server`.
+fn project_cursor(row: &ActivityRow) -> Result<Value, ShellError> {
+    match row {
+        ActivityRow::Cursor {
+            cursor_id,
+            session_handle,
+            user,
+            table,
+            pinned_version,
+            open_ns,
+        } => Ok(json!({
+            "kind": "cursor",
+            "cursor_id": cursor_id.to_string(),
+            "session_handle": session_handle.to_string(),
+            "user": output::sanitize(&user_field(user, MAX_USER_NAME_BYTES)),
+            "table": output::sanitize(table),
+            "pinned_version": pinned_version.to_string(),
+            "open_ns": open_ns.to_string(),
+        })),
+        _ => Err(ShellError::Server),
+    }
+}
+
+/// The fixed lowercase name of one transaction state.
+fn tx_state_name(state: ActivityTxState) -> &'static str {
+    match state {
+        ActivityTxState::Active => "active",
+        ActivityTxState::AwaitingCommit => "awaiting_commit",
+        ActivityTxState::ExpiredPendingReap => "expired_pending_reap",
+    }
+}
+
 /// One database name, projected ONLY when it matches the engine's own
 /// component rule (`[A-Za-z0-9_-]`) and fits `cap` bytes; anything else
 /// becomes the fixed [`INVALID_FIELD`] placeholder. The charset is the
@@ -462,11 +584,11 @@ fn request_state_name(state: ActivityRequestState) -> &'static str {
 }
 
 #[cfg(test)]
-#[path = "../tests/commands/access/activity_field_tests.rs"]
+#[path = "../../tests/commands/access/activity_field_tests.rs"]
 mod activity_field_tests;
 
 #[cfg(test)]
-#[path = "../tests/commands/access/activity_hostile_input_tests.rs"]
+#[path = "../../tests/commands/access/activity_hostile_input_tests.rs"]
 mod hostile_input_tests;
 
 /// The fixed lowercase name of one cancellation outcome.

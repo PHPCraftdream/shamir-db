@@ -1,19 +1,24 @@
 //! Shell command modules.
 //!
-//! PR1 carries the catalogue commands (`catalogue.rs`); PR3 adds the state
-//! and narrow data view commands (`state.rs`); PR4 adds the rights
-//! (`access.rs`) and activity (`activity.rs`) commands; later PRs add the
-//! remaining command files named by design §9 (maintenance, jobs).
+//! `views/` carries the catalogue, activity and job commands, `state/` the
+//! state and narrow data views, `rights/` the rights, key and session
+//! commands, `maintenance/` the maintenance commands, `manage/` the
+//! administrative changes and `data/` the document commands.
 //! Declarations and re-exports ONLY in this file.
 
 #[path = "rights/access.rs"]
 pub(in crate::shell) mod access;
+#[path = "views/activity.rs"]
 pub(in crate::shell) mod activity;
+#[path = "views/catalogue.rs"]
 pub(in crate::shell) mod catalogue;
+pub(in crate::shell) mod data;
+#[path = "views/jobs.rs"]
 pub(in crate::shell) mod jobs;
 #[path = "rights/keys.rs"]
 pub(in crate::shell) mod keys;
 pub(in crate::shell) mod maintenance;
+pub(in crate::shell) mod manage;
 #[path = "rights/password.rs"]
 pub(in crate::shell) mod password;
 #[path = "rights/selector.rs"]

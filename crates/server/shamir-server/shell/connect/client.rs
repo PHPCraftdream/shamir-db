@@ -48,6 +48,11 @@ impl SessionClient {
         rest.execute(&self.client, db, batch).await
     }
 
+    /// The SDK client, for the commands that call it directly.
+    pub(in crate::shell) fn sdk(&self) -> &Client {
+        &self.client
+    }
+
     /// Post-projection output hook. A SCRAM session holds no bearer
     /// credential that a catalogue reply could reflect, so nothing is checked.
     pub(in crate::shell) fn check_catalogue_output(
