@@ -79,6 +79,20 @@ impl SessionFamilyStore {
         })
     }
 
+    /// Count the request holding `permit` as activity, once it is proven.
+    pub fn note_proven_activity(&self, permit: &AdmissionPermit, now_ns: u64) {
+        if let Some(cell) = self.cell(&permit.internal_identity()) {
+            cell.touch_activity(now_ns);
+        }
+    }
+
+    /// Test seam: make every family look idle `by_ns` longer.
+    #[cfg(feature = "test-util")]
+    #[doc(hidden)]
+    pub fn backdate_activity(&self, by_ns: u64) {
+        self.for_each_cell(|cell| cell.backdate_activity(by_ns));
+    }
+
     /// Whether a family with `identity` exists.
     pub fn has_family(&self, identity: &SessionIdentity) -> bool {
         self.cell(identity).is_some()

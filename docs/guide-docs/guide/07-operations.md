@@ -3092,10 +3092,11 @@ for a wrong identity. Permissions (design §5.2): all three operations need
 `Read` on the database — the preflight read before a write — while `plan` and
 `apply` additionally need `Manage`, and apply still passes every underlying
 operation's normal DDL authorization (that server-side `Manage` separation is
-the server's, not the client's). Server-global code keeps the rule it has
-outside a migration: a migration that creates, checks, renames or alters a
-function, or creates or renames a validator, needs a **superuser**. `plan` and
-`apply` (fresh, resumed or repeated) refuse anyone else with `permission_denied`
+the server's, not the client's). Server-global code and validator bindings
+keep the rule they have outside a migration: a migration that creates, checks,
+renames or alters a function, or creates, renames, binds or unbinds a
+validator, needs a **superuser**. `plan` and `apply` (fresh, resumed or
+repeated) refuse anyone else with `permission_denied`
 before anything is compiled, written or journaled; a database manager's
 migrations without such operations are unaffected. The journal, fence generation and stored
 bodies live in the server's durable system catalogue and survive restart;

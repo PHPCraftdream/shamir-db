@@ -170,14 +170,18 @@ body_len          declared Content-Length
 3. the family's control connection is open and its login still stands: account
    enabled and not quarantined, same credential epoch, login not invalidated;
    password login enabled for a password login, the key active for a key login;
-4. the family's request rate (`429`);
-5. one of the family's in-flight slots (`503`);
-6. the nonce is outstanding and is claimed: it serves one request at a time.
+4. the nonce is outstanding and is claimed: it serves one request at a time;
+5. one of the family's in-flight slots (`503`).
+
+Nothing is proven at this point, so admission neither counts as activity nor
+spends the request rate. Without an outstanding nonce a request takes no slot.
 
 **Verification, after the body** (`RestPendingRequest::verify`): the holder
-proof over the transcript (§9) with the SHA-256 of the transmitted bytes, then
-the claimed nonce is consumed and the generation and login are checked again.
-A failed proof frees the claim and does not burn the nonce.
+proof over the transcript (§9) with the SHA-256 of the transmitted bytes, the
+login again, the family's request rate (`429`), then the claimed nonce is
+consumed and the generation is checked. Only then does the request restart the
+session's idle time. A failed proof or a `429` frees the claim and does not burn
+the nonce.
 
 | Verifier outcome | Status |
 |---|---|

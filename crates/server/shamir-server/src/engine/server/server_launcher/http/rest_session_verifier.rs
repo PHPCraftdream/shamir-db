@@ -30,15 +30,14 @@ struct Stores {
 
 impl Stores {
     /// The family's session row, while its control connection is open and the
-    /// account and credential it logged in with still stand.
+    /// account and credential it logged in with still stand. Not activity.
     fn live_session(
         &self,
         family: &FamilyGenerationSnapshot,
-        now_ns: u64,
     ) -> Result<Arc<Session>, RestVerifyError> {
         let session = self
             .sessions
-            .lookup_at(family.internal_identity.as_bytes(), now_ns)
+            .peek(family.internal_identity.as_bytes())
             .ok_or(RestVerifyError::Unauthorized)?;
         let state = self
             .user_dir
@@ -126,25 +125,23 @@ impl RestSessionVerifier for RestSessionVerifierImpl {
             .snapshot_for_handle(&head.handle)
             .filter(|family| family.audience == self.audience)
             .ok_or(RestVerifyError::Unauthorized)?;
-        let session = self.stores.live_session(&family, now_ns)?;
-        // The family's request rate and in-flight slots, shared with its
-        // stream connections.
-        if session.check_post_auth_rate_limit(now_ns).is_some() {
-            return Err(RestVerifyError::RateLimited);
-        }
-        let permit =
-            self.stores
-                .families
-                .admit(&head.handle, now_ns)
-                .map_err(|error| match error {
-                    FamilyError::AdmissionLimitReached => RestVerifyError::Capacity,
-                    _ => RestVerifyError::Unauthorized,
-                })?;
+        self.stores.live_session(&family)?;
+        // Nothing is proven yet: no activity, no request budget. The nonce
+        // comes first, so only its holder can occupy one of the family's
+        // in-flight slots.
         let claim = self
             .stores
             .nonces
-            .claim(&permit, &head.nonce, &self.audience, now_ns)
+            .claim(&family, &head.nonce, &self.audience, now_ns)
             .map_err(|_| RestVerifyError::Unauthorized)?;
+        let permit = self
+            .stores
+            .families
+            .admit_unproven(&head.handle, now_ns)
+            .map_err(|error| match error {
+                FamilyError::AdmissionLimitReached => RestVerifyError::Capacity,
+                _ => RestVerifyError::Unauthorized,
+            })?;
         Ok(Box::new(Pending {
             stores: Arc::clone(&self.stores),
             head,
@@ -193,14 +190,21 @@ impl RestPendingRequest for Pending {
         if !family.holder.verify(&transcript, &head.proof) {
             return Err(RestVerifyError::Unauthorized);
         }
+        // The body may have been long in arriving.
+        let session = stores.live_session(family)?;
+        // The family's request rate, shared with its stream connections. A
+        // refused request keeps its nonce.
+        if session.check_post_auth_rate_limit(now_ns).is_some() {
+            return Err(RestVerifyError::RateLimited);
+        }
         claim
             .consume(now_ns)
             .map_err(|_| RestVerifyError::Unauthorized)?;
-        // The body may have been long in arriving.
         if !stores.families.is_live(&permit, now_ns) {
             return Err(RestVerifyError::Unauthorized);
         }
-        let session = stores.live_session(family, now_ns)?;
+        stores.families.note_proven_activity(&permit, now_ns);
+        session.touch_at(now_ns);
         Ok(VerifiedRestSession {
             session,
             admission: permit,

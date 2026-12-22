@@ -80,7 +80,7 @@ impl RestSessionVerifier for RestTestVerifier {
         }
         let claim = self
             .nonces
-            .claim(&permit, &head.nonce, &head.audience, now)
+            .claim(permit.snapshot(), &head.nonce, &head.audience, now)
             .map_err(|_| RestVerifyError::Unauthorized)?;
         self.admitted.notify_one();
         Ok(Box::new(RestTestPending {

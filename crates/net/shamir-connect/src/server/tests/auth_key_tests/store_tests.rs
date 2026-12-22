@@ -1,14 +1,15 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Barrier;
+use std::sync::{Arc, Barrier, Mutex};
 
 use zeroize::Zeroizing;
 
 use crate::common::admit::ACTIVE_WINDOW_NS;
 use crate::common::credential::{HolderSigner, HolderVerifier};
-use crate::common::handle::{Generation, SessionHandle};
+use crate::common::handle::{Generation, SessionHandle, SessionIdentity};
 use crate::common::time::ns;
 use crate::common::transcript::SessionBindingProfile;
 use crate::common::types::{BindingMode, TransportKind};
+use crate::server::family::cell::Detach;
 use crate::server::family::error::FamilyError;
 use crate::server::family::snapshot::{
     FamilyLimits, NewFamily, MAX_ADMISSIONS_PER_FAMILY, MAX_FAMILIES_PER_NODE,
@@ -368,4 +369,70 @@ fn a_refused_login_never_loses_an_evicted_family() {
             ),
         }
     }
+}
+
+/// Binds a connection to `handle` and records what it is told.
+fn watch(store: &SessionFamilyStore, handle: &SessionHandle) -> Arc<Mutex<Vec<Detach>>> {
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    assert!(store.bind_connection(handle, move |detach| sink.lock().unwrap().push(detach)));
+    told
+}
+
+/// Records the families the expiry hook is run for.
+fn watch_expiry(store: &SessionFamilyStore) -> Arc<Mutex<Vec<SessionIdentity>>> {
+    let expired = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&expired);
+    store.set_expiry_hook(move |identity| sink.lock().unwrap().push(*identity));
+    expired
+}
+
+#[test]
+fn the_connection_of_an_evicted_family_is_told() {
+    let store = SessionFamilyStore::with_limits(FamilyLimits {
+        max_per_user: 1,
+        ..FamilyLimits::default()
+    });
+    let expired = watch_expiry(&store);
+    let first = store.open_family(new_family(0x07), NOW).unwrap();
+    let told = watch(&store, &first.handle);
+
+    let second = store
+        .open_family(new_family(0x07), NOW + ACTIVE_WINDOW_NS)
+        .unwrap();
+
+    assert_eq!(second.evicted, vec![first.internal_identity]);
+    assert_eq!(*told.lock().unwrap(), vec![Detach::Ended]);
+    assert!(expired.lock().unwrap().is_empty(), "eviction is not expiry");
+}
+
+#[test]
+fn an_expired_family_is_ended_by_the_sweep() {
+    let store = SessionFamilyStore::new();
+    let expired = watch_expiry(&store);
+    let opened = store.open_family(new_family(0x01), NOW).unwrap();
+    let told = watch(&store, &opened.handle);
+
+    assert_eq!(store.gc_expired(NOW + SESSION_IDLE_TTL_NS + 1), 1);
+
+    assert_eq!(*told.lock().unwrap(), vec![Detach::Ended]);
+    assert_eq!(*expired.lock().unwrap(), vec![opened.internal_identity]);
+}
+
+#[test]
+fn an_expired_family_is_ended_by_a_login_at_the_cap() {
+    let store = SessionFamilyStore::with_limits(FamilyLimits {
+        max_per_user: 1,
+        ..FamilyLimits::default()
+    });
+    let expired = watch_expiry(&store);
+    let first = store.open_family(new_family(0x07), NOW).unwrap();
+    let told = watch(&store, &first.handle);
+
+    store
+        .open_family(new_family(0x07), NOW + SESSION_IDLE_TTL_NS + 1)
+        .unwrap();
+
+    assert_eq!(*told.lock().unwrap(), vec![Detach::Ended]);
+    assert_eq!(*expired.lock().unwrap(), vec![first.internal_identity]);
 }

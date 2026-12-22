@@ -524,6 +524,13 @@ impl ServerLauncher {
         let tx_registry_for_reaper = handler_concrete.tx_registry();
         let tx_registry_for_rollback = Arc::clone(&tx_registry_for_reaper); // for the rollback arms
         let cursor_registry_for_reaper = handler_concrete.cursor_registry();
+        super::session_expiry::drop_state_of_expired_sessions(
+            &family_store,
+            &session_store,
+            &rest_nonces,
+            &tx_registry_for_reaper,
+            &cursor_registry_for_reaper,
+        );
         let handler: Arc<dyn RequestHandler> = handler_concrete.clone();
 
         // 5b. Follower-replication supervisor (386-c). Constructed here where
@@ -883,6 +890,10 @@ impl ServerLauncher {
             shamir,
             data_dir: config.data_dir.clone(),
             conn_tasks: conn_tasks.clone(),
+            #[cfg(feature = "test-util")]
+            session_families: family_store.clone(),
+            #[cfg(feature = "test-util")]
+            session_rows: session_store.clone(),
             format_stamp,
             data_dir_lock: Some(
                 data_dir_lock

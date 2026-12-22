@@ -78,6 +78,6 @@ sequenceDiagram
 
 ## Recovery procedures
 
-- **Lost admin password:** `shamir-server --regen-bootstrap --confirm` (требует stop сервера + физический доступ)
+- **Lost admin password:** другой superuser или ключ входа; иначе офлайн `backup` → `restore` → `release-quarantine` (IMPLEMENTATION_GUIDE §5.6). Нового токена сервер не выпускает.
 - **Token leak via logs:** TTL 1h спасает; alert на bootstrap_used event если source unexpected
 - **Token file orphan:** server cleanup при startup (audit `bootstrap_token_file_orphan_cleaned`)

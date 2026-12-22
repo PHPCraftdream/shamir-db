@@ -339,6 +339,15 @@ async fn a_database_manager_cannot_run_function_operations_on_a_server() {
         ddl::rename_function("greeter", "renamed_fn"),
         ddl::alter_function("greeter", "never"),
         ddl::rename_validator("row_guard", "renamed_guard"),
+        ddl::bind_validator("row_guard", "items")
+            .db(DB)
+            .repo(REPO)
+            .ops([ddl::WriteOp::Insert])
+            .build(),
+        ddl::unbind_validator("row_guard", "items")
+            .db(DB)
+            .repo(REPO)
+            .build(),
     ] {
         let migration = body("functions", 1, [operation]);
         let plan = run_plan(&db, target, &migration)

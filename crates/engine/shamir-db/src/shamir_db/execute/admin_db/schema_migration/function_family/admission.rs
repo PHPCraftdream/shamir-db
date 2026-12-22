@@ -41,7 +41,7 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) fn family_batch_op(
 /// Operations a network server admits from a superuser only, inside a migration
 /// as outside it. A WASM check is one too: it compiles up to a whole module.
 /// Drops are absent because they need an HMAC tag, which a migration cannot
-/// carry; bind and unbind act on the fenced database's own tables.
+/// carry.
 fn needs_superuser(operation: &SchemaMigrationOp) -> bool {
     match operation {
         SchemaMigrationOp::CreateFunction(_)
@@ -49,11 +49,11 @@ fn needs_superuser(operation: &SchemaMigrationOp) -> bool {
         | SchemaMigrationOp::RenameFunction(_)
         | SchemaMigrationOp::AlterFunction(_)
         | SchemaMigrationOp::CreateValidator(_)
-        | SchemaMigrationOp::RenameValidator(_) => true,
+        | SchemaMigrationOp::RenameValidator(_)
+        | SchemaMigrationOp::BindValidator(_)
+        | SchemaMigrationOp::UnbindValidator(_) => true,
         SchemaMigrationOp::DropFunction(_)
         | SchemaMigrationOp::DropValidator(_)
-        | SchemaMigrationOp::BindValidator(_)
-        | SchemaMigrationOp::UnbindValidator(_)
         | SchemaMigrationOp::CreateTable(_)
         | SchemaMigrationOp::DropTable(_)
         | SchemaMigrationOp::RenameTable(_)

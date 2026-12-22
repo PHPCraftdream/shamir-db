@@ -25,6 +25,8 @@ mod listeners;
 mod load_metrics;
 #[path = "support/meta_port.rs"]
 mod meta_port;
+#[path = "support/boot/session_expiry.rs"]
+mod session_expiry;
 
 #[cfg(test)]
 mod tests;

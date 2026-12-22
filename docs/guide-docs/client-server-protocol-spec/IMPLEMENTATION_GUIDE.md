@@ -268,8 +268,7 @@ Server при старте **проверяет** и fails если:
 
 **Bootstrap on plain loopback не поддерживается в v1.** Bootstrap (§11 AUTH) требует `binding_mode == 0x01` (TLS exporter). Embedded deployment с plain TCP loopback должен:
 - (a) Поднять TLS listener временно для первого bootstrap, потом switch к plain, ИЛИ
-- (b) Использовать `--regen-bootstrap` flag через CLI с предзаготовленными credentials, ИЛИ
-- (c) Pre-provision admin user через CLI tool (не через wire protocol)
+- (b) При первом старте передать пароль администратора через `--bootstrap-password-stdin`: учётная запись создаётся локально, без обмена по сети
 
 Operational note: pure-plain embedded deployments — это explicit limitation v1. v1.1+ может добавить unix-socket-based bootstrap с file-permission-based authority.
 
@@ -303,7 +302,7 @@ Audit-line (одна запись на строку, no inner whitespace в prod
 
 **Auth lifecycle:** `auth_success` (sampled), `auth_failed` (rate-limited 1/мин per (subnet, user)), `auth_aborted` (sampled).
 
-**Bootstrap:** `bootstrap_used`, `bootstrap_regen`, `bootstrap_token_file_orphan_cleaned`.
+**Bootstrap:** `bootstrap_used`, `bootstrap_token_file_orphan_cleaned`.
 
 **Lockout:** `lockout_triggered`, `lockout_released`, `revoke_all_lockouts`.
 
@@ -496,13 +495,50 @@ Trade-off: атакующий получает clean slate (50 attempts зано
 
 ### 5.6. Lost admin password
 
-`shamir-server --regen-bootstrap --confirm` (требует stop сервера + физический доступ + флаг + stdin confirmation phrase):
+Команды выпуска нового bootstrap-токена нет. Перезапуск с
+`--bootstrap-password-stdin` тоже ничего не меняет: пока в каталоге есть хоть
+один superuser, bootstrap не создаёт и не переписывает учётные записи.
 
-1. Generate новый `bootstrap_token`, `superuser_ever_existed` остаётся `true`
-2. Output token per `bootstrap_token_output` config
-3. Audit event `bootstrap_regen`
-4. Restart → operator делает re-bootstrap для нового admin
-5. Operator manually удаляет старого locked-out admin (если есть)
+**Пока на сервере можно войти superuser'ом** (другая учётная запись или ключ
+входа самой этой учётной записи), остановка не нужна:
+
+- superuser создаёт новую учётную запись (`create_scram_user`) и выдаёт ей права
+  (`SetSuperuser`);
+- другой superuser может зарегистрировать ключ входа для учётной записи с
+  забытым паролем (вход не старше 5 минут, подпись новым ключом —
+  SESSION_RESUMPTION.md §3.1). Владелец снова входит по ключу, но забытый пароль
+  так не заменить: `changePassword` требует старый.
+
+**Иначе — офлайн, с доступом к `data_dir`.** Новый пароль задаёт
+`release-quarantine`, а работает он только с учётной записью в карантине,
+который ставит восстановление из копии:
+
+```
+# сервер остановлен
+shamir-server --config <config> backup --to <dir>
+shamir-server --config <config> restore --from <dir>/<YYYYMMDD_HHMMSS>
+shamir-server --config <config> release-quarantine --user <name>
+```
+
+`release-quarantine` спрашивает новый пароль (скрытый ввод на терминале, иначе
+строка stdin), сохраняет права учётной записи и пишет событие в audit. Копия
+снята с остановленного сервера прямо перед восстановлением, поэтому данные не
+теряются; прежний `data_dir` остаётся рядом как `.pre_restore_backup_<timestamp>`.
+
+Цена этого пути:
+
+- в карантин попадают **все** учётные записи, не только потерянная: каждой нужен
+  свой `release-quarantine` с новым паролем, включая учётные записи репликации
+  (пароль в конфигурации follower'а надо заменить);
+- все ключи входа отзываются, их регистрируют заново;
+- все сессии заканчиваются.
+
+**Восстановить нельзя:** сам забытый пароль (сервер хранит только verifier),
+прежние ключи входа после этой процедуры и доступ вовсе, если нет ни другого
+superuser'а, ни ключа, ни доступа к `data_dir`.
+
+То же относится к bootstrap-токену, потерянному или просроченному (24 часа) до
+первого входа: нового токена сервер не выпустит.
 
 ### 5.7. Backup restore
 

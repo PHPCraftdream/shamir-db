@@ -1,6 +1,7 @@
 //! Tests for the REST session verifier over real stores: the family's session
 //! row, rate and in-flight limits, and the one-use nonce.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use shamir_connect::common::credential::HolderSigner;
@@ -293,9 +294,99 @@ fn the_rate_limit_is_the_one_of_the_family_session() {
     // Stream requests of this family drain the bucket.
     while row.check_post_auth_rate_limit(NOW).is_none() {}
     assert_eq!(
-        fixture.verifier.admit(request, NOW).err(),
-        Some(RestVerifyError::RateLimited)
+        refused(verify(&fixture, request.clone(), BODY)),
+        RestVerifyError::RateLimited
     );
+    // The refusal kept the nonce: it serves once the budget has refilled.
+    let later = NOW + 1_000_000_000;
+    fixture
+        .verifier
+        .admit(request, later)
+        .expect("admitted")
+        .verify(BODY, later)
+        .expect("verify");
+}
+
+/// Requests the holder never signed: a made-up nonce, then an outstanding one
+/// with a proof that does not fit the body.
+fn send_unproven(fixture: &Fixture, at: u64) {
+    let outstanding = head(fixture);
+    let mut made_up = outstanding.clone();
+    made_up.nonce = RestNonce::from_bytes([0x17; 32]);
+    assert_eq!(
+        fixture.verifier.admit(made_up, at).err(),
+        Some(RestVerifyError::Unauthorized)
+    );
+    let pending = fixture.verifier.admit(outstanding, at).expect("admitted");
+    assert_eq!(
+        refused(pending.verify([0xcd; 32], at)),
+        RestVerifyError::Unauthorized
+    );
+}
+
+/// The requests the session row still allows at `at`.
+fn budget_left(fixture: &Fixture, at: u64) -> usize {
+    let row = fixture
+        .sessions
+        .peek(fixture.identity.as_bytes())
+        .expect("row");
+    std::iter::from_fn(|| row.check_post_auth_rate_limit(at).is_none().then_some(())).count()
+}
+
+fn row_activity(fixture: &Fixture) -> u64 {
+    fixture
+        .sessions
+        .peek(fixture.identity.as_bytes())
+        .expect("row")
+        .last_activity_ns
+        .load(Ordering::Relaxed)
+}
+
+#[test]
+fn an_unproven_request_spends_nothing_of_the_request_budget() {
+    let untouched = budget_left(&build(), NOW);
+    let fixture = build();
+    for _ in 0..3 {
+        send_unproven(&fixture, NOW);
+    }
+    assert_eq!(budget_left(&fixture, NOW), untouched);
+}
+
+#[test]
+fn an_unproven_request_is_not_activity() {
+    const IDLE: u64 = 10_000;
+    let fixture = build_with(FamilyLimits {
+        idle_ttl_ns: IDLE,
+        ..FamilyLimits::default()
+    });
+    let row_before = row_activity(&fixture);
+    send_unproven(&fixture, NOW + IDLE);
+    assert_eq!(row_activity(&fixture), row_before);
+    assert!(fixture
+        .families
+        .admit(&fixture.stream_handle, NOW + IDLE + 1)
+        .is_err());
+}
+
+#[test]
+fn a_proven_request_is_activity() {
+    const IDLE: u64 = 10_000;
+    let fixture = build_with(FamilyLimits {
+        idle_ttl_ns: IDLE,
+        ..FamilyLimits::default()
+    });
+    let request = head(&fixture);
+    fixture
+        .verifier
+        .admit(request, NOW + IDLE)
+        .expect("admitted")
+        .verify(BODY, NOW + IDLE)
+        .expect("verify");
+    assert_eq!(row_activity(&fixture), NOW + IDLE);
+    assert!(fixture
+        .families
+        .admit(&fixture.stream_handle, NOW + IDLE + 1)
+        .is_ok());
 }
 
 #[test]
