@@ -28,7 +28,7 @@ use shamir_server_security::auth_keys::{
 
 use super::super::admin::AdminGlue;
 use super::auth_key_challenges::{AuthKeyEnrollmentChallenges, ChallengeError, IssueEnrollment};
-use super::key_admin_dispatch::end_sessions_of;
+use super::identity_admin::end_sessions_of;
 
 /// Per-operation context assembled by the dispatch bridge.
 pub(crate) struct KeyAdminContext<'a> {

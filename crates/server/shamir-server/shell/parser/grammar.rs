@@ -185,6 +185,23 @@ pub(super) enum Command {
         #[command(subcommand)]
         action: PasswordCli,
     },
+    /// End this session on the server; `--others` ends every other session
+    /// of the account too.
+    Logout {
+        #[arg(long)]
+        others: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// End the sessions of USER (superuser); `--session` ends only the one
+    /// `activity sessions` shows with that handle.
+    Kick {
+        user: String,
+        #[arg(long, value_name = "HANDLE")]
+        session: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Operator activity view and cooperative cancellation (activity §4.5).
     Activity {
         #[command(subcommand)]
@@ -530,6 +547,8 @@ pub(super) fn command_id(command: &Command) -> &'static str {
             KeyCli::Enroll { .. } => "key enroll",
             KeyCli::Revoke { .. } => "key revoke",
         },
+        Command::Logout { .. } => "logout",
+        Command::Kick { .. } => "kick",
         Command::Activity { action } => match action {
             ActivityCli::Sessions { .. } => "activity sessions",
             ActivityCli::Requests { .. } => "activity requests",

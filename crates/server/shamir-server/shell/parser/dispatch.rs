@@ -19,7 +19,7 @@ use super::session::{
 use super::state_args::{DataCommand, ReplicationCommand, VersionCommand};
 use crate::shell::commands::{
     AccessCommand, ActivityCommand, Catalogue, JobsCommand, KeyCommand, MaintenanceCommand,
-    PasswordChange, StateCommand,
+    PasswordChange, SessionCommand, StateCommand,
 };
 use crate::shell::connect;
 use crate::shell::connect::{Profile, SessionClient};
@@ -300,6 +300,22 @@ pub(super) fn dispatch(
             let action = PasswordChange { active_keys, yes };
             return password_outcome(shell, mode, session, runtime, ctx, action);
         }
+        Command::Logout { others, yes } => {
+            let action = SessionCommand::Logout { others, yes };
+            return session_outcome(shell, mode, session, runtime, ctx, action);
+        }
+        Command::Kick {
+            user,
+            session: handle,
+            yes,
+        } => {
+            let action = SessionCommand::Kick {
+                user,
+                session: handle,
+                yes,
+            };
+            return session_outcome(shell, mode, session, runtime, ctx, action);
+        }
         Command::Activity { action } => {
             return activity_outcome(
                 shell,
@@ -501,6 +517,43 @@ fn password_outcome(
             runtime.block_on(guarded(action.execute(client, old_password, new_password)))
         });
     (id, Some(PasswordChange::OP), outcome)
+}
+
+/// `logout` and `kick`, validated and confirmed before any dial. After a
+/// logout the session has no client, so later commands refuse until `connect`.
+fn session_outcome(
+    shell: &ShellArgs,
+    mode: Mode,
+    session: &mut Option<Session>,
+    runtime: &tokio::runtime::Runtime,
+    ctx: &mut Ctx<'_>,
+    action: SessionCommand,
+) -> Outcome {
+    let id = action.id();
+    if let Err(err) = action.validate() {
+        return (id, None, Err(err));
+    }
+    if let Err(err) = ctx.confirm(mode, action.yes(), CONFIRM_PROMPT) {
+        return (id, None, Err(err));
+    }
+    if let Err(err) = with_session(shell, mode, session, runtime, false, ctx) {
+        return (id, Some(action.op()), Err(err));
+    }
+    let Some(state) = session.as_mut() else {
+        return (id, Some(action.op()), Err(ShellError::Connection));
+    };
+    let Some((profile, client)) = state.live.take() else {
+        return (id, Some(action.op()), Err(ShellError::Connection));
+    };
+    let outcome = runtime.block_on(guarded(async {
+        let (client, outcome) = action.execute(client).await;
+        Ok((client, outcome))
+    }));
+    let outcome = outcome.and_then(|(client, outcome)| {
+        state.live = client.map(|client| (profile, client));
+        outcome
+    });
+    (id, Some(action.op()), outcome)
 }
 
 /// State and narrow-data commands (design §§4.2, §4.4), delegated to the

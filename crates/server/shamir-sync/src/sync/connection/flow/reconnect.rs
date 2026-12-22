@@ -32,7 +32,7 @@ use crate::connection::handshake::{checked_query_version, HandshakeError};
 use crate::connection::ConnectionContext;
 use crate::framer::Framer;
 
-use super::request::{audit_login, check_family_admission, ConnectionSession};
+use super::request::{audit_login, check_family_admission, row_has_live_family, ConnectionSession};
 
 /// Absolute wall-clock budget for the challenge → proof → grant exchange
 /// (the reconnect challenge TTL is 15 s, so the whole flow fits inside one
@@ -202,6 +202,9 @@ async fn exchange<F: Framer>(
                     .revoke_family(&outcome.internal_identity);
                 return Err(HandshakeError::Admission);
             }
+        }
+        if !row_has_live_family(ctx, &outcome.handle, &outcome.internal_identity) {
+            return Err(HandshakeError::BadProof { backoff_ms: 0 });
         }
 
         let actor = if state.superuser {

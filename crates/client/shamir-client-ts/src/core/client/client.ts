@@ -27,14 +27,12 @@ import type {
   FetchNextRequest,
   CancelCursorRequest,
 } from '../types/read/cursor.js';
-import { ShamirTimeoutError, ShamirDbError, PasswordChangedError } from '../support/errors.js';
+import { ShamirTimeoutError, ShamirDbError, PasswordChangedError, LoggedOutError } from '../support/errors.js';
 import { CursorIterator } from './cursor-iterator.js';
 import type { QueryBuildable } from './cursor-iterator.js';
 import { WsFramer } from '../protocol/framing.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../protocol/scram.js';
 import { signCanonical } from '../protocol/hmac.js';
-import { type SubscriptionPush } from '../support/wire-dict/adapters/impl/c4k/subscription/push.js';
-import { type PushEnvelope } from '../types/stream/subscribe.js';
 import {
   openScramSession,
   openLocalSession,
@@ -66,7 +64,7 @@ import { NumericSession, type AbsentNames } from '../support/dictionary/numeric/
 import { lowerForWire } from '../support/dictionary/numeric/executor.js';
 import { deriveGrantExpectations, decodeDbReply } from '../support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import type { GrantExpectation } from '../support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
-import { SubscriptionRouter } from './subscription-router.js';
+import { SubscriptionRouter, toPushEnvelope } from './subscription-router.js';
 import { DictionaryCache } from '../support/dictionary/dictionary-cache.js';
 import { wireDictionaryTransport } from '../support/dictionary/dictionary-execute.js';
 import { getDdlOpStatus } from './client-internals.js';
@@ -76,6 +74,9 @@ import {
   setReplicator,
   changePassword,
   resolvePrincipal,
+  logoutSession,
+  kickSessions,
+  type LogoutOptions,
   type TxOpened,
   type ScramUserCreated,
   type SuperuserSet,
@@ -101,7 +102,7 @@ import type {
   ActiveKeysChoice,
 } from '../builders/admin/auth-key/model.js';
 
-export type { TxOpened, ScramUserCreated, SuperuserSet, ReplicatorSet } from './client-internals.js';
+export type { TxOpened, ScramUserCreated, SuperuserSet, ReplicatorSet, LogoutOptions } from './client-internals.js';
 
 /** Pending request slot awaiting a server response. */
 interface PendingRequest {
@@ -115,17 +116,6 @@ interface PendingRequest {
    * (`requestTimeoutMs === 0`).
    */
   timer?: ReturnType<typeof setTimeout>;
-}
-
-/** Map the typed numeric push root onto the public named envelope shape. */
-function toPushEnvelope(push: SubscriptionPush): PushEnvelope {
-  return {
-    push: push.kind,
-    sub: push.sub,
-    seq: push.seq,
-    ...(push.data !== undefined ? { data: push.data } : {}),
-    ...(push.gapAt !== undefined ? { gap_at: push.gapAt } : {}),
-  };
 }
 
 export class ShamirClient {
@@ -976,7 +966,30 @@ export class ShamirClient {
     return this.subscriptionRouter;
   }
 
-  /** Close the WS (normal closure). Idempotent. */
+  /**
+   * End this session on the server, then erase its handle, holder key and
+   * identity and close. With `otherSessions` every other session of this
+   * user ends too. Resolves to the number of sessions ended; the secrets are
+   * erased even when the request fails. Enrolled login keys are untouched.
+   */
+  async logout(options: LogoutOptions = {}): Promise<number> {
+    try {
+      return await logoutSession(options, (req) => this.sendDbRequest(req));
+    } finally {
+      this._terminalError ??= new LoggedOutError();
+      for (const secret of [this._internalIdentity, this._generationNonce, this._connectionNonce]) secret.fill(0);
+      this._handle.destroy();
+      this._holder.destroy?.();
+      void this.framer.close().catch(() => undefined);
+    }
+  }
+
+  /** Superuser: end the sessions of `user`, or the one with `session` as `session_handle`. */
+  async kickSessions(user: string, session?: number | bigint): Promise<number> {
+    return kickSessions(user, session, (req) => this.sendDbRequest(req), (canonical) => this.hmacTagHex(canonical));
+  }
+
+  /** Close the WS (normal closure). Idempotent. The session stays reconnectable; see {@link logout}. */
   async close(): Promise<void> {
     await this.framer.close();
   }

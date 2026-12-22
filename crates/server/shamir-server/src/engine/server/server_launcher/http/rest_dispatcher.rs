@@ -54,7 +54,9 @@ fn unsupported_operation(request: &DbRequest) -> Option<RestUnsupportedOperation
         | DbRequest::SetSuperuser { .. }
         | DbRequest::SetReplicator { .. }
         | DbRequest::ChangePasswordChallenge { .. }
-        | DbRequest::ChangePasswordVerify(_) => {
+        | DbRequest::ChangePasswordVerify(_)
+        | DbRequest::Logout { .. }
+        | DbRequest::KickSessions { .. } => {
             Some(RestUnsupportedOperation::CredentialAdministration)
         }
         DbRequest::Execute { batch, .. } => {

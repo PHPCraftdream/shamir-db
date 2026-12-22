@@ -314,11 +314,12 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
         .try_into()
         .expect("32-byte session id");
     let key = derive_session_hmac_key(&session);
-    assert_eq!(fixture.vectors.len(), 31);
+    assert_eq!(fixture.vectors.len(), 32);
+    let live_tags: BTreeSet<u16> = (1u16..=31).chain([0x24]).collect();
     let mut seen = BTreeSet::new();
     for v in &fixture.vectors {
         let tag: u16 = u16::from_str_radix(&v.op_tag, 16).expect("op tag hex");
-        assert!((1..=31).contains(&tag), "unexpected tag {}", v.op_tag);
+        assert!(live_tags.contains(&tag), "unexpected tag {}", v.op_tag);
         assert!(seen.insert(tag), "duplicate op tag {}", v.op_tag);
         let db = opt_string(&v.fields, "db").unwrap_or_default();
         let canonical = match v.op.as_str() {
@@ -336,6 +337,13 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
             })
             .map_err(|error| format!("canonical encoding failed: {error:?}"))
             .expect("set_replicator canonical encoding"),
+            "kick_sessions" => canonical_db_request(&DbRequest::KickSessions {
+                user: string(&v.fields, "user"),
+                session: opt_u64(&v.fields, "session"),
+                hmac: None,
+            })
+            .map_err(|error| format!("canonical encoding failed: {error:?}"))
+            .expect("kick_sessions canonical encoding"),
             "create_scram_user" => canonical_db_request(&DbRequest::CreateScramUser {
                 name: string(&v.fields, "name"),
                 password: crate::auth::SecretString::from("excluded".to_owned()),
@@ -389,7 +397,7 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
             v.op_tag
         );
     }
-    assert_eq!(seen, (1u16..=31).collect());
+    assert_eq!(seen, live_tags);
 }
 
 /// The fixture's `retired_vectors` array holds exactly the four retired token

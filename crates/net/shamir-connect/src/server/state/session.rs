@@ -14,7 +14,7 @@ use crate::server::state::admission::Sid;
 use crate::server::user_record::UserRecord;
 use arc_swap::{ArcSwap, ArcSwapOption};
 use std::hash::BuildHasher;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 #[path = "../infra/session_store.rs"]
@@ -200,6 +200,8 @@ pub struct Session {
     /// by `admit` under the occupied `by_sid` guard BEFORE publication, so
     /// old-generation requests keep counting; RAII: `SessionRequestSlot`.
     pub(super) in_flight_requests: Arc<AtomicUsize>,
+    /// Set by logout or kick, see [`Session::mark_ended`].
+    ended: AtomicBool,
 }
 
 /// Fixed-point token-bucket state — mirrors `rate_limit.rs`'s `BucketState`
@@ -277,6 +279,7 @@ impl Session {
             },
             session_handle: AtomicU64::new(UNSTAMPED_HANDLE),
             in_flight_requests: Arc::new(AtomicUsize::new(0)),
+            ended: AtomicBool::new(false),
         }
     }
 
@@ -292,6 +295,18 @@ impl Session {
     /// The token's verifier when this session was opened by a bootstrap token.
     pub fn bootstrap_verifier(&self) -> Option<&UserRecord> {
         self.bootstrap_verifier.as_deref()
+    }
+
+    /// A logout or kick ended this session. A request that opens per-session
+    /// state checks [`Session::is_ended`] after registering it; the ender
+    /// marks first and collects that state afterwards.
+    pub fn mark_ended(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether [`Session::mark_ended`] ran.
+    pub fn is_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 
     /// Derive the per-session HMAC key from `session_id`. Delegates to

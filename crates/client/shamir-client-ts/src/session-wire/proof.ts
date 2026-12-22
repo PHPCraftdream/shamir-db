@@ -135,6 +135,11 @@ export class SessionHandle {
     return new SessionHandle(decoded);
   }
 
+  /** Zero the handle bytes (logout). */
+  destroy(): void {
+    this.#bytes.fill(0);
+  }
+
   /** A fresh copy of the raw handle bytes. */
   bytes(): Uint8Array {
     return new Uint8Array(this.#bytes);

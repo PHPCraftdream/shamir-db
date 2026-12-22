@@ -39,7 +39,8 @@ use crate::framer::Framer;
 use crate::user_directory::UserDirectoryState;
 
 use super::request::{
-    audit_evicted, audit_login, binding_profile, drop_evicted, ConnectionSession,
+    audit_evicted, audit_login, binding_profile, drop_evicted, row_has_live_family,
+    ConnectionSession,
 };
 
 /// Absolute wall-clock budget for the post-hello challenge → proof → grant
@@ -280,6 +281,9 @@ async fn exchange<F: Framer>(
                     .revoke_family(&opened.internal_identity);
                 return Err(HandshakeError::Admission);
             }
+        }
+        if !row_has_live_family(ctx, &opened.handle, &opened.internal_identity) {
+            return Err(HandshakeError::Admission);
         }
 
         let actor = if state.superuser {

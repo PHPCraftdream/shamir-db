@@ -19,6 +19,7 @@
 //      session reconnect, validated in JS before native.
 //   5. **changePassword**, and the typed `UnknownServerError` /
 //      `PasswordChangedError`.
+//   6. **logout / kickSessions** — resolve to the number of sessions ended.
 //
 // **Why a JS-side wrapper (task #519):** napi-rs 3.x async `#[napi]` fns
 // hard-pin the error type to `napi::Error<Status>`, so a structured error
@@ -314,6 +315,13 @@ function throwFault(buf) {
       throw new ShamirDbError(code, renderFault(decoded[14]));
     }
   }
+}
+
+// The count out of a `DbResponse::SessionsEnded` reply `{32: {0: count}}`.
+function sessionsEnded(buf) {
+  const count = decodeOrThrow(buf)?.[32]?.[0];
+  if (typeof count !== 'number') throw new Error('unexpected reply to a session request');
+  return count;
 }
 
 // Numeric `DbResponse::Error` marker: one-entry fixmap {14: fault} —
@@ -628,6 +636,34 @@ class ShamirClient extends native.ShamirClient {
     validateChangePassword(oldPassword, newPassword, activeKeys);
     const resp = await typed(super.changePassword(oldPassword, newPassword, activeKeys));
     throwIfError(resp);
+  }
+
+  /**
+   * End this session on the server and forget it; the client is closed
+   * afterwards, whether or not the server confirmed. With `otherSessions`
+   * every other session of the account ends too. Resolves to the number of
+   * sessions ended.
+   */
+  async logout({ otherSessions = false } = {}) {
+    if (typeof otherSessions !== 'boolean') throw new TypeError('otherSessions must be a boolean');
+    return sessionsEnded(await typed(super.logout(otherSessions)));
+  }
+
+  /**
+   * End the sessions of `user` (superuser only): all of them, or with
+   * `session` the one `ListActivity` shows with that `session_handle`.
+   * Resolves to the number of sessions ended.
+   */
+  async kickSessions(user, session) {
+    if (typeof user !== 'string') throw new TypeError('user must be a string');
+    if (session != null && typeof session !== 'bigint' && !Number.isSafeInteger(session)) {
+      throw new TypeError('session must be a bigint or a safe integer');
+    }
+    const handle = session == null ? undefined : BigInt(session);
+    if (handle !== undefined && (handle < 0n || handle > MAX_U64)) {
+      throw new RangeError('session must be an unsigned 64-bit integer');
+    }
+    return sessionsEnded(await typed(super.kickSessions(user, handle)));
   }
 
   /**

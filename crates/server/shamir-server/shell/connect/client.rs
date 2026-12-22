@@ -33,6 +33,24 @@ impl SessionClient {
         Ok(())
     }
 
+    /// End this session on the server (with `others` every other session of
+    /// the account too); the client is gone afterwards. cancel-safe: NO.
+    pub(in crate::shell) async fn logout(self, others: bool) -> Result<u32, ShellError> {
+        self.client.logout(others).await.map_err(request_error)
+    }
+
+    /// End the sessions of `user`, or one by its handle. cancel-safe: NO.
+    pub(in crate::shell) async fn kick_sessions(
+        &self,
+        user: &str,
+        session: Option<u64>,
+    ) -> Result<u32, ShellError> {
+        self.client
+            .kick_sessions(user, session)
+            .await
+            .map_err(request_error)
+    }
+
     /// cancel-safe: NO — a cancelled Ping may remain in flight; do not retry.
     pub(in crate::shell) async fn ping(&self) -> Result<(), ClientError> {
         self.client.ping().await

@@ -462,6 +462,11 @@ impl serde::Serialize for DbResponse {
                 map.serialize_entry(&ids::AUTH_KEY_REVOKED, &payload)?;
                 map.end()
             }
+            Self::SessionsEnded(value) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(&ids::SESSIONS_ENDED, value)?;
+                map.end()
+            }
         }
     }
 }
@@ -546,7 +551,8 @@ impl<'de> serde::Deserialize<'de> for DbResponse {
                     | ids::AUTH_KEYS_LISTED
                     | ids::AUTH_KEY_ENROLLMENT_CHALLENGE
                     | ids::AUTH_KEY_ADDED
-                    | ids::AUTH_KEY_REVOKED => Err(serde::de::Error::custom(
+                    | ids::AUTH_KEY_REVOKED
+                    | ids::SESSIONS_ENDED => Err(serde::de::Error::custom(
                         crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE,
                     )),
                     _ => Err(serde::de::Error::custom(
@@ -739,6 +745,7 @@ impl<'de> serde::Deserialize<'de> for DbResponse {
                     ids::AUTH_KEY_REVOKED => map
                         .next_value::<__WireCodecDbResponseAuthKeyRevokedPayload>()
                         .map(|payload| DbResponse::AuthKeyRevoked { kid: payload.kid }),
+                    ids::SESSIONS_ENDED => map.next_value().map(DbResponse::SessionsEnded),
                     _ => Err(serde::de::Error::custom(
                         crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
                     )),

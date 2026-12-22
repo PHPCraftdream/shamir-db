@@ -217,6 +217,7 @@ fn named_map(value: &DbResponse) -> Result<Value, String> {
                 (Value::from("kid"), field_value(kid)?),
             ]
         }
+        DbResponse::SessionsEnded(inner) => inlined_newtype("sessions_ended", inner)?,
     };
     Ok(Value::Map(entries))
 }
@@ -292,6 +293,9 @@ pub(super) fn deserialize_named<'de, D: serde::Deserializer<'de>>(
         "change_password_ok" => Ok(DbResponse::ChangePasswordOk),
         "repl" => rmp_serde::from_slice::<super::ReplResponse>(bytes)
             .map(DbResponse::Repl)
+            .map_err(|_| serde::de::Error::custom(NAMED_DECODE_FAILED)),
+        "sessions_ended" => rmp_serde::from_slice(bytes)
+            .map(DbResponse::SessionsEnded)
             .map_err(|_| serde::de::Error::custom(NAMED_DECODE_FAILED)),
         "error" => {
             #[derive(serde::Deserialize)]

@@ -18,6 +18,8 @@ pub(in crate::shell) mod maintenance;
 pub(in crate::shell) mod password;
 #[path = "rights/selector.rs"]
 pub(in crate::shell) mod selector;
+#[path = "rights/session.rs"]
+pub(in crate::shell) mod session;
 pub(in crate::shell) mod state;
 
 pub(in crate::shell) use access::AccessCommand;
@@ -27,4 +29,5 @@ pub(in crate::shell) use jobs::JobsCommand;
 pub(in crate::shell) use keys::KeyCommand;
 pub(in crate::shell) use maintenance::MaintenanceCommand;
 pub(in crate::shell) use password::PasswordChange;
+pub(in crate::shell) use session::SessionCommand;
 pub(in crate::shell) use state::StateCommand;

@@ -579,6 +579,14 @@ impl ShamirDbHandler {
             cursor,
             self.cursor_limits.max_cursors_per_session as u32,
         ) {
+            // A logout or kick ran while the cursor was opening.
+            Ok(_) if session.is_ended() => {
+                drop(
+                    self.cursor_registry
+                        .remove_all_for_session(&session.session_id),
+                );
+                crate::db_handler::db_error_response("access_denied", "the session ended")
+            }
             Ok(_) => {
                 // `response` is now confirmed final — safe to stash.
                 if let Some(bytes) = bytes {

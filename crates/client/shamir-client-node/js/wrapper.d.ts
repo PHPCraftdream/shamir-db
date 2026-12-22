@@ -284,8 +284,22 @@ export declare class ShamirClient {
    */
   setReplicator(user: string, on: boolean): Promise<void>;
   /**
-   * Closes the connection only; the server ends the session by its own rules
-   * (password change, key revocation, restart, idle and absolute limits).
+   * Ends this session on the server and forgets it; the client is closed
+   * afterwards, whether or not the server confirmed. With `otherSessions`
+   * every other session of the account ends too. Resolves to the number of
+   * sessions ended.
+   */
+  logout(options?: { otherSessions?: boolean }): Promise<number>;
+  /**
+   * Superuser only. Ends the sessions of `user`: all of them, or with
+   * `session` the one `ListActivity` shows with that `session_handle`.
+   * Resolves to the number of sessions ended.
+   */
+  kickSessions(user: string, session?: bigint | number): Promise<number>;
+  /**
+   * Closes the connection only: the session stays reconnectable until the
+   * server ends it by its own rules (idle and absolute limits, password
+   * change, key revocation, restart). `logout` ends it now.
    */
   close(): Promise<void>;
 }

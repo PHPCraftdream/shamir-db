@@ -21,8 +21,8 @@ pub use crate::auth::auth_key::{AuthKeyAlgorithm, AuthKeyView};
 mod tests;
 
 pub use db_message::{
-    error_code, DbRequest, DbResponse, OperatorStatus, StatusReplication, StatusRepository,
-    StatusRole, StatusStampOutcome, StatusWal, CURRENT_QUERY_LANG_VERSION,
+    error_code, DbRequest, DbResponse, OperatorStatus, SessionsEnded, StatusReplication,
+    StatusRepository, StatusRole, StatusStampOutcome, StatusWal, CURRENT_QUERY_LANG_VERSION,
 };
 pub use repl::{ReplRepoInfo, ReplRequest, ReplResponse};
 pub use replicated::repl;

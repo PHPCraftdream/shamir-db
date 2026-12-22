@@ -431,6 +431,12 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 7, wire: 'repositories', type: 'StatusRepository', option: false, vec: true, serde: [] }),
     ]),
   }),
+  'SessionsEnded': Object.freeze({
+    deny: false,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'count', type: 'u32', option: false, serde: [] }),
+    ]),
+  }),
   'ChangePasswordSecrets': Object.freeze({
     deny: false,
     fields: Object.freeze([

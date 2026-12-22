@@ -96,7 +96,7 @@ fn register_data_file_passes_the_whole_ratchet() {
 #[test]
 fn slot_manifest_freezes_every_root_slot_and_tombstone() {
     let slots = manifest::check(SLOTS, corpus()).expect("the slot-manifest gate");
-    assert_eq!(slots, 126, "the frozen slab must keep every slot");
+    assert_eq!(slots, 129, "the frozen slab must keep every slot");
     let parsed = manifest::parse_slot_manifest(SLOTS).expect("parse");
     manifest::validate_roots(&parsed).expect("closed root set");
     manifest::validate_closure(&parsed).expect("contiguous slab");
@@ -182,16 +182,19 @@ fn slot_manifest_freezes_every_root_slot_and_tombstone() {
             assert_eq!(slot.state, SlotState::Live, "{root} {id} must stay live");
         }
     }
-    // The new key-admin slots are Live with their exact role names.
+    // The key-admin and session-end slots are Live with their exact role names.
     for (root, id, name) in [
         ("DbRequest", 28, "ListAuthKeys"),
         ("DbRequest", 29, "BeginAuthKeyEnrollment"),
         ("DbRequest", 30, "AddAuthKey"),
         ("DbRequest", 31, "RevokeAuthKey"),
+        ("DbRequest", 32, "Logout"),
+        ("DbRequest", 33, "KickSessions"),
         ("DbResponse", 28, "AuthKeysListed"),
         ("DbResponse", 29, "AuthKeyEnrollmentChallenge"),
         ("DbResponse", 30, "AuthKeyAdded"),
         ("DbResponse", 31, "AuthKeyRevoked"),
+        ("DbResponse", 32, "SessionsEnded"),
     ] {
         assert!(
             parsed.iter().any(|slot| slot.root == root
@@ -488,7 +491,7 @@ fn identity_rows_reject_an_unclassified_or_machine_local_shape() {
 }
 
 /// Explicit wire ids are CAPTURED from `wire_codec` attrs, never invented:
-/// `DbRequest` pins ids 0..=12 plus 17..=31 with 13..=16 reserved, while
+/// `DbRequest` pins ids 0..=12 plus 17..=22 and 28..=33 with 13..=16 reserved, while
 /// `DbResponse` variants carry NO ids (response ids come from the
 /// `db_response_ids` constants, not variant attributes).
 #[test]
@@ -519,6 +522,8 @@ fn scan_captures_explicit_ids_and_reserved_exactly() {
         ("BeginAuthKeyEnrollment", Some(29)),
         ("AddAuthKey", Some(30)),
         ("RevokeAuthKey", Some(31)),
+        ("Logout", Some(32)),
+        ("KickSessions", Some(33)),
     ];
     let got: Vec<(&str, Option<u64>)> = req
         .variants
@@ -527,7 +532,7 @@ fn scan_captures_explicit_ids_and_reserved_exactly() {
         .collect();
     assert_eq!(got.as_slice(), expected);
     let rsp = corpus().scan.get("DbResponse").expect("DbResponse scanned");
-    assert_eq!(rsp.variants.len(), 28);
+    assert_eq!(rsp.variants.len(), 29);
     assert!(
         rsp.variants.iter().all(|v| v.id.is_none()),
         "DbResponse variants must not carry ids"

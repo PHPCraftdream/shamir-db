@@ -32,6 +32,8 @@ class NativeClient {
   async createScramUser() { return response; }
   async repl() { return response; }
   async setReplicator() { return response; }
+  async logout(...args) { nativeCalls.push(['logout', args]); return response; }
+  async kickSessions(...args) { nativeCalls.push(['kickSessions', args]); return response; }
   async ping() { if (nativeFailure) throw new Error(nativeFailure); }
   async changePassword(...args) { nativeCalls.push(['changePassword', args]); return response; }
 }
@@ -252,4 +254,39 @@ test('unknown server and changed password are typed errors', async () => {
   } finally {
     nativeFailure = undefined;
   }
+});
+
+test('logout forwards the choice and resolves to the ended count', async () => {
+  const client = new wrapper.ShamirClient();
+  response = Buffer.from(encode({ 32: { 0: 3 } }));
+  for (const [options, expected] of [[undefined, false], [{ otherSessions: true }, true]]) {
+    nativeCalls = [];
+    assert.equal(await client.logout(options), 3);
+    assert.deepEqual(nativeCalls, [['logout', [expected]]]);
+  }
+  nativeCalls = [];
+  await assert.rejects(() => client.logout({ otherSessions: 'yes' }), TypeError);
+  assert.equal(nativeCalls.length, 0);
+});
+
+test('kickSessions sends the handle as a bigint and throws the server refusal', async () => {
+  const client = new wrapper.ShamirClient();
+  response = Buffer.from(encode({ 32: { 0: 1 } }));
+  nativeCalls = [];
+  assert.equal(await client.kickSessions('bob'), 1);
+  assert.equal(await client.kickSessions('bob', 7), 1);
+  assert.equal(await client.kickSessions('bob', (1n << 64n) - 1n), 1);
+  assert.deepEqual(nativeCalls, [
+    ['kickSessions', ['bob', undefined]],
+    ['kickSessions', ['bob', 7n]],
+    ['kickSessions', ['bob', (1n << 64n) - 1n]],
+  ]);
+  nativeCalls = [];
+  for (const bad of [-1, 1n << 64n, 1.5, '7']) {
+    await assert.rejects(() => client.kickSessions('bob', bad));
+  }
+  assert.equal(nativeCalls.length, 0);
+  response = errorBuf(79);
+  await assert.rejects(() => client.kickSessions('bob'), error =>
+    error instanceof wrapper.ShamirDbError && error.code === 'permission_denied');
 });

@@ -77,6 +77,17 @@ assert!(matches!(
 
 `reconnect`, `reconnect_ws`, `reconnect_plain`, `reconnect_local` и `reconnect_ws_browser` продолжают сессию на новом соединении без пароля. Новый клиент помнит имя учётной записи: `change_password` и регистрация ключа (`begin_auth_key_enrollment` → `auth_key_enrollment_transcript(None, …)` → `add_auth_key`) работают на нём без `for_user`; привязка канала берётся от нового соединения.
 
+## Завершение сессии
+
+```rust
+let ended = client.logout(false).await?;          // своя сессия; `client` поглощён
+let ended = other.logout(true).await?;            // своя и все остальные сессии пользователя
+let ended = admin.kick_sessions("bob", None).await?;           // все сессии bob, только superuser
+let ended = admin.kick_sessions("bob", Some(handle)).await?;   // одна: session_handle из list_activity
+```
+
+`logout` забывает секреты сессии и закрывает соединение даже тогда, когда сервер выход не подтвердил (тогда это `Err`). `close` закрывает только соединение: сессию можно продолжить переподключением, пока она не кончилась по своим правилам.
+
 ## Запись и чтение по именам: подключение и схема
 
 По проводу ходят номера полей (field id) из словаря репозитория, а не имена. Приложению знать это не нужно. Зависимости примеров: `shamir-client`, `tokio`; `serde` — для разбора строк в структуры, `futures` — для курсоров, `shamir-types` — для макроса `mpack!`.

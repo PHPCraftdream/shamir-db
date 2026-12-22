@@ -72,6 +72,7 @@ const vectorCanonical = (v: (typeof vectorFixture.vectors)[number]): Uint8Array 
     case 'drop_subscription': return canonicalBatchOp('', { drop_subscription: str(f, 'name') } as never);
     case 'set_superuser': return canonicalDbRequest({ op: 'set_superuser', user: str(f, 'user'), on: flag(f, 'on') });
     case 'set_replicator': return canonicalDbRequest({ op: 'set_replicator', user: str(f, 'user'), on: flag(f, 'on') });
+    case 'kick_sessions': return canonicalDbRequest({ op: 'kick_sessions', user: str(f, 'user'), session: optU64(f, 'session') });
     case 'create_scram_user': return canonicalDbRequest({ op: 'create_scram_user', name: str(f, 'name'), roles: list(f, 'roles') });
                 default: throw new Error(`unknown vector op: ${v.op}`);
   }
@@ -82,15 +83,15 @@ describe('canonical v2 encoder', () => {
     // The token-admin ops (tags 32-35) were removed from the client with the
     // token-admin surface; their fixture vectors no longer apply to this encoder.
     const vectors = vectorFixture.vectors.filter(v => !['create_api_token', 'list_api_tokens', 'revoke_api_token', 'revoke_user_tokens'].includes(v.op));
-    expect(vectors).toHaveLength(31);
+    expect(vectors).toHaveLength(32);
+    const liveTags = [...Array.from({ length: 31 }, (_, i) => i + 1), 0x24];
     const tags = new Set<number>();
     const sessionId = fromHex(vectorFixture.session_id_hex);
     const key = createHash('sha256').update('shamir-db hmac key v1\0').update(sessionId).digest();
     const prefix = fromHex('7368616d69722d646220686d61632063616e6f6e6963616c20763200');
     for (const vector of vectors) {
       const tag = Number.parseInt(vector.op_tag, 16);
-      expect(tag).toBeGreaterThanOrEqual(1);
-      expect(tag).toBeLessThanOrEqual(31);
+      expect(liveTags).toContain(tag);
       expect(tags.has(tag)).toBe(false);
       tags.add(tag);
       const canonical = fromHex(vector.canonical_hex);
@@ -105,7 +106,7 @@ describe('canonical v2 encoder', () => {
       expect(expectedTag).toBe(vector.tag_hex);
       expect(signCanonical(NodePlatform, sessionId, canonical)).toBe(vector.tag_hex);
     }
-    expect([...tags].sort((a, b) => a - b)).toEqual(Array.from({ length: 31 }, (_, i) => i + 1));
+    expect([...tags].sort((a, b) => a - b)).toEqual(liveTags);
   });
 
   it('pins the compiler resource under the chmod tag', () => {

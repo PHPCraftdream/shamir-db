@@ -5380,5 +5380,11 @@
   {"name":"dbresponse-activity-page-request-row","family":"root","type":"DbResponse","kind":"accept","hex":"810b8100810091810186000502a16103a361707004a47265616405040609","variant":"activity_page"},
   {"name":"dbresponse-batch-result-members","family":"root","type":"DbResponse","kind":"accept","hex":"8103810084000701810087019181168200c40581c401010101b53843326b437a734232664a79394d695a6f73316d53028400c00103020103090383000104c305c207910408918200a17401b53843326b437a734232664a79394d695a6f73316d5309b53843326b437a734232664a79394d695a6f73316d530a810181006402919100040c","variant":"batch"},
   {"name":"dbresponse-tx-batch-empty","family":"root","type":"DbResponse","kind":"accept","hex":"81108100840000018002900400","variant":"tx_batch"},
-  {"name":"dbresponse-repl-error","family":"root","type":"DbResponse","kind":"accept","hex":"81138102820001010a","variant":"repl"}
+  {"name":"dbresponse-repl-error","family":"root","type":"DbResponse","kind":"accept","hex":"81138102820001010a","variant":"repl"},
+  {"name":"dbrequest-logout-own","family":"root","type":"DbRequest","kind":"accept","variant":"logout","hex":"81208100c2"},
+  {"name":"dbrequest-logout-all","family":"root","type":"DbRequest","kind":"accept","variant":"logout","hex":"81208100c3"},
+  {"name":"dbrequest-kick-sessions-all","family":"root","type":"DbRequest","kind":"accept","variant":"kick_sessions","hex":"81218300a3626f6201c002c0"},
+  {"name":"dbrequest-kick-sessions-one","family":"root","type":"DbRequest","kind":"accept","variant":"kick_sessions","hex":"81218300a5616c696365010702a23030"},
+  {"name":"dbresponse-sessions-ended","family":"root","type":"DbResponse","kind":"accept","variant":"sessions_ended","hex":"8120810002"},
+  {"name":"dbrequest-reject-logout-nil-choice","family":"root","type":"DbRequest","kind":"reject","error":"decode","hex":"81208100c0"}
 ]

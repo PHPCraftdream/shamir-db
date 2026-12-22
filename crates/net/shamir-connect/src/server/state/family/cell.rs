@@ -90,10 +90,19 @@ impl UserFamilies {
     }
 }
 
+/// Why a family detaches the connection serving it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detach {
+    /// A reconnect moved the family elsewhere: stop at once.
+    Superseded,
+    /// Logout or kick: nothing new is read; admitted work may finish.
+    Ended,
+}
+
 /// The connection serving one generation of a family.
 pub(crate) struct ConnectionOwner {
     pub generation: u64,
-    pub on_superseded: Box<dyn Fn() + Send + Sync>,
+    pub on_detach: Box<dyn Fn(Detach) + Send + Sync>,
 }
 
 /// Lock-free state cell for one session family.
@@ -101,6 +110,7 @@ pub(crate) struct SessionFamilyCell {
     owner: ArcSwapOption<ConnectionOwner>,
     snapshot: ArcSwap<FamilyGenerationSnapshot>,
     revoked: AtomicBool,
+    ended: AtomicBool,
     active_admissions: Arc<AtomicUsize>,
     last_activity_ns: AtomicU64,
 }
@@ -111,6 +121,7 @@ impl SessionFamilyCell {
             owner: ArcSwapOption::const_empty(),
             snapshot: ArcSwap::from_pointee(snapshot),
             revoked: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             active_admissions: Arc::new(AtomicUsize::new(0)),
             last_activity_ns: AtomicU64::new(now_ns),
         }
@@ -132,7 +143,24 @@ impl SessionFamilyCell {
             _ => None,
         });
         if let Some(owner) = previous.as_ref().filter(|o| o.generation < generation) {
-            (owner.on_superseded)();
+            (owner.on_detach)(Detach::Superseded);
+        }
+    }
+
+    /// Mark the family logged out or kicked and detach its connection.
+    pub(crate) fn end(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+        self.detach_ended();
+    }
+
+    pub(crate) fn is_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+
+    /// Tell the owner, once, that the family has ended.
+    pub(crate) fn detach_ended(&self) {
+        if let Some(owner) = self.owner.swap(None) {
+            (owner.on_detach)(Detach::Ended);
         }
     }
 

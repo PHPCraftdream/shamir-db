@@ -1,12 +1,12 @@
 import { sha256 } from '@noble/hashes/sha256';
 import type { Platform } from '../support/platform.js';
-import type { ResourceRef, GroupRef, ChmodOp, ChownOp, ChgrpOp, CreateGroupOp, DropGroupOp, RenameGroupOp, AddGroupMemberOp, RemoveGroupMemberOp, CreateUserOp, DropUserOp, GrantRoleOp, RevokeRoleOp, SetSuperuserOp, SetReplicatorOp } from '../types/access/admin.js';
+import type { ResourceRef, GroupRef, ChmodOp, ChownOp, ChgrpOp, CreateGroupOp, DropGroupOp, RenameGroupOp, AddGroupMemberOp, RemoveGroupMemberOp, CreateUserOp, DropUserOp, GrantRoleOp, RevokeRoleOp, SetSuperuserOp, SetReplicatorOp, KickSessionsOp } from '../types/access/admin.js';
 import type { DropDbOp, DropRepoOp, DropTableOp, DropIndexOp, StartMigrationOp, CommitMigrationOp, RollbackMigrationOp, SetRetentionOp, PurgeHistoryOp, CreateFunctionOp, CreateValidatorOp, DropFunctionOp, DropValidatorOp } from '../types/schema/ddl.js';
 
 const utf8 = new TextEncoder();
 const KEY_DOMAIN = utf8.encode('shamir-db hmac key v1\0');
 const PREFIX = utf8.encode('shamir-db hmac canonical v2\0');
-const TAGS = { drop_db:1, drop_repo:2, drop_table:3, drop_index:4, drop_user:5, start_migration:6, commit_migration:7, rollback_migration:8, grant_role:9, revoke_role:10, chmod:11, chown:12, chgrp:13, create_user:14, set_retention:15, purge_history:16, create_group:17, drop_group:18, rename_group:19, add_group_member:20, remove_group_member:21, create_function:22, set_superuser:23, set_replicator:24, create_scram_user:25, drop_function:26, drop_validator:27, create_validator:28, drop_replication_profile:29, drop_publication:30, drop_subscription:31 } as const;
+const TAGS = { drop_db:1, drop_repo:2, drop_table:3, drop_index:4, drop_user:5, start_migration:6, commit_migration:7, rollback_migration:8, grant_role:9, revoke_role:10, chmod:11, chown:12, chgrp:13, create_user:14, set_retention:15, purge_history:16, create_group:17, drop_group:18, rename_group:19, add_group_member:20, remove_group_member:21, create_function:22, set_superuser:23, set_replicator:24, create_scram_user:25, drop_function:26, drop_validator:27, create_validator:28, drop_replication_profile:29, drop_publication:30, drop_subscription:31, kick_sessions:36 } as const;
 function concatBytes(chunks:Uint8Array[]):Uint8Array { const out=new Uint8Array(chunks.reduce((n,c)=>n+c.length,0));let i=0;for(const c of chunks){out.set(c,i);i+=c.length;}return out; }
 function hexEncode(bytes:Uint8Array):string { return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join(''); }
 export function deriveSessionHmacKey(platform:Platform,sessionId:Uint8Array):Uint8Array{return platform.sha256(concatBytes([KEY_DOMAIN,sessionId]));}
@@ -15,7 +15,7 @@ export function signCanonical(platform:Platform,sessionId:Uint8Array,canonical:U
 /** Canonical DTO shape: unsigned (no required tag) and `cascade` as a plain flag. */
 type CanonOf<T> = T extends unknown ? Omit<T, 'hmac' | 'cascade'> & { hmac?: string; cascade?: boolean } : never;
 type BatchCanonicalOp = CanonOf<DropDbOp|DropRepoOp|DropTableOp|DropIndexOp|DropUserOp|StartMigrationOp|CommitMigrationOp|RollbackMigrationOp|GrantRoleOp|RevokeRoleOp|ChmodOp|ChownOp|ChgrpOp|CreateUserOp|SetRetentionOp|PurgeHistoryOp|CreateGroupOp|DropGroupOp|RenameGroupOp|AddGroupMemberOp|RemoveGroupMemberOp|CreateFunctionOp|DropFunctionOp|DropValidatorOp|CreateValidatorOp|{drop_replication_profile:string;hmac?:string}|{drop_publication:string;hmac?:string}|{drop_subscription:string;hmac?:string}>;
-export type DbCanonicalOp={op:'create_scram_user';name:string;password?:string;roles?:string[];hmac?:string}|(Omit<SetSuperuserOp,'hmac'>&{hmac?:string})|(Omit<SetReplicatorOp,'hmac'>&{hmac?:string});
+export type DbCanonicalOp={op:'create_scram_user';name:string;password?:string;roles?:string[];hmac?:string}|(Omit<SetSuperuserOp,'hmac'>&{hmac?:string})|(Omit<SetReplicatorOp,'hmac'>&{hmac?:string})|(Omit<KickSessionsOp,'hmac'|'session'>&{session?:number|bigint|null;hmac?:string});
 class Encoder {
   private readonly chunks:Uint8Array[]=[PREFIX]; constructor(tag:number){this.raw(new Uint8Array([tag>>8,tag&255]));}
   private raw(bytes:Uint8Array){this.chunks.push(bytes);} u8(n:number){this.raw(new Uint8Array([n]));} u16(n:number){if(!Number.isInteger(n)||n<0||n>0xffff)throw new RangeError('u16 out of range');this.raw(new Uint8Array([n>>8,n&255]));}
@@ -68,6 +68,7 @@ export function canonicalDbRequest(op:DbCanonicalOp):Uint8Array {
  case'create_scram_user':{const e=new Encoder(TAGS.create_scram_user);e.str(op.name);e.list(op.roles??[]);return e.finish();}
  case'set_superuser':{const e=new Encoder(TAGS.set_superuser);e.str(op.user);e.bool(op.on);return e.finish();}
  case'set_replicator':{const e=new Encoder(TAGS.set_replicator);e.str(op.user);e.bool(op.on);return e.finish();}
+ case'kick_sessions':{const e=new Encoder(TAGS.kick_sessions);e.str(op.user);e.opt(op.session,v=>e.u64(v));return e.finish();}
  default:{const exhaustive:never=op;throw new TypeError(`unsupported canonical operation: ${String(exhaustive)}`);}
  }
 }

@@ -4,7 +4,7 @@
 pub(crate) mod auth_key_challenges;
 pub(crate) mod auth_keys;
 pub(crate) mod backup_handlers;
-pub(crate) mod key_admin_dispatch;
+pub(crate) mod identity_admin;
 pub(crate) mod visibility_handlers;
 
 #[cfg(test)]

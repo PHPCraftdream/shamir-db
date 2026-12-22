@@ -69,6 +69,7 @@ def fields(vector):
         "create_function": lambda: s("name") + b("replace") + string("invoker" if "security" not in f else f["security"]) + optional(f["visibility"], string) + strings(f["secret_grants"]) + strings(f["net_grants"]) + optional(f["source"], lambda x: hashlib.sha256(x.encode()).digest()) + optional(f["wasm"], lambda x: hashlib.sha256(x.encode()).digest()),
         "set_superuser": lambda: s("user") + b("on"), "set_replicator": lambda: s("user") + b("on"),
         "create_scram_user": lambda: s("name") + strings(f["roles"]),
+        "kick_sessions": lambda: s("user") + optional(f["session"], u64),
         "drop_function": lambda: s("name") + b("if_exists"), "drop_validator": lambda: s("name") + b("if_exists"),
         "create_validator": lambda: s("name") + b("replace") + optional(f["source"], lambda x: hashlib.sha256(x.encode()).digest()) + optional(f["wasm"], lambda x: hashlib.sha256(x.encode()).digest()),
         "drop_replication_profile": lambda: s("name"), "drop_publication": lambda: s("name"), "drop_subscription": lambda: s("name"),

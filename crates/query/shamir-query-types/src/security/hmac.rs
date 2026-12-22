@@ -37,6 +37,7 @@
 //! | DropReplicationProfile | 0x001D |
 //! | DropPublication | 0x001E |
 //! | DropSubscription | 0x001F |
+//! | KickSessions | 0x0024 |
 //!
 //! Wire-auth v2 tags `0x0020`–`0x0023` (the retired token-admin
 //! operations) are PERMANENTLY RESERVED and must never be reused for any
@@ -84,6 +85,7 @@ enum OpTag {
     DropReplicationProfile = 0x001D,
     DropPublication = 0x001E,
     DropSubscription = 0x001F,
+    KickSessions = 0x0024,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanonicalEncodingError {
@@ -720,6 +722,18 @@ pub fn canonical_db_request(r: &DbRequest) -> Result<Vec<u8>, CanonicalOpError> 
             e = Encoder::new(OpTag::SetReplicator);
             e.str(user)?;
             e.bool(*on)
+        }
+        DbRequest::KickSessions {
+            user,
+            session,
+            hmac: _,
+        } => {
+            e = Encoder::new(OpTag::KickSessions);
+            e.str(user)?;
+            e.opt(*session, |e, value| {
+                e.u64(value);
+                Ok(())
+            })?;
         }
         _ => return Err(CanonicalOpError::UnsupportedOperation),
     }

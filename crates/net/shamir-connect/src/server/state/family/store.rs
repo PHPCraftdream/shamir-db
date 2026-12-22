@@ -14,7 +14,7 @@ use crate::common::handle::{
     ConnectionNonce, Generation, GenerationNonce, HandleDigest, SessionHandle, SessionIdentity,
 };
 
-use super::cell::{AdmissionPermit, ConnectionOwner, SessionFamilyCell, UserFamilies};
+use super::cell::{AdmissionPermit, ConnectionOwner, Detach, SessionFamilyCell, UserFamilies};
 use super::error::FamilyError;
 use super::reconnect::{
     build_reconnect_challenge_transcript, build_reconnect_proof_transcript, ReconnectChallenge,
@@ -268,25 +268,29 @@ impl SessionFamilyStore {
         })
     }
 
-    /// Register the connection serving `handle`. `on_superseded` runs once a
-    /// reconnect has moved the family to another connection. `false` when
-    /// `handle` is no longer live.
+    /// Register the connection serving `handle`. `on_detach` runs once a
+    /// reconnect has moved the family to another connection, or a logout or
+    /// kick has ended it. `false` when `handle` is no longer live.
     pub fn bind_connection(
         &self,
         handle: &SessionHandle,
-        on_superseded: impl Fn() + Send + Sync + 'static,
+        on_detach: impl Fn(Detach) + Send + Sync + 'static,
     ) -> bool {
         let Ok((_, cell, bound)) = self.lookup_generation(handle) else {
             return false;
         };
         cell.set_owner(Arc::new(ConnectionOwner {
             generation: bound.generation.as_u64(),
-            on_superseded: Box::new(on_superseded),
+            on_detach: Box::new(on_detach),
         }));
         // A reconnect may have published between the lookup and the store.
         let live = cell.load_snapshot();
         if live.connection_nonce != bound.connection_nonce {
             cell.supersede_owners_before(live.generation.as_u64());
+        }
+        // So may a logout or a kick.
+        if cell.is_ended() {
+            cell.detach_ended();
         }
         true
     }
@@ -388,6 +392,26 @@ impl SessionFamilyStore {
         removed
     }
 
+    /// Revoke the family on logout or kick and tell its connection to stop.
+    /// The connection is told first, so a request that finds the family
+    /// revoked also finds that signal.
+    pub fn end_family(&self, identity: &SessionIdentity) -> bool {
+        if let Some(cell) = self
+            .families
+            .read_sync(identity, |_, cell| Arc::clone(cell))
+        {
+            cell.end();
+        }
+        self.revoke_family(identity)
+    }
+
+    /// Every family of `user_id`, connected or not.
+    pub fn family_ids_of_user(&self, user_id: &[u8; 16]) -> Vec<SessionIdentity> {
+        self.by_user
+            .read_sync(user_id, |_, slot| slot.ids.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     /// Revoke the family behind `handle`; returns `true` when removed.
     pub fn revoke_by_handle(&self, handle: &SessionHandle) -> bool {
         let digest = handle.digest();
@@ -399,12 +423,8 @@ impl SessionFamilyStore {
 
     /// Revoke every family owned by `user_id`; returns the removed count.
     pub fn revoke_by_user(&self, user_id: &[u8; 16]) -> usize {
-        let ids: Vec<SessionIdentity> = self
-            .by_user
-            .read_sync(user_id, |_, slot| slot.ids.iter().copied().collect())
-            .unwrap_or_default();
         let mut revoked = 0;
-        for identity in ids {
+        for identity in self.family_ids_of_user(user_id) {
             if self.revoke_family(&identity) {
                 revoked += 1;
             }

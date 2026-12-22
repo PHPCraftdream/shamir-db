@@ -173,8 +173,10 @@ internal identity (`sessionId()`), never the opaque handle.
 
 ### Ending a session
 
-`close()` only closes the connection; the session stays resumable. There is no
-logout or `kickSession` request. A session ends with a password change, a
+`logout()` ends the session on the server and erases its in-memory secrets;
+`kickSessions(user, session?)` ends another user's sessions (superuser).
+`close()` only closes the connection; the session stays resumable. A session
+also ends with a password change, a
 revoked authentication key, a change of the superuser or replicator flag, a
 server restart, 15 idle minutes, or 8 hours after the primary login.
 
