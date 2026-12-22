@@ -17,7 +17,7 @@ use crate::shell::parser::run::run_scripted;
 use crate::shell::terminal::secret::HiddenLineSession;
 use crate::shell::terminal::secret::Terminal;
 
-use super::harness::secure_fixture::run_secret_process;
+use super::harness::secure_fixture::{private_key_file, run_secret_process};
 use super::harness::{
     boot, connect_tls_owned, overwrite_profile, profile_text, unique_canary, ShellFixture,
     ShellRun, DB_NAME, PROFILE_NAME,
@@ -123,9 +123,7 @@ fn shell_password_change_both_key_choices() {
     // A leading newline: the edited profile may end without one.
     let profile = format!("{pinned}\nkid: {kid}\n");
     overwrite_profile(&fixture, &profile);
-    let key_file = fixture.profile_home.path().join("credential.hex");
-    std::fs::write(&key_file, KEY_HEX).expect("write key file");
-    let key_file = key_file.display().to_string();
+    let key_file = private_key_file(&fixture, KEY_HEX);
 
     let first = fixture.canary.as_str();
     let second = unique_canary();

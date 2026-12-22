@@ -789,7 +789,7 @@ impl UserDirectory for FjallUserDirectory {
         active_keys: ActiveKeys,
         now_ns: u64,
     ) -> Result<bool> {
-        self.commit_password_change(username, new, active_keys, now_ns)?;
+        self.commit_password_change(username, new, active_keys, false, now_ns)?;
         Ok(true)
     }
 }

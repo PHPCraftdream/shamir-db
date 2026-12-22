@@ -41,6 +41,14 @@ where
         HttpListenerOutcome::settled()
     })
 }
+
+/// One warning per accepted-but-limited origin pattern of a listener.
+fn warn_risky_origins(addr: SocketAddr, policy: &BrowserOriginPolicy) {
+    for (pattern, reason) in policy.warnings() {
+        tracing::warn!(%addr, pattern, reason, "browser_origin_allowlist entry");
+    }
+}
+
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
@@ -256,6 +264,7 @@ pub(super) async fn spawn_listeners(
                 ),
                 (ListenerKind::Ws, Some(ProfileKind::TlsNoExport)) => {
                     let policy = browser_origin_policy_from(&l.browser_origin_allowlist)?;
+                    warn_risky_origins(addr, &policy);
                     (
                         TransportKind::WebSocket,
                         BindingMode::TlsNoExport,
@@ -328,6 +337,7 @@ pub(super) async fn spawn_listeners(
                         BrowserOriginPolicy::try_allow(l.browser_origin_allowlist.iter().cloned())
                             .map_err(BootError::Bind)?,
                     );
+                    warn_risky_origins(addr, &policy);
                     listener_tasks.push(spawn_settled(accept_loop_ws_native(
                         listener,
                         acceptor,

@@ -871,6 +871,8 @@ export class ShamirClient {
    * user ends, this one included: the client closes, later requests reject
    * with {@link PasswordChangedError}; log in with the new password.
    * A reconnect from `reconnectState()` keeps the username it needs.
+   * In a session opened with the bootstrap token, `oldPassword` is that token:
+   * the account's first password can be chosen there, once.
    */
   async changePassword(
     oldPassword: string,

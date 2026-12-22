@@ -1,6 +1,8 @@
 //! Secure-listener extension, typed ACL setup, and shared child runner.
 
 use std::net::SocketAddr;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -55,6 +57,17 @@ pub(in crate::shell_tests) struct SecureFixture {
 /// this child module so `harness.rs` itself stays at its line cap.
 pub(in crate::shell_tests) fn data_dir(fixture: &ShellFixture) -> &std::path::Path {
     fixture._data_dir.path()
+}
+
+/// A key file only this account can read: the shell refuses any other.
+pub(in crate::shell_tests) fn private_key_file(fixture: &ShellFixture, contents: &str) -> String {
+    let dir = fixture.profile_home.path().join("keys");
+    shamir_private_dir::create_private_dir(&dir).expect("private key dir");
+    let path = dir.join("credential.hex");
+    std::fs::write(&path, contents).expect("write key file");
+    #[cfg(unix)]
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    path.display().to_string()
 }
 
 pub(in crate::shell_tests) fn boot_secure(name: &str) -> SecureFixture {

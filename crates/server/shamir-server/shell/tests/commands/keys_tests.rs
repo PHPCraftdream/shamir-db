@@ -11,6 +11,8 @@ use zeroize::Zeroizing;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use crate::shell::commands::KeyCommand;
 use crate::shell::connect::{read_credential_file, read_credential_prompt};
@@ -330,6 +332,48 @@ fn key_command_ids_and_validation() {
     ));
 }
 
+/// Writes a file only this account can read, inside `dir`.
+fn write_private(dir: &Path, name: &str, contents: impl AsRef<[u8]>) -> String {
+    let private = dir.join("private");
+    shamir_private_dir::create_private_dir(&private).expect("private dir");
+    let path = private.join(name);
+    std::fs::write(&path, contents).expect("write key file");
+    #[cfg(unix)]
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    path.to_str().expect("utf-8 path").to_owned()
+}
+
+fn run_shell_line(line: &str) {
+    #[cfg(unix)]
+    let status = std::process::Command::new("sh").args(["-c", line]).status();
+    #[cfg(windows)]
+    let status = std::process::Command::new("cmd")
+        .raw_arg("/C")
+        .raw_arg(line)
+        .status();
+    assert!(status.expect("run").success(), "{line}");
+}
+
+#[test]
+fn a_key_file_others_can_read_is_refused_with_the_repair_command() {
+    let dir = tempfile::tempdir().expect("temp key dir");
+    let path = write_private(dir.path(), "key.hex", "2a".repeat(32));
+    #[cfg(unix)]
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("widen");
+    #[cfg(windows)]
+    run_shell_line(&format!("icacls \"{path}\" /grant *S-1-1-0:R"));
+
+    let mut stderr: Vec<u8> = Vec::new();
+    assert!(matches!(
+        read_credential_file(&path, &mut stderr),
+        Err(ShellError::KeyFileExposed)
+    ));
+    let shown = String::from_utf8(stderr).expect("utf-8");
+    let (_, repair) = shown.split_once('\n').expect("a heading and a command");
+    repair.lines().for_each(run_shell_line);
+    read_credential_file(&path, &mut Vec::new()).expect("repaired file is read");
+}
+
 /// The credential file parser accepts hex with surrounding whitespace,
 /// redacts in Debug, and refuses invalid, empty, oversized or missing files;
 /// the prompt parser yields the same credential.
@@ -338,10 +382,10 @@ fn credential_file_and_prompt_parsing() {
     let dir = tempfile::tempdir().expect("temp key dir");
     let seed_hex = "2a".repeat(32);
     let expected = shamir_client::CredentialKey::from_seed([0x2a; 32]).fingerprint_hex();
+    let read = |path: &str| read_credential_file(path, &mut Vec::new());
 
-    let path = dir.path().join("key.hex");
-    std::fs::write(&path, format!("  {seed_hex}\n")).expect("write key file");
-    let loaded = read_credential_file(path.to_str().expect("utf-8 path")).expect("valid hex file");
+    let path = write_private(dir.path(), "key.hex", format!("  {seed_hex}\n"));
+    let loaded = read(&path).expect("valid hex file");
     assert_eq!(loaded.fingerprint_hex(), expected);
     let debug = format!("{loaded:?}");
     assert!(
@@ -350,30 +394,18 @@ fn credential_file_and_prompt_parsing() {
     );
     assert!(!debug.contains(&seed_hex));
 
-    let path = dir.path().join("invalid.hex");
-    std::fs::write(&path, "not-hex").expect("write invalid file");
-    assert!(matches!(
-        read_credential_file(path.to_str().expect("utf-8 path")),
-        Err(ShellError::InvalidCredential)
-    ));
+    let path = write_private(dir.path(), "invalid.hex", "not-hex");
+    assert!(matches!(read(&path), Err(ShellError::InvalidCredential)));
 
-    let path = dir.path().join("empty.hex");
-    std::fs::write(&path, "").expect("write empty file");
-    assert!(matches!(
-        read_credential_file(path.to_str().expect("utf-8 path")),
-        Err(ShellError::InvalidCredential)
-    ));
+    let path = write_private(dir.path(), "empty.hex", "");
+    assert!(matches!(read(&path), Err(ShellError::InvalidCredential)));
 
-    let path = dir.path().join("oversized.hex");
-    std::fs::write(&path, vec![b'0'; 5000]).expect("write oversized file");
-    assert!(matches!(
-        read_credential_file(path.to_str().expect("utf-8 path")),
-        Err(ShellError::InvalidCredential)
-    ));
+    let path = write_private(dir.path(), "oversized.hex", vec![b'0'; 5000]);
+    assert!(matches!(read(&path), Err(ShellError::InvalidCredential)));
 
     let path = dir.path().join("missing.hex");
     assert!(matches!(
-        read_credential_file(path.to_str().expect("utf-8 path")),
+        read(path.to_str().expect("utf-8 path")),
         Err(ShellError::InvalidSecret)
     ));
 

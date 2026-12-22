@@ -117,6 +117,18 @@ The server sends a Ping with an opaque 8-byte payload every 30 seconds. A Pong c
 
 Никакого `--no-origin-check` flag.
 
+9.3. Записи allowlist проверяются при старте.
+
+| Запись | Решение | Причина |
+|---|---|---|
+| `https://host[:port]` | принимается | — |
+| `http://` с не-loopback хостом, в том числе wildcard | отказ, сервер не стартует | страницу, отданную по plain HTTP, переписывает любой участник сети, и она говорит с сервером от имени разрешённого Origin |
+| `https://*.<одна метка>` (`https://*.com`) | отказ | wildcard над доменом верхнего уровня совпадает с чужими сайтами; исключения — частные суффиксы `localhost`, `local`, `internal`, `test` |
+| `http://` с loopback-хостом (`localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]`) | принимается, одно предупреждение при старте | безопасно только для страницы, отданной на самой машине клиента |
+| `https://*.example.com` | принимается, одно предупреждение при старте | доверяет каждому поддомену, включая захваченный |
+
+Многосоставные публичные суффиксы (`*.co.uk`) не распознаются: списка публичных суффиксов в сервере нет.
+
 ## 10. Test Checklist
 
 - A v1 SCRAM hello is rejected before user lookup or Argon2id, then closed after `auth_init` without WebSocket application bytes or a typed error.

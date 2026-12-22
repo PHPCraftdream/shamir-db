@@ -376,6 +376,9 @@ key added through a stolen session would otherwise outlive the new password.
 For a routine change use `'keep_active'`, then check the key list
 (`listAuthKeys()`) and revoke the ones you do not recognise.
 
+A session opened with the server's one-time bootstrap token passes that token as
+`oldPassword`: this is how the first administrator chooses a password, once.
+
 ### Admin HMAC and changePassword
 
 `hmacTagHex(canonical)` (the destructive-op intent tag) and the `changePassword`

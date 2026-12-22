@@ -39,6 +39,10 @@ impl Client {
     /// password outside the policy is [`ClientError::InvalidPassword`] and
     /// nothing is sent; a wrong old password is the server's `access_denied`.
     ///
+    /// In a session opened with the server's one-time bootstrap token,
+    /// `old_password` is that token: this is how the first administrator
+    /// chooses a password, once.
+    ///
     /// cancel-safe: NO. A timeout or a cancel after the second request leaves
     /// the outcome unknown: log in to find out which password works.
     pub async fn change_password(

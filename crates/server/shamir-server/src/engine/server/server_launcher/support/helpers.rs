@@ -270,6 +270,17 @@ pub(super) fn log_bootstrap_outcome(name: &str, outcome: &BootstrapOutcome) {
         BootstrapOutcome::AlreadyExists => {
             tracing::debug!(user = %name, "bootstrap: user already exists");
         }
+        BootstrapOutcome::SuperuserExists { names } => {
+            tracing::warn!(
+                user = %name,
+                superusers = %names.join(", "),
+                "bootstrap: no account was created, this data directory already has a \
+                 superuser. Log in as one of the listed superusers and create further ones \
+                 over that session; start with --bootstrap-user <listed name> or \
+                 --skip-bootstrap to silence this (restored accounts first need \
+                 `release-quarantine`)",
+            );
+        }
         BootstrapOutcome::Created { token: None, .. } => {
             tracing::warn!(
                 user = %name,

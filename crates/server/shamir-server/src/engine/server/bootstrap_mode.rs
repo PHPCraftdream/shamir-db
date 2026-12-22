@@ -47,6 +47,7 @@ pub struct Cli {
     pub config: PathBuf,
 
     /// Optional username for the bootstrap superuser. Defaults to `admin`.
+    /// No account is created when the directory already has a superuser.
     #[arg(long, value_name = "NAME")]
     pub bootstrap_user: Option<String>,
 

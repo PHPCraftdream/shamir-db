@@ -400,6 +400,7 @@ impl FjallUserDirectory {
             return Ok(false);
         }
         user.set_verifier(verifier);
+        user.password_chosen = true;
         user.password_login_disabled = false;
         user.credentials_quarantined = false;
         user.credential_epoch = user.credential_epoch.saturating_add(1);
@@ -418,19 +419,40 @@ impl FjallUserDirectory {
         Ok(true)
     }
 
-    /// Install the new password verifier and apply `active_keys` in ONE batch
-    /// with the audit record, so no failure can split them. The ticket floor
-    /// moves in the same write: a ticket minted under the old password never
-    /// outlives it.
-    pub(super) fn commit_password_change(
+    /// The password change of a bootstrap-token session: like
+    /// `update_credentials`, but refused once the account has a password of
+    /// its own. The check and the write share the write lock and the batch,
+    /// so exactly one of any concurrent calls succeeds, also across restarts.
+    pub fn set_initial_password(
         &self,
         username: &str,
         new: ChangePwApply,
         active_keys: ActiveKeys,
         now_ns: u64,
     ) -> Result<()> {
+        self.commit_password_change(username, new, active_keys, true, now_ns)
+    }
+
+    /// Install the new password verifier and apply `active_keys` in ONE batch
+    /// with the audit record, so no failure can split them. The ticket floor
+    /// moves in the same write: a ticket minted under the old password never
+    /// outlives it. `initial` requires that no password has been chosen yet.
+    pub(super) fn commit_password_change(
+        &self,
+        username: &str,
+        new: ChangePwApply,
+        active_keys: ActiveKeys,
+        initial: bool,
+        now_ns: u64,
+    ) -> Result<()> {
         let _guard = self.write_lock.lock();
         let (user_id, mut user) = self.load_user_for_auth_key_op(username)?;
+        if initial && user.password_chosen {
+            return Err(Error::InvalidInput(
+                "the account already has a password of its own",
+            ));
+        }
+        user.password_chosen = true;
         let old_epoch = user.credential_epoch;
         user.salt = new.salt.to_vec();
         user.stored_key = new.stored_key.0.to_vec();
@@ -444,16 +466,23 @@ impl FjallUserDirectory {
         let (action, revoked_keys) = match active_keys {
             ActiveKeys::Keep => {
                 self.stage_account(&mut batch, username, &user, old_epoch)?;
-                (AuthKeyAuditAction::ChangePasswordKeptKeys, None)
+                let action = if initial {
+                    AuthKeyAuditAction::SetInitialPasswordKeptKeys
+                } else {
+                    AuthKeyAuditAction::ChangePasswordKeptKeys
+                };
+                (action, None)
             }
             ActiveKeys::Revoke => {
                 // The same epoch on both sides: the keys are revoked, never moved.
                 self.stage_account(&mut batch, username, &user, user.credential_epoch)?;
                 let revoked = self.stage_revoked_keys(&mut batch, &user_id, now_ns)?;
-                (
-                    AuthKeyAuditAction::ChangePasswordRevokedKeys,
-                    Some(revoked as u64),
-                )
+                let action = if initial {
+                    AuthKeyAuditAction::SetInitialPasswordRevokedKeys
+                } else {
+                    AuthKeyAuditAction::ChangePasswordRevokedKeys
+                };
+                (action, Some(revoked as u64))
             }
         };
         let mut audit = self.account_audit(&user_id, username, username, now_ns, action);

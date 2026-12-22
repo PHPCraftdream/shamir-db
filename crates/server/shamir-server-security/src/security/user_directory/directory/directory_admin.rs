@@ -233,13 +233,40 @@ impl FjallUserDirectory {
     /// Replace only the SCRAM verifier: neither the credential epoch nor the
     /// ticket floor moves, so the session that just authenticated with the old
     /// verifier stays valid. For the one-time bootstrap token; a password
-    /// change goes through `update_credentials`.
+    /// change goes through `update_credentials`. A password the owner has
+    /// chosen is never replaced (checked under the write lock), so a late
+    /// token rotation cannot destroy it.
     pub fn replace_verifier(&self, username: &str, verifier: &UserRecord) -> Result<()> {
         self.read_modify_write(username, |user| {
+            if user.password_chosen {
+                return false;
+            }
             user.set_verifier(verifier);
             true
         })
         .map(|_| ())
+    }
+
+    /// Whether the current password was chosen by the account's owner (a
+    /// password change) or by an operator releasing a quarantine, as opposed
+    /// to the one the account was created with.
+    pub fn password_chosen(&self, username: &str) -> Result<bool> {
+        let blob = self.read_blob(username)?.ok_or(Error::UserNotFound)?;
+        let user: PersistedUser =
+            strict_decode_user(&blob).map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
+        Ok(user.password_chosen)
+    }
+
+    /// Names of every superuser account, sorted.
+    pub fn superuser_names(&self) -> Result<Vec<String>> {
+        let mut names: Vec<String> = self
+            .list_all()?
+            .into_iter()
+            .filter(|(_, state)| state.superuser)
+            .map(|(_, state)| state.username)
+            .collect();
+        names.sort_unstable();
+        Ok(names)
     }
 
     // ------------------------------------------------------------------

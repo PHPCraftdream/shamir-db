@@ -43,6 +43,7 @@ use crate::connection::strict_decode::decode_strict;
 use crate::connection::wire;
 use crate::connection::ConnectionContext;
 use crate::framer::Framer;
+use crate::meta_port::TokenLogin;
 
 use super::request::{audit_evicted, drop_evicted, ConnectionSession};
 
@@ -333,12 +334,17 @@ pub(crate) async fn run<F: Framer>(
         // arm above) so this is indistinguishable from a bad password to an
         // outside observer. Must run BEFORE `reset_on_success` — a login that's
         // about to be rejected must not reset the pair's lockout counter.
-        match ctx.meta.read_bootstrap_token_state(now_ns) {
-            Ok(state)
-                if state.active
-                    && state.username.as_deref() == Some(username.as_str())
-                    && state.expired =>
-            {
+        // A login by the bootstrap token marks its session: that session alone
+        // may choose the account's first password.
+        let mut by_token = false;
+        let password_chosen =
+            || matches!(ctx.user_dir.password_chosen(username.as_str()), Ok(true));
+        match ctx
+            .meta
+            .read_bootstrap_token_state(now_ns)
+            .map(|state| state.token_login(username.as_str(), password_chosen))
+        {
+            Ok(TokenLogin::Expired) => {
                 let backoff_ms = match ctx.lockout.register_failure(pair, now_ns) {
                     FailureOutcome::Backoff { delay_ms } => delay_ms,
                     FailureOutcome::LockedOut => BACKOFF_CAP_MS,
@@ -357,7 +363,8 @@ pub(crate) async fn run<F: Framer>(
                 );
                 return Err(HandshakeError::BadProof { backoff_ms });
             }
-            Ok(_) => { /* not an outstanding-expired-bootstrap-for-this-user case — proceed */ }
+            Ok(TokenLogin::Yes) => by_token = true,
+            Ok(TokenLogin::No) => {}
             Err(e) => {
                 // F-38 FAIL-CLOSED: a metadata read error after a valid
                 // password proof must reject the login, never grant it.
@@ -526,7 +533,7 @@ pub(crate) async fn run<F: Framer>(
 
         // Admit the legacy session into the store, keyed by the family internal
         // identity, under the per-user cap (spec §7.4).
-        let session = Session::new(
+        let mut session = Session::new(
             user_id,
             username.as_str().to_string(),
             permissions,
@@ -535,6 +542,9 @@ pub(crate) async fn run<F: Framer>(
             exporter,
             now_ns,
         );
+        if by_token {
+            session = session.with_bootstrap_verifier(user_record.clone());
+        }
         let evicted = match ctx.session_store.admit(
             *opened.internal_identity.as_bytes(),
             session,

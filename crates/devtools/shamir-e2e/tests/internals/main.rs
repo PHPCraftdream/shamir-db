@@ -2,7 +2,7 @@
 //! integration target (public-API assertions only; the fake-transport tests live
 //! back in `shamir-client`).
 
-mod auth_identity_tests;
+mod auth;
 mod online_backup;
 mod restart_race_tests;
 mod rust_migration_tests;

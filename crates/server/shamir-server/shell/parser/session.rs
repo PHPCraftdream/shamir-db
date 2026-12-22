@@ -270,7 +270,7 @@ pub(super) fn read_credential_source(
         if !valid_key_path(path) {
             return Err(ShellError::Usage);
         }
-        return connect::read_credential_file(path);
+        return connect::read_credential_file(path, ctx.stderr);
     }
     if shell.secret_prompt || mode == Mode::Interactive {
         return connect::read_credential_prompt(ctx.terminal, ctx.stderr);
