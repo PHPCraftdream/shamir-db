@@ -162,6 +162,12 @@ async fn write_seed(request: SeedExport<'_>, artifact_id: [u8; 16]) -> Result<St
         .get_repo(repo_name)
         .ok_or_else(|| invalid("unknown repository"))?;
     let version = prepare_seed(&repo).await?;
+    // An install refuses version 0: nothing was ever committed.
+    if version == 0 {
+        return Err(invalid(format!(
+            "repository {db_name}/{repo_name} has no committed write: there is nothing to seed"
+        )));
+    }
     source.flush_seed_catalogue().await?;
     let identity = repo.repo_identity().await?;
     let gap = repo.certified_gap_interval().await?;

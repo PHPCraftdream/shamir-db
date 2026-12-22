@@ -32,8 +32,21 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   `schema_migration_in_doubt` on a write are unknown outcomes.
 - REST: `408`, `429` and `503` leave a write unknown unless the pinned server
   itself answered; a proxy can give them after it forwarded the request.
+- A batch with an administrative write no longer trusts
+  `schema_migration_in_progress`, and a `tx_execute` batch with one is judged
+  like any batch that applies operation by operation: those writes commit at
+  once.
 - Rust (breaking): `ClientError::Db` and `AsOfVisibilityTimeout` have an
   `outcome` member.
+
+### Seed export of a repository nobody has written to
+- Fixed: `replication-seed-export` of a repository without a committed write
+  produced an artifact that `replication-seed-install` refused with
+  `invalid seed receipt`. The export now refuses and says why.
+
+### A subscription source without `store` is of `main`
+- Fixed: `subscribe({ table })` of the TypeScript client, which the Node guide
+  shows, was refused before sending; `store` is optional now.
 
 ### A renamed table without a store id keeps its rows to itself
 - Fixed: after a restart or a restore, rows written to a table without a

@@ -417,3 +417,61 @@ fn a_refusal_that_names_its_operation_ran_nothing() {
     };
     assert!(late.of_request(&request).is_outcome_unknown());
 }
+
+fn tx_execute(batch: &mut Batch) -> DbRequest {
+    DbRequest::TxExecute {
+        query_version: 1,
+        db: "app".into(),
+        tx_handle: 7,
+        batch: batch.try_build().expect("batch"),
+    }
+}
+
+#[test]
+fn an_administrative_write_can_be_refused_in_progress_in_its_turn() {
+    let mut admin = Batch::new();
+    admin.create_db("d", ddl::create_db("shop"));
+    admin.rename_table("r", ddl::rename_table("a", "b").build());
+    let error = refused(&execute(&mut admin), "schema_migration_in_progress");
+    assert!(error.is_outcome_unknown());
+    assert!(!error.is_retryable());
+
+    let mut data = Batch::new();
+    data.unsubscribe("a", 1);
+    data.unsubscribe("b", 2);
+    let error = refused(&execute(&mut data), "schema_migration_in_progress");
+    assert!(!error.is_outcome_unknown());
+    assert!(error.is_retryable());
+
+    let mut one = Batch::new();
+    one.create_db("d", ddl::create_db("shop"));
+    assert!(!refused(&execute(&mut one), "schema_migration_in_progress").is_outcome_unknown());
+}
+
+#[test]
+fn a_transaction_batch_commits_its_administrative_writes_at_once() {
+    let mut mixed = Batch::new();
+    mixed.create_db("d", ddl::create_db("shop"));
+    mixed.unsubscribe("a", 1);
+    let mixed = tx_execute(&mut mixed);
+    for code in ["tx_conflict", "cancelled", "schema_migration_in_progress"] {
+        let error = refused(&mixed, code);
+        assert!(error.is_outcome_unknown(), "{code}");
+        assert!(!error.is_retryable(), "{code}");
+    }
+    assert!(!refused(&mixed, "permission_denied").is_outcome_unknown());
+
+    let mut one = Batch::new();
+    one.create_db("d", ddl::create_db("shop"));
+    let one = tx_execute(&mut one);
+    assert!(!refused(&one, "tx_conflict").is_outcome_unknown());
+    assert!(refused(&one, "result_too_large").is_outcome_unknown());
+
+    let mut staged = Batch::new();
+    staged.unsubscribe("a", 1);
+    staged.unsubscribe("b", 2);
+    let staged = tx_execute(&mut staged);
+    for code in ["tx_conflict", "cancelled"] {
+        assert!(!refused(&staged, code).is_outcome_unknown(), "{code}");
+    }
+}

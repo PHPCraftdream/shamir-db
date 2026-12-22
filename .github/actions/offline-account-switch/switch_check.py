@@ -5,18 +5,22 @@ Linux CI only, with passwordless sudo and the server binary the lane built.
 Two unprivileged accounts are created and one of them gets a data directory.
 The offline commands run on it under sudo; after each one nothing in the data
 directory, or in what a command wrote beside it, may belong to anybody else.
-Then the owner starts the server, and unsafe ownership is refused without a
-change. Any failure exits non-zero; `result=passed` is written only at the end.
+Then the owner starts the server, rows are written through the shell (a seed
+needs content), and unsafe ownership is refused without a change. Any failure
+exits non-zero; `result=passed` is written only at the end.
 
 Usage: switch_check.py SERVER_BINARY
 """
 
 from __future__ import annotations
 
+import json
 import os
 import pwd
+import re
 import subprocess
 import sys
+import tempfile
 import time
 
 OWNER = "shamir-offline"
@@ -27,6 +31,14 @@ READY = "shamir-server ready"
 REFUSAL = "unsafe data ownership"
 SECRET_LINE = "one-time token"
 DEADLINE = 180
+TABLE = "seeded"
+PROFILE = """address: 127.0.0.1:{port}
+transport: tls-tcp
+username: admin
+database: default
+"""
+LISTENING = re.compile(r"listener bound.*?local_addr=127\.0\.0\.1:(\d+)")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 CONFIG = """data_dir: {data}
 
@@ -142,8 +154,10 @@ class Fixture:
         self.require_owned()
         return done
 
-    def serve(self, config, password=None):
-        """Start the server as the owner, wait until it serves, stop it."""
+    def serve(self, config, password=None, while_ready=None):
+        """Start the server as the owner, wait until it serves, stop it.
+
+        `while_ready` gets the port of the TCP listener before the stop."""
         pid_file = self.run_dir + "/server.pid"
         argv = [
             "sudo", "-n", "--", "setpriv", "--reuid", str(self.uid), "--regid", str(self.gid),
@@ -165,11 +179,17 @@ class Fixture:
         try:
             while True:
                 with open(log_path, encoding="utf-8", errors="replace") as log:
-                    if READY in log.read():
-                        break
+                    said = log.read()
+                if READY in said:
+                    break
                 if child.poll() is not None or time.monotonic() > deadline:
                     raise Failed("the server run by the data owner did not start")
                 time.sleep(0.2)
+            if while_ready:
+                listening = LISTENING.search(ANSI.sub("", said))
+                if not listening:
+                    raise Failed("the server did not report its listener")
+                while_ready(int(listening.group(1)))
             root("kill", "-TERM", root("cat", pid_file).stdout.strip())
             code = child.wait(timeout=DEADLINE)
         finally:
@@ -182,6 +202,49 @@ class Fixture:
         if code != 0:
             raise Failed("the server stopped with code %d" % code)
         self.require_owned()
+
+    def shell(self, home, *command, stdin="", expect=0):
+        """One batch command of the administrative shell, run by the runner."""
+        done = subprocess.run(
+            [self.server, "shell", "--profile", "switch", "--secret-stdin", "--", *command],
+            input=PASSWORD + "\n" + stdin,
+            capture_output=True,
+            text=True,
+            timeout=DEADLINE,
+            cwd=self.base,
+            env=dict(os.environ, XDG_CONFIG_HOME=home),
+        )
+        print(
+            "$ shell %s -> %d\n%s%s" % (" ".join(command), done.returncode, done.stdout, done.stderr),
+            flush=True,
+        )
+        if done.returncode != expect:
+            raise Failed("shell command failed: %s" % " ".join(command))
+        return done
+
+    def seed_rows(self, port):
+        """Commit a row to `default.main`, so that it can be seeded."""
+        with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as home:
+            # The shell takes a profile from private directories only.
+            profiles = home
+            for name in ("shamir-shell", "profiles"):
+                profiles = os.path.join(profiles, name)
+                os.mkdir(profiles, 0o700)
+            profile = os.path.join(profiles, "switch.ktav")
+            descriptor = os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as out:
+                out.write(PROFILE.format(port=port))
+            os.chmod(profile, 0o600)
+            # Without a pin the shell refuses and shows the one presented.
+            refusal = self.shell(home, "ping", expect=6)
+            pin = re.search(r"server presented pin: ([0-9a-f]{64})", refusal.stderr)
+            if not pin:
+                raise Failed("the shell showed no pin")
+            with open(profile, "a", encoding="utf-8") as out:
+                out.write("pin: %s\n" % pin.group(1))
+            self.shell(home, "table", "create", "main", TABLE, "--yes")
+            document = json.dumps({"table": TABLE, "rows": [{"name": "seeded"}]})
+            self.shell(home, "data", "insert", "default", "--yes", stdin=document)
 
     def refused(self, name, data, why):
         """`data` is refused, and nothing in it changes."""
@@ -207,6 +270,8 @@ def offline_commands(fixture, config):
     fixture.command(
         config, "logical-import", "--input", out + "/default.dump", "--target", out + "/imported"
     )
+    # An export refuses a repository nobody has committed to.
+    fixture.serve(config, while_ready=fixture.seed_rows)
     repo = ("--db", "default", "--repo", "main")
     exported = fixture.command(config, "replication-seed-export", *repo, "--out", out + "/seed")
     digest = next(
