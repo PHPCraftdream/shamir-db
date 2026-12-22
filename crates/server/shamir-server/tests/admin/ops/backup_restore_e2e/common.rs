@@ -32,7 +32,7 @@ use shamir_transport_tcp::tls::{
 
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ObservabilityConfig,
-    ProfileKind, TlsConfig,
+    ProfileKind, SecurityConfig, TlsConfig,
 };
 use shamir_server::db_handler::{DbRequest, DbResponse};
 use shamir_server::server::{BootstrapMode, ServerHandle, ServerLauncher};
@@ -110,7 +110,11 @@ pub(crate) fn make_config(data_dir: PathBuf, port: u16) -> Config {
             cert_path: data_dir.join("cert.pem"),
             key_path: data_dir.join("key.pem"),
         },
-        security: Default::default(),
+        // The default rate allows 2 logins at once during the 60 s boot warmup.
+        security: SecurityConfig {
+            auth_init_rate_per_second: 1_000,
+            ..Default::default()
+        },
         audit: Default::default(),
         observability: ObservabilityConfig {
             addr: String::new(),
