@@ -18,6 +18,7 @@ use shamir_query_types::batch::{ExecPolicy, ResyncRequiredDetail, VisibilityWait
 use shamir_types::core::own_frame::on_heap;
 
 use crate::access::{Action, Actor, ResourcePath};
+use crate::engine::tx::TxLockGuard;
 use crate::query::batch::{
     execute_in_open_tx, open_interactive_tx, BatchError, BatchRequest, BatchResponse,
     TransactionInfo,
@@ -28,7 +29,7 @@ use super::super::shamir_db::ShamirDb;
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::db_execute::quarantined_read_hit;
 use super::function_invoker::ShamirFunctionInvoker;
-use super::scope_pin::PinnedRepos;
+use super::scope_pin::{NamePins, PinnedRepos};
 use super::table_resolver::DbTableResolver;
 
 /// S5c-X PR8b: ordinary READS of a quarantined (`resync_required`) repo fail
@@ -332,7 +333,9 @@ impl ShamirDb {
         // Authorization must consume, not renew, the caller's remaining budget.
         let started = Instant::now();
         let pinned = PinnedRepos::bind(self.get_db(db_name).as_ref(), &request.scopes)?;
-        let mut auth = on_heap(|| self.authorize_batch(request, actor, db_name))
+        let names = NamePins::new(self, &actor, db_name, &pinned, request);
+        let observe = |path: &ResourcePath, action: Action| names.capture(path, action);
+        let mut auth = on_heap(|| self.authorize_batch_observed(request, actor, db_name, &observe))
             .await?
             .with_policy(options.policy);
         if let Some(cap) = options.deadline_cap {
@@ -369,6 +372,7 @@ impl ShamirDb {
             db,
             validators: self.validators().clone(),
             pinned: pinned.clone(),
+            names,
         };
         let admin = ShamirAdminExecutor {
             shamir: self.clone(),
@@ -459,7 +463,7 @@ impl ShamirDb {
         actor: Actor,
         db_name: &str,
         repo_name: &str,
-        tx: crate::engine::tx::TxContext,
+        mut tx: crate::engine::tx::TxContext,
         wait: Option<VisibilityWait>,
     ) -> Result<TransactionInfo, BatchError> {
         // Resolve the store BEFORE the authorization gate: the caller has
@@ -483,7 +487,9 @@ impl ShamirDb {
         // `TxBegin` authorizes Read on the database node, `TxCommit` Write: a
         // session whose database ACL narrowed while the transaction was parked
         // lands here with staged record locks still held. Release them the way
-        // the pipeline's own abort arms do (`acknowledgement/tail.rs`).
+        // the pipeline's own abort arms do (`acknowledgement/tail.rs`). The
+        // guard also covers a caller dropping the authorization.
+        let locks = TxLockGuard::new(&mut tx, repo.core());
         if let Err(e) = self
             .authorize_access(
                 &actor,
@@ -494,9 +500,10 @@ impl ShamirDb {
             )
             .await
         {
-            crate::engine::tx::release_interactive_tx_locks(&tx, repo.core()).await;
+            locks.release().await;
             return Err(BatchError::query_coded("", "access_denied", e.to_string()));
         }
+        locks.disarm();
         let tx_id = tx.tx_id.0;
         let snapshot_version = tx.snapshot_version;
         let wait = wait.unwrap_or_else(|| repo.commit_visibility_wait());
@@ -513,15 +520,14 @@ impl ShamirDb {
     /// Authorization is deliberately not taken here so the parked-commit caller can hold it under
     /// its cleanup guard, keeping the release alive across cancellation.
     ///
-    /// Known limit: after `disarm()` hands the context to the engine, cleanup is the pipeline's
-    /// responsibility. Before `CommitDriver::new` (`entry.rs:756`), the pipeline awaits at
-    /// `entry.rs:685-756`; dropped requests in those windows may strand Level-3 locks. See task #2020.
+    /// A dropped future releases the record locks: [`TxLockGuard`] covers the repository check
+    /// here and the pipeline's own waits, until its commit driver takes over.
     pub async fn tx_commit_parked_as(
         &self,
         db_name: &str,
         repo_name: &str,
         bound: Option<&crate::engine::repo::RepoInstance>,
-        tx: crate::engine::tx::TxContext,
+        mut tx: crate::engine::tx::TxContext,
         release: ParkedTxRelease,
         wait: Option<VisibilityWait>,
     ) -> Result<TransactionInfo, BatchError> {
@@ -542,10 +548,12 @@ impl ShamirDb {
             });
         };
         if let Some(bound) = bound {
+            let locks = TxLockGuard::new(&mut tx, bound.core());
             let same = match (bound.tx_gate().await, repo.tx_gate().await) {
                 (Ok(parked), Ok(current)) => std::sync::Arc::ptr_eq(&parked, &current),
                 _ => false,
             };
+            locks.disarm();
             if !same {
                 release_parked_tx(tx, &release).await;
                 return Err(BatchError::QueryError {

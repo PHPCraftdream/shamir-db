@@ -225,7 +225,9 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
     let snapshot_version = tx.snapshot_version;
     let tx_id = tx.tx_id.0;
 
-    // Execute plan in tx mode.
+    // Execute plan in tx mode. The guard covers a caller dropping this future
+    // mid-plan (a disconnect): the statements' record locks are still released.
+    let mut locks = crate::tx::TxLockGuard::new(&mut tx, &repo);
     let plan_result = on_heap(|| {
         execute_plan_tx_impl(
             plan,
@@ -235,7 +237,7 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
             invoker,
             actor,
             db_name,
-            &mut tx,
+            &mut locks,
             depth,
             params,
             scope,
@@ -267,7 +269,7 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
             // locks live in the per-table MvccStore, not in TxContext, so
             // dropping TxContext alone does not free them). No-op for
             // Snapshot / Serializable (locked_keys is empty).
-            crate::tx::release_pessimistic_locks(&tx, &repo).await;
+            locks.release().await;
 
             // #666: a deadline-exceeded abort keeps its identity all the
             // way to the caller — `ExecutionTimedOut` is a top-level batch
@@ -295,6 +297,8 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
             Ok((new_map(), Some(info)))
         }
         Ok(results) => {
+            // The commit pipeline arms its own guard.
+            locks.disarm();
             let commit_started = Instant::now();
             let commit_result = on_heap(|| {
                 crate::tx::ack::commit_tx_with_cancel(

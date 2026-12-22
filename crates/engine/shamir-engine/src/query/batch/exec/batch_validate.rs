@@ -58,6 +58,9 @@ pub(in crate::query::batch) async fn validate_tables(
             if seen.insert(key) {
                 let is_read = matches!(&entry.op, BatchOp::Read(_));
                 let Err(error) = resolver.resolve(table_ref).await else {
+                    if !resolver.name_still_authorized(table_ref) {
+                        resolver.authorize_moved_name(table_ref).await?;
+                    }
                     continue;
                 };
                 // A READ whose table is genuinely absent takes the shared

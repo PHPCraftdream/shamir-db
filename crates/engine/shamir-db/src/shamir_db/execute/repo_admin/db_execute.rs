@@ -7,7 +7,7 @@ use shamir_query_types::batch::{BatchOp, ExecPolicy};
 use shamir_tx::CancelHandle;
 use shamir_types::core::own_frame::on_heap;
 
-use crate::access::Actor;
+use crate::access::{Action, Actor, ResourcePath};
 use crate::query::batch::{execute_batch, BatchError, BatchRequest, BatchResponse};
 use crate::shamir_db::ports::RepoAdminObserver;
 
@@ -16,7 +16,7 @@ use super::admin_dispatch::ShamirAdminExecutor;
 use super::db_tx::tx_read_quarantine_refusal_for_request;
 use super::function_invoker::ShamirFunctionInvoker;
 use super::quarantine_cache::QuarantineSnapshot;
-use super::scope_pin::PinnedRepos;
+use super::scope_pin::{NamePins, PinnedRepos};
 use super::table_resolver::DbTableResolver;
 
 /// Per-request admin execution options (S8): the server-owned resource
@@ -144,8 +144,10 @@ impl ShamirDb {
         // The declared dictionaries are checked and pinned before anything
         // else runs: every later resolution stays on these instances.
         let pinned = PinnedRepos::bind(self.get_db(db_name).as_ref(), &request.scopes)?;
+        let names = NamePins::new(self, &actor, db_name, &pinned, request);
+        let observe = |path: &ResourcePath, action: Action| names.capture(path, action);
         let auth = self
-            .authorize_batch(request, actor, db_name)
+            .authorize_batch_observed(request, actor, db_name, &observe)
             .await?
             .with_policy(options.policy)
             .with_cancel_handle(options.cancel);
@@ -190,6 +192,7 @@ impl ShamirDb {
             db: db.clone(),
             validators: self.validators().clone(),
             pinned: pinned.clone(),
+            names,
         };
         let admin = ShamirAdminExecutor {
             shamir: self.clone(),

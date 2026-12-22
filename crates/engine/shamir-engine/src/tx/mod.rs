@@ -13,14 +13,14 @@ pub use shamir_engine_tx::{
     replay_v2_entry, replay_v2_op, wal_ops_from_tx, ApplyOutcome, ApplyPolicy,
     BackgroundCommitHandle, ChangeOp, ChangelogEvent, CommitError, IsolationLevel, JournalRead,
     MaterializationState, RecordChange, ReplicatedEvent, RepoCore, RepoVersionProvider,
-    SnapshotGuard, TxContext, TxId, TxOutcome,
+    SnapshotGuard, TxContext, TxId, TxLockGuard, TxOutcome,
 };
 pub use shamir_engine_tx::{predicate_range, replicated_event, tx_outcome};
 
 #[cfg(test)]
 pub(crate) use shamir_engine_tx::clean_horizon;
 pub(crate) use shamir_engine_tx::{ack, cold_reconcile, drain, pre_commit};
-pub(crate) use shamir_engine_tx::{release_pessimistic_locks, CommitTailBarrier, TxHorizon};
+pub(crate) use shamir_engine_tx::{CommitTailBarrier, TxHorizon};
 
 // Internals reached by the facade's own suites (`tests` below).
 #[cfg(test)]

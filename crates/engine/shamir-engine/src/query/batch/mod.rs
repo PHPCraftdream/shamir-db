@@ -157,7 +157,7 @@ use runner::{param_subst, query_runner, query_value_serializer, result_size};
 // DTOs, the topological planner, and the `$query` reference parser are
 // all pure-data and live in `shamir-query-types::batch` — re-exported
 // here so callers keep using `shamir_db::query::batch::*` paths.
-pub use authorized::{AccessGate, Authorized};
+pub use authorized::{registration_changed, AccessGate, Authorized};
 pub use batch_execute::execute_batch;
 pub use control::scope_fence::check_field_scopes;
 pub use exec_scope::ExecScope;

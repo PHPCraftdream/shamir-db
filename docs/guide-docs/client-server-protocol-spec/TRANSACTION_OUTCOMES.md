@@ -207,7 +207,9 @@ backpressure, or end-to-end network response time. In async-index mode the
 inner driver awaits its spawned materialization tail on a durability error;
 that await is inside the inner commit and is excluded from the visibility budget.
 A disconnect or client round-trip timeout is unknown acknowledgement, not proof
-of Pending, abort, or absence of writes.
+of Pending, abort, or absence of writes. A disconnect while a commit is still
+waiting to start drops the transaction and releases its pessimistic record
+locks; a commit that already started runs to completion.
 
 Pending skips post-ack soft backpressure. A bounded Visible acknowledgement
 uses only the remaining budget for that soft brake; Strict retains its existing
@@ -333,7 +335,7 @@ have their own code; the following arrive folded: `limits`,
 | `lock_timeout` | `LockTimeout` |
 | `server_busy` | Server refused this operation. Examples (not exhaustive): bounded admission above `2 × argon2_concurrent_max`, permit-wait deadline expiry, or clock read/calculation failure; clock failure can also cause a refusal during permit acquisition. The Argon2 refusal counter counts these refusals. Post-auth per-session in-flight-slot refusal also uses `server_busy` but does not increment the Argon2 counter. The refused operation itself made no change; this does not establish that other operations in a mixed batch did not execute or mutate state. Retry only a known-refused, plain top-level `CreateScramUser` with backoff; a generic `query` error does not prove a busy refusal. |
 | `unknown_db` | Untagged `QueryError` with empty alias and message containing `not found` (legacy heuristic, can include repository lookup failures) |
-| `access_denied` | Untagged `QueryError` beginning `access denied:`; also forwarded when explicitly coded |
+| `access_denied` | Untagged `QueryError` beginning `access denied:`; also forwarded when explicitly coded, including `the authorized table registration changed during the request` (the table name of a batch or table/index DDL holds another table than the one authorized; retry authorizes again) |
 | `query` | Other untagged `QueryError` |
 | `tx_cross_repo_not_supported` | `CrossRepoNotSupported` |
 | `cursor_not_found` | `CursorNotFound` |

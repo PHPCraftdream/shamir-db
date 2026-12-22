@@ -48,6 +48,7 @@ pub use commit::core::repo_core::RepoCore;
 pub use commit::core::tx_horizon::TxHorizon;
 pub(crate) use commit::pipeline::driver::commit_driver::CommitDriver;
 pub use commit::pipeline::driver::commit_tail_barrier::CommitTailBarrier;
+pub use commit::pipeline::driver::lock_release::TxLockGuard;
 pub use commit::pipeline::driver::tx_outcome;
 pub use commit::pipeline::phase::commit_phases;
 pub use commit::release_interactive_tx_locks;

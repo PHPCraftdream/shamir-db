@@ -4,6 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::access::{Action, Actor, ResourcePath};
+use crate::engine::repo::RepoInstance;
 use crate::query::batch::{AdminExecutor, BatchError, BatchOp};
 use crate::query::read::QueryResult;
 use crate::shamir_db::ports::RepoAdminObserver;
@@ -230,6 +231,11 @@ type AdminDispatchFuture<'a> =
     Pin<Box<dyn Future<Output = Result<QueryResult, BatchError>> + Send + 'a>>;
 
 impl ShamirAdminExecutor {
+    /// The live instance of `repo` in the request's database.
+    pub(super) fn live_repo(&self, repo: &str) -> Option<RepoInstance> {
+        self.shamir.get_db(&self.db_name)?.get_repo(repo)
+    }
+
     #[inline(never)]
     fn dispatch_target_admin<'a>(&'a self, op: &'a BatchOp) -> AdminDispatchFuture<'a> {
         Box::pin(async move {
