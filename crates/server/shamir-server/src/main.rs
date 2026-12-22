@@ -404,10 +404,11 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
                 }
             };
             println!(
-                "logical-import {} published: {} items, {} bytes{}",
+                "logical-import {} published: {} items, {} bytes, access settings [{}]{}",
                 report.database,
                 report.items,
                 report.bytes,
+                report.access_settings.join(", "),
                 if report.published {
                     ""
                 } else {

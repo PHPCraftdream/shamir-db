@@ -21,7 +21,9 @@ use shamir_types::types::value::QueryValue;
 use tokio_util::sync::CancellationToken;
 
 use super::progress::{byte_counter, ByteCounter, CheckedIo};
-use super::projection::{fields, record_value, rename_provenance, resource, text, Projection};
+use super::projection::{
+    fields, record_value, rename_provenance, resource, text, Projection, LEFT_OUT, LEFT_OUT_JOURNAL,
+};
 use super::sorting::{
     checkpoint, next_item, spawn_chunk_sorter, ChunkMerger, ChunkQueue, RECORDS_CHUNK_BYTES,
     RECORDS_CHUNK_RECORDS, RUN_AHEAD_CHUNKS,
@@ -43,6 +45,8 @@ pub(crate) enum ExportProgress {
     },
     SectionFinished(SectionKind),
     Verifying,
+    /// Something the artifact deliberately does not carry.
+    LeftOut(&'static str),
 }
 
 /// Observer for a live export. Implementations must be `Send` (the job runs
@@ -63,6 +67,7 @@ impl ExportObserver for StderrObserver {
                 eprintln!("logical-export section {section:?} complete");
             }
             ExportProgress::Verifying => eprintln!("logical-export verifying artifact"),
+            ExportProgress::LeftOut(what) => eprintln!("logical-export {what}"),
         }
     }
 }
@@ -326,14 +331,16 @@ pub(crate) async fn write_live_export(ctx: LiveExport<'_>) -> Result<DumpReport>
         on_publish,
         offline_home,
     } = ctx;
-    if live {
-        checkpoint(cancel).await?;
-        if reader.has_schema_migration_history().await? {
+    checkpoint(cancel).await?;
+    if reader.has_schema_migration_history().await? {
+        if live {
             return Err(unsupported(
                 "logical-export cannot preserve schema migration history; a nonempty system journal blocks live export",
             ));
         }
+        observer.on_export_progress(ExportProgress::LeftOut(LEFT_OUT_JOURNAL));
     }
+    observer.on_export_progress(ExportProgress::LeftOut(LEFT_OUT));
     let mut security = match security {
         SecuritySource::OfflineDataDir(data_dir) => Projection::new(data_dir)?,
         SecuritySource::LiveDirectory(directory) => Projection::from_directory(directory),
@@ -379,14 +386,13 @@ pub(crate) async fn write_live_export(ctx: LiveExport<'_>) -> Result<DumpReport>
                     let key = text(&row, "key")?;
                     let kind = match key {
                         "root_meta" => SettingKey::RootMeta,
-                        "fn_namespace_meta" if live => {
-                            return Err(unsupported(
-                                "logical-export cannot restore persisted fn_namespace_meta settings",
-                            ));
-                        }
                         "fn_namespace_meta" => SettingKey::FunctionNamespaceMeta,
                         "wasm_compiler_meta" => SettingKey::CompilerMeta,
-                        _ => return Err(unsupported("unsupported exported setting")),
+                        _ => {
+                            return Err(unsupported(format!(
+                                "logical-export cannot carry the stored setting '{key}'"
+                            )))
+                        }
                     };
                     let item = security.setting(&args.db, key, kind, &row)?;
                     if settings.insert(key.to_owned(), item).is_some() {

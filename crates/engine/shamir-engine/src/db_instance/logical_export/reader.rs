@@ -211,7 +211,7 @@ impl<'a> LogicalExport<'a> {
 
     /// Portable catalogue families only: never expose retired users/roles or
     /// replication configuration. Settings are further restricted in the cursor
-    /// to root_meta/fn_namespace_meta; counters and secret settings stay private.
+    /// to the access entries; counters and secret settings stay private.
     /// Rows retain schemas, FunctionMeta, version/call_signature, wasm_b64,
     /// validator/folder definitions, groups and embedded ResourceMeta verbatim.
     fn catalogue(&self, family: &str) -> DbResult<TableManager> {

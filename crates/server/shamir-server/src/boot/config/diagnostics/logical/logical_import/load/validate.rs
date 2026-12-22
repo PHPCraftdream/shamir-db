@@ -1,7 +1,7 @@
 //! Post-load validation: re-read the staged content through the engine read
 //! facade (same MaintenanceGate freeze and system-repo capture as the export
 //! driver) and compare it against the artifact inventory: counts per table,
-//! key sets, value equality, settings, and ownership resolution.
+//! key sets, value equality, access settings, ownership and modes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -11,8 +11,7 @@ use shamir_db::access::{Actor, ResourceMeta};
 use shamir_db::engine::db_instance::logical_export::{LogicalExport, MaintenanceGate};
 use shamir_db::{DbError, ShamirDb};
 use shamir_sync::replication_seed::{
-    encode_canonical, from_query_value, DumpReader, LogicalValue, PortableItem, RepositoryItem,
-    SettingKey,
+    encode_canonical, from_query_value, DumpReader, LogicalValue, PortableItem,
 };
 use shamir_types::types::value::QueryValue;
 use tokio_util::sync::CancellationToken;
@@ -79,26 +78,35 @@ pub(crate) async fn run(
 #[derive(Clone)]
 struct Expected {
     db_name: String,
-    database_owner: Option<u64>,
-    repos: BTreeMap<String, RepositoryItem>,
+    database: ResourceMeta,
+    repos: BTreeMap<String, ResourceMeta>,
     tables: BTreeMap<String, TableExpectation>,
-    owners: BTreeMap<String, u64>,
-    root_meta_owner: Option<u64>,
-    /// Owner and mode of the restored `compiler://` ACL.
-    compiler: Option<(Actor, u16)>,
+    /// Server-wide access entries by their settings-table key.
+    access: BTreeMap<String, ResourceMeta>,
 }
 
 #[derive(Clone)]
 struct TableExpectation {
     enable_indexes: bool,
     ttl_ms: Option<u64>,
+    meta: ResourceMeta,
 }
 
 impl Expected {
     fn new(pf: &Preflight, db_name: &str, owner_ids: &BTreeMap<String, u64>) -> Self {
-        let owners = owner_ids.clone();
-        let owner_of =
-            |name: &Option<String>| name.as_deref().and_then(|name| owners.get(name).copied());
+        let meta = |owner: &Option<String>, mode: u16| ResourceMeta {
+            owner: owner
+                .as_deref()
+                .and_then(|name| owner_ids.get(name).copied())
+                .map_or(Actor::System, Actor::from_owner_id),
+            group: None,
+            mode,
+        };
+        let repos = pf
+            .repos
+            .iter()
+            .map(|(name, item)| (name.clone(), meta(&item.owner, item.mode)))
+            .collect();
         let tables = pf
             .tables
             .values()
@@ -108,39 +116,28 @@ impl Expected {
                     TableExpectation {
                         enable_indexes: item.enable_indexes,
                         ttl_ms: item.buffer_ttl_ms,
+                        meta: meta(&item.owner, item.mode),
                     },
                 )
             })
             .collect();
-        let root_meta_owner = pf
-            .settings
+        let access = pf
+            .access
             .iter()
-            .find(|item| item.key == SettingKey::RootMeta)
-            .and_then(|item| match &item.value {
-                LogicalValue::Map(fields) => fields.iter().find(|(k, _)| k == "owner"),
-                _ => None,
+            .map(|setting| {
+                (
+                    setting.stored_key().to_owned(),
+                    meta(&setting.owner, setting.mode),
+                )
             })
-            .and_then(|(_, value)| match value {
-                LogicalValue::Str(name) => owners.get(name).copied(),
-                _ => None,
-            });
-        let compiler = pf.compiler_acl.as_ref().map(|acl| {
-            let owner = owner_of(&acl.owner).map_or(Actor::System, Actor::from_owner_id);
-            (owner, acl.mode)
-        });
+            .collect();
         Self {
             db_name: db_name.to_owned(),
-            database_owner: owner_of(&pf.database.owner),
-            repos: pf.repos.clone(),
+            database: meta(&pf.database.owner, pf.database.mode),
+            repos,
             tables,
-            owners,
-            root_meta_owner,
-            compiler,
+            access,
         }
-    }
-
-    fn owner(&self, name: Option<&str>) -> Option<u64> {
-        name.and_then(|name| self.owners.get(name).copied())
     }
 }
 
@@ -173,14 +170,6 @@ async fn open_catalogue_tables(
     Ok(())
 }
 
-/// Numeric owner the catalogue stores for the artifact's logical owner name.
-fn row_owner(row: &QueryValue) -> Option<u64> {
-    match row.get("owner") {
-        Some(QueryValue::Int(id)) if *id > 0 => u64::try_from(*id).ok(),
-        _ => None,
-    }
-}
-
 fn text<'a>(row: &'a QueryValue, key: &str) -> Result<&'a str, LogicalImportError> {
     row.get(key)
         .and_then(QueryValue::as_str)
@@ -193,7 +182,7 @@ async fn check_definitions(
 ) -> Result<(), LogicalImportError> {
     let mut seen_repos = BTreeSet::new();
     let mut seen_tables = BTreeSet::new();
-    let mut compiler = None;
+    let mut access = BTreeMap::new();
     for family in ["databases", "repositories", "tables", "settings"] {
         let mut rows = reader.catalogue_rows(family).await?;
         while let Some(page) = rows.next_page().await? {
@@ -203,9 +192,9 @@ async fn check_definitions(
                         if text(&row, "name")? != expected.db_name {
                             continue;
                         }
-                        if row_owner(&row) != expected.database_owner {
+                        if ResourceMeta::from_record(&row) != expected.database {
                             return Err(mismatch(
-                                "database ownership does not match the artifact".into(),
+                                "database ownership or mode does not match the artifact".into(),
                             ));
                         }
                     }
@@ -214,9 +203,9 @@ async fn check_definitions(
                         let item = expected.repos.get(&name).ok_or_else(|| {
                             mismatch(format!("staged repository '{name}' is not in the artifact"))
                         })?;
-                        if row_owner(&row) != expected.owner(item.owner.as_deref()) {
+                        if ResourceMeta::from_record(&row) != *item {
                             return Err(mismatch(format!(
-                                "repository '{name}' ownership does not match the artifact"
+                                "repository '{name}' ownership or mode does not match the artifact"
                             )));
                         }
                         seen_repos.insert(name);
@@ -236,6 +225,11 @@ async fn check_definitions(
                                 )))
                             }
                         }
+                        if ResourceMeta::from_record(&row) != item.meta {
+                            return Err(mismatch(format!(
+                                "table '{key}' ownership or mode does not match the artifact"
+                            )));
+                        }
                         let view = reader.table(&repo, &name)?;
                         let buffer = view.buffer_config().await?;
                         if buffer.as_ref().and_then(|b| b.ttl_ms) != item.ttl_ms {
@@ -246,27 +240,21 @@ async fn check_definitions(
                         seen_tables.insert(key);
                     }
                     _ => {
-                        if text(&row, "key")? == "wasm_compiler_meta" {
-                            compiler = row.get("value").map(|value| {
-                                let meta = ResourceMeta::from_record(value);
-                                (meta.owner, meta.mode)
-                            });
-                        }
-                        if text(&row, "key")? == "root_meta"
-                            && row_owner(&row) != expected.root_meta_owner
-                        {
-                            return Err(mismatch(
-                                "root_meta setting ownership does not match the artifact".into(),
-                            ));
-                        }
+                        let value = row
+                            .get("value")
+                            .ok_or_else(|| mismatch("setting row has no value".into()))?;
+                        access.insert(
+                            text(&row, "key")?.to_owned(),
+                            ResourceMeta::from_record(value),
+                        );
                     }
                 }
             }
         }
     }
-    if compiler != expected.compiler {
+    if access != expected.access {
         return Err(mismatch(
-            "compiler:// ACL does not match the artifact".into(),
+            "server-wide access settings do not match the artifact".into(),
         ));
     }
     if seen_repos.len() != expected.repos.len()
