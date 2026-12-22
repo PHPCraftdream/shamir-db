@@ -60,7 +60,7 @@ function mapIntegers(value, encoding) {
 
 // ---------------------------------------------------------------------------
 // Local WireFault rendering (FK1 §15): the SDK renders prose locally from the
-// typed fault. The numeric code namespace (0..=59) mirrors the Rust
+// typed fault. The numeric code namespace mirrors the Rust
 // `WireFaultCode`
 // (crates/query/shamir-query-types/src/wire/scalars/wire_fault.rs) — keep the
 // two lists in sync. Typed faults render locally from the numeric code;
@@ -129,6 +129,31 @@ const FAULT_CODE_NAMES = {
   57: 'index_drain_in_progress',
   58: 'server_shutting_down',
   59: 'result_too_large',
+  60: 'schema_migration_in_progress',
+  61: 'schema_migration_in_doubt',
+  62: 'schema_migration_checksum_mismatch',
+  63: 'schema_migration_gap',
+  64: 'schema_migration_predecessor_mismatch',
+  65: 'schema_migration_follower_read_only',
+  66: 'schema_migration_durability_unavailable',
+  67: 'schema_migration_postcondition_failed',
+  68: 'schema_migration_identity_mismatch',
+  69: 'schema_migration_operation_deferred',
+  70: 'server_busy',
+  71: 'user_exists',
+  72: 'tx_not_found',
+  73: 'tx_too_large',
+  74: 'tx_handle_conflict',
+  75: 'timeout',
+  76: 'lock_timeout',
+  77: 'read_only_replica',
+  78: 'online_backup_follower_read_only',
+  79: 'permission_denied',
+  80: 'hmac_required',
+  81: 'hmac_mismatch',
+  82: 'invalid_owner',
+  83: 'backup_invalid_destination',
+  84: 'backup_io_error',
 };
 
 /** Local prose for the typed fault's optional numeric members. */
@@ -156,10 +181,15 @@ const RETRYABLE_ERROR_CODES = new Set([
   'lock_timeout',
   'tx_conflict',
   'read_only_replica',
+  'wal_retention_exceeded',
   'server_busy',
   'online_export_scope_unavailable',
   'migration_residual_lag',
   'index_drain_in_progress',
+  'schema_migration_in_progress',
+  'schema_migration_follower_read_only',
+  'tx_handle_conflict',
+  'online_backup_follower_read_only',
 ]);
 
 /** `true` if `code` is a transient failure worth retrying. */

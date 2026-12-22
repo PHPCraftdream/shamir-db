@@ -418,8 +418,8 @@ fn signed_chmod_over_the_wire_is_accepted_and_a_wrong_tag_is_refused() {
     });
 
     assert_eq!(
-        wrong_code, "access_denied",
-        "a placeholder tag must be refused by the server's HMAC gate (folded to the AccessDenied wire fault)"
+        wrong_code, "hmac_mismatch",
+        "a placeholder tag must be refused by the server's HMAC gate"
     );
     // The unknown target fails while the mode is applied: the engine's
     // `set_resource_meta` reports an alias-less `NotFound` QueryError, which
@@ -593,24 +593,24 @@ fn signed_chown_and_chgrp_are_required_and_unknown_targets_are_refused() {
 
     let (chown_missing, chown_wrong, chown_unknown, chgrp_missing, chgrp_wrong) = codes;
     assert_eq!(
-        chown_missing, "access_denied",
-        "a chown without a tag must be refused by the server (folded to the AccessDenied wire fault)"
+        chown_missing, "hmac_required",
+        "a chown without a tag must be refused by the server"
     );
     assert_eq!(
-        chown_wrong, "access_denied",
-        "a wrongly tagged chown must be refused by the server (folded to the AccessDenied wire fault)"
+        chown_wrong, "hmac_mismatch",
+        "a wrongly tagged chown must be refused by the server"
     );
     assert_eq!(
         chown_unknown, "invalid_request",
         "a signed chown for an unknown target must be refused by the server"
     );
     assert_eq!(
-        chgrp_missing, "access_denied",
-        "a chgrp without a tag must be refused by the server (folded to the AccessDenied wire fault)"
+        chgrp_missing, "hmac_required",
+        "a chgrp without a tag must be refused by the server"
     );
     assert_eq!(
-        chgrp_wrong, "access_denied",
-        "a wrongly tagged chgrp must be refused by the server (folded to the AccessDenied wire fault)"
+        chgrp_wrong, "hmac_mismatch",
+        "a wrongly tagged chgrp must be refused by the server"
     );
 
     // The two accepted requests applied (owner and group are the signed

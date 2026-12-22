@@ -489,10 +489,6 @@ fn plan_abort_reason_keeps_every_stable_classification() {
             "online_export_invalid_form",
             TransactionAbortReason::Validation,
         ),
-        (
-            "backup_invalid_destination",
-            TransactionAbortReason::Validation,
-        ),
         ("export_scope_denied", TransactionAbortReason::AccessDenied),
         ("reopen_required", TransactionAbortReason::WalRequiresReopen),
         (
@@ -503,11 +499,73 @@ fn plan_abort_reason_keeps_every_stable_classification() {
             "seed_competing_owner",
             TransactionAbortReason::ConflictingBinding,
         ),
-        ("backup_io_error", TransactionAbortReason::Internal),
         (
             "schema_migration_in_progress",
-            TransactionAbortReason::MigrationFrozen,
+            TransactionAbortReason::SchemaMigrationInProgress,
         ),
+        (
+            "schema_migration_in_doubt",
+            TransactionAbortReason::SchemaMigrationInDoubt,
+        ),
+        (
+            "schema_migration_checksum_mismatch",
+            TransactionAbortReason::SchemaMigrationChecksumMismatch,
+        ),
+        (
+            "schema_migration_gap",
+            TransactionAbortReason::SchemaMigrationGap,
+        ),
+        (
+            "schema_migration_predecessor_mismatch",
+            TransactionAbortReason::SchemaMigrationPredecessorMismatch,
+        ),
+        (
+            "schema_migration_follower_read_only",
+            TransactionAbortReason::SchemaMigrationFollowerReadOnly,
+        ),
+        (
+            "schema_migration_durability_unavailable",
+            TransactionAbortReason::SchemaMigrationDurabilityUnavailable,
+        ),
+        (
+            "schema_migration_postcondition_failed",
+            TransactionAbortReason::SchemaMigrationPostconditionFailed,
+        ),
+        (
+            "schema_migration_identity_mismatch",
+            TransactionAbortReason::SchemaMigrationIdentityMismatch,
+        ),
+        (
+            "schema_migration_operation_deferred",
+            TransactionAbortReason::SchemaMigrationOperationDeferred,
+        ),
+        ("server_busy", TransactionAbortReason::ServerBusy),
+        ("user_exists", TransactionAbortReason::UserExists),
+        ("tx_not_found", TransactionAbortReason::TxNotFound),
+        ("tx_too_large", TransactionAbortReason::TxTooLarge),
+        (
+            "tx_handle_conflict",
+            TransactionAbortReason::TxHandleConflict,
+        ),
+        ("timeout", TransactionAbortReason::Timeout),
+        ("lock_timeout", TransactionAbortReason::LockTimeout),
+        ("read_only_replica", TransactionAbortReason::ReadOnlyReplica),
+        (
+            "online_backup_follower_read_only",
+            TransactionAbortReason::OnlineBackupFollowerReadOnly,
+        ),
+        (
+            "permission_denied",
+            TransactionAbortReason::PermissionDenied,
+        ),
+        ("hmac_required", TransactionAbortReason::HmacRequired),
+        ("hmac_mismatch", TransactionAbortReason::HmacMismatch),
+        ("invalid_owner", TransactionAbortReason::InvalidOwner),
+        (
+            "backup_invalid_destination",
+            TransactionAbortReason::BackupInvalidDestination,
+        ),
+        ("backup_io_error", TransactionAbortReason::BackupIoError),
     ];
     for (code, expected) in coded {
         let error = BatchError::query_coded("0", code, "stage refusal");
@@ -520,6 +578,16 @@ fn plan_abort_reason_keeps_every_stable_classification() {
             commit_version: 7,
         }),
         TransactionAbortReason::WalOutcomeUnknown
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::ExecutionTimedOut { budget_secs: 1 }),
+        TransactionAbortReason::Timeout
+    );
+    assert_eq!(
+        plan_abort_reason(&BatchError::LockTimeout {
+            aliases: Vec::new()
+        }),
+        TransactionAbortReason::LockTimeout
     );
     assert_eq!(
         plan_abort_reason(&BatchError::Cancelled),

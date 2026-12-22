@@ -224,7 +224,7 @@ async fn set_superuser_missing_hmac_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_required");
 }
 
 /// Wrong HMAC → `hmac_mismatch`.
@@ -249,7 +249,7 @@ async fn set_superuser_wrong_hmac_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_mismatch");
 }
 
 /// Non-superuser session → `permission_denied`, checked BEFORE the HMAC
@@ -280,7 +280,7 @@ async fn set_superuser_non_superuser_session_denied() {
     );
     let (code, _msg) = expect_error(res);
     assert_eq!(
-        code, "access_denied",
+        code, "permission_denied",
         "permission check must fire before the HMAC check"
     );
 }
@@ -328,12 +328,10 @@ async fn set_superuser_revoke_last_refused() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    // The wire fault is flat and numeric: the directory's `invalid_owner`
-    // classification folds to WireFaultCode::InvalidRequest (no free text
-    // travels the wire), so the label mirrors the code.
+    // The wire fault is numeric only; `invalid_owner` has its own code.
     assert_eq!(
-        code, "invalid_request",
-        "the last-superuser refusal must surface the numeric InvalidRequest fold"
+        code, "invalid_owner",
+        "the last-superuser refusal must surface `invalid_owner`"
     );
 
     // Flag stays true (refusal short-circuited before any write).
@@ -385,7 +383,7 @@ async fn set_superuser_revoke_last_uses_invalid_owner_code() {
     );
     let (code, _msg) = expect_error(res);
     assert_eq!(
-        code, "invalid_request",
+        code, "invalid_owner",
         "last-superuser refusal must use `invalid_owner` (matches admin_access.rs's \
          chown-to-OWNER_SYSTEM refusal precedent for a privileged mutation refused \
          on system-integrity grounds)"

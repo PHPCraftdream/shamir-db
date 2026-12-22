@@ -23,9 +23,7 @@
 //! 4. drift is refused after the restart (changed FIRST body ahead of an
 //!    identical second body and a pending third:
 //!    `PrefixCoverage::Drift` in status, `MigrationError::Drift` in
-//!    `apply_next`, `MigrationError::Server { code: "table_migrating", .. }`
-//!    in `plan` — the flat numeric fault folds every schema-migration
-//!    refusal onto `table_migrating`),
+//!    `apply_next`, `MigrationError::ChecksumMismatch` in `plan`),
 //! 5. repeat-and-drift ordering: after the second apply another repeat
 //!    refuses and the drifted refusals leave the journal at exactly the
 //!    two applied entries with the released generation 4.
@@ -54,16 +52,10 @@
 //! returns a successful response); if BOTH return applied, the two stored
 //! responses must be EQUAL (the fast-path loser gets the identical stored
 //! response). A loser may instead be refused typed: in preflight mode
-//! `NothingToApply` / `InProgress` / `PredecessorMismatch`, or the folded
-//! migration-frozen envelope rejection (`MigrationError::Server` with the
-//! exact code `table_migrating`); in raw mode ONLY the folded
-//! `WireFaultCode::MigrationFrozen` fault (label `table_migrating`) — the
-//! flat numeric fault namespace renders every schema-migration refusal under
-//! that one code, so the former per-cause strings
-//! `schema_migration_in_progress` / `schema_migration_predecessor_mismatch`
-//! are no longer rendered (a raw send can never produce a client-side
-//! `NothingToApply` — the ordinal is submitted explicitly — so that code is
-//! impossible here and any other error fails the test).
+//! `NothingToApply` / `InProgress` / `PredecessorMismatch`; in raw mode ONLY
+//! `schema_migration_in_progress` (a live owner, or a lost fence CAS; a raw
+//! send can never produce a client-side `NothingToApply` — the ordinal is
+//! submitted explicitly — and any other error fails the test).
 //! The DURABLE effect is pinned identically in both modes: afterwards
 //! `status` reports EXACTLY ONE applied event for the raced ordinal (exact
 //! id and canonical checksum, fence released generation 2, no unresolved
@@ -83,9 +75,8 @@
 //! as `TypedReply(SchemaMigrationApplyResult)`, asserted field by field at
 //! the typed reply slot; a refusal is an ENVELOPE-level error answered as
 //! `ClientError::Db { code }` / `ClientError::Server { code }` and is
-//! matched on the folded numeric fault label `table_migrating`
-//! (`WireFaultCode::MigrationFrozen`) and, for `ClientError::Db`, the
-//! client's exact rendered fault prose. The typed client decode
+//! matched on the fault label `schema_migration_in_progress` and, for
+//! `ClientError::Db`, the client's exact rendered fault prose. The typed client decode
 //! helpers are `pub(super)` inside `shamir-client`, and `rmp_serde` is not
 //! a dependency of this test crate (no new dependencies allowed), so the
 //! typed DTO assertions are kept at the typed reply slot here.
@@ -466,11 +457,8 @@ async fn run_restart_scenario(guard: &FlakeGuard) {
         other => panic!("expected typed Drift refusal after the restart, got {other:?}"),
     }
     match client.plan(DB, target, &set_drift).await {
-        Err(MigrationError::Server { code, .. }) if code.as_str() == "table_migrating" => {}
-        other => panic!(
-            "expected the folded table_migrating server refusal from plan after the \
-             restart, got {other:?}"
-        ),
+        Err(MigrationError::ChecksumMismatch { .. }) => {}
+        other => panic!("expected ChecksumMismatch from plan after the restart, got {other:?}"),
     }
 
     // --- repeat AND drift ordering: the journal is exactly the two bodies
@@ -663,16 +651,9 @@ fn classify_preflight(outcome: &Result<SchemaMigrationApplyResult, MigrationErro
             // generation / predecessor.
             RaceOutcome::Refused
         }
-        Err(MigrationError::Server { code, .. }) if code.as_str() == "table_migrating" => {
-            // The envelope rejection path: every schema-migration refusal is
-            // folded onto the flat numeric MigrationFrozen fault
-            // (`table_migrating`), which the typed client preserves as a
-            // generic server rejection with that exact code.
-            RaceOutcome::Refused
-        }
         Err(other) => panic!(
             "the loser must refuse typed (NothingToApply / InProgress / \
-             PredecessorMismatch / table_migrating); got {other:?}"
+             PredecessorMismatch); got {other:?}"
         ),
     }
 }
@@ -692,28 +673,26 @@ fn classify_raw(outcome: &Result<BatchResponse, ClientError>) -> RaceOutcome {
             RaceOutcome::Applied(AppliedResponse::Typed(applied.clone()))
         }
         Err(ClientError::Db { code, message }) => {
-            // Typed refusal at the envelope level: every schema-migration
-            // refusal renders as the flat numeric MigrationFrozen fault
-            // (`table_migrating`); the former per-cause labels are no longer
-            // rendered on the wire. The SDK renders the fault locally, so
-            // the exact label plus its fixed prose pin the typed fault.
+            // Typed refusal at the envelope level. The SDK renders the fault
+            // locally, so the exact label plus its fixed prose pin it.
             assert_eq!(
                 code.as_str(),
-                "table_migrating",
-                "the raw loser must refuse with the migration-frozen code"
+                "schema_migration_in_progress",
+                "the raw loser must refuse with the in-progress code"
             );
             assert_eq!(
                 message.as_str(),
-                "the table is frozen by a schema migration (table_migrating)",
-                "the client must render the typed MigrationFrozen fault"
+                "a schema migration is in progress; retry after it completes \
+                 (schema_migration_in_progress)",
+                "the client must render the typed in-progress fault"
             );
             RaceOutcome::Refused
         }
         Err(ClientError::Server { code }) => {
             assert_eq!(
                 code.as_str(),
-                "table_migrating",
-                "the raw loser must refuse with the migration-frozen code"
+                "schema_migration_in_progress",
+                "the raw loser must refuse with the in-progress code"
             );
             RaceOutcome::Refused
         }

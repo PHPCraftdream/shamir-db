@@ -261,6 +261,37 @@ fn fault_code(code: &str) -> Option<WireFaultCode> {
         "index_drain_in_progress" => WireFaultCode::IndexDrainInProgress,
         "server_shutting_down" => WireFaultCode::ServerShuttingDown,
         "result_too_large" => WireFaultCode::ResultTooLarge,
+        "schema_migration_in_progress" => WireFaultCode::SchemaMigrationInProgress,
+        "schema_migration_in_doubt" => WireFaultCode::SchemaMigrationInDoubt,
+        "schema_migration_checksum_mismatch" => WireFaultCode::SchemaMigrationChecksumMismatch,
+        "schema_migration_gap" => WireFaultCode::SchemaMigrationGap,
+        "schema_migration_predecessor_mismatch" => {
+            WireFaultCode::SchemaMigrationPredecessorMismatch
+        }
+        "schema_migration_follower_read_only" => WireFaultCode::SchemaMigrationFollowerReadOnly,
+        "schema_migration_durability_unavailable" => {
+            WireFaultCode::SchemaMigrationDurabilityUnavailable
+        }
+        "schema_migration_postcondition_failed" => {
+            WireFaultCode::SchemaMigrationPostconditionFailed
+        }
+        "schema_migration_identity_mismatch" => WireFaultCode::SchemaMigrationIdentityMismatch,
+        "schema_migration_operation_deferred" => WireFaultCode::SchemaMigrationOperationDeferred,
+        "server_busy" => WireFaultCode::ServerBusy,
+        "user_exists" => WireFaultCode::UserExists,
+        "tx_not_found" => WireFaultCode::TxNotFound,
+        "tx_too_large" => WireFaultCode::TxTooLarge,
+        "tx_handle_conflict" => WireFaultCode::TxHandleConflict,
+        "timeout" => WireFaultCode::Timeout,
+        "lock_timeout" => WireFaultCode::LockTimeout,
+        "read_only_replica" => WireFaultCode::ReadOnlyReplica,
+        "online_backup_follower_read_only" => WireFaultCode::OnlineBackupFollowerReadOnly,
+        "permission_denied" => WireFaultCode::PermissionDenied,
+        "hmac_required" => WireFaultCode::HmacRequired,
+        "hmac_mismatch" => WireFaultCode::HmacMismatch,
+        "invalid_owner" => WireFaultCode::InvalidOwner,
+        "backup_invalid_destination" => WireFaultCode::BackupInvalidDestination,
+        "backup_io_error" => WireFaultCode::BackupIoError,
         _ => return None,
     })
 }

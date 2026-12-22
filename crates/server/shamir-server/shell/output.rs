@@ -118,6 +118,24 @@ pub(crate) enum ShellError {
     /// The node is a follower: application-schema status is refused there
     /// (`schema_migration_follower_read_only`).
     SchemaMigrationFollowerReadOnly,
+    /// `schema_migration_in_progress`: a migration runner holds the database.
+    SchemaMigrationInProgress,
+    /// `schema_migration_in_doubt`: the migration journal is unresolved.
+    SchemaMigrationInDoubt,
+    /// `schema_migration_checksum_mismatch`: a migration body drifted from the journal.
+    SchemaMigrationChecksumMismatch,
+    /// `schema_migration_gap`: the migration ordinals are not contiguous.
+    SchemaMigrationGap,
+    /// `schema_migration_predecessor_mismatch`: the expected predecessor is not the journal head.
+    SchemaMigrationPredecessorMismatch,
+    /// `schema_migration_durability_unavailable`: the journal could not be read or made durable.
+    SchemaMigrationDurabilityUnavailable,
+    /// `schema_migration_postcondition_failed`: an operation did not reach its expected state.
+    SchemaMigrationPostconditionFailed,
+    /// `schema_migration_identity_mismatch`: the request names another database identity.
+    SchemaMigrationIdentityMismatch,
+    /// `schema_migration_operation_deferred`: this server cannot run the operation safely.
+    SchemaMigrationOperationDeferred,
     /// An I/O error inside the online-backup runner (`backup_io_error`).
     BackupIo,
     /// An online export was refused because the shared export slot is busy.
@@ -183,6 +201,21 @@ impl ShellError {
             ShellError::BackupUnavailable => "backup_unavailable",
             ShellError::OnlineBackupFollowerReadOnly => "online_backup_follower_read_only",
             ShellError::SchemaMigrationFollowerReadOnly => "schema_migration_follower_read_only",
+            ShellError::SchemaMigrationInProgress => "schema_migration_in_progress",
+            ShellError::SchemaMigrationInDoubt => "schema_migration_in_doubt",
+            ShellError::SchemaMigrationChecksumMismatch => "schema_migration_checksum_mismatch",
+            ShellError::SchemaMigrationGap => "schema_migration_gap",
+            ShellError::SchemaMigrationPredecessorMismatch => {
+                "schema_migration_predecessor_mismatch"
+            }
+            ShellError::SchemaMigrationDurabilityUnavailable => {
+                "schema_migration_durability_unavailable"
+            }
+            ShellError::SchemaMigrationPostconditionFailed => {
+                "schema_migration_postcondition_failed"
+            }
+            ShellError::SchemaMigrationIdentityMismatch => "schema_migration_identity_mismatch",
+            ShellError::SchemaMigrationOperationDeferred => "schema_migration_operation_deferred",
             ShellError::BackupIo => "backup_io_error",
             ShellError::ExportBusy => "online_export_already_running",
             ShellError::ExportSessionOnly => "export_session_only",
@@ -302,6 +335,33 @@ impl ShellError {
             ShellError::SchemaMigrationFollowerReadOnly => {
                 "this node is a read-only replica and has no consistent migration-journal view; ask the leader"
             }
+            ShellError::SchemaMigrationInProgress => {
+                "a schema migration is in progress on this database; wait for it to finish"
+            }
+            ShellError::SchemaMigrationInDoubt => {
+                "a schema migration is unresolved; read schema-migration status and recover it"
+            }
+            ShellError::SchemaMigrationChecksumMismatch => {
+                "a migration body differs from the one recorded in the journal"
+            }
+            ShellError::SchemaMigrationGap => {
+                "the migration ordinals do not continue the journal"
+            }
+            ShellError::SchemaMigrationPredecessorMismatch => {
+                "the expected predecessor is not the journal head; read schema-migration status"
+            }
+            ShellError::SchemaMigrationDurabilityUnavailable => {
+                "the migration journal could not be read or made durable on the server"
+            }
+            ShellError::SchemaMigrationPostconditionFailed => {
+                "a migration operation failed its postcondition; the journal stays unresolved"
+            }
+            ShellError::SchemaMigrationIdentityMismatch => {
+                "the request targets a different database identity than the serving database"
+            }
+            ShellError::SchemaMigrationOperationDeferred => {
+                "the server defers this migration operation"
+            }
             ShellError::BackupIo => "the online copy failed on an I/O error on the server node; its own message text is never reproduced",
             ShellError::ExportSessionOnly => "an export job belongs to the session that started it",
             ShellError::ExportBusy => "an online export job is already running on this server; wait for it to finish or cancel it",
@@ -341,6 +401,15 @@ impl ShellError {
             | ShellError::BackupUnavailable
             | ShellError::OnlineBackupFollowerReadOnly
             | ShellError::SchemaMigrationFollowerReadOnly
+            | ShellError::SchemaMigrationInProgress
+            | ShellError::SchemaMigrationInDoubt
+            | ShellError::SchemaMigrationChecksumMismatch
+            | ShellError::SchemaMigrationGap
+            | ShellError::SchemaMigrationPredecessorMismatch
+            | ShellError::SchemaMigrationDurabilityUnavailable
+            | ShellError::SchemaMigrationPostconditionFailed
+            | ShellError::SchemaMigrationIdentityMismatch
+            | ShellError::SchemaMigrationOperationDeferred
             | ShellError::BackupIo
             | ShellError::ExportBusy
             | ShellError::ExportUnavailable

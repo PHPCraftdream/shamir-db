@@ -6,7 +6,7 @@
 //! segment is resolved to a lane-1 [`FieldId`] through the supplied
 //! dictionary resolver before it becomes a typed fault, and guest code
 //! strings are resolved against the canonical [`WireFaultCode::label`]
-//! spellings: every canonical spelling of codes 0-59 decodes to its typed
+//! spellings: every canonical spelling of every code decodes to its typed
 //! [`WireFaultCode`]; any unknown guest string folds to the fixed
 //! [`WireFaultCode::Validation`] code. The one exception is
 //! `"ambiguous_output"`: that code is unrepresentable without required
@@ -21,7 +21,7 @@ use crate::validator::encode::RULE_FAULT;
 use crate::validator::ValidationOutcome;
 
 /// Map a guest code string to its typed fault code. Every canonical label
-/// produced by [`WireFaultCode::label`] for codes 0-59 round-trips to its
+/// produced by [`WireFaultCode::label`] for every code round-trips to its
 /// typed code; any unknown guest string maps to the fixed
 /// [`WireFaultCode::Validation`] code (no invented codes).
 /// `"ambiguous_output"` is rejected: the host encoder refuses to emit that
@@ -29,8 +29,8 @@ use crate::validator::ValidationOutcome;
 /// so a well-formed guest can never legitimately send it and decoding it
 /// without metadata would fabricate a lossy fault.
 fn typed_code(guest: &str) -> Result<WireFaultCode, ValidatorDecodeError> {
-    let matched = (0..=59u64)
-        .filter_map(WireFaultCode::from_number)
+    let matched = (0u64..)
+        .map_while(WireFaultCode::from_number)
         .find(|code| code.label() == guest);
     match matched {
         Some(WireFaultCode::AmbiguousOutput) => Err(ValidatorDecodeError::UnrepresentableFault),
@@ -139,7 +139,7 @@ fn decode_error_list(
 /// a map `{ "field": [..] | null, "code": "str" }`.
 ///
 /// Guest code strings resolve to typed codes through [`typed_code`]:
-/// every canonical spelling of codes 0-59 round-trips to its typed code,
+/// every canonical spelling of every code round-trips to its typed code,
 /// any unknown guest string folds to the fixed
 /// [`WireFaultCode::Validation`] code, and the unrepresentable
 /// `"ambiguous_output"` spelling is refused.

@@ -571,7 +571,7 @@ async fn coarse_gate_non_exempted_ops_stay_superuser_only() {
             DbResponse::Error { fault } => {
                 let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
                 assert_eq!(
-                    code, "access_denied",
+                    code, "permission_denied",
                     "{} should be permission_denied for a non-superuser, got code={}, msg={}",
                     label, code, message
                 );

@@ -217,3 +217,56 @@ fn backup_io_error_maps_to_the_typed_io_refusal() {
         "the online copy failed on an I/O error on the server node; its own message text is never reproduced"
     );
 }
+
+/// Every schema-migration refusal keeps its wire label as the shell code with
+/// exit 5; none collapses into `server_error`.
+#[test]
+fn schema_migration_refusals_are_typed() {
+    for (code, expected) in [
+        (
+            "schema_migration_in_progress",
+            ShellError::SchemaMigrationInProgress,
+        ),
+        (
+            "schema_migration_in_doubt",
+            ShellError::SchemaMigrationInDoubt,
+        ),
+        (
+            "schema_migration_checksum_mismatch",
+            ShellError::SchemaMigrationChecksumMismatch,
+        ),
+        ("schema_migration_gap", ShellError::SchemaMigrationGap),
+        (
+            "schema_migration_predecessor_mismatch",
+            ShellError::SchemaMigrationPredecessorMismatch,
+        ),
+        (
+            "schema_migration_follower_read_only",
+            ShellError::SchemaMigrationFollowerReadOnly,
+        ),
+        (
+            "schema_migration_durability_unavailable",
+            ShellError::SchemaMigrationDurabilityUnavailable,
+        ),
+        (
+            "schema_migration_postcondition_failed",
+            ShellError::SchemaMigrationPostconditionFailed,
+        ),
+        (
+            "schema_migration_identity_mismatch",
+            ShellError::SchemaMigrationIdentityMismatch,
+        ),
+        (
+            "schema_migration_operation_deferred",
+            ShellError::SchemaMigrationOperationDeferred,
+        ),
+    ] {
+        let mapped = request_error(ClientError::Db {
+            code: code.to_string(),
+            message: "server text is dropped".to_string(),
+        });
+        assert_eq!(mapped, expected, "wrong mapping for {code}");
+        assert_eq!(mapped.code(), code);
+        assert_eq!(mapped.exit(), 5, "a server-side refusal is exit 5");
+    }
+}

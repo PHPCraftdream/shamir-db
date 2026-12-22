@@ -311,6 +311,15 @@ This table exhausts the fixed mapping in
 `QueryError.code` values are forwarded verbatim, so this is not a closed
 allowlist of every operation-specific DDL/query code.
 
+The wire carries a numeric `WireFaultCode`, not these strings. Most labels
+have their own code; the following arrive folded: `limits`,
+`pagination_too_large`, `work_budget_exceeded`, `nesting_too_deep`,
+`too_many_iterations` and `invalid_page_size` as `validation`;
+`tx_cross_repo_not_supported` and `cursor_with_version_not_supported` as
+`unsupported_operation`; `query`, `tx_already_open`, `tx_wrong_db`,
+`tx_wrong_repo` and `tx_error` as `invalid_request`; `tx_forbidden` as
+`access_denied`.
+
 | Code | Source variant / meaning |
 |---|---|
 | `pagination_too_large` | `LimitExceeded(PageSize / Offset)` |
@@ -318,9 +327,9 @@ allowlist of every operation-specific DDL/query code.
 | `result_too_large` | `LimitExceeded(ResultBytes)`; policy-enabled execution materialization budget |
 | `nesting_too_deep` | `LimitExceeded(Depth)` or legacy `NestingTooDeep` |
 | `too_many_iterations` | `LimitExceeded(Iterations)` or legacy `TooManyIterations` |
-| `limits` | `TooManyQueries`, `TooDeep` (dependency depth), or `ExecutionTimedOut` |
+| `limits` | `TooManyQueries` or `TooDeep` (dependency depth) |
 | `validation` | `CircularDependency`, `UnknownAlias`, `AfterPathIgnored`, `InvalidWhenFilter`, `InvalidCondCondition` |
-| `timeout` | `Timeout` (distinct from the cooperative execution deadline) |
+| `timeout` | `ExecutionTimedOut` (the cooperative execution deadline) or `Timeout`. A non-transactional batch can have applied earlier writes |
 | `lock_timeout` | `LockTimeout` |
 | `server_busy` | Server refused this operation. Examples (not exhaustive): bounded admission above `2 × argon2_concurrent_max`, permit-wait deadline expiry, or clock read/calculation failure; clock failure can also cause a refusal during permit acquisition. The Argon2 refusal counter counts these refusals. Post-auth per-session in-flight-slot refusal also uses `server_busy` but does not increment the Argon2 counter. The refused operation itself made no change; this does not establish that other operations in a mixed batch did not execute or mutate state. Retry only a known-refused, plain top-level `CreateScramUser` with backoff; a generic `query` error does not prove a busy refusal. |
 | `unknown_db` | Untagged `QueryError` with empty alias and message containing `not found` (legacy heuristic, can include repository lookup failures) |
@@ -366,7 +375,7 @@ wait, even when reopening is required. Sources:
 
 ### Interactive handle lifecycle
 
-`TxExecute` removes the handle on **`ExecutionTimedOut`** (`limits`) and
+`TxExecute` removes the handle on **`ExecutionTimedOut`** (`timeout`) and
 **every `LimitExceeded` kind** listed above. It also removes it on `tx_expired`
 (absolute lifetime exhausted) and `tx_too_large` (staged bytes above the server
 transaction cap). Removal initiates rollback/RAII cleanup, not a commit.
@@ -376,7 +385,7 @@ cause (source: `crates/server/shamir-server/src/db_handler/tx_handlers.rs`).
 Classification uses the **variant**, not merely the wire string. Legacy
 `TooManyQueries`/`TooDeep` also map to `limits`, but are not in the handle-removal
 match; legacy `TooManyIterations`/`NestingTooDeep` similarly share codes with
-`LimitExceeded` without its cleanup rule. `Timeout` (`timeout`), `LockTimeout`,
+`LimitExceeded` without its cleanup rule. `Timeout` (also `timeout`), `LockTimeout`,
 and ordinary `QueryError` do not trigger that match. In particular a
 `string_agg` accumulator-cap error is a query error, not `LimitExceeded`.
 
@@ -406,6 +415,7 @@ Commit errors are mapped to transaction metadata, not necessarily to a top-level
 | `abort_code: "unique_violation"` | Unique constraint failure. Not retryable without changing input/state. |
 | `abort_code: "skip_aborted"` | A `QueryEntry` with `abort_on_skip: true` was skipped in a single-call transactional batch; the whole batch was aborted. Not retryable without changing the input. |
 | `abort_code: "table_migrating"` | Source table is frozen for migration. Wait for migration completion/cancellation and resolve the active table before submitting a new write. |
+| `schema_migration_in_progress` / `schema_migration_in_doubt` (60 / 61) | An application-schema migration holds the database: writes, DDL and stored-procedure calls are refused before any effect. `_in_progress` is retryable after the runner finishes; `_in_doubt` needs migration recovery first. Every schema-migration refusal has its own code (60–69, [operations guide](../guide/07-operations.md)). |
 | `status: "indeterminate"` + `error: "wal_outcome_unknown"` | WAL outcome unknown AFTER the frame was queued; carries the ATTEMPTED `commit_version` (no success claim). Reopen and reconcile by reading first; never blind-retry and never treat as rolled back. Implicit single ops fail with the stable `wal_requires_reopen` code carrying the attempted commit_version as a typed field of the batch error. An admission refusal BEFORE admission is `status: "aborted"` with `reason: "wal_requires_reopen"`. |
 | `abort_code: "wal_retention_exceeded"` | Retained sealed WAL exceeded `durability.wal_retention_max_bytes` under `on_wal_retention_exceeded: refuse_writes`. Retryable: transient admission refusal; clears once the drainer truncates, then a retried commit succeeds. |
 | `reason` beginning `storage: ` | Storage diagnostic, not a stable retry code. Investigate the underlying failure. |

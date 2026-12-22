@@ -273,7 +273,7 @@ async fn status_takes_the_application_request_slot() {
         .try_acquire_request_slot(1)
         .expect("the cap-1 session admits exactly one external slot");
     let resp = send(&handler, &session, DbRequest::Status).await;
-    expect_error(resp, "invalid_request", "slot exhausted");
+    expect_error(resp, "server_busy", "slot exhausted");
     drop(slot);
 
     let resp = send(&handler, &session, DbRequest::Status).await;
@@ -283,7 +283,7 @@ async fn status_takes_the_application_request_slot() {
     );
 }
 
-/// Both cheap gates stay pinned: a non-superuser is `access_denied`, and
+/// Both cheap gates stay pinned: a non-superuser is `permission_denied`, and
 /// a superuser on a handler built outside the boot path is `not_supported`.
 #[tokio::test]
 async fn status_requires_superuser_and_boot_context() {
@@ -291,7 +291,7 @@ async fn status_requires_superuser_and_boot_context() {
     let non_superuser = alice_session();
     expect_error(
         send(&handler, &non_superuser, DbRequest::Status).await,
-        "access_denied",
+        "permission_denied",
         "non-superuser",
     );
 
@@ -319,7 +319,7 @@ async fn status_refusal_emits_no_audit_record() {
     let non_superuser = alice_session();
     expect_error(
         send(&handler, &non_superuser, DbRequest::Status).await,
-        "access_denied",
+        "permission_denied",
         "non-superuser",
     );
 

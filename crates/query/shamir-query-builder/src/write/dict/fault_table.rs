@@ -42,7 +42,7 @@ pub const fn guest_fault_kind(code: WireFaultCode) -> GuestFaultKind {
     GuestFaultKind::DbError(code)
 }
 
-const ALL_CODES: [WireFaultCode; 60] = [
+const ALL_CODES: [WireFaultCode; 85] = [
     WireFaultCode::InvalidRequest,
     WireFaultCode::UnknownFieldId,
     WireFaultCode::DictionaryMismatch,
@@ -103,6 +103,31 @@ const ALL_CODES: [WireFaultCode; 60] = [
     WireFaultCode::IndexDrainInProgress,
     WireFaultCode::ServerShuttingDown,
     WireFaultCode::ResultTooLarge,
+    WireFaultCode::SchemaMigrationInProgress,
+    WireFaultCode::SchemaMigrationInDoubt,
+    WireFaultCode::SchemaMigrationChecksumMismatch,
+    WireFaultCode::SchemaMigrationGap,
+    WireFaultCode::SchemaMigrationPredecessorMismatch,
+    WireFaultCode::SchemaMigrationFollowerReadOnly,
+    WireFaultCode::SchemaMigrationDurabilityUnavailable,
+    WireFaultCode::SchemaMigrationPostconditionFailed,
+    WireFaultCode::SchemaMigrationIdentityMismatch,
+    WireFaultCode::SchemaMigrationOperationDeferred,
+    WireFaultCode::ServerBusy,
+    WireFaultCode::UserExists,
+    WireFaultCode::TxNotFound,
+    WireFaultCode::TxTooLarge,
+    WireFaultCode::TxHandleConflict,
+    WireFaultCode::Timeout,
+    WireFaultCode::LockTimeout,
+    WireFaultCode::ReadOnlyReplica,
+    WireFaultCode::OnlineBackupFollowerReadOnly,
+    WireFaultCode::PermissionDenied,
+    WireFaultCode::HmacRequired,
+    WireFaultCode::HmacMismatch,
+    WireFaultCode::InvalidOwner,
+    WireFaultCode::BackupInvalidDestination,
+    WireFaultCode::BackupIoError,
 ];
 
 /// Map a raw numeric fault code; `None` for a code outside the closed set.

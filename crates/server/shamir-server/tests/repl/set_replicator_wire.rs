@@ -218,7 +218,7 @@ async fn set_replicator_missing_hmac_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_required");
 }
 
 /// Wrong HMAC → `hmac_mismatch`.
@@ -243,7 +243,7 @@ async fn set_replicator_wrong_hmac_rejected() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_mismatch");
 }
 
 /// Non-superuser session → `permission_denied`, checked BEFORE the HMAC
@@ -272,7 +272,7 @@ async fn set_replicator_non_superuser_session_denied() {
     );
     let (code, _msg) = expect_error(res);
     assert_eq!(
-        code, "access_denied",
+        code, "permission_denied",
         "permission check must fire before the HMAC check"
     );
 }

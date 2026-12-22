@@ -11,7 +11,7 @@ use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
 
 /// Map a stable error classification onto the numeric fault-code namespace.
 ///
-/// The closed set is [`WireFaultCode`] 0..=59: every canonical label (and
+/// The closed set is [`WireFaultCode`]: every canonical label (and
 /// every documented legacy alias of it) maps one-to-one onto its own code.
 /// A label the namespace has no code for maps to the fixed safe generic
 /// fallback `InvalidRequest` (0) — a client-visible refusal without detail.
@@ -21,13 +21,9 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         "unknown_field_id" => WireFaultCode::UnknownFieldId,
         "dictionary_mismatch" => WireFaultCode::DictionaryMismatch,
         "access_denied"
-        | "permission_denied"
         | "auth_failed"
         | "denied_repo"
-        | "hmac_required"
-        | "hmac_mismatch"
         | "tx_forbidden"
-        | "read_only_replica"
         | "export_scope_denied" => WireFaultCode::AccessDenied,
         "interner_quota_exceeded" => WireFaultCode::InternerQuotaExceeded,
         "bad_slot" => WireFaultCode::BadSlot,
@@ -43,12 +39,9 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "nesting_too_deep"
         | "too_many_iterations"
         | "limits"
-        | "timeout"
-        | "lock_timeout"
         | "invalid_page_size"
         | "online_export_invalid_scope"
         | "online_export_invalid_form"
-        | "backup_invalid_destination"
         | "binding_destination_mismatch"
         | "seed_ordinary_repository"
         | "seed_wrong_scope"
@@ -91,8 +84,7 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "seed_upstream_unavailable"
         | "migration_start_error"
         | "migration_cutover_error"
-        | "subscription_catalogue_invalid"
-        | "backup_io_error" => WireFaultCode::Internal,
+        | "subscription_catalogue_invalid" => WireFaultCode::Internal,
         "conflicting_binding" => WireFaultCode::ConflictingBinding,
         "missing_binding" => WireFaultCode::MissingBinding,
         "ambiguous_output" => WireFaultCode::AmbiguousOutput,
@@ -106,20 +98,39 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         "wal_retention_exceeded" => WireFaultCode::WalRetentionExceeded,
         "commit_admission_refused" => WireFaultCode::CommitAdmissionRefused,
         "cancelled" => WireFaultCode::Cancelled,
-        // Every schema-migration refusal (live fence, in-doubt marker,
-        // checksum/gap/predecessor/identity mismatch, follower read-only,
-        // journal durability, failed postcondition) shares the migration
-        // refusal code 22 (`table_migrating`).
-        "table_migrating"
-        | "schema_migration_in_progress"
-        | "schema_migration_in_doubt"
-        | "schema_migration_checksum_mismatch"
-        | "schema_migration_gap"
-        | "schema_migration_predecessor_mismatch"
-        | "schema_migration_follower_read_only"
-        | "schema_migration_durability_unavailable"
-        | "schema_migration_postcondition_failed"
-        | "schema_migration_identity_mismatch" => WireFaultCode::MigrationFrozen,
+        // The table freeze only; schema migrations have their own codes.
+        "table_migrating" => WireFaultCode::MigrationFrozen,
+        "schema_migration_in_progress" => WireFaultCode::SchemaMigrationInProgress,
+        "schema_migration_in_doubt" => WireFaultCode::SchemaMigrationInDoubt,
+        "schema_migration_checksum_mismatch" => WireFaultCode::SchemaMigrationChecksumMismatch,
+        "schema_migration_gap" => WireFaultCode::SchemaMigrationGap,
+        "schema_migration_predecessor_mismatch" => {
+            WireFaultCode::SchemaMigrationPredecessorMismatch
+        }
+        "schema_migration_follower_read_only" => WireFaultCode::SchemaMigrationFollowerReadOnly,
+        "schema_migration_durability_unavailable" => {
+            WireFaultCode::SchemaMigrationDurabilityUnavailable
+        }
+        "schema_migration_postcondition_failed" => {
+            WireFaultCode::SchemaMigrationPostconditionFailed
+        }
+        "schema_migration_identity_mismatch" => WireFaultCode::SchemaMigrationIdentityMismatch,
+        "schema_migration_operation_deferred" => WireFaultCode::SchemaMigrationOperationDeferred,
+        "server_busy" => WireFaultCode::ServerBusy,
+        "user_exists" => WireFaultCode::UserExists,
+        "tx_not_found" => WireFaultCode::TxNotFound,
+        "tx_too_large" => WireFaultCode::TxTooLarge,
+        "tx_handle_conflict" => WireFaultCode::TxHandleConflict,
+        "timeout" => WireFaultCode::Timeout,
+        "lock_timeout" => WireFaultCode::LockTimeout,
+        "read_only_replica" => WireFaultCode::ReadOnlyReplica,
+        "online_backup_follower_read_only" => WireFaultCode::OnlineBackupFollowerReadOnly,
+        "permission_denied" => WireFaultCode::PermissionDenied,
+        "hmac_required" => WireFaultCode::HmacRequired,
+        "hmac_mismatch" => WireFaultCode::HmacMismatch,
+        "invalid_owner" => WireFaultCode::InvalidOwner,
+        "backup_invalid_destination" => WireFaultCode::BackupInvalidDestination,
+        "backup_io_error" => WireFaultCode::BackupIoError,
         "call_in_tx_not_supported" | "nested_tx_not_supported" => {
             WireFaultCode::CallInTxNotSupported
         }
@@ -242,6 +253,47 @@ pub fn db_fault_label(fault: &WireFault) -> String {
         WireFaultCode::IndexDrainInProgress => "index_drain_in_progress".to_string(),
         WireFaultCode::ServerShuttingDown => "server_shutting_down".to_string(),
         WireFaultCode::ResultTooLarge => "result_too_large".to_string(),
+        WireFaultCode::SchemaMigrationInProgress => "schema_migration_in_progress".to_string(),
+        WireFaultCode::SchemaMigrationInDoubt => "schema_migration_in_doubt".to_string(),
+        WireFaultCode::SchemaMigrationChecksumMismatch => {
+            "schema_migration_checksum_mismatch".to_string()
+        }
+        WireFaultCode::SchemaMigrationGap => "schema_migration_gap".to_string(),
+        WireFaultCode::SchemaMigrationPredecessorMismatch => {
+            "schema_migration_predecessor_mismatch".to_string()
+        }
+        WireFaultCode::SchemaMigrationFollowerReadOnly => {
+            "schema_migration_follower_read_only".to_string()
+        }
+        WireFaultCode::SchemaMigrationDurabilityUnavailable => {
+            "schema_migration_durability_unavailable".to_string()
+        }
+        WireFaultCode::SchemaMigrationPostconditionFailed => {
+            "schema_migration_postcondition_failed".to_string()
+        }
+        WireFaultCode::SchemaMigrationIdentityMismatch => {
+            "schema_migration_identity_mismatch".to_string()
+        }
+        WireFaultCode::SchemaMigrationOperationDeferred => {
+            "schema_migration_operation_deferred".to_string()
+        }
+        WireFaultCode::ServerBusy => "server_busy".to_string(),
+        WireFaultCode::UserExists => "user_exists".to_string(),
+        WireFaultCode::TxNotFound => "tx_not_found".to_string(),
+        WireFaultCode::TxTooLarge => "tx_too_large".to_string(),
+        WireFaultCode::TxHandleConflict => "tx_handle_conflict".to_string(),
+        WireFaultCode::Timeout => "timeout".to_string(),
+        WireFaultCode::LockTimeout => "lock_timeout".to_string(),
+        WireFaultCode::ReadOnlyReplica => "read_only_replica".to_string(),
+        WireFaultCode::OnlineBackupFollowerReadOnly => {
+            "online_backup_follower_read_only".to_string()
+        }
+        WireFaultCode::PermissionDenied => "permission_denied".to_string(),
+        WireFaultCode::HmacRequired => "hmac_required".to_string(),
+        WireFaultCode::HmacMismatch => "hmac_mismatch".to_string(),
+        WireFaultCode::InvalidOwner => "invalid_owner".to_string(),
+        WireFaultCode::BackupInvalidDestination => "backup_invalid_destination".to_string(),
+        WireFaultCode::BackupIoError => "backup_io_error".to_string(),
     }
 }
 

@@ -86,7 +86,32 @@ describe('visibility wire adoption', () => {
     [52, 'migration_state_changed'], [53, 'migration_residual_lag'],
     [54, 'replication_destination_bound'], [55, 'replication_destination_quarantined'],
     [56, 'pending_creation_barrier'], [57, 'index_drain_in_progress'],
-    [58, 'server_shutting_down'], [59, 'result_too_large']] as const)('preserves abort classification %s', async (faultCode, reason) => {
+    [58, 'server_shutting_down'], [59, 'result_too_large'],
+    [60, 'schema_migration_in_progress'],
+    [61, 'schema_migration_in_doubt'],
+    [62, 'schema_migration_checksum_mismatch'],
+    [63, 'schema_migration_gap'],
+    [64, 'schema_migration_predecessor_mismatch'],
+    [65, 'schema_migration_follower_read_only'],
+    [66, 'schema_migration_durability_unavailable'],
+    [67, 'schema_migration_postcondition_failed'],
+    [68, 'schema_migration_identity_mismatch'],
+    [69, 'schema_migration_operation_deferred'],
+    [70, 'server_busy'],
+    [71, 'user_exists'],
+    [72, 'tx_not_found'],
+    [73, 'tx_too_large'],
+    [74, 'tx_handle_conflict'],
+    [75, 'timeout'],
+    [76, 'lock_timeout'],
+    [77, 'read_only_replica'],
+    [78, 'online_backup_follower_read_only'],
+    [79, 'permission_denied'],
+    [80, 'hmac_required'],
+    [81, 'hmac_mismatch'],
+    [82, 'invalid_owner'],
+    [83, 'backup_invalid_destination'],
+    [84, 'backup_io_error']] as const)('preserves abort classification %s', async (faultCode, reason) => {
     const f = await fixture();
     try {
       const result = f.client.db('db').tx(async () => 1);
@@ -219,6 +244,11 @@ describe('visibility wire adoption', () => {
     [57, 'index_drain_in_progress', true],
     [58, 'server_shutting_down', false],
     [59, 'result_too_large', false],
+    [60, 'schema_migration_in_progress', true],
+    [62, 'schema_migration_checksum_mismatch', false],
+    [70, 'server_busy', true],
+    [75, 'timeout', true],
+    [79, 'permission_denied', false],
   ] as const)('maps error reply for code %i to ShamirDbError kind %s', async (_faultCode, code, retryable) => {
     const f = await fixture();
     try {

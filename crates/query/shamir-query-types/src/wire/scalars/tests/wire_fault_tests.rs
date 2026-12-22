@@ -39,8 +39,8 @@ fn member_ten_and_fault_maps_refuse_invalid_forms() {
         &[0x82, 0x00, 0x0a, 0x00, 0x0e, 0xc0][..],
         &[0x82, 0x00, 0x0a, 0x00, 0x00, 0x06][..],
         &[0x81, 0x00, 0x0a, 0x00][..],
-        // unknown fault code 60 (FK1 §15 pins the closed namespace)
-        &[0x81, 0x00, 0x3c][..],
+        // unknown fault code 85 (FK1 §15 pins the closed namespace)
+        &[0x81, 0x00, 0x55][..],
         &[0x82, 0x00, 0x0a, 0x0a, 0x90][..],
     ] {
         assert!(wire_decode::<WireFault>(bytes).is_err(), "{bytes:02x?}");
@@ -232,6 +232,79 @@ fn every_code_round_trips_number_label_and_serde() {
             WireFaultCode::ServerShuttingDown,
         ),
         (59, "result_too_large", WireFaultCode::ResultTooLarge),
+        (
+            60,
+            "schema_migration_in_progress",
+            WireFaultCode::SchemaMigrationInProgress,
+        ),
+        (
+            61,
+            "schema_migration_in_doubt",
+            WireFaultCode::SchemaMigrationInDoubt,
+        ),
+        (
+            62,
+            "schema_migration_checksum_mismatch",
+            WireFaultCode::SchemaMigrationChecksumMismatch,
+        ),
+        (
+            63,
+            "schema_migration_gap",
+            WireFaultCode::SchemaMigrationGap,
+        ),
+        (
+            64,
+            "schema_migration_predecessor_mismatch",
+            WireFaultCode::SchemaMigrationPredecessorMismatch,
+        ),
+        (
+            65,
+            "schema_migration_follower_read_only",
+            WireFaultCode::SchemaMigrationFollowerReadOnly,
+        ),
+        (
+            66,
+            "schema_migration_durability_unavailable",
+            WireFaultCode::SchemaMigrationDurabilityUnavailable,
+        ),
+        (
+            67,
+            "schema_migration_postcondition_failed",
+            WireFaultCode::SchemaMigrationPostconditionFailed,
+        ),
+        (
+            68,
+            "schema_migration_identity_mismatch",
+            WireFaultCode::SchemaMigrationIdentityMismatch,
+        ),
+        (
+            69,
+            "schema_migration_operation_deferred",
+            WireFaultCode::SchemaMigrationOperationDeferred,
+        ),
+        (70, "server_busy", WireFaultCode::ServerBusy),
+        (71, "user_exists", WireFaultCode::UserExists),
+        (72, "tx_not_found", WireFaultCode::TxNotFound),
+        (73, "tx_too_large", WireFaultCode::TxTooLarge),
+        (74, "tx_handle_conflict", WireFaultCode::TxHandleConflict),
+        (75, "timeout", WireFaultCode::Timeout),
+        (76, "lock_timeout", WireFaultCode::LockTimeout),
+        (77, "read_only_replica", WireFaultCode::ReadOnlyReplica),
+        (
+            78,
+            "online_backup_follower_read_only",
+            WireFaultCode::OnlineBackupFollowerReadOnly,
+        ),
+        (79, "permission_denied", WireFaultCode::PermissionDenied),
+        (80, "hmac_required", WireFaultCode::HmacRequired),
+        (81, "hmac_mismatch", WireFaultCode::HmacMismatch),
+        (82, "invalid_owner", WireFaultCode::InvalidOwner),
+        (
+            83,
+            "backup_invalid_destination",
+            WireFaultCode::BackupInvalidDestination,
+        ),
+        (84, "backup_io_error", WireFaultCode::BackupIoError),
     ];
     for &(n, label, code) in TABLE {
         assert_eq!(code as u64, n, "code {label}");
@@ -252,6 +325,6 @@ fn every_code_round_trips_number_label_and_serde() {
         assert_eq!(bytes, expected, "encoding {label}");
         assert_eq!(wire_decode::<WireFault>(&bytes).unwrap(), fault);
     }
-    assert_eq!(WireFaultCode::from_number(60), None);
-    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 60]).is_err());
+    assert_eq!(WireFaultCode::from_number(85), None);
+    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 85]).is_err());
 }

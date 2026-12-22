@@ -199,7 +199,7 @@ fn follower_all_scope_follows_the_permission_split() {
 
         assert!(matches!(
             call(&handler, &alice, &list_req(ActivityScope::All)).await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::PermissionDenied
         ));
     });
 }

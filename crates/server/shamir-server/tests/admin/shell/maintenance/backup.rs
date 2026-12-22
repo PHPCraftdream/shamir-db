@@ -535,9 +535,7 @@ fn backup_cancel_with_yes_answers_the_current_run() {
 
 /// A RELATIVE destination is passed UNMODIFIED and refused by the server's
 /// own policy: exit 5, and the shell never created or resolved the path.
-/// The `backup_invalid_destination` classification now lands on the
-/// `Validation` wire code; the shell does not allow-list that code, so it
-/// surfaces the fixed §5 `server_error` refusal.
+/// The refusal keeps its own code `backup_invalid_destination`.
 #[test]
 fn relative_destination_is_refused_by_the_server_unmodified() {
     let fixture = boot("relative_destination_is_refused_by_the_server_unmodified");
@@ -549,7 +547,7 @@ fn relative_destination_is_refused_by_the_server_unmodified() {
         &["--", "backup", "start", "--to", "relative-dest", "--yes"],
         "backup start",
         Some("StartBackup"),
-        "server_error",
+        "backup_invalid_destination",
         5,
     );
     assert!(
@@ -558,10 +556,9 @@ fn relative_destination_is_refused_by_the_server_unmodified() {
     );
 }
 
-/// A follower (read-only node) refuses the node-local start/cancel; the
-/// `online_backup_follower_read_only` classification stays on the
-/// generic `WireFaultCode::InvalidRequest`, which the shell surfaces as the
-/// generic §5 server refusal; the read-only status view still answers.
+/// A follower (read-only node) refuses the node-local start/cancel with
+/// `online_backup_follower_read_only`; the read-only status view still
+/// answers.
 #[test]
 fn follower_refuses_start_and_cancel() {
     let destination_dir = TempDir::new().expect("destination tempdir");
@@ -574,7 +571,7 @@ fn follower_refuses_start_and_cancel() {
         &["--", "backup", "start", "--to", &to, "--yes"],
         "backup start",
         Some("StartBackup"),
-        "server_error",
+        "online_backup_follower_read_only",
         5,
     );
     refused(
@@ -582,7 +579,7 @@ fn follower_refuses_start_and_cancel() {
         &["--", "backup", "cancel", "--yes"],
         "backup cancel",
         Some("CancelBackup"),
-        "server_error",
+        "online_backup_follower_read_only",
         5,
     );
     result(

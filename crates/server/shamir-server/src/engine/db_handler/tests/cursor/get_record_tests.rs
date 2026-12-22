@@ -908,7 +908,7 @@ async fn get_record_in_flight_cap_positive_control() {
     .await;
     expect_error(
         resp,
-        "invalid_request",
+        "server_busy",
         "slot exhausted, refused before engine work",
     );
     drop(slot);

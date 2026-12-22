@@ -43,7 +43,7 @@ fn storage_key_id_decodes_canonical_widths_only() {
 
 #[test]
 fn every_wire_fault_code_maps_to_a_guest_kind() {
-    for raw in 0..=59u64 {
+    for raw in 0..=84u64 {
         let code = WireFaultCode::from_number(raw).expect("in-range code");
         let kind = guest_fault_from_raw(raw).expect("every in-range code maps");
         assert_eq!(kind, guest_fault_kind(code));
@@ -51,7 +51,7 @@ fn every_wire_fault_code_maps_to_a_guest_kind() {
         assert_eq!(kind.kind_id(), 1);
         assert_eq!(kind.fault_code(), Some(raw));
     }
-    assert!(guest_fault_from_raw(60).is_none());
+    assert!(guest_fault_from_raw(85).is_none());
     assert!(guest_fault_from_raw(u64::MAX).is_none());
     assert_eq!(GuestFaultKind::BatchReferenceUnresolved.kind_id(), 2);
     assert_eq!(GuestFaultKind::BatchReferenceUnresolved.fault_code(), None);

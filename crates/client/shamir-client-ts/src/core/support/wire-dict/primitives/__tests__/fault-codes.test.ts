@@ -13,19 +13,21 @@ import {
   FAULT_CODE_CLIENT_ACTION,
   FAULT_CODE_TEXT,
   faultCodeClientAction,
+  isRetryableCode,
+  RETRYABLE_ERROR_CODES,
 } from '../../../errors.js';
 
-describe('shared WireFaultCode label table (0..=59)', () => {
+describe('shared WireFaultCode label table (0..=84)', () => {
   it('matches the Rust WireFaultCode::label table', () => {
     const rustSource = readFileSync(new URL(
       '../../../../../../../../query/shamir-query-types/src/wire/scalars/wire_fault.rs',
       import.meta.url,
     ), 'utf8');
     const rustLabels = Array.from(
-      rustSource.matchAll(/Self::\w+\s*=>\s*"([a-z0-9_]+)"/g),
+      rustSource.matchAll(/Self::\w+\s*=>\s*\{?\s*"([a-z0-9_]+)"/g),
       (match) => match[1]!,
     );
-    expect(rustLabels).toHaveLength(60);
+    expect(rustLabels).toHaveLength(85);
     expect(rustLabels).toEqual(WIRE_FAULT_CODE_LABELS);
     expect(WIRE_FAULT_CODE_LABELS.slice(34)).toEqual([
       'cursor_expired',
@@ -54,6 +56,31 @@ describe('shared WireFaultCode label table (0..=59)', () => {
       'index_drain_in_progress',
       'server_shutting_down',
       'result_too_large',
+      'schema_migration_in_progress',
+      'schema_migration_in_doubt',
+      'schema_migration_checksum_mismatch',
+      'schema_migration_gap',
+      'schema_migration_predecessor_mismatch',
+      'schema_migration_follower_read_only',
+      'schema_migration_durability_unavailable',
+      'schema_migration_postcondition_failed',
+      'schema_migration_identity_mismatch',
+      'schema_migration_operation_deferred',
+      'server_busy',
+      'user_exists',
+      'tx_not_found',
+      'tx_too_large',
+      'tx_handle_conflict',
+      'timeout',
+      'lock_timeout',
+      'read_only_replica',
+      'online_backup_follower_read_only',
+      'permission_denied',
+      'hmac_required',
+      'hmac_mismatch',
+      'invalid_owner',
+      'backup_invalid_destination',
+      'backup_io_error',
     ]);
   });
 
@@ -74,18 +101,63 @@ describe('shared WireFaultCode label table (0..=59)', () => {
     }
   });
 
+  it('matches the Node addon fault_code table', () => {
+    const addonSource = readFileSync(new URL(
+      '../../../../../../../../client/shamir-client-node/src/lib.rs',
+      import.meta.url,
+    ), 'utf8');
+    const addonLabels = Array.from(
+      addonSource.matchAll(/"([a-z0-9_]+)"\s*=>\s*\{?\s*WireFaultCode::\w+/g),
+      (match) => match[1]!,
+    );
+    expect(addonLabels).toEqual(WIRE_FAULT_CODE_LABELS);
+  });
+
+  it('keeps one retry table for the TS and Node clients', () => {
+    const wrapperSource = readFileSync(new URL(
+      '../../../../../../../../client/shamir-client-node/js/wrapper.js',
+      import.meta.url,
+    ), 'utf8');
+    const nodeBlock = /const RETRYABLE_ERROR_CODES = new Set\(\[([\s\S]*?)\]\)/.exec(wrapperSource);
+    expect(nodeBlock).not.toBeNull();
+    const nodeRetryable = Array.from(nodeBlock![1]!.matchAll(/'([a-z0-9_]+)'/g), (match) => match[1]!);
+    expect(nodeRetryable.sort()).toEqual([...RETRYABLE_ERROR_CODES].sort());
+
+    expect(WIRE_FAULT_CODE_LABELS.filter((label) => isRetryableCode(label))).toEqual([
+      'tx_conflict',
+      'wal_retention_exceeded',
+      'online_export_scope_unavailable',
+      'migration_residual_lag',
+      'index_drain_in_progress',
+      'schema_migration_in_progress',
+      'schema_migration_follower_read_only',
+      'server_busy',
+      'tx_handle_conflict',
+      'timeout',
+      'lock_timeout',
+      'read_only_replica',
+      'online_backup_follower_read_only',
+    ]);
+    // Every retryable entry is a code the wire can carry.
+    for (const label of RETRYABLE_ERROR_CODES) {
+      expect(WIRE_FAULT_CODE_LABELS).toContain(label);
+    }
+  });
+
   it('pins the maximum code and folds decoded numeric faults', () => {
-    expect(MAX_WIRE_FAULT_CODE).toBe(59);
+    expect(MAX_WIRE_FAULT_CODE).toBe(84);
     expect(wireFaultLabel({ code: 34 })).toBe('cursor_expired');
     expect(wireFaultLabel({ code: 38 })).toBe('unknown_db');
     expect(wireFaultLabel({ code: 41 })).toBe('cursor_not_found');
     expect(wireFaultLabel({ code: 59 })).toBe('result_too_large');
-    expect(wireFaultLabel({ code: 60 })).toBeUndefined();
+    expect(wireFaultLabel({ code: 60 })).toBe('schema_migration_in_progress');
+    expect(wireFaultLabel({ code: 70 })).toBe('server_busy');
+    expect(wireFaultLabel({ code: 85 })).toBeUndefined();
     expect(wireFaultLabel('cursor_expired')).toBeUndefined();
     expect(wireFaultLabel(null)).toBeUndefined();
     expect(wireFaultLabel({ code: 1.5 })).toBeUndefined();
     expect(wireFaultLabelFromCode(59)).toBe('result_too_large');
-    expect(wireFaultLabelFromCode(60)).toBeUndefined();
+    expect(wireFaultLabelFromCode(85)).toBeUndefined();
   });
 
   it.each([
@@ -111,6 +183,31 @@ describe('shared WireFaultCode label table (0..=59)', () => {
     [57, 'index_drain_in_progress'],
     [58, 'server_shutting_down'],
     [59, 'result_too_large'],
+    [60, 'schema_migration_in_progress'],
+    [61, 'schema_migration_in_doubt'],
+    [62, 'schema_migration_checksum_mismatch'],
+    [63, 'schema_migration_gap'],
+    [64, 'schema_migration_predecessor_mismatch'],
+    [65, 'schema_migration_follower_read_only'],
+    [66, 'schema_migration_durability_unavailable'],
+    [67, 'schema_migration_postcondition_failed'],
+    [68, 'schema_migration_identity_mismatch'],
+    [69, 'schema_migration_operation_deferred'],
+    [70, 'server_busy'],
+    [71, 'user_exists'],
+    [72, 'tx_not_found'],
+    [73, 'tx_too_large'],
+    [74, 'tx_handle_conflict'],
+    [75, 'timeout'],
+    [76, 'lock_timeout'],
+    [77, 'read_only_replica'],
+    [78, 'online_backup_follower_read_only'],
+    [79, 'permission_denied'],
+    [80, 'hmac_required'],
+    [81, 'hmac_mismatch'],
+    [82, 'invalid_owner'],
+    [83, 'backup_invalid_destination'],
+    [84, 'backup_io_error'],
   ] as const)('maps code %i to %s', (code, label) => {
     expect(WIRE_FAULT_CODE_LABELS[code]).toBe(label);
     expect(wireFaultLabelFromCode(code)).toBe(label);

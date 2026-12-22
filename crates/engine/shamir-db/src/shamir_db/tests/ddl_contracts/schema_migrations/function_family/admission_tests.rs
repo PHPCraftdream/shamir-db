@@ -270,7 +270,11 @@ async fn bind_on_a_populated_table_is_deferred_without_binding_or_history_change
     let error = run_apply(&db, apply_request(target, None, 0, &migration))
         .await
         .expect_err("bind must not activate a validator under this fence");
-    assert_eq!(error.code(), None, "{error}");
+    assert_eq!(
+        error.code(),
+        Some("schema_migration_operation_deferred"),
+        "{error}"
+    );
     assert!(
         message(&error).starts_with("schema_migration_operation_deferred: "),
         "{error}"

@@ -397,6 +397,17 @@ fn server_code(code: &str) -> ShellError {
         "online_export_not_found" => ShellError::ExportNotFound,
 
         "schema_migration_follower_read_only" => ShellError::SchemaMigrationFollowerReadOnly,
+        "schema_migration_in_progress" => ShellError::SchemaMigrationInProgress,
+        "schema_migration_in_doubt" => ShellError::SchemaMigrationInDoubt,
+        "schema_migration_checksum_mismatch" => ShellError::SchemaMigrationChecksumMismatch,
+        "schema_migration_gap" => ShellError::SchemaMigrationGap,
+        "schema_migration_predecessor_mismatch" => ShellError::SchemaMigrationPredecessorMismatch,
+        "schema_migration_durability_unavailable" => {
+            ShellError::SchemaMigrationDurabilityUnavailable
+        }
+        "schema_migration_postcondition_failed" => ShellError::SchemaMigrationPostconditionFailed,
+        "schema_migration_identity_mismatch" => ShellError::SchemaMigrationIdentityMismatch,
+        "schema_migration_operation_deferred" => ShellError::SchemaMigrationOperationDeferred,
         // The VICTIM side of a cooperative cancellation: this session's own
         // batch was cancelled by another operator. Its effects may be partial,
         // so it is its own typed refusal, not a generic server failure.

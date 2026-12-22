@@ -316,14 +316,13 @@ async fn run(guard: &FlakeGuard) {
     let shamir_client::ClientError::Db { code, message } = wire_error else {
         panic!("wire refusal must be a typed Db error")
     };
-    assert_eq!(code, "invalid_request", "wire busy code");
-    // FK1 §15: the wire fault carries no server prose — `server_busy` has no
-    // dedicated numeric code, so it folds onto the generic `InvalidRequest`
-    // refusal and the client renders the code locally (see
-    // `repo_admin/support/wire_faults.rs`). The in-process port path below
-    // still carries the full `ScramDerivationError::Busy` text.
+    assert_eq!(code, "server_busy", "wire busy code");
+    // FK1 §15: the wire fault carries no server prose; the client renders the
+    // code locally. The in-process port path below still carries the full
+    // `ScramDerivationError::Busy` text.
     assert_eq!(
-        message, "the request was refused as invalid (invalid_request)",
+        message,
+        "the server is busy and refused this operation; retry after a backoff (server_busy)",
         "wire busy message"
     );
     assert_argon2(&scrape(obs).await, 0, 1);

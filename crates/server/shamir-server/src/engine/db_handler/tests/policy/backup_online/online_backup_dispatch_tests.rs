@@ -295,7 +295,7 @@ async fn non_superuser_is_refused_before_dispatch() {
     match resp {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "access_denied")
+            assert_eq!(code, "permission_denied")
         }
         other => panic!("non-superuser must be refused, got: {other:?}"),
     }
@@ -341,7 +341,10 @@ async fn follower_allows_status_but_refuses_start_and_cancel() {
         match resp {
             DbResponse::Error { fault } => {
                 let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request", "message: {message}");
+                assert_eq!(
+                    code, "online_backup_follower_read_only",
+                    "message: {message}"
+                );
             }
             other => panic!("follower must refuse {alias}, got: {other:?}"),
         }

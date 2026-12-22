@@ -207,6 +207,16 @@ identical only if you build against the **exact same set** — if your build
 changed any body, its checksum changed and the resume is refused (drift).
 This is the operator-approved path; it is not an automatic retry.
 
+## Refusal codes
+
+Each server refusal has its own wire code, and `MigrationError.code` is that
+code: `schema_migration_in_progress`, `_in_doubt`, `_checksum_mismatch`,
+`_gap`, `_predecessor_mismatch`, `_follower_read_only`,
+`_durability_unavailable`, `_postcondition_failed` and `_identity_mismatch`.
+`schema_migration_operation_deferred` surfaces as `deferred_operation`
+(`serverCode` keeps the wire code). `message` is rendered locally; the server
+sends no prose and no ordinal, so read positions from `status`.
+
 ## Forward-only
 
 There is no down/rollback migration API, client- or server-side. To correct a

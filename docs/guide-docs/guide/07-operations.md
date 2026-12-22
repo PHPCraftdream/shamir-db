@@ -2679,7 +2679,8 @@ owner-private каталогу артефактов:
 Отказ «не там» зависит от того, установлен ли сервис задания при загрузке.
 На сервере **без настроенного корня** `security.export_root` сервиса нет
 вовсе, и все три операции отказывают одним стабильным кодом
-`online_export_not_configured` (конфигурация клиенту не раскрывается).
+`online_export_not_configured` (конфигурация клиенту не раскрывается; по
+проводу это код `unsupported_operation`).
 При настроенном корне корректный `StartExport` от SCRAM-суперпользователя
 возвращает `online_export_unavailable` в режиме только для чтения, при
 включённых экспериментальных миграциях хранилища или если транспорт не
@@ -2768,7 +2769,7 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 || Код | Когда |
 ||---|---|
 || `permission_denied` | Не SCRAM-сессия или не суперюзер (проверяется до всего остального). |
-|| `online_export_not_configured` | Экспортный корень не настроен. |
+|| `online_export_not_configured` | Экспортный корень не настроен (по проводу — `unsupported_operation`). |
 || `online_export_invalid_form` | Не standalone/нетранзакционный/одно-операционный батч или несовпадение `database` с конвертом. |
 || `online_export_already_running` | На сервере уже живёт задание (любой владелец), уже поднят freeze intent или другой старт ещё в фазе подготовки (слот подготовки занят до резервации задания в реестре). |
 || `export_scope_denied` | Текущее состояние каталога не подтверждает суперюзера или включённый объект не прошёл Read/Manage ACL. |
@@ -3038,8 +3039,9 @@ match client.apply_next(db, target, &set).await {
 The server's stable codes (`schema_migration_in_progress`, `_in_doubt`,
 `_checksum_mismatch`, `_gap`, `_predecessor_mismatch`, `_follower_read_only`,
 `_durability_unavailable`, `_postcondition_failed`, `_identity_mismatch`,
-`schema_migration_operation_deferred:`) map onto typed variants without
-losing the server message.
+`_operation_deferred`; wire codes 60–69, see the table below) map one-to-one
+onto typed variants. No server prose travels: the message is rendered by the
+client from the code. `table_migrating` (22) is the table freeze only.
 
 `resolve_unknown_apply` checks the attempted id / ordinal / canonical
 checksum against the **whole verified reported `applied` list**, not only
@@ -3481,7 +3483,7 @@ schema: журнал application-schema миграций R1c и durable-иден
 `hmac_required`; каждая операция также проходит обычную авторизацию цели
 (`BindValidator` обязан целиться в ограждённую базу). `BindValidator`
 допущен моделью, но на рантайме **всегда откладывается** с
-`schema_migration_operation_deferred:` — зафиксировать существующие
+`schema_migration_operation_deferred` — зафиксировать существующие
 строки до бинда безопасно нельзя. `AlterFunction` меняет **только**
 режим optimize (замены тела/кода нет).
 
@@ -3494,18 +3496,24 @@ schema: журнал application-schema миграций R1c и durable-иден
 
 ### Таблица стабильных кодов ошибок
 
+Каждый отказ приходит своим числовым проводным кодом (в скобках). Текста сервера
+и номера ординала в отказе нет: позицию (`ordinal`, `operation_index`,
+`fence_generation`, применённый префикс) читайте из `status`. Повторять тот же
+запрос имеет смысл только для `schema_migration_in_progress` (60); клиент
+миграций сам не повторяет ничего.
+
 | Код | Значение | Действие оператора |
 |---|---|---|
-| `schema_migration_in_progress` | Обычная запись, DDL или `CallOp`: целевая база в `reserved` или `live` (как и прежде; `Lifecycle` само по себе это правило не меняет). Для `STATUS`/`PLAN` и свежего валидного `APPLY` на новую миграцию `Lifecycle` также даёт этот код; тот же отказ даёт удерживаемый live-раннер или резерв. Специальный повтор уже применённого ordinal обрабатывается отдельно; пока поколение закреплено за живым раннером/резервом, повтор также отказывается с этим кодом | Дождитесь завершения apply; затем повторите запрос |
-| `schema_migration_in_doubt` | Обычная запись, DDL или `CallOp`: у цели маркер `in_doubt` (как и прежде). Для `STATUS`/`PLAN` vacant-слот с собственным хвостом `Applied` без `FenceReleased` также означает `in_doubt`: fence всё ещё принадлежит применённой миграции. Свежий `APPLY` новой миграции при таком хвосте получает тот же код; идентичный повтор уже применённого ordinal идёт отдельным путём подтверждения/освобождения. Для неразрешённой миграции несовпадающий `APPLY` может быть отклонён раньше как `predecessor_mismatch` или `checksum_mismatch`; совпадающий resume не обходит валидацию и foreign preflight. Для `PLAN` отказ также возможен при консервативной гонке, когда освобождение завершилось между чтением журнала и снимком слота: повторите `status`/`plan`. Исключение жизненного цикла — только чужая диспетчеризация: `RENAME`/`DROP` ограждённой цели, отличной от обслуживающей базы, возвращает этот код и при `reserved`/`live`; если цель — сама обслуживающая база, отказ приходит раньше, на входе в батч, с её текущим кодом состояния (`in_progress` при `reserved`/`live`, тот же `in_doubt` при маркере) | Дождитесь активного apply; иначе проверьте `status`. Если исход коммита не доказан или маркер сохраняется после неподтверждённого освобождения, выполните контролируемое переоткрытие и сравните `status`. Следуйте процедуре восстановления выше |
-| `schema_migration_checksum_mismatch` | Тело применённой миграции изменилось (drift) | Forward-миграция вперёд; тела не править; при дрейфе данных — restore |
-| `schema_migration_gap` | В применённых ординалах дыра | Локальная ошибка множества; пересоберите set, проверьте ординалы |
-| `schema_migration_predecessor_mismatch` | Ожидаемый predecessor не совпал с журналом | `status`, сверить префикс; apply не повторять вслепую |
-| `schema_migration_follower_read_only` | Любая application-schema операция (status/plan/apply) на follower/replica | Выполнять на primary |
-| `schema_migration_durability_unavailable` | При открытии: повреждение durable-журнала миграций, обнаруженное валидацией истории при старте — как отнесённое к базе, так и неатрибутируемое, либо физический ключ строки журнала не является 16-байтовым record id (строгий скан раздела журнала) — прерывает открытие всего ShamirDb/сервера; код виден в диагностике старта, не как wire-ответ. В рантайме: тот же код от `status`/`plan`/`apply` при повреждении, маршрутизируемом на одну базу (конверт с пригодным ключом), при неатрибутируемом конверте (могут отказать все читатели), а также при обычных отказах чтения/записи/синхронизации хранилища — сам по себе он не означает повреждение | При открытии: полный restore `data_dir` из верифицированного консистентного backup (журнал, схема и данные восстанавливаются вместе) и повторный запуск; каталог вручную не править. В рантайме: не спешите с restore — диагностируйте доступность хранилища, затем заново прочитайте `status`; apply не повторять вслепую; при незавершённых durable-намерениях состояние может вместо этого быть in-doubt |
-| `schema_migration_postcondition_failed` | Постусловие операции не подтвердилось | Вмешательство оператора: диагностика, restore при расхождении |
-| `schema_migration_identity_mismatch` | Присланная целевая идентичность базы не совпала с обслуживаемой базой | Проверьте, в ту ли базу подключены (`reported_target`); import/restore смешанных состояний каталога |
-| `schema_migration_operation_deferred:` | Операция отложена сервером (см. сообщение) | Читать серверное сообщение, действовать по нему |
+| `schema_migration_in_progress` (60) | Обычная запись, DDL или `CallOp`: целевая база в `reserved` или `live` (как и прежде; `Lifecycle` само по себе это правило не меняет). Для `STATUS`/`PLAN` и свежего валидного `APPLY` на новую миграцию `Lifecycle` также даёт этот код; тот же отказ даёт удерживаемый live-раннер или резерв. Специальный повтор уже применённого ordinal обрабатывается отдельно; пока поколение закреплено за живым раннером/резервом, повтор также отказывается с этим кодом | Дождитесь завершения apply; затем повторите запрос |
+| `schema_migration_in_doubt` (61) | Обычная запись, DDL или `CallOp`: у цели маркер `in_doubt` (как и прежде). Для `STATUS`/`PLAN` vacant-слот с собственным хвостом `Applied` без `FenceReleased` также означает `in_doubt`: fence всё ещё принадлежит применённой миграции. Свежий `APPLY` новой миграции при таком хвосте получает тот же код; идентичный повтор уже применённого ordinal идёт отдельным путём подтверждения/освобождения. Для неразрешённой миграции несовпадающий `APPLY` может быть отклонён раньше как `predecessor_mismatch` или `checksum_mismatch`; совпадающий resume не обходит валидацию и foreign preflight. Для `PLAN` отказ также возможен при консервативной гонке, когда освобождение завершилось между чтением журнала и снимком слота: повторите `status`/`plan`. Исключение жизненного цикла — только чужая диспетчеризация: `RENAME`/`DROP` ограждённой цели, отличной от обслуживающей базы, возвращает этот код и при `reserved`/`live`; если цель — сама обслуживающая база, отказ приходит раньше, на входе в батч, с её текущим кодом состояния (`in_progress` при `reserved`/`live`, тот же `in_doubt` при маркере) | Дождитесь активного apply; иначе проверьте `status`. Если исход коммита не доказан или маркер сохраняется после неподтверждённого освобождения, выполните контролируемое переоткрытие и сравните `status`. Следуйте процедуре восстановления выше |
+| `schema_migration_checksum_mismatch` (62) | Тело применённой миграции изменилось (drift) | Forward-миграция вперёд; тела не править; при дрейфе данных — restore |
+| `schema_migration_gap` (63) | В применённых ординалах дыра | Локальная ошибка множества; пересоберите set, проверьте ординалы |
+| `schema_migration_predecessor_mismatch` (64) | Ожидаемый predecessor не совпал с журналом | `status`, сверить префикс; apply не повторять вслепую |
+| `schema_migration_follower_read_only` (65) | Любая application-schema операция (status/plan/apply) на follower/replica | Выполнять на primary |
+| `schema_migration_durability_unavailable` (66) | При открытии: повреждение durable-журнала миграций, обнаруженное валидацией истории при старте — как отнесённое к базе, так и неатрибутируемое, либо физический ключ строки журнала не является 16-байтовым record id (строгий скан раздела журнала) — прерывает открытие всего ShamirDb/сервера; код виден в диагностике старта, не как wire-ответ. В рантайме: тот же код от `status`/`plan`/`apply` при повреждении, маршрутизируемом на одну базу (конверт с пригодным ключом), при неатрибутируемом конверте (могут отказать все читатели), а также при обычных отказах чтения/записи/синхронизации хранилища — сам по себе он не означает повреждение | При открытии: полный restore `data_dir` из верифицированного консистентного backup (журнал, схема и данные восстанавливаются вместе) и повторный запуск; каталог вручную не править. В рантайме: не спешите с restore — диагностируйте доступность хранилища, затем заново прочитайте `status`; apply не повторять вслепую; при незавершённых durable-намерениях состояние может вместо этого быть in-doubt |
+| `schema_migration_postcondition_failed` (67) | Постусловие операции не подтвердилось | Вмешательство оператора: диагностика, restore при расхождении |
+| `schema_migration_identity_mismatch` (68) | Присланная целевая идентичность базы не совпала с обслуживаемой базой | Проверьте, в ту ли базу подключены (`reported_target`); import/restore смешанных состояний каталога |
+| `schema_migration_operation_deferred` (69) | Сервер не может выполнить операцию безопасно (сейчас это `BindValidator`) | Убрать операцию из тела ещё не применённой миграции; причина — в журнале сервера (warn `request refused`) |
 
 ### Старый сервер / новый клиент
 
@@ -3767,8 +3775,9 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 | `read_only_replica` | `read_only_replica` | 5 |
 | `cancelled` (целевой запрос был отменён другим оператором — не путать с успешным ответом отмены `data.outcome: cancelled`) | `cancelled` | 5 |
 | `session_expired`, `session_invalidated` | `authentication_failed` | 3 |
-| `not_supported` | `unsupported` | **6** |
-| `backup_already_running`, `backup_invalid_destination`, `backup_unavailable`, `backup_io_error`, `online_backup_follower_read_only`, `schema_migration_follower_read_only`, `online_export_already_running` → `online_export_already_running`, `online_export_unavailable`, `online_export_not_found` (и `online_export_not_configured` → `online_export_unavailable`) | те же | 5 |
+| `not_supported`, `unsupported_operation` (в том числе ненастроенный экспорт) | `unsupported` | **6** |
+| `backup_already_running`, `backup_invalid_destination`, `backup_unavailable`, `backup_io_error`, `online_backup_follower_read_only`, `schema_migration_follower_read_only`, `online_export_already_running` → `online_export_already_running`, `online_export_unavailable`, `online_export_not_found` | те же | 5 |
+| `schema_migration_in_progress`, `_in_doubt`, `_checksum_mismatch`, `_gap`, `_predecessor_mismatch`, `_durability_unavailable`, `_postcondition_failed`, `_identity_mismatch`, `_operation_deferred` | те же | 5 |
 | `invalid_request` (например, имя `db`/`repo`/`table` не 1..=255 байт у `data get`) | **`server_error`** | 5 |
 | `online_export_invalid_scope`, `online_export_unsupported`, `online_export_scope_unavailable`, `online_export_invalid_form`, `internal_error` | `server_error` (сопоставлены явно) | 5 |
 | `server_busy` | **`server_error`** | 5 |

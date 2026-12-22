@@ -234,6 +234,81 @@ fn code_words(code: WireFaultCode) -> &'static str {
         WireFaultCode::ResultTooLarge => {
             "the result is too large; reduce the result size, projection or page size"
         }
+        WireFaultCode::SchemaMigrationInProgress => {
+            "a schema migration is in progress; retry after it completes"
+        }
+        WireFaultCode::SchemaMigrationInDoubt => {
+            "a schema migration is unresolved; read status and recover it"
+        }
+        WireFaultCode::SchemaMigrationChecksumMismatch => {
+            "a migration body differs from the recorded one"
+        }
+        WireFaultCode::SchemaMigrationGap => {
+            "the migration ordinals are not contiguous with the journal"
+        }
+        WireFaultCode::SchemaMigrationPredecessorMismatch => {
+            "the expected predecessor is not the journal head; read status"
+        }
+        WireFaultCode::SchemaMigrationFollowerReadOnly => {
+            "a follower refuses schema migrations; use the primary"
+        }
+        WireFaultCode::SchemaMigrationDurabilityUnavailable => {
+            "the migration journal could not be read or made durable"
+        }
+        WireFaultCode::SchemaMigrationPostconditionFailed => {
+            "a migration operation failed its postcondition"
+        }
+        WireFaultCode::SchemaMigrationIdentityMismatch => {
+            "the migration targets a different database identity"
+        }
+        WireFaultCode::SchemaMigrationOperationDeferred => {
+            "the migration operation is deferred by this server"
+        }
+        WireFaultCode::ServerBusy => {
+            "the server is busy and refused this operation; retry after a backoff"
+        }
+        WireFaultCode::UserExists => {
+            "a user with this name already exists"
+        }
+        WireFaultCode::TxNotFound => {
+            "the transaction handle is not open; begin a new transaction"
+        }
+        WireFaultCode::TxTooLarge => {
+            "the transaction exceeded its staged size cap and was rolled back"
+        }
+        WireFaultCode::TxHandleConflict => {
+            "the new transaction handle collided; begin again"
+        }
+        WireFaultCode::Timeout => {
+            "the execution time budget was exceeded"
+        }
+        WireFaultCode::LockTimeout => {
+            "locks were not acquired within the timeout"
+        }
+        WireFaultCode::ReadOnlyReplica => {
+            "this node is a read-only replica; write on the leader"
+        }
+        WireFaultCode::OnlineBackupFollowerReadOnly => {
+            "a follower refuses online backup start and cancel; use the leader"
+        }
+        WireFaultCode::PermissionDenied => {
+            "the session lacks the privilege this operation requires"
+        }
+        WireFaultCode::HmacRequired => {
+            "the destructive operation carries no HMAC tag"
+        }
+        WireFaultCode::HmacMismatch => {
+            "the HMAC tag does not match the request"
+        }
+        WireFaultCode::InvalidOwner => {
+            "the named owner or group is not acceptable"
+        }
+        WireFaultCode::BackupInvalidDestination => {
+            "the server refused the backup destination"
+        }
+        WireFaultCode::BackupIoError => {
+            "the backup failed on an I/O error on the server"
+        }
     }
 }
 

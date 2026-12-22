@@ -476,13 +476,9 @@ fn fault_code_round_trips_every_primary_label() {
 fn fault_code_maps_evidenced_labels_to_intended_codes() {
     let denials = [
         "access_denied",
-        "permission_denied",
         "auth_failed",
         "denied_repo",
-        "hmac_required",
-        "hmac_mismatch",
         "tx_forbidden",
-        "read_only_replica",
     ];
     for label in denials {
         assert_eq!(
@@ -503,7 +499,11 @@ fn fault_code_maps_evidenced_labels_to_intended_codes() {
     // keep the fixed safe-code fold. (`result_too_large` and `unknown_table`
     // have their own codes 59 / 40 since the M1.2 extension and are tested
     // in the wire-fault code tests.)
-    let safe = ["tx_not_found", "server_busy", "unsupported_query_version"];
+    let safe = [
+        "tx_already_open",
+        "tx_wrong_db",
+        "unsupported_query_version",
+    ];
     for label in safe {
         assert_eq!(
             fault_code(label),
@@ -523,20 +523,18 @@ fn fault_code_maps_evidenced_labels_to_intended_codes() {
     assert_eq!(fault_code("internal_error"), WireFaultCode::Internal);
 }
 
-/// Every classified limit / timeout label without a dedicated code lands on
+/// Every classified limit label without a dedicated code lands on
 /// `Validation` — the shared caller-shape refusal is the contract, never a
 /// silent `Internal`. Cursor pagination refusals keep their dedicated codes
 /// 34..=36.
 #[test]
-fn fault_code_maps_limit_and_timeout_labels_to_validation() {
+fn fault_code_maps_limit_labels_to_validation() {
     let limits = [
         "pagination_too_large",
         "work_budget_exceeded",
         "nesting_too_deep",
         "too_many_iterations",
         "limits",
-        "timeout",
-        "lock_timeout",
         "invalid_page_size",
     ];
     for label in limits {

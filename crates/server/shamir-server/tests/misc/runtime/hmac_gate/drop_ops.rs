@@ -49,7 +49,7 @@ async fn drop_table_without_hmac_rejected_a3d93402() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_required");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -80,7 +80,7 @@ async fn drop_table_with_wrong_hmac_rejected_a3d93402() {
             .unwrap(),
     );
     let (code, _msg) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_mismatch");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -184,7 +184,7 @@ async fn drop_table_tag_bound_to_target_table_a3d93402() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_mismatch");
 }
 
 // --------------------------------------------------------------------------
@@ -222,7 +222,7 @@ async fn drop_db_without_hmac_rejected_a3d93402() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_required");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -275,7 +275,7 @@ async fn drop_db_cascade_hmac_binding_rv_query_types_9cde03ef() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_mismatch");
 
     // Reaching this assertion demonstrates neither the database nor its repo
     // was removed by the rejected request.
@@ -322,7 +322,7 @@ async fn drop_db_rejects_v1_tag_boundary_rv_query_types_f1dc8e9a() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_mismatch");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -432,7 +432,7 @@ async fn drop_index_without_hmac_rejected_a3d93402() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_required");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -536,7 +536,7 @@ async fn drop_function_without_hmac_rejected_a3d93402() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_required");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -566,7 +566,7 @@ async fn drop_function_with_wrong_hmac_rejected_a3d93402() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_mismatch");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -596,7 +596,7 @@ async fn drop_function_with_valid_hmac_if_exists_is_noop_a3d93402() {
             .unwrap(),
     );
     let (code, _) = expect_error(rejected);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_required");
     let op = unsigned;
     let tag = canon::compute_tag_hex(
         &session_key(&session),
@@ -663,7 +663,7 @@ async fn drop_validator_without_hmac_rejected_a3d93402() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_required");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -693,7 +693,7 @@ async fn drop_validator_with_wrong_hmac_rejected_a3d93402() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_mismatch");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -723,7 +723,7 @@ async fn drop_validator_with_valid_hmac_if_exists_is_noop_a3d93402() {
             .unwrap(),
     );
     let (code, _) = expect_error(rejected);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_required");
     let tag = canon::compute_tag_hex(
         &session_key(&session),
         &canon::canonical_batch_op("prod", &unsigned).expect("drop-validator canonical form"),
@@ -821,8 +821,8 @@ async fn drop_replication_catalogue_ops_hmac_gate_a3d93402() {
         };
         assert_eq!(
             missing.code,
-            shamir_query_types::wire::WireFaultCode::AccessDenied,
-            "{name}: missing-HMAC refusal folds onto AccessDenied"
+            shamir_query_types::wire::WireFaultCode::HmacRequired,
+            "{name}: missing-HMAC refusal is HmacRequired"
         );
 
         let wrong_op = match op.clone() {
@@ -846,8 +846,8 @@ async fn drop_replication_catalogue_ops_hmac_gate_a3d93402() {
         };
         assert_eq!(
             wrong.code,
-            shamir_query_types::wire::WireFaultCode::AccessDenied,
-            "{name}: wrong-HMAC refusal folds onto AccessDenied"
+            shamir_query_types::wire::WireFaultCode::HmacMismatch,
+            "{name}: wrong-HMAC refusal is HmacMismatch"
         );
 
         let tag = canon::compute_tag_hex(
@@ -921,5 +921,5 @@ async fn drop_user_requires_hmac_a3d93402() {
             .unwrap(),
     );
     let (code, _) = expect_error(res);
-    assert_eq!(code, "access_denied");
+    assert_eq!(code, "hmac_required");
 }

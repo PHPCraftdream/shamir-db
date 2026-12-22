@@ -195,7 +195,7 @@ fn tx_execute_explicit_wrong_existing_repo_consumes_handle() {
         ));
         assert!(matches!(
             execute(&handler, &session, handle, read("items")).await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound
         ));
     });
 }
@@ -227,7 +227,7 @@ fn tx_execute_explicit_wrong_missing_repo_consumes_handle() {
         ));
         assert!(matches!(
             execute(&handler, &session, handle, read("items")).await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound
         ));
     });
 }
@@ -300,11 +300,11 @@ fn tx_execute_wrong_repo_refusal_preserves_unrelated_transaction() {
         ));
         assert!(matches!(
             execute(&handler, &session, refused, read("items")).await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound
         ));
         assert!(matches!(
             handler.tx_rollback(&session, "app", refused).await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound
         ));
         assert!(matches!(
             execute(&handler, &other_session, separate, read("items")).await,
@@ -346,7 +346,7 @@ fn tx_execute_refuses_when_bound_repository_name_no_longer_resolves() {
             DbResponse::Error { fault } => {
                 assert_eq!(
                     fault.code,
-                    shamir_query_types::wire::WireFaultCode::InvalidRequest
+                    shamir_query_types::wire::WireFaultCode::TxNotFound
                 )
             }
             other => panic!("binding refusal did not remove transaction: {other:?}"),
@@ -480,7 +480,7 @@ fn zero_lifetime_rejects_execute_removes_handle_and_frees_session() {
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
                 let (code, _) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request")
+                assert_eq!(code, "tx_not_found")
             }
             other => panic!("removed handle remained executable: {other:?}"),
         }

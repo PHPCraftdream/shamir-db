@@ -275,7 +275,7 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
 
             // #666: a deadline-exceeded abort keeps its identity all the
             // way to the caller — `ExecutionTimedOut` is a top-level batch
-            // outcome (the server maps it to the `limits` error category),
+            // outcome (the server maps it to the `timeout` error code),
             // not a per-query failure to be folded into an
             // `aborted`-TransactionInfo `Ok` response. The lock release +
             // RAII rollback above have already run at this point, so the
