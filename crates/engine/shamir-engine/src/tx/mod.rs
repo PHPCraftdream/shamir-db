@@ -17,7 +17,9 @@ pub use shamir_engine_tx::{
 };
 pub use shamir_engine_tx::{predicate_range, replicated_event, tx_outcome};
 
-pub(crate) use shamir_engine_tx::{ack, clean_horizon, cold_reconcile, drain, pre_commit};
+#[cfg(test)]
+pub(crate) use shamir_engine_tx::clean_horizon;
+pub(crate) use shamir_engine_tx::{ack, cold_reconcile, drain, pre_commit};
 pub(crate) use shamir_engine_tx::{release_pessimistic_locks, CommitTailBarrier, TxHorizon};
 
 // Internals reached by the facade's own suites (`tests` below).

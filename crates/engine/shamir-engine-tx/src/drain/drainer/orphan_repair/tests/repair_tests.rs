@@ -1,5 +1,3 @@
-use std::sync::atomic::Ordering;
-
 use bytes::Bytes;
 use shamir_tx::IsolationLevel;
 use shamir_types::types::value::InnerValue;
@@ -60,16 +58,10 @@ async fn existing_mismatch_is_error_and_orphan_is_preserved() {
         .await
         .unwrap();
     assert_eq!(repo.drainer().drain_all(&repo.core).await.unwrap(), 0);
-    assert_eq!(
-        repo.drainer()
-            .orphan_replay_failures_total
-            .load(Ordering::Relaxed),
-        1
-    );
+    assert_eq!(repo.drainer().test_orphan_replay_failures(), 1);
     assert!(repo
         .drainer()
-        .orphan_replay_last_error
-        .load_full()
+        .test_orphan_replay_last_error()
         .as_ref()
         .is_some_and(|error| error.contains("differs from WAL")));
     let gate = repo.tx_gate().await.unwrap();

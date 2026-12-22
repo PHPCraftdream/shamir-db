@@ -182,13 +182,13 @@ impl Drainer {
     }
 
     /// R2a-1d: the pause facade over `replaying` (capture/seal barriers).
-    pub(crate) fn pause(&self) -> &DrainPauseState {
+    pub fn pause(&self) -> &DrainPauseState {
         &self.pause
     }
 
     /// R2a-1d: busy probe for the barrier entry check — a seal hold or a
     /// transient pause currently owns `replaying`.
-    pub(crate) fn pause_held(&self) -> bool {
+    pub fn pause_held(&self) -> bool {
         self.pause.is_held()
     }
 
@@ -201,16 +201,37 @@ impl Drainer {
     /// flag-cleanup path of a cancelled acquisition is reachable only when
     /// someone else (a drain pass) holds the lock flag-free.
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn test_replaying_lock(
+    pub fn test_replaying_lock(
         &self,
     ) -> impl std::future::Future<Output = tokio::sync::OwnedMutexGuard<()>> {
         Arc::clone(&self.replaying).lock_owned()
     }
 
+    /// Test seam: `(repaired, gaps)` totals of the orphan journal repair.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn test_orphan_repair_totals(&self) -> (u64, u64) {
+        self.orphan_repair_metrics.snapshot()
+    }
+
+    /// Test seam: failed orphan replays so far.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn test_orphan_replay_failures(&self) -> u64 {
+        self.orphan_replay_failures_total.load(Ordering::Relaxed)
+    }
+
+    /// Test seam: the last orphan replay error.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn test_orphan_replay_last_error(&self) -> Option<Arc<String>> {
+        self.orphan_replay_last_error.load_full()
+    }
+
     /// R2a-1d: pending-work probe for the settle/recheck checks (atomic
     /// mirror of `window`; production-capable twin of the test-only
     /// `window_depth`).
-    pub(crate) fn pending_window_len(&self) -> usize {
+    pub fn pending_window_len(&self) -> usize {
         self.window_depth.load(Ordering::Relaxed)
     }
 }

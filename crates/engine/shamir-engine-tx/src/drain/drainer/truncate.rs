@@ -193,7 +193,7 @@ impl Drainer {
 
     /// Cooperative cancellation only while acquiring the replay lock or
     /// between passes. Never race this entire future against cancellation.
-    pub(crate) async fn drain_all_with_cancel(
+    pub async fn drain_all_with_cancel(
         &self,
         repo: &RepoCore,
         cancel: Option<&CancelHandle>,

@@ -168,13 +168,8 @@ async fn retry_case(name: &str, ordinal: usize) {
     assert_eq!(repo.drainer().drain_all(&repo.core).await.unwrap(), 0);
     let gate = repo.tx_gate().await.unwrap();
     assert!(gate.is_orphaned_post_wal(version));
-    assert_eq!(
-        repo.drainer()
-            .orphan_replay_failures_total
-            .load(Ordering::Relaxed),
-        1
-    );
-    assert_eq!(repo.drainer().orphan_repair_metrics.snapshot().1, 0);
+    assert_eq!(repo.drainer().test_orphan_replay_failures(), 1);
+    assert_eq!(repo.drainer().test_orphan_repair_totals().1, 0);
     assert_eq!(repo.changefeed().await.unwrap().feed.first_gap_version(), 0);
     assert_eq!(repo.drainer().drain_all(&repo.core).await.unwrap(), 1);
     assert_eq!(store.event_puts.load(Ordering::Relaxed), 1);

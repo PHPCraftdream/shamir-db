@@ -53,7 +53,7 @@ impl TxHorizon {
         }
     }
 
-    pub(crate) fn tx_gate_cell(&self) -> &Arc<tokio::sync::OnceCell<Arc<shamir_tx::RepoTxGate>>> {
+    pub fn tx_gate_cell(&self) -> &Arc<tokio::sync::OnceCell<Arc<shamir_tx::RepoTxGate>>> {
         &self.tx_gate
     }
 
@@ -61,11 +61,11 @@ impl TxHorizon {
         self.tx_gate_cell().get().map(|gate| gate.as_ref())
     }
 
-    pub(crate) fn tx_metrics(&self) -> &Arc<shamir_tx::TxMetrics> {
+    pub fn tx_metrics(&self) -> &Arc<shamir_tx::TxMetrics> {
         &self.tx_metrics
     }
 
-    pub(crate) fn commit_tail(&self) -> &Arc<crate::tx::CommitTailBarrier> {
+    pub fn commit_tail(&self) -> &Arc<crate::tx::CommitTailBarrier> {
         &self.commit_tail
     }
 
@@ -73,9 +73,7 @@ impl TxHorizon {
         &self.commit_admission
     }
 
-    pub(crate) fn drainer_cell(
-        &self,
-    ) -> &Arc<std::sync::OnceLock<Arc<crate::tx::drainer::Drainer>>> {
+    pub fn drainer_cell(&self) -> &Arc<std::sync::OnceLock<Arc<crate::tx::drainer::Drainer>>> {
         &self.drainer
     }
 

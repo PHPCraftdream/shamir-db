@@ -10,7 +10,7 @@ pub struct State {
     pub bypass_checkpoint: bool,
     pub order: Vec<&'static str>,
     pub(crate) on_sample_w: Option<Box<dyn FnOnce() + Send>>,
-    pub(crate) before_delete: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    pub before_delete: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
 pub fn with_state<T>(repo: &RepoCore, action: impl FnOnce(&mut State) -> T) -> T {

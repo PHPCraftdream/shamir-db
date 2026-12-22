@@ -42,7 +42,7 @@ impl RepoCore {
     /// This lookup is intentionally unfenced: callers such as transaction prelock
     /// must reach the manager to observe a rename freeze, while fencing this lookup
     /// would make the drainer wait on work that cannot discover the freeze.
-    pub(crate) async fn table_by_token(&self, token: u64) -> DbResult<Option<TableManager>> {
+    pub async fn table_by_token(&self, token: u64) -> DbResult<Option<TableManager>> {
         // DEADLOCK FIX (same class as #589 / `cells` map commit `7a4abf62`,
         // H1+H2 commit `621776bd`): `read_sync`, NOT `read_async`. The
         // `token_names` map is also touched SYNCHRONOUSLY by `register_token`'s
@@ -64,7 +64,7 @@ impl RepoCore {
 
     /// Resolve a token while the caller already holds this repository's permit.
     /// Cold setup runs inline; do not cancel while recovery may still be running.
-    pub(crate) async fn table_by_token_admitted(
+    pub async fn table_by_token_admitted(
         &self,
         token: u64,
         permit: &RepoWritePermit,
@@ -83,7 +83,7 @@ impl RepoCore {
     }
 
     /// Catalogue read; see `TableCatalog`.
-    pub(crate) async fn table_by_token_if_live(&self, token: u64) -> Option<TableManager> {
+    pub async fn table_by_token_if_live(&self, token: u64) -> Option<TableManager> {
         self.catalog.table_by_token_if_live(token).await
     }
 
@@ -92,7 +92,7 @@ impl RepoCore {
     /// Cancelling the lookup stops waiting; a cold open already started moves to
     /// a runtime task that keeps the repository permit through recovery and
     /// publication.
-    pub(crate) async fn get_table(&self, table_name: &str) -> DbResult<TableManager> {
+    pub async fn get_table(&self, table_name: &str) -> DbResult<TableManager> {
         self.rename_fence.check_table_rename_fence(table_name)?;
         // An ALREADY-OPEN table is served while shutdown drains (the drainer
         // and the flush resolve open tables by name); only a FRESH cold open
@@ -126,7 +126,7 @@ impl RepoCore {
     /// repository's write-admission permit; the permit is checked
     /// (`debug_check_permit`) and threaded into table construction. Cold setup
     /// runs inline; do not cancel while recovery may still be running.
-    pub(crate) async fn get_table_admitted(
+    pub async fn get_table_admitted(
         &self,
         table_name: &str,
         permit: &RepoWritePermit,
@@ -143,7 +143,7 @@ impl RepoCore {
     /// Cancelling the lookup stops waiting; a cold open already started moves to
     /// a runtime task that keeps the repository permit through recovery and
     /// publication.
-    pub(crate) async fn get_table_unfenced(&self, table_name: &str) -> DbResult<TableManager> {
+    pub async fn get_table_unfenced(&self, table_name: &str) -> DbResult<TableManager> {
         // Already-open tables are served during the drain; a FRESH cold open
         // is refused, as in `get_table` above.
         if let Some(table) = self.catalog.initialized_table(table_name) {
@@ -197,7 +197,7 @@ impl RepoCore {
     /// capability. Otherwise identical semantics to `get_table` (single-init
     /// `OnceCell`; an unconfigured name is refused before any catalogue cell
     /// is allocated, and re-checked inside the init closure).
-    pub(crate) async fn get_table_admitted_unfenced(
+    pub async fn get_table_admitted_unfenced(
         &self,
         table_name: &str,
         permit: &RepoWritePermit,
@@ -384,17 +384,17 @@ impl RepoCore {
     }
 
     /// Catalogue read; see `TableCatalog`.
-    pub(crate) fn has_table(&self, name: &str) -> bool {
+    pub fn has_table(&self, name: &str) -> bool {
         self.catalog.has_table(name)
     }
 
     /// Catalogue read; see `TableCatalog`.
-    pub(crate) fn list_table_names(&self) -> Vec<String> {
+    pub fn list_table_names(&self) -> Vec<String> {
         self.catalog.list_table_names()
     }
 
     /// Catalogue read; see `TableCatalog`.
-    pub(crate) fn mapped_table_store_names(&self, name: &str) -> Option<(String, String, String)> {
+    pub fn mapped_table_store_names(&self, name: &str) -> Option<(String, String, String)> {
         self.catalog.mapped_table_store_names(name)
     }
 

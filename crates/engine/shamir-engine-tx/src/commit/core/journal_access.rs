@@ -29,7 +29,7 @@ impl RepoCore {
     /// The feed is "always on" — the commit-path feeds the journal on every
     /// non-empty commit regardless of live subscribers — so callers that
     /// subscribed late can still catch up via `read_changelog_from`.
-    pub(crate) async fn changefeed(&self) -> DbResult<ChangefeedHandle> {
+    pub async fn changefeed(&self) -> DbResult<ChangefeedHandle> {
         let handle = self
             .durability_handle
             .changefeed
@@ -111,7 +111,7 @@ impl RepoCore {
 
     /// Resolve before entering the synchronous publish block. Failure is
     /// logged, but does not mark a gap until this version actually publishes.
-    pub(crate) async fn prepare_journal_event(
+    pub async fn prepare_journal_event(
         &self,
         event: Option<shamir_tx::ChangelogEvent>,
     ) -> Option<(
@@ -137,13 +137,13 @@ impl RepoCore {
     }
 
     /// Synchronous publish-time fallback; minimum is shared across repo clones.
-    pub(crate) fn record_pending_changefeed_gap(&self, version: u64) {
+    pub fn record_pending_changefeed_gap(&self, version: u64) {
         self.durability_handle
             .record_pending_changefeed_gap(version);
     }
 
     /// Live only: never re-enqueue an event already handled before publish.
-    pub(crate) fn broadcast_changefeed_event(&self, event: Option<Arc<shamir_tx::ChangelogEvent>>) {
+    pub fn broadcast_changefeed_event(&self, event: Option<Arc<shamir_tx::ChangelogEvent>>) {
         self.durability_handle.broadcast_changefeed_event(event);
     }
 
@@ -154,11 +154,11 @@ impl RepoCore {
         self.durability_handle.broadcast_changefeed_events(events);
     }
 
-    pub(crate) async fn follower_journal_store(&self) -> DbResult<Arc<dyn Store>> {
+    pub async fn follower_journal_store(&self) -> DbResult<Arc<dyn Store>> {
         self.repo.store_get("__changelog__").await
     }
 
-    pub(crate) async fn changelog_store_for_cold_reconcile(&self) -> DbResult<Arc<dyn Store>> {
+    pub async fn changelog_store_for_cold_reconcile(&self) -> DbResult<Arc<dyn Store>> {
         self.repo.store_get("__changelog__").await
     }
 
@@ -205,7 +205,7 @@ impl RepoCore {
     /// `OnceCell` pattern as `tx_gate()`: the worker is installed (the only
     /// `tokio::spawn` of the receipt path, inside `install_worker`) on the
     /// FIRST submission and lives until shutdown or repo drop.
-    pub(crate) async fn receipt_worker_installed(&self) -> DbResult<Arc<ReceiptLease>> {
+    pub async fn receipt_worker_installed(&self) -> DbResult<Arc<ReceiptLease>> {
         let lease = self
             .receipt_worker
             .get_or_try_init(|| async {
@@ -283,7 +283,7 @@ impl RepoCore {
     /// Reconcile the persistent journal from surviving WAL entries before service.
     /// The caller's write-domain permit is threaded through: cold recovery must
     /// never re-admit under a held permit (non-reentrant domain).
-    pub(crate) async fn certify_cold_start(
+    pub async fn certify_cold_start(
         &self,
         entries: &[shamir_wal::WalEntryV2],
         permit: &crate::repo::RepoWritePermit,

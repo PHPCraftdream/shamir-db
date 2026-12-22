@@ -9,7 +9,7 @@ use crate::tx::drainer::orphan_repair;
 
 impl Drainer {
     /// Best-effort telemetry reads; never initializes repository state.
-    pub(crate) fn enrich_diagnostics(&self, snapshot: &mut shamir_tx::GateDiagnostics) {
+    pub fn enrich_diagnostics(&self, snapshot: &mut shamir_tx::GateDiagnostics) {
         snapshot.orphan_replay_attempts_total =
             self.orphan_replay_attempts_total.load(Ordering::Relaxed);
         snapshot.orphan_replay_failures_total =
@@ -34,7 +34,7 @@ impl Drainer {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn record_orphan_failure_for_test(&self, failed: &mut bool, error: &str) {
+    pub fn record_orphan_failure_for_test(&self, failed: &mut bool, error: &str) {
         self.record_orphan_failure(failed, error);
     }
 

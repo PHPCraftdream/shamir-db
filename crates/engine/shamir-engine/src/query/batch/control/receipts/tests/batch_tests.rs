@@ -541,7 +541,7 @@ impl BatchResolver for BoundedDefaultResolver {
     async fn resolve_repo(&self, name: &str) -> DbResult<crate::tx::RepoCore> {
         let mut repo = self.0.resolve_repo(name).await?;
         if name == "default" {
-            repo.horizon.set_commit_visibility_wait(STATUS);
+            repo.set_commit_visibility_wait(STATUS);
         }
         Ok(repo)
     }

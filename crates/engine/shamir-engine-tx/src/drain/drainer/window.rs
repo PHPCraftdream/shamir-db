@@ -43,7 +43,7 @@ impl Drainer {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn posting_version_for_test(&self, table: u64, key: &bytes::Bytes) -> Option<u64> {
+    pub fn posting_version_for_test(&self, table: u64, key: &bytes::Bytes) -> Option<u64> {
         self.posting_applied
             .read_sync(&(table, key.clone()), |_, version| *version)
     }
@@ -195,7 +195,7 @@ impl Drainer {
 
     /// Test-only: remove a window entry by commit_version (for gap simulation).
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn window_remove_for_test(&self, version: u64) {
+    pub fn window_remove_for_test(&self, version: u64) {
         if self.window.remove_sync(&version) {
             self.window_depth.fetch_sub(1, Ordering::Relaxed);
         }
@@ -209,7 +209,7 @@ impl Drainer {
 
     /// Test-only: hold the same replay lock used by drain_step.
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) async fn replay_lock_for_test(&self) -> tokio::sync::MutexGuard<'_, ()> {
+    pub async fn replay_lock_for_test(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.replaying.lock().await
     }
 }

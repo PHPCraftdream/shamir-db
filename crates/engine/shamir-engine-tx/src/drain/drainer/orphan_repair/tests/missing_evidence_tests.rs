@@ -59,7 +59,7 @@ async fn missing_evidence_gap_init_failure_is_counted_and_retry_clears_error() {
     assert_eq!(snapshot.visible_floor, 1);
     assert_eq!(snapshot.durable_watermark, 1);
     assert!(!gate.is_orphaned_post_wal(1));
-    assert_eq!(drainer.orphan_repair_metrics.snapshot(), (0, 1));
+    assert_eq!(drainer.test_orphan_repair_totals(), (0, 1));
     let handle = repo.changefeed().await.unwrap();
     assert_eq!(handle.feed.first_gap_version(), 1);
     handle.feed.shutdown_and_wait().await.unwrap();

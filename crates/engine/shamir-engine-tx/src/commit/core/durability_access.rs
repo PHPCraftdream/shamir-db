@@ -78,7 +78,7 @@ impl RepoCore {
 
     /// Retain WAL versions >= floor for a later db_instance capture. Use zero
     /// to retain all currently available history. Cannot restore older deletes.
-    pub(crate) async fn pin_wal_history(&self, floor: u64) -> DbResult<TruncationPinGuard> {
+    pub async fn pin_wal_history(&self, floor: u64) -> DbResult<TruncationPinGuard> {
         self.truncation_pins.acquire(floor).await
     }
 
@@ -88,7 +88,7 @@ impl RepoCore {
     }
     /// S5c-X PR6b-2a: this repository's write-admission domain (one per
     /// repository instance, shared by every clone).
-    pub(crate) fn write_domain(&self) -> &Arc<RepoWriteDomain> {
+    pub fn write_domain(&self) -> &Arc<RepoWriteDomain> {
         &self.durability_handle.write_domain
     }
 
@@ -107,7 +107,7 @@ impl RepoCore {
     /// recovery replays by the monotonically-floored `commit_version`, so
     /// even a repeated txn_id after a crash carries no ordering ambiguity
     /// or data loss; the floor is a belt-and-braces anti-collision guard.
-    pub(crate) async fn repo_wal(&self) -> DbResult<Arc<shamir_tx::RepoWalManager>> {
+    pub async fn repo_wal(&self) -> DbResult<Arc<shamir_tx::RepoWalManager>> {
         self.durability_handle
             .repo_wal
             .get_or_try_init(|| async {
@@ -213,7 +213,7 @@ impl RepoCore {
     /// The repo's `WalGroupCommit` (captured when `repo_wal` initializes).
     /// Used by the replication read path to sample `R` and coalesce syncs.
     /// Also exposes the recoverability watermark to embedded callers.
-    pub(crate) async fn wal_group(&self) -> DbResult<Arc<shamir_wal::WalGroupCommit>> {
+    pub async fn wal_group(&self) -> DbResult<Arc<shamir_wal::WalGroupCommit>> {
         self.repo_wal().await?;
         self.durability_handle
             .wal_group
@@ -233,16 +233,16 @@ impl RepoCore {
     }
 
     /// Snapshot read of the shared policy; pins the value against concurrent stores.
-    pub(crate) fn durability_policy(&self) -> arc_swap::Guard<Arc<DurabilityPolicy>> {
+    pub fn durability_policy(&self) -> arc_swap::Guard<Arc<DurabilityPolicy>> {
         self.durability_handle.durability_policy()
     }
 
-    pub(crate) fn wal_retention_gate(&self) -> &Arc<RetentionGate> {
+    pub fn wal_retention_gate(&self) -> &Arc<RetentionGate> {
         self.durability_handle.wal_retention_gate()
     }
 
     #[inline]
-    pub(crate) fn wal_retention_refuse_writes(&self) -> bool {
+    pub fn wal_retention_refuse_writes(&self) -> bool {
         self.durability_handle.wal_retention_refuse_writes()
     }
 
@@ -258,7 +258,7 @@ impl RepoCore {
 
     /// Backend capability: does this repo persist a WAL across reopen?
     /// Read on the cold publication path only (replication DDL enforcement).
-    pub(crate) fn has_persistent_wal(&self) -> bool {
+    pub fn has_persistent_wal(&self) -> bool {
         self.durability_handle.has_persistent_wal()
     }
 
@@ -281,7 +281,7 @@ impl RepoCore {
     ///
     /// Best-effort over all tables: a per-store flush error is logged and the
     /// first one returned after attempting them all.
-    pub(crate) async fn flush_all_history(&self) -> DbResult<()> {
+    pub async fn flush_all_history(&self) -> DbResult<()> {
         let mvccs = self.catalog.mvcc_snapshot();
         let mut first_err: Option<DbError> = None;
         let any = !mvccs.is_empty();
@@ -318,7 +318,7 @@ impl RepoCore {
     /// The armed record is left as-is: the obligation persists until the next
     /// clean shutdown. A failed bump/flush propagates and blocks admission
     /// (`?` at the caller).
-    pub(crate) async fn note_unclean_open_bump(&self, permit: &RepoWritePermit) -> DbResult<()> {
+    pub async fn note_unclean_open_bump(&self, permit: &RepoWritePermit) -> DbResult<()> {
         let store = self.tx_info_store().await?;
         let record = crate::meta::repo_identity::load_state(&store).await?;
         if !crate::meta::repo_identity::requires_unclean_bump(record) {
@@ -337,7 +337,7 @@ impl RepoCore {
     }
 
     /// Advance the history epoch while holding repository write admission.
-    pub(crate) async fn bump_history_epoch_admitted(
+    pub async fn bump_history_epoch_admitted(
         &self,
         permit: &RepoWritePermit,
     ) -> DbResult<RepoIdentity> {

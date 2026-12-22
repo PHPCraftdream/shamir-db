@@ -47,7 +47,7 @@ impl RepoCore {
     /// `assign_next_version()` is strictly greater than every version a
     /// recovered entry will replay at. The scan is the same cheap
     /// `recover()` replay recovery runs and happens once per gate (OnceCell).
-    pub(crate) async fn tx_gate(&self) -> DbResult<Arc<shamir_tx::RepoTxGate>> {
+    pub async fn tx_gate(&self) -> DbResult<Arc<shamir_tx::RepoTxGate>> {
         self.horizon
             .tx_gate_cell()
             .get_or_try_init(|| async {
@@ -85,26 +85,26 @@ impl RepoCore {
             .cloned()
     }
 
-    pub(crate) fn tx_metrics(&self) -> &Arc<shamir_tx::TxMetrics> {
+    pub fn tx_metrics(&self) -> &Arc<shamir_tx::TxMetrics> {
         self.horizon.tx_metrics()
     }
 
-    pub(crate) fn commit_tail(&self) -> &Arc<crate::tx::CommitTailBarrier> {
+    pub fn commit_tail(&self) -> &Arc<crate::tx::CommitTailBarrier> {
         self.horizon.commit_tail()
     }
 
     /// R2a 1c: the repo's commit admission gate — leader commits wait on
     /// it inside `commit_tx_inner`; follower apply refuses on it at the top
     /// of `apply_replicated_batch`.
-    pub(crate) fn commit_admission(&self) -> &Arc<CommitAdmissionGate> {
+    pub fn commit_admission(&self) -> &Arc<CommitAdmissionGate> {
         self.horizon.commit_admission()
     }
 
-    pub(crate) fn commit_visibility_wait(&self) -> shamir_query_types::batch::VisibilityWait {
+    pub fn commit_visibility_wait(&self) -> shamir_query_types::batch::VisibilityWait {
         self.horizon.commit_visibility_wait()
     }
 
-    pub(crate) fn initialized_tx_gate(&self) -> Option<&shamir_tx::RepoTxGate> {
+    pub fn initialized_tx_gate(&self) -> Option<&shamir_tx::RepoTxGate> {
         self.horizon.initialized_tx_gate()
     }
 
@@ -117,7 +117,7 @@ impl RepoCore {
     /// `MetaKey::NextTxId`) here in Phase 6.5 (see
     /// `crate::tx::commit`) so a clean restart can seed the gate
     /// without scanning every active WAL marker.
-    pub(crate) async fn tx_info_store(&self) -> DbResult<Arc<dyn Store>> {
+    pub async fn tx_info_store(&self) -> DbResult<Arc<dyn Store>> {
         self.repo.store_get("__tx__").await
     }
 
@@ -133,7 +133,7 @@ impl RepoCore {
 
     /// Audit §1.7: mutex guarding the recovery-marker disk write. See the
     /// field doc on `RepoInstance::marker_write_mutex` for why this exists.
-    pub(crate) fn marker_write_mutex(&self) -> &Arc<tokio::sync::Mutex<()>> {
+    pub fn marker_write_mutex(&self) -> &Arc<tokio::sync::Mutex<()>> {
         &self.durability_handle.marker_write_mutex
     }
 
@@ -207,9 +207,7 @@ impl RepoCore {
 
     /// Per-table MvccStore map used by the commit pipeline to route
     /// data writes through version-aware storage.
-    pub(crate) fn per_table_mvcc(
-        &self,
-    ) -> &Arc<scc::HashMap<u64, Arc<shamir_tx::MvccStore>, THasher>> {
+    pub fn per_table_mvcc(&self) -> &Arc<scc::HashMap<u64, Arc<shamir_tx::MvccStore>, THasher>> {
         self.catalog.mvcc_map_for_commit_pipeline()
     }
 
@@ -227,7 +225,7 @@ impl RepoCore {
     /// via `with_interner`, so a field name resolves to ONE id across all
     /// tables in the repo. V2 WAL recovery resolves this single interner
     /// instead of a per-table one (Stage I keystone).
-    pub(crate) async fn repo_interner(&self) -> DbResult<InternerManager> {
+    pub async fn repo_interner(&self) -> DbResult<InternerManager> {
         self.catalog
             .repo_interner_or_try_init(|| async {
                 let store: Arc<dyn Store> = self.repo.store_get("__interner__").await?;
@@ -262,7 +260,7 @@ impl RepoCore {
     /// the same `Arc<Drainer>` via the shared `OnceLock`. The commit path
     /// calls `repo.drainer().wake()` after publishing a version to nudge
     /// the loop.
-    pub(crate) fn drainer(&self) -> Arc<crate::tx::drainer::Drainer> {
+    pub fn drainer(&self) -> Arc<crate::tx::drainer::Drainer> {
         #[cfg(any(test, feature = "test-util"))]
         if self
             .background_drainer_disabled
