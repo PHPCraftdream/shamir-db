@@ -213,6 +213,26 @@ impl RepoCore {
         table_name: &str,
         permit: &RepoWritePermit,
     ) -> DbResult<TableManager> {
+        self.open_table_prepared(table_name, permit, no_prepare)
+            .await
+    }
+
+    /// Open a table with `prepare` applied before it is published: a lookup
+    /// that would open it meanwhile waits for `permit`, so none sees the table
+    /// without `prepare`'s effect. An already open table is returned as it is.
+    pub async fn open_table_prepared<F, Fut>(
+        &self,
+        table_name: &str,
+        permit: &RepoWritePermit,
+        prepare: F,
+    ) -> DbResult<TableManager>
+    where
+        F: FnOnce(TableManager) -> Fut + Send,
+        Fut: Future<Output = DbResult<()>> + Send,
+    {
+        self.durability_handle
+            .write_domain
+            .debug_check_permit(permit);
         // Refuse an unconfigured name BEFORE touching the cell map: a
         // request naming a never-created table would otherwise leave an
         // empty `OnceCell` behind forever, so N distinct unknown names
@@ -244,15 +264,17 @@ impl RepoCore {
         // serialized with the actual context construction. On a removed
         // table the init returns Err and `OnceCell::get_or_try_init` leaves
         // the cell empty so subsequent calls retry.
+        let cell_ref = &cell;
         let tbl = cell
-            .get_or_try_init(|| async {
+            .get_or_try_init(move || async move {
                 if !self.catalog.has_table(table_name) {
                     return Err(DbError::NotFound(format!(
                         "Table '{}' is not configured in this repository",
                         table_name
                     )));
                 }
-                self.create_table_context(table_name, &cell, permit).await
+                self.create_table_context(table_name, cell_ref, permit, prepare)
+                    .await
             })
             .await?
             .clone();
@@ -276,12 +298,17 @@ impl RepoCore {
 
     /// All awaits precede MVCC publication, but open-time recovery can already
     /// mutate storage. Keep the admission permit until recovery has returned.
-    async fn create_table_context(
+    async fn create_table_context<F, Fut>(
         &self,
         table_name: &str,
         cell: &Arc<OnceCell<TableManager>>,
         permit: &RepoWritePermit,
-    ) -> DbResult<TableManager> {
+        prepare: F,
+    ) -> DbResult<TableManager>
+    where
+        F: FnOnce(TableManager) -> Fut + Send,
+        Fut: Future<Output = DbResult<()>> + Send,
+    {
         let config = self.catalog.table_config(table_name).ok_or_else(|| {
             DbError::NotFound(format!(
                 "Table '{table_name}' was removed during initialization"
@@ -328,6 +355,9 @@ impl RepoCore {
         )
         .await?;
         let repo_interner = self.repo_interner().await?;
+        // Before the MVCC attach, so a failed or dropped `prepare` leaves no
+        // registry entry behind.
+        prepare(tbl.clone()).await?;
 
         let token = table_token_for(table_name);
         // A13 follow-up: `insert_sync` returns `Err` when the token is
@@ -406,6 +436,10 @@ impl RepoCore {
     pub fn fk_reverse_cache(&self) -> &Arc<FkReverseCache> {
         &self.fk_reverse_cache
     }
+}
+
+fn no_prepare(_: TableManager) -> std::future::Ready<DbResult<()>> {
+    std::future::ready(Ok(()))
 }
 
 /// Polls a cold open on the awaiting task. The open is registered with the

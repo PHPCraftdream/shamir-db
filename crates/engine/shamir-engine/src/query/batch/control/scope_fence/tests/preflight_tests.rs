@@ -135,6 +135,26 @@ fn field_ddl_needs_its_scope() {
 }
 
 #[test]
+fn a_table_created_with_rules_needs_its_scope() {
+    let mut plain = Batch::new();
+    plain.create_table("t", ddl::create_table("items"));
+    assert_eq!(refusal(&plain), None);
+
+    let mut batch = Batch::new();
+    batch.create_table(
+        "t",
+        ddl::create_table("items").schema([ddl::field(["a"])
+            .int()
+            .build(dict().as_ref())
+            .expect("rule builds")]),
+    );
+    assert_eq!(refusal(&batch).as_deref(), Some("unknown_repo_scope"));
+
+    batch.scopes([scope("main")]);
+    assert_eq!(refusal(&batch), None);
+}
+
+#[test]
 fn a_filtered_subscription_needs_its_scope() {
     let filtered = SourceBuilder::table(TableRef::with_repo("main", "items"))
         .filter(Filter::Eq {

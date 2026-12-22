@@ -16,6 +16,21 @@ use super::schema_rules::{
     SCHEMA_VALIDATOR_PRIORITY,
 };
 
+/// How a declarative schema validator is bound to its table: every write op.
+pub(super) fn schema_binding(validator_id: RecordId) -> ValidatorBinding {
+    ValidatorBinding {
+        validator_id,
+        ops: vec![
+            WriteOp::Insert,
+            WriteOp::Update,
+            WriteOp::Upsert,
+            WriteOp::Delete,
+        ]
+        .into(),
+        priority: SCHEMA_VALIDATOR_PRIORITY,
+    }
+}
+
 // ── ShamirDb integration ────────────────────────────────────────────────
 
 impl ShamirDb {
@@ -262,19 +277,8 @@ impl ShamirDb {
                 .get_repo(repo_name)
                 .ok_or_else(|| DbError::NotFound(format!("Repository '{repo_name}' not found")))?;
             let table = repo.get_table_admitted(table_name, permit).await?;
-            let binding = ValidatorBinding {
-                validator_id: schema_validator_id,
-                ops: vec![
-                    WriteOp::Insert,
-                    WriteOp::Update,
-                    WriteOp::Upsert,
-                    WriteOp::Delete,
-                ]
-                .into(),
-                priority: SCHEMA_VALIDATOR_PRIORITY,
-            };
             table
-                .add_validator_binding_admitted(binding, permit)
+                .add_validator_binding_admitted(schema_binding(schema_validator_id), permit)
                 .await?;
 
             // Track in the global registry's bound_in.

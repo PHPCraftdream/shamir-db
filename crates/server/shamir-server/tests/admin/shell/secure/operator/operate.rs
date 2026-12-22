@@ -134,4 +134,9 @@ fn shell_plans_and_applies_a_migration() {
     assert_eq!(ok(&fixture, &command("status"))["coverage"], "verified");
     let tables = ok(&fixture, &["table", "list", REPO_NAME]);
     assert!(tables.to_string().contains("notes"));
+    let schema = ok(&fixture, &["table", "schema", REPO_NAME, "notes"]);
+    assert!(
+        schema.to_string().contains("title"),
+        "the rules given to create_table are in force: {schema}"
+    );
 }

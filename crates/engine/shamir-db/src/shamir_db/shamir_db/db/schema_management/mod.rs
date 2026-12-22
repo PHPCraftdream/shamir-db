@@ -2,5 +2,6 @@
 
 mod schema_ops;
 mod schema_rules;
+mod schema_table_create;
 
 pub use schema_rules::*;

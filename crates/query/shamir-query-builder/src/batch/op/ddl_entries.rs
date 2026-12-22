@@ -13,7 +13,7 @@ use super::super::into_batch_op::IntoBatchOp;
 use super::super::try_into_batch_op::TryIntoBatchOp;
 use super::super::Batch;
 use crate::ddl::{
-    AddSchemaRuleBuilder, CreateIndex, CreateIndexBuildError, RemoveSchemaRuleBuilder,
+    AddSchemaRuleBuilder, CreateIndex, CreateIndexBuildError, CreateTable, RemoveSchemaRuleBuilder,
     SetTableSchemaBuilder,
 };
 use crate::dict::{DictError, FieldResolver};
@@ -73,6 +73,17 @@ impl Batch {
     /// Create a table.
     pub fn create_table(&mut self, alias: impl Into<String>, op: impl IntoBatchOp) -> Handle {
         self.add_entry(alias, op.into_batch_op(), true)
+    }
+
+    /// [`Batch::create_table`] for a schema lowered through `scope`
+    /// (`field(..).build(scope)`): declares that dictionary with the op.
+    pub fn create_table_scoped(
+        &mut self,
+        alias: impl Into<String>,
+        op: CreateTable,
+        scope: &dyn FieldResolver,
+    ) -> Handle {
+        self.add_lowered(alias.into(), op.build(), scope)
     }
 
     /// Drop a table.

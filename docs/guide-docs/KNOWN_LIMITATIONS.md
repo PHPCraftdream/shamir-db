@@ -185,6 +185,11 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 
 ## 2. Schemas
 
+- **Rules given to `create_table` are enforced; earlier builds ignored
+  them.** A table created with `schema` by an earlier build has no rules:
+  apply them with `set_table_schema`. A new table has no index, so `unique`
+  and a self-referencing `foreign_key` are refused at creation; add them
+  after the index. A migration body cannot carry `foreign_key` or `unique`.
 - **`default`/`auto_now`/`auto_now_add` apply to single-segment (top-level)
   field paths only.** A rule with a multi-segment path is rejected at DDL
   time with `nested_path_transform_not_supported` — the write path

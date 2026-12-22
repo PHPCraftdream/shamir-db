@@ -329,38 +329,24 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
         rule(ddl::field(["n"]).int().build(scope)),
         rule(ddl::field(["note"]).string().build(scope)),
     ];
-    batch.create_table(
+    batch.create_table_scoped(
         "create-basic",
         ddl::create_table(BASIC_TABLE)
             .repo(REPO)
             .schema(basic_rules.iter().cloned()),
+        scope,
     );
-    batch.create_table(
+    batch.create_table_scoped(
         "create-versioned",
         ddl::create_table(VERSIONED_TABLE)
             .repo(REPO)
             .schema(versioned_rules[..2].iter().cloned()),
-    );
-    // `create_table` stores the schema at version 0; each `set_table_schema`
-    // bumps it by one. The compatibility test expects basic >= 1, versioned > 1.
-    batch.set_table_schema_scoped(
-        "bump-basic",
-        ddl::set_table_schema(BASIC_TABLE)
-            .repo(REPO)
-            .rules(basic_rules.iter().cloned())
-            .expected_version(0),
         scope,
     );
+    // `create_table` stores the schema at version 1; `set_table_schema` bumps
+    // it. The compatibility test expects basic >= 1, versioned > 1.
     batch.set_table_schema_scoped(
-        "bump-versioned-1",
-        ddl::set_table_schema(VERSIONED_TABLE)
-            .repo(REPO)
-            .rules(versioned_rules[..2].iter().cloned())
-            .expected_version(0),
-        scope,
-    );
-    batch.set_table_schema_scoped(
-        "bump-versioned-2",
+        "bump-versioned",
         ddl::set_table_schema(VERSIONED_TABLE)
             .repo(REPO)
             .rules(versioned_rules.iter().cloned())

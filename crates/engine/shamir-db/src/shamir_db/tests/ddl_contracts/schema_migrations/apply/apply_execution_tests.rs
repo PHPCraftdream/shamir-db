@@ -11,10 +11,14 @@ use shamir_query_types::admin::types::schema_migration::SchemaMigrationBody;
 
 use super::helpers::{
     apply_request, assert_code, empty_predecessor, field, identity, journal_rows,
-    persistent_owner_db, run_apply, str_field, submission, submission_with_fields,
+    persistent_owner_db, run_apply, str_field, submission, submission_with_fields, OWNER,
 };
+use crate::engine::repo::repo_types::BoxRepoFactory;
+use crate::engine::repo::RepoConfig;
 use crate::shamir_db::system_store::JournalEventKind;
 use crate::ShamirDb;
+use shamir_query_builder::write::{doc, insert};
+use shamir_types::access::{ResourceMeta, ResourcePath};
 
 /// A two-operation migration body: create a table, then an index on it.
 fn multi_op_body(scope: &dyn shamir_query_builder::dict::FieldResolver) -> SchemaMigrationBody {
@@ -233,4 +237,176 @@ async fn a_failed_postcondition_leaves_started_and_intent_without_completion_and
             .is_some_and(|evidence| evidence.contains("postcondition failed")),
         "the in-doubt evidence must name the failed postcondition"
     );
+}
+
+#[tokio::test]
+async fn apply_creates_a_table_with_its_rules_and_a_later_operation_adds_one() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    let scope = field_scope(&db, "testdb", "main", &["name", "age"]).await;
+    let resolver = scope.resolver.as_ref();
+    let name = ddl::field(["name"])
+        .string()
+        .build(resolver)
+        .expect("build rule");
+    let age = ddl::add_schema_rule("people")
+        .rule(ddl::field(["age"]).int())
+        .build(resolver)
+        .expect("build add rule");
+    let migration = SchemaMigration::new("alpha-001", 1, "create with rules")
+        .op(ddl::create_table("people").schema([name]).build())
+        .expect("typed create-table operation is admitted")
+        .op(age)
+        .expect("typed add-rule operation is admitted")
+        .build()
+        .expect("test migration body is valid");
+
+    let value = run_apply(
+        &db,
+        apply_request(
+            &target,
+            empty_predecessor(),
+            0,
+            submission_with_fields(&migration, "main", resolver, &["name", "age"]),
+        ),
+    )
+    .await
+    .expect("create with rules, then add one");
+    assert_eq!(str_field(&value, "status"), "applied");
+
+    let mut b = Batch::new();
+    b.scopes([scope.scope.clone()]);
+    b.try_insert(
+        "ins",
+        insert("people").row(doc().set("name", 1_i64).expect("row field")),
+        resolver,
+    )
+    .expect("insert builds");
+    db.execute("testdb", &b.try_build().unwrap())
+        .await
+        .expect_err("the rules given to create_table are in force");
+}
+
+#[tokio::test]
+async fn rules_that_cannot_be_stored_are_refused_before_anything_is_journaled() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    let scope = field_scope(&db, "testdb", "main", &["name"]).await;
+    let resolver = scope.resolver.as_ref();
+    let rule = ddl::field(["name"])
+        .type_tag("bogus_type")
+        .build(resolver)
+        .expect("build rule");
+    let migration = SchemaMigration::new("alpha-001", 1, "unstorable rules")
+        .op(ddl::create_table("people").schema([rule]).build())
+        .expect("typed create-table operation is admitted")
+        .build()
+        .expect("test migration body is valid");
+
+    let before = journal_rows(&db).await;
+    let error = run_apply(
+        &db,
+        apply_request(
+            &target,
+            empty_predecessor(),
+            0,
+            submission_with_fields(&migration, "main", resolver, &["name"]),
+        ),
+    )
+    .await
+    .expect_err("an unknown type cannot be stored");
+    assert_code(error, "bad_schema");
+    assert_eq!(journal_rows(&db).await, before, "nothing is journaled");
+    assert!(!db.get_db("testdb").unwrap().has_table("main", "people"));
+}
+
+/// The parent sits in its own repository, with its own dictionary.
+#[tokio::test]
+async fn a_migration_cannot_drop_or_rename_a_referenced_table() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    db.add_repo(
+        "testdb",
+        RepoConfig::new("app", BoxRepoFactory::in_memory()),
+    )
+    .await
+    .unwrap();
+    let meta = ResourceMeta {
+        owner: OWNER,
+        group: None,
+        mode: 0o700,
+    };
+    db.set_resource_meta(&ResourcePath::store("testdb", "app"), &meta)
+        .await
+        .unwrap();
+
+    let scope = field_scope(&db, "testdb", "app", &["dept_id"]).await;
+    let resolver = scope.resolver.as_ref();
+    let rule = ddl::field(["dept_id"])
+        .int()
+        .foreign_key("departments", "dept_id")
+        .build(resolver)
+        .expect("build rule");
+    let mut b = Batch::new();
+    b.scopes([scope.scope.clone()]);
+    b.create_table("parent", ddl::create_table("departments").repo("app"));
+    b.create_index(
+        "ix",
+        ddl::create_index("dept_id_idx", "departments")
+            .repo("app")
+            .field("dept_id")
+            .build(resolver)
+            .expect("build index"),
+    );
+    db.execute_as(OWNER, "testdb", &b.try_build().unwrap())
+        .await
+        .expect("indexed parent");
+    let mut b = Batch::new();
+    b.scopes([scope.scope.clone()]);
+    b.create_table(
+        "child",
+        ddl::create_table("employees").repo("app").schema([rule]),
+    );
+    db.execute_as(OWNER, "testdb", &b.try_build().unwrap())
+        .await
+        .expect("referencing child");
+
+    let drop_parent = SchemaMigration::new("alpha-001", 1, "drop the parent")
+        .op(ddl::drop_table("departments")
+            .repo("app")
+            .hmac(String::new())
+            .build()
+            .expect("build drop"))
+        .expect("typed drop-table operation is admitted")
+        .build()
+        .expect("test migration body is valid");
+    let error = run_apply(
+        &db,
+        apply_request(&target, empty_predecessor(), 0, submission(&drop_parent)),
+    )
+    .await
+    .expect_err("a migration cannot confirm a drop");
+    assert_code(error, "hmac_required");
+
+    let rename_parent = SchemaMigration::new("alpha-001", 1, "rename the parent")
+        .op(ddl::rename_table("departments", "units")
+            .repo("app")
+            .build())
+        .expect("typed rename-table operation is admitted")
+        .build()
+        .expect("test migration body is valid");
+    let error = run_apply(
+        &db,
+        apply_request(&target, empty_predecessor(), 0, submission(&rename_parent)),
+    )
+    .await
+    .expect_err("a referenced table keeps its name");
+    assert!(
+        error.to_string().contains("referenced by a foreign key"),
+        "got: {error}"
+    );
+    assert_code(error, "schema_migration_in_doubt");
+    let instance = db.get_db("testdb").unwrap();
+    assert!(instance.has_table("app", "departments"));
+    assert!(!instance.has_table("app", "units"));
 }

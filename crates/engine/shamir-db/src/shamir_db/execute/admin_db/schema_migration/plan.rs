@@ -15,7 +15,8 @@
 //!
 //! The admission helpers at the end of this file (`authorize_database_manage`,
 //! `map_store_error`, `applied_head`, `submission_body`, `coded`,
-//! `operation_kind_and_target`) are shared with `apply.rs`.
+//! `operation_kind_and_target`, `preflight_new_table_schemas`) are shared
+//! with `apply.rs`.
 
 use shamir_collections::{TFxMap, TFxSet};
 use shamir_query_types::admin::types::schema_migration::canonical::MigrationDictionaries;
@@ -155,6 +156,31 @@ pub(in crate::shamir_db::execute) async fn authorize_schema_rule_operations(
     Ok(())
 }
 
+/// Refuse rules of a new table that could not be stored before anything is
+/// journaled: a failure after an intent leaves the database fenced.
+pub(in crate::shamir_db::execute) async fn preflight_new_table_schemas(
+    executor: &ShamirAdminExecutor,
+    operations: &[SchemaMigrationOp],
+) -> Result<(), BatchError> {
+    for operation in operations {
+        let SchemaMigrationOp::CreateTable(op) = operation else {
+            continue;
+        };
+        let Some(rules) = op.schema.as_deref().filter(|rules| !rules.is_empty()) else {
+            continue;
+        };
+        // A missing repository has its own refusal.
+        let db = executor.shamir.get_db(&executor.db_name);
+        if db.and_then(|db| db.get_repo(&op.repo)).is_none() {
+            continue;
+        }
+        executor
+            .check_new_table_schema(&op.repo, &op.create_table, rules)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Validate the submitted set against the durable journal and encode the
 /// typed plan for the NEXT migration as the admin record. Writes nothing.
 pub(in crate::shamir_db::execute) async fn plan_application_schema(
@@ -230,6 +256,7 @@ pub(in crate::shamir_db::execute) async fn plan_application_schema(
         validate_binding_scope(&executor.db_name, operation)?;
     }
     on_heap(|| authorize_schema_rule_operations(executor, &next.operations)).await?;
+    on_heap(|| preflight_new_table_schemas(executor, &next.operations)).await?;
     on_heap(|| preflight_checks(executor, &next.operations)).await?;
     let dependencies_resolved =
         on_heap(|| preflight_dependencies(executor, &next.function_dependencies, false)).await?;
