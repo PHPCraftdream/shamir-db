@@ -2,10 +2,9 @@
 //!
 //! The Node API supports every Rust client entry point except subscriptions
 //! and cursors: TLS, WebSocket (native and browser-profile), plain-loopback
-//! and local (Unix socket / named pipe) SCRAM connects, ticket resumption
-//! over TLS, WebSocket (native and browser-profile), plain loopback TCP and
-//! local IPC, batch
-//! execution, replication and SCRAM user administration.
+//! and local (Unix socket / named pipe) password connects, Ed25519 key login
+//! and session reconnect over TLS, native WebSocket, plain loopback TCP and
+//! local IPC, batch execution, replication and SCRAM user administration.
 //! JavaScript sees:
 //!
 //! ```js
@@ -110,6 +109,11 @@ fn copy_pin(buffer: &[u8]) -> Result<[u8; 32]> {
     let mut pin = [0u8; 32];
     pin.copy_from_slice(buffer);
     Ok(pin)
+}
+
+/// Copy the JS-owned Ed25519 seed synchronously; the message never echoes it.
+fn copy_seed(buffer: &[u8]) -> Result<[u8; 32]> {
+    <[u8; 32]>::try_from(buffer).map_err(|_| Error::from_reason("privateKey must be 32 bytes"))
 }
 
 fn optional_pin(buffer: Option<Buffer>) -> Result<Option<[u8; 32]>> {

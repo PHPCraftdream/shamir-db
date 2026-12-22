@@ -83,47 +83,37 @@ const local = await ShamirClient.connectLocal({
 - `connectWs` и `connectPlain` подключаются к **первому** адресу, в который разрешилось имя хоста; перебора адресов нет.
 - `connectWsBrowser` — браузерный профиль WebSocket: без Origin (или с Origin вне allowlist слушателя) upgrade отклоняется (400/403); `serverName` — имя, с которым сверяется сертификат; `caPem` — PEM доверенного CA, по умолчанию встроенные WebPKI-корни.
 
-## Resume по билету
+## Вход по ключу
 
-После обычного входа клиент хранит билет возобновления. Он позволяет открыть новую сессию без пароля. Билет одноразовый — после использования сервер выдаёт следующий, поэтому для каждого resume берите билет свежей сессии.
+Вместо пароля можно войти ключом Ed25519, открытая часть которого уже добавлена к учётной записи (через консоль или Rust-клиент; сам Node-клиент ключи не добавляет). Пин сервера обязателен: клиент ничего не подписывает, пока сервер не докажет, что он тот самый.
 
 ```js
-const first = await ShamirClient.connect({ /* ... как выше ... */ });
-const ticket = first.resumptionTicket();      // Buffer | null
-const trustedPin = first.serverPubKeyPin();   // Buffer, 32 байта
-
-// TCP+TLS
-const a = await ShamirClient.resume({
-  host: '127.0.0.1', port: 7331, serverName: 'localhost', ticket, trustedPin,
-});
-
-// WebSocket (билет, полученный по TCP или по WS, подходит к обоим)
-const b = await ShamirClient.resumeWs({
-  host: '127.0.0.1', port: 7333, serverName: 'localhost', ticket, trustedPin,
-});
-
-// Для resumePlain/resumeLocal/resumeWsBrowser билет берётся из сессии соответствующего транспорта
-// (анти-даунгрейд см. ниже), поэтому в примере ниже ticket и trustedPin — из сессии того же транспорта.
-
-// Браузерный профиль (билет должен быть получен там же: браузерный -> браузерный)
-const c = await ShamirClient.resumeWsBrowser({
-  host: '127.0.0.1', port: 7334, serverName: 'localhost',
-  origin: 'https://app.example', ticket, trustedPin, caPem,
-});
-
-// TCP без TLS (только loopback) и локальный IPC
-const d = await ShamirClient.resumePlain({
-  host: '127.0.0.1', port: 7332, ticket, trustedPin,
-});
-const e = await ShamirClient.resumeLocal({
-  addr: process.platform === 'win32' ? '\\\\.\\pipe\\shamir' : '/run/shamir.sock',
-  ticket, trustedPin,
+const client = await ShamirClient.connectKey({
+  host: '127.0.0.1', port: 7331, serverName: 'localhost',
+  username: 'admin',
+  kid,                          // идентификатор ключа, выданный при добавлении
+  privateKey,                   // Buffer, 32 байта (seed Ed25519)
+  trustedPin,                   // Buffer, 32 байта
+  authority: '127.0.0.1:7331',  // адрес слушателя ровно как в конфигурации сервера
 });
 ```
 
-Анти-даунгрейд: сервер отклоняет resume, если привязка канала нового слушателя СЛАБЕЕ, чем при аутентификации. Силы: plain/IPC (0x00) < браузерный профиль (0x02) < TLS exporter (0x01). Разрешено: plain -> plain, plain -> сильнее (например, TCP+TLS), браузерный -> браузерный, IPC -> IPC. Запрещено: билет TLS-exporter возобновить по plain TCP или браузерному профилю.
+Есть варианты `connectKeyWs` (те же параметры), `connectKeyPlain` (только loopback, без `serverName`) и `connectKeyLocal` (`addr` вместо `host` и `port`; `authority` по умолчанию равен `addr`).
 
-Неверный пин или испорченный билет — ошибка; текст ошибки не содержит ни билета, ни пина.
+## Переподключение без пароля
+
+Подключённый клиент может продолжить ту же сессию на новом соединении. Пароль и ключ входа не нужны: сессию доказывает её собственный ключ, который живёт только в памяти клиента.
+
+```js
+const next = await client.reconnect({ host: '127.0.0.1', port: 7331, serverName: 'localhost' });
+await client.close();   // старое соединение запросы больше не обслуживает
+await next.ping();
+```
+
+- `reconnectWs`, `reconnectPlain` и `reconnectLocal` делают то же через WebSocket, TCP без TLS (только loopback) и локальный IPC.
+- Привязка канала должна совпадать: TCP+TLS и обычный WebSocket взаимозаменяемы, а сессию TLS нельзя продолжить по TCP без TLS, и наоборот.
+- Для браузерного профиля (`connectWsBrowser`) переподключения в Node-клиенте нет: войдите заново.
+- После перезапуска сервера или истечения сессии нужен обычный вход. Закрытый клиент продолжить нельзя.
 
 ## Ошибки и секреты
 

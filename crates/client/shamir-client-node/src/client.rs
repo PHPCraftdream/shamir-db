@@ -11,11 +11,12 @@ use shamir_query_types::wire::repl::ReplRequest;
 use shamir_query_types::wire::DbResponse;
 
 use crate::connect_variants::{
-    self, ConnectLocalOptions, ConnectPlainOptions, ConnectWsBrowserOptions, ResumeLocalOptions,
-    ResumeOptions, ResumePlainOptions, ResumeWsBrowserOptions,
+    self, ConnectKeyLocalOptions, ConnectKeyOptions, ConnectKeyPlainOptions, ConnectLocalOptions,
+    ConnectPlainOptions, ConnectWsBrowserOptions, ReconnectLocalOptions, ReconnectOptions,
+    ReconnectPlainOptions,
 };
 use crate::request_state::State;
-use crate::secrets::{self, Snapshots};
+use crate::secrets::{self, Snapshot};
 use crate::{
     checked_port, encode_db_error, encode_wire_buffer, infra_error, millis, optional_pin,
     request_timeout_error, run_request, snapshot_bytes, unresolved_addr,
@@ -98,8 +99,8 @@ pub(crate) type SharedState = State<core::Client>;
 // while shared read guards let requests multiplex.
 // --------------------------------------------------------------------------
 
-/// Connected, authenticated client (SCRAM over TLS / WebSocket / plain
-/// loopback / local IPC).
+/// Connected, authenticated client (password or key login over TLS /
+/// WebSocket / plain loopback / local IPC).
 #[napi]
 pub struct ShamirClient {
     inner: SharedState,
@@ -107,9 +108,8 @@ pub struct ShamirClient {
     /// Cached at connect time so JS callers can read it without the
     /// async lock — useful for persisting the TOFU pin.
     pin: [u8; 32],
-    secrets: Snapshots<Vec<u8>>,
+    session_id: Snapshot<Vec<u8>>,
     expires_at_ns: u64,
-    resumption_expires_at_ns: Option<u64>,
     /// Cached at connect time: the terminal per-request deadline — bounds
     /// each JS call (lock wait + write + response wait) from the moment it
     /// starts (RV-CLIENT-NODE-1CFB3796). `None` = unbounded (prior behaviour).
@@ -122,17 +122,14 @@ pub(crate) fn from_core(client: core::Client, request_timeout: Option<Duration>)
     let pin = client.server_pub_key_pin();
     let session_id = client.session_id().to_vec();
     let expires_at_ns = client.expires_at_ns();
-    let resumption_ticket = client.resumption_ticket().map(|s| s.to_vec());
-    let resumption_expires_at_ns = client.resumption_expires_at_ns();
     let (shutdown, _) = watch::channel(false);
 
     ShamirClient {
         inner: Arc::new(RwLock::new(Some(client))),
         shutdown,
         pin,
-        secrets: Snapshots::new(session_id, resumption_ticket),
+        session_id: Snapshot::new(session_id),
         expires_at_ns,
-        resumption_expires_at_ns,
         request_timeout,
     }
 }
@@ -190,22 +187,40 @@ impl ShamirClient {
         connect_variants::connect_local(env, opts)
     }
 
-    /// Resume a session over TLS with a previously issued ticket.
+    /// Log in with an enrolled Ed25519 key over TLS.
     #[napi]
-    pub fn resume<'env>(
+    pub fn connect_key<'env>(
         env: &'env Env,
-        opts: ResumeOptions,
+        opts: ConnectKeyOptions,
     ) -> Result<PromiseRaw<'env, ShamirClient>> {
-        connect_variants::resume(env, opts)
+        connect_variants::connect_key(env, opts)
     }
 
-    /// Resume a session over the native WebSocket listener.
+    /// Log in with an enrolled Ed25519 key over the native WebSocket listener.
     #[napi]
-    pub fn resume_ws<'env>(
+    pub fn connect_key_ws<'env>(
         env: &'env Env,
-        opts: ResumeOptions,
+        opts: ConnectKeyOptions,
     ) -> Result<PromiseRaw<'env, ShamirClient>> {
-        connect_variants::resume_ws(env, opts)
+        connect_variants::connect_key_ws(env, opts)
+    }
+
+    /// Log in with an enrolled Ed25519 key over plain loopback TCP.
+    #[napi]
+    pub fn connect_key_plain<'env>(
+        env: &'env Env,
+        opts: ConnectKeyPlainOptions,
+    ) -> Result<PromiseRaw<'env, ShamirClient>> {
+        connect_variants::connect_key_plain(env, opts)
+    }
+
+    /// Log in with an enrolled Ed25519 key over local IPC.
+    #[napi]
+    pub fn connect_key_local<'env>(
+        env: &'env Env,
+        opts: ConnectKeyLocalOptions,
+    ) -> Result<PromiseRaw<'env, ShamirClient>> {
+        connect_variants::connect_key_local(env, opts)
     }
 
     /// Session over the browser-profile WebSocket listener (`kind: ws`,
@@ -221,35 +236,47 @@ impl ShamirClient {
         connect_variants::connect_ws_browser(env, opts)
     }
 
-    /// Resume a session over the browser-profile WebSocket listener
-    /// (binding 0x02).
+    /// Continue this session on a new TLS connection without a password.
+    /// The resolved client replaces this one: the old connection stops
+    /// serving requests, but still has to be closed. The new connection must
+    /// have the same channel binding as this one.
     #[napi]
-    pub fn resume_ws_browser<'env>(
+    pub fn reconnect<'env>(
+        &self,
         env: &'env Env,
-        opts: ResumeWsBrowserOptions,
+        opts: ReconnectOptions,
     ) -> Result<PromiseRaw<'env, ShamirClient>> {
-        connect_variants::resume_ws_browser(env, opts)
+        connect_variants::reconnect(env, self, opts)
     }
 
-    /// Resume a session over plain loopback TCP (binding 0x00). The core
-    /// refuses non-loopback addresses; the server refuses a ticket issued
-    /// under a stronger binding (anti-downgrade).
+    /// Same as `reconnect` over the native WebSocket listener.
     #[napi]
-    pub fn resume_plain<'env>(
+    pub fn reconnect_ws<'env>(
+        &self,
         env: &'env Env,
-        opts: ResumePlainOptions,
+        opts: ReconnectOptions,
     ) -> Result<PromiseRaw<'env, ShamirClient>> {
-        connect_variants::resume_plain(env, opts)
+        connect_variants::reconnect_ws(env, self, opts)
     }
 
-    /// Resume a session over local IPC (Unix socket / Windows named pipe,
-    /// binding 0x00).
+    /// Same as `reconnect` over plain loopback TCP.
     #[napi]
-    pub fn resume_local<'env>(
+    pub fn reconnect_plain<'env>(
+        &self,
         env: &'env Env,
-        opts: ResumeLocalOptions,
+        opts: ReconnectPlainOptions,
     ) -> Result<PromiseRaw<'env, ShamirClient>> {
-        connect_variants::resume_local(env, opts)
+        connect_variants::reconnect_plain(env, self, opts)
+    }
+
+    /// Same as `reconnect` over local IPC.
+    #[napi]
+    pub fn reconnect_local<'env>(
+        &self,
+        env: &'env Env,
+        opts: ReconnectLocalOptions,
+    ) -> Result<PromiseRaw<'env, ShamirClient>> {
+        connect_variants::reconnect_local(env, self, opts)
     }
 
     /// `SHA256(server_ed25519_pub_key)` — persist this and pass back
@@ -262,8 +289,8 @@ impl ShamirClient {
     /// 32-byte session id assigned by the server; empty after close.
     #[napi]
     pub fn session_id(&self) -> Buffer {
-        self.secrets
-            .session()
+        self.session_id
+            .get()
             .map_or_else(|| Buffer::from(Vec::new()), |id| Buffer::from(id.to_vec()))
     }
 
@@ -272,21 +299,6 @@ impl ShamirClient {
     #[napi]
     pub fn expires_at_ns(&self) -> BigInt {
         BigInt::from(self.expires_at_ns)
-    }
-
-    /// Resumption ticket bytes (if issued); feed it to `resume` / `resumeWs`.
-    /// Returns null after close; previously returned JS copies are not erased.
-    #[napi]
-    pub fn resumption_ticket(&self) -> Option<Buffer> {
-        self.secrets
-            .ticket()
-            .map(|ticket| Buffer::from(ticket.to_vec()))
-    }
-
-    /// Resumption expiry (paired with [`Self::resumption_ticket`]).
-    #[napi]
-    pub fn resumption_expires_at_ns(&self) -> Option<BigInt> {
-        self.resumption_expires_at_ns.map(BigInt::from)
     }
 
     /// Health check.
@@ -441,7 +453,7 @@ impl ShamirClient {
     pub fn close<'env>(&mut self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
         let deadline = self.request_deadline();
         self.shutdown.send_replace(true);
-        self.secrets.clear();
+        self.session_id.clear();
         let timeout = self.request_timeout;
         let state = Arc::clone(&self.inner);
         env.spawn_future(async move {

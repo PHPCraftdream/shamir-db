@@ -201,15 +201,6 @@ module.exports = async function ({ client, server, test, assert, assertEq }) {
     assert(exp < dayPlusNs, `expiry ${exp} must be within 24 h, got ${exp - nowNs} ns`);
   });
 
-  test('resumption ticket is issued (non-empty)', () => {
-    const ticket = client.resumptionTicket();
-    assert(ticket !== null, 'expected a resumption ticket');
-    assert(ticket.length > 0, 'ticket must be non-empty');
-    const exp = client.resumptionExpiresAtNs();
-    assertEq(typeof exp, 'bigint');
-    assert(exp > 0n, 'resumption expiry must be set');
-  });
-
   test('ping is idempotent', async () => {
     await client.ping();
     await client.ping();

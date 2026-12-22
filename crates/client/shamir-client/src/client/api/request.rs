@@ -264,6 +264,12 @@ impl Client {
         self.pinned_hash
     }
 
+    /// Identity of this session on the server; it survives a reconnect.
+    /// Keep it private: it keys the HMAC that confirms destructive operations.
+    pub fn session_id(&self) -> [u8; 32] {
+        *self.internal_identity
+    }
+
     /// Absolute session expiry (unix nanoseconds).
     pub fn expires_at_ns(&self) -> u64 {
         self.expires_at_ns

@@ -91,9 +91,9 @@ listeners on ephemeral loopback ports (`addr: 127.0.0.1:0`):
 
 It proves every surviving connection variant of the napi binding:
 `connectWs`, `connectPlain` (and its non-loopback refusal), `connectLocal`,
-`connectWsBrowser` (and its Origin refusals), and the resumption family
-`resume` / `resumeWs` / `resumeWsBrowser` / `resumePlain` / `resumeLocal`
-(including anti-downgrade and forged-ticket refusals). It also checks that
+`connectWsBrowser` (and its Origin refusals), and the reconnect family
+`reconnect` / `reconnectWs` / `reconnectPlain` / `reconnectLocal` (including
+the refusal of a different channel binding). It also checks that
 the retired token exports (`ShamirTokenHttpClient`, `login`,
 `connectTokenWs`, `createApiToken`) are not exposed. The server is started
 by the first test and stopped by the last one.

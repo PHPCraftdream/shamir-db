@@ -15,12 +15,15 @@ class NativeClient {
   static async connectWs(o) { nativeCalls.push(['connectWs', o]); return new NativeClient(); }
   static async connectPlain(o) { nativeCalls.push(['connectPlain', o]); return new NativeClient(); }
   static async connectLocal(o) { nativeCalls.push(['connectLocal', o]); return new NativeClient(); }
-  static async resume(o) { nativeCalls.push(['resume', o]); return new NativeClient(); }
-  static async resumeWs(o) { nativeCalls.push(['resumeWs', o]); return new NativeClient(); }
   static async connectWsBrowser(o) { nativeCalls.push(['connectWsBrowser', o]); return new NativeClient(); }
-  static async resumeWsBrowser(o) { nativeCalls.push(['resumeWsBrowser', o]); return new NativeClient(); }
-  static async resumePlain(o) { nativeCalls.push(['resumePlain', o]); return new NativeClient(); }
-  static async resumeLocal(o) { nativeCalls.push(['resumeLocal', o]); return new NativeClient(); }
+  static async connectKey(o) { nativeCalls.push(['connectKey', o]); return new NativeClient(); }
+  static async connectKeyWs(o) { nativeCalls.push(['connectKeyWs', o]); return new NativeClient(); }
+  static async connectKeyPlain(o) { nativeCalls.push(['connectKeyPlain', o]); return new NativeClient(); }
+  static async connectKeyLocal(o) { nativeCalls.push(['connectKeyLocal', o]); return new NativeClient(); }
+  async reconnect(o) { nativeCalls.push(['reconnect', o]); return new NativeClient(); }
+  async reconnectWs(o) { nativeCalls.push(['reconnectWs', o]); return new NativeClient(); }
+  async reconnectPlain(o) { nativeCalls.push(['reconnectPlain', o]); return new NativeClient(); }
+  async reconnectLocal(o) { nativeCalls.push(['reconnectLocal', o]); return new NativeClient(); }
   async createScramUser() { return response; }
   async repl() { return response; }
   async setReplicator() { return response; }
@@ -181,6 +184,9 @@ test('execute decodes typed errors and ordinary success', async () => {
 const SECRET = 'S3CR3T-distinct-value';
 const SECRET_BYTES = Buffer.from(SECRET);
 const PIN = Buffer.alloc(32, 1);
+// 32-byte seed that spells the secret marker, so a leak is recognisable.
+const SEED = Buffer.concat([SECRET_BYTES, Buffer.alloc(32 - SECRET_BYTES.length, 7)]);
+const KEY = { username: 'u', kid: 'k', privateKey: SEED, trustedPin: PIN };
 // DbResponse::Error with numeric-key markers: {14: {0: faultCode, ...}}, as the Rust encoder emits them.
 const errorBuf = (code, extra = {}) => {
   const members = { 0: code, ...extra };
@@ -194,12 +200,11 @@ test('new statics return wrapped instances and forward options', async () => {
     connectWs: { host: 'h', port: 1, serverName: 's', username: 'u', password: SECRET },
     connectPlain: { host: '127.0.0.1', port: 1, username: 'u', password: SECRET },
     connectLocal: { addr: '/tmp/s', username: 'u', password: SECRET },
-    resume: { host: 'h', port: 1, serverName: 's', ticket: SECRET_BYTES, trustedPin: PIN },
-    resumeWs: { host: 'h', port: 1, serverName: 's', ticket: SECRET_BYTES, trustedPin: PIN },
     connectWsBrowser: { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', username: 'u', password: SECRET },
-    resumeWsBrowser: { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', ticket: SECRET_BYTES, trustedPin: PIN },
-    resumePlain: { host: '127.0.0.1', port: 1, ticket: SECRET_BYTES, trustedPin: PIN },
-    resumeLocal: { addr: '/tmp/s', ticket: SECRET_BYTES, trustedPin: PIN },
+    connectKey: { ...KEY, host: 'h', port: 1, serverName: 's', authority: 'h:1' },
+    connectKeyWs: { ...KEY, host: 'h', port: 1, serverName: 's', authority: 'h:1' },
+    connectKeyPlain: { ...KEY, host: '127.0.0.1', port: 1, authority: 'h:1' },
+    connectKeyLocal: { ...KEY, addr: '/tmp/s' },
   };
   for (const [name, o] of Object.entries(opts)) {
     nativeCalls = [];
@@ -212,9 +217,14 @@ test('new statics return wrapped instances and forward options', async () => {
 
 test('validation rejects with TypeError, leaks no secret, skips native', async () => {
   const cases = [
-    ['resume', { host: 'h', port: 1, serverName: 's', ticket: Buffer.alloc(0), trustedPin: PIN }],
-    ['resume', { host: 'h', port: 1, serverName: 's', ticket: SECRET, trustedPin: PIN }],
-    ['resumeWs', { host: 'h', port: 1, serverName: 's', ticket: SECRET_BYTES, trustedPin: SECRET_BYTES }],
+    ['connectKey', { ...KEY, privateKey: SECRET_BYTES, host: 'h', port: 1, serverName: 's', authority: 'h:1' }],
+    ['connectKey', { ...KEY, privateKey: SECRET, host: 'h', port: 1, serverName: 's', authority: 'h:1' }],
+    ['connectKey', { ...KEY, trustedPin: undefined, host: 'h', port: 1, serverName: 's', authority: 'h:1' }],
+    ['connectKeyWs', { ...KEY, host: 'h', port: 1, serverName: 's' }],
+    ['connectKeyWs', { ...KEY, host: 'h', port: 1, authority: 'h:1' }],
+    ['connectKeyPlain', { ...KEY, kid: 5, host: 'h', port: 1, authority: 'h:1' }],
+    ['connectKeyLocal', { ...KEY, addr: 5 }],
+    ['connectKeyLocal', { ...KEY, addr: '/tmp/s', authority: 5 }],
     ['connectPlain', { host: '127.0.0.1', port: 1, username: 'u', password: 5 }],
     ['connectPlain', { host: '127.0.0.1', port: 1, username: 'u', password: SECRET, trustedPin: SECRET_BYTES }],
     ['connectLocal', { addr: 5, username: 'u', password: SECRET }],
@@ -222,12 +232,6 @@ test('validation rejects with TypeError, leaks no secret, skips native', async (
     ['connectWsBrowser', { host: 'h', port: 1, serverName: 's', username: 'u', password: SECRET }],
     ['connectWsBrowser', { host: 'h', port: 1, serverName: 's', origin: 42, username: 'u', password: SECRET }],
     ['connectWsBrowser', { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', username: 'u', password: SECRET, caPem: 7 }],
-    ['resumeWsBrowser', { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', ticket: Buffer.alloc(0), trustedPin: PIN }],
-    ['resumeWsBrowser', { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', ticket: SECRET_BYTES, trustedPin: Buffer.alloc(31) }],
-    ['resumePlain', { host: 'h', port: 1, ticket: SECRET_BYTES, trustedPin: Buffer.alloc(31) }],
-    ['resumePlain', { host: 5, port: 1, ticket: SECRET_BYTES, trustedPin: PIN }],
-    ['resumeLocal', { addr: 5, ticket: SECRET_BYTES, trustedPin: PIN }],
-    ['resumeLocal', { addr: '/tmp/s', ticket: SECRET, trustedPin: PIN }],
   ];
   for (const [name, o] of cases) {
     nativeCalls = [];
@@ -238,24 +242,51 @@ test('validation rejects with TypeError, leaks no secret, skips native', async (
     });
     assert.equal(nativeCalls.length, 0);
   }
-  await assert.rejects(() => wrapper.ShamirClient.resume(
-    { host: 'h', port: 1, serverName: 's', ticket: Buffer.alloc(0), trustedPin: PIN }),
-  { message: 'ticket must be a non-empty Buffer' });
-  await assert.rejects(() => wrapper.ShamirClient.resume(
-    { host: 'h', port: 1, serverName: 's', ticket: SECRET_BYTES, trustedPin: Buffer.alloc(31) }),
+  await assert.rejects(() => wrapper.ShamirClient.connectKey(
+    { ...KEY, privateKey: Buffer.alloc(31), host: 'h', port: 1, serverName: 's', authority: 'h:1' }),
+  { message: 'privateKey must be 32 bytes' });
+  await assert.rejects(() => wrapper.ShamirClient.connectKeyLocal(
+    { ...KEY, trustedPin: Buffer.alloc(31), addr: '/tmp/s' }),
   { message: 'trustedPin must be 32 bytes' });
   await assert.rejects(() => wrapper.ShamirClient.connectWsBrowser(
     { host: 'h', port: 1, serverName: 's', username: 'u', password: SECRET }),
   { message: 'origin must be a string' });
-  await assert.rejects(() => wrapper.ShamirClient.resumeWsBrowser(
-    { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', ticket: SECRET_BYTES, trustedPin: Buffer.alloc(31) }),
-  { message: 'trustedPin must be 32 bytes' });
-  await assert.rejects(() => wrapper.ShamirClient.resumePlain(
-    { host: 'h', port: 1, ticket: Buffer.alloc(0), trustedPin: PIN }),
-  { message: 'ticket must be a non-empty Buffer' });
-  await assert.rejects(() => wrapper.ShamirClient.resumeLocal(
-    { addr: '/tmp/s', ticket: Buffer.alloc(0), trustedPin: PIN }),
-  { message: 'ticket must be a non-empty Buffer' });
+});
+
+test('reconnect methods validate, forward options and return wrapped instances', async () => {
+  const good = {
+    reconnect: { host: 'h', port: 1, serverName: 's' },
+    reconnectWs: { host: 'h', port: 1, serverName: 's' },
+    reconnectPlain: { host: '127.0.0.1', port: 1 },
+    reconnectLocal: { addr: '/tmp/s' },
+  };
+  const client = await wrapper.ShamirClient.connectKeyLocal({ ...KEY, addr: '/tmp/s' });
+  for (const [name, o] of Object.entries(good)) {
+    nativeCalls = [];
+    const next = await client[name](o);
+    assert.ok(next instanceof wrapper.ShamirClient, name);
+    assert.notStrictEqual(next, client);
+    assert.deepEqual(nativeCalls, [[name, o]]);
+  }
+  const bad = [
+    ['reconnect', null],
+    ['reconnect', { host: 'h', port: 1 }],
+    ['reconnectWs', { host: 'h', port: '1', serverName: 's' }],
+    ['reconnectPlain', { host: 5, port: 1 }],
+    ['reconnectLocal', {}],
+  ];
+  for (const [name, o] of bad) {
+    nativeCalls = [];
+    await assert.rejects(() => client[name](o), TypeError);
+    assert.equal(nativeCalls.length, 0);
+  }
+});
+
+test('the ticket API is gone', () => {
+  for (const name of ['resume', 'resumeWs', 'resumeWsBrowser', 'resumePlain', 'resumeLocal']) {
+    assert.equal(wrapper.ShamirClient[name], undefined, name);
+  }
+  assert.equal(wrapper.ShamirClient.prototype.resumptionTicket, undefined);
 });
 
 test('exports are the wrapped classes and functions', () => {

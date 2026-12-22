@@ -42,17 +42,13 @@ const CV_CONNECT_WS_BROWSER_RS: &str = include_str!("../connect_variants/connect
 const CV_OPTIONS_MOD_RS: &str = include_str!("../connect_variants/options/mod.rs");
 const CV_OPTIONS_LOCAL_RS: &str = include_str!("../connect_variants/options/local.rs");
 const CV_OPTIONS_PLAIN_RS: &str = include_str!("../connect_variants/options/plain.rs");
-const CV_OPTIONS_RESUME_RS: &str = include_str!("../connect_variants/options/resume.rs");
 const CV_OPTIONS_BROWSER_RS: &str = include_str!("../connect_variants/options/browser.rs");
-const CV_OPTIONS_RESUME_LOCAL_RS: &str =
-    include_str!("../connect_variants/options/resume_local.rs");
-const CV_RESUME_MOD_RS: &str = include_str!("../connect_variants/resume/mod.rs");
-const CV_RESUME_SHARED_RS: &str = include_str!("../connect_variants/resume/shared.rs");
-const CV_RESUME_TLS_RS: &str = include_str!("../connect_variants/resume/tls.rs");
-const CV_RESUME_WS_RS: &str = include_str!("../connect_variants/resume/ws.rs");
-const CV_RESUME_LOCAL_RS: &str = include_str!("../connect_variants/resume/local.rs");
-const CV_RESUME_PLAIN_RS: &str = include_str!("../connect_variants/resume/plain.rs");
-const CV_RESUME_WS_BROWSER_RS: &str = include_str!("../connect_variants/resume/ws_browser.rs");
+const CV_OPTIONS_KEY_RS: &str = include_str!("../connect_variants/options/key.rs");
+const CV_OPTIONS_RECONNECT_RS: &str = include_str!("../connect_variants/options/reconnect.rs");
+const CV_PROOF_MOD_RS: &str = include_str!("../connect_variants/proof/mod.rs");
+const CV_PROOF_KEY_RS: &str = include_str!("../connect_variants/proof/key.rs");
+const CV_PROOF_KEY_LOCAL_RS: &str = include_str!("../connect_variants/proof/key_local.rs");
+const CV_PROOF_RECONNECT_RS: &str = include_str!("../connect_variants/proof/reconnect.rs");
 
 /// `true` if the bytes decode under the addon's strict numeric reader.
 fn numeric_decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
@@ -414,26 +410,20 @@ fn option_and_view_sources_never_derive_debug() {
         ("connect_variants/options/mod.rs", CV_OPTIONS_MOD_RS),
         ("connect_variants/options/local.rs", CV_OPTIONS_LOCAL_RS),
         ("connect_variants/options/plain.rs", CV_OPTIONS_PLAIN_RS),
-        ("connect_variants/options/resume.rs", CV_OPTIONS_RESUME_RS),
         ("connect_variants/options/browser.rs", CV_OPTIONS_BROWSER_RS),
+        ("connect_variants/options/key.rs", CV_OPTIONS_KEY_RS),
         (
-            "connect_variants/options/resume_local.rs",
-            CV_OPTIONS_RESUME_LOCAL_RS,
+            "connect_variants/options/reconnect.rs",
+            CV_OPTIONS_RECONNECT_RS,
         ),
         (
             "connect_variants/connect_ws_browser.rs",
             CV_CONNECT_WS_BROWSER_RS,
         ),
-        ("connect_variants/resume/mod.rs", CV_RESUME_MOD_RS),
-        ("connect_variants/resume/shared.rs", CV_RESUME_SHARED_RS),
-        ("connect_variants/resume/tls.rs", CV_RESUME_TLS_RS),
-        ("connect_variants/resume/ws.rs", CV_RESUME_WS_RS),
-        ("connect_variants/resume/local.rs", CV_RESUME_LOCAL_RS),
-        ("connect_variants/resume/plain.rs", CV_RESUME_PLAIN_RS),
-        (
-            "connect_variants/resume/ws_browser.rs",
-            CV_RESUME_WS_BROWSER_RS,
-        ),
+        ("connect_variants/proof/mod.rs", CV_PROOF_MOD_RS),
+        ("connect_variants/proof/key.rs", CV_PROOF_KEY_RS),
+        ("connect_variants/proof/key_local.rs", CV_PROOF_KEY_LOCAL_RS),
+        ("connect_variants/proof/reconnect.rs", CV_PROOF_RECONNECT_RS),
     ] {
         assert!(
             derive_lines_with_debug(source).is_empty(),
@@ -447,17 +437,12 @@ fn secret_bearing_sources_protect_their_secrets() {
     for (name, source) in [
         ("connect_variants/connect_local.rs", CV_CONNECT_LOCAL_RS),
         ("connect_variants/connect_plain.rs", CV_CONNECT_PLAIN_RS),
-        ("connect_variants/resume/shared.rs", CV_RESUME_SHARED_RS),
         (
             "connect_variants/connect_ws_browser.rs",
             CV_CONNECT_WS_BROWSER_RS,
         ),
-        ("connect_variants/resume/local.rs", CV_RESUME_LOCAL_RS),
-        ("connect_variants/resume/plain.rs", CV_RESUME_PLAIN_RS),
-        (
-            "connect_variants/resume/ws_browser.rs",
-            CV_RESUME_WS_BROWSER_RS,
-        ),
+        ("connect_variants/proof/key.rs", CV_PROOF_KEY_RS),
+        ("connect_variants/proof/key_local.rs", CV_PROOF_KEY_LOCAL_RS),
     ] {
         assert!(source.contains("secrets::protect"), "{name} lacks protect");
     }

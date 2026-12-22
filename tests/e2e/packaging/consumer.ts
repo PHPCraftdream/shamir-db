@@ -27,7 +27,6 @@ async function check(): Promise<void> {
   const pin: Buffer = client.serverPubKeyPin();
   const sid: Buffer = client.sessionId();
   const expiry: bigint = client.expiresAtNs();
-  const ticket: Buffer | null = client.resumptionTicket();
   // Type-only: the batch is never built or sent from this file.
   const batch: Parameters<ShamirClient['execute']>[1] = {};
   await client.execute('default', batch);
@@ -42,7 +41,7 @@ async function check(): Promise<void> {
       const code: string = e.code;
       const detail: string = e.detail;
       const retryable: boolean = e.retryable;
-      console.log(code, detail, retryable, pin.length, sid.length, expiry, ticket !== null);
+      console.log(code, detail, retryable, pin.length, sid.length, expiry);
     }
   }
 
@@ -73,24 +72,25 @@ export async function checkMatrix(): Promise<void> {
     password: 'p',
   });
 
-  const ticket = Buffer.alloc(16);
-  const trustedPin = Buffer.alloc(32);
-  const resumed: ShamirClient = await ShamirClient.resume({
+  const key = {
+    username: 'u',
+    kid: 'k',
+    privateKey: Buffer.alloc(32),
+    trustedPin: Buffer.alloc(32),
+  };
+  const byKey: ShamirClient = await ShamirClient.connectKey({
+    ...key,
     host: '127.0.0.1',
     port: 1,
     serverName: 'localhost',
-    ticket,
-    trustedPin,
+    authority: '127.0.0.1:1',
   });
-  const resumedWs: ShamirClient = await ShamirClient.resumeWs({
-    host: '127.0.0.1',
-    port: 1,
-    serverName: 'localhost',
-    ticket,
-    trustedPin,
-  });
+  const byKeyLocal: ShamirClient = await ShamirClient.connectKeyLocal({ ...key, addr: 'shamir.sock' });
+  const next: ShamirClient = await ws.reconnectWs({ host: '127.0.0.1', port: 1, serverName: 'localhost' });
+  const nextPlain: ShamirClient = await plain.reconnectPlain({ host: '127.0.0.1', port: 1 });
+  const nextLocal: ShamirClient = await local.reconnectLocal({ addr: 'shamir.sock' });
 
-  console.log(ws, plain, local, resumed, resumedWs);
+  console.log(ws, plain, local, byKey, byKeyLocal, next, nextPlain, nextLocal);
 }
 
 void check();

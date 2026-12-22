@@ -108,12 +108,14 @@ fn grant_handle_and_proof_debug_are_redacted() {
     assert!(!debug.contains(&"64".repeat(32)), "{debug}");
     assert!(!debug.contains(&"51".repeat(32)), "{debug}");
 
-    let debug = format!("{:?}", SessionHandle::from_bytes([0x62; 32]));
-    assert!(debug.contains("<REDACTED>"), "{debug}");
-    assert!(!debug.contains(&"62".repeat(32)), "{debug}");
-    let debug = format!("{:?}", HandleDigest::from_bytes([0x62; 32]));
-    assert!(debug.contains("<REDACTED>"), "{debug}");
-    assert!(!debug.contains(&"62".repeat(32)), "{debug}");
+    assert_eq!(
+        format!("{:?}", SessionHandle::from_bytes([0x62; 32])),
+        "SessionHandle(<REDACTED:32>)"
+    );
+    assert_eq!(
+        format!("{:?}", HandleDigest::from_bytes([0x62; 32])),
+        "HandleDigest(<REDACTED:32>)"
+    );
 
     assert_eq!(
         format!("{:?}", HolderSigner::Mac(Zeroizing::new([0x45; 32]))),

@@ -13,9 +13,9 @@
 //      (msgpack encode/decode happens here, as before).
 //   3. **repl / createScramUser** — detect domain-level DB error markers
 //      and throw `ShamirDbError`.
-//   4. **connectWs / connectPlain / connectLocal / resume / resumeWs /
-//      connectWsBrowser / resumeWsBrowser / resumePlain / resumeLocal**
-//      — extra transports, validated in JS before native.
+//   4. **connectWs / connectPlain / connectLocal / connectWsBrowser,
+//      connectKey* and reconnect*** — extra transports, key login and
+//      session reconnect, validated in JS before native.
 //
 // **Why a JS-side wrapper (task #519):** napi-rs 3.x async `#[napi]` fns
 // hard-pin the error type to `napi::Error<Status>`, so a structured error
@@ -237,7 +237,7 @@ function throwIfError(buf) {
 
 // ---------------------------------------------------------------------------
 // Argument validation. Messages never include input values: they may be
-// secrets (ticket, password, caPem).
+// secrets (privateKey, password, caPem).
 // ---------------------------------------------------------------------------
 
 function isBytes(value) {
@@ -313,25 +313,53 @@ function validateConnectLocal(options) {
   }
 }
 
-function requireTicket(options) {
-  if (!isBytes(options.ticket) || options.ticket.length === 0) {
-    throw new TypeError('ticket must be a non-empty Buffer');
-  }
-}
-
 function requirePin(options) {
   if (!isBytes(options.trustedPin) || options.trustedPin.length !== 32) {
     throw new TypeError('trustedPin must be 32 bytes');
   }
 }
 
-function validateResume(options) {
+function validateKey(options) {
+  requireObject(options);
+  requireString(options, 'username');
+  requireString(options, 'kid');
+  if (!isBytes(options.privateKey) || options.privateKey.length !== 32) {
+    throw new TypeError('privateKey must be 32 bytes');
+  }
+  requirePin(options);
+}
+
+function validateEndpoint(options) {
   requireObject(options);
   requireString(options, 'host');
   if (!Number.isInteger(options.port)) throw new TypeError('port must be an integer');
+}
+
+function validateConnectKeyPlain(options) {
+  validateKey(options);
+  validateEndpoint(options);
+  requireString(options, 'authority');
+}
+
+function validateConnectKey(options) {
+  validateConnectKeyPlain(options);
   requireString(options, 'serverName');
-  requireTicket(options);
-  requirePin(options);
+}
+
+function validateConnectKeyLocal(options) {
+  validateKey(options);
+  requireString(options, 'addr');
+  optionalString(options, 'authority');
+}
+
+function validateReconnect(options) {
+  validateEndpoint(options);
+  requireString(options, 'serverName');
+}
+
+function validateReconnectLocal(options) {
+  requireObject(options);
+  requireString(options, 'addr');
 }
 
 function validateConnectBrowser(options) {
@@ -340,31 +368,7 @@ function validateConnectBrowser(options) {
   optionalString(options, 'caPem');
 }
 
-function validateResumeBrowser(options) {
-  requireObject(options);
-  requireString(options, 'host');
-  if (!Number.isInteger(options.port)) throw new TypeError('port must be an integer');
-  requireString(options, 'serverName');
-  requireString(options, 'origin');
-  requireTicket(options);
-  requirePin(options);
-  optionalString(options, 'caPem');
-}
-
-function validateResumePlain(options) {
-  requireObject(options);
-  requireString(options, 'host');
-  if (!Number.isInteger(options.port)) throw new TypeError('port must be an integer');
-  requireTicket(options);
-  requirePin(options);
-}
-
-function validateResumeLocal(options) {
-  requireObject(options);
-  requireString(options, 'addr');
-  requireTicket(options);
-  requirePin(options);
-}
+const KEY_BYTES = ['privateKey', 'trustedPin'];
 
 function rewrap(client) {
   Object.setPrototypeOf(client, ShamirClient.prototype);
@@ -394,34 +398,53 @@ class ShamirClient extends native.ShamirClient {
     return rewrap(await super.connectLocal(normaliseBytes(options, ['trustedPin'])));
   }
 
-  static async resume(options) {
-    validateResume(options);
-    return rewrap(await super.resume(normaliseBytes(options, ['ticket', 'trustedPin'])));
-  }
-
-  static async resumeWs(options) {
-    validateResume(options);
-    return rewrap(await super.resumeWs(normaliseBytes(options, ['ticket', 'trustedPin'])));
-  }
-
   static async connectWsBrowser(options) {
     validateConnectBrowser(options);
     return rewrap(await super.connectWsBrowser(normaliseBytes(options, ['trustedPin'])));
   }
 
-  static async resumeWsBrowser(options) {
-    validateResumeBrowser(options);
-    return rewrap(await super.resumeWsBrowser(normaliseBytes(options, ['ticket', 'trustedPin'])));
+  static async connectKey(options) {
+    validateConnectKey(options);
+    return rewrap(await super.connectKey(normaliseBytes(options, KEY_BYTES)));
   }
 
-  static async resumePlain(options) {
-    validateResumePlain(options);
-    return rewrap(await super.resumePlain(normaliseBytes(options, ['ticket', 'trustedPin'])));
+  static async connectKeyWs(options) {
+    validateConnectKey(options);
+    return rewrap(await super.connectKeyWs(normaliseBytes(options, KEY_BYTES)));
   }
 
-  static async resumeLocal(options) {
-    validateResumeLocal(options);
-    return rewrap(await super.resumeLocal(normaliseBytes(options, ['ticket', 'trustedPin'])));
+  static async connectKeyPlain(options) {
+    validateConnectKeyPlain(options);
+    return rewrap(await super.connectKeyPlain(normaliseBytes(options, KEY_BYTES)));
+  }
+
+  static async connectKeyLocal(options) {
+    validateConnectKeyLocal(options);
+    return rewrap(await super.connectKeyLocal(normaliseBytes(options, KEY_BYTES)));
+  }
+
+  /**
+   * Continue this session on a new connection without a password. The
+   * resolved client replaces this one; close this one afterwards.
+   */
+  async reconnect(options) {
+    validateReconnect(options);
+    return rewrap(await super.reconnect(options));
+  }
+
+  async reconnectWs(options) {
+    validateReconnect(options);
+    return rewrap(await super.reconnectWs(options));
+  }
+
+  async reconnectPlain(options) {
+    validateEndpoint(options);
+    return rewrap(await super.reconnectPlain(options));
+  }
+
+  async reconnectLocal(options) {
+    validateReconnectLocal(options);
+    return rewrap(await super.reconnectLocal(options));
   }
 
   /**

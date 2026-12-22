@@ -10,8 +10,8 @@
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
 
 /**
- * Connected, authenticated client (SCRAM over TLS / WebSocket / plain
- * loopback / local IPC).
+ * Connected, authenticated client (password or key login over TLS /
+ * WebSocket / plain loopback / local IPC).
  */
 export declare class ShamirClient {
   /**
@@ -28,10 +28,14 @@ export declare class ShamirClient {
   static connectPlain(opts: ConnectPlainOptions): Promise<ShamirClient>
   /** SCRAM over a Unix domain socket or Windows named pipe. */
   static connectLocal(opts: ConnectLocalOptions): Promise<ShamirClient>
-  /** Resume a session over TLS with a previously issued ticket. */
-  static resume(opts: ResumeOptions): Promise<ShamirClient>
-  /** Resume a session over the native WebSocket listener. */
-  static resumeWs(opts: ResumeOptions): Promise<ShamirClient>
+  /** Log in with an enrolled Ed25519 key over TLS. */
+  static connectKey(opts: ConnectKeyOptions): Promise<ShamirClient>
+  /** Log in with an enrolled Ed25519 key over the native WebSocket listener. */
+  static connectKeyWs(opts: ConnectKeyOptions): Promise<ShamirClient>
+  /** Log in with an enrolled Ed25519 key over plain loopback TCP. */
+  static connectKeyPlain(opts: ConnectKeyPlainOptions): Promise<ShamirClient>
+  /** Log in with an enrolled Ed25519 key over local IPC. */
+  static connectKeyLocal(opts: ConnectKeyLocalOptions): Promise<ShamirClient>
   /**
    * Session over the browser-profile WebSocket listener (`kind: ws`,
    * `profile: tls_no_export`, path `/shamir/v1/browser`, binding 0x02).
@@ -41,21 +45,18 @@ export declare class ShamirClient {
    */
   static connectWsBrowser(opts: ConnectWsBrowserOptions): Promise<ShamirClient>
   /**
-   * Resume a session over the browser-profile WebSocket listener
-   * (binding 0x02).
+   * Continue this session on a new TLS connection without a password.
+   * The resolved client replaces this one: the old connection stops
+   * serving requests, but still has to be closed. The new connection must
+   * have the same channel binding as this one.
    */
-  static resumeWsBrowser(opts: ResumeWsBrowserOptions): Promise<ShamirClient>
-  /**
-   * Resume a session over plain loopback TCP (binding 0x00). The core
-   * refuses non-loopback addresses; the server refuses a ticket issued
-   * under a stronger binding (anti-downgrade).
-   */
-  static resumePlain(opts: ResumePlainOptions): Promise<ShamirClient>
-  /**
-   * Resume a session over local IPC (Unix socket / Windows named pipe,
-   * binding 0x00).
-   */
-  static resumeLocal(opts: ResumeLocalOptions): Promise<ShamirClient>
+  reconnect(opts: ReconnectOptions): Promise<ShamirClient>
+  /** Same as `reconnect` over the native WebSocket listener. */
+  reconnectWs(opts: ReconnectOptions): Promise<ShamirClient>
+  /** Same as `reconnect` over plain loopback TCP. */
+  reconnectPlain(opts: ReconnectPlainOptions): Promise<ShamirClient>
+  /** Same as `reconnect` over local IPC. */
+  reconnectLocal(opts: ReconnectLocalOptions): Promise<ShamirClient>
   /**
    * `SHA256(server_ed25519_pub_key)` — persist this and pass back
    * as `trustedPin` on subsequent connections.
@@ -68,13 +69,6 @@ export declare class ShamirClient {
    * in JS because nanoseconds since epoch overflow `Number`.
    */
   expiresAtNs(): bigint
-  /**
-   * Resumption ticket bytes (if issued); feed it to `resume` / `resumeWs`.
-   * Returns null after close; previously returned JS copies are not erased.
-   */
-  resumptionTicket(): Buffer | null
-  /** Resumption expiry (paired with [`Self::resumption_ticket`]). */
-  resumptionExpiresAtNs(): bigint | null
   /** Health check. */
   ping(): Promise<void>
   /**
@@ -112,6 +106,106 @@ export declare class ShamirClient {
    * a no-op.
    */
   close(): Promise<void>
+}
+
+/**
+ * Parameters of `ShamirClient.connectKeyLocal`: key login over a local IPC
+ * endpoint.
+ *
+ * A JavaScript `Buffer` cannot be wiped; only the owned native copy of
+ * `privateKey` is zeroized.
+ */
+export interface ConnectKeyLocalOptions {
+  /** Unix socket path or `\\.\pipe\name` Windows pipe, used as is. */
+  addr: string
+  /** Username (raw — server-side normalisation applies). */
+  username: string
+  /** Id of the enrolled key. */
+  kid: string
+  /** Ed25519 private key seed, exactly 32 bytes. */
+  privateKey: Buffer
+  /** Required pin of the server identity, exactly 32 bytes. */
+  trustedPin: Buffer
+  /**
+   * Listener address exactly as the server configures it; it is part of
+   * the signed challenge. Defaults to `addr`.
+   */
+  authority?: string
+  /** Deadline (ms) for the IPC connect attempt. */
+  connectTimeoutMs?: number
+  /** Deadline (ms) for the whole login. */
+  handshakeTimeoutMs?: number
+  /** Deadline (ms) for each request/response round-trip. */
+  requestTimeoutMs?: number
+}
+
+/**
+ * Parameters of `ShamirClient.connectKey` / `connectKeyWs`: login with an
+ * enrolled Ed25519 key instead of a password.
+ *
+ * The server identity pin is required: nothing is signed before the server
+ * has proven that identity. A JavaScript `Buffer` cannot be wiped; only the
+ * owned native copy of `privateKey` is zeroized.
+ */
+export interface ConnectKeyOptions {
+  /** Server host; only its first resolved address is used. */
+  host: string
+  /** Server port. */
+  port: number
+  /** SNI hostname for TLS. */
+  serverName: string
+  /** Username (raw — server-side normalisation applies). */
+  username: string
+  /** Id of the enrolled key. */
+  kid: string
+  /** Ed25519 private key seed, exactly 32 bytes. */
+  privateKey: Buffer
+  /** Required pin of the server identity, exactly 32 bytes. */
+  trustedPin: Buffer
+  /**
+   * Listener address exactly as the server configures it (`host:port`);
+   * it is part of the signed challenge.
+   */
+  authority: string
+  /** Deadline (ms) for the TCP connect attempt. */
+  connectTimeoutMs?: number
+  /** Deadline (ms) for the whole login, DNS included. */
+  handshakeTimeoutMs?: number
+  /** Deadline (ms) for each request/response round-trip. */
+  requestTimeoutMs?: number
+}
+
+/**
+ * Parameters of `ShamirClient.connectKeyPlain`: key login over plain TCP.
+ * The core refuses any non-loopback address.
+ *
+ * A JavaScript `Buffer` cannot be wiped; only the owned native copy of
+ * `privateKey` is zeroized.
+ */
+export interface ConnectKeyPlainOptions {
+  /** Server host; only its first resolved address is used. */
+  host: string
+  /** Server port. */
+  port: number
+  /** Username (raw — server-side normalisation applies). */
+  username: string
+  /** Id of the enrolled key. */
+  kid: string
+  /** Ed25519 private key seed, exactly 32 bytes. */
+  privateKey: Buffer
+  /** Required pin of the server identity, exactly 32 bytes. */
+  trustedPin: Buffer
+  /**
+   * Listener address exactly as the server configures it (`host:port`);
+   * it is part of the signed challenge.
+   */
+  authority: string
+  /** Deadline (ms) for the TCP connect attempt. */
+  connectTimeoutMs?: number
+  /** Deadline (ms) for the whole login, DNS included. */
+  handshakeTimeoutMs?: number
+  /** Deadline (ms) for each request/response round-trip. */
+  requestTimeoutMs?: number
 }
 
 /**
@@ -258,109 +352,59 @@ export interface ConnectWsBrowserOptions {
   requestTimeoutMs?: number
 }
 
-/**
- * Parameters of `ShamirClient.resumeLocal`: ticket resumption over the local
- * IPC transport (Unix socket / Windows named pipe, binding 0x00).
- *
- * The ticket is copied into a native buffer that is zeroized on drop,
- * including when the resume is cancelled before it starts; the JavaScript
- * `Buffer` it came from cannot be wiped by the binding.
- */
-export interface ResumeLocalOptions {
+/** Parameters of `client.reconnectLocal`. */
+export interface ReconnectLocalOptions {
   /** Unix socket path or `\\.\pipe\name` Windows pipe, used as is. */
   addr: string
-  /** Resumption ticket from a previous session. */
-  ticket: Buffer
-  /** Required pin of the server identity, exactly 32 bytes. */
-  trustedPin: Buffer
   /** Deadline (ms) for the IPC connect attempt. */
   connectTimeoutMs?: number
-  /** Deadline (ms) for the whole resume. */
+  /** Deadline (ms) for the whole reconnect. */
   handshakeTimeoutMs?: number
-  /** Deadline (ms) for each request/response round-trip. */
+  /**
+   * Deadline (ms) for each request/response round-trip; defaults to the
+   * value of the session being continued.
+   */
   requestTimeoutMs?: number
 }
 
 /**
- * Parameters of `ShamirClient.resume` / `resumeWs`.
- *
- * The ticket is copied into a native buffer that is zeroized on drop,
- * including when the resume is cancelled before it starts; the JavaScript
- * `Buffer` it came from cannot be wiped by the binding.
+ * Parameters of `client.reconnect` / `reconnectWs`. No credential is
+ * needed: the session key held by the client proves the session.
  */
-export interface ResumeOptions {
+export interface ReconnectOptions {
   /** Server host; only its first resolved address is used. */
   host: string
   /** Server port. */
   port: number
   /** SNI hostname for TLS. */
   serverName: string
-  /** Resumption ticket from a previous session. */
-  ticket: Buffer
-  /** Required pin of the server identity, exactly 32 bytes. */
-  trustedPin: Buffer
-  /** Deadline (ms) for the whole resume, DNS included. */
+  /** Deadline (ms) for the TCP connect attempt. */
+  connectTimeoutMs?: number
+  /** Deadline (ms) for the whole reconnect, DNS included. */
   handshakeTimeoutMs?: number
-  /** Deadline (ms) for each request/response round-trip. */
+  /**
+   * Deadline (ms) for each request/response round-trip; defaults to the
+   * value of the session being continued.
+   */
   requestTimeoutMs?: number
 }
 
 /**
- * Parameters of `ShamirClient.resumePlain`: ticket resumption over plain
- * loopback TCP (binding 0x00). No TLS, so no server name; the core refuses
- * a non-loopback address before any socket is opened, and the server
- * refuses a ticket issued under a stronger binding (anti-downgrade).
- *
- * The ticket is copied into a native buffer that is zeroized on drop,
- * including when the resume is cancelled before it starts; the JavaScript
- * `Buffer` it came from cannot be wiped by the binding.
+ * Parameters of `client.reconnectPlain`. The core refuses any non-loopback
+ * address.
  */
-export interface ResumePlainOptions {
+export interface ReconnectPlainOptions {
   /** Server host; only its first resolved address is used. */
   host: string
   /** Server port. */
   port: number
-  /** Resumption ticket from a previous session. */
-  ticket: Buffer
-  /** Required pin of the server identity, exactly 32 bytes. */
-  trustedPin: Buffer
-  /** Deadline (ms) for the whole resume, DNS included. */
+  /** Deadline (ms) for the TCP connect attempt. */
+  connectTimeoutMs?: number
+  /** Deadline (ms) for the whole reconnect, DNS included. */
   handshakeTimeoutMs?: number
-  /** Deadline (ms) for each request/response round-trip. */
-  requestTimeoutMs?: number
-}
-
-/**
- * Parameters of `ShamirClient.resumeWsBrowser`: ticket resumption over the
- * browser-profile WebSocket listener (binding 0x02).
- *
- * The ticket is copied into a native buffer that is zeroized on drop,
- * including when the resume is cancelled before it starts; the JavaScript
- * `Buffer` it came from cannot be wiped by the binding.
- */
-export interface ResumeWsBrowserOptions {
-  /** Server host; only its first resolved address is used. */
-  host: string
-  /** Server port. */
-  port: number
-  /** TLS server name the certificate is checked against. */
-  serverName: string
   /**
-   * `Origin` header of the WebSocket upgrade (empty = omitted; refused by
-   * the listener).
+   * Deadline (ms) for each request/response round-trip; defaults to the
+   * value of the session being continued.
    */
-  origin: string
-  /** Resumption ticket from a previous session. */
-  ticket: Buffer
-  /** Required pin of the server identity, exactly 32 bytes. */
-  trustedPin: Buffer
-  /**
-   * PEM bundle of trusted CAs for the TLS certificate check; defaults to
-   * the bundled WebPKI roots.
-   */
-  caPem?: string
-  /** Deadline (ms) for the whole resume, DNS included. */
-  handshakeTimeoutMs?: number
-  /** Deadline (ms) for each request/response round-trip. */
   requestTimeoutMs?: number
 }
