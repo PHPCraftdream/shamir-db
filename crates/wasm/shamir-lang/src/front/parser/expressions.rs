@@ -190,11 +190,12 @@ fn parse_postfix(parser: &mut Parser<'_>, allow_min_candidate: bool) -> Result<E
         if parser.take_punctuation(Punctuation::LeftParen)? {
             let open = parser.previous_span();
             parser.reserve_expr(open)?;
-            if !parser
-                .module
-                .expression(expression)
-                .is_some_and(|node| matches!(&node.kind, ExprKind::Identifier(_)))
-            {
+            if !parser.module.expression(expression).is_some_and(|node| {
+                matches!(
+                    &node.kind,
+                    ExprKind::Identifier(_) | ExprKind::Qualified { .. }
+                )
+            }) {
                 return Err(Diagnostic::new(
                     "P003",
                     "call target must be a direct identifier",
@@ -274,6 +275,9 @@ fn parse_call(parser: &mut Parser<'_>, target: ExprId) -> Result<ExprId, Diagnos
 
 fn parse_primary(parser: &mut Parser<'_>, allow_min_candidate: bool) -> Result<ExprId, Diagnostic> {
     let span = parser.current_span();
+    if let Some(folder) = qualified_folder(parser) {
+        return parse_qualified(parser, folder);
+    }
     let named_record = match parser.current().map(|token| &token.kind) {
         Some(TokenKind::Identifier(name))
             if matches!(
@@ -363,6 +367,35 @@ fn parse_primary(parser: &mut Parser<'_>, allow_min_candidate: bool) -> Result<E
         Some(TokenKind::Punctuation(Punctuation::LeftBrace)) => parse_record(parser, span),
         _ => Err(parser.syntax("expected an expression")),
     }
+}
+
+/// The folder of a `folder::name` form at the cursor; `null` is a keyword
+/// but also a funclib folder.
+fn qualified_folder(parser: &Parser<'_>) -> Option<String> {
+    if !matches!(
+        parser.peek(1).map(|token| &token.kind),
+        Some(TokenKind::Punctuation(Punctuation::DoubleColon))
+    ) {
+        return None;
+    }
+    match parser.current().map(|token| &token.kind) {
+        Some(TokenKind::Identifier(name)) => Some(name.clone()),
+        Some(TokenKind::Keyword(Keyword::Null)) => Some("null".to_owned()),
+        _ => None,
+    }
+}
+
+fn parse_qualified(parser: &mut Parser<'_>, folder: String) -> Result<ExprId, Diagnostic> {
+    let start = parser.current_span();
+    parser.reserve_expr(start)?;
+    parser.advance()?;
+    parser.advance()?;
+    let (name, name_span) = parser.identifier()?;
+    parser.add_reserved_expr(Expr {
+        kind: ExprKind::Qualified { folder, name },
+        span: join_span(start, name_span),
+        depth: 1,
+    })
 }
 
 fn parse_list(parser: &mut Parser<'_>, start: crate::api::Span) -> Result<ExprId, Diagnostic> {

@@ -65,6 +65,9 @@ pub(in crate::sem::check) fn check_expression(
         ExprKind::Call { arguments, .. } => {
             check_call(c, frame, id, span, &arguments, expected, depth)
         }
+        ExprKind::Qualified { folder, name } => {
+            builtins::reject_scalar_value(c, &folder, &name, span)
+        }
         ExprKind::Field { target, name } => {
             let target_span = expr_span(c, target);
             let t = check_expression(c, frame, None, target, next);
@@ -475,7 +478,8 @@ fn check_unary(
                     | ExprKind::Conditional { .. }
                     | ExprKind::Call { .. }
                     | ExprKind::Field { .. }
-                    | ExprKind::Index { .. } => None,
+                    | ExprKind::Index { .. }
+                    | ExprKind::Qualified { .. } => None,
                 },
                 None => None,
             };
@@ -849,6 +853,9 @@ fn check_call(
         }
         Some(Callee::Builtin(bid)) => {
             builtins::check_builtin_call(c, frame, bid, id, arguments, expected, depth)
+        }
+        Some(Callee::Scalar(signature)) => {
+            builtins::check_scalar_call(c, frame, signature, span, arguments, depth)
         }
         Some(Callee::Error) | None => {
             for &argument in arguments {

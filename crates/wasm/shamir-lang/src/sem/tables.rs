@@ -3,6 +3,7 @@ use crate::front::{EntryKind, FunctionId, StatementId};
 
 use crate::sem::effects::{BuiltinId, EffectSet};
 use crate::sem::types::{TypeData, TypeId, TypeInterner};
+use crate::sem::ScalarSignature;
 
 /// Call target resolution; parameter and local slots share one space,
 /// parameters first.
@@ -23,6 +24,8 @@ pub enum ResolvedTarget {
 pub enum Callee {
     Function(FunctionId),
     Builtin(BuiltinId),
+    /// An enabled `folder::name` funclib builtin.
+    Scalar(&'static ScalarSignature),
     /// Resolution failure; suppresses follow-on diagnostics.
     Error,
 }

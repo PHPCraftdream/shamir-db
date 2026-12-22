@@ -387,6 +387,22 @@ fn check_inst_kinds(
             }
         }
 
+        InstKind::ScalarCall { name, args, result } => {
+            want(kind(*name), ValueKind::I32, String::from("name operand"))?;
+            want(
+                kind(*args),
+                ValueKind::I32,
+                String::from("arguments operand"),
+            )?;
+            if *result >= module.type_nodes.len() as u32 {
+                return Err(out_of_range(
+                    function_index,
+                    block_index,
+                    inst_id,
+                    String::from("scalar-call result type node"),
+                ));
+            }
+        }
         InstKind::DbCall { table, arg, .. } => {
             want(kind(*table), ValueKind::I32, String::from("table operand"))?;
             want(kind(*arg), ValueKind::I32, String::from("argument operand"))?;

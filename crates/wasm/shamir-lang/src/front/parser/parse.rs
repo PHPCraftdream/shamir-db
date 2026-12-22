@@ -580,6 +580,7 @@ fn punctuation_name(value: Punctuation) -> &'static str {
         Punctuation::RightBracket => "]",
         Punctuation::Comma => ",",
         Punctuation::Colon => ":",
+        Punctuation::DoubleColon => "::",
         Punctuation::Semicolon => ";",
         Punctuation::Dot => ".",
         Punctuation::Question => "?",

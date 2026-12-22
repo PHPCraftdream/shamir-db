@@ -6,6 +6,7 @@ use crate::sem::{BuiltinId, ResolvedTarget, TypeData, TypeId};
 
 use super::ctx::LowerCtx;
 use super::expressions::record::lower_record;
+use super::expressions::scalar::lower_scalar_call;
 use super::stmt::{lower_conditional, opens_blocks, reload, short_circuit, spill};
 use super::types::{convert, eq_shape_for, is_scalar, to_slot, value_kind};
 
@@ -61,6 +62,7 @@ pub(crate) fn lower_expr(ctx: &mut LowerCtx, id: ExprId) -> Result<InstId, IrErr
             field_value(ctx, base, ty, name, span)
         }
         ExprKind::Index { target, index } => lower_index(ctx, *target, *index, span),
+        ExprKind::Qualified { .. } => Err(IrError::Internal("lower: builtin name is not a value")),
     }
 }
 
@@ -668,6 +670,9 @@ fn lower_call(
             super::call::lower_checked_call(ctx, id, arguments, span)
         }
         crate::sem::Callee::Builtin(builtin) => lower_builtin(ctx, id, builtin, arguments, span),
+        crate::sem::Callee::Scalar(signature) => {
+            lower_scalar_call(ctx, id, signature, arguments, span)
+        }
         _ => Err(IrError::Internal("lower: unresolved callee")),
     }
 }

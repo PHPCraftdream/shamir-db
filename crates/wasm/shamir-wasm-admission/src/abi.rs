@@ -8,6 +8,12 @@ pub const EXPORT_ALLOC: &str = "shamir_alloc";
 pub const EXPORT_CALL: &str = "shamir_call";
 /// Checked stored-call import name.
 pub const IMPORT_CALL_CHECKED: &str = "call_checked";
+/// Pure-compute funclib import: `(name_ptr: i32, name_len: i32,
+/// args_ptr: i32, args_len: i32) -> i64`. The name is the canonical
+/// `folder/name`, the arguments a MessagePack array, the result a packed
+/// `(ptr << 32) | len` of one MessagePack value. The host admits only its own
+/// allowlist and checks every argument.
+pub const IMPORT_SCALAR_CALL: &str = "scalar_call";
 
 /// Dictionary snapshot import: `(out_ptr: i32, out_cap: i32) -> i64`.
 ///

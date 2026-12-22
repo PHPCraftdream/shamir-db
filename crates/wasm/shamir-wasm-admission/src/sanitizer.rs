@@ -91,6 +91,7 @@ pub const SANCTIONED_HOST_IMPORTS: &[(&str, &str)] = &[
     ("shamir_host", "global_get"),
     ("shamir_host", "call"),
     ("shamir_host", "call_checked"),
+    ("shamir_host", crate::abi::IMPORT_SCALAR_CALL),
     ("shamir_host", "db_get"),
     ("shamir_host", "db_insert"),
     ("shamir_host", "db_query"),
@@ -126,6 +127,34 @@ fn check_checked_call_signature(type_index: u32, types: &[FuncType]) -> Result<(
         module: "shamir_host",
         name: crate::abi::IMPORT_CALL_CHECKED,
         expected: "(i32, i32, i32, i32, i32, i32) -> i64",
+        found: format!("({params}) -> {results}"),
+    })
+}
+
+fn check_scalar_call_signature(type_index: u32, types: &[FuncType]) -> Result<(), AdmissionError> {
+    let found = usize::try_from(type_index)
+        .ok()
+        .and_then(|index| types.get(index))
+        .ok_or_else(|| AdmissionError::Validation("scalar_call has unknown type index".into()))?;
+    if found.params() == [ValType::I32; 4] && found.results() == [ValType::I64] {
+        return Ok(());
+    }
+    let params = found
+        .params()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let results = found
+        .results()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(AdmissionError::WrongImportType {
+        module: "shamir_host",
+        name: crate::abi::IMPORT_SCALAR_CALL,
+        expected: "(i32, i32, i32, i32) -> i64",
         found: format!("({params}) -> {results}"),
     })
 }
@@ -263,6 +292,11 @@ pub fn verify_wasm_module(bytes: &[u8]) -> Result<(), AdmissionError> {
             if import.module == "shamir_host" && import.name == crate::abi::IMPORT_CALL_CHECKED {
                 if let TypeRef::Func(type_index) | TypeRef::FuncExact(type_index) = import.ty {
                     check_checked_call_signature(type_index, &types)?;
+                }
+            }
+            if import.module == "shamir_host" && import.name == crate::abi::IMPORT_SCALAR_CALL {
+                if let TypeRef::Func(type_index) | TypeRef::FuncExact(type_index) = import.ty {
+                    check_scalar_call_signature(type_index, &types)?;
                 }
             }
             if let TypeRef::Func(type_index) | TypeRef::FuncExact(type_index) = import.ty {

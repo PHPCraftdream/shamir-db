@@ -93,6 +93,7 @@ pub enum Punctuation {
     RightBracket,
     Comma,
     Colon,
+    DoubleColon,
     Semicolon,
     Dot,
     Question,

@@ -212,6 +212,14 @@ pub enum InstKind {
         args: InstId,
         result: u32,
     },
+    /// Qualified pure builtin through the `scalar_call` import: `name` is a
+    /// static cell of the canonical name, `args` a list cell; the decoded
+    /// reply is projected through `IrModule::type_nodes[result]`.
+    ScalarCall {
+        name: InstId,
+        args: InstId,
+        result: u32,
+    },
     /// Appends one `(alias, entry)` operation to an immutable batch plan and
     /// returns the new plan (kind-2 failure on an invalid or duplicate alias
     /// or a 51st operation) -> I32 cell pointer.
@@ -329,6 +337,7 @@ pub(crate) fn inst_result_kind(
         | InstKind::RecordCell { .. }
         | InstKind::DbCall { .. }
         | InstKind::CallChecked { .. }
+        | InstKind::ScalarCall { .. }
         | InstKind::BatchAppend { .. }
         | InstKind::BatchId { .. }
         | InstKind::NormalizeDocument { .. }
@@ -435,6 +444,10 @@ pub(crate) fn inst_operands(kind: &InstKind, out: &mut Vec<InstId>) {
         } => {
             out.push(*name);
             out.push(*signature);
+            out.push(*args);
+        }
+        InstKind::ScalarCall { name, args, .. } => {
+            out.push(*name);
             out.push(*args);
         }
         InstKind::BatchAppend {
