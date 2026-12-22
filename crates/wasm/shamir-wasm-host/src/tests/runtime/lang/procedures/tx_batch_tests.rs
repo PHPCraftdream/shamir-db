@@ -574,3 +574,31 @@ async fn nontransactional_execute_in_tx_using_module_accepts_missing_transaction
     assert_eq!(gateway_request_tx, native_tx.build());
     assert_eq!(gateway_request_plain, native_plain.build());
 }
+
+#[tokio::test]
+async fn a_parameter_survives_the_transaction_outcome_decoding() {
+    let function = compiled(
+        "@entry procedure keep(owner: string) -> string {\n\
+         let b = batch_read(batch_tx(), \"u\", \"people\", null);\n\
+         let resp = db_execute(request(b));\n\
+         return owner;\n\
+         }\n",
+    )
+    .await;
+    let db: Arc<dyn DbGateway> = gateway(vec![response_with_transaction(Some(
+        TransactionInfo::committed(1, 0, 0, true),
+    ))]);
+    let ctx = FnCtx::new().with_db(db, "main".to_string());
+    let mut params: TMap<String, QueryValue> = TMap::default();
+    params.insert(
+        "owner".to_string(),
+        QueryValue::Str("keep-owner".to_string()),
+    );
+    assert_eq!(
+        function
+            .call(&ctx, &FnBatch::new(), &Params::from_map(params))
+            .await
+            .expect("committed transaction"),
+        QueryValue::Str("keep-owner".to_string())
+    );
+}

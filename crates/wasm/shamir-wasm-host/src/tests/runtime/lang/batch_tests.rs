@@ -850,3 +850,38 @@ async fn response_affected_refuses_malformed_replies_and_over_range_stats() {
         .expect_err("over-range execution_time_us must fail");
     assert_guest_codec_u64(&error, "execution_time_us");
 }
+
+/// The dictionary snapshot and the batch response are decoded into the cell
+/// window the entry arguments were first decoded into.
+#[tokio::test]
+async fn parameters_survive_dictionary_and_response_decoding() {
+    let bodies = [
+        "let b = batch_insert(batch(), \"a\", \"users\", { name: \"Zed\" });",
+        "let b = batch_read(batch(), \"u\", \"users\", null);\n\
+         let resp = db_execute(request(b));\n\
+         let rows: [{ id: i64, name: string }]? = response_rows(resp, \"u\");",
+    ];
+    for body in bodies {
+        let function = compiled(&format!(
+            "@entry procedure keep(owner: string, code: i64?) \
+             -> {{ code: i64?, owner: string }} {{\n\
+             {body}\n\
+             return {{ code: code, owner: owner }};\n\
+             }}\n"
+        ))
+        .await;
+        let mut params: TMap<String, QueryValue> = TMap::default();
+        params.insert("owner".to_string(), text("keep-owner"));
+        params.insert("code".to_string(), int(42));
+        let db: Arc<dyn DbGateway> = gateway(canned_response());
+        let ctx = FnCtx::new().with_db(db, "main".to_string());
+        assert_eq!(
+            function
+                .call(&ctx, &FnBatch::new(), &Params::from_map(params))
+                .await
+                .expect("parameters and a decoded host payload"),
+            map_of(&[("code", int(42)), ("owner", text("keep-owner"))]),
+            "{body}"
+        );
+    }
+}
