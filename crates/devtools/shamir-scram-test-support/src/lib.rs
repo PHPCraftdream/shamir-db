@@ -3,6 +3,10 @@
 //! Kept in a separate unpublished crate so neither production dependency
 //! edges nor the `shamir-connect` public API need test-only additions.
 
+mod session;
+
+pub use session::{Activation, Binding, HeldSession};
+
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 

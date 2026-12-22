@@ -113,12 +113,6 @@ async fn sdk_full_lifecycle() {
     let pin = client.server_pub_key_pin();
     assert_ne!(pin, [0u8; 32], "TOFU pin captured");
 
-    // Resumption ticket should have been issued by default.
-    assert!(
-        client.resumption_ticket().is_some(),
-        "server should issue a resumption ticket"
-    );
-
     // 1. ping
     client.ping().await.expect("ping");
 

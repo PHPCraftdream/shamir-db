@@ -30,14 +30,14 @@ use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
 use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 
 use shamir_test_diag::ring::shared_ring;
 use shamir_test_diag::{try_install_global_tracing_ring, FlakeGuard};
 
-use shamir_scram_test_support::decode_auth_ok;
+use shamir_scram_test_support::{decode_auth_ok, Activation, Binding, HeldSession};
 
 use shamir_transport_tcp::framing::{read_frame, write_frame, FrameError, MAX_FRAME_SIZE_DEFAULT};
 use shamir_transport_tcp::tls::{
@@ -172,7 +172,7 @@ fn server_close_reason_since(started: Instant) -> Option<String> {
 }
 
 /// Drive a SCRAM client through to authentication, returning the open
-/// connection halves and the session_id ready for post-auth use.
+/// connection halves and the held session ready for post-auth use.
 ///
 /// Retryable: a `PeerEof` on the challenge read (the server's silent
 /// pre-challenge reject — slow-loris `auth_init` window, warmup rate
@@ -185,7 +185,7 @@ async fn login(
 ) -> (
     tokio::io::ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     tokio::io::WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>,
-    [u8; 32],
+    HeldSession,
 ) {
     match login_once(addr, password, guard).await {
         Ok(halves) => halves,
@@ -234,7 +234,7 @@ async fn login_once(
     (
         tokio::io::ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>,
         tokio::io::WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>,
-        [u8; 32],
+        HeldSession,
     ),
     LoginError,
 > {
@@ -336,8 +336,8 @@ async fn login_once(
         identity_sig: id_sig,
         session_id,
         expires_at_ns: ok_wire.expires_at_ns,
-        resumption_ticket: Some(ok_wire.resumption_ticket.clone()),
-        resumption_expires_at_ns: Some(ok_wire.resumption_expires_at_ns),
+        resumption_ticket: None,
+        resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
     };
@@ -346,12 +346,26 @@ async fn login_once(
         .expect("process auth_ok");
     guard.mark("login attempt: auth_ok accepted");
 
-    Ok((r, w, session_id))
+    let session = Activation::new(
+        &derived.client_key,
+        &am,
+        session_id,
+        Binding {
+            transport: TransportKind::Tcp,
+            mode: BindingMode::TlsExporter,
+            exporter,
+        },
+    )
+    .run(&mut r, &mut w)
+    .await;
+    guard.mark("login attempt: session activated");
+
+    Ok((r, w, session))
 }
 
 async fn roundtrip<R, W>(
     req: &DbRequest,
-    sid: [u8; 32],
+    sid: HeldSession,
     rid: u32,
     w: &mut W,
     r: &mut R,
@@ -361,9 +375,9 @@ where
     W: tokio::io::AsyncWrite + Unpin,
 {
     let bytes = shamir_query_types::wire::codec::wire_encode(req).expect("encode req");
-    let envelope = RequestEnvelope::new(sid, Some(rid), bytes);
-    let envelope_bytes = envelope.to_msgpack().expect("envelope encode");
-    write_frame(w, &envelope_bytes).await.expect("send request");
+    write_frame(w, &sid.request(rid, bytes))
+        .await
+        .expect("send request");
     let resp_bytes = tokio::time::timeout(
         Duration::from_secs(10),
         read_frame(r, MAX_FRAME_SIZE_DEFAULT),

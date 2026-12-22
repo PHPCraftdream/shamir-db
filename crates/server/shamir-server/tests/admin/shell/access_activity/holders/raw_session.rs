@@ -1,6 +1,7 @@
 use crate::shell_tests::access_activity_raw_scram::{login as scram_login, roundtrip};
 use crate::shell_tests::harness::{ShellFixture, DB_NAME};
 use shamir_query_types::batch::BatchResponse;
+use shamir_scram_test_support::HeldSession;
 use shamir_server::db_handler::{DbRequest, DbResponse};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,7 +23,7 @@ pub(in crate::shell_tests) struct RawSession {
     pub(in crate::shell_tests) deadline: Instant,
 }
 pub(in crate::shell_tests) struct RawState {
-    pub(in crate::shell_tests) sid: [u8; 32],
+    pub(in crate::shell_tests) sid: HeldSession,
     pub(in crate::shell_tests) next_rid: u32,
     pub(in crate::shell_tests) read: TlsRead,
     pub(in crate::shell_tests) write: TlsWrite,

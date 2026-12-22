@@ -16,10 +16,6 @@ async fn session_over_browser_ws_runs_a_batch() {
         [0u8; 32],
         "production v2 TOFU pin captured"
     );
-    assert!(
-        client.resumption_ticket().is_some(),
-        "server should issue a resumption ticket"
-    );
     exercise(&client, "browser_ws").await;
 
     client.close().await;

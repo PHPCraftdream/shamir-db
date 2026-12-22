@@ -3861,6 +3861,7 @@ dependencies = [
  "serde_bytes",
  "shamir-connect",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

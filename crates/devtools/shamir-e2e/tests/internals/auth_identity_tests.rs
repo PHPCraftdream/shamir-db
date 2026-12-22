@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
-use shamir_client::{Client, ConnectOptions, ResumeOptions, CURRENT_QUERY_LANG_VERSION};
+use shamir_client::{Client, ConnectOptions, ReconnectOptions, CURRENT_QUERY_LANG_VERSION};
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, TlsConfig,
 };
@@ -170,62 +170,32 @@ fn connect_options(addr: std::net::SocketAddr, pin: Option<[u8; 32]>) -> Connect
     }
 }
 
+/// A changed server identity during a reconnect is covered by the client's own
+/// reconnect tests: a live session cannot be given another pin from outside.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn rv_client_2d08f353_public_resume_after_rejected_pin() {
+async fn public_reconnect_keeps_the_session_and_the_pin() {
     let (_temp, handle, addr) = start().await;
     let initial = Client::connect(connect_options(addr, None))
         .await
         .expect("initial connect");
-    let ticket = initial
-        .resumption_ticket()
-        .expect("resumption ticket")
-        .to_vec();
-    let pin = initial.server_pub_key_pin();
-    let session_id = initial.session_id();
-    initial.close().await;
-
-    let rejected = Client::resume(ResumeOptions {
-        addr,
-        server_name: "localhost".into(),
-        ticket: ticket.clone(),
-        pinned_hash: [0xA5; 32],
-    })
-    .await;
-    assert!(matches!(
-        rejected,
-        Err(shamir_client::ClientError::Handshake { ref context, .. })
-            if context.contains("identity does not match pinned hash")
-    ));
-
-    // Three connects right after boot exceed the warm-up per-subnet accept
-    // budget; a rate-limited connection is dropped before the proof frame, so
-    // the ticket is never disclosed and a retry is safe.
-    let mut attempts = 0;
-    let resumed = loop {
-        attempts += 1;
-        match Client::resume(ResumeOptions {
+    let resumed = initial
+        .reconnect(ReconnectOptions {
             addr,
             server_name: "localhost".into(),
-            ticket: ticket.clone(),
-            pinned_hash: pin,
+            connect_timeout: None,
+            handshake_timeout: None,
+            request_timeout: None,
         })
         .await
-        {
-            Err(shamir_client::ClientError::Transport { context, .. })
-                if context == "read resume_proof_ok" && attempts < 20 =>
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            }
-            other => break other.expect("resume with trusted pin"),
-        }
-    };
-    assert_ne!(resumed.session_id(), session_id);
-    assert_eq!(resumed.server_pub_key_pin(), pin);
+        .expect("reconnect");
+    assert_eq!(resumed.session_id(), initial.session_id());
+    assert_eq!(resumed.server_pub_key_pin(), initial.server_pub_key_pin());
     assert_eq!(
         u32::from(resumed.server_query_version()),
         CURRENT_QUERY_LANG_VERSION
     );
-    resumed.ping().await.expect("ping resumed client");
+    resumed.ping().await.expect("ping reconnected client");
     resumed.close().await;
+    initial.close().await;
     handle.shutdown().await;
 }

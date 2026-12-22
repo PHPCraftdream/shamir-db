@@ -41,11 +41,11 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 
-use shamir_scram_test_support::decode_auth_ok;
+use shamir_scram_test_support::{decode_auth_ok, Activation, Binding, HeldSession};
 
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 use shamir_transport_tcp::tls::{
@@ -86,7 +86,7 @@ struct WireClientProof {
 /// Send `req`, read back the decoded `DbResponse`, echoing `request_id`.
 async fn roundtrip<R, W>(
     req: &DbRequest,
-    sid: [u8; 32],
+    sid: HeldSession,
     next_rid: &mut u32,
     w: &mut W,
     r: &mut R,
@@ -98,9 +98,9 @@ where
     let bytes = shamir_query_types::wire::codec::wire_encode(req).expect("encode req");
     let rid = *next_rid;
     *next_rid += 1;
-    let envelope = RequestEnvelope::new(sid, Some(rid), bytes);
-    let envelope_bytes = envelope.to_msgpack().expect("envelope encode");
-    write_frame(w, &envelope_bytes).await.expect("send request");
+    write_frame(w, &sid.request(rid, bytes))
+        .await
+        .expect("send request");
     let resp_bytes = tokio::time::timeout(
         Duration::from_secs(10),
         read_frame(r, MAX_FRAME_SIZE_DEFAULT),
@@ -119,7 +119,7 @@ where
 async fn repo_dictionary<R, W>(
     db: &str,
     repo: &str,
-    sid: [u8; 32],
+    sid: HeldSession,
     next_rid: &mut u32,
     w: &mut W,
     r: &mut R,
@@ -211,13 +211,13 @@ where
 
 type HalfStream = tokio_rustls::client::TlsStream<TcpStream>;
 
-/// Full TLS + SCRAM-Argon2id login. Returns `(session_id, read, write, next_rid)`.
+/// Full TLS + SCRAM-Argon2id login. Returns `(session, read, write, next_rid)`.
 async fn scram_login(
     server_addr: std::net::SocketAddr,
     username: &str,
     password: &[u8],
 ) -> (
-    [u8; 32],
+    HeldSession,
     tokio::io::ReadHalf<HalfStream>,
     tokio::io::WriteHalf<HalfStream>,
     u32,
@@ -294,8 +294,8 @@ async fn scram_login(
         identity_sig: id_sig,
         session_id,
         expires_at_ns: ok_wire.expires_at_ns,
-        resumption_ticket: Some(ok_wire.resumption_ticket.clone()),
-        resumption_expires_at_ns: Some(ok_wire.resumption_expires_at_ns),
+        resumption_ticket: None,
+        resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
     };
@@ -303,7 +303,20 @@ async fn scram_login(
     hs.process_auth_ok(&auth_ok, &derived, &am, |_pin| {})
         .expect("process auth_ok");
 
-    (session_id, r, w, 1)
+    let session = Activation::new(
+        &derived.client_key,
+        &am,
+        session_id,
+        Binding {
+            transport: TransportKind::Tcp,
+            mode: BindingMode::TlsExporter,
+            exporter,
+        },
+    )
+    .run(&mut r, &mut w)
+    .await;
+
+    (session, r, w, 1)
 }
 
 /// Graceful socket teardown.
@@ -342,7 +355,7 @@ fn create_repo_table_req(db_name: &str, repo: &str, table: &str) -> DbRequest {
 /// access path for the non-superuser `replicator` session. `session_id`
 /// is the signing session's bearer token — chmod is HMAC-gated (task #542).
 fn chmod_req(
-    session_id: [u8; 32],
+    session_id: HeldSession,
     db: &str,
     repo: Option<&str>,
     table: Option<&str>,

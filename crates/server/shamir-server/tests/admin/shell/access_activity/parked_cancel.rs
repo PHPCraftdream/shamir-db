@@ -609,7 +609,7 @@ fn parked_request_is_cancelled_through_the_shell() {
                 .expect("victim session-id read deadline")
         }
     });
-    let session_hex = hex::encode(sid);
+    let session_hex = hex::encode(*sid);
     let key_hex = Zeroizing::new(hex::encode(*signing_key));
     let tag_hex = confirmation_tag.as_str();
     let needles = [

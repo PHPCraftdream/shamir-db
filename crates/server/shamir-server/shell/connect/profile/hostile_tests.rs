@@ -477,7 +477,7 @@ fn obsolete_profile_fields_refuse_by_name_without_echoing_values() {
 #[test]
 fn kid_length_and_charset_are_validated() {
     let kid64 = "a".repeat(64);
-    let text = format!("{}kid: {}\n", seed_text(), kid64);
+    let text = format!("{}kid: {}\n", short_seed(), kid64);
     let bytes = text.into_bytes();
     let snapshot = bytes.clone();
     let outcome = guarded("kid-64", &snapshot, move || parse(bytes));
@@ -485,12 +485,12 @@ fn kid_length_and_charset_are_validated() {
     assert_eq!(profile.kid.as_deref(), Some(kid64.as_str()));
 
     let kid65 = "a".repeat(65);
-    let bytes = format!("{}kid: {}\n", seed_text(), kid65).into_bytes();
+    let bytes = format!("{}kid: {}\n", short_seed(), kid65).into_bytes();
     let snapshot = bytes.clone();
     assert!(invalid(&guarded("kid-65", &snapshot, move || parse(bytes))));
 
     for bad in ["a/b", "a b"] {
-        let bytes = format!("{}kid: {bad}\n", seed_text()).into_bytes();
+        let bytes = format!("{}kid: {bad}\n", short_seed()).into_bytes();
         let snapshot = bytes.clone();
         let name = format!("kid-bad-{bad}");
         let outcome = guarded(&name, &snapshot, move || parse(bytes));

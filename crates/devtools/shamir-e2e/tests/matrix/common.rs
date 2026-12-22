@@ -16,8 +16,8 @@ use shamir_client::builder::doc;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::Query;
 use shamir_client::{
-    BatchRequest, BatchResponse, BrowserResumeOptions, BrowserWsOptions, Client, ConnectOptions,
-    ResumeOptions, WssTrust,
+    BatchRequest, BatchResponse, BrowserWsOptions, Client, ConnectOptions, ReconnectOptions,
+    WssTrust,
 };
 use shamir_query_types::read::OpSlot;
 
@@ -31,8 +31,10 @@ use shamir_test_diag::FlakeGuard;
 pub const USERNAME: &str = "admin";
 pub const PASSWORD: &[u8] = b"correct horse battery staple";
 
-/// The one origin the fixture's browser listener allows.
+/// First origin the fixture's browser listener allows.
 pub const BROWSER_ORIGIN: &str = "https://shamir.test";
+/// Second allowed origin of the same listener.
+pub const SECOND_BROWSER_ORIGIN: &str = "https://second.shamir.test";
 
 pub struct Matrix {
     pub handle: ServerHandle,
@@ -119,7 +121,10 @@ fn browser_listener(path: String) -> ListenerConfig {
         profile: Some(ProfileKind::TlsNoExport),
         path: Some(path),
         kdf_override: None,
-        browser_origin_allowlist: vec![BROWSER_ORIGIN.to_string()],
+        browser_origin_allowlist: vec![
+            BROWSER_ORIGIN.to_string(),
+            SECOND_BROWSER_ORIGIN.to_string(),
+        ],
     }
 }
 
@@ -158,7 +163,7 @@ fn make_config(temp: &TempDir) -> Config {
         // `WARMUP_DIVISOR = 4`), i.e. 2 tokens of burst capacity at the
         // default. The matrix boots fresh servers per test and several legs
         // dial 5+ SCRAM sessions back-to-back (plus one first frame per
-        // resume connection) within that window, so the default starves the
+        // reconnect) within that window, so the default starves the
         // third handshake — the server drops the connection before the
         // challenge and the client sees `PeerEof`. 1_000/s gives a 250-token
         // warmup bucket, far above any leg's dial count.
@@ -226,33 +231,19 @@ pub fn options(addr: SocketAddr) -> ConnectOptions {
     }
 }
 
-pub fn ticket_of(client: &Client) -> Vec<u8> {
-    client
-        .resumption_ticket()
-        .expect("server issues a resumption ticket")
-        .to_vec()
-}
-
-pub fn resume_options(addr: SocketAddr, client: &Client) -> ResumeOptions {
-    ResumeOptions {
+pub fn reconnect_options(addr: SocketAddr) -> ReconnectOptions {
+    ReconnectOptions {
         addr,
         server_name: "localhost".into(),
-        ticket: ticket_of(client),
-        pinned_hash: client.server_pub_key_pin(),
+        connect_timeout: Some(Duration::from_secs(10)),
+        handshake_timeout: Some(Duration::from_secs(60)),
+        request_timeout: Some(Duration::from_secs(30)),
     }
 }
 
 pub fn browser_session_options(matrix: &Matrix) -> BrowserWsOptions {
     BrowserWsOptions::new(
         options(matrix.ws_browser),
-        BROWSER_ORIGIN,
-        matrix.browser_trust(),
-    )
-}
-
-pub fn browser_resume_options(matrix: &Matrix, client: &Client) -> BrowserResumeOptions {
-    BrowserResumeOptions::new(
-        resume_options(matrix.ws_browser, client),
         BROWSER_ORIGIN,
         matrix.browser_trust(),
     )

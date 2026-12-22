@@ -12,7 +12,7 @@ use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
 use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 use shamir_connect::common::wire::RepoDictionarySnapshot;
@@ -24,6 +24,7 @@ use shamir_query_types::admin::{DictionaryReceipt, DictionaryTouchReceipt};
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable, TypedReplyDto};
 use shamir_query_types::write::DVal;
 
+use shamir_scram_test_support::{Activation, Binding, HeldSession};
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 use shamir_transport_tcp::tls::{
     extract_tls_exporter, make_client_config_app_authenticated, AppLayerServerAuth,
@@ -139,7 +140,7 @@ pub(crate) async fn login(
 ) -> (
     tokio::io::ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     tokio::io::WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>,
-    [u8; 32],
+    HeldSession,
     Vec<RepoDictionarySnapshot>,
 ) {
     let username = NormalizedUsername::from_raw("admin").unwrap();
@@ -202,8 +203,8 @@ pub(crate) async fn login(
         identity_sig: id_sig,
         session_id,
         expires_at_ns: ok_wire.expires_at_ns,
-        resumption_ticket: Some(ok_wire.resumption_ticket.clone()),
-        resumption_expires_at_ns: Some(ok_wire.resumption_expires_at_ns),
+        resumption_ticket: None,
+        resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
     };
@@ -213,12 +214,24 @@ pub(crate) async fn login(
         *pinned2.lock().unwrap() = Some(*p);
     })
     .unwrap();
-    (r, w, session_id, ok_wire.dictionaries)
+    let session = Activation::new(
+        &derived.client_key,
+        &am,
+        session_id,
+        Binding {
+            transport: TransportKind::Tcp,
+            mode: BindingMode::TlsExporter,
+            exporter,
+        },
+    )
+    .run(&mut r, &mut w)
+    .await;
+    (r, w, session, ok_wire.dictionaries)
 }
 
 pub(crate) async fn roundtrip<R, W>(
     req: &DbRequest,
-    sid: [u8; 32],
+    sid: HeldSession,
     rid: u32,
     w: &mut W,
     r: &mut R,
@@ -228,10 +241,7 @@ where
     W: tokio::io::AsyncWrite + Unpin,
 {
     let bytes = shamir_query_types::wire::codec::wire_encode(req).unwrap();
-    let envelope = RequestEnvelope::new(sid, Some(rid), bytes);
-    write_frame(w, &envelope.to_msgpack().unwrap())
-        .await
-        .unwrap();
+    write_frame(w, &sid.request(rid, bytes)).await.unwrap();
     let resp_bytes = tokio::time::timeout(
         Duration::from_secs(10),
         read_frame(r, MAX_FRAME_SIZE_DEFAULT),
@@ -351,7 +361,7 @@ pub(crate) async fn touch_fields<R, W>(
     dict: &mut LocalFieldDictionary,
     incarnation: [u8; 16],
     missing: &[&str],
-    sid: [u8; 32],
+    sid: HeldSession,
     rid: u32,
     w: &mut W,
     r: &mut R,
@@ -424,7 +434,7 @@ pub(crate) struct FixtureRow<'a> {
 pub(crate) async fn write_row<R, W>(
     dicts: &[RepoDictionarySnapshot],
     row: FixtureRow<'_>,
-    sid: [u8; 32],
+    sid: HeldSession,
     rid: u32,
     w: &mut W,
     r: &mut R,
