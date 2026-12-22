@@ -333,6 +333,7 @@ impl ShamirDbHandler {
     /// Construct a handler over a shared [`ShamirDb`] without admin support.
     /// Use [`Self::with_admin`] when SCRAM user creation should be possible.
     pub fn new(db: Arc<ShamirDb>) -> Self {
+        db.require_admin_for_migration_code();
         Self {
             db,
             audit: None,
@@ -377,6 +378,7 @@ impl ShamirDbHandler {
 
     /// Construct a handler with admin (SCRAM user-creation) support.
     pub fn with_admin(db: Arc<ShamirDb>, admin: AdminGlue) -> Self {
+        db.require_admin_for_migration_code();
         Self {
             db,
             audit: None,

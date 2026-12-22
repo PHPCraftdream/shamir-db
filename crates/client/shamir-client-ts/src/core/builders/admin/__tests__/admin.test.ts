@@ -50,6 +50,10 @@ describe('ResourceRef (untagged, single-key)', () => {
   it('refFunctionNamespace → {function_namespace: true}', () => {
     expect(admin.refFunctionNamespace()).toEqual({ function_namespace: true });
   });
+
+  it('refCompiler → {compiler: true}', () => {
+    expect(admin.refCompiler()).toEqual({ compiler: true });
+  });
 });
 
 // ── Resource (permission scope, tag="scope") ────────────────────────

@@ -32,8 +32,8 @@ def strings(values):
 
 
 def resource(kind, values):
-    tags = {"database": 0, "store": 1, "table": 2, "function": 3, "function_folder": 4, "function_namespace": 5}
-    return bytes([tags[kind]]) + (strings(values) if kind == "function_folder" else b"" if kind == "function_namespace" else b"".join(string(v) for v in values))
+    tags = {"database": 0, "store": 1, "table": 2, "function": 3, "function_folder": 4, "function_namespace": 5, "compiler": 6}
+    return bytes([tags[kind]]) + (strings(values) if kind == "function_folder" else b"" if kind in ("function_namespace", "compiler") else b"".join(string(v) for v in values))
 
 
 def group(kind, value):
@@ -86,7 +86,8 @@ def main():
     key = hashlib.sha256(KEY_PREFIX + session_id).digest()
     # The retired token vectors under "retired_vectors" (tags 0x0020-0x0023)
     # are kept as recorded rejection fixtures and are NOT re-encoded here.
-    for vector in data["vectors"]:
+    # "resource_vectors" reuse live op tags to pin further resource kinds.
+    for vector in data["vectors"] + data.get("resource_vectors", []):
         encoded = fields(vector)
         canonical = PREFIX + u16(int(vector["op_tag"], 16)) + encoded
         vector["fields_hex"] = encoded.hex()

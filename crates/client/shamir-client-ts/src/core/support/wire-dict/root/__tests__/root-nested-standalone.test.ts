@@ -441,8 +441,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       'QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)',
       'Temporal::History',
     ]);
-    // The current standalone table is EXACTLY 325 rows.
-    expect(NESTED_ACCEPT_VECTORS.length).toBe(325);
+    // The current standalone table is EXACTLY 326 rows.
+    expect(NESTED_ACCEPT_VECTORS.length).toBe(326);
   });
 
   it('the retired bare QueryRecord JSON rejects are refused with the decode class', () => {
@@ -619,8 +619,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // Shared-vector counts (recomputed from the shared Rust JSON): the tree
     // has grown through rounds C4a/C4c/C4d/C4f/C4gh/C4hi/C4j/C4j2/C4k, the
     // wn8/SW6a/replication merges and the round-373 InsertOp closure to the
-    // CURRENT totals asserted below (1008 vectors = 576 accept / 432 reject,
-    // 60 root accepts / 50 root rejects; the standalone table is 325 rows).
+    // CURRENT totals asserted below (1009 vectors = 577 accept / 432 reject,
+    // 60 root accepts / 50 root rejects; the standalone table is 326 rows).
     const accepts = vectors.filter((vector) => vector.kind === 'accept');
     const acceptVectorNames = accepts.map((vector) => vector.name);
     // The exact accept partition: every accept vector is either a standalone
@@ -644,10 +644,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         .map((vector) => vector.name),
     ];
     expect([...new Set(expectedAcceptNames)].sort()).toEqual([...acceptVectorNames].sort());
-    expect(accepts.length).toBe(576); // 1008 vectors = 576 accept / 432 reject, recomputed from the shared Rust JSON.
+    expect(accepts.length).toBe(577); // 1009 vectors = 577 accept / 432 reject, recomputed from the shared Rust JSON.
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(50); // recomputed from the shared Rust JSON
-    expect(vectors.length).toBe(1008);
+    expect(vectors.length).toBe(1009);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

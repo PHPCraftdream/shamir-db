@@ -52,6 +52,10 @@ async fn callable_catalog_reads_settings_once_for_multiple_candidate_rows() {
             .expect("open candidate Execute metadata");
     }
 
+    db.set_resource_meta(&ResourcePath::WasmCompiler, &ResourceMeta::open())
+        .await
+        .expect("let the user compile source");
+
     let store = db.system_store();
     store.reset_function_catalogue_reads();
     store.reset_invocation_settings_reads();

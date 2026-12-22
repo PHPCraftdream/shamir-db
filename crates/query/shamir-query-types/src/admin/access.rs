@@ -23,6 +23,7 @@ use shamir_types::access::ResourcePath;
 /// { "table": ["mydb", "main", "users"] }
 /// { "function": "my_fn" }
 /// { "function_namespace": true }
+/// { "compiler": true }
 /// ```
 ///
 /// Each variant is a single-key object so the discriminator is unambiguous.
@@ -42,6 +43,8 @@ pub enum ResourceRef {
     FunctionFolder { function_folder: Vec<String> },
     /// The function namespace singleton.
     FunctionNamespace { function_namespace: bool },
+    /// The source compiler singleton (`compiler://`).
+    Compiler { compiler: bool },
 }
 
 #[cfg(feature = "server")]
@@ -57,6 +60,7 @@ impl ResourceRef {
                 Some(ResourcePath::function_folder(function_folder.clone()))
             }
             ResourceRef::FunctionNamespace { .. } => Some(ResourcePath::FunctionNamespace),
+            ResourceRef::Compiler { .. } => Some(ResourcePath::WasmCompiler),
         }
     }
 }

@@ -69,6 +69,11 @@ export function refFunctionNamespace(): ResourceRef {
   return { function_namespace: true };
 }
 
+/** The source compiler singleton (`compiler://`). */
+export function refCompiler(): ResourceRef {
+  return { compiler: true };
+}
+
 // ── Resource (permission scope) constructors (auth/types.rs, tag="scope") ─
 
 export function scopeGlobal(): Resource {
@@ -336,6 +341,7 @@ export const admin = {
   refFunction,
   refFunctionFolder,
   refFunctionNamespace,
+  refCompiler,
   scopeGlobal,
   scopeDatabase,
   scopeRepo,

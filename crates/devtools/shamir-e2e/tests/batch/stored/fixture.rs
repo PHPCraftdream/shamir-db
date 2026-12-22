@@ -20,6 +20,7 @@ use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, TlsConfig,
 };
 use shamir_server::server::{BootstrapMode, ServerHandle, ServerLauncher};
+use shamir_types::access::principal64;
 
 pub const TABLE: &str = "items";
 const PASSWORD: &str = "correct horse battery staple";
@@ -50,6 +51,7 @@ fn config(temp: &TempDir) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -118,12 +120,19 @@ impl Fixture {
 
     /// A second session: an ordinary user without any role.
     pub async fn ordinary_client(&self) -> Client {
+        self.ordinary_user().await.0
+    }
+
+    /// [`Self::ordinary_client`] with the user's principal id.
+    pub async fn ordinary_user(&self) -> (Client, u64) {
         let password = "ordinary-passphrase-1";
-        self.client
+        let user_id = self
+            .client
             .create_scram_user("ordinary", Zeroizing::new(password.to_string()), Vec::new())
             .await
             .expect("create ordinary user");
-        connect(self.addr, "ordinary", password).await
+        let principal = principal64(user_id.try_into().expect("16-byte user id"));
+        (connect(self.addr, "ordinary", password).await, principal)
     }
 
     pub async fn run(&self, op: BatchOp) -> Result<BatchResponse, ClientError> {

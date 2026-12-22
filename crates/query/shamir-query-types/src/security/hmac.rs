@@ -180,6 +180,7 @@ impl Encoder {
                 self.list(function_folder)?;
             }
             ResourceRef::FunctionNamespace { .. } => self.bytes.push(5),
+            ResourceRef::Compiler { .. } => self.bytes.push(6),
         }
         Ok(())
     }

@@ -3,12 +3,15 @@ use shamir_query_types::admin::types::schema_migration::SchemaMigrationFunctionD
 use shamir_query_types::read::OpSlot;
 use shamir_types::types::record_id::RecordId;
 
+use super::crash_tests::{journal_prefix, reopen, CrashWindow};
 use super::helpers::{
     apply_request, body, bounded, create_function, create_validator, history, identity,
     persistent_owner_db, run_apply, run_batch, run_op, run_plan, wasm, DB, REPO,
 };
 use crate::query::batch::BatchError;
 use crate::types::value::QueryValue;
+use crate::ShamirDb;
+use shamir_types::access::Actor;
 
 use crate::shamir_db::dict_scope::field_scope;
 
@@ -292,4 +295,127 @@ async fn bind_on_a_populated_table_is_deferred_without_binding_or_history_change
     .is_empty());
     assert_eq!(history(&db, target).await, pristine);
     assert!(db.schema_migration_gate_generation(DB).is_none());
+}
+
+const SUPERUSER: Actor = Actor::Admin(1);
+
+async fn apply_as_superuser(
+    db: &ShamirDb,
+    request: shamir_query_types::admin::types::schema_migration::SchemaMigrationApplyRequest,
+) -> QueryValue {
+    let mut batch = Batch::new();
+    batch.op(
+        "op",
+        shamir_query_builder::apply_application_schema_migration(request),
+    );
+    let request = batch.try_build().unwrap();
+    let response = bounded("apply as superuser", db.execute_as(SUPERUSER, DB, &request))
+        .await
+        .expect("a superuser applies code");
+    super::super::helpers::reply_value(&response.results[&OpSlot(0)].records[0])
+}
+
+/// A network server: the database manager holds every ACL the code operations
+/// check, and is still refused.
+#[tokio::test]
+async fn a_database_manager_cannot_plan_or_apply_code_on_a_server() {
+    let (_dir, db) = persistent_owner_db().await;
+    db.require_admin_for_migration_code();
+    let target = identity(&db).await;
+    let pristine = history(&db, target).await;
+    let source_check = ddl::check_function()
+        .lang("shamir")
+        .source("@entry scalar five() -> i64 { return 5; }")
+        .build()
+        .unwrap();
+    for operation in [
+        create_function("denied_fn"),
+        create_validator("denied_guard"),
+        source_check,
+    ] {
+        let migration = body("code", 1, [operation]);
+        let plan = run_plan(&db, target, &migration)
+            .await
+            .expect_err("plan must refuse code");
+        let apply = run_apply(&db, apply_request(target, None, 0, &migration))
+            .await
+            .expect_err("apply must refuse code");
+        for error in [plan, apply] {
+            assert_eq!(error.code(), Some("permission_denied"), "{error}");
+        }
+        assert_eq!(history(&db, target).await, pristine);
+        assert!(db.schema_migration_gate_generation(DB).is_none());
+    }
+    assert!(db
+        .system_store()
+        .load_function("denied_fn")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(db
+        .system_store()
+        .load_validator("denied_guard")
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn a_migration_without_code_keeps_the_database_managers_rights() {
+    let (_dir, db) = persistent_owner_db().await;
+    db.require_admin_for_migration_code();
+    let target = identity(&db).await;
+    let migration = body(
+        "no-code",
+        1,
+        [
+            ddl::create_table("items").repo(REPO).build(),
+            ddl::check_function().wasm(wasm()).build().unwrap(),
+        ],
+    );
+    run_plan(&db, target, &migration).await.expect("plan");
+    let applied = run_apply(&db, apply_request(target, None, 0, &migration))
+        .await
+        .expect("apply");
+    assert_eq!(applied["status"].as_str(), Some("applied"));
+}
+
+#[tokio::test]
+async fn retrying_an_applied_code_migration_needs_a_superuser() {
+    let (_dir, db) = persistent_owner_db().await;
+    db.require_admin_for_migration_code();
+    let target = identity(&db).await;
+    let migration = body("installed", 1, [create_function("installed_fn")]);
+    let request = apply_request(target, None, 0, &migration);
+    apply_as_superuser(&db, request.clone()).await;
+    let applied = history(&db, target).await;
+
+    let error = run_apply(&db, request).await.expect_err("retry");
+    assert_eq!(error.code(), Some("permission_denied"), "{error}");
+    assert_eq!(history(&db, target).await, applied);
+}
+
+#[tokio::test]
+async fn resuming_an_interrupted_code_migration_needs_a_superuser() {
+    let (dir, db) = persistent_owner_db().await;
+    let migration = body("interrupted", 1, [create_function("resumed_fn")]);
+    journal_prefix(&db, &migration, None, CrashWindow::AfterIntent).await;
+    let db = reopen(&dir, db).await;
+    db.require_admin_for_migration_code();
+    let target = identity(&db).await;
+    let unresolved = history(&db, target).await;
+    let request = apply_request(target, None, 1, &migration);
+
+    let error = run_apply(&db, request.clone()).await.expect_err("resume");
+    assert_eq!(error.code(), Some("permission_denied"), "{error}");
+    assert_eq!(history(&db, target).await, unresolved);
+    assert!(db
+        .system_store()
+        .load_function("resumed_fn")
+        .await
+        .unwrap()
+        .is_none());
+
+    let applied = apply_as_superuser(&db, request).await;
+    assert_eq!(applied["status"].as_str(), Some("applied"));
 }

@@ -5,11 +5,11 @@ use shamir_query_types::admin::types::schema_migration::{
 };
 use shamir_query_types::admin::{CheckFunctionOp, CheckFunctionSpec};
 
-use crate::access::{Action, ResourcePath};
+use crate::access::{Action, Actor, ResourcePath};
 use crate::query::batch::{BatchError, BatchOp};
 
 use super::super::super::admin_dispatch::ShamirAdminExecutor;
-use super::super::plan::coded;
+use super::super::plan::{coded, operation_kind_and_target, operation_kind_name};
 use super::{execution, registration};
 
 pub(in crate::shamir_db::execute::admin_db_schema_migration) fn family_batch_op(
@@ -35,6 +35,39 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) fn family_batch_op(
         | SchemaMigrationOp::SetTableSchema(_)
         | SchemaMigrationOp::AddSchemaRule(_)
         | SchemaMigrationOp::RemoveSchemaRule(_) => None,
+    }
+}
+
+/// The operation stores server-global code or compiles source.
+fn introduces_code(operation: &SchemaMigrationOp) -> bool {
+    match operation {
+        SchemaMigrationOp::CreateFunction(_) | SchemaMigrationOp::CreateValidator(_) => true,
+        SchemaMigrationOp::CheckFunction(op) => op.check_function.source.is_some(),
+        _ => false,
+    }
+}
+
+/// Same authority as outside a migration, where a network server admits
+/// function and validator DDL from a superuser only. Runs before anything is
+/// compiled, written or journaled.
+pub(in crate::shamir_db::execute::admin_db_schema_migration) fn authorize_migration_code(
+    executor: &ShamirAdminExecutor,
+    operations: &[SchemaMigrationOp],
+) -> Result<(), BatchError> {
+    if matches!(executor.actor, Actor::System | Actor::Admin(_))
+        || !executor.shamir.migration_code_requires_admin()
+    {
+        return Ok(());
+    }
+    match operations.iter().find(|op| introduces_code(op)) {
+        Some(operation) => Err(coded(
+            "permission_denied",
+            format!(
+                "migration operation '{}' requires superuser",
+                operation_kind_name(operation_kind_and_target(operation).0)
+            ),
+        )),
+        None => Ok(()),
     }
 }
 

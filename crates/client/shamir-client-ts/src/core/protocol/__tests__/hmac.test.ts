@@ -10,6 +10,7 @@ const bytes = (value: Uint8Array) => Array.from(value);
 const vectorFixture = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../query/shamir-query-types/test-vectors/admin_hmac_v2.json'), 'utf8')) as {
   session_id_hex: string;
   vectors: Array<{ op_tag: string; op: string; fields: Record<string, unknown>; fields_hex: string; canonical_hex: string; tag_hex: string }>;
+  resource_vectors: Array<{ op_tag: string; op: string; fields: Record<string, unknown>; fields_hex: string; canonical_hex: string; tag_hex: string }>;
 };
 const fromHex = (hex: string): Uint8Array => Uint8Array.from(hex.match(/.{2}/g) ?? [], byte => Number.parseInt(byte, 16));
 const str = (f: Record<string, unknown>, k: string) => f[k] as string;
@@ -35,6 +36,7 @@ const vectorCanonical = (v: (typeof vectorFixture.vectors)[number]): Uint8Array 
       case 'function': return { function: at(0) };
       case 'function_folder': return { function_folder: parts };
       case 'function_namespace': return { function_namespace: true };
+      case 'compiler': return { compiler: true };
       default: throw new Error(`unknown resource kind: ${f.resource_kind}`);
     }
   };
@@ -104,6 +106,16 @@ describe('canonical v2 encoder', () => {
       expect(signCanonical(NodePlatform, sessionId, canonical)).toBe(vector.tag_hex);
     }
     expect([...tags].sort((a, b) => a - b)).toEqual(Array.from({ length: 31 }, (_, i) => i + 1));
+  });
+
+  it('pins the compiler resource under the chmod tag', () => {
+    const sessionId = fromHex(vectorFixture.session_id_hex);
+    expect(vectorFixture.resource_vectors.length).toBe(1);
+    for (const vector of vectorFixture.resource_vectors) {
+      const canonical = vectorCanonical(vector);
+      expect(bytes(canonical)).toEqual(bytes(fromHex(vector.canonical_hex)));
+      expect(signCanonical(NodePlatform, sessionId, canonical)).toBe(vector.tag_hex);
+    }
   });
 
   it('rejects unknown canonical operations', () => {

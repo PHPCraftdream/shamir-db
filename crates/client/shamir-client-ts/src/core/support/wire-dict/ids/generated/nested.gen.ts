@@ -149,6 +149,9 @@ export const SLICE_EXT_ENUMS = Object.freeze({
       Object.freeze({ index: 5, wire: 'FunctionNamespace', unit: false, fields: Object.freeze([
         Object.freeze({ index: 0, wire: 'function_namespace', type: 'bool', option: false, serde: [] }),
       ]) }),
+      Object.freeze({ index: 6, wire: 'Compiler', unit: false, fields: Object.freeze([
+        Object.freeze({ index: 0, wire: 'compiler', type: 'bool', option: false, serde: [] }),
+      ]) }),
     ]),
   }),
   'GroupRef': Object.freeze({

@@ -3,12 +3,129 @@
 use shamir_client::builder::ddl;
 use shamir_client::builder::FilterValue;
 use shamir_client::builder::SchemaMigration;
-use shamir_client::schema_migration::{ApplicationMigrationSet, SchemaMigrationTarget};
-use shamir_client::QueryValue;
+use shamir_client::schema_migration::{
+    ApplicationMigrationSet, MigrationError, SchemaMigrationTarget,
+};
+use shamir_client::{Client, QueryValue};
 use shamir_query_types::write::DVal;
 use shamir_types::types::record_id::RecordId;
 
-use super::fixture::{module_returning, Fixture};
+use super::fixture::{assert_refused, module_returning, run_as, Fixture};
+
+/// The mismatch echo names the serving database identity.
+async fn serving_target(
+    client: &Client,
+    db: &str,
+    set: &ApplicationMigrationSet,
+) -> SchemaMigrationTarget {
+    let probe = client
+        .status(
+            db,
+            SchemaMigrationTarget {
+                database_identity: RecordId::from_ts_seq(1, 1),
+            },
+            set,
+        )
+        .await
+        .expect("status");
+    SchemaMigrationTarget {
+        database_identity: probe.reported_target.database_identity,
+    }
+}
+
+fn assert_needs_superuser<T: std::fmt::Debug>(result: Result<T, MigrationError>) {
+    match result {
+        Err(MigrationError::Server { code, .. }) => assert_eq!(code, "permission_denied"),
+        other => panic!("expected `permission_denied`, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn database_manager_migrates_tables_but_cannot_create_server_code() {
+    let fixture = Fixture::boot("managermig").await;
+    let (manager, principal) = fixture.ordinary_user().await;
+    for resource in [
+        ddl::res::database(&fixture.db),
+        ddl::res::store(&fixture.db, "main"),
+    ] {
+        fixture
+            .client
+            .chown(&fixture.db, resource, principal)
+            .await
+            .expect("hand the database and its repo to the manager");
+    }
+
+    let tables = SchemaMigration::new("mig-table", 1, "a table")
+        .op(ddl::create_table("audit").repo("main").build())
+        .expect("create table is admitted")
+        .build()
+        .expect("migration body validates");
+    let code = SchemaMigration::new("mig-code", 2, "stored code")
+        .op(ddl::create_function("managed_fn")
+            .wasm(module_returning(b"\xa3one"))
+            .build()
+            .expect("function builder"))
+        .expect("create function is admitted")
+        .build()
+        .expect("migration body validates");
+    let set = ApplicationMigrationSet::new(vec![tables, code]).expect("migration set");
+    let target = serving_target(&manager, &fixture.db, &set).await;
+
+    let applied = manager
+        .apply_next(&fixture.db, target, &set)
+        .await
+        .expect("the manager applies a migration without code");
+    assert_eq!(applied.status, "applied");
+
+    assert_needs_superuser(manager.plan(&fixture.db, target, &set).await);
+    assert_needs_superuser(manager.apply_next(&fixture.db, target, &set).await);
+    assert!(
+        fixture
+            .client
+            .describe_function(&fixture.db, "managed_fn")
+            .await
+            .is_err(),
+        "the refused function must not exist"
+    );
+
+    // Nothing was journaled, so a superuser applies the same ordinal afresh.
+    let applied = fixture
+        .client
+        .apply_next(&fixture.db, target, &set)
+        .await
+        .expect("a superuser applies the code");
+    assert_eq!(applied.status, "applied");
+
+    manager.close().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_superuser_opens_the_compiler_over_the_network() {
+    let fixture = Fixture::boot("compileracl").await;
+    let ordinary = fixture.ordinary_client().await;
+
+    // The superuser gate refuses before the tag is checked.
+    let open = ddl::chmod(ddl::res::compiler(), 0o777)
+        .hmac("00".repeat(32))
+        .build()
+        .expect("chmod builder");
+    assert_refused(
+        run_as(&ordinary, &fixture.db, open).await,
+        "permission_denied",
+    );
+
+    let receipt = fixture
+        .client
+        .chmod(&fixture.db, ddl::res::compiler(), 0o711)
+        .await
+        .expect("chmod compiler://");
+    assert_eq!(receipt.resource, ddl::res::compiler());
+    assert_eq!(receipt.mode, 0o711);
+
+    ordinary.close().await;
+    fixture.shutdown().await;
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn migration_checks_and_creates_artifacts_over_the_network() {
@@ -34,21 +151,7 @@ async fn migration_checks_and_creates_artifacts_over_the_network() {
         .expect("migration body validates");
     let set = ApplicationMigrationSet::new(vec![body]).expect("migration set");
 
-    // The mismatch echo names the serving database identity.
-    let probe = fixture
-        .client
-        .status(
-            &fixture.db,
-            SchemaMigrationTarget {
-                database_identity: RecordId::from_ts_seq(1, 1),
-            },
-            &set,
-        )
-        .await
-        .expect("status");
-    let target = SchemaMigrationTarget {
-        database_identity: probe.reported_target.database_identity,
-    };
+    let target = serving_target(&fixture.client, &fixture.db, &set).await;
 
     let applied = fixture
         .client
