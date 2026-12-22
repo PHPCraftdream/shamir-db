@@ -340,3 +340,37 @@ async fn f3_rotation_failure_leaves_token_active_then_retry_consumes() {
         "F-3: token file must be DELETED after successful rotation"
     );
 }
+
+/// The rotation must not end the session that just logged in with the token.
+#[tokio::test]
+async fn rotation_keeps_the_token_session_valid() {
+    let dir = TempDir::new().unwrap();
+    let user_dir = FjallUserDirectory::open(dir.path().join("users.redb")).unwrap();
+    let kdf = fast_kdf();
+    ensure_superuser(
+        &user_dir,
+        dir.path(),
+        DEFAULT_BOOTSTRAP_NAME,
+        BootstrapPolicy::Password(b"the-bootstrap-token"),
+        &kdf,
+    )
+    .unwrap();
+    let user_id = user_dir.user_id(DEFAULT_BOOTSTRAP_NAME).unwrap();
+    let before = user_dir.state_by_user_id(&user_id).unwrap();
+
+    rotate_bootstrap_credential_to_random(
+        &user_dir,
+        DEFAULT_BOOTSTRAP_NAME,
+        kdf,
+        UnixNanos::now().as_u64(),
+    )
+    .await
+    .expect("rotation must succeed");
+
+    let after = user_dir.state_by_user_id(&user_id).unwrap();
+    assert_eq!(after.credential_epoch, before.credential_epoch);
+    assert_eq!(
+        after.tickets_invalid_before_ns,
+        before.tickets_invalid_before_ns
+    );
+}

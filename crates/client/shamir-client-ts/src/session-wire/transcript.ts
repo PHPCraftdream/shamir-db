@@ -14,6 +14,7 @@
 // ── domain tags (ASCII) ──────────────────────────────────────────────────────
 
 export const AUTH_KEY_FINGERPRINT_V1 = 'SHAMIR-AUTH-KEY-FINGERPRINT-v1';
+export const AUTH_KEY_ENROLL_V1 = 'SHAMIR-AUTH-KEY-ENROLL-v1';
 export const KEY_LOGIN_HELLO_V1 = 'SHAMIR-KEY-LOGIN-HELLO-v1';
 export const KEY_LOGIN_CHALLENGE_V1 = 'SHAMIR-KEY-LOGIN-CHALLENGE-v1';
 export const KEY_LOGIN_CREDENTIAL_PROOF_V1 = 'SHAMIR-KEY-LOGIN-CREDENTIAL-PROOF-v1';

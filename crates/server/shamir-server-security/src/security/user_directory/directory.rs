@@ -8,6 +8,8 @@ use scc::HashMap as SccHashMap;
 use shamir_collections::THasher;
 use shamir_types::access::principal64;
 use std::path::Path;
+#[cfg(any(test, feature = "test-hooks"))]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -33,6 +35,9 @@ mod directory_admin;
 // in this child module — another descendant of `directory`, so it sees the
 // type's private fields (same pattern as `directory_admin`).
 mod key_admin;
+
+// Commit of a changed account together with its key records.
+mod epoch_change;
 
 // ----------------------------------------------------------------------------
 // FjallUserDirectory
@@ -85,6 +90,9 @@ pub struct FjallUserDirectory {
     /// Monotonic audit sequence counter, warmed once at `open()` from the
     /// maximum sequence number durably stored in `auth_audit`.
     audit_seq: AtomicU64,
+    /// Fails the fsync that follows a committed batch.
+    #[cfg(any(test, feature = "test-hooks"))]
+    persist_fault: AtomicBool,
 }
 
 impl core::fmt::Debug for FjallUserDirectory {
@@ -144,6 +152,8 @@ impl FjallUserDirectory {
             auth_keys,
             auth_audit,
             audit_seq: AtomicU64::new(audit_seq),
+            #[cfg(any(test, feature = "test-hooks"))]
+            persist_fault: AtomicBool::new(false),
         })
     }
 
@@ -436,21 +446,16 @@ impl FjallUserDirectory {
         let mut user: PersistedUser =
             strict_decode_user(&blob).map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
 
+        let old_epoch = user.credential_epoch;
         let changed = mutate(&mut user);
         if !changed {
             return Ok(false);
         }
 
-        let new_bytes = rmp_serde::to_vec_named(&user)
-            .map_err(|e| Error::Encoding(format!("rmp encode: {e}")))?;
-        self.users
-            .insert(username.as_bytes(), new_bytes.as_slice())
-            .map_err(|e| Error::Encoding(format!("fjall: insert: {e}")))?;
-
+        let mut batch = self.db.batch();
+        self.stage_account(&mut batch, username, &user, old_epoch)?;
         // Spec §3.5 / §6.2: fsync before returning.
-        self.db
-            .persist(PersistMode::SyncAll)
-            .map_err(|e| Error::Encoding(format!("fjall: persist: {e}")))?;
+        self.commit_batch(batch)?;
 
         // Update the in-memory cache so the new tickets_invalid_before_ns is
         // visible on the very next hot-path lookup. This covers ALL

@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
-use shamir_connect::common::credential::HolderSigner;
-use shamir_connect::common::crypto::Ed25519Keypair;
+use shamir_connect::common::credential::{
+    build_auth_key_enrollment_transcript, HolderSigner, UserPublicKey,
+};
+use shamir_connect::common::crypto::{sha256, Ed25519Keypair};
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::scram::DerivedKeys;
 use shamir_connect::common::time::{ns, UnixNanos};
@@ -13,6 +15,7 @@ use shamir_connect::server::admin::UserDirectory;
 use shamir_connect::server::argon2_semaphore::Argon2Semaphore;
 use shamir_connect::server::family::snapshot::NewFamily;
 use shamir_connect::server::family::store::SessionFamilyStore;
+use shamir_connect::server::rotation::ServerIdentityState;
 use shamir_connect::server::session::{Session, SessionPermissions, SessionStore};
 use shamir_connect::server::user_record::UserRecord;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
@@ -43,6 +46,7 @@ struct Env {
     user_dir: Arc<FjallUserDirectory>,
     admin: AdminGlue,
     challenges: AuthKeyEnrollmentChallenges,
+    identity: Arc<ServerIdentityState>,
     now: u64,
 }
 
@@ -73,11 +77,15 @@ fn open_env() -> Env {
             Argon2Semaphore::with_capacity(1),
         ))),
     };
+    let challenges = AuthKeyEnrollmentChallenges::new();
+    let identity = Arc::new(ServerIdentityState::from_material(&[9; 32], None, None, 0));
+    challenges.bind_server_identity(Arc::clone(&identity));
     Env {
         _tmp: tmp,
         user_dir,
         admin,
-        challenges: AuthKeyEnrollmentChallenges::new(),
+        challenges,
+        identity,
         now: UnixNanos::try_now().expect("clock").0,
     }
 }
@@ -133,9 +141,14 @@ fn fault_code_of(response: DbResponse) -> WireFaultCode {
     fault.code
 }
 
-/// Begin an enrollment for `session`'s own account with the given keypair
-/// and return (challenge_id, nonce).
-fn begin_for(env: &Env, session: &Session, keypair: &Ed25519Keypair) -> (String, Vec<u8>) {
+/// One issued challenge of `session`'s own account.
+struct Begun {
+    challenge_id: String,
+    nonce: [u8; 32],
+    expires_at_ns: u64,
+}
+
+fn begin_challenge(env: &Env, session: &Session, keypair: &Ed25519Keypair) -> Begun {
     let public_key = keypair.public_bytes().to_vec();
     let response = begin_enrollment(
         ctx(env, session),
@@ -147,12 +160,46 @@ fn begin_for(env: &Env, session: &Session, keypair: &Ed25519Keypair) -> (String,
     let DbResponse::AuthKeyEnrollmentChallenge {
         challenge_id,
         nonce,
-        ..
+        expires_at_ns,
     } = response
     else {
         panic!("expected an enrollment challenge");
     };
-    (challenge_id, nonce)
+    Begun {
+        challenge_id,
+        nonce: nonce.try_into().expect("32-byte nonce"),
+        expires_at_ns,
+    }
+}
+
+/// The transcript an honest client signs for `begun`.
+fn transcript(
+    server_key: &[u8; 32],
+    account: &str,
+    keypair: &Ed25519Keypair,
+    begun: &Begun,
+) -> Vec<u8> {
+    build_auth_key_enrollment_transcript(
+        &sha256(server_key),
+        account,
+        &UserPublicKey::from_bytes(keypair.public_bytes()),
+        &begun.challenge_id,
+        &begun.nonce,
+        begun.expires_at_ns,
+    )
+}
+
+/// Begin an enrollment for `session`'s own account and return
+/// (challenge_id, bytes to sign).
+fn begin_for(env: &Env, session: &Session, keypair: &Ed25519Keypair) -> (String, Vec<u8>) {
+    let begun = begin_challenge(env, session, keypair);
+    let message = transcript(
+        &env.identity.current_pub(),
+        &session.username,
+        keypair,
+        &begun,
+    );
+    (begun.challenge_id, message)
 }
 
 #[test]
@@ -200,8 +247,8 @@ fn superuser_can_list_another_user_and_unknown_is_not_found() {
     );
 }
 
-#[test]
-fn browser_channel_is_refused_even_for_self() {
+#[tokio::test]
+async fn browser_channel_is_refused_even_for_self() {
     let env = open_env();
     let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
     let session = Session::new(
@@ -228,21 +275,21 @@ fn browser_channel_is_refused_even_for_self() {
         WireFaultCode::AccessDenied
     );
     assert_eq!(
-        fault_code_of(add_auth_key(
-            ctx(&env, &session),
-            None,
-            "c".to_string(),
-            vec![0x77; 32],
-            vec![0u8; 64]
-        )),
+        fault_code_of(
+            add_auth_key(
+                ctx(&env, &session),
+                None,
+                None,
+                "c".to_string(),
+                vec![0x77; 32],
+                vec![0u8; 64]
+            )
+            .await
+        ),
         WireFaultCode::AccessDenied
     );
     assert_eq!(
-        fault_code_of(revoke_auth_key(
-            ctx(&env, &session),
-            None,
-            "k-1".to_string()
-        )),
+        fault_code_of(revoke_auth_key(ctx(&env, &session), None, None, "k-1".to_string()).await),
         WireFaultCode::AccessDenied
     );
 }
@@ -263,23 +310,25 @@ fn stale_session_is_refused_fresh_is_allowed() {
     };
 }
 
-#[test]
-fn begin_and_add_happy_path() {
+#[tokio::test]
+async fn begin_and_add_happy_path() {
     let env = open_env();
     let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
     let session = fresh_session(&env, alice_id, "alice", false);
     let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
     let public_key = keypair.public_bytes().to_vec();
 
-    let (challenge_id, nonce) = begin_for(&env, &session, &keypair);
-    let signature = keypair.sign(&nonce).to_vec();
+    let (challenge_id, message) = begin_for(&env, &session, &keypair);
+    let signature = keypair.sign(&message).to_vec();
     let response = add_auth_key(
         ctx(&env, &session),
+        None,
         None,
         challenge_id,
         public_key.clone(),
         signature,
-    );
+    )
+    .await;
     let DbResponse::AuthKeyAdded { key } = response else {
         panic!("expected AuthKeyAdded");
     };
@@ -295,23 +344,25 @@ fn begin_and_add_happy_path() {
     assert_eq!(keys.iter().filter(|k| k.is_active()).count(), 1);
 }
 
-#[test]
-fn add_with_signature_by_a_different_key_is_refused() {
+#[tokio::test]
+async fn add_with_signature_by_a_different_key_is_refused() {
     let env = open_env();
     let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
     let session = fresh_session(&env, alice_id, "alice", false);
     let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
     let other = Ed25519Keypair::from_seed(&[0x78; 32]);
     let public_key = keypair.public_bytes().to_vec();
-    let (challenge_id, nonce) = begin_for(&env, &session, &keypair);
-    let signature = other.sign(&nonce).to_vec();
+    let (challenge_id, message) = begin_for(&env, &session, &keypair);
+    let signature = other.sign(&message).to_vec();
     let response = add_auth_key(
         ctx(&env, &session),
+        None,
         None,
         challenge_id,
         public_key,
         signature,
-    );
+    )
+    .await;
     assert_eq!(fault_code_of(response), WireFaultCode::AccessDenied);
     let keys = env
         .user_dir
@@ -320,49 +371,55 @@ fn add_with_signature_by_a_different_key_is_refused() {
     assert!(keys.iter().filter(|k| k.is_active()).count() == 0);
 }
 
-#[test]
-fn add_with_mismatched_public_key_conflicts() {
+#[tokio::test]
+async fn add_with_mismatched_public_key_conflicts() {
     let env = open_env();
     let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
     let session = fresh_session(&env, alice_id, "alice", false);
     let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
-    let (challenge_id, nonce) = begin_for(&env, &session, &keypair);
+    let (challenge_id, message) = begin_for(&env, &session, &keypair);
     let other = Ed25519Keypair::from_seed(&[0x78; 32]);
-    let signature = keypair.sign(&nonce).to_vec();
+    let signature = keypair.sign(&message).to_vec();
     let response = add_auth_key(
         ctx(&env, &session),
+        None,
         None,
         challenge_id,
         other.public_bytes().to_vec(),
         signature,
-    );
+    )
+    .await;
     assert_eq!(fault_code_of(response), WireFaultCode::ConflictingBinding);
 }
 
-#[test]
-fn reused_challenge_id_is_refused_and_enrolls_no_second_key() {
+#[tokio::test]
+async fn reused_challenge_id_is_refused_and_enrolls_no_second_key() {
     let env = open_env();
     let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
     let session = fresh_session(&env, alice_id, "alice", false);
     let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
     let public_key = keypair.public_bytes().to_vec();
-    let (challenge_id, nonce) = begin_for(&env, &session, &keypair);
-    let signature = keypair.sign(&nonce).to_vec();
+    let (challenge_id, message) = begin_for(&env, &session, &keypair);
+    let signature = keypair.sign(&message).to_vec();
     let first = add_auth_key(
         ctx(&env, &session),
+        None,
         None,
         challenge_id.clone(),
         public_key.clone(),
         signature.clone(),
-    );
+    )
+    .await;
     assert!(matches!(first, DbResponse::AuthKeyAdded { .. }));
     let second = add_auth_key(
         ctx(&env, &session),
         None,
+        None,
         challenge_id,
         public_key,
         signature,
-    );
+    )
+    .await;
     assert_eq!(fault_code_of(second), WireFaultCode::Validation);
     let keys = env
         .user_dir
@@ -371,28 +428,30 @@ fn reused_challenge_id_is_refused_and_enrolls_no_second_key() {
     assert_eq!(keys.iter().filter(|k| k.is_active()).count(), 1);
 }
 
-#[test]
-fn challenge_bound_to_the_approving_session() {
+#[tokio::test]
+async fn challenge_bound_to_the_approving_session() {
     let env = open_env();
     let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
     let session = fresh_session(&env, alice_id, "alice", false);
     let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
-    let (challenge_id, nonce) = begin_for(&env, &session, &keypair);
-    let signature = keypair.sign(&nonce).to_vec();
+    let (challenge_id, message) = begin_for(&env, &session, &keypair);
+    let signature = keypair.sign(&message).to_vec();
     let mut other_session = fresh_session(&env, alice_id, "alice", false);
     other_session.session_id = [0x99; 32];
     let response = add_auth_key(
         ctx(&env, &other_session),
         None,
+        None,
         challenge_id,
         keypair.public_bytes().to_vec(),
         signature,
-    );
+    )
+    .await;
     assert_eq!(fault_code_of(response), WireFaultCode::ConflictingBinding);
 }
 
-#[test]
-fn challenge_from_another_store_instance_is_refused() {
+#[tokio::test]
+async fn challenge_from_another_store_instance_is_refused() {
     // Cross-instance replay is caught at consumption (the foreign store
     // does not know the id); the instance-binding check itself is covered
     // in `auth_key_challenges_tests::stores_have_distinct_instance_bindings`.
@@ -400,8 +459,8 @@ fn challenge_from_another_store_instance_is_refused() {
     let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
     let session = fresh_session(&env, alice_id, "alice", false);
     let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
-    let (challenge_id, nonce) = begin_for(&env, &session, &keypair);
-    let signature = keypair.sign(&nonce).to_vec();
+    let (challenge_id, message) = begin_for(&env, &session, &keypair);
+    let signature = keypair.sign(&message).to_vec();
     let other_store = AuthKeyEnrollmentChallenges::new();
     let foreign = KeyAdminContext {
         admin: Some(&env.admin),
@@ -413,31 +472,35 @@ fn challenge_from_another_store_instance_is_refused() {
     let response = add_auth_key(
         foreign,
         None,
-        challenge_id,
-        keypair.public_bytes().to_vec(),
-        signature,
-    );
-    assert_eq!(fault_code_of(response), WireFaultCode::Validation);
-}
-
-#[test]
-fn credential_epoch_change_between_begin_and_add_conflicts() {
-    let env = open_env();
-    let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
-    let session = fresh_session(&env, alice_id, "alice", false);
-    let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
-    let (challenge_id, nonce) = begin_for(&env, &session, &keypair);
-    env.user_dir
-        .set_superuser("alice", true, env.now)
-        .expect("bump epoch");
-    let signature = keypair.sign(&nonce).to_vec();
-    let response = add_auth_key(
-        ctx(&env, &session),
         None,
         challenge_id,
         keypair.public_bytes().to_vec(),
         signature,
-    );
+    )
+    .await;
+    assert_eq!(fault_code_of(response), WireFaultCode::Validation);
+}
+
+#[tokio::test]
+async fn credential_epoch_change_between_begin_and_add_conflicts() {
+    let env = open_env();
+    let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
+    let session = fresh_session(&env, alice_id, "alice", false);
+    let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
+    let (challenge_id, message) = begin_for(&env, &session, &keypair);
+    env.user_dir
+        .set_superuser("alice", true, env.now)
+        .expect("bump epoch");
+    let signature = keypair.sign(&message).to_vec();
+    let response = add_auth_key(
+        ctx(&env, &session),
+        None,
+        None,
+        challenge_id,
+        keypair.public_bytes().to_vec(),
+        signature,
+    )
+    .await;
     assert_eq!(fault_code_of(response), WireFaultCode::ConflictingBinding);
     let keys = env
         .user_dir
@@ -446,25 +509,28 @@ fn credential_epoch_change_between_begin_and_add_conflicts() {
     assert!(keys.iter().filter(|k| k.is_active()).count() == 0);
 }
 
-#[test]
-fn revoke_roundtrip_and_unknown_kid() {
+#[tokio::test]
+async fn revoke_roundtrip_and_unknown_kid() {
     let env = open_env();
     let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
     let session = fresh_session(&env, alice_id, "alice", false);
     let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
     let public_key = keypair.public_bytes().to_vec();
-    let (challenge_id, nonce) = begin_for(&env, &session, &keypair);
-    let signature = keypair.sign(&nonce).to_vec();
+    let (challenge_id, message) = begin_for(&env, &session, &keypair);
+    let signature = keypair.sign(&message).to_vec();
     let DbResponse::AuthKeyAdded { key } = add_auth_key(
         ctx(&env, &session),
+        None,
         None,
         challenge_id,
         public_key,
         signature,
-    ) else {
+    )
+    .await
+    else {
         panic!("expected AuthKeyAdded");
     };
-    let response = revoke_auth_key(ctx(&env, &session), None, key.kid.clone());
+    let response = revoke_auth_key(ctx(&env, &session), None, None, key.kid.clone()).await;
     let DbResponse::AuthKeyRevoked { kid } = response else {
         panic!("expected AuthKeyRevoked");
     };
@@ -475,37 +541,38 @@ fn revoke_roundtrip_and_unknown_kid() {
         .expect("list keys");
     assert!(keys.iter().any(|k| k.kid == kid && !k.is_active()));
     assert_eq!(
-        fault_code_of(revoke_auth_key(
-            ctx(&env, &session),
-            None,
-            "k-missing".to_string()
-        )),
+        fault_code_of(
+            revoke_auth_key(ctx(&env, &session), None, None, "k-missing".to_string()).await
+        ),
         WireFaultCode::NotFound
     );
 }
 
-#[test]
-fn last_recovery_credential_revocation_is_refused() {
+#[tokio::test]
+async fn last_recovery_credential_revocation_is_refused() {
     let env = open_env();
     let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
     let session = fresh_session(&env, alice_id, "alice", false);
     let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
     let public_key = keypair.public_bytes().to_vec();
-    let (challenge_id, nonce) = begin_for(&env, &session, &keypair);
-    let signature = keypair.sign(&nonce).to_vec();
+    let (challenge_id, message) = begin_for(&env, &session, &keypair);
+    let signature = keypair.sign(&message).to_vec();
     let DbResponse::AuthKeyAdded { key } = add_auth_key(
         ctx(&env, &session),
+        None,
         None,
         challenge_id,
         public_key,
         signature,
-    ) else {
+    )
+    .await
+    else {
         panic!("expected AuthKeyAdded");
     };
     env.user_dir
         .set_password_login_disabled("alice", true, "test", env.now)
         .expect("disable password login");
-    let response = revoke_auth_key(ctx(&env, &session), None, key.kid.clone());
+    let response = revoke_auth_key(ctx(&env, &session), None, None, key.kid.clone()).await;
     assert_eq!(fault_code_of(response), WireFaultCode::Validation);
     let keys = env
         .user_dir
@@ -514,22 +581,25 @@ fn last_recovery_credential_revocation_is_refused() {
     assert!(keys.iter().any(|k| k.kid == key.kid && k.is_active()));
 }
 
-#[test]
-fn revoke_ends_live_sessions_and_families() {
+#[tokio::test]
+async fn revoke_ends_live_sessions_and_families() {
     let env = open_env();
     let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
     let session = fresh_session(&env, alice_id, "alice", false);
     let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
     let public_key = keypair.public_bytes().to_vec();
-    let (challenge_id, nonce) = begin_for(&env, &session, &keypair);
-    let signature = keypair.sign(&nonce).to_vec();
+    let (challenge_id, message) = begin_for(&env, &session, &keypair);
+    let signature = keypair.sign(&message).to_vec();
     let DbResponse::AuthKeyAdded { key } = add_auth_key(
         ctx(&env, &session),
+        None,
         None,
         challenge_id,
         public_key,
         signature,
-    ) else {
+    )
+    .await
+    else {
         panic!("expected AuthKeyAdded");
     };
 
@@ -572,9 +642,178 @@ fn revoke_ends_live_sessions_and_families() {
         family_store: Some(&family_store),
         session_store: Some(&session_store),
     };
-    let DbResponse::AuthKeyRevoked { .. } = revoke_auth_key(kill_ctx, None, key.kid) else {
+    let DbResponse::AuthKeyRevoked { .. } = revoke_auth_key(kill_ctx, None, None, key.kid).await
+    else {
         panic!("expected AuthKeyRevoked");
     };
     assert!(session_store.lookup(&sid).is_none());
     assert!(family_store.snapshot_for_handle(&opened.handle).is_none());
+}
+
+#[tokio::test]
+async fn signature_outside_the_enrollment_transcript_is_refused() {
+    let env = open_env();
+    let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
+    let session = fresh_session(&env, alice_id, "alice", false);
+    let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
+    let own_key = env.identity.current_pub();
+    // The bare nonce, another server's identity, another account.
+    let forgeries: [fn(&[u8; 32], &Ed25519Keypair, &Begun) -> Vec<u8>; 3] = [
+        |_, _, begun| begun.nonce.to_vec(),
+        |_, keypair, begun| transcript(&[5; 32], "alice", keypair, begun),
+        |server_key, keypair, begun| transcript(server_key, "bob", keypair, begun),
+    ];
+    for forge in forgeries {
+        let begun = begin_challenge(&env, &session, &keypair);
+        let signature = keypair.sign(&forge(&own_key, &keypair, &begun)).to_vec();
+        let response = add_auth_key(
+            ctx(&env, &session),
+            None,
+            None,
+            begun.challenge_id,
+            keypair.public_bytes().to_vec(),
+            signature,
+        )
+        .await;
+        assert_eq!(fault_code_of(response), WireFaultCode::AccessDenied);
+    }
+    assert!(env
+        .user_dir
+        .list_auth_keys_by_user_id(&alice_id)
+        .expect("list keys")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn previous_server_key_is_accepted_during_rotation_overlap() {
+    let env = open_env();
+    let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
+    let session = fresh_session(&env, alice_id, "alice", false);
+    let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
+    let session_key = env.identity.current_pub();
+    env.identity.rotate(env.now).expect("rotate");
+    let begun = begin_challenge(&env, &session, &keypair);
+    let signature = keypair
+        .sign(&transcript(&session_key, "alice", &keypair, &begun))
+        .to_vec();
+    let response = add_auth_key(
+        ctx(&env, &session),
+        None,
+        None,
+        begun.challenge_id,
+        keypair.public_bytes().to_vec(),
+        signature,
+    )
+    .await;
+    assert!(matches!(response, DbResponse::AuthKeyAdded { .. }));
+}
+
+#[tokio::test]
+async fn audit_actor_names_the_user_and_the_session() {
+    let env = open_env();
+    let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
+    let session = fresh_session(&env, alice_id, "alice", false);
+    let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
+    let (challenge_id, message) = begin_for(&env, &session, &keypair);
+    let signature = keypair.sign(&message).to_vec();
+    let response = add_auth_key(
+        ctx(&env, &session),
+        None,
+        None,
+        challenge_id,
+        keypair.public_bytes().to_vec(),
+        signature,
+    )
+    .await;
+    assert!(matches!(response, DbResponse::AuthKeyAdded { .. }));
+    let audit = env.user_dir.list_auth_key_audit_records().expect("audit");
+    assert_eq!(
+        audit[0].actor,
+        format!(
+            "alice user-{} session-{}",
+            hex::encode(alice_id),
+            "aa".repeat(8)
+        )
+    );
+}
+
+#[tokio::test]
+async fn revoke_that_may_be_committed_still_ends_sessions() {
+    let env = open_env();
+    let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
+    let session = fresh_session(&env, alice_id, "alice", false);
+    let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
+    let (challenge_id, message) = begin_for(&env, &session, &keypair);
+    let signature = keypair.sign(&message).to_vec();
+    let DbResponse::AuthKeyAdded { key } = add_auth_key(
+        ctx(&env, &session),
+        None,
+        None,
+        challenge_id,
+        keypair.public_bytes().to_vec(),
+        signature,
+    )
+    .await
+    else {
+        panic!("expected AuthKeyAdded");
+    };
+    let session_store = Arc::new(SessionStore::new());
+    let sid = [0x5A; 32];
+    session_store.insert(sid, fresh_session(&env, alice_id, "alice", false));
+    let kill_ctx = KeyAdminContext {
+        admin: Some(&env.admin),
+        session: &session,
+        challenges: &env.challenges,
+        family_store: None,
+        session_store: Some(&session_store),
+    };
+
+    env.user_dir.inject_persist_fault(true);
+    let response = revoke_auth_key(kill_ctx, None, None, key.kid).await;
+
+    assert_eq!(fault_code_of(response), WireFaultCode::Internal);
+    assert!(session_store.lookup(&sid).is_none());
+}
+
+/// With the only blocking thread parked, both writers must stay pending: a
+/// commit run on the async worker would complete on the first poll.
+#[test]
+fn key_commits_wait_for_a_blocking_thread() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let env = open_env();
+        let alice_id = env.user_dir.user_id("alice").expect("alice resolves");
+        let session = fresh_session(&env, alice_id, "alice", false);
+        let keypair = Ed25519Keypair::from_seed(&[0x77; 32]);
+        let (challenge_id, message) = begin_for(&env, &session, &keypair);
+        let signature = keypair.sign(&message).to_vec();
+
+        let (release, parked) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || parked.recv());
+        let mut add = Box::pin(add_auth_key(
+            ctx(&env, &session),
+            None,
+            None,
+            challenge_id,
+            keypair.public_bytes().to_vec(),
+            signature,
+        ));
+        assert!(futures_util::poll!(add.as_mut()).is_pending());
+        release.send(()).expect("release");
+        let DbResponse::AuthKeyAdded { key } = add.await else {
+            panic!("expected AuthKeyAdded");
+        };
+        blocker.await.expect("blocker").expect("released");
+
+        let (release, parked) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || parked.recv());
+        let mut revoke = Box::pin(revoke_auth_key(ctx(&env, &session), None, None, key.kid));
+        assert!(futures_util::poll!(revoke.as_mut()).is_pending());
+        release.send(()).expect("release");
+        assert!(matches!(revoke.await, DbResponse::AuthKeyRevoked { .. }));
+        blocker.await.expect("blocker").expect("released");
+    });
 }

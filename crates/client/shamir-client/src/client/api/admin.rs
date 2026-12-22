@@ -1,5 +1,7 @@
 use zeroize::Zeroizing;
 
+use shamir_connect::common::credential::{build_auth_key_enrollment_transcript, UserPublicKey};
+use shamir_connect::common::username::NormalizedUsername;
 use shamir_query_builder::ddl;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::receipts::{
@@ -200,7 +202,7 @@ fn backup_receipt_kind(receipt: &BackupReceiptDto) -> &'static str {
 pub struct KeyEnrollmentChallenge {
     /// Identifier of the pending enrollment challenge.
     pub challenge_id: String,
-    /// Challenge bytes to sign with the new key.
+    /// Fresh bytes covered by the enrollment transcript, never signed alone.
     pub nonce: Vec<u8>,
     /// Expiry timestamp in Unix nanoseconds.
     pub expires_at_ns: u64,
@@ -227,8 +229,8 @@ impl Client {
     }
 
     /// Begin enrolling a new authentication key: the server replies with a
-    /// challenge the caller must sign with `credential`'s private key and
-    /// submit via [`Client::add_auth_key`].
+    /// challenge. Sign [`Client::auth_key_enrollment_transcript`] with
+    /// `credential`'s private key and submit it via [`Client::add_auth_key`].
     pub async fn begin_auth_key_enrollment(
         &self,
         for_user: Option<&str>,
@@ -259,8 +261,43 @@ impl Client {
         }
     }
 
+    /// The bytes the key being enrolled signs: this session's server identity,
+    /// the target account (`for_user`, else the account of the primary login),
+    /// the key fingerprint and the challenge. A reconnected client does not
+    /// know its account name, so it must pass `for_user`. Refuses a nonce that
+    /// is not 32 bytes: a server cannot get an arbitrary message signed.
+    pub fn auth_key_enrollment_transcript(
+        &self,
+        for_user: Option<&str>,
+        public_key: &UserPublicKey,
+        challenge: &KeyEnrollmentChallenge,
+    ) -> Result<Vec<u8>, ClientError> {
+        let account = match for_user {
+            Some(user) => NormalizedUsername::from_raw(user)
+                .map_err(|e| ClientError::InvalidUsername(e.to_string()))?
+                .as_str()
+                .to_owned(),
+            None => self.account.clone().ok_or_else(|| {
+                ClientError::InvalidUsername(
+                    "a reconnected client must name the account (for_user)".into(),
+                )
+            })?,
+        };
+        let nonce = <&[u8; 32]>::try_from(challenge.nonce.as_slice()).map_err(|_| {
+            ClientError::Protocol("enrollment challenge nonce must be 32 bytes".into())
+        })?;
+        Ok(build_auth_key_enrollment_transcript(
+            &self.pinned_hash,
+            &account,
+            public_key,
+            &challenge.challenge_id,
+            nonce,
+            challenge.expires_at_ns,
+        ))
+    }
+
     /// Complete an enrollment started by [`Client::begin_auth_key_enrollment`]
-    /// by submitting the challenge signature.
+    /// by submitting the transcript signature.
     pub async fn add_auth_key(
         &self,
         for_user: Option<&str>,

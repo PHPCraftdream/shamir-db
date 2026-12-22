@@ -3,6 +3,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 use tokio::runtime::Builder;
+use zeroize::Zeroizing;
 
 use shamir_db::engine::tx::ReplicatedEvent;
 use shamir_query_types::read::{OpSlot, QueryRecord};
@@ -14,7 +15,8 @@ use shamir_server::restore;
 use shamir_tx::ChangeOp;
 
 use super::common::{
-    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row, FixtureRow,
+    create_table_req, fast_kdf, launch, login, read_req, roundtrip, row_i64, row_str, write_row,
+    FixtureRow,
 };
 
 #[test]
@@ -112,6 +114,8 @@ fn backup_unclean_server_restore_certifies_before_serving_pull() {
             user: "admin".to_string(),
             actor: "test-operator".to_string(),
         },
+        &fast_kdf(),
+        || Ok(Zeroizing::new(PASSWORD.to_vec())),
     )
     .expect("release restored credential quarantine");
     assert!(

@@ -157,8 +157,8 @@ pub enum Subcmd {
     /// before the restored snapshot takes its place. Finally invalidates
     /// every outstanding resumption ticket in the restored user directory
     /// so no session issued before the restore point can resume, and
-    /// quarantines every restored credential until `release-quarantine`
-    /// is run for each account.
+    /// quarantines every restored credential: restored passwords and keys do
+    /// not work again. `release-quarantine` gives each account a new password.
     Restore {
         /// Snapshot directory to restore from (e.g. `<to>/YYYYMMDD_HHMMSS`
         /// from a prior `backup --to`).
@@ -174,10 +174,13 @@ pub enum Subcmd {
     },
 
     /// Release the post-restore credential quarantine for one account (offline;
-    /// the server for this `data_dir` must be stopped). The release is audited
-    /// in the user directory (`ReleaseQuarantine`, actor = `--actor`).
+    /// the server for this `data_dir` must be stopped). Asks for a NEW
+    /// password (hidden prompt on a terminal, else one line of stdin; never
+    /// argv) and revokes the account's keys, which must be enrolled again. The
+    /// release is audited in the user directory (`ReleaseQuarantine`, actor =
+    /// `--actor`).
     ReleaseQuarantine {
-        /// Account whose restored credentials become usable again.
+        /// Account to release.
         #[arg(long, value_name = "NAME")]
         user: String,
         /// Audit actor recorded with the release.

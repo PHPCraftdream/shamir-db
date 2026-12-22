@@ -571,6 +571,7 @@ impl ServerLauncher {
             )
         })?);
         tracing::info!(pin = %hex::encode(shamir_connect::common::crypto::sha256(&identity.current_pub())), "server Ed25519 identity SHA-256 pin");
+        handler_concrete.bind_server_identity(Arc::clone(&identity));
         let secrets = Arc::new(meta.server_secrets().map_err(|e| {
             LaunchFailure::after_lock(
                 BootError::ServerMeta(e.to_string()),

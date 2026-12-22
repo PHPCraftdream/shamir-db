@@ -4,7 +4,7 @@
 use shamir_connect::common::error::Error;
 use shamir_connect::server::admin::UserDirectory;
 
-use crate::auth_keys::AuthKeyAuditAction;
+use crate::auth_keys::{AuthKeyAuditAction, AuthKeyRevokeError};
 
 use super::support::{audit_len, enroll, new_directory, seed_user};
 
@@ -51,7 +51,7 @@ fn revoke_unknown_key_is_refused() {
 
     assert!(matches!(
         directory.revoke_auth_key("u", "k-deadbeefdeadbeefdeadbeefdeadbeef", "alice", 200),
-        Err(Error::InvalidInput(_))
+        Err(AuthKeyRevokeError::Directory(Error::InvalidInput(_)))
     ));
     let listed = directory.list_auth_keys("u").expect("list");
     assert_eq!(listed.len(), 1);
@@ -60,7 +60,7 @@ fn revoke_unknown_key_is_refused() {
 
     assert!(matches!(
         directory.revoke_auth_key("ghost", &record.kid, "alice", 200),
-        Err(Error::UserNotFound)
+        Err(AuthKeyRevokeError::Directory(Error::UserNotFound))
     ));
 }
 
@@ -79,7 +79,7 @@ fn revoke_refuses_last_usable_recovery_credential() {
 
     assert!(matches!(
         directory.revoke_auth_key("u", &a.kid, "u", 300),
-        Err(Error::InvalidInput(_))
+        Err(AuthKeyRevokeError::LastRecoveryCredential)
     ));
     let listed = directory.list_auth_keys("u").expect("list");
     assert_eq!(listed.len(), 1);
@@ -92,7 +92,7 @@ fn revoke_refuses_last_usable_recovery_credential() {
     assert!(revoked.revoked);
     assert!(matches!(
         directory.revoke_auth_key("u", &b.kid, "u", 600),
-        Err(Error::InvalidInput(_))
+        Err(AuthKeyRevokeError::LastRecoveryCredential)
     ));
     let listed = directory.list_auth_keys("u").expect("list");
     assert_eq!(listed.iter().filter(|k| k.is_active()).count(), 1);
@@ -122,4 +122,28 @@ fn revoke_allows_last_key_when_password_login_usable() {
         .expect("revoke last key with password usable");
     assert!(revoked.revoked);
     assert!(directory.lookup_by_name("u").is_some());
+}
+
+#[test]
+fn storage_error_after_commit_keeps_the_audit_record() {
+    let (_tmp, directory) = new_directory();
+    seed_user(&directory, "u");
+    let a = enroll(&directory, "u", 1, "a", 100);
+    let b = enroll(&directory, "u", 2, "b", 100);
+
+    directory.inject_persist_fault(true);
+    let error = directory
+        .revoke_auth_key("u", &a.kid, "u", 200)
+        .expect_err("the fsync fails");
+    assert!(error.may_have_committed());
+    directory.inject_persist_fault(false);
+    directory
+        .revoke_auth_key("u", &b.kid, "u", 300)
+        .expect("revoke b");
+
+    let audit = directory.list_auth_key_audit_records().expect("audit");
+    assert_eq!(audit.len(), 4, "the record of the failed call survives");
+    assert_eq!(audit[2].kid, Some(a.kid));
+    assert_eq!(audit[3].kid, Some(b.kid));
+    assert!(!AuthKeyRevokeError::LastRecoveryCredential.may_have_committed());
 }

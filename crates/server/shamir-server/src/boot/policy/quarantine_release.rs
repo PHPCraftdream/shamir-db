@@ -1,17 +1,30 @@
 //! Offline operator release of the restore credential quarantine.
 //!
 //! Runs with the server stopped: it takes the data-dir maintenance lock
-//! (refusing when a live server holds it), then delegates the audited
-//! release to [`shamir_server_security::auth_keys::release_restored_quarantine`].
+//! (refusing when a live server holds it), asks for a new password and
+//! delegates the audited release to
+//! [`shamir_server_security::auth_keys::release_restored_quarantine`]. The
+//! password and keys of the snapshot never come back.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use shamir_connect::common::error::Error;
+use shamir_connect::common::kdf_params::KdfParams;
+use shamir_connect::common::password::validate_password;
 use shamir_connect::common::time::UnixNanos;
+use shamir_connect::server::user_record::UserRecord;
+use shamir_sync::meta_port::MetaError;
+use zeroize::Zeroizing;
+
+use crate::bootstrap::{password_verifier, BOOTSTRAP_TOKEN_FILE};
+use crate::config::KdfConfig;
+use crate::server_meta::ServerMetaStore;
 
 /// Arguments for one offline quarantine release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuarantineReleaseArgs {
-    /// Account whose restored credentials become usable again.
+    /// Account to release; it gets a new password.
     pub user: String,
     /// Audit actor recorded with the release.
     pub actor: String,
@@ -23,7 +36,7 @@ pub struct QuarantineReleaseReport {
     /// Account the release ran against.
     pub user: String,
     /// `true` when the quarantine was cleared; `false` when it was
-    /// already released (idempotent no-op).
+    /// already released (idempotent no-op, no password asked).
     pub released: bool,
 }
 
@@ -42,6 +55,15 @@ pub enum ReleaseError {
     /// `--user` or `--actor` was empty.
     #[error("empty user or actor")]
     EmptyArgument,
+    /// No acceptable new password; nothing was released.
+    #[error("new password {0}; the account stays quarantined")]
+    NewPassword(&'static str),
+    /// Deriving the new password verifier failed.
+    #[error("new password derivation: {0}")]
+    Derive(Error),
+    /// The restored bootstrap-token record could not be cleared.
+    #[error("bootstrap token record: {0}")]
+    BootstrapToken(#[from] MetaError),
     /// The audited directory release failed.
     #[error("credential release: {0}")]
     Release(#[from] shamir_server_security::auth_keys::QuarantineReleaseError),
@@ -49,9 +71,12 @@ pub enum ReleaseError {
 
 /// Release the post-restore credential quarantine of `args.user` in the
 /// stopped server's data directory, audited with `args.actor`.
+/// `read_password` is asked only for a quarantined account.
 pub fn run(
     data_dir: &Path,
     args: &QuarantineReleaseArgs,
+    kdf: &KdfConfig,
+    read_password: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, ReleaseError>,
 ) -> Result<QuarantineReleaseReport, ReleaseError> {
     if args.user.is_empty() || args.actor.is_empty() {
         return Err(ReleaseError::EmptyArgument);
@@ -62,14 +87,60 @@ pub fn run(
         ReleaseError::Locked(data_dir.to_path_buf())
     })?;
     let now_ns = UnixNanos::try_now().map_err(|_| ReleaseError::Clock)?;
+    let kdf = KdfParams {
+        memory_kb: kdf.memory_kb,
+        time: kdf.time,
+        parallelism: kdf.parallelism,
+        argon2_version: kdf.argon2_version,
+    };
     let released = shamir_server_security::auth_keys::release_restored_quarantine(
         &data_dir.join("users"),
         &args.user,
         &args.actor,
         now_ns.0,
+        || -> Result<UserRecord, ReleaseError> {
+            let password = read_password()?;
+            validate_password(&password).map_err(|e| match e {
+                Error::InvalidPassword(reason) => ReleaseError::NewPassword(reason),
+                _ => ReleaseError::NewPassword("refused"),
+            })?;
+            let verifier = password_verifier(&password, &kdf).map_err(ReleaseError::Derive)?;
+            // Before the release: a crash in between leaves the account
+            // quarantined, never with a password the next boot replaces.
+            forget_bootstrap_token(data_dir, &args.user, now_ns.0)?;
+            Ok(verifier)
+        },
     )?;
     Ok(QuarantineReleaseReport {
         user: args.user.clone(),
         released,
     })
+}
+
+/// A snapshot taken before the first token login brings the unused token
+/// record back; once it is expired the next boot's sweep would replace the
+/// password of `user` with a random one.
+fn forget_bootstrap_token(data_dir: &Path, user: &str, now_ns: u64) -> Result<(), ReleaseError> {
+    let meta_dir = data_dir.join("server_meta");
+    if !meta_dir.exists() {
+        return Ok(());
+    }
+    let meta = ServerMetaStore::open_or_init(meta_dir)?;
+    let token = meta.read_bootstrap_token_state(now_ns)?;
+    if !token.active || token.username.as_deref() != Some(user) {
+        return Ok(());
+    }
+    meta.consume_bootstrap_token()?;
+    // Only the default file inside this data dir: a path elsewhere may belong
+    // to another instance.
+    let file = data_dir.join(BOOTSTRAP_TOKEN_FILE);
+    if let Err(e) = std::fs::remove_file(&file) {
+        if e.kind() != ErrorKind::NotFound {
+            tracing::warn!(
+                ?e,
+                "release: failed to delete the dead bootstrap token file"
+            );
+        }
+    }
+    Ok(())
 }

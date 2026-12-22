@@ -1,19 +1,25 @@
 //! Post-restore credential quarantine e2e: after `restore::restore` login
 //! is refused until the offline `quarantine_release::run` releases the
-//! account; the release is audited and the data written before the backup
-//! survives.
+//! account with a new password; the snapshot's password stays dead, an
+//! interrupted release changes nothing, a restored bootstrap-token record
+//! cannot replace the new password, the release is audited and the data
+//! written before the backup survives.
 
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use zeroize::Zeroizing;
 
 use shamir_connect::server::admin::UserDirectory;
 use shamir_server::backup;
+use shamir_server::quarantine_release::{self, QuarantineReleaseArgs, ReleaseError};
 use shamir_server::restore;
+use shamir_server::server_meta::ServerMetaStore;
 use shamir_server::user_directory::FjallUserDirectory;
 use shamir_server_security::auth_keys::AuthKeyAuditAction;
 
 use super::common::{
-    create_table_req, launch, login, read_req, roundtrip, row_i64, row_str, write_row, FixtureRow,
+    create_table_req, fast_kdf, launch, login, read_req, roundtrip, row_i64, row_str, write_row,
+    FixtureRow,
 };
 
 /// Runs `login` in a detached task and asserts no session is granted:
@@ -38,6 +44,7 @@ async fn assert_login_refused(addr: std::net::SocketAddr, password: &[u8]) {
 async fn restore_quarantine_refuses_login_until_offline_release() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let password: &[u8] = b"quarantine release e2e password";
+    let new_password: &[u8] = b"password chosen at the release";
 
     // ---- Boot #1: create + write one row ----
     let data_temp = tempfile::TempDir::new().unwrap();
@@ -117,21 +124,46 @@ async fn restore_quarantine_refuses_login_until_offline_release() {
     }
 
     // ---- Offline release ----
-    let release = shamir_server::quarantine_release::run(
-        &data_dir,
-        &shamir_server::quarantine_release::QuarantineReleaseArgs {
-            user: "admin".to_string(),
-            actor: "test-operator".to_string(),
-        },
-    )
+    let args = QuarantineReleaseArgs {
+        user: "admin".to_string(),
+        actor: "test-operator".to_string(),
+    };
+    let interrupted = quarantine_release::run(&data_dir, &args, &fast_kdf(), || {
+        Err(ReleaseError::NewPassword("could not be read"))
+    });
+    assert!(matches!(interrupted, Err(ReleaseError::NewPassword(_))));
+    let directory = FjallUserDirectory::open(data_dir.join("users")).expect("open users dir");
+    assert!(
+        directory
+            .auth_credential_metadata("admin")
+            .expect("metadata")
+            .expect("admin credential metadata")
+            .credentials_quarantined,
+        "an interrupted release must leave the account quarantined"
+    );
+    drop(directory);
+
+    // A snapshot taken before the first token login restores an unused,
+    // long-expired bootstrap-token record; the next boot's sweep would
+    // randomize the password.
+    {
+        let meta = ServerMetaStore::open_or_init(data_dir.join("server_meta")).expect("meta");
+        meta.set_bootstrap_token("admin", [0; 32], 1, data_dir.join("bootstrap_token.txt"))
+            .expect("plant bootstrap record");
+    }
+
+    let release = quarantine_release::run(&data_dir, &args, &fast_kdf(), || {
+        Ok(Zeroizing::new(new_password.to_vec()))
+    })
     .expect("offline release succeeds");
     assert!(release.released, "the quarantined account must be released");
 
-    // ---- Boot #3: login succeeds and the pre-backup row survived ----
+    // ---- Boot #3: only the new password logs in; the row survived ----
     {
         let handle = launch(data_dir.clone(), 0, password).await;
         let addr = handle.first_tls_exporter_addr().unwrap();
-        let (mut r, mut w, sid, dicts) = login(addr, password).await;
+        assert_login_refused(addr, password).await;
+        let (mut r, mut w, sid, dicts) = login(addr, new_password).await;
 
         let response = roundtrip(&read_req("qr_items"), sid, 1, &mut w, &mut r).await;
         let shamir_server::db_handler::DbResponse::Batch { response } = response else {

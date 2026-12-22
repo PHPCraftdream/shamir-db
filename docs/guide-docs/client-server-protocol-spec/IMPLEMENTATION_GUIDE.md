@@ -507,8 +507,10 @@ Trade-off: атакующий получает clean slate (50 attempts зано
 ### 5.7. Backup restore
 
 Сессии живут только в памяти, поэтому восстановление завершает их все и
-отдельного отзыва не требует. Учётные данные из backup попадают в карантин: до
-явного снятия (`docs/guide-docs/guide/07-operations.md`) вход по ним закрыт.
+отдельного отзыва не требует. Учётные данные из backup попадают в карантин и
+**не становятся рабочими снова**: снятие карантина задаёт новый пароль, а ключи
+отзываются и регистрируются заново
+(`docs/guide-docs/guide/07-operations.md`).
 
 Аналогично — при disk corruption suspected, replication failover, OS reinstall с restored data dir.
 

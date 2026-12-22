@@ -7,11 +7,16 @@ use shamir_connect::common::crypto::StoredKey;
 use shamir_connect::common::error::Error;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::server::admin::UserDirectory;
+use shamir_connect::server::user_record::UserRecord;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
+use zeroize::Zeroizing;
 
 use crate::auth_keys::AuthCredentialMetadata;
 use crate::auth_keys::AuthKeyAuditAction;
-use crate::user_directory::record::{PersistedKdfParams, PersistedUser};
+use crate::auth_keys::AuthKeyRevokeError;
+use crate::user_directory::record::{
+    strict_decode_user, PersistedKdfParams, PersistedUser, USERS_KEYSPACE,
+};
 use crate::user_directory::FjallUserDirectory;
 
 use super::support::{audit_len, enroll, keypair, new_directory, seed_user, user_record};
@@ -31,6 +36,16 @@ struct LegacyUser {
     kdf_params: PersistedKdfParams,
     roles: Vec<String>,
     tickets_invalid_before_ns: u64,
+}
+
+fn new_verifier() -> UserRecord {
+    UserRecord {
+        salt: [1; 16],
+        stored_key: StoredKey([2; 32]),
+        server_key: Zeroizing::new([3; 32]),
+        kdf_params: KdfParams::DEFAULT,
+        tickets_invalid_before_ns: 0,
+    }
 }
 
 fn legacy_metadata() -> AuthCredentialMetadata {
@@ -255,13 +270,13 @@ fn restore_quarantine_blocks_until_audited_release() {
         .clone();
     assert!(matches!(
         directory.revoke_auth_key("alice", &alice_kid, "alice", 450),
-        Err(Error::InvalidInput(_))
+        Err(AuthKeyRevokeError::Directory(Error::InvalidInput(_)))
     ));
     assert_eq!(audit_len(&directory), 4);
 
     assert!(
         directory
-            .release_credential_quarantine("alice", "operator", 500)
+            .release_credential_quarantine("alice", &new_verifier(), "operator", 500)
             .expect("release alice"),
         "release must change"
     );
@@ -283,7 +298,7 @@ fn restore_quarantine_blocks_until_audited_release() {
 
     assert!(
         !directory
-            .release_credential_quarantine("alice", "operator", 550)
+            .release_credential_quarantine("alice", &new_verifier(), "operator", 550)
             .expect("idempotent release"),
         "retry release must be a no-op"
     );
@@ -407,4 +422,162 @@ fn epoch_user_id(directory: &FjallUserDirectory, username: &str) -> [u8; 16] {
     directory
         .user_id(username)
         .expect("user_id for seeded user")
+}
+
+/// The one key of `name` is listed active and carries the account's epoch,
+/// i.e. it can still log in.
+fn assert_key_usable(directory: &FjallUserDirectory, name: &str, after: &str) {
+    let epoch = directory
+        .auth_credential_metadata(name)
+        .expect("metadata")
+        .expect("present")
+        .credential_epoch;
+    let keys = directory.list_auth_keys(name).expect("list");
+    assert!(keys[0].is_active(), "key revoked by {after}");
+    assert_eq!(keys[0].credential_version, epoch, "key dead after {after}");
+}
+
+#[test]
+fn keys_survive_ordinary_account_changes() {
+    let (_tmp, directory) = new_directory();
+    seed_user(&directory, "u");
+    enroll(&directory, "u", 1, "key", 1);
+
+    directory
+        .update_credentials(
+            "u",
+            [7; 16],
+            StoredKey([8; 32]),
+            [9; 32],
+            KdfParams::DEFAULT,
+            10,
+        )
+        .expect("password change");
+    assert_key_usable(&directory, "u", "a password change");
+    directory
+        .update_roles("u", vec!["reader".to_string()], 20)
+        .expect("update_roles");
+    assert_key_usable(&directory, "u", "update_roles");
+    directory.grant_role("u", "writer", 30).expect("grant_role");
+    assert_key_usable(&directory, "u", "grant_role");
+    directory
+        .revoke_role("u", "writer", 40)
+        .expect("revoke_role");
+    assert_key_usable(&directory, "u", "revoke_role");
+    directory
+        .set_superuser("u", true, 50)
+        .expect("set_superuser");
+    assert_key_usable(&directory, "u", "set_superuser");
+    directory
+        .set_replicator("u", true, 60)
+        .expect("set_replicator");
+    assert_key_usable(&directory, "u", "set_replicator");
+    directory
+        .set_password_login_disabled("u", true, "u", 70)
+        .expect("disable password login");
+    assert_key_usable(&directory, "u", "disabling password login");
+    directory
+        .set_password_login_disabled("u", false, "u", 80)
+        .expect("enable password login");
+    assert_key_usable(&directory, "u", "enabling password login");
+}
+
+#[test]
+fn replacing_the_verifier_moves_neither_epoch_nor_floor() {
+    let (_tmp, directory) = new_directory();
+    let user_id = seed_user(&directory, "u");
+    enroll(&directory, "u", 1, "key", 1);
+
+    directory
+        .replace_verifier("u", &new_verifier())
+        .expect("replace verifier");
+
+    let state = directory.state_by_user_id(&user_id).expect("state");
+    assert_eq!(state.credential_epoch, 0);
+    assert_eq!(state.tickets_invalid_before_ns, 0);
+    assert_eq!(directory.floor_if_present(&user_id), Some(0));
+    let record = directory.lookup_by_name("u").expect("record");
+    assert_eq!(record.salt, [1; 16]);
+    assert_eq!(record.stored_key.0, [2; 32]);
+    assert_key_usable(&directory, "u", "a verifier replacement");
+}
+
+#[test]
+fn quarantine_revokes_keys_and_release_keeps_them_revoked() {
+    let (_tmp, directory) = new_directory();
+    seed_user(&directory, "u");
+    for seed in 1..=8 {
+        enroll(&directory, "u", seed, "key", 1);
+    }
+    directory
+        .quarantine_all_credentials("restore", 10)
+        .expect("quarantine");
+    let keys = directory.list_auth_keys("u").expect("list");
+    assert!(keys.iter().all(|k| k.revoked_at_ns == Some(10)));
+
+    directory
+        .release_credential_quarantine("u", &new_verifier(), "operator", 20)
+        .expect("release");
+    let keys = directory.list_auth_keys("u").expect("list");
+    assert_eq!(keys.len(), 8);
+    assert!(keys.iter().all(|k| !k.is_active()));
+    // Revoked keys do not count against the cap of eight.
+    enroll(&directory, "u", 9, "again", 30);
+}
+
+#[test]
+fn release_revokes_keys_an_earlier_quarantine_left_active() {
+    let (tmp, directory) = new_directory();
+    seed_user(&directory, "u");
+    enroll(&directory, "u", 1, "key", 1);
+    drop(directory);
+
+    // A quarantine written without revoking the keys.
+    {
+        let db = fjall::Database::builder(tmp.path())
+            .open()
+            .expect("open raw db");
+        let users = db
+            .keyspace(USERS_KEYSPACE, fjall::KeyspaceCreateOptions::default)
+            .expect("users keyspace");
+        let blob = users.get(b"u".as_slice()).expect("get").expect("present");
+        let mut user = strict_decode_user(blob.as_ref()).expect("decode");
+        user.credentials_quarantined = true;
+        user.credential_epoch += 1;
+        let bytes = rmp_serde::to_vec_named(&user).expect("encode");
+        users
+            .insert(b"u".as_slice(), bytes.as_slice())
+            .expect("insert");
+        db.persist(fjall::PersistMode::SyncAll).expect("persist");
+    }
+
+    let directory = FjallUserDirectory::open(tmp.path()).expect("reopen");
+    directory
+        .release_credential_quarantine("u", &new_verifier(), "operator", 20)
+        .expect("release");
+    let keys = directory.list_auth_keys("u").expect("list");
+    assert_eq!(keys[0].revoked_at_ns, Some(20));
+}
+
+#[test]
+fn release_gives_a_key_only_account_a_password() {
+    let (_tmp, directory) = new_directory();
+    seed_user(&directory, "u");
+    enroll(&directory, "u", 1, "key", 1);
+    directory
+        .set_password_login_disabled("u", true, "u", 5)
+        .expect("disable password login");
+    directory
+        .quarantine_all_credentials("restore", 10)
+        .expect("quarantine");
+
+    assert!(directory
+        .release_credential_quarantine("u", &new_verifier(), "operator", 20)
+        .expect("release"));
+
+    assert!(directory.password_login_enabled("u").expect("enabled"));
+    let record = directory.lookup_by_name("u").expect("password login works");
+    assert_eq!(record.salt, [1; 16]);
+    assert_eq!(record.stored_key.0, [2; 32]);
+    assert_eq!(record.server_key.as_slice(), &[3; 32]);
 }

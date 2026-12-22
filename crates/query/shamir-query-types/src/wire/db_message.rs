@@ -389,7 +389,7 @@ pub enum DbRequest {
         challenge_id: String,
         /// The raw public-key bytes (msgpack `bin` on the wire).
         #[serde(with = "serde_bytes")] public_key: Vec<u8>,
-        /// The signature over the enrollment challenge (msgpack `bin`).
+        /// The new key's signature over the enrollment transcript (`bin`).
         #[serde(with = "serde_bytes")] signature: Vec<u8> },
     /// Revoke an auth key; replies [`DbResponse::AuthKeyRevoked`].
     #[wire_codec(id = 31)] RevokeAuthKey {
@@ -817,7 +817,7 @@ pub enum DbResponse {
     AuthKeyEnrollmentChallenge {
         /// Identifier of the pending enrollment challenge.
         challenge_id: String,
-        /// The challenge bytes to sign.
+        /// 32 bytes covered by the enrollment transcript, never signed alone.
         nonce: Vec<u8>,
         /// When the challenge expires, ns since the Unix epoch.
         expires_at_ns: u64,

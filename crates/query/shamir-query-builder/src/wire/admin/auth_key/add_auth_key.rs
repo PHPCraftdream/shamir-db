@@ -11,7 +11,7 @@ pub struct AddAuthKey {
     challenge_id: String,
     /// The raw public-key bytes.
     public_key: Vec<u8>,
-    /// The signature over the enrollment challenge.
+    /// The new key's signature over the enrollment transcript.
     signature: Vec<u8>,
 }
 

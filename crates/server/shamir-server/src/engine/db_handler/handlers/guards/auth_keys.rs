@@ -1,11 +1,15 @@
 //! The four key-administration wire operations: list, begin enrollment,
-//! complete enrollment, revoke. Plain synchronous functions — they only do
-//! fjall/atomic work.
+//! complete enrollment, revoke. List and begin only read; the two that write
+//! hold the directory lock across a disk flush, so their commit runs on a
+//! blocking thread.
 //!
 //! Logging rule: never log public keys, signatures, nonces or challenge
 //! ids; `db_error_response` already logs the refusal label.
 
-use shamir_connect::common::crypto::ed25519_verify_strict;
+use std::sync::Arc;
+
+use shamir_connect::common::credential::{build_auth_key_enrollment_transcript, UserPublicKey};
+use shamir_connect::common::crypto::{ed25519_verify_strict, sha256};
 use shamir_connect::common::error::Error;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::{BindingMode, TransportKind};
@@ -13,24 +17,26 @@ use shamir_connect::common::username::NormalizedUsername;
 use shamir_connect::server::admin::UserDirectory;
 use shamir_connect::server::family::store::SessionFamilyStore;
 use shamir_connect::server::session::{Session, SessionStore};
+use shamir_db::engine::table::writer_drain_barrier::WriterDrainGuard;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 use shamir_query_types::wire::DbResponse;
 use shamir_server_security::auth_keys::{
-    auth_key_fingerprint, authorize_key_admin, KeyAdminAction, KeyAdminCaller, KeyAdminChannel,
-    KeyAdminDenial, ED25519_PUBLIC_KEY_BYTES, MAX_ACTIVE_AUTH_KEYS_PER_USER,
-    MAX_AUTH_KEY_LABEL_BYTES,
+    auth_key_fingerprint, authorize_key_admin, AuthKeyEnrollError, AuthKeyEnrollment,
+    AuthKeyRevokeError, KeyAdminAction, KeyAdminCaller, KeyAdminChannel, KeyAdminDenial,
+    ED25519_PUBLIC_KEY_BYTES, MAX_ACTIVE_AUTH_KEYS_PER_USER, MAX_AUTH_KEY_LABEL_BYTES,
 };
 
 use super::super::admin::AdminGlue;
 use super::auth_key_challenges::{AuthKeyEnrollmentChallenges, ChallengeError, IssueEnrollment};
+use super::key_admin_dispatch::end_sessions_of;
 
 /// Per-operation context assembled by the dispatch bridge.
 pub(crate) struct KeyAdminContext<'a> {
     pub admin: Option<&'a AdminGlue>,
     pub session: &'a Session,
     pub challenges: &'a AuthKeyEnrollmentChallenges,
-    pub family_store: Option<&'a SessionFamilyStore>,
-    pub session_store: Option<&'a SessionStore>,
+    pub family_store: Option<&'a Arc<SessionFamilyStore>>,
+    pub session_store: Option<&'a Arc<SessionStore>>,
 }
 
 /// How recent the session's primary login must be for key administration.
@@ -87,9 +93,23 @@ fn denial_response(denial: KeyAdminDenial) -> DbResponse {
     }
 }
 
-/// Bounded, secret-free audit actor string.
+/// Bytes of the username kept in the audit actor (the directory bounds the
+/// whole actor to 128).
+const ACTOR_NAME_BYTES: usize = 64;
+
+/// Bounded, secret-free audit actor: the user (name and immutable id) and the
+/// session prefix.
 fn actor_string(session: &Session) -> String {
-    format!("session-{}", hex::encode(&session.session_id[..8]))
+    let mut end = session.username.len().min(ACTOR_NAME_BYTES);
+    while !session.username.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{} user-{} session-{}",
+        &session.username[..end],
+        hex::encode(session.user_id),
+        hex::encode(&session.session_id[..8])
+    )
 }
 
 /// Shared gates: clock, admin glue, target resolution, policy. Ordered so
@@ -253,6 +273,7 @@ pub(crate) fn begin_enrollment(
             fingerprint,
             label,
             approving_session: ctx.session.session_id,
+            approving_user_id: ctx.session.user_id,
             credential_epoch: state.credential_epoch,
         },
         now_ns,
@@ -263,10 +284,12 @@ pub(crate) fn begin_enrollment(
             nonce: challenge.nonce.to_vec(),
             expires_at_ns: challenge.expires_at_ns,
         },
-        Err(ChallengeError::Capacity) => crate::db_handler::db_error_response(
-            "validation",
-            "too many pending enrollment challenges",
-        ),
+        Err(ChallengeError::Capacity | ChallengeError::UserCapacity) => {
+            crate::db_handler::db_error_response(
+                "validation",
+                "too many pending enrollment challenges",
+            )
+        }
         Err(_) => {
             crate::db_handler::db_error_response("internal_error", "challenge issuance failed")
         }
@@ -274,10 +297,12 @@ pub(crate) fn begin_enrollment(
 }
 
 /// Complete a key enrollment: consume the challenge, verify the binding and
-/// the signature over the nonce, then commit through the directory with a
-/// commit-time epoch recheck.
-pub(crate) fn add_auth_key(
+/// the signature over the enrollment transcript, then commit through the
+/// directory at the credential epoch the challenge was issued for.
+/// `maintenance` is held until the commit is on disk.
+pub(crate) async fn add_auth_key(
     ctx: KeyAdminContext<'_>,
+    maintenance: Option<WriterDrainGuard>,
     for_user: Option<String>,
     challenge_id: String,
     public_key: Vec<u8>,
@@ -294,7 +319,7 @@ pub(crate) fn add_auth_key(
         Err(response) => return *response,
     };
     let admin = prepared.admin;
-    let target = &prepared.target;
+    let target = prepared.target;
 
     // 1. Single-use consumption (before any other check).
     let record = match ctx.challenges.consume(&challenge_id, now_ns) {
@@ -341,87 +366,95 @@ pub(crate) fn add_auth_key(
         );
     }
 
-    // 4. Signature over the nonce — BEFORE any directory mutation.
+    // 4. Signature over the transcript — BEFORE any directory mutation.
     let Ok(pk) = <[u8; 32]>::try_from(public_key.as_slice()) else {
         return crate::db_handler::db_error_response("validation", "invalid public key length");
     };
     let Ok(sig) = <[u8; 64]>::try_from(signature.as_slice()) else {
         return crate::db_handler::db_error_response("validation", "invalid signature length");
     };
-    if !ed25519_verify_strict(&pk, &record.nonce, &sig) {
+    let Some(identity) = ctx.challenges.server_identity() else {
+        return crate::db_handler::db_error_response(
+            "internal_error",
+            "server identity unavailable",
+        );
+    };
+    // During a rotation overlap a session may still hold the previous key.
+    let signed = [Some(identity.current_pub()), identity.previous_pub()]
+        .into_iter()
+        .flatten()
+        .any(|server_key| {
+            let transcript = build_auth_key_enrollment_transcript(
+                &sha256(&server_key),
+                &record.target_username,
+                &UserPublicKey::from_bytes(pk),
+                &challenge_id,
+                &record.nonce,
+                record.expires_at_ns,
+            );
+            ed25519_verify_strict(&pk, &transcript, &sig)
+        });
+    if !signed {
         return crate::db_handler::db_error_response(
             "auth_failed",
             "enrollment signature rejected",
         );
     }
 
-    // 5. Commit-time recheck: account state and credential epoch must be
-    //    unchanged since the challenge was issued.
-    let state_ok = admin
-        .user_dir
-        .state_by_user_id(&target.user_id)
-        .is_some_and(|state| {
-            !state.disabled
-                && !state.credentials_quarantined
-                && state.credential_epoch == record.credential_epoch
-        });
-    if !state_ok {
-        return crate::db_handler::db_error_response(
-            "conflicting_binding",
-            "account credentials changed during enrollment",
-        );
-    }
-
-    // Bounded, secret-free actor (no key/signature/nonce bytes).
+    // 5. Commit. The directory rechecks the account and the epoch under its
+    //    write lock. Bounded, secret-free actor (no key/signature bytes).
     let actor = actor_string(ctx.session);
-    let outcome = match admin.user_dir.enroll_auth_key(
-        &target.username,
-        record.algorithm,
-        &public_key,
-        &record.label,
-        &actor,
-        now_ns,
-    ) {
-        Ok(outcome) => outcome,
-        Err(e) => {
-            return match &e {
-                Error::UserNotFound => {
-                    crate::db_handler::db_error_response("not_found", "unknown user")
-                }
-                Error::InvalidInput(_) | Error::InvalidUsername(_) => {
-                    crate::db_handler::db_error_response(
-                        "validation",
-                        "enrollment refused by directory policy",
-                    )
-                }
-                _ => {
-                    crate::db_handler::db_error_response("internal_error", "key enrollment failed")
-                }
+    let user_dir = Arc::clone(&admin.user_dir);
+    let committed = tokio::task::spawn_blocking(move || {
+        let _maintenance = maintenance;
+        let request = AuthKeyEnrollment {
+            username: &target.username,
+            algorithm: record.algorithm,
+            public_key: &public_key,
+            label: &record.label,
+            actor: &actor,
+        };
+        user_dir.enroll_auth_key_at_epoch(request, record.credential_epoch, now_ns)
+    })
+    .await;
+    let error = match committed {
+        Ok(Ok(outcome)) => {
+            return DbResponse::AuthKeyAdded {
+                key: outcome.key.to_view(),
             };
         }
+        Ok(Err(e)) => e,
+        Err(_) => {
+            return crate::db_handler::db_error_response("internal_error", "key enrollment failed");
+        }
     };
-
-    // 6. Post-commit race check: the stored key must carry the epoch the
-    //    challenge was bound to; otherwise the epoch moved underneath us.
-    if outcome.key.credential_version != record.credential_epoch {
-        let _ = admin
-            .user_dir
-            .revoke_auth_key(&target.username, &outcome.key.kid, &actor, now_ns);
-        return crate::db_handler::db_error_response(
+    match error {
+        AuthKeyEnrollError::CredentialsChanged => crate::db_handler::db_error_response(
             "conflicting_binding",
             "account credentials changed during enrollment",
-        );
-    }
-    DbResponse::AuthKeyAdded {
-        key: outcome.key.to_view(),
+        ),
+        AuthKeyEnrollError::Directory(Error::UserNotFound) => {
+            crate::db_handler::db_error_response("not_found", "unknown user")
+        }
+        AuthKeyEnrollError::Directory(Error::InvalidInput(_) | Error::InvalidUsername(_)) => {
+            crate::db_handler::db_error_response(
+                "validation",
+                "enrollment refused by directory policy",
+            )
+        }
+        AuthKeyEnrollError::Directory(_) => {
+            crate::db_handler::db_error_response("internal_error", "key enrollment failed")
+        }
     }
 }
 
-/// Revoke one authentication key. On success the user's live sessions are
-/// ended: the family store offers only per-user revocation, so this is the
-/// stricter all-family kill for the account.
-pub(crate) fn revoke_auth_key(
+/// Revoke one authentication key. The user's live sessions end whenever the
+/// revocation is or may be committed: the family store offers only per-user
+/// revocation, so this is the stricter all-family kill for the account. Both
+/// happen on the blocking thread, so a dropped request cannot split them.
+pub(crate) async fn revoke_auth_key(
     ctx: KeyAdminContext<'_>,
+    maintenance: Option<WriterDrainGuard>,
     for_user: Option<String>,
     kid: String,
 ) -> DbResponse {
@@ -436,7 +469,7 @@ pub(crate) fn revoke_auth_key(
         Err(response) => return *response,
     };
     let admin = prepared.admin;
-    let target = &prepared.target;
+    let target = prepared.target;
 
     // Existence pre-check (a malformed kid reads as absent).
     match admin.user_dir.lookup_auth_key(&target.user_id, &kid) {
@@ -448,43 +481,46 @@ pub(crate) fn revoke_auth_key(
     }
 
     let actor = actor_string(ctx.session);
-    match admin
-        .user_dir
-        .revoke_auth_key(&target.username, &kid, &actor, now_ns)
-    {
-        Ok(_) => {}
-        Err(e) => {
-            let last_recovery = e.to_string().contains("last usable recovery credential");
-            return match &e {
-                _ if last_recovery => crate::db_handler::db_error_response(
-                    "validation",
-                    "cannot revoke the last usable recovery credential",
-                ),
-                Error::UserNotFound => {
-                    crate::db_handler::db_error_response("not_found", "unknown user")
-                }
-                Error::InvalidInput(_) | Error::InvalidUsername(_) => {
-                    crate::db_handler::db_error_response(
-                        "validation",
-                        "revocation refused by directory policy",
-                    )
-                }
-                _ => {
-                    crate::db_handler::db_error_response("internal_error", "key revocation failed")
-                }
-            };
+    let user_dir = Arc::clone(&admin.user_dir);
+    let family_store = ctx.family_store.cloned();
+    let session_store = ctx.session_store.cloned();
+    let revoked_kid = kid.clone();
+    let committed = tokio::task::spawn_blocking(move || {
+        let _maintenance = maintenance;
+        let result = user_dir.revoke_auth_key(&target.username, &revoked_kid, &actor, now_ns);
+        if result
+            .as_ref()
+            .map_or_else(AuthKeyRevokeError::may_have_committed, |_| true)
+        {
+            end_sessions_of(
+                family_store.as_deref(),
+                session_store.as_deref(),
+                &target.user_id,
+            );
+        }
+        result
+    })
+    .await;
+
+    match committed {
+        Ok(Ok(_)) => DbResponse::AuthKeyRevoked { kid },
+        Ok(Err(AuthKeyRevokeError::LastRecoveryCredential)) => {
+            crate::db_handler::db_error_response(
+                "validation",
+                "cannot revoke the last usable recovery credential",
+            )
+        }
+        Ok(Err(AuthKeyRevokeError::Directory(Error::UserNotFound))) => {
+            crate::db_handler::db_error_response("not_found", "unknown user")
+        }
+        Ok(Err(AuthKeyRevokeError::Directory(
+            Error::InvalidInput(_) | Error::InvalidUsername(_),
+        ))) => crate::db_handler::db_error_response(
+            "validation",
+            "revocation refused by directory policy",
+        ),
+        Ok(Err(AuthKeyRevokeError::Directory(_))) | Err(_) => {
+            crate::db_handler::db_error_response("internal_error", "key revocation failed")
         }
     }
-
-    // Kill every live family and session of the target user.
-    if let Some(family_store) = ctx.family_store {
-        family_store.revoke_by_user(&target.user_id);
-    }
-    if let Some(session_store) = ctx.session_store {
-        for sid in session_store.snapshot_by_user(&target.user_id) {
-            let _ = session_store.remove(&sid);
-        }
-    }
-
-    DbResponse::AuthKeyRevoked { kid }
 }

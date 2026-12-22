@@ -17,7 +17,7 @@ pub struct BeginAuthKeyEnrollment {
 }
 
 /// Begin enrolling a new authentication key; the server replies with a
-/// challenge to be signed by the supplied public key.
+/// challenge that the new key signs inside the enrollment transcript.
 pub fn begin_auth_key_enrollment(
     algorithm: AuthKeyAlgorithm,
     public_key: impl Into<Vec<u8>>,

@@ -89,6 +89,9 @@ pub struct Client {
     pub(in crate::client) kdf_upgrade_required: bool,
     pub(in crate::client) server_identity_version: u64,
     pub(in crate::client) origin: Option<String>,
+    /// Canonical account name of the primary login; `None` on a reconnected
+    /// client. Signed into key enrollments.
+    pub(in crate::client) account: Option<String>,
     /// Test-only lifecycle hooks (P0 C1). The type is zero-sized in
     /// production; the fields (and this field's readers) are test-only.
     #[cfg(test)]
@@ -151,9 +154,16 @@ impl Client {
             kdf_upgrade_required: meta.kdf_upgrade_required,
             server_identity_version: meta.server_identity_version,
             origin: meta.origin,
+            account: None,
             #[cfg(test)]
             hooks,
         }
+    }
+
+    /// Record the account a primary login authenticated.
+    pub(in crate::client) fn with_account(mut self, account: String) -> Self {
+        self.account = Some(account);
+        self
     }
 
     /// The cached dictionary snapshot for `repo` in `database` (FK1-D §4):
@@ -308,6 +318,11 @@ impl Client {
             meta,
             LifecycleHooks::default(),
         )
+    }
+
+    /// Test-only: stand in for the account a primary login records.
+    pub(crate) fn set_account_for_test(&mut self, account: &str) {
+        self.account = Some(account.to_owned());
     }
 
     /// Test accessor: take the reader task's join handle so tests can await

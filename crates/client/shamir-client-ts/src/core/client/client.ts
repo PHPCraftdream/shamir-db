@@ -83,6 +83,7 @@ import {
   type ReplicatorSet,
 } from './client-internals.js';
 import { assertAuthKeyChannelAllowed } from '../builders/admin/auth-key/channel.js';
+import { buildAuthKeyEnrollmentTranscript } from '../builders/admin/auth-key/wire.js';
 import {
   sendAddAuthKey,
   sendBeginAuthKeyEnrollment,
@@ -831,7 +832,7 @@ export class ShamirClient {
     return sendListAuthKeys((req) => this.sendDbRequest(req), options);
   }
 
-  /** Begin auth-key enrollment: server issues a challenge to be signed. */
+  /** Begin auth-key enrollment: the server issues a challenge. */
   async beginAuthKeyEnrollment(
     publicKey: Uint8Array,
     label: string,
@@ -841,7 +842,17 @@ export class ShamirClient {
     return sendBeginAuthKeyEnrollment((req) => this.sendDbRequest(req), publicKey, label, options);
   }
 
-  /** Complete auth-key enrollment with the challenge signature. */
+  /** What the new key signs for `addAuthKey`: this session's server and account (or `forUser`). */
+  authKeyEnrollmentTranscript(
+    publicKey: Uint8Array,
+    challenge: AuthKeyEnrollmentChallenge,
+    options?: AuthKeyListOptions,
+  ): Uint8Array {
+    const account = options?.forUser ?? this._normalizedUser;
+    return buildAuthKeyEnrollmentTranscript(this.platform, this._serverPubKey, account, publicKey, challenge);
+  }
+
+  /** Complete auth-key enrollment with the transcript signature. */
   async addAuthKey(
     challengeId: string,
     publicKey: Uint8Array,
