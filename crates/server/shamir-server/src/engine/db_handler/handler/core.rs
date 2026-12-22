@@ -67,10 +67,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::mutation_tracker::MutationTasks;
+use shamir_connect::common::handle::SessionIdentity;
 use shamir_connect::server::audit_chain::AuditChainWriter;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_connect::server::session::{Session, SessionStore};
+use shamir_connect::server::Sid;
 
 use shamir_db::access::Actor;
 use shamir_db::engine::db_instance::logical_export::MaintenanceGate;
@@ -212,12 +214,9 @@ pub struct ShamirDbHandler {
     /// which is per-repo and async) since cursor ids are a
     /// server-handler-scoped concept, not an engine one.
     pub(in crate::engine::db_handler) next_cursor_id: Arc<std::sync::atomic::AtomicU64>,
-    /// `SessionStore` access for ops that must kill OTHER live sessions of
-    /// the calling user (currently only `ChangePasswordVerify`'s spec
-    /// §12.5.3 session-kill step). `None` means the handler was built
-    /// without it — the credential update in `ChangePasswordVerify` still
-    /// lands, but the session-kill half is skipped (documented partial-fix
-    /// fallback; see `ShamirDbHandler::with_session_store`).
+    /// `SessionStore` access for ending sessions (logout, kick, revocations).
+    /// `None` means the handler was built without it (see
+    /// `ShamirDbHandler::with_session_store`).
     ///
     /// `SessionStore` itself lives at the connection/server layer
     /// (`server_launcher/launch.rs` creates it once and passes it into
@@ -570,6 +569,11 @@ impl RequestHandler for ShamirDbHandler {
             .await
         })
     }
+
+    fn release_session(&self, session_id: &Sid) {
+        self.session_cut()
+            .end(&SessionIdentity::from_bytes(*session_id));
+    }
 }
 
 impl ShamirDbHandler {
@@ -662,36 +666,30 @@ impl ShamirDbHandler {
                 .await
             }
             DbRequest::SetSuperuser { user, on, hmac } => {
-                let _maintenance = self.maintenance_admission().await;
-                let user_clone = user.clone();
-                let response = set_superuser(
+                let maintenance = self.maintenance_admission().await;
+                set_superuser(
                     self.admin.as_ref(),
                     session,
+                    maintenance,
                     user,
                     on,
                     hmac,
                     top_level_canonical,
                 )
-                .await;
-                // The epoch changed: end the target's live sessions.
-                identity_admin::end_sessions_if_epoch_changed(self, &user_clone, &response);
-                response
+                .await
             }
             DbRequest::SetReplicator { user, on, hmac } => {
-                let _maintenance = self.maintenance_admission().await;
-                let user_clone = user.clone();
-                let response = set_replicator(
+                let maintenance = self.maintenance_admission().await;
+                set_replicator(
                     self.admin.as_ref(),
                     session,
+                    maintenance,
                     user,
                     on,
                     hmac,
                     top_level_canonical,
                 )
-                .await;
-                // The epoch changed: end the target's live sessions.
-                identity_admin::end_sessions_if_epoch_changed(self, &user_clone, &response);
-                response
+                .await
             }
             request @ (DbRequest::Logout { .. } | DbRequest::KickSessions { .. }) => {
                 identity_admin::dispatch_session_end(self, session, request, top_level_canonical)
@@ -748,13 +746,13 @@ impl ShamirDbHandler {
             DbRequest::ChangePasswordChallenge { client_nonce_cp } => {
                 change_password_challenge(self.admin.as_ref(), session, client_nonce_cp).await
             }
-            // R3-2b — `ChangePasswordVerify` writes the credential row and
-            // (with a session store) kills other sessions: enrolled.
+            // R3-2b — `ChangePasswordVerify` writes the credential row:
+            // enrolled.
             DbRequest::ChangePasswordVerify(secrets) => {
-                let _maintenance = self.maintenance_admission().await;
+                let maintenance = self.maintenance_admission().await;
                 change_password_verify(
                     self.admin.as_ref(),
-                    self.session_store.as_ref(),
+                    maintenance,
                     self.audit.as_ref(),
                     session,
                     secrets.client_proof_old,

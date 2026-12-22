@@ -38,6 +38,7 @@ impl FjallUserDirectory {
     /// Refuses with `Error::Encoding` (writing nothing) when the stored
     /// user_id is indexed under a different username (task #2193).
     pub fn remove(&self, username: &str) -> Result<bool> {
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
 
         let blob = match self.read_blob(username)? {
@@ -87,6 +88,7 @@ impl FjallUserDirectory {
         let projected = principal64(user_id);
         let pkey = projected.to_be_bytes();
 
+        fence.account(user_id);
         let mut batch = self.db.batch();
         batch.remove(&self.users, username.as_bytes());
         batch.remove(&self.user_id_index, &user_id[..]);
@@ -149,6 +151,7 @@ impl FjallUserDirectory {
     /// in the SAME critical section as the blob mutation — `read_modify_write`'s
     /// closure has no way to touch the counter.
     pub fn set_superuser(&self, username: &str, on: bool, now_ns: u64) -> Result<bool> {
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
 
         let blob = match self.read_blob(username)? {
@@ -175,6 +178,9 @@ impl FjallUserDirectory {
         if now_ns > user.tickets_invalid_before_ns {
             user.tickets_invalid_before_ns = now_ns;
         }
+        if let Some(id) = user.user_id_array() {
+            fence.account(id);
+        }
         let mut batch = self.db.batch();
         self.stage_account(&mut batch, username, &user, old_epoch)?;
         // Spec §3.5 / §6.2: fsync before returning.
@@ -200,6 +206,7 @@ impl FjallUserDirectory {
     /// replicators is a perfectly normal state — nothing is gated on "how
     /// many are left".
     pub fn set_replicator(&self, username: &str, on: bool, now_ns: u64) -> Result<bool> {
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
 
         let blob = match self.read_blob(username)? {
@@ -219,6 +226,9 @@ impl FjallUserDirectory {
         // Spec §12.6-style: privilege change must invalidate existing sessions.
         if now_ns > user.tickets_invalid_before_ns {
             user.tickets_invalid_before_ns = now_ns;
+        }
+        if let Some(id) = user.user_id_array() {
+            fence.account(id);
         }
         let mut batch = self.db.batch();
         self.stage_account(&mut batch, username, &user, old_epoch)?;

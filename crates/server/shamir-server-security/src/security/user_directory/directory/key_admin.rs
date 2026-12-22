@@ -185,6 +185,7 @@ impl FjallUserDirectory {
     ) -> std::result::Result<AuthKeyRevocationOutcome, AuthKeyRevokeError> {
         self.validate_actor(actor)?;
 
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
         let (user_id, user) = self.load_user_for_auth_key_op(username)?;
         let Some(mut record) = self.read_auth_key_record(&user_id, kid)? else {
@@ -209,6 +210,7 @@ impl FjallUserDirectory {
         }
 
         record.revoked_at_ns = Some(now_ns);
+        fence.account(user_id);
         let value = encode_auth_key(&record)?;
         let key = encode_auth_key_key(&user_id, kid);
         let audit = AuthKeyAuditRecord::ok(
@@ -289,6 +291,7 @@ impl FjallUserDirectory {
         now_ns: u64,
     ) -> Result<bool> {
         self.validate_actor(actor)?;
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
         let (user_id, mut user) = self.load_user_for_auth_key_op(username)?;
         if user.password_login_disabled == disabled {
@@ -314,6 +317,7 @@ impl FjallUserDirectory {
             AuthKeyAuditAction::EnablePasswordLogin
         };
         let audit = self.account_audit(&user_id, username, actor, now_ns, action);
+        fence.account(user_id);
         let mut batch = self.db.batch();
         self.stage_account(&mut batch, username, &user, old_epoch)?;
         self.stage_audit(&mut batch, &audit)?;
@@ -329,6 +333,7 @@ impl FjallUserDirectory {
     /// number of accounts changed.
     pub fn quarantine_all_credentials(&self, actor: &str, now_ns: u64) -> Result<usize> {
         self.validate_actor(actor)?;
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
 
         let mut batch = self.db.batch();
@@ -367,6 +372,7 @@ impl FjallUserDirectory {
             self.stage_revoked_keys(&mut batch, &user_id, now_ns)?;
             self.stage_audit(&mut batch, &audit)?;
             cache_updates.push((user_id, user.tickets_invalid_before_ns));
+            fence.account(user_id);
             changed += 1;
         }
 
@@ -394,6 +400,7 @@ impl FjallUserDirectory {
         now_ns: u64,
     ) -> Result<bool> {
         self.validate_actor(actor)?;
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
         let (user_id, mut user) = self.load_user_for_auth_key_op(username)?;
         if !user.credentials_quarantined {
@@ -409,6 +416,7 @@ impl FjallUserDirectory {
         }
         let action = AuthKeyAuditAction::ReleaseQuarantine;
         let audit = self.account_audit(&user_id, username, actor, now_ns, action);
+        fence.account(user_id);
         let mut batch = self.db.batch();
         // The same epoch on both sides: the keys are revoked, never moved.
         self.stage_account(&mut batch, username, &user, user.credential_epoch)?;
@@ -445,6 +453,7 @@ impl FjallUserDirectory {
         initial: bool,
         now_ns: u64,
     ) -> Result<()> {
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
         let (user_id, mut user) = self.load_user_for_auth_key_op(username)?;
         if initial && user.password_chosen {
@@ -462,6 +471,7 @@ impl FjallUserDirectory {
         if now_ns > user.tickets_invalid_before_ns {
             user.tickets_invalid_before_ns = now_ns;
         }
+        fence.account(user_id);
         let mut batch = self.db.batch();
         let (action, revoked_keys) = match active_keys {
             ActiveKeys::Keep => {

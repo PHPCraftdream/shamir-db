@@ -99,7 +99,7 @@ impl UserFamilies {
 pub enum Detach {
     /// A reconnect moved the family elsewhere: stop at once.
     Superseded,
-    /// Logout or kick: nothing new is read; admitted work may finish.
+    /// Logout, kick or revocation: nothing new is read; admitted work may finish.
     Ended,
 }
 
@@ -159,7 +159,7 @@ impl SessionFamilyCell {
         }
     }
 
-    /// Mark the family logged out or kicked and detach its connection.
+    /// Mark the family ended and detach its connection.
     pub(crate) fn end(&self) {
         self.ended.store(true, Ordering::SeqCst);
         self.detach_ended();

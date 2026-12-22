@@ -57,12 +57,13 @@ impl ShamirDbHandler {
         store: Arc<shamir_connect::server::family::store::SessionFamilyStore>,
     ) -> Self {
         self.family_store = Some(store);
+        self.watch_revocations();
         self
     }
 
-    /// Give this handler access to the server-wide [`SessionStore`] so
-    /// `ChangePasswordVerify` can kill every OTHER live session of the
-    /// calling user (spec §12.5.3) after a successful credential change.
+    /// Give this handler access to the server-wide [`SessionStore`], so that
+    /// logout, kick, revocations and `ChangePasswordVerify` (spec §12.5.3) can
+    /// end sessions.
     /// Without this, `SessionStore` — which is owned by the connection/
     /// server layer and passed to `dispatch_request_view` as its own
     /// parameter, not through the `RequestHandler` trait — is unreachable
@@ -71,6 +72,7 @@ impl ShamirDbHandler {
     /// skipped.
     pub fn with_session_store(mut self, session_store: Arc<SessionStore>) -> Self {
         self.session_store = Some(session_store);
+        self.watch_revocations();
         self
     }
 

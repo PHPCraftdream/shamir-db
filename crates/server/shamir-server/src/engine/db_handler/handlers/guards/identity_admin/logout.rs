@@ -4,7 +4,6 @@ use shamir_connect::common::handle::SessionIdentity;
 use shamir_connect::server::session::Session;
 use shamir_query_types::wire::{DbResponse, SessionsEnded};
 
-use super::session_end::{end_session, sessions_of};
 use crate::engine::db_handler::handler::ShamirDbHandler;
 use crate::engine::db_handler::repo_audit::enqueue_session_end_audit;
 
@@ -17,16 +16,17 @@ pub(super) fn logout(
     other_sessions: bool,
 ) -> DbResponse {
     let own = SessionIdentity::from_bytes(session.session_id);
+    let cut = handler.session_cut();
     let mut count = 0;
     if other_sessions {
-        for identity in sessions_of(handler, &session.user_id) {
-            if identity != own && end_session(handler, &identity) {
+        for identity in cut.sessions_of(&session.user_id) {
+            if identity != own && cut.end(&identity) {
                 count += 1;
             }
         }
     }
     session.mark_ended();
-    if end_session(handler, &own) {
+    if cut.end(&own) {
         count += 1;
     }
     if let Some(audit) = &handler.audit {

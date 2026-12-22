@@ -15,8 +15,7 @@ use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 use shamir_connect::server::admin::UserDirectory;
-use shamir_connect::server::family::store::SessionFamilyStore;
-use shamir_connect::server::session::{Session, SessionStore};
+use shamir_connect::server::session::Session;
 use shamir_db::engine::table::writer_drain_barrier::WriterDrainGuard;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 use shamir_query_types::wire::DbResponse;
@@ -28,15 +27,12 @@ use shamir_server_security::auth_keys::{
 
 use super::super::admin::AdminGlue;
 use super::auth_key_challenges::{AuthKeyEnrollmentChallenges, ChallengeError, IssueEnrollment};
-use super::identity_admin::end_sessions_of;
 
 /// Per-operation context assembled by the dispatch bridge.
 pub(crate) struct KeyAdminContext<'a> {
     pub admin: Option<&'a AdminGlue>,
     pub session: &'a Session,
     pub challenges: &'a AuthKeyEnrollmentChallenges,
-    pub family_store: Option<&'a Arc<SessionFamilyStore>>,
-    pub session_store: Option<&'a Arc<SessionStore>>,
 }
 
 /// How recent the session's primary login must be for key administration.
@@ -448,10 +444,9 @@ pub(crate) async fn add_auth_key(
     }
 }
 
-/// Revoke one authentication key. The user's live sessions end whenever the
-/// revocation is or may be committed: the family store offers only per-user
-/// revocation, so this is the stricter all-family kill for the account. Both
-/// happen on the blocking thread, so a dropped request cannot split them.
+/// Revoke one authentication key. The directory's session fence ends the
+/// sessions opened with it, also when the write only may have landed, on the
+/// same blocking thread, so a dropped request cannot split them.
 pub(crate) async fn revoke_auth_key(
     ctx: KeyAdminContext<'_>,
     maintenance: Option<WriterDrainGuard>,
@@ -482,23 +477,10 @@ pub(crate) async fn revoke_auth_key(
 
     let actor = actor_string(ctx.session);
     let user_dir = Arc::clone(&admin.user_dir);
-    let family_store = ctx.family_store.cloned();
-    let session_store = ctx.session_store.cloned();
     let revoked_kid = kid.clone();
     let committed = tokio::task::spawn_blocking(move || {
         let _maintenance = maintenance;
-        let result = user_dir.revoke_auth_key(&target.username, &revoked_kid, &actor, now_ns);
-        if result
-            .as_ref()
-            .map_or_else(AuthKeyRevokeError::may_have_committed, |_| true)
-        {
-            end_sessions_of(
-                family_store.as_deref(),
-                session_store.as_deref(),
-                &target.user_id,
-            );
-        }
-        result
+        user_dir.revoke_auth_key(&target.username, &revoked_kid, &actor, now_ns)
     })
     .await;
 

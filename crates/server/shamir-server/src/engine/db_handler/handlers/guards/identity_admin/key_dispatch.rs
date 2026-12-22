@@ -17,8 +17,6 @@ fn key_admin_ctx<'a>(handler: &'a ShamirDbHandler, session: &'a Session) -> KeyA
         admin: handler.admin.as_ref(),
         session,
         challenges: handler.auth_key_challenges.as_ref(),
-        family_store: handler.family_store.as_ref(),
-        session_store: handler.session_store.as_ref(),
     }
 }
 

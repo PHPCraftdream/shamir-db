@@ -16,7 +16,7 @@ use shamir_connect::server::Session;
 use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
-use super::super::request::{row_has_live_family, RequestSequence};
+use super::super::request::{row_is_still_admitted, RequestSequence};
 use super::support::{
     duplex, enroll_key, expect_close, expect_response, recv_frame, request_frame, scram_login,
     EchoHandler, FixtureCores, PeerHandle, CREDENTIAL_SEED,
@@ -441,11 +441,87 @@ async fn session_row_of_an_ended_family_is_removed() {
     let ctx = cores.connection(Arc::new(EchoHandler::new(Arc::new(Mutex::new(Vec::new())))));
     let identity = grant.grant.internal_identity;
     let handle = grant.grant.handle;
-    assert!(row_has_live_family(&ctx, &handle, &identity));
+    assert!(row_is_still_admitted(&ctx, &handle, &identity));
     assert!(cores.session_store.peek(identity.as_bytes()).is_some());
 
     cores.family_store.revoke_family(&identity);
 
-    assert!(!row_has_live_family(&ctx, &handle, &identity));
+    assert!(!row_is_still_admitted(&ctx, &handle, &identity));
     assert!(cores.session_store.peek(identity.as_bytes()).is_none());
+}
+
+/// Records the sessions it is told to release.
+struct ReleaseHandler {
+    released: Arc<Mutex<Vec<[u8; 32]>>>,
+}
+
+impl RequestHandler for ReleaseHandler {
+    fn handle<'a>(
+        &'a self,
+        _session: &'a Session,
+        req: &'a [u8],
+        _conn: &'a ConnectionServices,
+    ) -> HandlerFuture<'a> {
+        let body = req.to_vec();
+        Box::pin(async move { Ok::<_, String>(body) })
+    }
+
+    fn release_session(&self, session_id: &[u8; 32]) {
+        self.released
+            .lock()
+            .expect("released lock")
+            .push(*session_id);
+    }
+}
+
+/// A revocation that committed while the login was storing its row, and that
+/// found nothing to end: the recheck after the row ends it.
+#[tokio::test]
+async fn a_login_racing_a_revocation_leaves_nothing_behind() {
+    let (cores, _derived) = FixtureCores::open_with_stored_key();
+    let (_peer, grant, _seen) = login_with_echo(&cores).await;
+    let released = Arc::new(Mutex::new(Vec::new()));
+    let ctx = cores.connection(Arc::new(ReleaseHandler {
+        released: Arc::clone(&released),
+    }));
+    let identity = grant.grant.internal_identity;
+    let handle = grant.grant.handle;
+
+    assert!(row_is_still_admitted(&ctx, &handle, &identity));
+    enroll_key(
+        &cores,
+        &Ed25519Keypair::from_seed(&[0x66; 32]).public_bytes(),
+    );
+    cores
+        .user_dir
+        .set_password_login_disabled("alice", true, "test-actor", 2_000_000)
+        .expect("disable password login");
+
+    assert!(!row_is_still_admitted(&ctx, &handle, &identity));
+    assert!(cores.session_store.peek(identity.as_bytes()).is_none());
+    assert!(cores.family_store.snapshot_for_handle(&handle).is_none());
+    assert_eq!(
+        *released.lock().expect("released lock"),
+        [*identity.as_bytes()]
+    );
+}
+
+/// The client of an ended session closes first: the server does not overtake
+/// the answer it has just written with a close of its own.
+#[tokio::test]
+async fn ended_session_waits_for_its_client_to_close() {
+    let (cores, _derived) = FixtureCores::open_with_stored_key();
+    let (mut peer, grant, _seen) = login_with_echo(&cores).await;
+    peer.send_frame(request_frame(&grant.grant, &grant.holder, 0, 1, &[0x0a]))
+        .await;
+    let _ = expect_response(&mut peer).await;
+
+    assert!(cores
+        .family_store
+        .end_family(&grant.grant.internal_identity));
+
+    let early = tokio::time::timeout(Duration::from_millis(200), peer.recv_frame()).await;
+    assert!(early.is_err(), "the server closed ahead of its client");
+    peer.close_inbound();
+    assert!(expect_close(&mut peer).await.is_empty());
 }
