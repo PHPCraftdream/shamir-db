@@ -154,7 +154,7 @@ pub(crate) async fn run<F: Framer>(
 
         // Refresh the legacy session row for the same internal identity.
         let permissions = SessionPermissions::new(state.superuser, state.replicator, state.roles);
-        let session = Session::new(
+        let mut session = Session::new(
             family_snapshot.user_id,
             state.username.clone(),
             permissions,
@@ -163,6 +163,10 @@ pub(crate) async fn run<F: Framer>(
             exporter,
             now_ns,
         );
+        // A reconnect proves the holder key, not the primary credential: the
+        // session keeps the time of the primary login, which gates key
+        // administration and the absolute session age.
+        session.created_at_ns = family_snapshot.created_at_ns;
         match ctx.session_store.admit(
             *outcome.internal_identity.as_bytes(),
             session,

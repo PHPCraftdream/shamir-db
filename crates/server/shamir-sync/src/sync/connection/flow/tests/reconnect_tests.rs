@@ -131,6 +131,12 @@ async fn reconnect_flow_rotates_and_serves_requests() {
     let seen_first = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut first = spawn_conn(&cores, Arc::clone(&seen_first)).await;
     let grant1 = support::key_login(&mut first, &kid, CREDENTIAL_SEED, SESSION_SEED).await;
+    let sid = *grant1.grant.internal_identity.as_bytes();
+    let primary_login_at = cores
+        .session_store
+        .lookup(&sid)
+        .expect("session row after login")
+        .created_at_ns;
 
     let seen_second = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut second = spawn_conn(&cores, Arc::clone(&seen_second)).await;
@@ -203,6 +209,15 @@ async fn reconnect_flow_rotates_and_serves_requests() {
     assert_ne!(
         grant_frame.session.connection_nonce, grant1.grant.connection_nonce,
         "the connection nonce must rotate"
+    );
+    assert_eq!(
+        cores
+            .session_store
+            .lookup(&sid)
+            .expect("session row after reconnect")
+            .created_at_ns,
+        primary_login_at,
+        "a reconnect must not count as a fresh primary login"
     );
 
     let body = vec![0x0c, 0x0d];
