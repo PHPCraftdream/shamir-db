@@ -8,8 +8,9 @@ use shamir_types::types::value::QueryValue;
 use std::sync::Arc;
 
 const SEED: u64 = 0x2451;
-const MODULES: usize = 24;
-const FUNCTIONS: usize = 6;
+const MODULES: usize = 72;
+/// Two generated functions stay below the compiler's IR node limit.
+const FUNCTIONS: usize = 2;
 
 /// The entry returns every function's accumulator, so the first one (in call
 /// order) that throws decides the error.
