@@ -2089,7 +2089,8 @@ backup: {
 
 `last_error` планового прогона не содержит ни путей, ни текста ОС: это `<стадия>: <причина>`
 (`OnlineBackupError::stage_and_reason`). Стадии — `preparing`, `captured`, `copying`, `sealing`,
-`verifying`, `done` и `failed`; причины — `busy`, `cancelled`, `port-failed`, `manifest-failed`,
+`verifying`, `done` и `failed`; причины — `busy`, `cancelled`, `port-failed`, `changes-running`,
+`rename-unfinished`, `manifest-failed`,
 `verify-failed`, `recopy-cap-exceeded`, `io-<kind>`, `destination-io-<kind>` (ошибка подготовки или
 публикации каталога назначения), `copy-cancelled`, `copy-io-<kind>` (ошибка
 чтения источника, в том числе отказ перечисления каталога аудита),
@@ -2454,7 +2455,13 @@ Liveness-проверка открывает файлы блокировок т�
 репозиториев не содержит и перечисляет их среди исключённых.
 
 **Прерванное переименование.** `RENAME DATABASE` и `RENAME REPO`, оборванные
-падением, доделываются при старте, а ничего не изменившие забываются.
+падением или ошибкой записи каталога, доделываются при старте, а ничего не
+изменившие забываются. Пока это не удалось, создание и удаление баз,
+репозиториев и таблиц, следующие переименования и установка seed отказываются
+(`tx_conflict`), а online backup падает с `preparing: rename-unfinished`.
+Переименование или удаление, принятое сервером, выполняется до конца, даже если
+соединение клиента за это время закрылось. Привязки валидаторов и имена
+валидаторов схем переходят вместе с таблицей, репозиторием и базой.
 
 ### Durability (fsync) гарантии backup/restore (F-12, #802)
 
@@ -3222,6 +3229,7 @@ is followed:
 |---|---|---|
 | any drop, or another HMAC-gated step | always | `hmac_required` |
 | `rename_table` | the table is referenced by a foreign key, carries a schema, or the new name is taken | `validation` |
+| `rename_table` | a publication or replication profile names the table (named only to a caller who may list replication) | `replication_destination_bound` |
 | `rename_table`, `create_index` | the table does not exist | none (message `not found`) |
 | `create_table`, `create_index` | the object exists, with `if_not_exists` too | `exists` |
 | `create_function`, `create_validator`, `rename_function`, `rename_validator` | the name is taken | `exists` |

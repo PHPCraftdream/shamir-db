@@ -85,8 +85,15 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
             }
             SchemaMigrationOp::RenameTable(op) => {
                 let (from, to) = (op.rename_table.as_str(), op.to.as_str());
-                if may_on_table(executor, repo, from, Action::Write).await {
-                    rename_table(repo, from, to)?;
+                if may_on_table(executor, repo, from, Action::Write).await
+                    && rename_table(repo, from, to)?
+                {
+                    // `from` as the body names it here, as the handler will.
+                    executor
+                        .shamir
+                        .ensure_table_unnamed(&executor.db_name, repo.name, from, "RENAME TABLE")
+                        .await
+                        .map_err(executor.holder_error_mapper().await)?;
                 }
             }
             SchemaMigrationOp::CreateIndex(op) => {
@@ -361,8 +368,9 @@ fn require_record(
     ))
 }
 
-/// The guards of `rename_table_as`, then the rename itself.
-fn rename_table(repo: &mut Repo<'_>, from: &str, to: &str) -> Result<(), BatchError> {
+/// The guards of `rename_table_as` over the catalogue, then the rename itself.
+/// `Ok(false)`: the handler completes an interrupted rename, unguarded.
+fn rename_table(repo: &mut Repo<'_>, from: &str, to: &str) -> Result<bool, BatchError> {
     if from == to {
         return Err(refused(DbError::Validation(
             "rename recovery identity mismatch".into(),
@@ -415,7 +423,7 @@ fn rename_table(repo: &mut Repo<'_>, from: &str, to: &str) -> Result<(), BatchEr
     if repo.rewritten.remove(from) {
         repo.rewritten.insert(to.to_owned());
     }
-    Ok(())
+    Ok(!recovering)
 }
 
 async fn index_exists(

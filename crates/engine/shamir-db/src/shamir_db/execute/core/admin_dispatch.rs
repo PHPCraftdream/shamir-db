@@ -50,6 +50,7 @@ pub(super) fn resource_migration_target(resource: &ResourceRef) -> Option<&str> 
 }
 
 /// AdminExecutor that operates on ShamirDb.
+#[derive(Clone)]
 pub(super) struct ShamirAdminExecutor {
     pub(super) shamir: ShamirDb,
     pub(super) db_name: String,
@@ -57,6 +58,33 @@ pub(super) struct ShamirAdminExecutor {
     pub(super) repo_admin_observer: Option<std::sync::Arc<dyn RepoAdminObserver>>,
     /// The request's declared dictionaries, for DDL that carries field ids.
     pub(super) pinned: PinnedRepos,
+}
+
+impl ShamirAdminExecutor {
+    /// Run `handler` to its end on a task of its own. A request is dropped with
+    /// its connection, and a rename or drop stopped between two writes leaves
+    /// the live names and the catalogue apart.
+    pub(super) async fn run_to_end<F, Fut>(&self, handler: F) -> Result<QueryResult, BatchError>
+    where
+        F: FnOnce(Self) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<QueryResult, BatchError>> + Send + 'static,
+    {
+        let executor = self.clone();
+        let task = tokio::spawn(async move {
+            // Shutdown waits for it.
+            let _working = executor.shamir.hold_off_shutdown().await;
+            handler(executor).await
+        });
+        task.await
+            .unwrap_or_else(|error| match error.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(error) => Err(BatchError::QueryError {
+                    alias: String::new(),
+                    message: error.to_string(),
+                    code: None,
+                }),
+            })
+    }
 }
 
 #[async_trait::async_trait]

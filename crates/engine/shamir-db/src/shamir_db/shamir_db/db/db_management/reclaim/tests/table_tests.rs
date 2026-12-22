@@ -157,6 +157,35 @@ async fn rename_removes_the_old_stores_once_unused() {
     assert!(moved.get_many(&ids).await.unwrap()[0].is_some());
 }
 
+/// The new stores belong to the live table: its own drop releases them, not
+/// the last reader of the old name.
+#[tokio::test]
+async fn the_end_of_an_old_reader_keeps_the_stores_under_a_new_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = database_with_table(temp.path()).await;
+    let ids = write_row(&db, "main", "items").await;
+    let repo = db.get_db("app").unwrap().get_repo("main").unwrap();
+    let old = repo.table_stores("items");
+    let backing = repo.seed_backing_repo();
+    let before = repo.get_table("items").await.unwrap();
+
+    db.rename_table("app", "main", "items", "moved")
+        .await
+        .unwrap();
+    let after = repo.get_table("moved").await.unwrap();
+    let new = repo.table_stores("moved");
+    assert!(db.drop_table("app", "main", "moved").await.unwrap());
+    drop(before);
+    all_leave(&backing, &old).await;
+    // Longer than several removal retries.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    assert!(any_listed(&backing, &new).await);
+    assert!(after.get_many(&ids).await.unwrap()[0].is_some());
+    drop(after);
+    all_leave(&backing, &new).await;
+}
+
 #[tokio::test]
 async fn a_failed_rename_removes_the_copy_and_keeps_the_table() {
     let temp = tempfile::tempdir().unwrap();

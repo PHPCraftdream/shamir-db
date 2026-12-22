@@ -582,6 +582,10 @@ impl OnlineBackupPort for EngineBackupPort {
     fn catalogue(&self) -> Result<Vec<RepoSource>, PortError> {
         let hold = self.hold_data()?;
         *self.reclaim_hold.lock() = Some(hold);
+        // Repositories an unfinished rename left under a dead name would be
+        // left out of the copy.
+        self.bridge(self.db.finish_unfinished_renames())
+            .map_err(|_| PortError::RenameUnfinished)?;
         let records = self
             .bridge(self.db.system_store().load_repositories())
             .map_err(|error| {

@@ -159,7 +159,7 @@ impl Reclaimer {
 
     /// An entry left on disk by a failed save is harmless: it is checked
     /// against the catalogue again before anything is removed.
-    async fn forget(&self, items: &[PendingRemoval]) {
+    pub(super) async fn forget(&self, items: &[PendingRemoval]) {
         let mut pending = self.pending.lock().await;
         let before = pending.len();
         pending.retain(|item| !items.contains(item));
@@ -461,7 +461,7 @@ impl Reclaimer {
     }
 
     // A store a catalogue row still names belongs to a drop that did not finish.
-    async fn catalogue_names_store(
+    pub(super) async fn catalogue_names_store(
         &self,
         db_name: &str,
         repo_name: &str,

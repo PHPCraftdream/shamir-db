@@ -29,6 +29,20 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - A schema migration and an online backup exclude each other for the whole run.
   `create_index`, `drop_index` and `rename_index` are refused with `tx_conflict`
   while a backup runs.
+- A rename is finished or forgotten by what was renamed, never by names alone:
+  a record left behind cannot move a later database or repository of that name.
+  While it cannot be finished, creating and dropping databases, repositories and
+  tables, renames and seed installs are refused (`tx_conflict`), and an online
+  backup fails with `rename-unfinished`.
+- A rename that completes after a failed catalogue write reports success.
+- A rename or drop the server accepted runs to its end when the request's
+  connection closes.
+- Validator bindings and schema validators follow a renamed table, repository
+  or database.
+- Fixed: after `RENAME TABLE`, dropping the new name could remove its data from
+  under a reader once the last reader of the old name ended.
+- A schema migration that renames a table named by a publication or replication
+  profile is refused by `plan` and `apply` before anything is journaled.
 
 ### Foreign keys outside `main`
 - Fixed: the foreign key of a table in another repository looked for its parent

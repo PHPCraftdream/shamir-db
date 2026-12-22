@@ -242,8 +242,9 @@ impl ShamirDb {
     }
 
     /// The rename ended one way or the other: remove the stores the catalogue
-    /// does not name once `probes` are gone. An unresolved rename keeps both
-    /// sides until the next start.
+    /// does not name once `probes` are gone. The other side is the live
+    /// table's: a later drop releases it, waiting for its own readers. An
+    /// unresolved rename keeps both sides until the next start.
     pub(in crate::shamir_db) async fn settle_rename_stores(
         &self,
         (db_name, repo_name): (&str, &str),
@@ -254,11 +255,19 @@ impl ShamirDb {
         if repo.has_rename_in_doubt() {
             return;
         }
-        match self.release_table_stores(db_name, repo_name, stores).await {
+        let gone = match self.withdraw_named_stores(db_name, repo_name, stores).await {
+            Ok(gone) => gone,
+            // The record stays; the next start reads the catalogue again.
+            Err(error) => {
+                log::warn!("rename in '{db_name}/{repo_name}': {error}");
+                return;
+            }
+        };
+        match self.release_table_stores(db_name, repo_name, &gone).await {
             Ok(mut release) if !release.records_nothing() => release.wait_for(probes),
             // Kept in memory: nothing is recorded, and a reader keeps its handle.
             Ok(_) => {
-                for store in stores {
+                for store in &gone {
                     if let Err(error) = repo.delete_unused_store(store).await {
                         log::warn!("rename in '{db_name}/{repo_name}': {error}");
                     }
@@ -266,6 +275,36 @@ impl ShamirDb {
             }
             Err(error) => log::warn!("rename in '{db_name}/{repo_name}': {error}"),
         }
+    }
+
+    /// The `stores` no catalogue row names. Removals recorded for the named
+    /// ones are withdrawn.
+    async fn withdraw_named_stores(
+        &self,
+        db_name: &str,
+        repo_name: &str,
+        stores: &[String],
+    ) -> DbResult<Vec<String>> {
+        let (mut named, mut gone) = (Vec::new(), Vec::new());
+        for store in stores {
+            let is_named = self
+                .reclaimer
+                .catalogue_names_store(db_name, repo_name, store)
+                .await?;
+            if is_named {
+                named.push(store.clone());
+            } else {
+                gone.push(store.clone());
+            }
+        }
+        if let Some(dir) = self.catalogued_repo_dir(db_name, repo_name).await? {
+            let items: Vec<_> = named
+                .into_iter()
+                .map(|store| PendingRemoval::store(dir.clone(), store))
+                .collect();
+            self.reclaimer.forget(&items).await;
+        }
+        Ok(gone)
     }
 
     /// Keeps backups from starting while `what` changes the catalogue and a

@@ -67,6 +67,7 @@ impl ShamirDb {
         actor: Actor,
         _namespace_guard: &crate::shamir_db::shamir_db::ReplicationControlGuard<'_>,
     ) -> DbResult<()> {
+        self.finish_renames().await?;
         let db = self
             .get_db(db_name)
             .ok_or_else(|| DbError::NotFound(format!("Database '{}' not found", db_name)))?;
@@ -148,6 +149,7 @@ impl ShamirDb {
         table_name: &str,
         _control: &crate::shamir_db::shamir_db::ReplicationControlGuard<'_>,
     ) -> DbResult<bool> {
+        self.finish_renames().await?;
         let db = self
             .get_db(db_name)
             .ok_or_else(|| DbError::NotFound(format!("Database '{}' not found", db_name)))?;
@@ -267,6 +269,14 @@ impl ShamirDb {
         wait: std::time::Duration,
     ) -> Option<(tokio::sync::OwnedRwLockReadGuard<()>, std::sync::Arc<()>)> {
         tokio::time::timeout(wait, self.reclaimer.hold()).await.ok()
+    }
+
+    /// Held by a rename or drop on its own task: [`stop_removals`](Self::stop_removals)
+    /// waits for it.
+    pub(in crate::shamir_db) async fn hold_off_shutdown(
+        &self,
+    ) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        self.reclaimer.working().await
     }
 
     /// Start no new removal of dropped data and wait until `deadline` for the
@@ -399,6 +409,7 @@ impl ShamirDb {
         }
         repo.check_rename_pair(from, to)?;
         let _change = self.hold_off_backup(&format!("rename of table '{from}'"))?;
+        self.finish_renames().await?;
         let snapshot = self.table_catalogue_snapshot(db_name, repo_name).await?;
         let old = snapshot.get(from).cloned();
         let destination = snapshot.get(to).cloned();
@@ -518,6 +529,8 @@ impl ShamirDb {
             self.settle_rename_stores((db_name, repo_name), &repo, &stores, &probes)
                 .await;
             recovered?;
+            self.settle_table_rebind((db_name, repo_name), from, to, Some(true), false)
+                .await;
             return Ok(());
         }
         let old_record =
@@ -542,6 +555,9 @@ impl ShamirDb {
         let destination_id = new_table_store_id();
         let stores = rename_stores((from, source_id), (to, destination_id));
         self.note_rename_stores(db_name, repo_name, &stores).await?;
+        let rebind = self
+            .begin_table_rebind((db_name, repo_name), from, to, destination_id)
+            .await?;
         let mut probes = Vec::new();
         let (source_repo, released) = (&repo, &mut probes);
         let result = repo
@@ -580,6 +596,12 @@ impl ShamirDb {
             _ => Vec::new(),
         };
         self.settle_rename_stores((db_name, repo_name), &repo, &stores, &probes)
+            .await;
+        let moved = match &result {
+            Ok(committed) => Some(*committed),
+            Err(_) => repo.check_table_rename_fence(from).is_ok().then_some(false),
+        };
+        self.settle_table_rebind((db_name, repo_name), from, to, moved, rebind)
             .await;
         if !result? {
             return Err(DbError::NotFound(format!("Table '{from}' not found")));

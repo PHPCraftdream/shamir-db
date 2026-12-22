@@ -10,6 +10,8 @@ use shamir_types::access::{Actor, ResourceMeta};
 
 use super::dropped_during_backup_tests::{back_up, restore_and_boot, rows};
 use super::fixture::{bounded, insert_row_in, on_big_stack, Fixture};
+use crate::backup_online::{EngineBackupPort, PortRunState};
+use crate::sync::durability::backup::online::wal_capture::{OnlineBackupPort, PortError};
 
 fn insert(fixture: &Fixture, table: &str, name: &str) {
     fixture
@@ -70,6 +72,42 @@ fn the_old_name_created_again_does_not_receive_the_renamed_rows() {
         insert(&fixture, "extra", "fresh");
 
         assert_restored(&fixture, &[("moved", &["old"]), ("extra", &["fresh"])], &[]);
+        drop(fixture);
+    })
+    .expect("test thread");
+}
+
+/// A backup finishes a rename left in part, or says that it cannot.
+#[test]
+fn a_backup_never_copies_an_unfinished_rename_in_part() {
+    on_big_stack(|| {
+        let fixture = Fixture::new();
+        insert(&fixture, "extra", "kept");
+        // Every write from the removal of the old repository row on fails.
+        let outage = (1 << (usize::BITS - 1)) | 2;
+        fixture.db.system_store().arm_catalogue_write_fault(outage);
+        let renamed = fixture
+            .db
+            .rename_repo_as("app", "main", "other", Actor::System);
+        fixture
+            .runtime
+            .block_on(bounded("rename", renamed))
+            .expect_err("the catalogue cannot be written");
+        let port = EngineBackupPort::new(
+            Arc::clone(&fixture.db),
+            fixture.workspace.clone(),
+            fixture.runtime.handle().clone(),
+            Arc::new(PortRunState::new()),
+        );
+        assert!(matches!(port.catalogue(), Err(PortError::RenameUnfinished)));
+        drop(port);
+        fixture.db.system_store().arm_catalogue_write_fault(0);
+
+        let snapshot = back_up(&fixture, || {});
+        let (_report, db) = restore_and_boot(&fixture, &snapshot);
+        assert_eq!(rows(&fixture, &db, "app", "other", "extra"), ["kept"]);
+        assert!(!db.get_db("app").expect("app").has_repo("main"));
+        drop(db);
         drop(fixture);
     })
     .expect("test thread");

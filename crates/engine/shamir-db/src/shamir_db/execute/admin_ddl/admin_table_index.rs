@@ -7,7 +7,7 @@ use crate::types::value::QueryValue;
 use shamir_types::mpack;
 
 use super::admin_dispatch::ShamirAdminExecutor;
-use super::helpers::{admin_result, apply_table_retention};
+use super::helpers::{admin_result, apply_table_retention, db_error_to_batch};
 use super::scope_pin::NameHeld;
 
 impl ShamirAdminExecutor {
@@ -45,6 +45,10 @@ impl ShamirAdminExecutor {
             .map_err(err_access)?;
 
         let _control = self.shamir.lock_replication_control().await;
+        self.shamir
+            .finish_renames()
+            .await
+            .map_err(db_error_to_batch)?;
         if let Some(repo) = self
             .shamir
             .get_db(&self.db_name)
@@ -129,6 +133,15 @@ impl ShamirAdminExecutor {
         &self,
         op: &crate::query::admin::DropTableOp,
     ) -> Result<QueryResult, BatchError> {
+        let op = op.clone();
+        self.run_to_end(move |executor| async move { executor.drop_table_request(&op).await })
+            .await
+    }
+
+    async fn drop_table_request(
+        &self,
+        op: &crate::query::admin::DropTableOp,
+    ) -> Result<QueryResult, BatchError> {
         let err = |msg: String| BatchError::QueryError {
             alias: String::new(),
             message: msg,
@@ -160,6 +173,11 @@ impl ShamirAdminExecutor {
 
         let _control = self.shamir.lock_replication_control().await;
         held.require(self.live_repo(&op.repo), &op.drop_table)?;
+        // The guards below read the catalogue under the live names.
+        self.shamir
+            .finish_renames()
+            .await
+            .map_err(db_error_to_batch)?;
         if let Some(repo) = self
             .shamir
             .get_db(&self.db_name)
@@ -291,6 +309,14 @@ impl ShamirAdminExecutor {
         &self,
         batch_op: &BatchOp,
     ) -> Result<QueryResult, BatchError> {
+        let batch_op = batch_op.clone();
+        self.run_to_end(
+            move |executor| async move { executor.rename_table_request(&batch_op).await },
+        )
+        .await
+    }
+
+    async fn rename_table_request(&self, batch_op: &BatchOp) -> Result<QueryResult, BatchError> {
         let BatchOp::RenameTable(op) = batch_op else {
             unreachable!("handle_rename_table called with non-RenameTable op");
         };

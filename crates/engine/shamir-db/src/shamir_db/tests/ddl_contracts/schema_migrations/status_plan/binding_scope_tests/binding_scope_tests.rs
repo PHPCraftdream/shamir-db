@@ -609,15 +609,14 @@ fn bound_validator_admission_survives_a_missing_reverse_row() {
 }
 
 /// Item 1(b): the database rename re-key moves the namespace rows first and
-/// saves the validator's `bound_in` row last. Failing that LAST write for
-/// real (the 7th gated catalogue write of the rename: database save+remove,
-/// repository save+remove, table save+remove, validator save) leaves the
-/// namespace under NEW with the validator row still naming OLD. After the
-/// restart the recreated free OLD incarnation must NOT be the reserved
-/// identity — the actual binding lives in NEW's moved table, and only NEW's
-/// fence refuses, naming NEW's CURRENT ref despite the stale row. The
-/// unbind then runs at the CURRENT names and the drop goes through with the
-/// stale child names still in the reverse row.
+/// saves the validator's `bound_in` row last. A failed LAST write (the 7th
+/// gated one: database save+remove, repository save+remove, table
+/// save+remove, validator save) is completed on the spot. With a row crafted
+/// to still name OLD, the recreated free OLD incarnation must NOT be the
+/// reserved identity — the binding lives in NEW's moved table, and only NEW's
+/// fence refuses, naming NEW's CURRENT ref despite the stale row. The unbind
+/// then runs at the CURRENT names and the drop goes through with the stale
+/// name still in the reverse row.
 #[test]
 fn rename_rekey_fault_reserves_the_new_identity_alone() {
     on_big_stack(|| async {
@@ -641,30 +640,15 @@ fn rename_rekey_fault_reserves_the_new_identity_alone() {
             ddl::rename_table(TABLE, TABLE2).repo(REPO2).build(),
         )
         .await;
-        assert!(
-            bound_in_refs(&db, BOUND)
-                .await
-                .contains(&format!("{OLD}/{REPO}/{TABLE}")),
-            "the child renames leave the stale child reference"
+        assert_eq!(
+            bound_in_refs(&db, BOUND).await,
+            vec![format!("{OLD}/{REPO2}/{TABLE2}")],
+            "the reverse row follows the child renames"
         );
 
         watchdog.mark("fail the 7th gated catalogue write: the validator row re-key");
         db.system_store().arm_catalogue_write_fault(7);
-        let error: BatchError = bounded(run_admin_op(
-            &db,
-            SERVING,
-            "admin",
-            ddl::rename_db(OLD, NEW).build(),
-        ))
-        .await
-        .expect_err("the faulted rename must surface its catalogue failure");
-        assert!(
-            error
-                .to_string()
-                .contains("injected catalogue write failure"),
-            "the 7th-write fault must surface itself, got {error}"
-        );
-        // The namespace rows DID move (write-before-remove per child).
+        admin(&db, SERVING, ddl::rename_db(OLD, NEW).build()).await;
         let repos = bounded(db.system_store().load_repositories())
             .await
             .unwrap();
@@ -676,9 +660,10 @@ fn rename_rekey_fault_reserves_the_new_identity_alone() {
         );
         assert_eq!(
             bound_in_refs(&db, BOUND).await,
-            vec![format!("{OLD}/{REPO}/{TABLE}")],
-            "the validator row must still name OLD"
+            vec![format!("{NEW}/{REPO2}/{TABLE2}")],
+            "the completed rename re-keys the validator row"
         );
+        patch_bound_in(&db, BOUND, &[&format!("{OLD}/{REPO}/{TABLE}")]).await;
 
         watchdog.mark("restart and recreate a free OLD at a DISTINCT repo path");
         let db = reopen(dir.path(), db).await;

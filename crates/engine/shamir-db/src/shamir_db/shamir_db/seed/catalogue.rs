@@ -47,6 +47,10 @@ impl ShamirDb {
                 receipt.source_db
             )));
         }
+        {
+            let _control = self.lock_replication_control().await;
+            self.finish_renames().await?;
+        }
         // Its row would take over repositories left without a database.
         if self.holds_database(db).await? {
             return Err(DbError::Storage(

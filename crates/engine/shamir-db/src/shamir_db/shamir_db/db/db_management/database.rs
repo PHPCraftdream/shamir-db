@@ -53,6 +53,7 @@ impl ShamirDb {
         // Serialize existence, catalogue persistence and publication against
         // create/rename/drop. Lock order is db_create_lock then control.
         let _control = self.lock_replication_control().await;
+        self.finish_renames().await?;
 
         if let Some(rule) = database_name_refusal_rule(name) {
             return Err(DbError::Validation(format!(
@@ -159,6 +160,8 @@ impl ShamirDb {
         if name == SYSTEM_DB_NAME {
             return Ok(false);
         }
+        // Before the catalogue is read: the rows may still be under another name.
+        self.finish_renames().await?;
 
         // S5c-X PR8b-2: refuse DROP of a destination referenced by a durable
         // subscription binding BEFORE any live or durable mutation.
@@ -323,7 +326,7 @@ impl ShamirDb {
             m.insert("name".to_string(), QueryValue::Str(to.to_string()));
         }
         let db_meta = ResourceMeta::from_record(&old_db_rec);
-        let rename = PendingRename::database(from, to);
+        let rename = PendingRename::database(from, to, &old_db_rec);
         self.begin_rename(&rename).await?;
         let moved: DbResult<()> = async {
             self.system_store
@@ -348,13 +351,11 @@ impl ShamirDb {
             Ok::<_, DbError>(())
         }
         .await;
-        if let Err(error) = moved {
-            if let Err(left) = self.finish_renames().await {
-                log::warn!("rename of database '{from}': left to the next start: {left}");
-            }
-            return Err(error.into());
+        let what = format!("rename of database '{from}'");
+        match moved {
+            Ok(()) => self.close_rename(&what).await,
+            Err(error) => self.settle_failed_rename(&what, error).await?,
         }
-        self.end_rename().await?;
 
         Ok(())
     }

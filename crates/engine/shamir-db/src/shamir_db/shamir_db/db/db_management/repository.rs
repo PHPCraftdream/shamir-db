@@ -79,6 +79,7 @@ impl ShamirDb {
         durability: Option<&DurabilityOverride>,
         _control: &ReplicationControlGuard<'_>,
     ) -> DbResult<()> {
+        self.finish_renames().await?;
         let db = self
             .get_db(db_name)
             .ok_or_else(|| DbError::NotFound(format!("Database '{}' not found", db_name)))?;
@@ -241,6 +242,7 @@ impl ShamirDb {
         repo_name: &str,
         _control: &ReplicationControlGuard<'_>,
     ) -> DbResult<bool> {
+        self.finish_renames().await?;
         // S5c-X PR8b-2: refuse DROP of a referenced destination BEFORE any
         // live or durable mutation.
         self.ensure_destinations_unbound(db_name, Some(repo_name), "DROP")
@@ -368,7 +370,15 @@ impl ShamirDb {
         //    name without a row is closed, and a failed save changes nothing.
         //    Write-new-before-remove-old stays (RV-DB-6540DC7B), so a crash
         //    in between leaves the new repo resolvable on reboot.
-        let rename = PendingRename::repository(db_name, from, to);
+        let stored = self
+            .stored_repository(db_name, from)
+            .await?
+            .ok_or_else(|| {
+                DbError::NotFound(format!(
+                    "repository catalogue record for '{db_name}/{from}' not found"
+                ))
+            })?;
+        let rename = PendingRename::repository(db_name, from, to, &stored);
         self.begin_rename(&rename).await?;
         let moved: DbResult<()> = async {
             self.system_store
@@ -389,13 +399,11 @@ impl ShamirDb {
             Ok::<_, DbError>(())
         }
         .await;
-        if let Err(error) = moved {
-            if let Err(left) = self.finish_renames().await {
-                log::warn!("rename of repository '{from}': left to the next start: {left}");
-            }
-            return Err(error);
+        let what = format!("rename of repository '{db_name}/{from}'");
+        match moved {
+            Ok(()) => self.close_rename(&what).await,
+            Err(error) => self.settle_failed_rename(&what, error).await?,
         }
-        self.end_rename().await?;
 
         Ok(())
     }
