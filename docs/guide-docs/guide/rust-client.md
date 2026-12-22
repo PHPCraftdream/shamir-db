@@ -76,6 +76,22 @@ assert!(matches!(
 
 `reconnect`, `reconnect_ws`, `reconnect_plain`, `reconnect_local` и `reconnect_ws_browser` продолжают сессию на новом соединении без пароля. Новый клиент помнит имя учётной записи: `change_password` и регистрация ключа (`begin_auth_key_enrollment` → `auth_key_enrollment_transcript(None, …)` → `add_auth_key`) работают на нём без `for_user`; привязка канала берётся от нового соединения.
 
+## REST
+
+Если на сервере включён `security.rest_listener`, `Client::open_rest_session(authority)` открывает по этому соединению REST-сессию для запросов без состояния по HTTPS:
+
+```rust
+let rest = client.open_rest_session("db.example.com:7443").await?;
+rest.ping().await?;
+let reply = rest.request(&client, &DbRequest::Ping).await?;
+```
+
+- Каждый запрос берёт одноразовый nonce по соединению `client`; закрытие соединения или `reconnect` завершают REST-сессию.
+- Сертификат слушателя закреплён отпечатком, названным сервером по этому соединению; `RestSession::with_trust` заменяет это доверием к своему CA.
+- `execute(&client, db, batch)` принимает батч с уже переведёнными в номера именами, как `Client::execute`.
+- `prepare` и `send` разделяют подпись и отправку; подготовленный запрос действует один раз и не дольше 30 секунд.
+- `ClientError::RestStatus { status }` — отказ сервера; `ClientError::RestOutcomeUnknown` — запрос ушёл, ответ потерян: запись могла примениться, клиент её не повторяет.
+
 ## Запись и чтение по именам: подключение и схема
 
 По проводу ходят номера полей (field id) из словаря репозитория, а не имена. Приложению знать это не нужно. Зависимости примеров: `shamir-client`, `tokio`; `serde` — для разбора строк в структуры, `futures` — для курсоров, `shamir-types` — для макроса `mpack!`.

@@ -70,6 +70,7 @@ import { SubscriptionRouter } from './subscription-router.js';
 import { DictionaryCache } from '../support/dictionary/dictionary-cache.js';
 import { wireDictionaryTransport } from '../support/dictionary/dictionary-execute.js';
 import { getDdlOpStatus } from './client-internals.js';
+import { RestSession, type RestSessionOptions } from '../protocol/rest/session.js';
 import {
   createScramUser,
   setSuperuser,
@@ -332,6 +333,13 @@ export class ShamirClient {
    */
   hmacTagHex(canonical: Uint8Array): string {
     return signCanonical(this.platform, this._internalIdentity, canonical);
+  }
+
+  /** REST session for `authority` (`host[:port]` of the server's REST listener); ends with this connection. */
+  openRestSession(authority: string, options?: RestSessionOptions): Promise<RestSession> {
+    const carry = (req: object, transport: (body: Uint8Array) => Promise<Uint8Array>) =>
+      this._numeric.send(req, async (r, absent) => decodeDbReply(await transport(encodeDbRequest(lowerForWire(this._dictionaries, r, absent) as never))));
+    return RestSession.open({ platform: this.platform, holder: this._holder, control: (req) => this.sendDbRequest(req), carry }, authority, options);
   }
 
   /**

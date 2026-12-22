@@ -78,7 +78,7 @@ pub use client::WssTrust;
 pub use client::{
     bound_until, resolve_host, BrowserWsOptions, Client, ConnectLocalOptions, ConnectOptions,
     CredentialKey, KeyConnectOptions, KeyEnrollmentChallenge, KeyLocalOptions,
-    ReconnectLocalOptions, ReconnectOptions, Signable,
+    ReconnectLocalOptions, ReconnectOptions, RestPreparedRequest, RestSession, Signable,
 };
 pub mod visibility;
 pub use error::{ClientError, CloseCause};

@@ -30,6 +30,7 @@ pub(crate) use server_handle::mark_fallback_drain_join;
 pub(crate) use server_handle::record_expired_owner_wait;
 pub use server_handle::ServerHandle;
 pub use server_launcher::audit_store_b_vs_directory;
+pub(crate) use server_launcher::RestControl;
 pub use server_launcher::ServerLauncher;
 #[cfg(all(test, unix))]
 pub(crate) use store_release_barrier::open_lock_is_discovery_gap;

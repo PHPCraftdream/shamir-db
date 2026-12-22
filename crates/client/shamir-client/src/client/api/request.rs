@@ -984,7 +984,7 @@ impl Drop for Client {
 
 mod call_result;
 mod execute;
-mod execute_slot_check;
+pub(super) mod execute_slot_check;
 #[cfg(test)]
 mod execute_slot_check_tests;
 pub(super) mod grant_projection;

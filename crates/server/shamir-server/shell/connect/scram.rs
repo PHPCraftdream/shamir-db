@@ -423,6 +423,12 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         // typed peer EOF/close at the `read auth_ok` phase. That typed EOF
         // IS the credentials outcome — Authentication, not a transport
         // outage. Any other transport phase stays a connection failure.
+        // A REST request left and no reply arrived: never resent.
+        ClientError::RestOutcomeUnknown { .. } => ShellError::OutcomeUnknown,
+        // The REST listener refused: only the status class is classified.
+        ClientError::RestStatus { status: 401 } => ShellError::PrimaryLoginRequired,
+        ClientError::RestStatus { status: 403 } => ShellError::Denied,
+        ClientError::RestStatus { .. } => ShellError::Server,
         ClientError::Transport {
             context: "read auth_ok" | "read key login challenge" | "read key login grant",
             source: FrameError::PeerEof | FrameError::PeerClose,

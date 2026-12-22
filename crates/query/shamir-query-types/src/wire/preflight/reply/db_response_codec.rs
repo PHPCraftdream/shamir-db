@@ -8,12 +8,9 @@
 //! `serde_bytes` helper attributes); its payload reads go through
 //! [`decode_payload`] below.
 
-use super::{
-    ActivityPage, BatchResponse, CancelOutcome, CursorId, DbResponse, OperatorStatus, QueryRecord,
-    QueryResult, ReplResponse, ShapeStatsPage, TransactionInfo, VisibilityState,
-};
+use super::db_response_payloads::*;
+use super::{DbResponse, ReplResponse};
 
-use crate::auth::auth_key::AuthKeyView;
 use crate::wire::preflight::reply::db_response_ids as ids;
 
 use serde::ser::SerializeMap as _;
@@ -24,227 +21,6 @@ use serde::ser::SerializeMap as _;
 // (a plain type, not a helper attribute) so they are emitted as msgpack
 // `bin`. All helper types below are private; no visibility, dependency,
 // or `#[allow]` changes.
-
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseVisibilityObservedRef<'__wire_codec> {
-    version: &'__wire_codec u64,
-    visibility: &'__wire_codec VisibilityState,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseVisibilityObservedPayload {
-    version: u64,
-    visibility: VisibilityState,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseAsOfVisibilityTimeoutRef<'__wire_codec> {
-    fault: &'__wire_codec crate::wire::WireFault,
-    requested: &'__wire_codec u64,
-    visible_through: &'__wire_codec u64,
-    blocking_version: &'__wire_codec u64,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseAsOfVisibilityTimeoutPayload {
-    fault: Box<crate::wire::WireFault>,
-    requested: u64,
-    visible_through: u64,
-    blocking_version: u64,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseBatchRef<'__wire_codec> {
-    response: &'__wire_codec BatchResponse,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseBatchPayload {
-    response: BatchResponse,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseUserCreatedRef<'__wire_codec> {
-    name: &'__wire_codec String,
-    user_id: &'__wire_codec serde_bytes::Bytes,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseUserCreatedPayload {
-    name: String,
-    user_id: serde_bytes::ByteBuf,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseSuperuserSetRef<'__wire_codec> {
-    user: &'__wire_codec String,
-    on: &'__wire_codec bool,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseSuperuserSetPayload {
-    user: String,
-    on: bool,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseReplicatorSetRef<'__wire_codec> {
-    user: &'__wire_codec String,
-    on: &'__wire_codec bool,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseReplicatorSetPayload {
-    user: String,
-    on: bool,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseActivityPageRef<'__wire_codec> {
-    page: &'__wire_codec ActivityPage,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseActivityPagePayload {
-    page: ActivityPage,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseShapeStatsPageRef<'__wire_codec> {
-    page: &'__wire_codec ShapeStatsPage,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseShapeStatsPagePayload {
-    page: ShapeStatsPage,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseTxOpenedRef<'__wire_codec> {
-    tx_handle: &'__wire_codec u64,
-    snapshot_version: &'__wire_codec u64,
-    isolation: &'__wire_codec String,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseTxOpenedPayload {
-    tx_handle: u64,
-    snapshot_version: u64,
-    isolation: String,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseTxBatchRef<'__wire_codec> {
-    response: &'__wire_codec BatchResponse,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseTxBatchPayload {
-    response: BatchResponse,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseTxCommittedRef<'__wire_codec> {
-    transaction: &'__wire_codec TransactionInfo,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseTxCommittedPayload {
-    transaction: TransactionInfo,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseTxRolledBackRef<'__wire_codec> {
-    tx_handle: &'__wire_codec u64,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseTxRolledBackPayload {
-    tx_handle: u64,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseChangePasswordChallengeRef<'__wire_codec> {
-    server_nonce_cp: &'__wire_codec serde_bytes::Bytes,
-    salt: &'__wire_codec serde_bytes::Bytes,
-    kdf_memory_kb: &'__wire_codec u32,
-    kdf_time: &'__wire_codec u32,
-    kdf_parallelism: &'__wire_codec u32,
-    kdf_argon2_version: &'__wire_codec u8,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseChangePasswordChallengePayload {
-    server_nonce_cp: serde_bytes::ByteBuf,
-    salt: serde_bytes::ByteBuf,
-    kdf_memory_kb: u32,
-    kdf_time: u32,
-    kdf_parallelism: u32,
-    kdf_argon2_version: u8,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseCursorPageRef<'__wire_codec> {
-    cursor_id: &'__wire_codec CursorId,
-    page: &'__wire_codec QueryResult,
-    has_more: &'__wire_codec bool,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseCursorPagePayload {
-    cursor_id: CursorId,
-    page: Box<QueryResult>,
-    has_more: bool,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseCursorClosedRef<'__wire_codec> {
-    cursor_id: &'__wire_codec CursorId,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseCursorClosedPayload {
-    cursor_id: CursorId,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseDdlOpStatusRef<'__wire_codec> {
-    status: &'__wire_codec Option<crate::read::DdlOpStatus>,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseDdlOpStatusPayload {
-    status: Option<crate::read::DdlOpStatus>,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseCancelOutcomeRef<'__wire_codec> {
-    outcome: &'__wire_codec CancelOutcome,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseCancelOutcomePayload {
-    outcome: CancelOutcome,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseStatusRef<'__wire_codec> {
-    status: &'__wire_codec OperatorStatus,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseStatusPayload {
-    status: OperatorStatus,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseRecordRef<'__wire_codec> {
-    record: &'__wire_codec QueryRecord,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseRecordPayload {
-    record: QueryRecord,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseAuthKeysListedRef<'__wire_codec> {
-    keys: &'__wire_codec Vec<AuthKeyView>,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseAuthKeysListedPayload {
-    keys: Vec<AuthKeyView>,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseAuthKeyEnrollmentChallengeRef<'__wire_codec> {
-    challenge_id: &'__wire_codec String,
-    nonce: &'__wire_codec serde_bytes::Bytes,
-    expires_at_ns: &'__wire_codec u64,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseAuthKeyEnrollmentChallengePayload {
-    challenge_id: String,
-    nonce: serde_bytes::ByteBuf,
-    expires_at_ns: u64,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseAuthKeyAddedRef<'__wire_codec> {
-    key: &'__wire_codec AuthKeyView,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseAuthKeyAddedPayload {
-    key: AuthKeyView,
-}
-#[derive(serde::Serialize)]
-struct __WireCodecDbResponseAuthKeyRevokedRef<'__wire_codec> {
-    kid: &'__wire_codec String,
-}
-#[derive(serde::Deserialize)]
-struct __WireCodecDbResponseAuthKeyRevokedPayload {
-    kid: String,
-}
 
 impl serde::Serialize for DbResponse {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -454,6 +230,33 @@ impl serde::Serialize for DbResponse {
                 let payload = __WireCodecDbResponseAuthKeyAddedRef { key };
                 let mut map = serializer.serialize_map(Some(1))?;
                 map.serialize_entry(&ids::AUTH_KEY_ADDED, &payload)?;
+                map.end()
+            }
+            Self::RestSessionOpened {
+                handle,
+                generation,
+                generation_nonce,
+                certificate_sha256,
+                expires_at_ns,
+            } => {
+                let payload = __WireCodecDbResponseRestSessionOpenedRef {
+                    handle: serde_bytes::Bytes::new(handle),
+                    generation,
+                    generation_nonce: serde_bytes::Bytes::new(generation_nonce),
+                    certificate_sha256: serde_bytes::Bytes::new(certificate_sha256),
+                    expires_at_ns,
+                };
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(&ids::REST_SESSION_OPENED, &payload)?;
+                map.end()
+            }
+            Self::RestNoncesIssued { nonces, ttl_ms } => {
+                let payload = __WireCodecDbResponseRestNoncesIssuedRef {
+                    nonces: serde_bytes::Bytes::new(nonces),
+                    ttl_ms,
+                };
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(&ids::REST_NONCES_ISSUED, &payload)?;
                 map.end()
             }
             Self::AuthKeyRevoked { kid } => {
@@ -736,6 +539,21 @@ impl<'de> serde::Deserialize<'de> for DbResponse {
                     ids::AUTH_KEY_ADDED => map
                         .next_value::<__WireCodecDbResponseAuthKeyAddedPayload>()
                         .map(|payload| DbResponse::AuthKeyAdded { key: payload.key }),
+                    ids::REST_SESSION_OPENED => map
+                        .next_value::<__WireCodecDbResponseRestSessionOpenedPayload>()
+                        .map(|payload| DbResponse::RestSessionOpened {
+                            handle: payload.handle.into_vec(),
+                            generation: payload.generation,
+                            generation_nonce: payload.generation_nonce.into_vec(),
+                            certificate_sha256: payload.certificate_sha256.into_vec(),
+                            expires_at_ns: payload.expires_at_ns,
+                        }),
+                    ids::REST_NONCES_ISSUED => map
+                        .next_value::<__WireCodecDbResponseRestNoncesIssuedPayload>()
+                        .map(|payload| DbResponse::RestNoncesIssued {
+                            nonces: payload.nonces.into_vec(),
+                            ttl_ms: payload.ttl_ms,
+                        }),
                     ids::AUTH_KEY_REVOKED => map
                         .next_value::<__WireCodecDbResponseAuthKeyRevokedPayload>()
                         .map(|payload| DbResponse::AuthKeyRevoked { kid: payload.kid }),
@@ -972,6 +790,23 @@ pub(super) fn decode_payload(kind: &str, bytes: &[u8]) -> Result<DbResponse, Str
         "auth_key_added" => {
             let p: __WireCodecDbResponseAuthKeyAddedPayload = payload(bytes)?;
             Ok(DbResponse::AuthKeyAdded { key: p.key })
+        }
+        "rest_session_opened" => {
+            let p: __WireCodecDbResponseRestSessionOpenedPayload = payload(bytes)?;
+            Ok(DbResponse::RestSessionOpened {
+                handle: p.handle.into_vec(),
+                generation: p.generation,
+                generation_nonce: p.generation_nonce.into_vec(),
+                certificate_sha256: p.certificate_sha256.into_vec(),
+                expires_at_ns: p.expires_at_ns,
+            })
+        }
+        "rest_nonces_issued" => {
+            let p: __WireCodecDbResponseRestNoncesIssuedPayload = payload(bytes)?;
+            Ok(DbResponse::RestNoncesIssued {
+                nonces: p.nonces.into_vec(),
+                ttl_ms: p.ttl_ms,
+            })
         }
         "auth_key_revoked" => {
             let p: __WireCodecDbResponseAuthKeyRevokedPayload = payload(bytes)?;

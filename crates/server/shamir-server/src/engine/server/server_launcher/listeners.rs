@@ -32,7 +32,7 @@ use crate::server::server_handle::HttpListenerOutcome;
 
 /// A plain listener task always proves settled; a future typed-outcome
 /// listener would report its own outcome instead.
-fn spawn_settled<F>(fut: F) -> JoinHandle<HttpListenerOutcome>
+pub(super) fn spawn_settled<F>(fut: F) -> JoinHandle<HttpListenerOutcome>
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
@@ -57,7 +57,7 @@ use super::accept_loops::{
     accept_loop_ws_native, WsAcceptParams,
 };
 use super::helpers::{browser_origin_policy_from, build_ctx, kdf_from_config, AcceptPath};
-use super::http::{RestDispatcherImpl, RestSessionVerifierImpl};
+use super::http::{spawn_rest_listener, RestTls};
 
 /// Session audience for all listeners (stream frames carry no per-listener
 /// audience; the process-wide constant matches the client side).
@@ -89,6 +89,8 @@ pub(super) struct SpawnedListeners {
     pub(super) conn_limiter: ConnLimiter,
     pub(super) bound_addrs: Vec<Option<SocketAddr>>,
     pub(super) bound_ipc_paths: Vec<Option<String>>,
+    /// Address of the REST listener, when one is enabled.
+    pub(super) rest_addr: Option<SocketAddr>,
     pub(super) listener_tasks: Vec<JoinHandle<HttpListenerOutcome>>,
 }
 
@@ -169,6 +171,7 @@ pub(super) async fn spawn_listeners(
     let LoadedTls {
         server_config: tls_server,
         generated,
+        leaf_certificate,
     } = load_or_generate(
         &config.tls.cert_path,
         &config.tls.key_path,
@@ -204,7 +207,21 @@ pub(super) async fn spawn_listeners(
     // fraction of the global cap (audit §2a / top-5 #4). `0` = off.
     let per_ip_limiter =
         PerIpLimiter::new(config.security.connection.max_active_connections_per_ip);
+    let mut rest_addr: Option<SocketAddr> = None;
     let result = async {
+        // Before the stream listeners: a control connection must find the
+        // REST side already attached.
+        if let Some(rest) = config.security.rest_listener.as_ref().filter(|r| r.enabled) {
+            let tls = RestTls {
+                config: tls_base,
+                certificate: &leaf_certificate,
+            };
+            let limits = (conn_limiter.clone(), per_ip_limiter.clone());
+            let (addr, task) =
+                spawn_rest_listener(env, rest, tls, limits, shutdown_token.clone()).await?;
+            rest_addr = Some(addr);
+            listener_tasks.push(task);
+        }
         for l in &config.listeners {
             // Local IPC (`kind: unix`) addresses a filesystem path / pipe
             // name, not a `SocketAddr` — handled entirely on its own path,
@@ -374,55 +391,6 @@ pub(super) async fn spawn_listeners(
             bound_addrs.push(Some(local_addr));
         }
 
-        if let Some(rest) = config.security.rest_listener.as_ref().filter(|r| r.enabled) {
-            let rest_addr: SocketAddr = rest.addr.parse().map_err(|e| {
-                BootError::Bind(format!(
-                    "rest_listener.addr {} is not a SocketAddr: {e}",
-                    rest.addr
-                ))
-            })?;
-            let rest_config = shamir_transport_http::RestServerConfig::new(rest.authority.clone())
-                .map_err(|_| {
-                    BootError::Bind("rest_listener.authority is not canonical".to_string())
-                })?;
-            let listener = tokio::net::TcpListener::bind(rest_addr)
-                .await
-                .map_err(|e| BootError::Bind(format!("rest {rest_addr}: {e}")))?;
-            tracing::info!(
-                local_addr = ?listener.local_addr().ok(),
-                authority = %rest_config.authority(),
-                "REST listener bound"
-            );
-            let verifier: Arc<dyn shamir_transport_http::RestSessionVerifier> = Arc::new(
-                RestSessionVerifierImpl::new(
-                    Arc::clone(env.family_store),
-                    Arc::clone(env.rest_nonces),
-                    Arc::clone(env.user_dir),
-                    rest_config.authority().to_owned(),
-                    rest_config.audience().to_owned(),
-                ),
-            );
-            let dispatcher: Arc<dyn shamir_transport_http::RestDispatcher> = Arc::new(
-                RestDispatcherImpl::new(Arc::clone(env.handler), Arc::clone(env.user_dir)),
-            );
-            let rest_config = Arc::new(rest_config);
-            let token = shutdown_token.clone();
-            listener_tasks.push(spawn_settled(async move {
-                if let Err(error) = shamir_transport_http::serve(
-                    listener,
-                    tls_base,
-                    rest_config,
-                    verifier,
-                    dispatcher,
-                    token,
-                )
-                .await
-                {
-                    tracing::error!(%error, "REST listener terminated");
-                }
-            }));
-        }
-
         Ok::<(), BootError>(())
     }
     .await;
@@ -440,6 +408,7 @@ pub(super) async fn spawn_listeners(
             conn_limiter,
             bound_addrs,
             bound_ipc_paths,
+            rest_addr,
             listener_tasks,
         }),
     }

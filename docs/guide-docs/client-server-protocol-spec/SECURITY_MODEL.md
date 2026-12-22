@@ -186,7 +186,7 @@ ShamirDB Auth Protocol v2 НЕ гарантирует:
 
 4.14. **Clock dependency.** Auth flow зависит от server clock (timestamps в tickets, expires_at, tickets_invalid_before_ns). Server MUST использовать synchronized clock (NTP/PTP). При clock jumps > 5s — recommended manual `revokeAllTickets`. Audit event `clock_anomaly_detected` если abs(now - last_observed) > 5s.
 
-4.15. **Session-only authentication.** Only sessions exist: SCRAM-PIN v2 over native TCP (plain/TLS-exporter), native WSS, local IPC and the browser WSS session endpoint `/shamir/v1/browser`. No bearer REST or bearer WebSocket endpoint exists.
+4.15. **Session-only authentication.** Only sessions exist: SCRAM-PIN v2 over native TCP (plain/TLS-exporter), native WSS, local IPC and the browser WSS session endpoint `/shamir/v1/browser`. No bearer REST or bearer WebSocket endpoint exists. The optional HTTPS REST listener accepts only a REST session opened over an authenticated connection, with a holder proof and a one-use nonce per request ([TRANSPORT_HTTP.md](TRANSPORT_HTTP.md)).
 
 ---
 

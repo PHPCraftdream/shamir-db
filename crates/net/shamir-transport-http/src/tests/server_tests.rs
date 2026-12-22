@@ -378,6 +378,7 @@ async fn plain_http_is_refused() {
 async fn verifier_failures_map_to_401_and_503() {
     for (error, expected) in [
         (RestVerifyError::Unauthorized, 401),
+        (RestVerifyError::RateLimited, 429),
         (RestVerifyError::Capacity, 503),
         (RestVerifyError::Unavailable, 503),
     ] {

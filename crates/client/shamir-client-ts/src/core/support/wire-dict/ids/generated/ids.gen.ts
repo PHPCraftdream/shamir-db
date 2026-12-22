@@ -41,9 +41,11 @@ export const DB_REQUEST_IDS = Object.freeze({
   'begin_auth_key_enrollment': Object.freeze({ id: 29, unit: false, rust: 'BeginAuthKeyEnrollment' }),
   'add_auth_key': Object.freeze({ id: 30, unit: false, rust: 'AddAuthKey' }),
   'revoke_auth_key': Object.freeze({ id: 31, unit: false, rust: 'RevokeAuthKey' }),
+  'open_rest_session': Object.freeze({ id: 32, unit: false, rust: 'OpenRestSession' }),
+  'issue_rest_nonces': Object.freeze({ id: 33, unit: false, rust: 'IssueRestNonces' }),
 });
 
-export const DB_REQUEST_COUNT = 23;
+export const DB_REQUEST_COUNT = 25;
 
 export const DB_RESPONSE_IDS = Object.freeze({
   'pong': Object.freeze({ id: 0, unit: true, rust: 'Pong' }),
@@ -74,9 +76,11 @@ export const DB_RESPONSE_IDS = Object.freeze({
   'auth_key_enrollment_challenge': Object.freeze({ id: 29, unit: false, rust: 'AuthKeyEnrollmentChallenge' }),
   'auth_key_added': Object.freeze({ id: 30, unit: false, rust: 'AuthKeyAdded' }),
   'auth_key_revoked': Object.freeze({ id: 31, unit: false, rust: 'AuthKeyRevoked' }),
+  'rest_session_opened': Object.freeze({ id: 32, unit: false, rust: 'RestSessionOpened' }),
+  'rest_nonces_issued': Object.freeze({ id: 33, unit: false, rust: 'RestNoncesIssued' }),
 });
 
-export const DB_RESPONSE_COUNT = 28;
+export const DB_RESPONSE_COUNT = 30;
 
 export const DB_REQUEST_PAYLOAD_FIELDS = Object.freeze({
   'wait_for_visibility': Object.freeze([
@@ -183,6 +187,12 @@ export const DB_REQUEST_PAYLOAD_FIELDS = Object.freeze({
     Object.freeze({ index: 0, wire: 'for_user', type: 'string', option: true, serde: [] }),
     Object.freeze({ index: 1, wire: 'kid', type: 'string', option: false, serde: [] }),
   ]),
+  'open_rest_session': Object.freeze([
+    Object.freeze({ index: 0, wire: 'authority', type: 'string', option: false, serde: [] }),
+  ]),
+  'issue_rest_nonces': Object.freeze([
+    Object.freeze({ index: 0, wire: 'count', type: 'u32', option: false, serde: [] }),
+  ]),
 });
 
 export const DB_RESPONSE_PAYLOAD_FIELDS = Object.freeze({
@@ -277,6 +287,17 @@ export const DB_RESPONSE_PAYLOAD_FIELDS = Object.freeze({
   ]),
   'auth_key_revoked': Object.freeze([
     Object.freeze({ index: 0, wire: 'kid', type: 'string', option: false, serde: [] }),
+  ]),
+  'rest_session_opened': Object.freeze([
+    Object.freeze({ index: 0, wire: 'handle', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+    Object.freeze({ index: 1, wire: 'generation', type: 'u64', option: false, serde: [] }),
+    Object.freeze({ index: 2, wire: 'generation_nonce', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+    Object.freeze({ index: 3, wire: 'certificate_sha256', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+    Object.freeze({ index: 4, wire: 'expires_at_ns', type: 'u64', option: false, serde: [] }),
+  ]),
+  'rest_nonces_issued': Object.freeze([
+    Object.freeze({ index: 0, wire: 'nonces', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }),
+    Object.freeze({ index: 1, wire: 'ttl_ms', type: 'u32', option: false, serde: [] }),
   ]),
 });
 

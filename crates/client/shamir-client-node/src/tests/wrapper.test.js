@@ -12,6 +12,14 @@ let response;
 let requestBytes;
 let nativeCalls = [];
 let nativeFailure;
+let restFailure;
+const restSession = {
+  async ping() { if (restFailure) throw new Error(restFailure); },
+  async execute() {
+    if (restFailure) throw new Error(restFailure);
+    return Buffer.from(encode({ 1: 2 }));
+  },
+};
 class NativeClient {
   static async connectWs(o) { nativeCalls.push(['connectWs', o]); return new NativeClient(); }
   static async connectPlain(o) {
@@ -34,6 +42,7 @@ class NativeClient {
   async setReplicator() { return response; }
   async execute(db, bytes) { requestBytes = bytes; return response; }
   async ping() { if (nativeFailure) throw new Error(nativeFailure); }
+  async openRestSession(...args) { nativeCalls.push(['openRestSession', ...args]); return restSession; }
   async changePassword(...args) { nativeCalls.push(['changePassword', args]); return response; }
 }
 
@@ -348,4 +357,20 @@ test('unknown server and changed password are typed errors', async () => {
   } finally {
     nativeFailure = undefined;
   }
+});
+
+test('openRestSession wraps the native session and types its failures', async () => {
+  const client = await wrapper.ShamirClient.connectPlain(
+    { host: '127.0.0.1', port: 1, username: 'u', password: 'p' });
+  nativeCalls = [];
+  const rest = await client.openRestSession('localhost:8443');
+  assert.deepStrictEqual(nativeCalls, [['openRestSession', 'localhost:8443', undefined]]);
+  assert.deepStrictEqual(await rest.execute('db', {}), { 1: 2 });
+  restFailure = 'rest_status:429';
+  await assert.rejects(rest.ping(), error => error instanceof wrapper.RestHttpError &&
+    error.status === 429 && error.retryable);
+  restFailure = 'rest_unknown_outcome:reply lost';
+  await assert.rejects(rest.execute('db', {}), error =>
+    error instanceof wrapper.RestUnknownOutcomeError && !error.retryable);
+  restFailure = undefined;
 });

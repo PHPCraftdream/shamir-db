@@ -11,7 +11,7 @@
 **Рукопожатия**
 - **Сессия** — SCRAM + Argon2id, подпись сервера Ed25519, привязка к TLS. Вместо пароля можно войти по ключу Ed25519. Живую сессию продолжает **reconnect** на новом соединении, без пароля.
 
-**Транспорты:** TCP+TLS, TCP без TLS (только loopback), WebSocket (native и браузерный профиль), локальный IPC (Unix socket на Linux/macOS, Named Pipe на Windows). Database REST data routes удалены. QUIC и mTLS в коде отсутствуют.
+**Транспорты:** TCP+TLS, TCP без TLS (только loopback), WebSocket (native и браузерный профиль), локальный IPC (Unix socket на Linux/macOS, Named Pipe на Windows). Сессионный HTTPS REST — отдельный необязательный слушатель (раздел «REST»). QUIC и mTLS в коде отсутствуют.
 
 ## Что поддерживает сервер
 
@@ -25,7 +25,7 @@
 
 Профиль принадлежит слушателю: клиент обязан прислать `binding_mode` своего слушателя.
 
-**Вне протокола намеренно:** сессия по HTTP (SCRAM — дуплексный обмен, привязанный к соединению); database REST data routes удалены. QUIC и mTLS не реализованы.
+**Вне протокола намеренно:** вход по HTTP (SCRAM — дуплексный обмен, привязанный к соединению). QUIC и mTLS не реализованы.
 
 ## Что умеют клиенты
 
@@ -71,6 +71,13 @@
 
 ## REST
 
-Database REST data routes удалены. Интерактивные транзакции, курсоры и подписки идут только через сессионный WebSocket/TCP/IPC.
+Слушатель `security.rest_listener` отдаёт только `ping` и запросы без состояния. REST-сессию открывают по уже аутентифицированному соединению, и она живёт, пока открыто это соединение. Интерактивные транзакции, курсоры, подписки, репликация и управление учётными данными идут только через сессионный WebSocket/TCP/IPC. Контракт: [TRANSPORT_HTTP.md](../client-server-protocol-spec/TRANSPORT_HTTP.md).
 
-Подписанный REST (`security.rest_listener`) пока недоступен: сервер с `enabled: true` не стартует с ошибкой конфигурации.
+| Клиент | Открыть | Отправить |
+|---|---|---|
+| Rust `shamir-client` | `open_rest_session(authority)` | `ping`, `request`, `execute` |
+| napi `shamir-client-node` | `openRestSession(authority, { caPem })` | `ping`, `execute` |
+| TS в Node и в браузере | `openRestSession(authority, options)` | `ping`, `request`, `execute` |
+| Оболочка `shamir-server shell` | на каждую команду | `rest ping`, `rest count` |
+
+Потерянный ответ на отправленный запрос — неизвестный исход: клиенты его не повторяют. CORS сервер не поддерживает, поэтому из браузера REST доступен только со страницы того же origin.

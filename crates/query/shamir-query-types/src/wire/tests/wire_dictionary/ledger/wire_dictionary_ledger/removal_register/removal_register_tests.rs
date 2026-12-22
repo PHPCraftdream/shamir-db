@@ -188,10 +188,14 @@ fn slot_manifest_freezes_every_root_slot_and_tombstone() {
         ("DbRequest", 29, "BeginAuthKeyEnrollment"),
         ("DbRequest", 30, "AddAuthKey"),
         ("DbRequest", 31, "RevokeAuthKey"),
+        ("DbRequest", 32, "OpenRestSession"),
+        ("DbRequest", 33, "IssueRestNonces"),
         ("DbResponse", 28, "AuthKeysListed"),
         ("DbResponse", 29, "AuthKeyEnrollmentChallenge"),
         ("DbResponse", 30, "AuthKeyAdded"),
         ("DbResponse", 31, "AuthKeyRevoked"),
+        ("DbResponse", 32, "RestSessionOpened"),
+        ("DbResponse", 33, "RestNoncesIssued"),
     ] {
         assert!(
             parsed.iter().any(|slot| slot.root == root
@@ -488,7 +492,7 @@ fn identity_rows_reject_an_unclassified_or_machine_local_shape() {
 }
 
 /// Explicit wire ids are CAPTURED from `wire_codec` attrs, never invented:
-/// `DbRequest` pins ids 0..=12 plus 17..=31 with 13..=16 reserved, while
+/// `DbRequest` pins ids 0..=12 plus 17..=33 with 13..=16 reserved, while
 /// `DbResponse` variants carry NO ids (response ids come from the
 /// `db_response_ids` constants, not variant attributes).
 #[test]
@@ -519,6 +523,8 @@ fn scan_captures_explicit_ids_and_reserved_exactly() {
         ("BeginAuthKeyEnrollment", Some(29)),
         ("AddAuthKey", Some(30)),
         ("RevokeAuthKey", Some(31)),
+        ("OpenRestSession", Some(32)),
+        ("IssueRestNonces", Some(33)),
     ];
     let got: Vec<(&str, Option<u64>)> = req
         .variants
@@ -527,7 +533,7 @@ fn scan_captures_explicit_ids_and_reserved_exactly() {
         .collect();
     assert_eq!(got.as_slice(), expected);
     let rsp = corpus().scan.get("DbResponse").expect("DbResponse scanned");
-    assert_eq!(rsp.variants.len(), 28);
+    assert_eq!(rsp.variants.len(), 30);
     assert!(
         rsp.variants.iter().all(|v| v.id.is_none()),
         "DbResponse variants must not carry ids"

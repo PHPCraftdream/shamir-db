@@ -941,3 +941,60 @@ fn auth_key_view_public_key_is_msgpack_bin_on_the_wire() {
         "public_key must be msgpack bin: {bytes:02x?}"
     );
 }
+
+// --- REST session control (ids 32, 33). ---
+
+fn rest_responses() -> [(u8, DbResponse); 2] {
+    [
+        (
+            32,
+            DbResponse::RestSessionOpened {
+                handle: vec![1; 32],
+                generation: 2,
+                generation_nonce: vec![3; 32],
+                certificate_sha256: vec![4; 32],
+                expires_at_ns: 5000,
+            },
+        ),
+        (
+            33,
+            DbResponse::RestNoncesIssued {
+                nonces: vec![9; 64],
+                ttl_ms: 30_000,
+            },
+        ),
+    ]
+}
+
+#[test]
+fn rest_session_requests_numeric_roundtrip() {
+    let cases: [(u8, DbRequest); 2] = [
+        (
+            32,
+            DbRequest::OpenRestSession {
+                authority: "db.example.com:8443".into(),
+            },
+        ),
+        (33, DbRequest::IssueRestNonces { count: 4 }),
+    ];
+    for (id, request) in cases {
+        let bytes = wire_encode(&request).expect("numeric encode");
+        assert_eq!(&bytes[..2], &[0x81, id], "prefix for id {id}");
+        let decoded = wire_decode::<DbRequest>(&bytes).expect("numeric decode");
+        assert_eq!(format!("{decoded:?}"), format!("{request:?}"));
+    }
+}
+
+#[test]
+fn rest_session_responses_round_trip_in_both_codecs() {
+    for (id, response) in rest_responses() {
+        let bytes = wire_encode(&response).expect("numeric encode");
+        assert_eq!(&bytes[..2], &[0x81, id], "prefix for id {id}");
+        let decoded = wire_decode::<DbResponse>(&bytes).expect("numeric decode");
+        assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
+
+        let named = rmp_serde::to_vec_named(&response).expect("named encode");
+        let decoded: DbResponse = rmp_serde::from_slice(&named).expect("named decode");
+        assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
+    }
+}

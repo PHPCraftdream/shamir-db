@@ -33,6 +33,8 @@ mod key_login;
 mod password_change;
 #[path = "secure/refusals.rs"]
 mod refusals;
+#[path = "secure/rest_commands.rs"]
+mod rest_commands;
 mod secure_transports;
 // R5 PR3: the state and narrow data views (`status`, `version show`,
 // `replication subscriptions`, `data count` / `head` / `get`). The topic

@@ -31,6 +31,8 @@ export {
   type RestSignedRequest,
 } from './proof.js';
 
+export { RestSession, type RestSessionHost, type RestSessionOptions } from './session.js';
+
 export {
   RestClient,
   restStatusName,

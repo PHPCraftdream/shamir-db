@@ -2,6 +2,7 @@
 
 use shamir_client::{
     ActiveKeysChoice, AuthKeyView, Client, ClientError, CredentialKey, KeyEnrollmentChallenge,
+    RestSession,
 };
 use shamir_query_types::admin::activity::{
     ActivityPage, CancelOutcome, ListActivityReq, RequestExecId,
@@ -22,6 +23,29 @@ pub(in crate::shell) struct SessionClient {
 impl SessionClient {
     pub(in crate::shell) fn new(client: Client) -> Self {
         Self { client }
+    }
+
+    /// Open the REST session of this login for `authority`.
+    /// cancel-safe: NO — a cancelled request may remain in flight.
+    pub(in crate::shell) async fn open_rest_session(
+        &self,
+        authority: &str,
+    ) -> Result<RestSession, ShellError> {
+        self.client
+            .open_rest_session(authority)
+            .await
+            .map_err(request_error)
+    }
+
+    /// One stateless batch over REST, never resent.
+    /// cancel-safe: NO — a sent request may still execute.
+    pub(in crate::shell) async fn rest_execute(
+        &self,
+        rest: &RestSession,
+        db: &str,
+        batch: BatchRequest,
+    ) -> Result<BatchResponse, ClientError> {
+        rest.execute(&self.client, db, batch).await
     }
 
     /// Post-projection output hook. A SCRAM session holds no bearer

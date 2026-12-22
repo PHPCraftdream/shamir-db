@@ -63,7 +63,7 @@
 //! derivation) is delegated to `tokio::task::spawn_blocking` so the worker
 //! remains free during derivation.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::mutation_tracker::MutationTasks;
@@ -276,6 +276,8 @@ pub struct ShamirDbHandler {
     /// AUTH-KEY-IMPL — server-local single-use enrollment challenges for
     /// key administration. Shared across all clones of the handler (`Arc`).
     pub(in crate::engine::db_handler) auth_key_challenges: Arc<AuthKeyEnrollmentChallenges>,
+    /// Set once the REST listener is bound.
+    pub(in crate::engine) rest_control: Arc<OnceLock<crate::server::RestControl>>,
     /// Operator boot metadata captured by `ServerLauncher` and attached
     /// via [`Self::with_operator_boot`]. `None` for handlers built
     /// outside the server boot path (unit tests).
@@ -364,6 +366,7 @@ impl ShamirDbHandler {
             online_export: None,
             operator_boot: None,
             auth_key_challenges: Arc::new(AuthKeyEnrollmentChallenges::new()),
+            rest_control: Arc::default(),
             #[cfg(test)]
             shape_reset_pause: None,
             #[cfg(test)]
@@ -408,6 +411,7 @@ impl ShamirDbHandler {
             online_export: None,
             operator_boot: None,
             auth_key_challenges: Arc::new(AuthKeyEnrollmentChallenges::new()),
+            rest_control: Arc::default(),
             #[cfg(test)]
             shape_reset_pause: None,
             #[cfg(test)]
@@ -771,6 +775,9 @@ impl ShamirDbHandler {
             }
             // AUTH-KEY-IMPL — key administration (enrolled, like the other
             // identity mutations).
+            request @ (DbRequest::OpenRestSession { .. } | DbRequest::IssueRestNonces { .. }) => {
+                self.rest_reply(session, &request)
+            }
             request @ (DbRequest::ListAuthKeys { .. }
             | DbRequest::BeginAuthKeyEnrollment { .. }
             | DbRequest::AddAuthKey { .. }

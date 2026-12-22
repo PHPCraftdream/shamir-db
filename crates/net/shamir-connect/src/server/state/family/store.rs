@@ -14,7 +14,7 @@ use crate::common::handle::{
     ConnectionNonce, Generation, GenerationNonce, HandleDigest, SessionHandle, SessionIdentity,
 };
 
-use super::cell::{AdmissionPermit, ConnectionOwner, SessionFamilyCell, UserFamilies};
+use super::cell::{AdmissionPermit, ConnectionOwner, RestBinding, SessionFamilyCell, UserFamilies};
 use super::error::FamilyError;
 use super::reconnect::{
     build_reconnect_challenge_transcript, build_reconnect_proof_transcript, ReconnectChallenge,
@@ -116,12 +116,12 @@ impl SessionFamilyStore {
             .unwrap_or(0)
     }
 
-    /// Snapshot for `handle`, rejecting stale/unknown handles.
+    /// Snapshot for `handle` (stream or REST), rejecting stale/unknown handles.
     pub fn snapshot_for_handle(
         &self,
         handle: &SessionHandle,
     ) -> Option<Arc<FamilyGenerationSnapshot>> {
-        let (_, _, snapshot) = self.lookup_generation(handle).ok()?;
+        let (_, snapshot) = self.lookup_any(handle).ok()?;
         Some(snapshot)
     }
 
@@ -240,6 +240,7 @@ impl SessionFamilyStore {
                         gone.revoke();
                         let digest = gone.load_snapshot().handle_digest;
                         self.by_handle.remove_if_sync(&digest, |id| *id == victim);
+                        self.unindex_rest(victim, gone.swap_rest(None));
                     }
                     occupied.get_mut().ids.retain(|id| *id != victim);
                     evicted.push(victim);
@@ -292,12 +293,13 @@ impl SessionFamilyStore {
     }
 
     /// Admit one concurrent request against the live generation of `handle`.
+    /// Stream and REST handles of a family share the slots.
     pub fn admit(
         &self,
         handle: &SessionHandle,
         now_ns: u64,
     ) -> Result<AdmissionPermit, FamilyError> {
-        let (_, cell, snapshot) = self.lookup_generation(handle)?;
+        let (cell, snapshot) = self.lookup_any(handle)?;
         cell.try_acquire(snapshot, &handle.digest(), now_ns, &self.limits)
     }
 
@@ -381,6 +383,7 @@ impl SessionFamilyStore {
         let _ = self
             .by_handle
             .remove_if_sync(&digest, |id| *id == *identity);
+        self.unindex_rest(*identity, cell.swap_rest(None));
         let removed = self.families.remove_if_sync(identity, |_| true).is_some();
         if removed {
             self.family_count.fetch_sub(1, Ordering::AcqRel);
@@ -561,6 +564,39 @@ impl SessionFamilyStore {
         })
     }
 
+    pub(super) fn unindex_rest(&self, identity: SessionIdentity, rest: Option<Arc<RestBinding>>) {
+        if let Some(rest) = rest {
+            self.by_handle
+                .remove_if_sync(&rest.snapshot.handle_digest, |id| *id == identity);
+        }
+    }
+
+    pub(super) fn cell(&self, identity: &SessionIdentity) -> Option<Arc<SessionFamilyCell>> {
+        self.families
+            .read_sync(identity, |_, cell| Arc::clone(cell))
+    }
+
+    pub(super) fn index_handle(&self, digest: HandleDigest, identity: SessionIdentity) -> bool {
+        self.by_handle.insert_sync(digest, identity).is_ok()
+    }
+
+    pub(super) fn unindex_handle(&self, digest: &HandleDigest, identity: SessionIdentity) {
+        self.by_handle.remove_if_sync(digest, |id| *id == identity);
+    }
+
+    fn lookup_any(
+        &self,
+        handle: &SessionHandle,
+    ) -> Result<(Arc<SessionFamilyCell>, Arc<FamilyGenerationSnapshot>), FamilyError> {
+        let digest = handle.digest();
+        let (_, cell) = self.lookup_by_digest(&digest)?;
+        let snapshot = cell
+            .snapshot_for_digest(&digest)
+            .ok_or(FamilyError::UnknownHandle)?;
+        Ok((cell, snapshot))
+    }
+
+    /// The stream generation behind `handle`; a REST handle never matches.
     fn lookup_generation(
         &self,
         handle: &SessionHandle,
@@ -631,6 +667,11 @@ impl SessionFamilyStore {
         }
         self.by_handle
             .remove_if_sync(&expect.handle_digest, |id| *id == identity);
+        // A REST session belongs to the generation it was opened against.
+        self.unindex_rest(
+            identity,
+            cell.drop_rest_before(new_snapshot.generation.as_u64()),
+        );
         if cell.is_revoked() {
             self.by_handle
                 .remove_if_sync(&new_digest, |id| *id == identity);
@@ -640,7 +681,7 @@ impl SessionFamilyStore {
     }
 }
 
-fn random_nonzero<const N: usize>() -> Result<[u8; N], FamilyError> {
+pub(super) fn random_nonzero<const N: usize>() -> Result<[u8; N], FamilyError> {
     for _ in 0..2 {
         let bytes = try_random_array::<N>().map_err(|_| FamilyError::Entropy)?;
         if bytes.iter().any(|&b| b != 0) {

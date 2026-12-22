@@ -662,6 +662,34 @@
        "serde": []
       }
      ]
+    },
+    {
+     "name": "OpenRestSession",
+     "wire": "open_rest_session",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "authority",
+       "wire": "authority",
+       "type": "String",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "IssueRestNonces",
+     "wire": "issue_rest_nonces",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "count",
+       "wire": "count",
+       "type": "u32",
+       "serde": []
+      }
+     ]
     }
    ],
    "note": "round-2 audit: unit-variant enum VALUES reached through a buffered context (flatten/internally-tagged payloads) stay string-named - serde's ContentDeserializer::deserialize_enum accepts a string or a single-entry map, not a bare integer (serde-1.0.229 src/private/de.rs:1429-1459)",
@@ -1198,13 +1226,91 @@
        "serde": []
       }
      ]
+    },
+    {
+     "name": "RestSessionOpened",
+     "wire": "rest_session_opened",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "handle",
+       "wire": "handle",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "generation",
+       "wire": "generation",
+       "type": "u64",
+       "serde": []
+      },
+      {
+       "name": "generation_nonce",
+       "wire": "generation_nonce",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "certificate_sha256",
+       "wire": "certificate_sha256",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "expires_at_ns",
+       "wire": "expires_at_ns",
+       "type": "u64",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "RestNoncesIssued",
+     "wire": "rest_nonces_issued",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "nonces",
+       "wire": "nonces",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "ttl_ms",
+       "wire": "ttl_ms",
+       "type": "u32",
+       "serde": []
+      }
+     ]
     }
    ],
    "note": "round-2 audit: unit-variant enum VALUES reached through a buffered context (flatten/internally-tagged payloads) stay string-named - serde's ContentDeserializer::deserialize_enum accepts a string or a single-entry map, not a bare integer (serde-1.0.229 src/private/de.rs:1429-1459)"
   },
   "StatusStampOutcome": {
    "crate": "shamir-query-types",
-   "path": "src/wire/db_message.rs",
+   "path": "src/durability/operator_status.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "indexed",
@@ -1256,7 +1362,7 @@
   },
   "StatusRole": {
    "crate": "shamir-query-types",
-   "path": "src/wire/db_message.rs",
+   "path": "src/durability/operator_status.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "indexed",
@@ -1284,7 +1390,7 @@
   },
   "StatusReplication": {
    "crate": "shamir-query-types",
-   "path": "src/wire/db_message.rs",
+   "path": "src/durability/operator_status.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -1330,7 +1436,7 @@
   },
   "StatusWal": {
    "crate": "shamir-query-types",
-   "path": "src/wire/db_message.rs",
+   "path": "src/durability/operator_status.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -1412,7 +1518,7 @@
   },
   "StatusRepository": {
    "crate": "shamir-query-types",
-   "path": "src/wire/db_message.rs",
+   "path": "src/durability/operator_status.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -1458,7 +1564,7 @@
   },
   "OperatorStatus": {
    "crate": "shamir-query-types",
-   "path": "src/wire/db_message.rs",
+   "path": "src/durability/operator_status.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",

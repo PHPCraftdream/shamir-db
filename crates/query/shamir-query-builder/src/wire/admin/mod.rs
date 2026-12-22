@@ -10,9 +10,11 @@ pub mod auth_key;
 mod cancel;
 mod list_activity;
 mod operator_state;
+mod rest_session;
 mod shape_stats;
 
 pub use cancel::{cancel_cursor_admin, cancel_request, cancel_tx};
 pub use list_activity::list_activity;
 pub use operator_state::{get_record, status};
+pub use rest_session::{issue_rest_nonces, open_rest_session};
 pub use shape_stats::{list_shape_stats, reset_shape_stats};

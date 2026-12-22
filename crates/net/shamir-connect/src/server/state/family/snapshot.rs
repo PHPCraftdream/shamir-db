@@ -196,6 +196,27 @@ impl core::fmt::Debug for OpenedFamily {
     }
 }
 
+/// A freshly opened REST session of a family.
+#[derive(Clone)]
+pub struct RestSessionGrant {
+    /// The REST handle; it is never the stream handle.
+    pub handle: SessionHandle,
+    /// The family generation the REST session belongs to.
+    pub generation: Generation,
+    /// Nonce bound into every REST request proof.
+    pub generation_nonce: GenerationNonce,
+    /// Login time of the family.
+    pub created_at_ns: u64,
+}
+
+impl core::fmt::Debug for RestSessionGrant {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RestSessionGrant")
+            .field("generation", &self.generation.as_u64())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Result of a successful rotation.
 #[derive(Clone)]
 pub struct RotationOutcome {

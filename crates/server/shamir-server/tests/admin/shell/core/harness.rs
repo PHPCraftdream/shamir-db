@@ -159,6 +159,10 @@ impl ShellFixture {
         hex::encode(self.pin)
     }
 
+    pub fn rest_addr(&self) -> Option<SocketAddr> {
+        self.server.as_ref().and_then(|server| server.rest_addr)
+    }
+
     /// Shut down the server under an absolute deadline. The job's own timeout is
     /// recomputed from the deadline when the job runs and an overrun PANICS the
     /// job (it is never discarded as a success); the caller-side bound carries a
@@ -275,7 +279,7 @@ pub fn boot_follower(name: &str) -> ShellFixture {
 /// `ResourcePath::Root`: Root is not addressable by any wire ACL op, so a
 /// non-bootstrap owner has to be in place before the launcher takes the
 /// store lock.
-fn boot_with(
+pub(super) fn boot_with(
     name: &str,
     root_list: bool,
     node_mode: NodeMode,

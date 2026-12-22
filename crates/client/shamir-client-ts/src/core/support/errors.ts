@@ -490,6 +490,18 @@ export class RestHttpError extends Error {
   }
 }
 
+/** Nothing of the request was sent: the REST connection could not be made. */
+export class RestNotSentError extends Error {
+  readonly code = 'rest_not_sent';
+  readonly retryable = true;
+
+  constructor(detail: string) {
+    super(`REST connection failed, nothing was sent: ${detail}`);
+    this.name = 'RestNotSentError';
+    Object.setPrototypeOf(this, RestNotSentError.prototype);
+  }
+}
+
 /**
  * The request was sent but the outcome could not be observed (fetch rejected
  * after write, or the response body could not be read). The write may have

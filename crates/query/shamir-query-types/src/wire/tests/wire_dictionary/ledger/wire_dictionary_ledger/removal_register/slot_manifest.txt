@@ -8,7 +8,7 @@
 # crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/
 # wire_dictionary_ledger/removal_register/manifest.rs (fn expected_slots):
 #   DbRequest, DbResponse   EXPLICIT production ids: live `wire_codec(id = N)`
-#                           tags (23 + 28 ids) plus the reserved tombstones
+#                           tags (25 + 30 ids) plus the reserved tombstones
 #                           DbRequest 13–16 and DbResponse 7–10 (old role
 #                           names kept); NOT declaration order;
 #   ReplyRecord             ReplyTypeId discriminants, id 3 reserved;
@@ -50,6 +50,8 @@ DbRequest	28	ListAuthKeys	live
 DbRequest	29	BeginAuthKeyEnrollment	live
 DbRequest	30	AddAuthKey	live
 DbRequest	31	RevokeAuthKey	live
+DbRequest	32	OpenRestSession	live
+DbRequest	33	IssueRestNonces	live
 DbResponse	0	Pong	live
 DbResponse	1	VisibilityObserved	live
 DbResponse	2	AsOfVisibilityTimeout	live
@@ -82,6 +84,8 @@ DbResponse	28	AuthKeysListed	live
 DbResponse	29	AuthKeyEnrollmentChallenge	live
 DbResponse	30	AuthKeyAdded	live
 DbResponse	31	AuthKeyRevoked	live
+DbResponse	32	RestSessionOpened	live
+DbResponse	33	RestNoncesIssued	live
 GrantResult	0	ExportStartReceipt	reserved
 GrantResult	1	ExportStatusReceipt	reserved
 GrantResult	2	ExportCancelReceipt	reserved

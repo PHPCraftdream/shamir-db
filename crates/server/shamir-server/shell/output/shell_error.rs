@@ -138,6 +138,8 @@ pub(crate) enum ShellError {
     PasswordMismatch,
     /// The new password does not meet the password policy.
     PasswordPolicy,
+    /// A REST request was sent and its reply was lost: it may have applied.
+    OutcomeUnknown,
 }
 
 /// Obsolete profile field recognised by name; no value is ever echoed.
@@ -233,6 +235,7 @@ impl ShellError {
             ShellError::SecretTooLong => "secret_too_long",
             ShellError::SecretSourceConflict => "secret_source_conflict",
             ShellError::Timeout => "timeout_outcome_unknown",
+            ShellError::OutcomeUnknown => "outcome_unknown",
             ShellError::Interrupted => "interrupted",
             ShellError::RootMutation => "root_mutation_refused",
             ShellError::ConfirmationRequired => "confirmation_required",
@@ -356,6 +359,9 @@ impl ShellError {
             }
             ShellError::Timeout => {
                 "the operation timed out after send; its outcome is unknown and it may still be running"
+            }
+            ShellError::OutcomeUnknown => {
+                "the request was sent and its reply was lost; its outcome is unknown and it is not resent"
             }
             ShellError::Interrupted => "interrupted",
             ShellError::RootMutation => {
@@ -510,7 +516,7 @@ impl ShellError {
             | ShellError::PasswordPolicy => 6,
             #[cfg(windows)]
             ShellError::SecretFdWindows => 6,
-            ShellError::Timeout | ShellError::HeadWallTime => 7,
+            ShellError::Timeout | ShellError::HeadWallTime | ShellError::OutcomeUnknown => 7,
             ShellError::Interrupted => 130,
         }
     }

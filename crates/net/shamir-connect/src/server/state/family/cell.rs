@@ -61,6 +61,10 @@ impl AdmissionPermit {
         &self.snapshot
     }
 
+    pub(crate) fn snapshot_arc(&self) -> &Arc<FamilyGenerationSnapshot> {
+        &self.snapshot
+    }
+
     /// Owner user id.
     pub fn user_id(&self) -> [u8; 16] {
         self.snapshot.user_id
@@ -96,9 +100,16 @@ pub(crate) struct ConnectionOwner {
     pub on_superseded: Box<dyn Fn() + Send + Sync>,
 }
 
+/// The REST session of a family: a second handle, valid for one generation.
+pub(crate) struct RestBinding {
+    pub family_generation: u64,
+    pub snapshot: Arc<FamilyGenerationSnapshot>,
+}
+
 /// Lock-free state cell for one session family.
 pub(crate) struct SessionFamilyCell {
     owner: ArcSwapOption<ConnectionOwner>,
+    rest: ArcSwapOption<RestBinding>,
     snapshot: ArcSwap<FamilyGenerationSnapshot>,
     revoked: AtomicBool,
     active_admissions: Arc<AtomicUsize>,
@@ -109,6 +120,7 @@ impl SessionFamilyCell {
     pub(crate) fn new(snapshot: FamilyGenerationSnapshot, now_ns: u64) -> Self {
         Self {
             owner: ArcSwapOption::const_empty(),
+            rest: ArcSwapOption::const_empty(),
             snapshot: ArcSwap::from_pointee(snapshot),
             revoked: AtomicBool::new(false),
             active_admissions: Arc::new(AtomicUsize::new(0)),
@@ -138,6 +150,59 @@ impl SessionFamilyCell {
 
     pub(crate) fn load_snapshot(&self) -> Arc<FamilyGenerationSnapshot> {
         self.snapshot.load_full()
+    }
+
+    /// The live generation behind `digest`: the stream one, or the REST
+    /// session opened against it.
+    pub(crate) fn snapshot_for_digest(
+        &self,
+        digest: &HandleDigest,
+    ) -> Option<Arc<FamilyGenerationSnapshot>> {
+        let primary = self.load_snapshot();
+        if primary.handle_digest == *digest {
+            return Some(primary);
+        }
+        self.live_rest(&primary)
+            .filter(|rest| rest.handle_digest == *digest)
+    }
+
+    /// The REST session of the live generation.
+    pub(crate) fn rest_snapshot(&self) -> Option<Arc<FamilyGenerationSnapshot>> {
+        self.live_rest(&self.load_snapshot())
+    }
+
+    fn live_rest(
+        &self,
+        primary: &FamilyGenerationSnapshot,
+    ) -> Option<Arc<FamilyGenerationSnapshot>> {
+        self.rest
+            .load()
+            .as_ref()
+            .filter(|rest| rest.family_generation == primary.generation.as_u64())
+            .map(|rest| Arc::clone(&rest.snapshot))
+    }
+
+    /// Whether `snapshot` is still the stream or REST generation in force.
+    pub(crate) fn is_current(&self, snapshot: &Arc<FamilyGenerationSnapshot>) -> bool {
+        let primary = self.load_snapshot();
+        Arc::ptr_eq(&primary, snapshot)
+            || self
+                .live_rest(&primary)
+                .is_some_and(|rest| Arc::ptr_eq(&rest, snapshot))
+    }
+
+    /// Install a REST session; returns the one it replaces.
+    pub(crate) fn swap_rest(&self, rest: Option<Arc<RestBinding>>) -> Option<Arc<RestBinding>> {
+        self.rest.swap(rest)
+    }
+
+    /// Remove and return a REST session of a generation before `generation`.
+    pub(crate) fn drop_rest_before(&self, generation: u64) -> Option<Arc<RestBinding>> {
+        let previous = self.rest.rcu(|current| match current {
+            Some(rest) if rest.family_generation >= generation => Some(Arc::clone(rest)),
+            _ => None,
+        });
+        previous.filter(|rest| rest.family_generation < generation)
     }
 
     pub(crate) fn compare_generation(
@@ -224,7 +289,7 @@ impl SessionFamilyCell {
             self.release();
             return Err(FamilyError::Revoked);
         }
-        if !Arc::ptr_eq(&self.snapshot.load_full(), &snapshot) {
+        if !self.is_current(&snapshot) {
             self.release();
             return Err(FamilyError::StaleGeneration);
         }

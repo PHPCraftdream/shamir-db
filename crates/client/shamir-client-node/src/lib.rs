@@ -55,6 +55,7 @@ use tokio::sync::watch;
 mod client;
 mod connect_variants;
 mod request_state;
+mod rest;
 mod secrets;
 use request_state::{Closed, State};
 use shamir_client as core;
@@ -214,6 +215,13 @@ fn infra_error(e: core::ClientError) -> Error {
         }
         core::ClientError::ConnectionClosed(core::CloseCause::PasswordChanged) => {
             Error::from_reason("password_changed")
+        }
+        // Reasons the JS wrapper turns into typed errors.
+        core::ClientError::RestStatus { status } => {
+            Error::from_reason(format!("rest_status:{status}"))
+        }
+        core::ClientError::RestOutcomeUnknown { detail } => {
+            Error::from_reason(format!("rest_unknown_outcome:{detail}"))
         }
         other => Error::from_reason(other.to_string()),
     }

@@ -138,6 +138,8 @@ fn variant_name(response: &DbResponse) -> &'static str {
         DbResponse::AuthKeyEnrollmentChallenge { .. } => "AuthKeyEnrollmentChallenge",
         DbResponse::AuthKeyAdded { .. } => "AuthKeyAdded",
         DbResponse::AuthKeyRevoked { .. } => "AuthKeyRevoked",
+        DbResponse::RestSessionOpened { .. } => "RestSessionOpened",
+        DbResponse::RestNoncesIssued { .. } => "RestNoncesIssued",
     }
 }
 
@@ -358,6 +360,25 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
             31,
             DbResponse::AuthKeyRevoked { kid: "k-1".into() },
         ),
+        (
+            "RestSessionOpened",
+            32,
+            DbResponse::RestSessionOpened {
+                handle: vec![1; 32],
+                generation: 2,
+                generation_nonce: vec![3; 32],
+                certificate_sha256: vec![4; 32],
+                expires_at_ns: 5000,
+            },
+        ),
+        (
+            "RestNoncesIssued",
+            33,
+            DbResponse::RestNoncesIssued {
+                nonces: vec![9; 64],
+                ttl_ms: 30_000,
+            },
+        ),
     ]
 }
 
@@ -379,7 +400,7 @@ const BLOCKED: &[&str] = &[];
 // ---------------------------------------------------------------------------
 
 #[test]
-fn db_response_numeric_oracle_exhaustive_all_28_variants() {
+fn db_response_numeric_oracle_exhaustive_all_30_variants() {
     assert_eq!(
         BLOCKED.len(),
         0,
@@ -387,7 +408,7 @@ fn db_response_numeric_oracle_exhaustive_all_28_variants() {
     );
 
     let table = samples();
-    assert_eq!(table.len(), 28, "DbResponse must keep 28 variants");
+    assert_eq!(table.len(), 30, "DbResponse must keep 30 variants");
 
     let mut failures: Vec<String> = Vec::new();
 

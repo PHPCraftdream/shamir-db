@@ -199,10 +199,13 @@ before sending (`RestNonceReuseError` on reuse). Any fetch failure/timeout or
 lost reply after the send is `RestUnknownOutcomeError` (`.retryable === false`)
 and is NEVER retried under the same or a fresh nonce. Non-200 maps to
 `RestHttpError` (`.retryable` only for 408/503). `ping()` is
-`GET /shamir/v1/ping`. The current client takes caller-supplied
+`GET /shamir/v1/ping`. `RestClient` takes caller-supplied
 `RestSessionMaterial` (handle/generation/generationNonce/audience/authority/
-holder) and a one-use `requestNonce` per request; server-side control-channel
-nonce issuance is not part of this package.
+holder) and a one-use `requestNonce` per request.
+`ShamirClient.openRestSession(authority)` obtains both over the connection
+(`open_rest_session`, `issue_rest_nonces`) and returns a `RestSession`; in Node
+it connects with TLS 1.3 to the pinned certificate and reports a failure before
+sending as `RestNotSentError`.
 
 ## ConnectOptions (mirror napi index.d.ts)
 ```ts

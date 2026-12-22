@@ -1,22 +1,25 @@
-//! Tests for the REST session verifier over real stores.
+//! Tests for the REST session verifier over real stores: the family's session
+//! row, rate and in-flight limits, and the one-use nonce.
 
 use std::sync::Arc;
 
 use shamir_connect::common::credential::HolderSigner;
-use shamir_connect::common::handle::SessionHandle;
+use shamir_connect::common::handle::{SessionHandle, SessionIdentity};
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::scram::DerivedKeys;
 use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::{BindingMode, TransportKind};
-use shamir_connect::server::family::snapshot::{NewFamily, OpenedFamily};
+use shamir_connect::server::family::snapshot::{FamilyLimits, NewFamily, RestSessionGrant};
 use shamir_connect::server::family::store::SessionFamilyStore;
+use shamir_connect::server::rest_nonce::nonce::RestNonce;
 use shamir_connect::server::rest_nonce::store::RestNonceStore;
 use shamir_connect::server::rest_nonce::transcript::{
     build_rest_request_proof_transcript, RestRequestProofFields,
 };
+use shamir_connect::server::session::{Session, SessionPermissions, SessionStore};
 use shamir_connect::server::user_record::UserRecord;
 use shamir_transport_http::{
-    RestRequestPresentation, RestSessionVerifier, RestVerifyError, VerifiedRestSession,
+    RestRequestHead, RestSessionVerifier, RestVerifyError, VerifiedRestSession,
 };
 use zeroize::Zeroizing;
 
@@ -27,12 +30,16 @@ const AUTHORITY: &str = "localhost:8443";
 const AUDIENCE: &str = "rest:localhost:8443";
 const PASSWORD: &[u8] = b"correct horse";
 const SIGNER_KEY: [u8; 32] = [0x5c; 32];
+const BODY: [u8; 32] = [0xab; 32];
 
 struct Fixture {
     families: Arc<SessionFamilyStore>,
     nonces: Arc<RestNonceStore>,
+    sessions: Arc<SessionStore>,
     user_dir: Arc<crate::user_directory::FjallUserDirectory>,
-    opened: OpenedFamily,
+    identity: SessionIdentity,
+    stream_handle: SessionHandle,
+    grant: RestSessionGrant,
     verifier: RestSessionVerifierImpl,
     _dir: tempfile::TempDir,
 }
@@ -47,6 +54,10 @@ fn kdf() -> KdfParams {
 }
 
 fn build() -> Fixture {
+    build_with(FamilyLimits::default())
+}
+
+fn build_with(limits: FamilyLimits) -> Fixture {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let user_dir = Arc::new(
         crate::user_directory::FjallUserDirectory::open(dir.path().join("users"))
@@ -74,14 +85,14 @@ fn build() -> Fixture {
     }
     let state = state.expect("alice in directory");
     let signer = HolderSigner::Mac(Zeroizing::new(SIGNER_KEY));
-    let families = Arc::new(SessionFamilyStore::new());
+    let families = Arc::new(SessionFamilyStore::with_limits(limits));
     let opened = families
         .open_family(
             NewFamily {
                 user_id: state.user_id,
                 credential_id: String::new(),
                 credential_epoch: state.credential_epoch,
-                audience: AUDIENCE.to_owned(),
+                audience: "shamir-db".to_owned(),
                 origin: None,
                 binding: SessionBindingProfile::new(
                     "tcp".to_owned(),
@@ -94,10 +105,28 @@ fn build() -> Fixture {
             NOW,
         )
         .expect("open family");
+    // The session row the control connection put in the store.
+    let sessions = Arc::new(SessionStore::new());
+    sessions.insert(
+        *opened.internal_identity.as_bytes(),
+        Session::new(
+            state.user_id,
+            state.username.clone(),
+            SessionPermissions::new(false, false, Vec::new()),
+            TransportKind::Tcp,
+            BindingMode::TlsExporter,
+            [0; 32],
+            NOW,
+        ),
+    );
+    let grant = families
+        .open_rest_session(&opened.internal_identity, AUDIENCE, NOW)
+        .expect("open rest session");
     let nonces = Arc::new(RestNonceStore::new());
     let verifier = RestSessionVerifierImpl::new(
         Arc::clone(&families),
         Arc::clone(&nonces),
+        Arc::clone(&sessions),
         Arc::clone(&user_dir),
         AUTHORITY.to_owned(),
         AUDIENCE.to_owned(),
@@ -105,32 +134,39 @@ fn build() -> Fixture {
     Fixture {
         families,
         nonces,
+        sessions,
         user_dir,
-        opened,
+        identity: opened.internal_identity,
+        stream_handle: opened.handle,
+        grant,
         verifier,
         _dir: dir,
     }
 }
 
-/// Issue a nonce and sign a fresh presentation over the fixed body digest.
-fn presentation(
+fn issue(fixture: &Fixture) -> RestNonce {
+    fixture
+        .nonces
+        .issue_for_family(&fixture.families, &fixture.identity, 1, NOW)
+        .expect("issue nonce")
+        .remove(0)
+}
+
+/// A head signed over `authority`, `audience` and [`BODY`].
+fn head_with(
     fixture: &Fixture,
+    nonce: RestNonce,
     authority: &str,
     audience: &str,
-    body_sha256: [u8; 32],
-) -> RestRequestPresentation {
-    let snapshot = fixture
+) -> RestRequestHead {
+    let family = fixture
         .families
-        .snapshot_for_handle(&fixture.opened.handle)
-        .expect("live family");
-    let nonce = fixture
-        .nonces
-        .issue(&fixture.families, &fixture.opened.handle, AUDIENCE, NOW)
-        .expect("issue nonce");
+        .snapshot_for_handle(&fixture.grant.handle)
+        .expect("live rest session");
     let fields = RestRequestProofFields {
-        handle_digest: snapshot.handle_digest,
-        generation: snapshot.generation.as_u64(),
-        generation_nonce: *snapshot.generation_nonce.as_bytes(),
+        handle_digest: family.handle_digest,
+        generation: family.generation.as_u64(),
+        generation_nonce: *family.generation_nonce.as_bytes(),
         request_nonce: *nonce.as_bytes(),
         audience: audience.to_owned(),
         authority: authority.to_owned(),
@@ -138,175 +174,236 @@ fn presentation(
         path: "/shamir/v1/request".to_owned(),
         content_type: "application/msgpack".to_owned(),
         request_id: 7,
-        body_sha256,
+        body_sha256: BODY,
     };
     let signer = HolderSigner::Mac(Zeroizing::new(SIGNER_KEY));
-    let proof = signer.prove(&build_rest_request_proof_transcript(&fields));
-    RestRequestPresentation {
-        handle: fixture.opened.handle,
+    RestRequestHead {
+        handle: fixture.grant.handle,
         nonce,
-        proof,
+        proof: signer.prove(&build_rest_request_proof_transcript(&fields)),
         request_id: 7,
         method: "POST".to_owned(),
         path: "/shamir/v1/request".to_owned(),
         authority: authority.to_owned(),
         audience: audience.to_owned(),
         content_type: "application/msgpack".to_owned(),
-        body_sha256,
         body_len: 1,
     }
 }
 
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("tokio runtime")
-        .block_on(future)
+fn head(fixture: &Fixture) -> RestRequestHead {
+    head_with(fixture, issue(fixture), AUTHORITY, AUDIENCE)
 }
 
 fn verify(
     fixture: &Fixture,
-    request: RestRequestPresentation,
+    head: RestRequestHead,
+    body_sha256: [u8; 32],
 ) -> Result<VerifiedRestSession, RestVerifyError> {
-    block_on(RestSessionVerifier::verify(&fixture.verifier, request, NOW))
+    fixture.verifier.admit(head, NOW)?.verify(body_sha256, NOW)
+}
+
+fn refused(result: Result<VerifiedRestSession, RestVerifyError>) -> RestVerifyError {
+    result.err().expect("request must be refused")
 }
 
 #[test]
-fn valid_request_verifies_and_returns_session() {
+fn valid_request_runs_as_the_family_session_row() {
     let fixture = build();
-    let request = presentation(&fixture, AUTHORITY, AUDIENCE, [0xab; 32]);
-    let session = verify(&fixture, request).expect("verify ok");
-    let snapshot = fixture
-        .families
-        .snapshot_for_handle(&fixture.opened.handle)
-        .expect("live family");
-    assert_eq!(session.user_id, snapshot.user_id);
-    assert_eq!(session.audience, AUDIENCE);
+    let session = verify(&fixture, head(&fixture), BODY).expect("verify ok");
+    let row = fixture
+        .sessions
+        .lookup_at(fixture.identity.as_bytes(), NOW)
+        .expect("row");
+    assert!(Arc::ptr_eq(&session.session, &row));
 }
 
 #[test]
 fn replayed_nonce_is_rejected() {
     let fixture = build();
-    let request = presentation(&fixture, AUTHORITY, AUDIENCE, [0xab; 32]);
-    verify(&fixture, request.clone()).expect("first use ok");
-    // The SAME nonce bytes as the first use, freshly re-signed: the nonce
-    // must be single-use regardless of a valid proof.
-    let replayed = {
-        let snapshot = fixture
-            .families
-            .snapshot_for_handle(&fixture.opened.handle)
-            .expect("live family");
-        let fields = RestRequestProofFields {
-            handle_digest: snapshot.handle_digest,
-            generation: snapshot.generation.as_u64(),
-            generation_nonce: *snapshot.generation_nonce.as_bytes(),
-            request_nonce: *request.nonce.as_bytes(),
-            audience: AUDIENCE.to_owned(),
-            authority: AUTHORITY.to_owned(),
-            method: "POST".to_owned(),
-            path: "/shamir/v1/request".to_owned(),
-            content_type: "application/msgpack".to_owned(),
-            request_id: 7,
-            body_sha256: [0xab; 32],
-        };
-        let signer = HolderSigner::Mac(Zeroizing::new(SIGNER_KEY));
-        RestRequestPresentation {
-            handle: fixture.opened.handle,
-            nonce: request.nonce,
-            proof: signer.prove(&build_rest_request_proof_transcript(&fields)),
-            request_id: 7,
-            method: "POST".to_owned(),
-            path: "/shamir/v1/request".to_owned(),
-            authority: AUTHORITY.to_owned(),
-            audience: AUDIENCE.to_owned(),
-            content_type: "application/msgpack".to_owned(),
-            body_sha256: [0xab; 32],
-            body_len: 1,
-        }
-    };
+    let request = head(&fixture);
+    verify(&fixture, request.clone(), BODY).expect("first use ok");
     assert_eq!(
-        verify(&fixture, replayed),
-        Err(RestVerifyError::Unauthorized)
+        refused(verify(&fixture, request, BODY)),
+        RestVerifyError::Unauthorized
     );
 }
 
 #[test]
-fn mismatched_body_digest_is_rejected() {
+fn changed_body_is_rejected_and_keeps_the_nonce() {
     let fixture = build();
-    // Proof signs [0xab; 32]; the presentation claims [0xcd; 32].
-    let mut request = presentation(&fixture, AUTHORITY, AUDIENCE, [0xab; 32]);
-    request.body_sha256 = [0xcd; 32];
+    let request = head(&fixture);
     assert_eq!(
-        verify(&fixture, request),
-        Err(RestVerifyError::Unauthorized)
+        refused(verify(&fixture, request.clone(), [0xcd; 32])),
+        RestVerifyError::Unauthorized
+    );
+    verify(&fixture, request, BODY).expect("the failed proof did not burn the nonce");
+}
+
+#[test]
+fn wrong_audience_and_authority_are_rejected() {
+    let fixture = build();
+    let audience = head_with(
+        &fixture,
+        issue(&fixture),
+        AUTHORITY,
+        "rest:other.example:8443",
+    );
+    assert_eq!(
+        refused(verify(&fixture, audience, BODY)),
+        RestVerifyError::Unauthorized
+    );
+    let authority = head_with(&fixture, issue(&fixture), "other.example:8443", AUDIENCE);
+    assert_eq!(
+        refused(verify(&fixture, authority, BODY)),
+        RestVerifyError::Unauthorized
     );
 }
 
 #[test]
-fn wrong_audience_is_rejected() {
+fn a_stream_handle_is_refused_before_the_body() {
     let fixture = build();
-    let request = presentation(&fixture, AUTHORITY, "rest:other.example:8443", [0xab; 32]);
+    let mut request = head(&fixture);
+    request.handle = fixture.stream_handle;
     assert_eq!(
-        verify(&fixture, request),
-        Err(RestVerifyError::Unauthorized)
+        fixture.verifier.admit(request, NOW).err(),
+        Some(RestVerifyError::Unauthorized)
     );
 }
 
 #[test]
-fn wrong_authority_is_rejected() {
+fn an_expired_nonce_is_rejected() {
     let fixture = build();
-    let request = presentation(&fixture, "other.example:8443", AUDIENCE, [0xab; 32]);
+    let request = head(&fixture);
+    let later = NOW + fixture.nonces.nonce_ttl_ns() + 1;
     assert_eq!(
-        verify(&fixture, request),
-        Err(RestVerifyError::Unauthorized)
+        fixture.verifier.admit(request, later).err(),
+        Some(RestVerifyError::Unauthorized)
     );
 }
 
 #[test]
-fn unknown_handle_is_rejected() {
+fn the_rate_limit_is_the_one_of_the_family_session() {
     let fixture = build();
-    let request = RestRequestPresentation {
-        handle: SessionHandle::from_bytes([0x77; 32]),
-        nonce: shamir_connect::server::rest_nonce::nonce::RestNonce::from_bytes([0x11; 32]),
-        proof: HolderSigner::Mac(Zeroizing::new(SIGNER_KEY)).prove(&[0u8; 8]),
-        request_id: 7,
-        method: "POST".to_owned(),
-        path: "/shamir/v1/request".to_owned(),
-        authority: AUTHORITY.to_owned(),
-        audience: AUDIENCE.to_owned(),
-        content_type: "application/msgpack".to_owned(),
-        body_sha256: [0xab; 32],
-        body_len: 1,
-    };
+    let request = head(&fixture);
+    let row = fixture
+        .sessions
+        .lookup_at(fixture.identity.as_bytes(), NOW)
+        .expect("row");
+    // Stream requests of this family drain the bucket.
+    while row.check_post_auth_rate_limit(NOW).is_none() {}
     assert_eq!(
-        verify(&fixture, request),
-        Err(RestVerifyError::Unauthorized)
+        fixture.verifier.admit(request, NOW).err(),
+        Some(RestVerifyError::RateLimited)
+    );
+}
+
+#[test]
+fn the_in_flight_slots_are_the_ones_of_the_family() {
+    let fixture = build_with(FamilyLimits {
+        max_admissions_per_family: 1,
+        ..FamilyLimits::default()
+    });
+    let request = head(&fixture);
+    let stream = fixture
+        .families
+        .admit(&fixture.stream_handle, NOW)
+        .expect("stream request in flight");
+    assert_eq!(
+        fixture.verifier.admit(request.clone(), NOW).err(),
+        Some(RestVerifyError::Capacity)
+    );
+    drop(stream);
+    // The REST request holds the slot until its reply is dropped.
+    let session = verify(&fixture, request, BODY).expect("verify");
+    assert!(fixture.families.admit(&fixture.stream_handle, NOW).is_err());
+    drop(session);
+    assert!(fixture.families.admit(&fixture.stream_handle, NOW).is_ok());
+}
+
+#[test]
+fn a_family_without_a_control_connection_is_rejected() {
+    let fixture = build();
+    let request = head(&fixture);
+    fixture.sessions.remove(fixture.identity.as_bytes());
+    assert_eq!(
+        refused(verify(&fixture, request, BODY)),
+        RestVerifyError::Unauthorized
+    );
+}
+
+#[test]
+fn a_family_revoked_while_the_body_arrives_is_rejected() {
+    let fixture = build();
+    let pending = fixture
+        .verifier
+        .admit(head(&fixture), NOW)
+        .expect("admitted");
+    assert!(fixture.families.revoke_family(&fixture.identity));
+    assert_eq!(
+        refused(pending.verify(BODY, NOW)),
+        RestVerifyError::Unauthorized
     );
 }
 
 #[test]
 fn quarantined_credentials_are_rejected() {
     let fixture = build();
+    let request = head(&fixture);
     fixture
         .user_dir
         .quarantine_all_credentials("test", NOW)
         .expect("quarantine");
-    let request = presentation(&fixture, AUTHORITY, AUDIENCE, [0xab; 32]);
     assert_eq!(
-        verify(&fixture, request),
-        Err(RestVerifyError::Unauthorized)
+        refused(verify(&fixture, request, BODY)),
+        RestVerifyError::Unauthorized
     );
 }
 
 #[test]
-fn revoked_family_is_rejected() {
+fn a_user_missing_from_the_directory_is_rejected() {
     let fixture = build();
-    assert!(fixture
+    let signer = HolderSigner::Mac(Zeroizing::new(SIGNER_KEY));
+    let stranger = fixture
         .families
-        .revoke_family(&fixture.opened.internal_identity));
-    assert!(fixture
-        .nonces
-        .issue(&fixture.families, &fixture.opened.handle, AUDIENCE, NOW)
-        .is_err());
+        .open_family(
+            NewFamily {
+                user_id: [0x99; 16],
+                credential_id: String::new(),
+                credential_epoch: 1,
+                audience: "shamir-db".to_owned(),
+                origin: None,
+                binding: SessionBindingProfile::new(
+                    "tcp".to_owned(),
+                    TransportKind::Tcp,
+                    BindingMode::TlsExporter,
+                    [0u8; 32],
+                ),
+                holder: signer.verifying(),
+            },
+            NOW,
+        )
+        .expect("open family");
+    fixture.sessions.insert(
+        *stranger.internal_identity.as_bytes(),
+        Session::new(
+            [0x99; 16],
+            "ghost".to_owned(),
+            SessionPermissions::new(false, false, Vec::new()),
+            TransportKind::Tcp,
+            BindingMode::TlsExporter,
+            [0; 32],
+            NOW,
+        ),
+    );
+    let grant = fixture
+        .families
+        .open_rest_session(&stranger.internal_identity, AUDIENCE, NOW)
+        .expect("open rest session");
+    let mut request = head(&fixture);
+    request.handle = grant.handle;
+    assert_eq!(
+        fixture.verifier.admit(request, NOW).err(),
+        Some(RestVerifyError::Unauthorized)
+    );
 }

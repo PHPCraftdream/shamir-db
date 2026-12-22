@@ -1,18 +1,24 @@
 //! Shared helpers for the HTTP transport test suite (no tests here).
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ServerConfig};
-use shamir_connect::common::credential::HolderProof;
-use shamir_connect::common::handle::{SessionHandle, SessionIdentity};
+use shamir_connect::common::credential::{HolderProof, HolderSigner};
+use shamir_connect::common::crypto::Ed25519Keypair;
+use shamir_connect::common::handle::SessionHandle;
+use shamir_connect::common::transcript::SessionBindingProfile;
+use shamir_connect::common::types::{BindingMode, TransportKind};
+use shamir_connect::server::family::snapshot::NewFamily;
+use shamir_connect::server::family::store::SessionFamilyStore;
 use shamir_connect::server::rest_nonce::layout::{
     encode_authorization_header, encode_rest_proof_header, REST_CONTENT_TYPE,
 };
 use shamir_connect::server::rest_nonce::nonce::RestNonce;
+use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_transport_tcp::tls::{
     generate_self_signed_server_cert, make_client_config_app_authenticated,
     make_server_config_from_pem, AppLayerServerAuth,
@@ -26,8 +32,9 @@ use tokio_rustls::TlsConnector;
 use tokio_util::sync::CancellationToken;
 
 use crate::dispatch::{
-    RestDispatchError, RestDispatchFuture, RestDispatcher, RestRequestPresentation,
-    RestSessionVerifier, RestVerifyError, RestVerifyFuture, VerifiedRestSession,
+    RestConnectionGate, RestDispatchError, RestDispatchFuture, RestDispatcher, RestHeld,
+    RestPendingRequest, RestReply, RestRequestHead, RestSessionVerifier, RestVerifyError,
+    VerifiedRestSession,
 };
 use crate::server::RestServeError;
 use crate::RestServerConfig;
@@ -101,11 +108,30 @@ pub(crate) struct TestServer {
     task: JoinHandle<Result<(), RestServeError>>,
 }
 
+/// Gate that serves every connection.
+pub(crate) struct OpenGate;
+
+impl RestConnectionGate for OpenGate {
+    fn admit(&self, _peer: IpAddr) -> Option<RestHeld> {
+        Some(Box::new(()))
+    }
+}
+
 /// Bind `127.0.0.1:0`, serve until stopped, and return the handle.
 pub(crate) async fn spawn_server(
     config: RestServerConfig,
     verifier: Arc<dyn RestSessionVerifier>,
     dispatcher: Arc<dyn RestDispatcher>,
+) -> TestServer {
+    spawn_gated_server(config, verifier, dispatcher, Arc::new(OpenGate)).await
+}
+
+/// [`spawn_server`] behind `gate`.
+pub(crate) async fn spawn_gated_server(
+    config: RestServerConfig,
+    verifier: Arc<dyn RestSessionVerifier>,
+    dispatcher: Arc<dyn RestDispatcher>,
+    gate: Arc<dyn RestConnectionGate>,
 ) -> TestServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -114,7 +140,7 @@ pub(crate) async fn spawn_server(
     let token = shutdown.clone();
     let config = Arc::new(config);
     let task = tokio::spawn(crate::serve(
-        listener, server_tls, config, verifier, dispatcher, token,
+        listener, server_tls, config, verifier, dispatcher, gate, token,
     ));
     TestServer {
         addr,
@@ -219,10 +245,67 @@ pub(crate) async fn send(server: &TestServer, raw: &[u8]) -> ParsedResponse {
     parse_response(&response)
 }
 
-/// Session verifier stub: accepts everything or returns a fixed error.
+/// A session row and admission slot for stubs that skip real verification.
+struct StubSession {
+    families: SessionFamilyStore,
+    handle: SessionHandle,
+    session: Arc<Session>,
+}
+
+impl StubSession {
+    fn new() -> Self {
+        let families = SessionFamilyStore::new();
+        let holder = HolderSigner::Ed25519(Ed25519Keypair::from_seed(&[0x41; 32]));
+        let handle = families
+            .open_family(
+                NewFamily {
+                    user_id: [0x02; 16],
+                    credential_id: "kid-test".to_owned(),
+                    credential_epoch: 1,
+                    audience: "rest:api.example:8443".to_owned(),
+                    origin: None,
+                    binding: SessionBindingProfile::new(
+                        "tcp".to_owned(),
+                        TransportKind::Tcp,
+                        BindingMode::TlsExporter,
+                        [0; 32],
+                    ),
+                    holder: holder.verifying(),
+                },
+                1,
+            )
+            .unwrap()
+            .handle;
+        let session = Arc::new(Session::new(
+            [0x02; 16],
+            "stub".to_owned(),
+            SessionPermissions::new(false, false, Vec::new()),
+            TransportKind::Tcp,
+            BindingMode::TlsExporter,
+            [0; 32],
+            1,
+        ));
+        Self {
+            families,
+            handle,
+            session,
+        }
+    }
+
+    fn verified(&self) -> VerifiedRestSession {
+        VerifiedRestSession {
+            session: Arc::clone(&self.session),
+            admission: self.families.admit(&self.handle, 1).unwrap(),
+        }
+    }
+}
+
+/// Session verifier stub: accepts everything or refuses with a fixed error at
+/// admission, before any body is read.
 pub(crate) struct AcceptVerifier {
     error: Option<RestVerifyError>,
     calls: AtomicUsize,
+    stub: Arc<StubSession>,
 }
 
 impl AcceptVerifier {
@@ -231,6 +314,7 @@ impl AcceptVerifier {
         Self {
             error: None,
             calls: AtomicUsize::new(0),
+            stub: Arc::new(StubSession::new()),
         }
     }
 
@@ -238,29 +322,39 @@ impl AcceptVerifier {
     pub(crate) fn with_error(error: RestVerifyError) -> Self {
         Self {
             error: Some(error),
-            calls: AtomicUsize::new(0),
+            ..Self::accepting()
         }
     }
 
-    /// Number of `verify` invocations.
+    /// Number of admissions asked for.
     pub(crate) fn calls(&self) -> usize {
         self.calls.load(Ordering::Acquire)
     }
 }
 
+struct StubPending(Arc<StubSession>);
+
+impl RestPendingRequest for StubPending {
+    fn verify(
+        self: Box<Self>,
+        _body_sha256: [u8; 32],
+        _now_ns: u64,
+    ) -> Result<VerifiedRestSession, RestVerifyError> {
+        Ok(self.0.verified())
+    }
+}
+
 impl RestSessionVerifier for AcceptVerifier {
-    fn verify(&self, request: RestRequestPresentation, _now_ns: u64) -> RestVerifyFuture<'_> {
+    fn admit(
+        &self,
+        _head: RestRequestHead,
+        _now_ns: u64,
+    ) -> Result<Box<dyn RestPendingRequest>, RestVerifyError> {
         self.calls.fetch_add(1, Ordering::AcqRel);
-        let result = match self.error {
+        match self.error {
             Some(error) => Err(error),
-            None => Ok(VerifiedRestSession {
-                internal_identity: SessionIdentity::from_bytes([0x01; 32]),
-                user_id: [0x02; 16],
-                credential_id: "kid-test".to_owned(),
-                audience: request.audience.clone(),
-            }),
-        };
-        Box::pin(std::future::ready(result))
+            None => Ok(Box::new(StubPending(Arc::clone(&self.stub)))),
+        }
     }
 }
 
@@ -306,7 +400,7 @@ impl RestDispatcher for RecordingDispatcher {
         self.seen.lock().unwrap().push((request_id, body.to_vec()));
         let result = match self.error {
             Some(error) => Err(error),
-            None => Ok(self.reply.clone()),
+            None => Ok(RestReply::new(self.reply.clone())),
         };
         Box::pin(std::future::ready(result))
     }

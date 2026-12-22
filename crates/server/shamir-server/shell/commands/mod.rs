@@ -27,4 +27,4 @@ pub(in crate::shell) use jobs::JobsCommand;
 pub(in crate::shell) use keys::KeyCommand;
 pub(in crate::shell) use maintenance::MaintenanceCommand;
 pub(in crate::shell) use password::PasswordChange;
-pub(in crate::shell) use state::StateCommand;
+pub(in crate::shell) use state::{RestCommand, StateCommand};
