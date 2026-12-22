@@ -169,7 +169,10 @@ impl ReplSource for InProcessReplSource {
                     .certified_gap_interval()
                     .await
                     .map_err(|e| ReplError::Transport(e.to_string()))?;
+                // Before `current_version`: see `ReplRepoInfo::tables`.
+                let tables = super::source::advertised_tables(&instance);
                 repos.push(ReplRepoInfo {
+                    tables,
                     schema_digest: Some(
                         super::source::seed::fence::live_schema(&self.leader, &db, &repo).await?,
                     ),

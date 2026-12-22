@@ -493,7 +493,7 @@ export class ShamirClient {
   }
 
   executeWithReceipts(db: string, batch: object, visibilityWait?: VisibilityWait): Promise<{ response: BatchResponse; receipts: AliasReceipt[] }> { return executeWithReceipts(this, db, batch, visibilityWait); }
-  changesSince(db: string, repo: string, cursor: number | bigint, limit?: number): Promise<ChangesSinceResult> { return requestChangesSince(this, db, repo, cursor, limit); }
+  changesSince(db: string, repo: string, cursor: number | bigint, limit?: number, incarnations?: boolean): Promise<ChangesSinceResult> { return requestChangesSince(this, db, repo, cursor, limit, incarnations); }
 
   /** Roll back (abort) an open interactive transaction. */
   async txRollback(db: string, txHandle: number | bigint, options?: CallOptions): Promise<void> {

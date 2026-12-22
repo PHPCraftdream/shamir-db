@@ -11,8 +11,8 @@ use crate::read::FieldId;
 
 use crate::ops::subscription_wire::{
     decode_subscription_data, encode_subscription_data, ReactiveError, SubscriptionData,
-    SubscriptionDataOp, SubscriptionRecord, SubscriptionWireError, KEYS_TAG, REACTIVE_ERROR_TAG,
-    REACTIVE_SUCCESS_TAG, RECORDS_TAG,
+    SubscriptionDataOp, SubscriptionKeyRecord, SubscriptionRecord, SubscriptionWireError, KEYS_TAG,
+    REACTIVE_ERROR_TAG, REACTIVE_SUCCESS_TAG, RECORDS_TAG,
 };
 
 /// §2 row "Live Records": users put k=42 v7.
@@ -291,6 +291,7 @@ fn raw_key_rides_as_hex_text() {
         value: Some(DVal::Int(2)),
         commit_version: 3,
         source_ordinal: 0,
+        incarnation: None,
     };
     let bytes = encode_subscription_data(&SubscriptionData::Records(record)).expect("encode");
     let needle = hex(HEX_KEY_FRAGMENT_HEX);
@@ -298,4 +299,51 @@ fn raw_key_rides_as_hex_text() {
         bytes.windows(needle.len()).any(|w| w == needle),
         "expected the hex-text key fragment a26331"
     );
+}
+
+/// The incarnation rides as its own member only when present, and both
+/// change shapes read it back.
+#[test]
+fn the_table_incarnation_rides_only_when_present() {
+    let record = SubscriptionRecord {
+        table: "users".to_owned(),
+        op: SubscriptionDataOp::Put,
+        key: DVal::String("k".to_owned()),
+        value: None,
+        commit_version: 3,
+        source_ordinal: 0,
+        incarnation: None,
+    };
+    let keys = SubscriptionKeyRecord {
+        table: "users".to_owned(),
+        op: SubscriptionDataOp::Delete,
+        key: DVal::String("k".to_owned()),
+        commit_version: 3,
+        source_ordinal: 0,
+        incarnation: None,
+    };
+    let without = [
+        SubscriptionData::Records(record.clone()),
+        SubscriptionData::Keys(keys.clone()),
+    ];
+    let with = [
+        SubscriptionData::Records(SubscriptionRecord {
+            incarnation: Some([9; 16]),
+            ..record
+        }),
+        SubscriptionData::Keys(SubscriptionKeyRecord {
+            incarnation: Some([9; 16]),
+            ..keys
+        }),
+    ];
+    for (bare, named) in without.into_iter().zip(with) {
+        let bare_bytes = encode_subscription_data(&bare).expect("encode");
+        let named_bytes = encode_subscription_data(&named).expect("encode");
+        assert!(named_bytes.len() > bare_bytes.len());
+        assert_eq!(decode_subscription_data(&bare_bytes).expect("decode"), bare);
+        assert_eq!(
+            decode_subscription_data(&named_bytes).expect("decode"),
+            named
+        );
+    }
 }

@@ -11,6 +11,8 @@
 //! - [`recorded`] — the durable fence record (same value as the
 //!   bookmark, one atomic `set`+`flush`).
 //! - [`checks`] — the per-response verification + first-contact adoption.
+//! - [`followed_tables`] — which source tables a replica that records none
+//!   follows.
 //!
 //! Each loop start reflushes an existing record BEFORE contacting the leader:
 //! a readable set from a failed/cancelled adoption does not prove durability.
@@ -23,6 +25,7 @@
 //! identity refusal; unchanged identity retains the stale-leader refusal.
 
 pub(crate) mod checks;
+pub(crate) mod followed_tables;
 pub(crate) mod recorded;
 
 #[cfg(test)]

@@ -57,6 +57,8 @@ export interface SubscribeOpts {
   initial?: boolean;
   /** Exact u64 journal position: safe number or bigint. */
   fromVersion?: SubId;
+  /** Name each change's table incarnation, so a re-created table shows. */
+  incarnations?: boolean;
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -154,6 +156,7 @@ export function subscribe(
   if (deliver) op.deliver = deliver;
   if (opts?.initial) op.initial = true;
   if (opts?.fromVersion !== undefined) op.from_version = normalizeSubId(opts.fromVersion);
+  if (opts?.incarnations) op.incarnations = true;
 
   return op;
 }

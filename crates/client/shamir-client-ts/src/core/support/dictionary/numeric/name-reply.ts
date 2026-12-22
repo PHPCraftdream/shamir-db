@@ -248,6 +248,7 @@ export class ReplyNamer {
       ...(data.variant === 'records' && data.valuePresent ? { value: await this.value(repo, data.value) } : {}),
       commitVersion: data.commitVersion,
       sourceOrdinal: data.sourceOrdinal,
+      ...(data.incarnation === undefined ? {} : { incarnation: data.incarnation }),
     };
   }
 

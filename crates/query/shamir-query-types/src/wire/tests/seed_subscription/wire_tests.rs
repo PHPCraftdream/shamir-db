@@ -107,6 +107,7 @@ fn legacy_hello_and_subscription_decode_defaults_and_new_metadata_roundtrips() {
         paused
     );
     let info = ReplRepoInfo {
+        tables: Vec::new(),
         db: "app".into(),
         repo: "main".into(),
         current_version: 10,

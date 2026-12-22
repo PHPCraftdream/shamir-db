@@ -11,7 +11,14 @@ use crate::wire::repl::{
     follower_of, seed_hold_of, REPL_CAP_FOLLOWER_PREFIX, REPL_CAP_IDENTITY_FENCE,
     REPL_CAP_SEED_HOLD_PREFIX,
 };
-use crate::wire::repl::{ReplRepoInfo, ReplRequest, ReplResponse};
+use crate::wire::repl::{ReplRepoInfo, ReplRequest, ReplResponse, ReplTableInfo};
+
+fn table_info() -> ReplTableInfo {
+    ReplTableInfo {
+        table: "rows".into(),
+        incarnation: [7; 16],
+    }
+}
 
 fn roundtrip_db_request(req: &DbRequest) -> DbRequest {
     let bytes = wire_encode(req).expect("serialize");
@@ -115,6 +122,7 @@ fn repl_hello_response_roundtrip_with_repos() {
     let resp = DbResponse::Repl(ReplResponse::Hello {
         leader_epoch: 42,
         repos: vec![ReplRepoInfo {
+            tables: vec![table_info()],
             repo_lineage_id: None,
             settled_version: None,
             publications: Vec::new(),
@@ -138,6 +146,7 @@ fn repl_hello_response_roundtrip_with_repos() {
             assert_eq!(
                 repos[0],
                 ReplRepoInfo {
+                    tables: vec![table_info()],
                     repo_lineage_id: None,
                     settled_version: None,
                     publications: Vec::new(),

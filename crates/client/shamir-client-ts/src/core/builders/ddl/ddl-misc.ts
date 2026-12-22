@@ -178,13 +178,14 @@ export function purgeHistory(
 /** One-shot "changes since version V" read. */
 export function changesSince(
   cursor: number | bigint,
-  opts?: { repo?: string; limit?: number },
+  opts?: { repo?: string; limit?: number; incarnations?: boolean },
 ): ChangesSinceOp {
   const op: ChangesSinceOp = {
     changes_since: cursor,
     repo: repoOrDefault(opts?.repo),
   };
   if (opts?.limit !== undefined) op.limit = opts.limit;
+  if (opts?.incarnations) op.incarnations = true;
   return op;
 }
 

@@ -655,7 +655,11 @@ for (const r of pending) {
 `changes_since` теперь типизирован: Rust `client.changes_since(db, repo,
 cursor, limit)` (запрос строит query-builder) и TS
 `client.changesSince(db, repo, cursor, limit?)` возвращают
-`{ changes_since, events, gap_at, visible_through }`. Клиент декодирует u64
+`{ changes_since, events, gap_at, visible_through }`. Изменение называет
+таблицу по имени; чтобы заметить, что под тем же именем создана другая, нужна
+инкарнация: Rust `client.changes_since_with_incarnations`, TS пятый аргумент
+`true`, shell `changes REPO FROM --incarnations` (сервер прежней сборки такой
+запрос отклоняет). Клиент декодирует u64
 точно (`u64` в Rust DTO — включая десятично-строковую форму
 `QueryValue::Big`; `bigint` в TS; курсор принимает `number | bigint`,
 значения выше 2^53 — только `bigint`). ОГОВОРКА: сервер сегодня семплирует
@@ -4011,7 +4015,7 @@ shamir-server shell --profile prod --secret-prompt -- changes main 0 --limit 100
 shamir-server shell --profile prod --secret-prompt -- wait main 42 --timeout-ms 5000
 ```
 
-`--page-size` читает один запрос через серверный курсор, не более 10 000 строк (`rows_truncated`). `data watch` подписывается на одну таблицу, собирает до `--events` изменений (не более 1000) за `--seconds` (не более 50) и отписывается; `--initial` сначала отдаёт имеющиеся записи. Если репозиторий удалён или заменён, наблюдение заканчивается сразу и в ответе есть `"ended": "dictionary_mismatch"`. `changes` и `wait` работают с хранилищем базы профиля.
+`--page-size` читает один запрос через серверный курсор, не более 10 000 строк (`rows_truncated`). `data watch` подписывается на одну таблицу, собирает до `--events` изменений (не более 1000) за `--seconds` (не более 50) и отписывается; `--initial` сначала отдаёт имеющиеся записи. Если репозиторий удалён или заменён, наблюдение заканчивается сразу и в ответе есть `"ended": "dictionary_mismatch"`; если таблицу удалили и создали заново, на первом изменении новой приходит `"ended": "unknown_table"`. `--incarnations` добавляет к каждому изменению инкарнацию таблицы (hex). `changes` и `wait` работают с хранилищем базы профиля.
 
 Интерактивная транзакция: `tx begin DB REPO [--isolation LEVEL]`, затем команды `data` той же базы идут внутри неё (`in_transaction: true`), затем `tx commit --yes` или `tx rollback --yes`. В пакетном режиме сессии нет, поэтому `tx` отвечает `interactive_only`; атомарный пакет там — `data apply` с `"transaction": true`. Неизвестный исход фиксации — код 7, отказ фиксации — `transaction_aborted` (5).
 

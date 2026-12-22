@@ -122,6 +122,7 @@ fn estimator_exact_scalars_containers_and_binary_records() {
                 actor: Actor::Admin(u64::MAX),
                 timestamp_ns: u64::MAX,
                 changes: vec![ChangesSinceRecordChange {
+                    incarnation: None,
                     table: "t".repeat(2048),
                     key: vec![1; 4096],
                     op: ChangeOpKind::Put,

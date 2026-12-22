@@ -244,6 +244,7 @@ fn purge_history_op_repo_defaults_to_main() {
 #[test]
 fn changes_since_op_round_trip() {
     let op = ChangesSinceOp {
+        incarnations: false,
         changes_since: 42,
         repo: "main".to_string(),
         limit: Some(500),
@@ -266,6 +267,7 @@ fn changes_since_op_round_trip() {
 #[test]
 fn changes_since_op_defaults_repo_and_omits_limit() {
     let op = ChangesSinceOp {
+        incarnations: false,
         changes_since: 7,
         repo: "main".to_string(),
         limit: None,
@@ -292,6 +294,7 @@ fn changes_since_op_defaults_repo_and_omits_limit() {
 fn batch_op_dispatch_changes_since() {
     // Typed request DTO; numeric round-trip (the named surface is removed).
     let op = BatchOp::ChangesSince(ChangesSinceOp {
+        incarnations: false,
         changes_since: 10,
         repo: "main".to_string(),
         limit: Some(100),

@@ -93,6 +93,9 @@ pub(in crate::shell) enum DataCli {
         seconds: u32,
         #[arg(long)]
         initial: bool,
+        /// Name the incarnation of the table on each change.
+        #[arg(long)]
+        incarnations: bool,
     },
 }
 
@@ -146,6 +149,7 @@ impl DataCli {
                 events,
                 seconds,
                 initial,
+                incarnations,
             } => {
                 if !(1..=MAX_WATCH_EVENTS).contains(&events)
                     || !(1..=MAX_WATCH_SECONDS).contains(&seconds)
@@ -159,6 +163,7 @@ impl DataCli {
                     events,
                     seconds,
                     initial,
+                    incarnations,
                 }));
                 return Ok(Plan {
                     id,

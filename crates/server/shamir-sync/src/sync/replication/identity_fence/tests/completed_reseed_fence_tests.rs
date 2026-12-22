@@ -243,6 +243,7 @@ async fn legacy_peer_without_identity_is_refused() {
     let hello = ReplResponse::Hello {
         leader_epoch: 1,
         repos: vec![ReplRepoInfo {
+            tables: Vec::new(),
             db: "app".into(),
             repo: "main".into(),
             current_version: 0,

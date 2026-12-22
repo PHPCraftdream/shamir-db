@@ -394,6 +394,10 @@ async fn write_seed(request: SeedExport<'_>, artifact_id: [u8; 16]) -> Result<St
             schema,
             excluded_indexes,
             live_records: count,
+            source_incarnation: repo
+                .table_config(name)
+                .and_then(|config| config.store_id)
+                .map(|id| id.0),
         };
         let serialized = encode_bounded(&table_record, remaining_metadata(table_bytes)?)?;
         table_bytes = table_bytes
@@ -460,7 +464,7 @@ async fn write_seed(request: SeedExport<'_>, artifact_id: [u8; 16]) -> Result<St
         return Err(invalid("source changed during export"));
     }
     let manifest = Manifest {
-        format_version: 1,
+        format_version: Manifest::FORMAT_VERSION,
         codec_version: 1,
         requirements: vec![
             "mvcc".into(),

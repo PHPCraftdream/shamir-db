@@ -28,6 +28,7 @@ fn changes_since_request_is_built_by_the_builder() {
     assert_eq!(
         *op,
         ChangesSinceOp {
+            incarnations: false,
             changes_since: BIG,
             repo: "archive".into(),
             limit: Some(7),

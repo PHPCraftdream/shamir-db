@@ -324,6 +324,7 @@ pub(crate) async fn activate_subscriptions(
                         registry: Arc::clone(&registry),
                         liveness: liveness.clone(),
                         declared: batch.scopes.clone(),
+                        incarnations: op.incarnations,
                     },
                     Arc::clone(&request_activation_gate),
                 ));

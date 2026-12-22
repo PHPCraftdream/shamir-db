@@ -577,6 +577,7 @@ pub(crate) mod recovery {
         ReplResponse::Hello {
             leader_epoch: 1,
             repos: vec![ReplRepoInfo {
+                tables: Vec::new(),
                 db: "testdb".into(),
                 repo: "main".into(),
                 current_version: 1,

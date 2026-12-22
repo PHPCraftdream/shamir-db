@@ -21,6 +21,7 @@ fn sample_event(commit_version: u64) -> ChangesSinceEvent {
         actor: shamir_types::access::Actor::User(42),
         timestamp_ns: BIG,
         changes: vec![ChangesSinceRecordChange {
+            incarnation: None,
             table: "items".into(),
             key: vec![0u8, 1, 2, 3],
             op: ChangeOpKind::Put,

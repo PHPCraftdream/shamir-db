@@ -16,6 +16,7 @@ use crate::repo::RepoInstance;
 use super::inventory::SeedTable;
 use crate::repo::seed::install::translate_row;
 use crate::repo::seed::install::{SeedInstallState, SeedReceipt};
+use crate::tx::apply_replicated::record_seeded_sources;
 
 /// Offline, exclusively owned UNPUBLISHED destination. The server must verify
 /// the artifact/trusted digest, hold maintenance ownership and create a new
@@ -32,6 +33,8 @@ pub struct SeedImageWriter {
     remap: TFxMap<u64, u64>,
     names: TFxMap<String, u64>,
     binding_bytes: usize,
+    /// Source table incarnations the artifact names, for the follower.
+    source_tables: Vec<(String, [u8; 16])>,
     guard: Option<VersionGuard>,
     poisoned: bool,
     /// Continuing an image whose baseline an earlier writer allocated.
@@ -184,6 +187,7 @@ impl SeedImageWriter {
             remap: TFxMap::default(),
             names: TFxMap::default(),
             binding_bytes: 0,
+            source_tables: Vec::new(),
             resumed: guard.is_none(),
             guard,
             poisoned: false,
@@ -194,6 +198,12 @@ impl SeedImageWriter {
             #[cfg(test)]
             bookmark_store: None,
         }
+    }
+
+    /// The source table incarnations of the artifact; [`Self::finish`] records
+    /// that each table here follows that one. Unnamed tables stay unrecorded.
+    pub fn follows(&mut self, source_tables: Vec<(String, [u8; 16])>) {
+        self.source_tables = source_tables;
     }
 
     fn enter(&mut self) -> DbResult<()> {
@@ -337,6 +347,14 @@ impl SeedImageWriter {
             })
             .collect::<DbResult<Vec<_>>>()?;
         SeedTable::save_local_ids(&info, &self.tables, &configs).await?;
+        // Durable before Complete: an install that resumes records them again.
+        record_seeded_sources(&info, &self.source_tables, |table| {
+            self.repo
+                .table_config(table)
+                .and_then(|config| config.store_id)
+                .map(|id| id.0)
+        })
+        .await?;
         save_next_tx_id_snapshot(&info, 1).await?;
         save_last_committed_flushed(&info, 1).await?;
         let gate = self.repo.tx_gate().await?;

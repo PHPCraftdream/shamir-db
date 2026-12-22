@@ -39,6 +39,7 @@ pub(super) fn record_change_from_source(
         key: key.to_vec(),
         op,
         value: value.map(|v| v.to_vec()),
+        incarnation: None,
     }
 }
 

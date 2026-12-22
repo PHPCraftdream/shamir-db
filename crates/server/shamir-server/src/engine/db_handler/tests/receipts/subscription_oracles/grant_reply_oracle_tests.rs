@@ -39,6 +39,7 @@ use shamir_collections::TMap;
 
 fn subscribe_op() -> SubscribeOp {
     SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef {
                 repo: "main".into(),

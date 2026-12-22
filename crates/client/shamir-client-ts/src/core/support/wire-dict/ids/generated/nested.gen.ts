@@ -447,6 +447,13 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 4, wire: 'active_keys', type: 'ActiveKeysChoice', option: false, serde: [] }),
     ]),
   }),
+  'ReplTableInfo': Object.freeze({
+    deny: false,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'table', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'incarnation', type: 'byte-array', len: 16, option: false, serde: [] }),
+    ]),
+  }),
   'ReplRepoInfo': Object.freeze({
     deny: false,
     fields: Object.freeze([
@@ -461,6 +468,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 8, wire: 'schema_digest', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
       Object.freeze({ index: 9, wire: 'settled_version', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
       Object.freeze({ index: 10, wire: 'publications', type: 'CreatePublicationOp', option: false, vec: true, dv: [], serde: [['default']] }),
+      Object.freeze({ index: 11, wire: 'tables', type: 'ReplTableInfo', option: false, vec: true, dv: [], serde: [['default'], ['skip_serializing_if', 'Vec::is_empty']] }),
     ]),
   }),
   'ActivityPage': Object.freeze({
@@ -797,6 +805,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 0, wire: 'changes_since', type: 'u64', option: false, serde: [] }),
       Object.freeze({ index: 1, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }),
       Object.freeze({ index: 2, wire: 'limit', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 3, wire: 'incarnations', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'std::ops::Not::not']] }),
     ]),
   }),
   'SetRetentionOp': Object.freeze({
@@ -1369,7 +1378,7 @@ export const SLICE_ADAPTERS = Object.freeze({
   'InsertedRecord': Object.freeze({ adapter: 'inserted-record', members: 2 }),
   'DeliverMode': Object.freeze({ adapter: 'deliver-mode', members: 0 }),
   'SubscriptionSource': Object.freeze({ adapter: 'subscription-source', members: 3 }),
-  'SubscribeOp': Object.freeze({ adapter: 'subscribe-op', members: 4 }),
+  'SubscribeOp': Object.freeze({ adapter: 'subscribe-op', members: 5 }),
   'QueryRecord': Object.freeze({ adapter: 'query-record', members: 0 }),
   'Filter': Object.freeze({ adapter: 'filter', members: 0 }),
   'FilterValue': Object.freeze({ adapter: 'filter-value', members: 0 }),

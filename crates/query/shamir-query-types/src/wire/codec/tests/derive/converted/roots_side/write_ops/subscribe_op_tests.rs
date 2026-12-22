@@ -42,6 +42,7 @@ fn source() -> SubscriptionSource {
 
 fn subscribe_min() -> SubscribeOp {
     SubscribeOp {
+        incarnations: false,
         subscribe: vec![source()],
         deliver: DeliverMode::Records,
         initial: false,
@@ -74,6 +75,7 @@ fn subscribe_op_exact_numeric_bytes_cover_defaults_and_holes() {
     // 19 bytes; recount 1: 1 + 12 + 2 + 2 + (1 + 1) = 19; recount 2:
     // 84 + [00 + 91 + SOURCE_ALL = 12] + [01 00] + [02 c2] + [03 + 05 = 2].
     let full = SubscribeOp {
+        incarnations: false,
         from_version: Some(5),
         ..subscribe_min()
     };
@@ -90,10 +92,28 @@ fn subscribe_op_exact_numeric_bytes_cover_defaults_and_holes() {
     assert_eq!(full_frame.len(), 19);
     assert_eq!(wire_decode::<SubscribeOp>(&full_frame).unwrap(), full);
 
+    // Asking for incarnations adds id 4 (`04 c3`); false is the hole above.
+    let asks = SubscribeOp {
+        incarnations: true,
+        ..subscribe_min()
+    };
+    let asks_frame = wire_encode(&asks).unwrap();
+    assert_eq!(
+        asks_frame,
+        [
+            &[0x84u8, 0x00, 0x91][..],
+            SOURCE_ALL,
+            &[0x01, 0x00, 0x02, 0xc2, 0x04, 0xc3][..]
+        ]
+        .concat()
+    );
+    assert_eq!(wire_decode::<SubscribeOp>(&asks_frame).unwrap(), asks);
+
     // Every EventMask variant at the nested member + Keys/true.
     // 17 bytes; recount: same shape as the minimal frame with [02 01] inside
     // the source and [01 01] deliver/initial.
     let put = SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef::new("users"),
             filter: None,
@@ -204,6 +224,7 @@ fn subscribe_op_from_version_u64_width_boundaries() {
     assert_eq!(cases.len(), 10);
     for (version, encoding) in cases {
         let value = SubscribeOp {
+            incarnations: false,
             from_version: Some(version),
             ..subscribe_min()
         };

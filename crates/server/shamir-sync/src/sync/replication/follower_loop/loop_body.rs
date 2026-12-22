@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::replication::error::ReplError;
+use crate::replication::identity_fence::followed_tables::FollowedTables;
 use crate::replication::source;
 use crate::replication::source::seed::terminal::{clear_stall, note_swallowed_failure};
 use crate::replication::source::{leader_epoch_of, PullClaim, ReplSource};
@@ -260,6 +261,7 @@ pub(super) async fn run_follower_loop_internal(
         _ = cancel.cancelled() => return Ok(()),
         reply = source.hello(&node_id) => reply,
     };
+    let mut followed: Option<FollowedTables> = None;
     let mut max_seen_epoch = match hello {
         Ok(resp) => {
             // S5c-X PR7: universal identity fence — verify the recorded
@@ -293,6 +295,7 @@ pub(super) async fn run_follower_loop_internal(
             } else {
                 source::seed::fence::fence_hello(seed_receipt.as_ref(), &resp)?;
             }
+            followed = FollowedTables::from_hello(&resp, &db_name, &repo);
             source::leader_epoch_of(&resp)
         }
         // A hello that already trips fencing is fatal — propagate.
@@ -694,6 +697,18 @@ pub(super) async fn run_follower_loop_internal(
                 });
             }
         }
+
+        // Before the apply below: its changes may follow those tables.
+        FollowedTables::record_when_due(
+            &mut followed,
+            &repo_instance,
+            bookmark,
+            events.is_empty(),
+            maintenance_gate.as_ref(),
+            lease.as_deref(),
+            &cancel,
+        )
+        .await;
 
         if events.is_empty() {
             if max_iterations.is_some_and(|cap| iter >= cap) {

@@ -1897,6 +1897,29 @@
     }
    ]
   },
+  "ReplTableInfo": {
+   "crate": "shamir-query-types",
+   "path": "src/wire/replicated/repl.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain struct",
+   "serde": [],
+   "fields": [
+    {
+     "name": "table",
+     "wire": "table",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "[u8; 16]",
+     "serde": []
+    }
+   ]
+  },
   "ReplRepoInfo": {
    "crate": "shamir-query-types",
    "path": "src/wire/replicated/repl.rs",
@@ -2023,6 +2046,21 @@
        "name": "default"
       }
      ]
+    },
+    {
+     "name": "tables",
+     "wire": "tables",
+     "type": "Vec<ReplTableInfo>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
+     ],
+     "note": "Source tables and their incarnations, listed before current_version was read."
     }
    ]
   },
@@ -7364,6 +7402,21 @@
        "value": "Option::is_none"
       }
      ]
+    },
+    {
+     "name": "incarnations",
+     "wire": "incarnations",
+     "type": "bool",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "std::ops::Not::not"
+      }
+     ],
+     "note": "Ask for the table incarnation on each record change; written only when true."
     }
    ]
   },
@@ -11519,6 +11572,21 @@
        "value": "Option::is_none"
       }
      ]
+    },
+    {
+     "name": "incarnations",
+     "wire": "incarnations",
+     "type": "bool",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "std::ops::Not::not"
+      }
+     ],
+     "note": "Ask for the table incarnation on each record change; written only when true."
     }
    ]
   },
@@ -15654,6 +15722,21 @@
        "value": "opt_bytes_as_bin"
       }
      ]
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "Option<[u8; 16]>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
+     ],
+     "note": "Table incarnation; written only when the request set incarnations."
     }
    ]
   },
@@ -17875,7 +17958,7 @@
    "kind": "struct",
    "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "hand-written serde impl (lane 1, #2028): a key-level change inside SubscriptionData::Keys — numeric map {0 table:str, 1 op(0/1), 2 key, 3 commit_version:u64}, NO value member (id 3 is commit_version and id 4 is refused). The key member is a LITERAL QueryValue (string key, hex text of raw bytes, nil, ...) — never re-interpreted, no dictionary/operand walk. Duplicates and unknown ids refused. Frozen by data_tests.rs and the shared vectors.",
+   "reason": "hand-written serde impl (lane 1, #2028): a key-level change inside SubscriptionData::Keys — numeric map {0 table:str, 1 op(0/1), 2 key, 3 commit_version:u64, 4 source_ordinal:u64, 5 incarnation?}, NO value member (id 3 is commit_version). The key member is a LITERAL QueryValue (string key, hex text of raw bytes, nil, ...) — never re-interpreted, no dictionary/operand walk. Duplicates and unknown ids refused. Frozen by data_tests.rs and the shared vectors.",
    "serde": [],
    "fields": [
     {
@@ -17901,6 +17984,19 @@
      "wire": "commit_version",
      "type": "u64",
      "serde": []
+    },
+    {
+     "name": "source_ordinal",
+     "wire": "source_ordinal",
+     "type": "u64",
+     "serde": []
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "Option<[u8; 16]>",
+     "serde": [],
+     "note": "Table incarnation; written only when the subscriber asked for it."
     }
    ]
   },
@@ -17957,7 +18053,7 @@
    "kind": "struct",
    "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "hand-written serde impl (lane 1, #2028): a record-level change inside SubscriptionData::Records — numeric map {0 table:str, 1 op(0/1), 2 key, 3 value?, 4 commit_version:u64}. Absent vs PRESENT nil user value is preserved by member presence (canonical writers omit id 3; a present nil decodes to Value::Null and is never dropped); a Delete record change carries no value. The key/value members are LITERAL QueryValue cells (string keys, $ names, bins or nil) — registered as literal edges only, no operand walk. Duplicates and unknown ids refused. Frozen by data_tests.rs and the shared vectors.",
+   "reason": "hand-written serde impl (lane 1, #2028): a record-level change inside SubscriptionData::Records — numeric map {0 table:str, 1 op(0/1), 2 key, 3 value?, 4 commit_version:u64, 5 source_ordinal:u64, 6 incarnation?}. Absent vs PRESENT nil user value is preserved by member presence (canonical writers omit id 3; a present nil decodes to Value::Null and is never dropped); a Delete record change carries no value. The key/value members are LITERAL QueryValue cells (string keys, $ names, bins or nil) — registered as literal edges only, no operand walk. Duplicates and unknown ids refused. Frozen by data_tests.rs and the shared vectors.",
    "serde": [],
    "fields": [
     {
@@ -17994,6 +18090,19 @@
      "wire": "commit_version",
      "type": "u64",
      "serde": []
+    },
+    {
+     "name": "source_ordinal",
+     "wire": "source_ordinal",
+     "type": "u64",
+     "serde": []
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "Option<[u8; 16]>",
+     "serde": [],
+     "note": "Table incarnation; written only when the subscriber asked for it."
     }
    ]
   },

@@ -160,7 +160,12 @@ pub(in crate::shell::parser) fn dispatch(
             return state_outcome(shell, mode, session, runtime, ctx, id, view);
         }
         Command::Tx { action } => Ok(TxCli::plan(action)),
-        Command::Changes { repo, from, limit } => Ok(plan_changes(repo, from, limit)),
+        Command::Changes {
+            repo,
+            from,
+            limit,
+            incarnations,
+        } => Ok(plan_changes(repo, from, limit, incarnations)),
         Command::Wait {
             repo,
             version,

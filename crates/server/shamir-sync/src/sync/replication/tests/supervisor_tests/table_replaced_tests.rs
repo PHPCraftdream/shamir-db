@@ -1,9 +1,11 @@
 //! A source table dropped and created again: the replica stops instead of
 //! putting the new table's rows into the one it holds, and resumes once the
 //! operator re-creates it. A source that names no table incarnation is applied
-//! by table name, as before.
+//! by table name, as before. A replica upgraded with its source records what it
+//! follows at the first contact.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -29,13 +31,18 @@ use super::{
     alter, bookmark, build_db, create_profile_and_subscription, sub_state, wait_for_sub_state,
 };
 
-/// A source built before events carried incarnations and a dictionary.
+/// A source built before Hello listed tables and events carried incarnations
+/// and a dictionary.
 struct OlderSource(InProcessReplSource);
 
 #[async_trait]
 impl ReplSource for OlderSource {
     async fn hello(&self, node: &str) -> Result<ReplResponse, ReplError> {
-        self.0.hello(node).await
+        let mut reply = self.0.hello(node).await?;
+        if let ReplResponse::Hello { repos, .. } = &mut reply {
+            repos.iter_mut().for_each(|repo| repo.tables.clear());
+        }
+        Ok(reply)
     }
 
     async fn pull(
@@ -60,6 +67,28 @@ impl ReplSource for OlderSource {
                 wire_encode(&decoded).map_err(|error| ReplError::Decode(error.to_string()))?;
         }
         Ok(reply)
+    }
+}
+
+/// A current source that counts the pulls it was asked for.
+struct CountingSource(InProcessReplSource, Arc<AtomicUsize>);
+
+#[async_trait]
+impl ReplSource for CountingSource {
+    async fn hello(&self, node: &str) -> Result<ReplResponse, ReplError> {
+        self.0.hello(node).await
+    }
+
+    async fn pull(
+        &self,
+        db: &str,
+        repo: &str,
+        from: u64,
+        limit: u32,
+        wait: Option<u32>,
+    ) -> Result<ReplResponse, ReplError> {
+        self.1.fetch_add(1, Ordering::AcqRel);
+        self.0.pull(db, repo, from, limit, wait).await
     }
 }
 
@@ -237,5 +266,47 @@ async fn a_source_without_incarnations_is_applied_by_table_name() {
         sub_state(&follower, "sub_a").await.as_deref(),
         Some("active")
     );
+    sup.stop_all().await;
+}
+
+#[tokio::test]
+async fn an_upgraded_replica_records_its_tables_before_any_change_of_them() {
+    let leader = build_db().await;
+    put(&leader, "old-1").await;
+    let old = item_ids(&leader).await;
+
+    let follower = build_db().await;
+    create_profile_and_subscription(&follower).await;
+    let source_db = Arc::clone(&leader);
+    let older = supervisor(&follower, move || {
+        Arc::new(OlderSource(InProcessReplSource::new((*source_db).clone())))
+    });
+    older.reconcile().await;
+    wait_for_ids(&follower, &old).await;
+    older.stop_all().await;
+
+    // Upgraded: caught up, so the first reply is enough to record.
+    let pulls = Arc::new(AtomicUsize::new(0));
+    let (source_db, counted) = (Arc::clone(&leader), Arc::clone(&pulls));
+    let sup = supervisor(&follower, move || {
+        Arc::new(CountingSource(
+            InProcessReplSource::new((*source_db).clone()),
+            Arc::clone(&counted),
+        ))
+    });
+    sup.reconcile().await;
+    for _ in 0..300 {
+        if pulls.load(Ordering::Acquire) >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(pulls.load(Ordering::Acquire) >= 2, "the loop is pulling");
+
+    // The old table gets no further change before it is replaced.
+    recreate_items(&leader).await;
+    put(&leader, "new-1").await;
+    wait_for_sub_state(&follower, "table_replaced").await;
+    assert_eq!(item_ids(&follower).await, old, "two tables were mixed");
     sup.stop_all().await;
 }

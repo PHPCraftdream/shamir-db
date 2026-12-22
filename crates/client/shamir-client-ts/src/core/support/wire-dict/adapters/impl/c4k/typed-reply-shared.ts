@@ -70,6 +70,7 @@ export type ReplyKind =
   // ── the 0/1/2/4/8 family additions (same semantics as above) ──
   | 'checksum16' // `[u8; 16]`: the numeric array-of-16 form (`Uint8Array`)
   | 'optChecksum16' // present-nil `Option<[u8; 16]>` (decoded `null`, written `c0`)
+  | 'checksum16Skip' // skip-`Option<[u8; 16]>`: absent omitted
   | 'u64Wire' // `u64_wire::deserialize`: uint, non-negative int or decimal string
   | 'optU64' | 'optStr' // present-nil `Option`s (decoded `null`, written `c0`)
   | 'bin' // a MessagePack bin frame (`Uint8Array`), any length
@@ -140,7 +141,7 @@ export function isDoubleOptionKind(kind: ReplyKind): boolean {
 }
 
 function isOmittedWhenAbsent(kind: ReplyKind): boolean {
-  return kind === 'optU64Big' || isDoubleOptionKind(kind);
+  return kind === 'optU64Big' || kind === 'checksum16Skip' || isDoubleOptionKind(kind);
 }
 
 /** Rust `StrictU8` in a value position: an unsigned marker fitting `u8`.
@@ -392,7 +393,7 @@ export function readMember(reader: StrictReader, field: ReplyField, depth: numbe
     case 'base58': return reader.readStr();
     case 'bool': return reader.readBool();
     case 'checksum': return readChecksum(reader, field.wire);
-    case 'checksum16': return readChecksum16(reader, field.wire);
+    case 'checksum16': case 'checksum16Skip': return readChecksum16(reader, field.wire);
     case 'optChecksum16':
       if (readPresentNil(reader)) return null;
       return readChecksum16(reader, field.wire);
@@ -613,7 +614,7 @@ export function writeMember(writer: WireWriter, field: ReplyField, raw: unknown,
       for (const byte of raw) writer.writeUnsigned(byte);
       return;
     }
-    case 'checksum16': case 'optChecksum16': {
+    case 'checksum16': case 'checksum16Skip': case 'optChecksum16': {
       if (field.kind === 'optChecksum16' && (raw === null || raw === undefined)) {
         writer.writeNil();
         return;

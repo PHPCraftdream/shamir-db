@@ -137,6 +137,7 @@ async fn subscribe_with_unsupported_filter_operator_is_refused_through_handler()
         scope,
     } = fixture().await;
     let op = SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef::with_repo("main", "users"),
             filter: Some(Filter::Like {

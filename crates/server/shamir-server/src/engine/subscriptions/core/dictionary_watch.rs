@@ -1,7 +1,9 @@
-//! The dictionaries a subscription delivers under. A replaced repository ends
-//! the stream, with its reason, before an id of another dictionary leaves.
+//! The dictionaries and tables a subscription delivers under. A replaced
+//! repository, or a table dropped and created again under a source's name, ends
+//! the stream, with its reason, before anything of the new one leaves.
 
 use std::hash::{BuildHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use futures_util::stream::FuturesUnordered;
@@ -28,13 +30,28 @@ struct Watched {
     incarnation: Vec<u8>,
 }
 
-/// One entry per repository the deliveries read: the sources and the targets
-/// of a reactive batch or call.
+/// One source's table as the stream opened on it.
+struct OpenedTable {
+    repo: String,
+    table: String,
+    incarnation: Option<[u8; 16]>,
+}
+
+fn table_incarnation(db: &ShamirDb, db_name: &str, repo: &str, table: &str) -> Option<[u8; 16]> {
+    let instance = db.get_db(db_name)?.get_repo(repo)?;
+    instance.core().table_incarnation(table).map(|id| id.0)
+}
+
+/// One entry per repository the deliveries read (the sources and the targets
+/// of a reactive batch or call) and one per source table.
 #[derive(Default)]
 pub(crate) struct DictionaryWatch {
     repos: Vec<Watched>,
     /// A declared repository was already gone when the watch opened.
     gone: bool,
+    /// Parallel to the subscription's sources.
+    tables: Vec<OpenedTable>,
+    table_replaced: AtomicBool,
 }
 
 impl DictionaryWatch {
@@ -82,11 +99,67 @@ impl DictionaryWatch {
                 incarnation,
             });
         }
-        Self { repos, gone }
+        let tables = sources
+            .iter()
+            .map(|source| OpenedTable {
+                repo: source.table.repo.clone(),
+                table: source.table.table.clone(),
+                incarnation: table_incarnation(
+                    db,
+                    db_name,
+                    &source.table.repo,
+                    &source.table.table,
+                ),
+            })
+            .collect();
+        Self {
+            repos,
+            gone,
+            tables,
+            table_replaced: AtomicBool::new(false),
+        }
+    }
+
+    /// The incarnation source `ordinal` was opened on.
+    pub(crate) fn opened_table(&self, ordinal: usize) -> Option<[u8; 16]> {
+        self.tables.get(ordinal)?.incarnation
+    }
+
+    /// Whether what was written under `written` may be delivered for source
+    /// `ordinal`: that is the table the stream opened on, or the name still
+    /// holds that table (a resumed journal replays earlier ones). `None` asks
+    /// only the latter. A refusal replaces the watch. Memory only.
+    pub(crate) fn admits_table(
+        &self,
+        db: &ShamirDb,
+        db_name: &str,
+        ordinal: usize,
+        written: Option<[u8; 16]>,
+    ) -> bool {
+        let Some(OpenedTable {
+            repo,
+            table,
+            incarnation: Some(opened),
+        }) = self.tables.get(ordinal)
+        else {
+            return true;
+        };
+        if written == Some(*opened) {
+            return true;
+        }
+        let holds = table_incarnation(db, db_name, repo, table) == Some(*opened);
+        if !holds {
+            self.table_replaced.store(true, Ordering::Release);
+        }
+        holds
     }
 
     /// Call after reading data and before pushing it. Memory only.
     pub(crate) fn is_replaced(&self) -> bool {
+        self.table_replaced.load(Ordering::Acquire) || self.repository_replaced()
+    }
+
+    fn repository_replaced(&self) -> bool {
         self.gone
             || self.repos.iter().any(|watched| {
                 watched.replaced.has_changed().unwrap_or(true)
@@ -126,9 +199,14 @@ impl DictionaryWatch {
     }
 
     /// The last event of a replaced stream: `Closed` itself carries no data.
-    pub(crate) fn reason_frame(sub_id: u64, seq: u64) -> Option<Vec<u8>> {
+    pub(crate) fn reason_frame(&self, sub_id: u64, seq: u64) -> Option<Vec<u8>> {
+        let code = if self.repository_replaced() {
+            WireFaultCode::DictionaryMismatch
+        } else {
+            WireFaultCode::UnknownTable
+        };
         let data = encode_subscription_data(&SubscriptionData::ReactiveError(ReactiveError {
-            error: WireFault::code(WireFaultCode::DictionaryMismatch),
+            error: WireFault::code(code),
         }))
         .ok()?;
         encode_outer_frame(PushKind::Event, sub_id, seq, Some(&data), None).ok()

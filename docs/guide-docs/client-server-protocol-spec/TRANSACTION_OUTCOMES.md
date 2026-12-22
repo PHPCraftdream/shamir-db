@@ -563,6 +563,14 @@ Semantics:
 - Each change's `value` is the stored record, keyed by field ids. Name it with
   the dictionary the request declared: Rust `Client::changes_since_with_dictionary`
   returns it, and `Client::name_record` names by that dictionary only.
+- A change names its table by name. A table dropped and created again under
+  that name is another table: request `incarnations: true` (Rust
+  `Client::changes_since_with_incarnations`, TS
+  `client.changesSince(db, repo, cursor, limit, true)`, shell
+  `changes REPO FROM --incarnations`) and each change also carries `incarnation`,
+  the 16 bytes of the table it was written to. It is absent for journal entries
+  written by an earlier build, and a server that does not know the request member
+  refuses the request.
 - `gap_at` / retention truncation still require a full resynchronisation;
   `changes_since` is not the primary reconciliation API and its sample is not
   a visibility receipt.

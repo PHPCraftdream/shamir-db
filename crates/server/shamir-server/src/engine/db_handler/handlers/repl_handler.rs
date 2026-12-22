@@ -65,7 +65,7 @@ use shamir_sync::replication::LeaderStreamMetrics;
 use crate::replication::in_process::{
     MAX_PULL_EVENTS, PULL_FALLBACK_STEP, PULL_LAG_BURST, PULL_MIN_PARK_DWELL,
 };
-use crate::replication::source::{authorized_publications, live_schema};
+use crate::replication::source::{advertised_tables, authorized_publications, live_schema};
 
 use crate::db_handler::handler::{session_actor, ShamirDbHandler};
 
@@ -219,6 +219,8 @@ impl ShamirDbHandler {
                     };
                 }
             }
+            // Before `current_version`: see `ReplRepoInfo::tables`.
+            let tables = advertised_tables(instance);
             let current_version = self
                 .db
                 .current_commit_version(db_name, repo_name)
@@ -258,6 +260,7 @@ impl ShamirDbHandler {
                 }
             };
             repos.push(ReplRepoInfo {
+                tables,
                 schema_digest: Some(schema_digest),
                 settled_version: Some(settled_version),
                 publications: publications.clone(),

@@ -9,7 +9,8 @@
  * boundaries at 184-224; the derived refusals at 235-261).
  *
  * Numeric wire rule — a member-id keyed map `0=subscribe, 1=deliver,
- * 2=initial, 3=from_version` (`deny_unknown_fields`): `subscribe` (the
+ * 2=initial, 3=from_version, 4=incarnations` (`deny_unknown_fields`;
+ * `incarnations` is written only when true): `subscribe` (the
  * `Vec<SubscriptionSource>`), `deliver` (the `DeliverMode` adapter value)
  * and `initial` carry `default` with NO skip attribute — they are ALWAYS
  * written and decode an absent member through the default
@@ -17,7 +18,8 @@
  * and decodes an absent member as `null`. A missing `subscribe` member is
  * the `decode` class (no Rust default exists).
  *
- * Named-form TS value: `{ subscribe, deliver, initial, from_version }`.
+ * Named-form TS value: `{ subscribe, deliver, initial, from_version }`, plus
+ * `incarnations: true` when set.
  */
 
 import { WireStrictError } from '../../../primitives/errors.js';
@@ -58,7 +60,7 @@ export const SUBSCRIBE_OP_ADAPTER: WireDictAdapter = {
     const values = new Map<number, unknown>();
     for (let entry = 0; entry < count; entry += 1) {
       const id = reader.readIdentifier('SubscribeOp member id');
-      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id >= 4) {
+      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id >= 5) {
         throw decodeError(`denies the unknown member index ${String(id)}`);
       }
       if (seen.has(id)) throw decodeError(`duplicate member index ${id}`);
@@ -77,6 +79,7 @@ export const SUBSCRIBE_OP_ADAPTER: WireDictAdapter = {
           values.set(id, sliceCodec().read(reader, 'DeliverMode', budget));
           break;
         case 2:
+        case 4:
           values.set(id, reader.readBool());
           break;
         default:
@@ -100,6 +103,7 @@ export const SUBSCRIBE_OP_ADAPTER: WireDictAdapter = {
       deliver: values.get(1) ?? 'records',
       initial: values.get(2) ?? false,
       from_version: values.get(3) ?? null,
+      ...(values.get(4) === true ? { incarnations: true } : {}),
     };
   },
 
@@ -110,7 +114,7 @@ export const SUBSCRIBE_OP_ADAPTER: WireDictAdapter = {
     }
     const record = value as Record<string, unknown>;
     for (const key of Object.keys(record)) {
-      if (key !== 'subscribe' && key !== 'deliver' && key !== 'initial' && key !== 'from_version') {
+      if (key !== 'subscribe' && key !== 'deliver' && key !== 'initial' && key !== 'from_version' && key !== 'incarnations') {
         throw new TypeError(`SubscribeOp named-form value has undeclared field "${key}"`);
       }
     }
@@ -135,6 +139,7 @@ export const SUBSCRIBE_OP_ADAPTER: WireDictAdapter = {
       }
       entries.push({ index: 3, write: () => writer.writeUnsigned(record['from_version'] as number | bigint) });
     }
+    if (record['incarnations'] === true) entries.push({ index: 4, write: () => writer.writeBool(true) });
     writer.writeMapHeader(entries.length);
     for (const { index, write } of entries) {
       writer.writeUnsigned(index);

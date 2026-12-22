@@ -30,6 +30,9 @@ pub struct NamedChange {
     /// `0` for the initial snapshot.
     pub commit_version: u64,
     pub source_ordinal: u64,
+    /// Incarnation of the table, when the subscription asked for it
+    /// (`Subscribe::incarnations`).
+    pub incarnation: Option<[u8; 16]>,
 }
 
 /// The payload of one push.
@@ -121,6 +124,7 @@ impl<'a> NamedSubscription<'a> {
                     value,
                     commit_version: record.commit_version,
                     source_ordinal: record.source_ordinal,
+                    incarnation: record.incarnation,
                 }))
             }
             SubscriptionData::Keys(record) => {
@@ -134,6 +138,7 @@ impl<'a> NamedSubscription<'a> {
                     value,
                     commit_version: record.commit_version,
                     source_ordinal: record.source_ordinal,
+                    incarnation: record.incarnation,
                 }))
             }
             SubscriptionData::ReactiveSuccess(mut response) => {

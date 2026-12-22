@@ -164,6 +164,7 @@ async fn rv_engine_2a18b647_over_cap_pattern_in_call_params_rejected() {
 async fn rv_engine_2a18b647_invalid_pattern_in_subscribe_filter_rejected() {
     let resolver = setup().await;
     let op = BatchOp::Subscribe(SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef::new("users"),
             filter: Some(Filter::Regex {
@@ -183,6 +184,7 @@ async fn rv_engine_2a18b647_invalid_pattern_in_subscribe_filter_rejected() {
 async fn rv_engine_2a18b647_over_cap_pattern_in_subscribe_filter_rejected() {
     let resolver = setup().await;
     let op = BatchOp::Subscribe(SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef::new("users"),
             filter: Some(Filter::Regex {
@@ -202,6 +204,7 @@ async fn rv_engine_2a18b647_over_cap_pattern_in_subscribe_filter_rejected() {
 async fn rv_engine_2a18b647_valid_pattern_in_subscribe_filter_passes_pattern_guard() {
     let resolver = setup().await;
     let op = BatchOp::Subscribe(SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef::new("users"),
             filter: Some(Filter::Regex {

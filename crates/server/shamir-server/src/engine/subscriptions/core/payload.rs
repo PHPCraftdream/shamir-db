@@ -138,6 +138,7 @@ pub fn make_event_data(
     interner: Option<&InternerReadView>,
     commit_version: u64,
     source_ordinal: u64,
+    incarnation: Option<[u8; 16]>,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
     let record = SubscriptionRecord {
         table: change.table.clone(),
@@ -146,6 +147,7 @@ pub fn make_event_data(
         value: value_qv.map(|value| dval_from_query_value(value, interner)),
         commit_version,
         source_ordinal,
+        incarnation,
     };
     encode_subscription_data(&SubscriptionData::Records(record))
 }
@@ -157,6 +159,7 @@ pub fn make_keys_data(
     key: &[u8],
     commit_version: u64,
     source_ordinal: u64,
+    incarnation: Option<[u8; 16]>,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
     let record = SubscriptionKeyRecord {
         table: table.to_owned(),
@@ -164,6 +167,7 @@ pub fn make_keys_data(
         key: dval_from_storage_key(key, None),
         commit_version,
         source_ordinal,
+        incarnation,
     };
     encode_subscription_data(&SubscriptionData::Keys(record))
 }
@@ -176,6 +180,7 @@ pub fn make_snapshot_data(
     value: &QueryValue,
     interner: Option<&InternerReadView>,
     source_ordinal: u64,
+    incarnation: Option<[u8; 16]>,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
     let record = SubscriptionRecord {
         table: table.to_owned(),
@@ -184,6 +189,7 @@ pub fn make_snapshot_data(
         value: Some(dval_from_query_value(value, interner)),
         commit_version: 0,
         source_ordinal,
+        incarnation,
     };
     encode_subscription_data(&SubscriptionData::Records(record))
 }
@@ -193,6 +199,7 @@ pub fn make_snapshot_keys_data(
     table: &str,
     storage_key: &[u8],
     source_ordinal: u64,
+    incarnation: Option<[u8; 16]>,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
     let record = SubscriptionKeyRecord {
         table: table.to_owned(),
@@ -200,6 +207,7 @@ pub fn make_snapshot_keys_data(
         key: dval_from_storage_key(storage_key, None),
         commit_version: 0,
         source_ordinal,
+        incarnation,
     };
     encode_subscription_data(&SubscriptionData::Keys(record))
 }

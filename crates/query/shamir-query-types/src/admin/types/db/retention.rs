@@ -104,6 +104,10 @@ pub struct ChangesSinceOp {
     pub repo: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u64>,
+    /// Ask for the table incarnation on every record change. Older servers
+    /// refuse the member.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incarnations: bool,
 }
 
 /// Change a live table's history-retention policy on the fly (T3).

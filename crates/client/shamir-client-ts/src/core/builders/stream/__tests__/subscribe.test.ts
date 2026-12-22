@@ -167,6 +167,12 @@ describe('subscribe', () => {
     expect(op.from_version).toBe(99);
   });
 
+  it('incarnations is written only when asked', () => {
+    const source = { store: 'main', table: 't' };
+    expect(subscribe(source)).not.toHaveProperty('incarnations');
+    expect(subscribe(source, { incarnations: true }).incarnations).toBe(true);
+  });
+
   // ── G6: deliverCall ──────────────────────────────────────────────
 
   it('call option produces externally-tagged { call: CallOp } deliver', () => {
