@@ -553,6 +553,16 @@ impl TryFrom<crate::batch::BatchOp> for SchemaMigrationOp {
                     "shape statistics reset",
                 ))
             }
+            BatchOp::ListJournalHolds(_) => {
+                return Err(SchemaMigrationError::UnsupportedOperation(
+                    "journal hold listing",
+                ))
+            }
+            BatchOp::CancelJournalHold(_) => {
+                return Err(SchemaMigrationError::UnsupportedOperation(
+                    "journal hold cancellation",
+                ))
+            }
         };
         admitted.validate()?;
         Ok(admitted)

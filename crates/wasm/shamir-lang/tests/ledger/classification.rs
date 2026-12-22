@@ -165,6 +165,9 @@ pub fn classify(op: &BatchOp) -> Classification {
         // Per-shape execution statistics.
         BatchOp::ListShapeStats(_) => Classification::NotExposedGatewayAccepts(SHAPE_STATS),
         BatchOp::ResetShapeStats(_) => Classification::NotExposedGatewayAccepts(SHAPE_STATS),
+        // Journal holds.
+        BatchOp::ListJournalHolds(_) => Classification::NotExposedGatewayAccepts(JOURNAL_HOLDS),
+        BatchOp::CancelJournalHold(_) => Classification::NotExposedGatewayAccepts(JOURNAL_HOLDS),
     }
 }
 
@@ -218,3 +221,6 @@ const CANCEL: &str =
 
 const SHAPE_STATS: &str =
     "per-shape statistics admin; the gateway accepts it under the actor's rights, shamir has no builtin to build it";
+
+const JOURNAL_HOLDS: &str =
+    "journal hold admin; the gateway accepts it under the actor's rights, shamir has no builtin to build it";

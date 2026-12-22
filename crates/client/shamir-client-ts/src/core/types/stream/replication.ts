@@ -54,6 +54,22 @@ export interface AlterSubscriptionOp {
 export interface ListPublicationsOp { list_publications: true }
 export interface ListSubscriptionsOp { list_subscriptions: true }
 export interface ReplicationStatusOp { replication_status: true }
+/** The journal holds of a repository (superuser). */
+export interface ListJournalHoldsOp { list_journal_holds: string }
+/** Cancel one journal hold, by the id it is listed with (superuser). */
+export interface CancelJournalHoldOp { cancel_journal_hold: string; repo: string }
+
+/** A journal hold: the history a replica's first load still needs. */
+export interface JournalHold {
+  id: string;
+  /** The follower's account; `null`, as the two below, for an export's hold. */
+  account: string | null;
+  follower_id: string | null;
+  node_id: string | null;
+  /** First source version the hold keeps. */
+  floor: number | bigint;
+  expires_in_secs: number | bigint;
+}
 
 export type ReplicationOp =
   | CreateReplicationProfileOp
@@ -65,7 +81,9 @@ export type ReplicationOp =
   | AlterSubscriptionOp
   | ListPublicationsOp
   | ListSubscriptionsOp
-  | ReplicationStatusOp;
+  | ReplicationStatusOp
+  | ListJournalHoldsOp
+  | CancelJournalHoldOp;
 
 // ── replication pull requests (`DbRequest::Repl`) ───────────────────
 

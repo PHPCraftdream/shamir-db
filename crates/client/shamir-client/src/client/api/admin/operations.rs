@@ -3,6 +3,7 @@ use zeroize::Zeroizing;
 use shamir_connect::common::credential::{build_auth_key_enrollment_transcript, UserPublicKey};
 use shamir_connect::common::username::NormalizedUsername;
 use shamir_query_builder::ddl;
+use shamir_query_types::admin::JournalHoldInfo;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::receipts::{
     BackupReceiptDto, CancelBackupReceipt, StartBackupReceipt, StatusBackupReceipt, TypedReplyDto,
@@ -177,6 +178,42 @@ impl Client {
                 backup_receipt_kind(&other)
             ))),
         }
+    }
+}
+
+impl Client {
+    /// The journal holds of `repo`, which keep the history a replica's first
+    /// load still needs. Requires a superuser session.
+    pub async fn list_journal_holds(
+        &self,
+        db: &str,
+        repo: &str,
+    ) -> Result<Vec<JournalHoldInfo>, ClientError> {
+        let (response, slot) = self
+            .execute_single_typed_op(db, "list_journal_holds", ddl::list_journal_holds(repo))
+            .await?;
+        response
+            .results
+            .get(&slot)
+            .and_then(|result| result.records.first())
+            .and_then(JournalHoldInfo::from_reply)
+            .ok_or_else(|| {
+                ClientError::Protocol("list_journal_holds: expected the hold rows".into())
+            })
+    }
+
+    /// Cancel journal hold `id`, as listed. Requires a superuser session; a
+    /// server with no such hold answers `not_found`.
+    pub async fn cancel_journal_hold(
+        &self,
+        db: &str,
+        repo: &str,
+        id: &str,
+    ) -> Result<(), ClientError> {
+        let op = ddl::cancel_journal_hold(repo, id);
+        self.execute_single_typed_op(db, "cancel_journal_hold", op)
+            .await?;
+        Ok(())
     }
 }
 

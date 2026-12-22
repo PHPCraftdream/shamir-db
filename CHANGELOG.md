@@ -58,6 +58,20 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - The replication and seed convergence tests compare record ids, not only
   fields.
 
+### Journal holds: one per follower, bounded, listed online (breaking)
+- Each follower of a source now has its own journal hold, taken with its first
+  pull (from the export's hold, or starting from version 0 without a seed) and
+  bound to the authenticated account. One follower catching up no longer
+  releases the hold that other followers of the same export depend on; the
+  export's hold stays until it expires.
+- A hold is extended only while its follower advances, may keep at most four
+  times `wal_retention_max_bytes` of WAL (past that it is given up: log line
+  and `shamir_journal_holds_given_up_total`), and a repository keeps at most 64.
+- `list_journal_holds` / `cancel_journal_hold` on a running server (superuser):
+  Rust, TypeScript, Node and the shell (`holds list` / `holds cancel`).
+  Cancellations, online and by `replication-seed-holds --release`, are written
+  to the audit log.
+
 ### Client gaps: REST by name, keepalive, session places, refusal codes (breaking)
 - `close()` of the Rust, TypeScript and Node clients now ends the session, so
   its place (16 per account) is free at once. A client that reconnected, or

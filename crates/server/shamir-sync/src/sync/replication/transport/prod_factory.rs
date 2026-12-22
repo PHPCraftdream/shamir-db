@@ -45,7 +45,7 @@ use tracing::warn;
 use zeroize::Zeroizing;
 
 use super::replication_config::UpstreamPins;
-use super::source::ReplSource;
+use super::source::{PullClaim, ReplSource};
 use super::wire_source::WireReplSource;
 use crate::replication::error::ReplError;
 use crate::replication::supervisor::{ReplSourceFactory, Subscription};
@@ -222,18 +222,18 @@ impl ReplSource for LazyWireSource {
             .await
     }
 
-    async fn pull_seeded(
+    async fn pull_as(
         &self,
         db: &str,
         repo: &str,
         from_version: u64,
         limit: u32,
         wait_ms: Option<u32>,
-        seed_hold: Option<&str>,
+        claim: PullClaim<'_>,
     ) -> Result<ReplResponse, ReplError> {
         self.connected()
             .await?
-            .pull_seeded(db, repo, from_version, limit, wait_ms, seed_hold)
+            .pull_as(db, repo, from_version, limit, wait_ms, claim)
             .await
     }
 }

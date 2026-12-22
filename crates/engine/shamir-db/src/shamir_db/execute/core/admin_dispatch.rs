@@ -210,6 +210,8 @@ impl AdminExecutor for ShamirAdminExecutor {
                     | BatchOp::ListPublications(_)
                     | BatchOp::ListSubscriptions(_)
                     | BatchOp::ReplicationStatus(_)
+                    | BatchOp::ListJournalHolds(_)
+                    | BatchOp::CancelJournalHold(_)
             ) =>
             {
                 Self::dispatch_repl(self, op).await
@@ -368,7 +370,7 @@ impl ShamirAdminExecutor {
     }
 
     /// Round-14: replication DDL dispatcher, kept OUT of `execute_admin`'s
-    /// own future. `#[inline(never)]` + explicit boxing means the nine
+    /// own future. `#[inline(never)]` + explicit boxing means the
     /// replication arms' await state lives on the heap, not in every
     /// `execute_admin` state machine along the nested-batch recursion
     /// (Round-12/14 Windows stack overflow).
@@ -398,6 +400,12 @@ impl ShamirAdminExecutor {
                 BatchOp::ListPublications(_) => on_heap(|| self.handle_list_publications()).await,
                 BatchOp::ListSubscriptions(_) => on_heap(|| self.handle_list_subscriptions()).await,
                 BatchOp::ReplicationStatus(_) => on_heap(|| self.handle_replication_status()).await,
+                BatchOp::ListJournalHolds(op) => {
+                    on_heap(|| self.handle_list_journal_holds(op)).await
+                }
+                BatchOp::CancelJournalHold(op) => {
+                    on_heap(|| self.handle_cancel_journal_hold(op)).await
+                }
                 _ => Err(BatchError::QueryError {
                     alias: String::new(),
                     message: "Not a replication operation".to_string(),

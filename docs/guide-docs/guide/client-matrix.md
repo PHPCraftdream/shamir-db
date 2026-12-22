@@ -77,6 +77,7 @@
 |---|---|---|
 | Отмена запроса, транзакции, чужого курсора | `cancelRequest`, `cancelTx`, `cancelCursorAdmin` | `__tests__/engine/surface/e2e-operator.test.ts` |
 | Статистика форм запросов | `listShapeStats`, `resetShapeStats` | там же |
+| Удержания журнала (superuser) | `listJournalHolds`, `cancelJournalHold` | там же; `core/client/__tests__/parity/operator-calls.test.ts` |
 | Состояние сервера, чтение строки по `_id`, репликация | `operatorStatus`, `getRecord`, `repl(replHello(..) / replPull(..))` | там же |
 | Онлайн-бэкап и логический экспорт | `startBackup`, `backupStatus`, `cancelBackup`, `startExport`, `exportStatus`, `cancelExport` | там же (экспорт с настоящими квитанциями — `core/client/__tests__/parity/operator-calls.test.ts`) |
 | DDL репликации | `publication`, `subscription` (в том числе `paused`), `replicationProfile`, `drop*` с подписью | `__tests__/engine/surface/e2e-options.test.ts` |
@@ -145,6 +146,7 @@
 | Пользователи: создать, superuser, replicator | да | да | да |
 | Метка HMAC разрушающих операций | `sign_op`, `hmac_tag_hex` | `hmacTagHex` (билдеры берут клиента как подписанта) | `hmacTagHex` |
 | Репликация (`repl`) | да | да: `repl` | да: `repl` |
+| Удержания журнала (superuser) | да: `list_journal_holds`, `cancel_journal_hold` | да: `listJournalHolds`, `cancelJournalHold` | да: `listJournalHolds`, `cancelJournalHold` |
 | Подсказки входа: ротация ключа сервера, обновление KDF, версия языка запросов | да | да: `rotationInProgress`, `kdfUpgradeRequired`, `serverQueryVersion` | да: `rotationInProgress`, `kdfUpgradeRequired`, `serverQueryVersion` |
 
 ## REST

@@ -20,7 +20,7 @@ pub(in crate::shell) use catalogue::{DbCli, IndexCli, RepoCli, SchemaCli, TableC
 pub(in crate::shell) use code::{FunctionCli, ValidatorCli};
 pub(in crate::shell) use migrate::{plan_migration, MigrationStep};
 pub(in crate::shell) use operate::{
-    plan_changes, plan_wait, DdlCli, EngineMigrationCli, ShapesCli,
+    plan_changes, plan_wait, DdlCli, EngineMigrationCli, HoldsCli, ShapesCli,
 };
 pub(in crate::shell) use plan::{Guard, Plan, Refusal, Work};
 pub(in crate::shell) use replication::ReplicationCli;

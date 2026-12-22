@@ -1016,6 +1016,7 @@ curl http://127.0.0.1:9090/info       # → msgpack: uptime, bound_addrs, ready
 | `shamir_journal_retention_refusals_total{db,repo}` | counter | `db,repo` | Отказы записи enforcement retention | 0 | Проверить журнал и лимит |
 | `shamir_journal_retention_gaps_total{db,repo}` | counter | `db,repo` | Durable retention GAP записи | 0 | Проверить recovery/fencing |
 | `shamir_journal_channel_dropped_total{db,repo}` | counter | `db,repo` | События journal, потерянные из-за переполнения канала | 0 | Проверить consumer и нагрузку |
+| `shamir_journal_holds_given_up_total{db,repo}` | counter | `db,repo` | Journal holds, снятые из-за превышения лимита байт WAL | 0 | Проверить отстающего follower и checkpoint (09-seed-recovery §3.2) |
 
 #### Хранилище
 
@@ -3987,7 +3988,7 @@ shamir-server shell --profile prod --secret-prompt -- validator bind guard main 
 
 ### 18. Эксплуатация и репликация
 
-`activity transactions` и `activity cursors` показывают открытые транзакции и курсоры, `activity cancel-tx HANDLE` и `activity cancel-cursor ID` их отменяют. `shapes list REPO` и `shapes reset REPO` — статистика форм запросов. `ddl status REPO TABLE OP_ID` — состояние DDL-операции по `op_id` из ответа. `engine-migration start REPO TABLE --to-repo REPO --to-engine ENGINE`, затем `status`, `commit` или `rollback` по идентификатору; сервер отвечает отказом (`unsupported`, выход 6), пока миграция движка не включена в его конфигурации (`security.enable_experimental_migration_api`).
+`activity transactions` и `activity cursors` показывают открытые транзакции и курсоры, `activity cancel-tx HANDLE` и `activity cancel-cursor ID` их отменяют. `shapes list REPO` и `shapes reset REPO` — статистика форм запросов. `holds list REPO` и `holds cancel REPO ID` — удержания журнала для первой загрузки реплик (superuser; отмена пишется в аудит, [Этаж 9](./09-seed-recovery.md) §3.2). `ddl status REPO TABLE OP_ID` — состояние DDL-операции по `op_id` из ответа. `engine-migration start REPO TABLE --to-repo REPO --to-engine ENGINE`, затем `status`, `commit` или `rollback` по идентификатору; сервер отвечает отказом (`unsupported`, выход 6), пока миграция движка не включена в его конфигурации (`security.enable_experimental_migration_api`).
 
 Репликация: `replication publications`, `status`, `hello --node-id ID`, `pull DB REPO FROM`; `profile-create NAME --file profile.json` (`{"streams": [{"db": "billing", "repo": "main", "direction": …, "mode": …}]}`), `publication-create NAME --scope DB[/REPO[/TABLE]]`, `subscription-create NAME UPSTREAM PUBLICATION PROFILE [--paused]`, `subscription-pause`/`resume`/`set-profile`, и соответствующие `drop`.
 

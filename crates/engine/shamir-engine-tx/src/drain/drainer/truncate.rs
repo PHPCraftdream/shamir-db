@@ -170,7 +170,7 @@ impl Drainer {
             if retention_action == crate::tx::clean_horizon::retention::RetentionAction::Held {
                 log::warn!(
                     "drain_step: WAL of repository '{}' stays above wal_retention_max_bytes \
-                     while a replica's first load holds the journal (replication-seed-holds)",
+                     while a replica's first load holds the journal (list_journal_holds)",
                     repo.name()
                 );
             }

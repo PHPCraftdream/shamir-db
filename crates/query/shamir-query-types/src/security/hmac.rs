@@ -322,6 +322,10 @@ pub fn hmac_policy(op: &BatchOp) -> HmacPolicy {
         // stored data.
         | ListShapeStats(_)
         | ResetShapeStats(_)
+        // Journal holds: like the other operator cancellations, superuser
+        // only and no stored data is touched.
+        | ListJournalHolds(_)
+        | CancelJournalHold(_)
         | CancelRequest(_)
         // R4b-3: both operator cancellation ops act on transient server state,
         // not destructive; they are permission-checked at the handler.

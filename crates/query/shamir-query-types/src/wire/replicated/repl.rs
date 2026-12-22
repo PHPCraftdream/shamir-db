@@ -38,6 +38,27 @@ pub fn seed_hold_of(capabilities: Option<&[String]>) -> Option<&str> {
         .filter(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// Prefix of the capability by which a follower tells itself apart from the
+/// replicas sharing its account: `follower:<id>@<node_id>`, where `<id>` is
+/// stable for the repository it replicates into. It keys the follower's
+/// journal hold on the leader, together with the authenticated account.
+pub const REPL_CAP_FOLLOWER_PREFIX: &str = "follower:";
+
+/// `(id, node_id)` named by a [`REPL_CAP_FOLLOWER_PREFIX`] capability: the id
+/// is 1 to 64 hex characters; a node id over 128 bytes or with control
+/// characters reads as empty.
+pub fn follower_of(capabilities: Option<&[String]>) -> Option<(&str, &str)> {
+    let named = capabilities?
+        .iter()
+        .find_map(|capability| capability.strip_prefix(REPL_CAP_FOLLOWER_PREFIX))?;
+    let (id, node_id) = named.split_once('@')?;
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let printable = node_id.len() <= 128 && !node_id.chars().any(char::is_control);
+    Some((id, if printable { node_id } else { "" }))
+}
+
 /// Privileged replication request (leader-facing). Carried as the single
 /// `DbRequest::Repl` variant so the replication protocol versions
 /// independently of the client query protocol (REPLICATION §5, PR5).

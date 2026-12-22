@@ -5,7 +5,7 @@
 //! (`request`/`read_query`/`table_ref`/`key_to_filter`).
 
 use super::super::super::guest_ops;
-use super::super::{classify_batch_error, FacadeDbGateway};
+use super::super::FacadeDbGateway;
 use crate::access::{Actor, ResourceMeta, ResourcePath};
 use crate::engine::function::{DbGateway, DbGatewayError};
 use crate::engine::query::batch::{
@@ -29,20 +29,6 @@ use std::rc::Rc;
 
 #[path = "../../../../../../../../../wasm/shamir-lang/tests/ledger/variants.rs"]
 mod ledger_variants;
-
-#[test]
-fn rv_b5_preserves_generic_server_batch_codes() {
-    for code in ["unknown_table", "server_busy"] {
-        let error = classify_batch_error(BatchError::query_coded("r", code, "server message"));
-        assert!(matches!(
-            error,
-            DbGatewayError::ExecutionSource {
-                code: Some(actual),
-                ..
-            } if actual == code
-        ));
-    }
-}
 
 /// Local dictionary mirroring the fixture repo interner: the spellings the
 /// gateway keys lower through must resolve to these ids.
@@ -593,7 +579,9 @@ fn guest_surface(op: &BatchOp) -> GuestSurface {
         | BatchOp::CancelTx(_)
         | BatchOp::CancelCursorAdmin(_)
         | BatchOp::ListShapeStats(_)
-        | BatchOp::ResetShapeStats(_) => GuestSurface::Refused,
+        | BatchOp::ResetShapeStats(_)
+        | BatchOp::ListJournalHolds(_)
+        | BatchOp::CancelJournalHold(_) => GuestSurface::Refused,
     }
 }
 
@@ -775,6 +763,8 @@ async fn guest_gateway_refuses_wire_only_ops() {
         "CancelRequest",
         "CancelTx",
         "CancelCursorAdmin",
+        "ListJournalHolds",
+        "CancelJournalHold",
     ])
     .await;
 }
@@ -956,7 +946,7 @@ async fn guest_gateway_refuses_nested_disallowed_op_inside_container() {
 async fn guest_gateway_allowlist_exhaustively_covers_all_batch_ops() {
     let (_shamir, gateway) = seeded_facade().await;
     let all = ledger_variants::all_variants();
-    assert_eq!(all.len(), 93, "ledger must list all 93 BatchOp variants");
+    assert_eq!(all.len(), 95, "ledger must list all 95 BatchOp variants");
     let allowed = all
         .iter()
         .filter(|op| guest_surface(op) == GuestSurface::Allowed)

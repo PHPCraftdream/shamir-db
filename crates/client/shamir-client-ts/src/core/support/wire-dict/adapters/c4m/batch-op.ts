@@ -143,6 +143,8 @@ export const BATCH_OP_VARIANTS: readonly (readonly [string, string | undefined])
   ['cancel_cursor_admin', 'CursorId'],
   ['list_shape_stats', 'ListShapeStatsReq'],
   ['reset_shape_stats', 'ResetShapeStatsReq'],
+  ['list_journal_holds', 'ListJournalHoldsOp'],
+  ['cancel_journal_hold', 'CancelJournalHoldOp'],
 ];
 
 function decodeError(message: string): WireStrictError {

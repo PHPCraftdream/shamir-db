@@ -134,9 +134,12 @@ is OS filesystem authority; protect seed artifacts as sensitive data.
 An interrupted install continues in the same data directory with the same
 artifact, verifying the rows already loaded; a newly exported artifact starts
 clean. `replication-seed-export --hold-hours N` (default 72, `0` = none) makes
-the source keep the catch-up journal for that replica: retention certifies no
-gap above the exported version until the replica reaches the head or the hold
-expires. A seeded follower names its hold on each pull with the capability
+the source keep the catch-up journal: retention certifies no gap above the
+exported version until the hold expires. Each follower then has its own hold,
+taken with its first pull (also without a seed, from version 0), released when
+it reaches the head, extended only while it advances and bounded in bytes. A
+follower names itself on each pull with the capability
+`follower:<id>@<node_id>`, and a seeded one its artifact with
 `seed_hold:<manifest digest>`. Details, listing and cancelling:
 [`09-seed-recovery.md`](./09-seed-recovery.md) §3.2.
 

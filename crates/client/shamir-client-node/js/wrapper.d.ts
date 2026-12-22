@@ -537,6 +537,17 @@ export declare class ShamirClient {
   cancelCursorAdmin(db: string, cursorId: U64): Promise<CancelOutcome>;
   listShapeStats(db: string, request: { repo: string; limit?: number }): Promise<Record<string, unknown>>;
   resetShapeStats(db: string, request: { repo: string }): Promise<void>;
+  /** The journal holds of a repository (superuser). */
+  listJournalHolds(db: string, request: { repo: string }): Promise<Array<{
+    id: string;
+    /** `null`, as the two below, for an export's hold. */
+    account: string | null;
+    follower_id: string | null;
+    node_id: string | null;
+    floor: number | bigint;
+    expires_in_secs: number | bigint;
+  }>>;
+  cancelJournalHold(db: string, request: { repo: string; id: string }): Promise<void>;
 
   // ── signing, login keys and hints ──
   /**

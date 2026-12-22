@@ -145,6 +145,8 @@ export async function checkParity(client: ShamirClient): Promise<void> {
   await client.cancelCursorAdmin('db', 1);
   await client.listShapeStats('db', { repo: 'main' });
   await client.resetShapeStats('db', { repo: 'main' });
+  const holds: string[] = (await client.listJournalHolds('db', { repo: 'main' })).map((hold) => hold.id);
+  await client.cancelJournalHold('db', { repo: 'main', id: holds[0] ?? 'id' });
 
   const tag: string = client.hmacTagHex(Buffer.alloc(0));
   const challenge = await client.beginAuthKeyEnrollment(Buffer.alloc(32), 'label');

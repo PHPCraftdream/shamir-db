@@ -285,11 +285,13 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       // `batch-request-minimal`, the three `DVal` rows and the nine
       // `WireFault` rows).
       'batch-op-cancel-cursor-admin',
+      'batch-op-cancel-journal-hold',
       'batch-op-cancel-request',
       'batch-op-cancel-tx',
       'batch-op-create-db',
       'batch-op-drop-db',
       'batch-op-get-buffer-config',
+      'batch-op-list-journal-holds',
       'batch-request-minimal',
       'batch-response-minimal',
       'bytebuf-bin8-len2',

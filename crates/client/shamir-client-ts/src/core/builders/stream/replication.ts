@@ -26,6 +26,8 @@ import type {
   ListPublicationsOp,
   ListSubscriptionsOp,
   ReplicationStatusOp,
+  ListJournalHoldsOp,
+  CancelJournalHoldOp,
   ReplHelloRequest,
   ReplPullRequest,
 } from '../../types/stream/replication.js';
@@ -175,6 +177,16 @@ export function replicationStatus(): ReplicationStatusOp {
   return { replication_status: true };
 }
 
+// ── Journal holds (superuser) ───────────────────────────────────────
+
+export function listJournalHolds(repo: string): ListJournalHoldsOp {
+  return { list_journal_holds: repo };
+}
+
+export function cancelJournalHold(repo: string, id: string): CancelJournalHoldOp {
+  return { cancel_journal_hold: id, repo };
+}
+
 // ── Pull requests (`client.repl`, replicator or superuser) ──────────
 
 /** Replication protocol version this client speaks. */
@@ -227,6 +239,8 @@ export const replication = {
   listPublications,
   listSubscriptions,
   replicationStatus,
+  listJournalHolds,
+  cancelJournalHold,
   replHello,
   replPull,
 };

@@ -107,9 +107,9 @@ describe('round C4m: the BatchRequest / QueryEntry / BatchOp components', () => 
     const read = readSlice([0x81, 0x00, ...READ_QUERY_PLAIN], 'BatchOp') as Record<string, unknown>;
     expect(read['variant']).toBe('from');
     expect(writeSlice('BatchOp', read)).toBe(hexOf(bytes([0x81, 0x00, ...READ_QUERY_PLAIN])));
-    // Unknown variant id 93 (0x5d): invalid-identifier.
+    // Unknown variant id 95 (0x5f): invalid-identifier.
     try {
-      readSlice([0x81, 0x5d, 0xc0], 'BatchOp');
+      readSlice([0x81, 0x5f, 0xc0], 'BatchOp');
       expect.unreachable();
     } catch (error) {
       expect((error as WireStrictError).kind).toBe('invalid-identifier');

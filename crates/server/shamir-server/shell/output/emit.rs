@@ -220,6 +220,7 @@ fn write_human_result(stderr: &mut dyn Write, command: &str, data: &Json) {
             | "data apply"
             | "data watch"
             | "shapes list"
+            | "holds list"
             | "validator list"
             | "replication publications"
     );

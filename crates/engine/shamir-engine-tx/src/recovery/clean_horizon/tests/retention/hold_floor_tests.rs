@@ -1,7 +1,7 @@
 //! Retention against a replica's first load (task #2199), on a real
 //! disk-backed repository through the real `enforce_retention` path: without a
 //! hold the gap passes a version that was seed-exportable moments earlier; with
-//! one it stops there.
+//! one it stops there, until the hold keeps more than its byte limit.
 
 #[cfg(feature = "fjall")]
 use shamir_query_types::{ReplicationServe, RetentionOverflow, WalCommitTier};
@@ -40,14 +40,14 @@ async fn seed(repo: &RepoInstance, count: usize) {
 /// 80 settled versions (the exportable state), as the disk retention fixtures
 /// build them: replay the retained WAL into history and publish the watermark.
 #[cfg(feature = "fjall")]
-async fn exportable_repo(name: &str, path: &std::path::Path) -> RepoInstance {
+async fn exportable_repo(name: &str, path: &std::path::Path, cap: u64) -> RepoInstance {
     let repo = RepoInstance::from_factory_with_test_segment_bytes(
         name.into(),
         BoxRepoFactory::fjall_raw(path.to_path_buf()),
         vec![TableConfig::new("t")],
         DurabilityPolicy::new(
             WalCommitTier::Buffered,
-            512,
+            cap,
             RetentionOverflow::DeclareGap,
             ReplicationServe::Durable,
         ),
@@ -75,7 +75,7 @@ async fn exportable_repo(name: &str, path: &std::path::Path) -> RepoInstance {
 #[tokio::test]
 async fn retention_certifies_a_gap_through_a_previously_settled_seed_bookmark() {
     let temp = tempfile::TempDir::new().unwrap();
-    let repo = exportable_repo("seed_bookmark", &temp.path().join("seed_bookmark")).await;
+    let repo = exportable_repo("seed_bookmark", &temp.path().join("seed_bookmark"), 512).await;
 
     seed(&repo, 40).await;
     enforce_retention(&repo.core, u64::MAX).await.unwrap();
@@ -92,7 +92,8 @@ async fn retention_certifies_a_gap_through_a_previously_settled_seed_bookmark() 
 #[tokio::test]
 async fn a_live_seed_hold_keeps_the_gap_at_the_bookmark_without_refusing_writes() {
     let temp = tempfile::TempDir::new().unwrap();
-    let repo = exportable_repo("seed_held", &temp.path().join("seed_held")).await;
+    // The 40 held rows are over the cap and under its byte limit for a hold.
+    let repo = exportable_repo("seed_held", &temp.path().join("seed_held"), 12 * 1024).await;
     let info = repo.tx_info_store().await.unwrap();
     SeedHold::new("seed", 81, 3600, SeedHold::now_ms())
         .save(&info)
@@ -117,7 +118,7 @@ async fn a_live_seed_hold_keeps_the_gap_at_the_bookmark_without_refusing_writes(
 #[tokio::test]
 async fn an_expired_seed_hold_no_longer_limits_retention() {
     let temp = tempfile::TempDir::new().unwrap();
-    let repo = exportable_repo("seed_expired", &temp.path().join("seed_expired")).await;
+    let repo = exportable_repo("seed_expired", &temp.path().join("seed_expired"), 512).await;
     let info = repo.tx_info_store().await.unwrap();
     SeedHold::new("seed", 81, 1, 0).save(&info).await.unwrap();
 
@@ -127,4 +128,25 @@ async fn an_expired_seed_hold_no_longer_limits_retention() {
     let (_, through) = repo.certified_gap_interval().await.unwrap().unwrap();
     assert!(through > 80);
     assert!(SeedHold::list(&info).await.unwrap().is_empty());
+}
+
+#[cfg(feature = "fjall")]
+#[tokio::test]
+async fn a_hold_over_its_byte_limit_no_longer_limits_retention() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let repo = exportable_repo("seed_over", &temp.path().join("seed_over"), 512).await;
+    let info = repo.tx_info_store().await.unwrap();
+    SeedHold::new("seed", 81, 3600, SeedHold::now_ms())
+        .save(&info)
+        .await
+        .unwrap();
+
+    seed(&repo, 40).await;
+    enforce_retention(&repo.core, u64::MAX).await.unwrap();
+
+    let (_, through) = repo.certified_gap_interval().await.unwrap().unwrap();
+    assert!(through > 80);
+    assert!(SeedHold::list(&info).await.unwrap().is_empty());
+    let gate = repo.core.durability_handle().wal_retention_gate();
+    assert_eq!(gate.holds_given_up_total(), 1);
 }

@@ -1239,6 +1239,19 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 0, wire: 'replication_status', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'is_false']] }),
     ]),
   }),
+  'ListJournalHoldsOp': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'list_journal_holds', type: 'string', option: false, serde: [] }),
+    ]),
+  }),
+  'CancelJournalHoldOp': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'cancel_journal_hold', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'repo', type: 'string', option: false, serde: [] }),
+    ]),
+  }),
   'ReplicatedEvent': Object.freeze({
     deny: false,
     fields: Object.freeze([

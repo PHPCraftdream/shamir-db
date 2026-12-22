@@ -65,6 +65,7 @@ pub(in crate::shell::parser) fn command_id(command: &Command) -> &'static str {
             ActivityCli::CancelCursor { .. } => "activity cancel-cursor",
         },
         Command::Shapes { action } => action.id(),
+        Command::Holds { action } => action.id(),
         Command::Ddl { action } => action.id(),
         Command::EngineMigration { action } => action.id(),
         Command::Backup { action } => match action {

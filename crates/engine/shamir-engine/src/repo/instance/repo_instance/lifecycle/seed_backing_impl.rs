@@ -3,7 +3,7 @@ use std::sync::Arc;
 use shamir_storage::error::DbResult;
 use shamir_storage::types::{Repo, Store};
 
-use crate::repo::{BoxRepo, RepoInstance, SeedHold};
+use crate::repo::{BoxRepo, HoldPull, RepoInstance, SeedFollower, SeedHold};
 
 const SEED_SCHEMA_STORE: &str = "__seed_schema__";
 
@@ -18,12 +18,44 @@ impl RepoInstance {
         self.changefeed().await?.feed.shutdown_and_wait().await
     }
 
-    /// A pull by the replica whose first load holds `seed_digest`: renew the
-    /// hold, or release it once the replica has reached the settled head.
-    pub async fn renew_seed_hold(&self, seed_digest: &str, from_version: u64) -> DbResult<()> {
+    /// Apply one replication pull to the follower's journal hold.
+    pub async fn track_journal_hold(
+        &self,
+        follower: &SeedFollower,
+        seed_digest: Option<&str>,
+        from_version: u64,
+    ) -> DbResult<()> {
         let info = self.tx_info_store().await?;
         let head = self.consistent_version().await?;
-        SeedHold::renew(&info, seed_digest, from_version, head, SeedHold::now_ms()).await
+        // A caught-up follower without a hold has nothing to change.
+        if from_version > head && SeedHold::load(&info, &follower.hold_id()).await?.is_none() {
+            return Ok(());
+        }
+        let gap = self.certified_gap_interval().await?;
+        let _holds = self.core.durability_handle().seed_hold_mutex.lock().await;
+        let pull = HoldPull {
+            follower,
+            seed_digest,
+            from_version,
+            head,
+            gap_through: gap.map(|(_, through)| through),
+            now_ms: SeedHold::now_ms(),
+        };
+        SeedHold::track(&info, &pull).await
+    }
+
+    /// The journal holds in force.
+    pub async fn journal_holds(&self) -> DbResult<Vec<SeedHold>> {
+        let info = self.tx_info_store().await?;
+        let _holds = self.core.durability_handle().seed_hold_mutex.lock().await;
+        SeedHold::sweep(&info, SeedHold::now_ms()).await
+    }
+
+    /// Cancel a journal hold; `None` if `id` names none in force.
+    pub async fn cancel_journal_hold(&self, id: &str) -> DbResult<Option<SeedHold>> {
+        let info = self.tx_info_store().await?;
+        let _holds = self.core.durability_handle().seed_hold_mutex.lock().await;
+        SeedHold::cancel(&info, id, SeedHold::now_ms()).await
     }
 
     /// Staged seed schema store of this installation image.

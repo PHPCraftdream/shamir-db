@@ -14,5 +14,5 @@ mod tests;
 
 pub(crate) use access::{enter, DataUse};
 pub use access::{enter_for_command, AccessError, OfflineAccess};
-pub use audit_record::AuditRecordError;
 pub(crate) use audit_record::OfflineAudit;
+pub use audit_record::{journal_holds, AuditRecordError};

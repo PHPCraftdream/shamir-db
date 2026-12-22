@@ -178,44 +178,94 @@ seeded and ordinary subscriptions. Missing identity fails closed even on
 first contact (`seed_missing_identity`). There is no production disable
 switch. Fresh ordinary bookmarks use the same one-WARN adoption rule.
 
-### 3.2 The journal hold: what the source keeps, and for how long
+### 3.2 Journal holds: what the source keeps, and for how long
 
 The only thing that takes catch-up history away from a replica is a recovery
 gap certified by WAL retention (`on_wal_retention_exceeded = declare_gap`,
 when the sealed WAL exceeds `wal_retention_max_bytes`); journal rows themselves
-are never purged. The export records a durable hold in the source repository:
+are never purged. A durable **journal hold** in the source repository names the
+first version still needed. While one is in force, retention certifies no gap
+at or above that version and does not refuse writes on account of it. The WAL
+is still truncated as soon as the journal checkpoint covers it, so a hold costs
+no disk in normal operation. Only while that checkpoint fails can the WAL grow
+past `wal_retention_max_bytes`; the source then logs
+`WAL of repository ... stays above wal_retention_max_bytes`.
 
-* **Taken** before the rows are copied, at version `V + 1`; a failed export
-  cancels it, and an unfinished one left by a killed export is cancelled by the
-  next export. The lifetime starts again when the artifact is complete.
-* **Effect:** retention certifies no gap at or above the held version, and
-  does not refuse writes on account of it. The WAL is still truncated as soon
-  as the journal checkpoint covers it, so a hold costs no disk in normal
-  operation. Only while that checkpoint fails can the WAL grow past
-  `wal_retention_max_bytes`, and only until the hold expires; the source then
-  logs `WAL of repository ... stays above wal_retention_max_bytes`.
-* **Renewed** by the replica's pulls once it is resumed (each renewal grants
-  the export's `--hold-hours` again) and **released** when the replica pulls
-  from above the source's settled head, i.e. it has caught up.
-* **Expires** on its own when nobody renews it: a replica that died cannot
-  hold the source forever. The export and install are offline, so nothing
-  renews the hold before Resume. An expiry is logged; if retention then
-  certifies a gap above the bookmark, Resume refuses with
-  `seed_horizon_above_bookmark`.
-* **Listed and cancelled** with the source stopped:
+**The export's hold** is named by the manifest digest.
 
-  ```sh
-  shamir-server --config <leader-config> replication-seed-holds --db app --repo main
-  # hold <DIGEST>: from version V+1, expires in N s
-  # journal holds: 1
-  shamir-server --config <leader-config> replication-seed-holds --db app --repo main \
-      --release <DIGEST>
-  ```
+* Taken before the rows are copied, at version `V + 1`; a failed export cancels
+  it, and an unfinished one left by a killed export is cancelled by the next
+  export. The lifetime starts again when the artifact is complete.
+* It stays for followers the source has not seen yet, until its expiry
+  (`--hold-hours`). No pull extends or releases it, so one follower catching up
+  takes nothing away from another follower of the same artifact.
+
+**Each follower has its own hold**, created by its first pull:
+
+* A seeded follower that is still at the artifact's position takes one from the
+  export's hold, with the export's lifetime.
+* A follower that starts from version 0 without a seed takes one with its first
+  pull, with a lifetime of 72 h. A pull that names no follower (the shell's
+  `replication pull`, an ad-hoc consumer) takes none.
+* It belongs to the account that authenticated the pulling session, together
+  with the follower id the replica names (the identity of the repository it
+  replicates into). Another account can neither release nor extend it.
+  Replicas that share one replicator account can name each other's ids; give
+  each replica its own account where that matters. A follower names itself with
+  the pull capability `follower:<id>@<node_id>` and its seed with
+  `seed_hold:<manifest digest>`.
+* It is **extended only when the follower's position advances**. A follower
+  that keeps pulling without advancing loses it after one lifetime.
+* It is **released** when the follower pulls from above the source's settled
+  head, that is, it has caught up. A hold covers a first load: a follower that
+  falls behind later takes no new one.
+* A hold that expired, was given up or was cancelled is **not taken again**
+  while the follower keeps pulling.
+
+**Byte limit.** A hold may keep at most four times
+`wal_retention_max_bytes` of sealed WAL (the segments from its version on).
+Past that the source gives the hold up, logs `journal hold <id> given up` and
+counts it in `shamir_journal_holds_given_up_total`. Retention then certifies a
+gap as usual and the follower gets the answer it gets for any gap
+(`resync_required`; `seed_horizon_above_bookmark` on Resume). Raise the limit
+by raising `wal_retention_max_bytes`.
+
+**Number of holds.** A repository keeps at most 64. At the bound an export
+fails and a new follower pulls without a hold (the source logs
+`journal hold <id> refused`); cancel one to make room.
+
+Every expiry is logged. The export and install are offline, so nothing renews
+the export's hold before Resume: if it expires and retention certifies a gap
+above the bookmark, Resume refuses with `seed_horizon_above_bookmark`.
+
+**Listing and cancelling.** On a running source a superuser lists and cancels
+holds with `list_journal_holds` / `cancel_journal_hold` (Rust and TypeScript
+`listJournalHolds` / `cancelJournalHold`, the Node client, and the shell):
+
+```sh
+# in the admin shell, on the profile's database
+holds list main
+holds cancel main <ID> --yes
+```
+
+With the source stopped:
+
+```sh
+shamir-server --config <leader-config> replication-seed-holds --db app --repo main
+# hold <DIGEST>: export, from version V+1, expires in N s
+# hold f:<account>:<follower>: follower "node-1" of "replicator", from version W, expires in N s
+# journal holds: 2
+shamir-server --config <leader-config> replication-seed-holds --db app --repo main \
+    --release <ID>
+```
+
+Both ways of cancelling write `cancel_journal_hold` to the server's audit log.
+Cancelling the export's hold does not cancel holds followers already have.
 
 A hold does not protect against a gap certified by crash recovery (history the
 source itself lost), nor against a restored or recreated source: those change
 the identity or the certified gap and require a new export. Under
-`refuse_writes` no gap is ever certified, so the hold changes nothing there.
+`refuse_writes` no gap is ever certified, so a hold changes nothing there.
 
 ## 4. Failure boundaries during install
 
@@ -277,7 +327,7 @@ Refusal codes (they appear in admin errors, terminal
 | `seed_wrong_identity` | the leader repository was RECREATED or regenerated (new lineage) — checked on EVERY subscription, seeded or not (§3.1) | the old replication relationship is dead: re-export and reseed into a new repository |
 | `seed_wrong_history_epoch` | leader history was restored/rewound (epoch advanced) — checked on EVERY subscription, seeded or not (§3.1) | same as above: reseed |
 | `seed_wrong_schema` | leader schema diverged after the export (DDL is not replicated) | re-export and reseed (§8) |
-| `seed_horizon_above_bookmark` | a certified gap lies above the follower bookmark: a crash/recovery pass on the source, or retention after the journal hold expired or was cancelled (§3.2) | repeat this runbook: export again, seed into ANOTHER new repository |
+| `seed_horizon_above_bookmark` | a certified gap lies above the follower bookmark: a crash/recovery pass on the source, or retention after the journal hold expired, was given up or was cancelled (§3.2) | repeat this runbook: export again, seed into ANOTHER new repository |
 | `seed_source_regression` | leader settled version regressed below the seed position | leader inconsistency — investigate before trusting it |
 | `seed_bookmark_overflow` | bookmark+1 would overflow u64 | practically unreachable; file a bug |
 | `seed_competing_owner` | another subscription already owns a pull stream for this repository | keep exactly one pull subscription per repository |
