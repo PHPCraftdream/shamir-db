@@ -452,9 +452,13 @@ codes the server gives only before the first operation keep their meaning:
 `unsupported_query_version`, `dictionary_mismatch`, `read_only_replica`,
 `online_backup_follower_read_only`, `visibility_wait_invalid`,
 `unknown_repo_scope` that names its operation and, in a batch without a schema
-migration, `permission_denied`, `hmac_required`, `hmac_mismatch` and
-`schema_migration_in_progress`. A transactional batch is all or nothing unless
-it holds administrative writes, which commit outside the transaction.
+migration, `permission_denied`, `hmac_required` and `hmac_mismatch`;
+`schema_migration_in_progress` only if the batch also has no administrative
+write, which the server can refuse with it in its turn. A transactional batch is
+all or nothing unless it holds administrative writes, which commit outside the
+transaction. The same holds for `txExecute`: its data operations only stage, but
+its administrative writes commit at once, so a refusal of such a batch of
+several operations is unknown.
 `result_too_large`, `cancelled`, `wal_durability` and
 `schema_migration_in_doubt` leave any write unknown.
 

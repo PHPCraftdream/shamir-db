@@ -105,11 +105,12 @@ const BEFORE_ANY_OP: [WireFaultCode; 5] = [
 ];
 
 /// The same, unless the batch holds a schema migration, which gives them itself.
-const BEFORE_ANY_OP_WITHOUT_MIGRATION: [WireFaultCode; 4] = [
+/// `schema_migration_in_progress` is also given in turn to an administrative
+/// write, so it needs a batch without one.
+const BEFORE_ANY_OP_WITHOUT_MIGRATION: [WireFaultCode; 3] = [
     WireFaultCode::PermissionDenied,
     WireFaultCode::HmacRequired,
     WireFaultCode::HmacMismatch,
-    WireFaultCode::SchemaMigrationInProgress,
 ];
 
 /// Refusal codes also given after the operations ran.
@@ -129,18 +130,29 @@ pub(crate) struct Refusal {
     writes: bool,
     all_or_nothing: bool,
     migrates: bool,
+    administers: bool,
 }
 
 impl Refusal {
     pub(crate) fn of(request: &DbRequest) -> Self {
-        // A transaction's batch only stages: its commit is a request of its own.
-        let DbRequest::Execute { batch, .. } = request else {
-            return Self::default();
+        // The data operations of a transaction only stage, its commit is a
+        // request of its own; administrative writes commit at once.
+        let (batch, in_tx) = match request {
+            DbRequest::Execute { batch, .. } => (batch, false),
+            DbRequest::TxExecute { batch, .. } if writes_outside_transaction(batch) => {
+                (batch, true)
+            }
+            _ => return Self::default(),
         };
         Self {
             writes: !repeatable_batch(batch),
-            all_or_nothing: all_or_nothing(batch),
+            all_or_nothing: if in_tx {
+                single_operation(batch, true)
+            } else {
+                all_or_nothing(batch)
+            },
             migrates: holds_migration(batch),
+            administers: writes_outside_transaction(batch),
         }
     }
 
@@ -158,7 +170,10 @@ impl Refusal {
         !(self.all_or_nothing
             || BEFORE_ANY_OP.contains(&code)
             || (code == WireFaultCode::UnknownRepoScope && names_an_operation)
-            || (!self.migrates && BEFORE_ANY_OP_WITHOUT_MIGRATION.contains(&code)))
+            || (!self.migrates && BEFORE_ANY_OP_WITHOUT_MIGRATION.contains(&code))
+            || (code == WireFaultCode::SchemaMigrationInProgress
+                && !self.migrates
+                && !self.administers))
     }
 
     /// `error`, marked unknown where a write may be behind it.
@@ -192,9 +207,16 @@ fn all_or_nothing(batch: &BatchRequest) -> bool {
     if batch.transactional {
         return !writes_outside_transaction(batch);
     }
+    single_operation(batch, false)
+}
+
+/// Whether `batch` is one operation that applies as a whole. Inside a
+/// transaction a sub-batch's own `transactional` flag adds nothing.
+fn single_operation(batch: &BatchRequest, in_tx: bool) -> bool {
     let mut ops = batch.queries.values();
     match (ops.next(), ops.next()) {
         (Some(entry), None) => match &entry.op {
+            BatchOp::Batch(sub) if in_tx => single_operation(&sub.batch, true),
             BatchOp::Batch(sub) => all_or_nothing(&sub.batch),
             BatchOp::ForEach(_) | BatchOp::Call(_) | BatchOp::ApplicationSchema(_) => false,
             _ => true,

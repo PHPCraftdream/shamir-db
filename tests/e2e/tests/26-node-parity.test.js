@@ -34,7 +34,7 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
         acceptNewHost: true,
         ...TIMEOUTS,
       });
-      const db = await setupDb(admin, 'parity', ['items', 'logs']);
+      const db = await setupDb(admin, 'parity', ['items', 'logs', 'doomed']);
       return { m, admin, db };
     } catch (e) {
       await m.stop();
@@ -172,7 +172,7 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
     assertEq(admin.rotationInProgress(), null);
 
     // The builders take the client as their signer.
-    await admin.execute(db, Batch.create('d').add('d', ddl.dropTable(admin, db, 'main', 'logs')).build());
+    await admin.execute(db, Batch.create('d').add('d', ddl.dropTable(admin, db, 'main', 'doomed')).build());
   });
 
   test('a serializable conflict rejects the later commit', async () => {

@@ -10,6 +10,10 @@ import { Batch } from '../../write/batch.js';
 import { Query } from '../../read/query.js';
 
 describe('subscribe', () => {
+  it('a source without a store is of the main repo', () => {
+    expect(subscribe({ table: 'items' }).subscribe[0]!.table).toBe('items');
+  });
+
   it('single source with filter callback → correct wire shape', () => {
     const op = subscribe({
       store: 'main',
