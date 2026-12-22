@@ -220,7 +220,9 @@ impl RepoInstance {
             .await
             .map_err(|error| DbError::Internal(error.to_string()))?;
         instance.repo_identity_admitted(&permit).await?;
+        Box::pin(instance.core.open_count_seal()).await?;
         instance.recover_v2_inflight_admitted(&permit).await?;
+        instance.core.write_domain().allow_count_probe();
         drop(permit);
         Ok(instance)
     }

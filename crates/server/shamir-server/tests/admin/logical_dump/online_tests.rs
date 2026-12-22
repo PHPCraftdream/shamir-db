@@ -138,6 +138,7 @@ fn make_config(temp: &TempDir, export_root: PathBuf) -> Config {
         data_dir,
         durability: Default::default(),
         transactions: Default::default(),
+        read_cache: Default::default(),
         logging: LoggingConfig {
             level: "warn".into(),
             slow_query_threshold_ms: 0,

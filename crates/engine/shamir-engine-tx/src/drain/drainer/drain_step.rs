@@ -885,6 +885,7 @@ impl Drainer {
                         }
                     }
                 }
+                orphan_repair::invalidate_counts(&orphan_tables, entry).await;
                 if !orphan_repair::settle_event(self, repo, entry, &mut orphan_failed).await? {
                     break 'finalize;
                 }

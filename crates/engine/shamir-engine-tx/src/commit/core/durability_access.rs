@@ -1,4 +1,7 @@
 use super::repo_core::RepoCore;
+use crate::meta::recovery_marker::{
+    load_count_seal, load_last_committed, save_count_seal, CountSeal,
+};
 use crate::meta::repo_identity::RepoIdentity;
 use crate::repo::changelog_store::write_domain::RepoWriteDomain;
 use crate::repo::durability_policy::DurabilityPolicy;
@@ -8,6 +11,7 @@ use crate::tx::drain::truncation_lease::TruncationLease;
 use crate::tx::drain::truncation_pin_guard::TruncationPinGuard;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{Repo as _, Store};
+use shamir_types::types::record_id::RecordId;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -521,5 +525,68 @@ impl RepoCore {
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+}
+
+impl RepoCore {
+    /// Decide whether the stored table counts may be trusted by this open.
+    /// Runs before recovery replays anything.
+    ///
+    /// Trusted only after a clean shutdown with nothing committed since:
+    /// recovery cannot replay `CounterDelta` (the stored count names no
+    /// version, so it may already include it).
+    pub async fn open_count_seal(&self) -> DbResult<()> {
+        let info = self.tx_info_store().await?;
+        let marker = load_last_committed(&info).await?.unwrap_or(0);
+        let kept = match load_count_seal(&info).await? {
+            Some(CountSeal {
+                epoch,
+                clean_at: Some(at),
+            }) if at == marker => match self.max_inflight_commit_version().await {
+                Ok(inflight) if inflight <= at => Some(epoch),
+                _ => None,
+            },
+            _ => None,
+        };
+        let epoch = kept.unwrap_or_else(|| RecordId::new().0);
+        // No fsync: a commit that survives a power loss raises the version
+        // above `clean_at`, which voids the seal by itself.
+        let open = CountSeal {
+            epoch,
+            clean_at: None,
+        };
+        if let Err(e) = save_count_seal(&info, &open).await {
+            log::warn!("repo '{}': cannot mark its counts open: {e}", self.name());
+        }
+        self.durability_handle.write_domain.set_count_epoch(epoch);
+        Ok(())
+    }
+
+    /// Store every open table's count, then certify them. Clean shutdown
+    /// only, with commits stopped.
+    pub async fn seal_counts(&self) -> DbResult<()> {
+        let domain = &self.durability_handle.write_domain;
+        let Some(epoch) = domain.count_epoch() else {
+            return Ok(());
+        };
+        let permit = domain.admit_for_close().await;
+        for name in self.list_table_names() {
+            if let Some(table) = self.catalog.initialized_table(&name) {
+                table.counter().persist_admitted(&permit).await?;
+                table.info_store_read_view().flush_drain().await?;
+            }
+        }
+        drop(permit);
+        // The counts are durable before the record that vouches for them.
+        self.repo.persist_once().await?;
+        let info = self.tx_info_store().await?;
+        let clean_at = load_last_committed(&info).await?.unwrap_or(0);
+        let seal = CountSeal {
+            epoch,
+            clean_at: Some(clean_at),
+        };
+        save_count_seal(&info, &seal).await?;
+        info.flush().await?;
+        self.repo.persist_once().await
     }
 }

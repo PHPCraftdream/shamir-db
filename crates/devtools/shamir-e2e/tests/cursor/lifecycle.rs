@@ -68,6 +68,7 @@ fn make_config(temp: &TempDir, cursors: CursorLimitsConfig) -> Config {
         },
         durability: Default::default(),
         transactions: Default::default(),
+        read_cache: Default::default(),
         kdf_defaults: fast_kdf(),
         argon2_concurrent_max: 4,
         listeners: vec![ListenerConfig {

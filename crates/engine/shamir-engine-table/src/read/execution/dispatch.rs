@@ -446,7 +446,7 @@ impl TableManager {
             }
 
             if let SelectItem::CountAll { alias } = &query.select.items[0] {
-                let count: u64 = self.counter().get().await?;
+                let count = self.count().await?;
                 let row = aggregate_slot_row_qv(*alias, &QueryValue::Int(count as i64), ctx)?;
                 return Ok(QueryResult::with_stats(
                     vec![row],

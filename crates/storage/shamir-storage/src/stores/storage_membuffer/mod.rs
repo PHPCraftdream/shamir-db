@@ -71,11 +71,14 @@
 //! (DDL-driven only), so the rebuild cost is amortised. The rebuilt cache
 //! uses the same tagged value type.
 
+mod budget;
 mod core;
+mod detach;
 mod read_cache;
 mod revision;
 mod store_impl;
 
+pub use budget::{ReadCacheBudget, DEFAULT_READ_CACHE_MAX_BYTES};
 pub use core::{MemBufferConfig, MemBufferStore};
 pub use read_cache::ReadCacheStore;
 

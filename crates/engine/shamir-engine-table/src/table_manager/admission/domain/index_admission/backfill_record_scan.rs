@@ -150,10 +150,8 @@ impl TableManager {
         // await must not run before `async_stream!`), exactly like
         // `committed_stream_tx`'s estimate/fallback selection.
         Box::pin(async_stream::stream! {
-            let estimate = self
-                .count()
-                .await
-                .map_or(0u64, |n| u64::try_from(n).unwrap_or(u64::MAX));
+            // The raw counter: this runs under the write barrier.
+            let estimate = self.counter.get().await.unwrap_or(0);
             let pin = pinned_version.unwrap_or_else(|| mvcc.current_committed_version());
             #[cfg(test)]
             let force_parallel =

@@ -16,8 +16,9 @@ use super::admission::err_code;
 ///   (an unchanged rule's proof doesn't expire just because the table is
 ///   now non-empty — it was proven at its original bind time).
 /// - Otherwise (genuinely new path, or type-changed), compute a fresh
-///   `table.count().await? == 0` check.  This is O(1) (stored counter),
-///   and captures the table state at the exact moment the rule is bound.
+///   `table.is_proven_empty()` check, read from the records themselves: the
+///   counter is not proof.  It captures the table state at the exact moment
+///   the rule is bound.
 ///
 /// **Client-supplied `keyset_safe` is always ignored** — the server
 /// overwrites it unconditionally here.
@@ -39,11 +40,10 @@ pub(super) async fn stamp_keyset_safe(
             ));
         }
     };
-    let count = table_handle
-        .count()
+    let table_empty = table_handle
+        .is_proven_empty()
         .await
         .map_err(|e| err_code("internal_error", e.to_string()))?;
-    let table_empty = count == 0;
 
     for rule in new_rules.iter_mut() {
         let preserved = prev_rules

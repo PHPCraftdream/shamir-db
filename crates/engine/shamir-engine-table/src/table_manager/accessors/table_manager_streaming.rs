@@ -391,10 +391,8 @@ impl TableManager {
                     // ranges NATIVELY (a default-range backend such as
                     // `CachedStore` would make every chunk re-read all
                     // earlier keys — ordering alone is not a perf proof).
-                    let estimate = self
-                        .count()
-                        .await
-                        .map_or(0u64, |n| u64::try_from(n).unwrap_or(u64::MAX));
+                    // The raw counter: an estimate must not count the table.
+                    let estimate = self.counter.get().await.unwrap_or(0);
                     let small =
                         estimate < shamir_tunables::store_defaults::SMALL_TABLE_SCAN_ROW_ESTIMATE;
                     let overlay_empty = mvcc.overlay_len() == 0;

@@ -82,6 +82,7 @@ pub fn config(dir: &Path) -> Config {
         logging: LoggingConfig::default(),
         durability: Default::default(),
         transactions: Default::default(),
+        read_cache: Default::default(),
         kdf_defaults: KdfConfig {
             memory_kb: 19_456,
             time: 2,

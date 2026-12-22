@@ -1,7 +1,8 @@
 //! A read cache over a `Store` that never delays a write.
 
-use super::{MemBufferConfig, MemBufferStore};
-use crate::error::{DbError, DbResult};
+use super::detach::FinishIfDropped;
+use super::{MemBufferConfig, MemBufferStore, ReadCacheBudget};
+use crate::error::DbResult;
 use crate::types::{KvOp, RecordKey, RecordStream, Store};
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -16,9 +17,19 @@ pub struct ReadCacheStore {
 }
 
 impl ReadCacheStore {
+    /// A view under the process-wide [`ReadCacheBudget`]; `config` bounds it
+    /// alone.
     pub fn new(backing: Arc<dyn Store>, config: MemBufferConfig) -> Self {
+        Self::with_budget(backing, config, ReadCacheBudget::process())
+    }
+
+    pub fn with_budget(
+        backing: Arc<dyn Store>,
+        config: MemBufferConfig,
+        budget: &Arc<ReadCacheBudget>,
+    ) -> Self {
         Self {
-            cache: Arc::new(MemBufferStore::without_flusher(backing, config)),
+            cache: Arc::new(MemBufferStore::without_flusher(backing, config, budget)),
         }
     }
 
@@ -32,8 +43,8 @@ impl ReadCacheStore {
         self.cache.inner()
     }
 
-    /// Run `write` with the epochs of `keys` held. Detached: a dropped caller
-    /// must not end them before the write lands.
+    /// Run `write` with the epochs of `keys` held. A dropped caller must not
+    /// end them before the write lands: the write then finishes on its own.
     async fn write<T, F, Fut>(&self, keys: Vec<RecordKey>, write: F) -> DbResult<T>
     where
         T: Send + 'static,
@@ -41,7 +52,7 @@ impl ReadCacheStore {
         Fut: Future<Output = DbResult<T>> + Send + 'static,
     {
         let cache = Arc::clone(&self.cache);
-        tokio::spawn(async move {
+        FinishIfDropped::new(async move {
             let _epochs: Vec<_> = keys
                 .iter()
                 .map(|key| cache.state.revisions.begin(key))
@@ -49,7 +60,6 @@ impl ReadCacheStore {
             write(Arc::clone(cache.inner())).await
         })
         .await
-        .map_err(|error| DbError::Storage(format!("write task failed: {error}")))?
     }
 }
 

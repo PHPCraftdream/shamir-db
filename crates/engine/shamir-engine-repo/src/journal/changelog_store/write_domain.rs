@@ -10,8 +10,8 @@
 //! unique-write-lock barrier sequence, and the terminal `bindings_lock` /
 //! counter `persist_lock`. The leader commit path acquires NOTHING here.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::meta::repo_identity::RepoIdentity;
 use rand::TryRngCore;
@@ -48,6 +48,12 @@ pub struct RepoWriteDomain {
     /// proceed. 0 = no reservation.
     reserved_token: AtomicU64,
     dictionary_incarnation: arc_swap::ArcSwapOption<DictionaryIncarnation>,
+    /// Stamp a stored table count must carry to be trusted. Unset: a domain
+    /// outside a repository open, which trusts whatever is stored.
+    count_epoch: OnceLock<[u8; 16]>,
+    /// Set once recovery replayed everything: an empty table may then be
+    /// taken to count zero.
+    count_probe: AtomicBool,
     /// Signalled when this instance stops being the one under its name.
     replaced: tokio::sync::watch::Sender<()>,
     #[cfg(any(test, feature = "test-util"))]
@@ -131,9 +137,40 @@ impl RepoWriteDomain {
             mutex: Arc::new(tokio::sync::Mutex::new(())),
             reserved_token: AtomicU64::new(0),
             dictionary_incarnation: arc_swap::ArcSwapOption::empty(),
+            count_epoch: OnceLock::new(),
+            count_probe: AtomicBool::new(false),
             replaced: tokio::sync::watch::Sender::new(()),
             #[cfg(any(test, feature = "test-util"))]
             contended_admission: arc_swap::ArcSwapOption::empty(),
+        })
+    }
+
+    /// Set the stamp of this open; the first one stays.
+    pub fn set_count_epoch(&self, epoch: [u8; 16]) {
+        let _ = self.count_epoch.set(epoch);
+    }
+
+    pub fn count_epoch(&self) -> Option<[u8; 16]> {
+        self.count_epoch.get().copied()
+    }
+
+    pub fn allow_count_probe(&self) {
+        self.count_probe.store(true, Ordering::Release);
+    }
+
+    pub fn count_probe_allowed(&self) -> bool {
+        self.count_probe.load(Ordering::Acquire)
+    }
+
+    /// Admission only if nobody holds or has reserved the domain.
+    pub fn try_admit(self: &Arc<Self>) -> Option<RepoWritePermit> {
+        let guard = self.mutex.clone().try_lock_owned().ok()?;
+        if self.reserved_token.load(Ordering::Acquire) != 0 {
+            return None;
+        }
+        Some(RepoWritePermit {
+            domain_token: self.repo_token,
+            _guard: guard,
         })
     }
 

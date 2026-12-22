@@ -39,6 +39,7 @@ fn config_with_short_timeout(temp: &TempDir, timeout_ms: u64) -> Config {
     Config {
         durability: Default::default(),
         transactions: Default::default(),
+        read_cache: Default::default(),
         data_dir: data_dir.clone(),
         logging: LoggingConfig {
             level: "warn".into(),

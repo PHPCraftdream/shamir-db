@@ -8,6 +8,8 @@ const ALL: &[MetaKey] = &[
     MetaKey::Migrations,
     MetaKey::Internals,
     MetaKey::Count,
+    MetaKey::CountEpoch,
+    MetaKey::CountSeal,
     MetaKey::BufferConfig,
     MetaKey::Retention,
     MetaKey::SortedIndexes,

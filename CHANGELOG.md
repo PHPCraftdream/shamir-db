@@ -16,6 +16,24 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Exact counts, one bound for the read caches
+- Fixed: `count(*)` without a filter answered an old number, often 0, after a
+  restart: the record counter was never saved. A schema rule bound then took an
+  occupied table for an empty one and let keyset paging skip rows. The counter
+  is now saved at a clean shutdown; after a killed process, a restored online
+  backup or a directory of an earlier release the table is counted once. The
+  emptiness proof reads the records.
+- Fixed: a table moved by a storage migration counted 0.
+- `doctor` reports a counter that is not trusted (`counter_exact: false`)
+  instead of treating it as wrong, and closes the database cleanly.
+- All read caches of a server share one ceiling, `read_cache.max_bytes`
+  (default 512 MiB, `0` off; embedders:
+  `shamir_db::storage::storage_membuffer::ReadCacheBudget`). Idle caches give
+  way to busy ones. Metrics `shamir_read_cache_bytes` and
+  `shamir_read_cache_max_bytes`.
+- A write through a read cache no longer spawns a task.
+- Two refusals about atomic batches named a raw repository; a `fjall` one works.
+
 ### Logical dump and writes during shutdown
 - A logical dump carries a table's buffer configuration whole. A table with a
   non-default `max_bytes`, `max_entries` or flush setting no longer makes the
@@ -34,7 +52,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   Indexes already damaged this way are not repaired: drop and create them again.
 - `CREATE REPO` with `fjall`, or without an engine, now has the same read cache
   as `default.main`, so its tables take a buffer configuration. Repositories
-  made earlier open as they were made. The caches have no total bound.
+  made earlier open as they were made.
 - `default.main` and imported repositories can now be replication destinations.
 
 ### Renames survive a crash

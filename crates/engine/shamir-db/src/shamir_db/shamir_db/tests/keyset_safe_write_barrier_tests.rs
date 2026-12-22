@@ -37,6 +37,7 @@ use std::time::Duration;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_builder::{doc, write::insert};
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -275,5 +276,34 @@ async fn set_table_schema_ddl_acquires_unique_write_barrier() {
         Some(true),
         "after the barrier releases, the DDL must still stamp keyset_safe = true \
          for the empty table"
+    );
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// The emptiness proof reads the records: a counter that claims zero (a
+// restart used to leave it so) proves nothing.
+// ═══════════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn keyset_safe_false_when_the_counter_claims_an_occupied_table_is_empty() {
+    let db = setup().await;
+    let scope = field_scope(&db, "testdb", "main", &["email"]).await;
+    let mut b = Batch::new();
+    b.id(1);
+    b.scopes([scope.scope.clone()]);
+    let row = insert("users").row(doc! { "email" => "a@b.c" });
+    b.insert("ins", row.build(&*scope.resolver).unwrap());
+    db.execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .expect("insert one row");
+
+    let users = db.get_table("testdb", "main", "users").await.unwrap();
+    users.counter_for_test().set_to(0).await.unwrap();
+
+    exec_set_schema(&db).await;
+    assert_ne!(
+        catalogue_first_rule_keyset_safe(&db).await,
+        Some(true),
+        "an occupied table must not earn the empty-table proof"
     );
 }

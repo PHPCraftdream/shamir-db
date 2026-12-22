@@ -366,11 +366,11 @@ impl Repo for BoxRepo {
             #[cfg(feature = "fjall")]
             BoxRepo::Fjall(repo) => repo.begin_atomic_batch().await,
             BoxRepo::MemBuffer(_) | BoxRepo::Cached(_) => Err(DbError::AtomicBatchUnsupported(
-                "repository-wide atomic batches are unsupported; use a raw in-memory or raw fjall repository".into(),
+                "repository-wide atomic batches are unsupported; use an in_memory or fjall repository".into(),
             )),
             #[cfg(feature = "fjall")]
             BoxRepo::Hybrid(_) => Err(DbError::AtomicBatchUnsupported(
-                "repository-wide atomic batches are unsupported for hybrid repositories; use a raw in-memory or raw fjall repository".into(),
+                "repository-wide atomic batches are unsupported for hybrid repositories; use an in_memory or fjall repository".into(),
             )),
         }
     }
@@ -397,7 +397,7 @@ impl BoxRepo {
             Ok(())
         } else {
             Err(DbError::AtomicBatchUnsupported(format!(
-                "repository {destination} does not support repository-wide atomic batches; use a raw in-memory or raw fjall repository"
+                "repository {destination} does not support repository-wide atomic batches; use an in_memory or fjall repository"
             )))
         }
     }
@@ -523,7 +523,7 @@ impl BoxRepoFactory {
     /// The default read cache of every disk repository, per store.
     ///
     /// Conservative — small enough that one table is never a surprise;
-    /// there is no bound across tables. The `flush_*` members pace nothing:
+    /// `ReadCacheBudget` bounds them all together. The `flush_*` members pace nothing:
     /// no write is delayed.
     #[cfg(feature = "fjall")]
     fn default_membuffer_config() -> MemBufferConfig {
