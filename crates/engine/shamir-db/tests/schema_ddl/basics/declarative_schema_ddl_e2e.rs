@@ -140,7 +140,7 @@ async fn ddl_set_table_schema_persists_and_validates() {
         "ss",
         "users",
         vec![
-            ddl::field(["email"]).string().max(255).required(),
+            ddl::field(["email"]).string().max_len(255).required(),
             ddl::field(["age"]).int().min(0).max(150),
         ],
         None,
@@ -588,6 +588,33 @@ fn legacy_rule_projection() -> QueryValue {
     QueryValue::List(vec![email, created_by])
 }
 
+/// Give the second stored rule of `users` the `$param` default an earlier
+/// server accepted.
+async fn store_parameter_default(db: &ShamirDb) {
+    let mut row = db
+        .system_store()
+        .load_table_record("testdb", "main", "users")
+        .await
+        .expect("load the table row")
+        .expect("the table row");
+    let QueryValue::Map(fields) = &mut row else {
+        panic!("a table row is a map");
+    };
+    let Some(QueryValue::List(rules)) = fields.get_mut("schema") else {
+        panic!("a stored schema");
+    };
+    let QueryValue::Map(created_by) = &mut rules[1] else {
+        panic!("a stored rule is a map");
+    };
+    let mut parameter = shamir_types::types::common::new_map();
+    parameter.insert("$param".to_string(), QueryValue::Int(0));
+    created_by.insert("default".to_string(), QueryValue::Map(parameter));
+    db.system_store()
+        .save_table_meta(&row)
+        .await
+        .expect("store the table row");
+}
+
 #[tokio::test]
 async fn ddl_legacy_rule_projection_survives_reopen() {
     let dir = tempfile::tempdir().unwrap();
@@ -595,7 +622,7 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
 
     // Session 1: install the rules whose projection is frozen above — an
     // email rule with flat numeric constraints and a false-flag shape, plus
-    // a typed expression default on `created_by`.
+    // the `$param` default on `created_by` that an earlier server stored.
     {
         let db = ShamirDb::init(SystemStoreConfig::Fjall(sys_path.clone()))
             .await
@@ -609,6 +636,25 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
             .await
             .unwrap();
 
+        // A parameter lives in one request: refused as a default.
+        let scope = field_scope(&db, "testdb", "main", &["email", "created_by"]).await;
+        let parameter = ddl::field(["created_by"])
+            .string()
+            .default(FilterValue::Param {
+                slot: BindingSlot(0),
+            })
+            .build(scope.resolver.as_ref())
+            .expect("build field rule");
+        let mut b = Batch::new();
+        b.id(3);
+        b.scopes([scope.scope.clone()]);
+        b.set_table_schema("ss", ddl::set_table_schema("users").rules(vec![parameter]));
+        let error = db
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .expect_err("a parameter default");
+        assert_eq!(error.code(), Some("bad_schema"), "{error}");
+
         let result = exec_set_schema(
             &db,
             "testdb",
@@ -616,11 +662,7 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
             "users",
             vec![
                 ddl::field(["email"]).string().max_len(255).required(),
-                ddl::field(["created_by"])
-                    .string()
-                    .default(FilterValue::Param {
-                        slot: BindingSlot(0),
-                    }),
+                ddl::field(["created_by"]).string(),
             ],
             None,
             &["email", "created_by"],
@@ -628,6 +670,7 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
         .await;
         assert_eq!(r_bool(&result), Some(true));
         assert_eq!(Some(r_int(&result)), Some(1));
+        store_parameter_default(&db).await;
     }
 
     // Session 2: reopen and read through the schema getter. The getter's

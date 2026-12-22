@@ -274,6 +274,24 @@ test('integers and binary are sent exactly, as they were at the call', async () 
   }
 });
 
+test('an object that is no plain value is refused, never sent as a map', async () => {
+  const { Batch, write } = await builders();
+  class Hidden { #cents = 5; }
+  const odd = [new Date(0), new Map([['a', 1]]), new Set([1]), new Float32Array(1), new Hidden(),
+    { toJSON: () => 'x' }];
+  for (const value of odd) {
+    // At most the dictionary is asked for: a write would not be in the script.
+    const client = start('dump_named');
+    const batch = Batch.create('w')
+      .add('w', write.upsert('items', { id: 'a' }, { id: value }))
+      .build();
+    await assert.rejects(() => client.execute('shop', batch),
+      error => error instanceof wrapper.ShamirDbError && error.code === 'validation' &&
+        /plain objects only/.test(error.message));
+    assert.ok(sent.length <= 1);
+  }
+});
+
 test('integers the wire cannot carry are refused before anything is sent', async () => {
   const { Batch, write } = await builders();
   for (const bad of [Number.MAX_SAFE_INTEGER + 1, Number.MIN_SAFE_INTEGER - 1, MIN_I64 - 1n, MAX_U64 + 1n]) {

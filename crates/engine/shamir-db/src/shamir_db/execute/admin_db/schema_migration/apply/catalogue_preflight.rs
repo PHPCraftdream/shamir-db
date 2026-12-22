@@ -160,6 +160,9 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
                     }
                 }
                 ShamirAdminExecutor::check_rule_shapes(&op.schema)?;
+                executor
+                    .check_rule_constraints(repo.name, &op.schema)
+                    .await?;
                 rewrite_rules(repo, table, None, true);
             }
             SchemaMigrationOp::AddSchemaRule(op) => {
@@ -169,6 +172,9 @@ pub(in crate::shamir_db::execute) async fn preflight_catalogue(
                 }
                 require_record(executor, repo, table)?;
                 ShamirAdminExecutor::check_rule_shapes(std::slice::from_ref(&op.rule))?;
+                executor
+                    .check_rule_constraints(repo.name, std::slice::from_ref(&op.rule))
+                    .await?;
                 rewrite_rules(repo, table, Some(&op.rule.path), true);
             }
             SchemaMigrationOp::RemoveSchemaRule(op) => {

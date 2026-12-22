@@ -49,6 +49,7 @@ import {
   checkTerminal,
   isPlainRecord,
   lowerField,
+  requirePlainObject,
   structTable,
 } from './lower-schema.js';
 
@@ -684,6 +685,13 @@ function rowOperandExt(record: Record<string, unknown>, lower: LowerFn, ctx: Bri
   return new OperandExt(frameWriter.finish());
 }
 
+/** The boxed float `{f64}`; a record with more members is data. */
+function isBoxedFloat(value: unknown): value is { f64: number } {
+  return typeof value === 'object' && value !== null
+    && typeof (value as { f64?: unknown }).f64 === 'number'
+    && Object.keys(value).length === 1;
+}
+
 /** Write one literal `DVal` value; data map keys are lowered to `K(F)` BINs,
  * an executable operand map becomes the ext-type-1 extension. */
 function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDictionary, lower: LowerFn, ctx: BridgeContext): void {
@@ -699,8 +707,8 @@ function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDic
     writeDValNumber(writer, value);
     return;
   }
-  if (typeof value === 'object' && value !== null && 'f64' in (value as Record<string, unknown>)) {
-    writer.writeF64((value as { f64: number }).f64);
+  if (isBoxedFloat(value)) {
+    writer.writeF64(value.f64);
     return;
   }
   if (value instanceof Uint8Array) {
@@ -716,6 +724,7 @@ function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDic
     for (const item of value) writeRowValue(writer, item, dictionary, lower, ctx);
     return;
   }
+  requirePlainObject(value, 'a value');
   const record = value as Record<string, unknown>;
   if (isRowOperandMap(record)) {
     writer.writeExt(1, rowOperandExt(record, lower, ctx).data);
@@ -755,9 +764,10 @@ function collectRowSpellings(value: unknown, out: string[]): void {
     for (const item of value) collectRowSpellings(item, out);
     return;
   }
+  if (isBoxedFloat(value)) return; // the boxed float form carries no spellings
+  requirePlainObject(value, 'a value');
   const record = value as Record<string, unknown>;
   if (isRowOperandMap(record)) return;
-  if ('f64' in record) return; // the boxed float form carries no spellings
   for (const [key, child] of Object.entries(record)) {
     if (!ROW_RESERVED_KEYS.includes(key)) out.push(key);
     collectRowSpellings(child, out);

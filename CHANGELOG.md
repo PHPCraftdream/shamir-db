@@ -59,6 +59,23 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   and the batch does not declare is refused before it is sent
   (`unknown_repo_scope`).
 
+### A schema rule that could not be enforced is refused (breaking)
+- A constraint that does not fit the type of its field was accepted and ignored
+  or refused every value: `max` on a string (use `max_len`), `len` on a number,
+  `unsigned` on a float, `array_of` outside `list`, and the other pairs of the
+  table in the operations guide. Setting such a rule now answers `bad_schema`,
+  and so do `one_of: []` and a `default` that a write would never stamp
+  (`$param`, `$expr`, an unknown function). A migration file that holds such a
+  rule no longer applies to a database that has not run it.
+- Stored rules of this kind keep working as before and are named at start. A
+  journaled migration that holds one resumes.
+- Fixed: `min` and `max` were ignored for a big integer in an `any` field (and
+  on a `dec` field), and `compare` passed a big integer, a list or a map.
+- Fixed (TypeScript, Node): a `Date`, `Map`, `Set` or class instance without own
+  members in a record, filter or parameter was sent as an empty map, and an
+  insert row with a field named `f64` among others as a float. They are refused,
+  or the record is sent as it is.
+
 ### Schema rules are stored as sent, or refused (breaking)
 - Fixed: a map in `one_of` was stored as `null`, so the rule admitted every map.
   Maps are now stored and compared. A rule that still holds the `null` refuses

@@ -6,4 +6,5 @@ mod apply_durability_tests;
 mod apply_execution_tests;
 mod apply_fence_error_mapping_tests;
 mod apply_fence_tests;
+mod apply_legacy_rules_tests;
 mod helpers;

@@ -3140,7 +3140,36 @@ scrape_configs:
 
 A rule is stored as it was sent, or refused with `bad_schema` before anything
 changes. This holds for `set_table_schema`, `add_schema_rule`, the `schema` of
-`create_table`, every client and the shell.
+`create_table`, every client and the shell. What the server accepts, it
+enforces; a rule it could not enforce is refused. The message names the field
+and the constraint; over the network only the `Validation` fault code arrives.
+
+A constraint is accepted on these types only (`required`, `nullable` and
+`default` on every type):
+
+| Constraint | Types |
+|---|---|
+| `min`, `max` | `int`, `f64`, `dec`, `any` |
+| `len`, `min_len`, `max_len` | `string`, `list`, `map`, `set`, `any` |
+| `unsigned`, `auto_now`, `auto_now_add` | `int`, `any` |
+| `array_of` | `list` |
+| `format` (`email`, `url`, `uuid`, `date`) | `string`, `any` |
+| `compare` | `string`, `int`, `f64`, `dec`, `bool`, `any` |
+| `one_of`, `scalar`, `unique`, `foreign_key` | every type but `null` |
+
+* A path, nested ones too, takes the constraints of its `type`. A union of types
+  has no form: use `any`. Under `any` a constraint judges the values of its kind:
+  `min` / `max` numbers (big integers included), lengths strings and containers,
+  `unsigned` integers. `format` refuses every value that is not a string.
+* A string has `min_len` / `max_len`; `min` / `max` on it are refused.
+* `scalar` calls a registered function per write; an unknown name refuses every
+  value.
+* `compare` refuses a value it cannot order against the other field: another
+  kind, a list or a map. An absent field is not compared.
+* A record cannot hold a decimal or a set today: they are stored as a string and
+  a list. A `dec` or `set` rule therefore refuses every value except null.
+* `insert` keeps an integer above `i64::MAX` as a number; `update` and `upsert`
+  store it as a string, which numeric bounds under `any` do not judge.
 
 * `one_of` takes literals: null, booleans, integers up to `u64`, floats,
   strings, binary, lists and maps, nested freely. A map member is compared key
@@ -3148,8 +3177,12 @@ changes. This holds for `set_table_schema`, `add_schema_rule`, the `schema` of
   `shamir-client-ts` (`oneOf([{ kind: 'a' }])`) and the shell
   (`"one_of": [{"kind": "a"}]`) names. `shamir-client-ts` refuses a `Date`,
   `Map` or `Set`.
-* `default` takes a literal (no map), or `$fn` / `$expr` over literals.
+* `one_of: []` is refused: omit `one_of` to allow any value.
+* `default` takes a literal (no map), or `$fn` naming a built-in function, with
+  its number of arguments, over scalar literals or other such calls. `$param`
+  (a parameter lives in one request), `$expr` (not evaluated on a write),
   `$ref`, `$query`, `$cond` and a list holding an expression are refused.
+  A default applies to a top-level field.
 * `min` and `max` are signed 64-bit integers or floats, not NaN. A bound holds
   whether the value is an integer or a float.
 * `compare.other` and `foreign_key.ref_field` name fields of the repository.
@@ -3157,9 +3190,31 @@ changes. This holds for `set_table_schema`, `add_schema_rule`, the `schema` of
 **Rules stored by an earlier version.** A map member of `one_of` was stored as
 null, and a `default` without a stored form was dropped. The server does not
 change stored rules. At start it logs a warning naming the table and the field
-for every rule whose `one_of` holds null. Such a rule refuses every map now.
-Read it with `get_table_schema` and set it again if a map was meant. A resumed
-migration that names the maps stores them.
+for every rule whose `one_of` holds null, and for every rule with a constraint,
+`one_of` or `default` it would refuse now, with the reason. Such a rule keeps
+working as before: a constraint that did not fit its type stays without effect,
+an empty `one_of` allows any value, a `$param` or `$expr` default is not applied.
+Two things are judged now that were skipped before: bounds on a big integer in
+an `any` field, and `compare` where either value is a big integer, a list or a
+map (except on a `list`, `map` or `set` field). Read the rule with
+`get_table_schema` and set it again. A null in `one_of` refuses every map now:
+set the rule again if a map was meant; a resumed migration that names the maps
+stores them.
+
+* A migration journaled before the upgrade resumes with such rules. A new one is
+  refused before anything is journaled; so is an old migration file applied to a
+  database that has not run it.
+* A replica takes the schema of its source as it is and names such rules when it
+  restarts. A restored copy behaves as the upgraded server does.
+* A logical import refuses an artifact that carries any schema.
+
+**Values in `shamir-client-ts` and the Node package.** A record, filter,
+parameter or schema value is a scalar, a `Uint8Array`, an array or a plain
+object. A `Date`, `Map`, `Set`, another built-in, an object with `toJSON` or a
+class instance without own members is refused before anything is sent; convert
+it first (`date.toISOString()`, `Object.fromEntries(map)`, `[...set]`,
+`value.toJSON()`). A class instance with own members is sent as those members.
+The Rust client takes typed values, and the shell takes JSON.
 
 ## Application schema migrations (Rust client)
 

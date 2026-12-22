@@ -104,7 +104,8 @@ impl FieldRule {
             TypeTag::Map => self.check_collection(fields, path, repo, v),
             TypeTag::Set => self.check_collection(fields, path, repo, v),
             TypeTag::Any => self.check_any(fields, path, repo, v),
-            // Bool, Bin, Dec, Null — no numeric/string constraints apply;
+            TypeTag::Dec => self.check_dec(fields, path, repo, v),
+            // Bool, Bin, Null — no numeric/string constraints apply;
             // only `one_of` is relevant, checked below.
             _ => {}
         }
@@ -212,18 +213,53 @@ impl FieldRule {
 
     /// `min` / `max` hold whichever numeric kind the bound was written in.
     fn check_bounds(&self, value: ScalarRef<'_>, repo: u64, v: &mut Validation) {
+        let order = |bound: &Num| {
+            let bound = match bound {
+                Num::Int(i) => QueryValue::Int(*i),
+                Num::F64(f) => QueryValue::F64(*f),
+            };
+            scalar_ref_cmp_qv(value, &bound)
+        };
+        self.check_ordered_bounds(order, repo, v);
+    }
+
+    /// The bounds of a decimal or big integer, ordered as filters order them.
+    fn check_exact_bounds(&self, value: &QueryValue, repo: u64, v: &mut Validation) {
+        let order = |bound: &Num| {
+            let bound = match bound {
+                Num::Int(i) => ScalarRef::Int(*i),
+                Num::F64(f) => ScalarRef::F64(*f),
+            };
+            scalar_ref_cmp_qv(bound, value).map(Ordering::reverse)
+        };
+        self.check_ordered_bounds(order, repo, v);
+    }
+
+    fn check_ordered_bounds(
+        &self,
+        order: impl Fn(&Num) -> Option<Ordering>,
+        repo: u64,
+        v: &mut Validation,
+    ) {
         for (bound, refused) in [
             (&self.constraints.min, Ordering::Less),
             (&self.constraints.max, Ordering::Greater),
         ] {
-            let bound = match bound {
-                Some(Num::Int(i)) => QueryValue::Int(*i),
-                Some(Num::F64(f)) => QueryValue::F64(*f),
-                None => continue,
-            };
-            if scalar_ref_cmp_qv(value, &bound) == Some(refused) {
+            if bound.as_ref().and_then(&order) == Some(refused) {
                 v.field_error(repo, &self.path, WireFaultCode::OutOfRange);
             }
+        }
+    }
+
+    fn check_dec(
+        &self,
+        fields: &dyn RecordFields,
+        path: &[FieldId],
+        repo: u64,
+        v: &mut Validation,
+    ) {
+        if let Some(value) = fields.named_value(path) {
+            self.check_exact_bounds(&value, repo, v);
         }
     }
 
@@ -454,11 +490,24 @@ impl FieldRule {
             Some(ScalarRef::Str(_)) => self.check_string(fields, path, repo, v),
             _ => {}
         }
-        // Collection checks if materialised as a container.
-        if let Some(InnerValue::List(_) | InnerValue::Map(_) | InnerValue::Set(_)) =
-            fields.materialize(path)
-        {
-            self.check_collection(fields, path, repo, v);
+        // Collection checks if materialised as a container. A big integer or a
+        // decimal is no borrowed scalar.
+        match fields.materialize(path) {
+            Some(InnerValue::List(_) | InnerValue::Map(_) | InnerValue::Set(_)) => {
+                self.check_collection(fields, path, repo, v);
+            }
+            Some(InnerValue::Big(_) | InnerValue::Dec(_)) => {
+                let Some(value) = fields.named_value(path) else {
+                    return;
+                };
+                if self.constraints.unsigned
+                    && scalar_ref_cmp_qv(ScalarRef::Int(0), &value) == Some(Ordering::Greater)
+                {
+                    v.field_error(repo, &self.path, WireFaultCode::OutOfRange);
+                }
+                self.check_exact_bounds(&value, repo, v);
+            }
+            _ => {}
         }
     }
 
@@ -582,6 +631,11 @@ impl FieldRule {
         cmp: &super::cross_field::CrossFieldCompare,
         v: &mut Validation,
     ) {
+        // `compare` on a container field is refused now; a stored one stays
+        // without effect, as before.
+        if matches!(self.ty, TypeTag::List | TypeTag::Map | TypeTag::Set) {
+            return;
+        }
         match cmp.check(fields, path) {
             CrossFieldResult::Ok => {}
             CrossFieldResult::Violated => {

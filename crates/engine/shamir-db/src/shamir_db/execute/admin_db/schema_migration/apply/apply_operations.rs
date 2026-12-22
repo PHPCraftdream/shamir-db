@@ -24,6 +24,7 @@ use shamir_query_types::admin::types::schema_migration::{
 use shamir_types::core::own_frame::on_heap;
 
 use super::super::super::admin_dispatch::ShamirAdminExecutor;
+use super::super::super::rule_admission::with_journaled_rules;
 use super::super::fence::SchemaMigrationGateGuard;
 use super::super::function_family::{admission, execution, reconcile};
 use super::super::plan::{coded, map_store_error};
@@ -66,7 +67,7 @@ pub(super) async fn run_operations(
     mut gate: SchemaMigrationGateGuard<'_>,
 ) -> Result<QueryResult, BatchError> {
     gate.hold(run.generation);
-    let result = on_heap(|| run_operations_fenced(run)).await;
+    let result = with_journaled_rules(run.resume, on_heap(|| run_operations_fenced(run))).await;
     if result.is_ok() {
         gate.mark_succeeded();
     }
