@@ -79,3 +79,11 @@ insertion-order preservation.
 Values stored via the normal write path (as `msgpack str`, which is how
 `Value::Big` serialises) round-trip as borrowed strings and match/sort
 correctly regardless of this fallback.
+
+## Computed decimals
+
+A numeric row has no decimal type. A decimal computed by the query travels as a
+number: `avg`, `stddev` and `variance` always as `f64`; `sum`, `range`,
+functions and expressions as an integer when the value is one exactly, else as
+`f64`. A stored decimal picked by a query (`min`, `max`, a plain field) is not
+converted and is refused.

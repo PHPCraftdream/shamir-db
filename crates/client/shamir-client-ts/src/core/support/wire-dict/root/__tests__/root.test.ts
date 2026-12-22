@@ -501,7 +501,7 @@ describe('root codec slice: struct payload members (Rust parity)', () => {
   });
 
   it('every shared fault-code label round-trips an error reply', () => {
-    for (const label of WIRE_FAULT_CODE_LABELS) {
+    for (const label of WIRE_FAULT_CODE_LABELS.filter((name) => name !== undefined)) {
       // `ambiguous_output` (code 13) requires an op trace and a column.
       const payload = label === 'ambiguous_output'
         ? { kind: 'error', code: label, op_trace: [], column: 0 }

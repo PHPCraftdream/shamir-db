@@ -656,7 +656,7 @@ async fn run_online_export_not_configured_scenario() {
     //    exact static not-configured code + message.
     fn expect_export_not_configured(error: ClientError) {
         match error {
-            ClientError::Db { code, message } => {
+            ClientError::Db { code, message, .. } => {
                 assert_eq!(code, "unsupported_operation");
                 assert_eq!(
                     message,

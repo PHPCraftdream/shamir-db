@@ -36,6 +36,8 @@ pub enum ClientAction {
     RetryWithBackoff,
     CheckPrivileges,
     SignRequest,
+    CorrectRecord,
+    CreateIndex,
 }
 
 impl ClientAction {
@@ -65,6 +67,8 @@ impl ClientAction {
             Self::RetryWithBackoff => "retry_with_backoff",
             Self::CheckPrivileges => "check_privileges",
             Self::SignRequest => "sign_request",
+            Self::CorrectRecord => "correct_record",
+            Self::CreateIndex => "create_index",
         }
     }
 }
@@ -177,19 +181,25 @@ const fn fault_policy(code: WireFaultCode) -> (bool, Option<ClientAction>) {
         WireFaultCode::HmacRequired | WireFaultCode::HmacMismatch => {
             (false, Some(ClientAction::SignRequest))
         }
+        WireFaultCode::MissingRequired
+        | WireFaultCode::TypeMismatch
+        | WireFaultCode::OutOfRange
+        | WireFaultCode::NotInEnum
+        | WireFaultCode::WrongLength
+        | WireFaultCode::TooShort
+        | WireFaultCode::TooLong
+        | WireFaultCode::NullNotAllowed
+        | WireFaultCode::BadFormat
+        | WireFaultCode::CompareViolation => (false, Some(ClientAction::CorrectRecord)),
+        WireFaultCode::FkRequiresIndex | WireFaultCode::UniqueRequiresIndex => {
+            (false, Some(ClientAction::CreateIndex))
+        }
     }
-}
-
-/// The code a label names; labels live only in [`WireFaultCode::label`].
-fn wire_code(label: &str) -> Option<WireFaultCode> {
-    (0..)
-        .map_while(WireFaultCode::from_number)
-        .find(|code| code.label() == label)
 }
 
 /// Whether a string code names a transient failure.
 fn label_is_retryable(label: &str) -> bool {
-    wire_code(label).is_some_and(|code| fault_policy(code).0)
+    WireFaultCode::from_label(label).is_some_and(|code| fault_policy(code).0)
 }
 
 impl ClientError {
@@ -214,7 +224,7 @@ impl ClientError {
     /// What the application should do, for the faults that name an action.
     pub fn client_action(&self) -> Option<ClientAction> {
         let code = match self {
-            Self::Db { code, .. } | Self::Server { code } => wire_code(code),
+            Self::Db { code, .. } | Self::Server { code } => WireFaultCode::from_label(code),
             _ => self.abort_reason_code(),
         };
         code.and_then(|code| fault_policy(code).1)
@@ -227,7 +237,7 @@ impl ClientError {
         match self {
             Self::TransactionOutcome(info) => info.status == TransactionStatus::Indeterminate,
             Self::Db { code, .. } => matches!(
-                wire_code(code),
+                WireFaultCode::from_label(code),
                 None | Some(
                     WireFaultCode::WalOutcomeUnknown
                         | WireFaultCode::Internal

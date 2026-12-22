@@ -17,7 +17,10 @@ import {
   RETRYABLE_ERROR_CODES,
 } from '../../../errors.js';
 
-describe('shared WireFaultCode label table (0..=84)', () => {
+/** Every registered label, without the unused numbers. */
+const REGISTERED = WIRE_FAULT_CODE_LABELS.filter((label): label is string => label !== undefined);
+
+describe('shared WireFaultCode label table', () => {
   it('matches the Rust WireFaultCode::label table', () => {
     const rustSource = readFileSync(new URL(
       '../../../../../../../../query/shamir-query-types/src/wire/scalars/wire_fault.rs',
@@ -27,9 +30,9 @@ describe('shared WireFaultCode label table (0..=84)', () => {
       rustSource.matchAll(/Self::\w+\s*=>\s*\{?\s*"([a-z0-9_]+)"/g),
       (match) => match[1]!,
     );
-    expect(rustLabels).toHaveLength(85);
-    expect(rustLabels).toEqual(WIRE_FAULT_CODE_LABELS);
-    expect(WIRE_FAULT_CODE_LABELS.slice(34)).toEqual([
+    expect(rustLabels).toHaveLength(97);
+    expect(rustLabels).toEqual(REGISTERED);
+    expect(REGISTERED.slice(34)).toEqual([
       'cursor_expired',
       'cursor_limit_exceeded',
       'cursor_page_too_large',
@@ -81,6 +84,18 @@ describe('shared WireFaultCode label table (0..=84)', () => {
       'invalid_owner',
       'backup_invalid_destination',
       'backup_io_error',
+      'missing_required',
+      'type_mismatch',
+      'out_of_range',
+      'not_in_enum',
+      'wrong_length',
+      'too_short',
+      'too_long',
+      'null_not_allowed',
+      'bad_format',
+      'compare_violation',
+      'fk_requires_index',
+      'unique_requires_index',
     ]);
   });
 
@@ -95,7 +110,7 @@ describe('shared WireFaultCode label table (0..=84)', () => {
     for (const match of block![1]!.matchAll(/(\d+):\s*'([a-z0-9_]+)'/g)) {
       nodeNames.set(Number(match[1]), match[2]!);
     }
-    expect(nodeNames.size).toBe(WIRE_FAULT_CODE_LABELS.length);
+    expect(nodeNames.size).toBe(REGISTERED.length);
     for (let code = 0; code <= MAX_WIRE_FAULT_CODE; code += 1) {
       expect(nodeNames.get(code)).toBe(WIRE_FAULT_CODE_LABELS[code]);
     }
@@ -110,7 +125,7 @@ describe('shared WireFaultCode label table (0..=84)', () => {
       addonSource.matchAll(/"([a-z0-9_]+)"\s*=>\s*\{?\s*WireFaultCode::\w+/g),
       (match) => match[1]!,
     );
-    expect(addonLabels).toEqual(WIRE_FAULT_CODE_LABELS);
+    expect(addonLabels).toEqual(REGISTERED);
   });
 
   it('keeps one retry table for the TS and Node clients', () => {
@@ -123,7 +138,7 @@ describe('shared WireFaultCode label table (0..=84)', () => {
     const nodeRetryable = Array.from(nodeBlock![1]!.matchAll(/'([a-z0-9_]+)'/g), (match) => match[1]!);
     expect(nodeRetryable.sort()).toEqual([...RETRYABLE_ERROR_CODES].sort());
 
-    expect(WIRE_FAULT_CODE_LABELS.filter((label) => isRetryableCode(label))).toEqual([
+    expect(REGISTERED.filter((label) => isRetryableCode(label))).toEqual([
       'tx_conflict',
       'wal_retention_exceeded',
       'online_export_scope_unavailable',
@@ -139,12 +154,13 @@ describe('shared WireFaultCode label table (0..=84)', () => {
     ]);
     // Every retryable entry is a code the wire can carry.
     for (const label of RETRYABLE_ERROR_CODES) {
-      expect(WIRE_FAULT_CODE_LABELS).toContain(label);
+      expect(REGISTERED).toContain(label);
     }
   });
 
   it('pins the maximum code and folds decoded numeric faults', () => {
-    expect(MAX_WIRE_FAULT_CODE).toBe(84);
+    expect(MAX_WIRE_FAULT_CODE).toBe(97);
+    expect(WIRE_FAULT_CODE_LABELS[85]).toBeUndefined();
     expect(wireFaultLabel({ code: 34 })).toBe('cursor_expired');
     expect(wireFaultLabel({ code: 38 })).toBe('unknown_db');
     expect(wireFaultLabel({ code: 41 })).toBe('cursor_not_found');
@@ -207,6 +223,18 @@ describe('shared WireFaultCode label table (0..=84)', () => {
     [82, 'invalid_owner'],
     [83, 'backup_invalid_destination'],
     [84, 'backup_io_error'],
+    [86, 'missing_required'],
+    [87, 'type_mismatch'],
+    [88, 'out_of_range'],
+    [89, 'not_in_enum'],
+    [90, 'wrong_length'],
+    [91, 'too_short'],
+    [92, 'too_long'],
+    [93, 'null_not_allowed'],
+    [94, 'bad_format'],
+    [95, 'compare_violation'],
+    [96, 'fk_requires_index'],
+    [97, 'unique_requires_index'],
   ] as const)('maps code %i to %s', (code, label) => {
     expect(WIRE_FAULT_CODE_LABELS[code]).toBe(label);
     expect(wireFaultLabelFromCode(code)).toBe(label);
@@ -223,11 +251,11 @@ describe('shared WireFaultCode label table (0..=84)', () => {
   });
 
   it('covers text and client actions for every fault code', () => {
-    for (const label of WIRE_FAULT_CODE_LABELS) {
+    for (const label of REGISTERED) {
       expect(typeof FAULT_CODE_TEXT[label]).toBe('string');
     }
     expect(Object.keys(FAULT_CODE_CLIENT_ACTION).sort()).toEqual(
-      WIRE_FAULT_CODE_LABELS.slice(38).sort(),
+      REGISTERED.slice(38).sort(),
     );
     expect(faultCodeClientAction('cursor_not_found')).toBe('discard_handle');
     expect(faultCodeClientAction('cursor_expired')).toBeUndefined();

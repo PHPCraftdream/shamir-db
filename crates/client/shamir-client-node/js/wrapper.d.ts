@@ -18,6 +18,16 @@ export declare const RETRYABLE_ERROR_CODES: ReadonlySet<string>;
 export declare function isRetryableCode(code: string): boolean;
 
 /**
+ * One refusal of a refused write. `path` holds field ids of the dictionary of
+ * the repo at scope slot `repo`.
+ */
+export interface FieldFault {
+  readonly code: string;
+  readonly repo?: number | bigint;
+  readonly path?: readonly (number | bigint)[];
+}
+
+/**
  * A typed DB-layer error carrying the server's `code` and a `retryable`
  * classification. Thrown for every `DbResponse::Error` the server returns
  * from `execute`, `repl`, or `createScramUser`, and by `execute` for a batch
@@ -32,6 +42,8 @@ export declare class ShamirDbError extends Error {
   readonly detail: string;
   /** Whether retrying the same request may succeed. */
   readonly retryable: boolean;
+  /** Per-field refusals of a refused write; empty for any other error. */
+  readonly faults: readonly FieldFault[];
 }
 
 /**

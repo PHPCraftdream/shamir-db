@@ -96,11 +96,37 @@ pub enum WireFaultCode {
     InvalidOwner = 82,
     BackupInvalidDestination = 83,
     BackupIoError = 84,
+    // 85 is reserved for the nesting refusal (task #2335).
+    MissingRequired = 86,
+    TypeMismatch = 87,
+    OutOfRange = 88,
+    NotInEnum = 89,
+    WrongLength = 90,
+    TooShort = 91,
+    TooLong = 92,
+    NullNotAllowed = 93,
+    BadFormat = 94,
+    CompareViolation = 95,
+    FkRequiresIndex = 96,
+    UniqueRequiresIndex = 97,
 }
 
 impl WireFaultCode {
+    /// Highest registered number.
+    pub const MAX_NUMBER: u64 = 97;
+
+    /// Every registered code, in number order.
+    pub fn all() -> impl Iterator<Item = Self> {
+        (0..=Self::MAX_NUMBER).filter_map(Self::from_number)
+    }
+
+    /// The code a stable label names.
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::all().find(|code| code.label() == label)
+    }
+
     /// The variant for a numeric code; `None` for an unregistered number.
-    pub fn from_number(n: u64) -> Option<Self> {
+    pub const fn from_number(n: u64) -> Option<Self> {
         match n {
             0 => Some(Self::InvalidRequest),
             1 => Some(Self::UnknownFieldId),
@@ -187,6 +213,18 @@ impl WireFaultCode {
             82 => Some(Self::InvalidOwner),
             83 => Some(Self::BackupInvalidDestination),
             84 => Some(Self::BackupIoError),
+            86 => Some(Self::MissingRequired),
+            87 => Some(Self::TypeMismatch),
+            88 => Some(Self::OutOfRange),
+            89 => Some(Self::NotInEnum),
+            90 => Some(Self::WrongLength),
+            91 => Some(Self::TooShort),
+            92 => Some(Self::TooLong),
+            93 => Some(Self::NullNotAllowed),
+            94 => Some(Self::BadFormat),
+            95 => Some(Self::CompareViolation),
+            96 => Some(Self::FkRequiresIndex),
+            97 => Some(Self::UniqueRequiresIndex),
             _ => None,
         }
     }
@@ -279,6 +317,18 @@ impl WireFaultCode {
             Self::InvalidOwner => "invalid_owner",
             Self::BackupInvalidDestination => "backup_invalid_destination",
             Self::BackupIoError => "backup_io_error",
+            Self::MissingRequired => "missing_required",
+            Self::TypeMismatch => "type_mismatch",
+            Self::OutOfRange => "out_of_range",
+            Self::NotInEnum => "not_in_enum",
+            Self::WrongLength => "wrong_length",
+            Self::TooShort => "too_short",
+            Self::TooLong => "too_long",
+            Self::NullNotAllowed => "null_not_allowed",
+            Self::BadFormat => "bad_format",
+            Self::CompareViolation => "compare_violation",
+            Self::FkRequiresIndex => "fk_requires_index",
+            Self::UniqueRequiresIndex => "unique_requires_index",
         }
     }
 }
@@ -294,97 +344,10 @@ impl<'de> Deserialize<'de> for WireFaultCode {
         impl<'de> Visitor<'de> for V {
             type Value = WireFaultCode;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("fault code 0..=84")
+                f.write_str("a registered fault code")
             }
             fn visit_u64<E: de::Error>(self, n: u64) -> Result<Self::Value, E> {
-                match n {
-                    0 => Ok(WireFaultCode::InvalidRequest),
-                    1 => Ok(WireFaultCode::UnknownFieldId),
-                    2 => Ok(WireFaultCode::DictionaryMismatch),
-                    3 => Ok(WireFaultCode::AccessDenied),
-                    4 => Ok(WireFaultCode::InternerQuotaExceeded),
-                    5 => Ok(WireFaultCode::BadSlot),
-                    6 => Ok(WireFaultCode::Validation),
-                    7 => Ok(WireFaultCode::UniqueViolation),
-                    8 => Ok(WireFaultCode::FkViolation),
-                    9 => Ok(WireFaultCode::UnsupportedOperation),
-                    10 => Ok(WireFaultCode::Internal),
-                    11 => Ok(WireFaultCode::ConflictingBinding),
-                    12 => Ok(WireFaultCode::MissingBinding),
-                    13 => Ok(WireFaultCode::AmbiguousOutput),
-                    14 => Ok(WireFaultCode::WalDurability),
-                    15 => Ok(WireFaultCode::TxConflict),
-                    16 => Ok(WireFaultCode::VersionConflict),
-                    17 => Ok(WireFaultCode::WalRequiresReopen),
-                    18 => Ok(WireFaultCode::WalOutcomeUnknown),
-                    19 => Ok(WireFaultCode::WalRetentionExceeded),
-                    20 => Ok(WireFaultCode::CommitAdmissionRefused),
-                    21 => Ok(WireFaultCode::Cancelled),
-                    22 => Ok(WireFaultCode::MigrationFrozen),
-                    23 => Ok(WireFaultCode::CallInTxNotSupported),
-                    24 => Ok(WireFaultCode::UnboundParam),
-                    25 => Ok(WireFaultCode::TxExpired),
-                    26 => Ok(WireFaultCode::SkipAborted),
-                    27 => Ok(WireFaultCode::AsOfFutureVersion),
-                    28 => Ok(WireFaultCode::AsOfReopenRequired),
-                    29 => Ok(WireFaultCode::VisibilityFutureVersion),
-                    30 => Ok(WireFaultCode::VisibilityWaitInvalid),
-                    31 => Ok(WireFaultCode::WriteCommittedVisibilityPending),
-                    32 => Ok(WireFaultCode::ResyncRequired),
-                    33 => Ok(WireFaultCode::AsOfVisibilityTimeout),
-                    34 => Ok(WireFaultCode::CursorExpired),
-                    35 => Ok(WireFaultCode::CursorLimitExceeded),
-                    36 => Ok(WireFaultCode::CursorPageTooLarge),
-                    37 => Ok(WireFaultCode::CursorTemporalNotSupported),
-                    38 => Ok(WireFaultCode::UnknownDb),
-                    39 => Ok(WireFaultCode::UnknownRepo),
-                    40 => Ok(WireFaultCode::UnknownTable),
-                    41 => Ok(WireFaultCode::CursorNotFound),
-                    42 => Ok(WireFaultCode::NotFound),
-                    43 => Ok(WireFaultCode::AlreadyExists),
-                    44 => Ok(WireFaultCode::StillReferenced),
-                    45 => Ok(WireFaultCode::OnlineExportNotFound),
-                    46 => Ok(WireFaultCode::OnlineExportUnavailable),
-                    47 => Ok(WireFaultCode::OnlineExportAlreadyRunning),
-                    48 => Ok(WireFaultCode::OnlineExportScopeUnavailable),
-                    49 => Ok(WireFaultCode::BackupAlreadyRunning),
-                    50 => Ok(WireFaultCode::BackupUnavailable),
-                    51 => Ok(WireFaultCode::MigrationRestartRequired),
-                    52 => Ok(WireFaultCode::MigrationStateChanged),
-                    53 => Ok(WireFaultCode::MigrationResidualLag),
-                    54 => Ok(WireFaultCode::ReplicationDestinationBound),
-                    55 => Ok(WireFaultCode::ReplicationDestinationQuarantined),
-                    56 => Ok(WireFaultCode::PendingCreationBarrier),
-                    57 => Ok(WireFaultCode::IndexDrainInProgress),
-                    58 => Ok(WireFaultCode::ServerShuttingDown),
-                    59 => Ok(WireFaultCode::ResultTooLarge),
-                    60 => Ok(WireFaultCode::SchemaMigrationInProgress),
-                    61 => Ok(WireFaultCode::SchemaMigrationInDoubt),
-                    62 => Ok(WireFaultCode::SchemaMigrationChecksumMismatch),
-                    63 => Ok(WireFaultCode::SchemaMigrationGap),
-                    64 => Ok(WireFaultCode::SchemaMigrationPredecessorMismatch),
-                    65 => Ok(WireFaultCode::SchemaMigrationFollowerReadOnly),
-                    66 => Ok(WireFaultCode::SchemaMigrationDurabilityUnavailable),
-                    67 => Ok(WireFaultCode::SchemaMigrationPostconditionFailed),
-                    68 => Ok(WireFaultCode::SchemaMigrationIdentityMismatch),
-                    69 => Ok(WireFaultCode::SchemaMigrationOperationDeferred),
-                    70 => Ok(WireFaultCode::ServerBusy),
-                    71 => Ok(WireFaultCode::UserExists),
-                    72 => Ok(WireFaultCode::TxNotFound),
-                    73 => Ok(WireFaultCode::TxTooLarge),
-                    74 => Ok(WireFaultCode::TxHandleConflict),
-                    75 => Ok(WireFaultCode::Timeout),
-                    76 => Ok(WireFaultCode::LockTimeout),
-                    77 => Ok(WireFaultCode::ReadOnlyReplica),
-                    78 => Ok(WireFaultCode::OnlineBackupFollowerReadOnly),
-                    79 => Ok(WireFaultCode::PermissionDenied),
-                    80 => Ok(WireFaultCode::HmacRequired),
-                    81 => Ok(WireFaultCode::HmacMismatch),
-                    82 => Ok(WireFaultCode::InvalidOwner),
-                    83 => Ok(WireFaultCode::BackupInvalidDestination),
-                    84 => Ok(WireFaultCode::BackupIoError),
-                    _ => Err(E::custom("unknown fault code")),
-                }
+                WireFaultCode::from_number(n).ok_or_else(|| E::custom("unknown fault code"))
             }
         }
         // `deserialize_u64` keeps exact MessagePack marker provenance under
@@ -610,6 +573,14 @@ impl WireFault {
             grammar_member: None,
             numeric_limit: None,
             faults: None,
+        }
+    }
+    /// `leaves`, at most as many as member 10 carries, under `code`.
+    pub fn nested(code: WireFaultCode, mut leaves: Vec<WireFault>) -> Self {
+        leaves.truncate(MAX_LEAF_FAULTS);
+        Self {
+            faults: (!leaves.is_empty()).then_some(leaves),
+            ..Self::code(code)
         }
     }
     fn validate(&self) -> Result<(), &'static str> {

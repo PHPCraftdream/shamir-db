@@ -18643,6 +18643,78 @@
      "wire": "BackupIoError",
      "shape": "unit",
      "serde": []
+    },
+    {
+     "name": "MissingRequired",
+     "wire": "MissingRequired",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TypeMismatch",
+     "wire": "TypeMismatch",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "OutOfRange",
+     "wire": "OutOfRange",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "NotInEnum",
+     "wire": "NotInEnum",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "WrongLength",
+     "wire": "WrongLength",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TooShort",
+     "wire": "TooShort",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TooLong",
+     "wire": "TooLong",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "NullNotAllowed",
+     "wire": "NullNotAllowed",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BadFormat",
+     "wire": "BadFormat",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CompareViolation",
+     "wire": "CompareViolation",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "FkRequiresIndex",
+     "wire": "FkRequiresIndex",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UniqueRequiresIndex",
+     "wire": "UniqueRequiresIndex",
+     "shape": "unit",
+     "serde": []
     }
    ]
   },

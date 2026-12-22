@@ -26,6 +26,7 @@
  */
 
 import { wireFaultLabel } from '../../../../primitives/fault-codes.js';
+import { fieldFaults } from '../../../../../errors.js';
 import { structTable } from './lower-schema.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -127,6 +128,8 @@ export function projectTransactionInfo(value: unknown): unknown {
     } else if (key === 'reason' || key === 'error') {
       // Numeric `WireFault` objects fold to the stable label string.
       out[key] = wireFaultLabel(item) ?? item;
+      const faults = key === 'reason' ? fieldFaults(item) : [];
+      if (faults.length > 0) out['faults'] = faults;
     } else {
       out[key] = item;
     }

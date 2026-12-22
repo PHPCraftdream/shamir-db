@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use shamir_query_types::wire::preflight::ReplyDecodeError;
-use shamir_query_types::wire::WireFaultCode;
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use thiserror::Error;
 
 /// Maximum scanner depth for generic peer protocols.
@@ -310,7 +310,63 @@ fn code_words(code: WireFaultCode) -> &'static str {
         WireFaultCode::BackupIoError => {
             "the backup failed on an I/O error on the server"
         }
+        WireFaultCode::MissingRequired => {
+            "a required field is missing"
+        }
+        WireFaultCode::TypeMismatch => {
+            "a field has the wrong type"
+        }
+        WireFaultCode::OutOfRange => {
+            "a number is outside the allowed range"
+        }
+        WireFaultCode::NotInEnum => {
+            "a value is not one of the allowed values"
+        }
+        WireFaultCode::WrongLength => {
+            "a value does not have the required length"
+        }
+        WireFaultCode::TooShort => {
+            "a value is shorter than allowed"
+        }
+        WireFaultCode::TooLong => {
+            "a value is longer than allowed"
+        }
+        WireFaultCode::NullNotAllowed => {
+            "a field does not accept null"
+        }
+        WireFaultCode::BadFormat => {
+            "a value does not have the required format"
+        }
+        WireFaultCode::CompareViolation => {
+            "a comparison between fields of the record does not hold"
+        }
+        WireFaultCode::FkRequiresIndex => {
+            "the referenced field needs an index before a foreign key can use it"
+        }
+        WireFaultCode::UniqueRequiresIndex => {
+            "the field needs an index before it can be declared unique"
+        }
     }
+}
+
+/// `code path=[id,…]` of one nested fault.
+fn leaf_summary(fault: &shamir_query_types::wire::WireFault) -> String {
+    let mut summary = fault.code.label().to_owned();
+    if let Some(path) = &fault.path {
+        let segments: Vec<String> = path
+            .segments()
+            .iter()
+            .map(|id| id.get().to_string())
+            .collect();
+        summary.push_str(&format!(" path=[{}]", segments.join(",")));
+    }
+    summary
+}
+
+/// The fault of a reply when it says more than its code: a field path or
+/// nested faults.
+pub(crate) fn detailed_fault(fault: Box<WireFault>) -> Option<Box<WireFault>> {
+    (fault.path.is_some() || fault.faults.is_some()).then_some(fault)
 }
 
 /// Typed `WireFault` rendering (FK1 §15): the SDK renders prose locally
@@ -352,7 +408,8 @@ pub(crate) fn render_fault(fault: &shamir_query_types::wire::WireFault) -> (Stri
         detail.push_str(&format!(" limit={limit}"));
     }
     if let Some(leaves) = &fault.faults {
-        detail.push_str(&format!(" leaves={}", leaves.len()));
+        let leaves: Vec<String> = leaves.iter().map(leaf_summary).collect();
+        detail.push_str(&format!(" leaves=[{}]", leaves.join("; ")));
     }
     let message = format!("{} ({}){}", code_words(fault.code), code, detail);
     (code.to_owned(), message)
@@ -485,9 +542,14 @@ pub enum ClientError {
     #[error("server error [{code}]")]
     Server { code: String },
 
-    /// Server returned a typed `DbResponse::Error`.
+    /// Server returned a typed `DbResponse::Error`. `fault` is kept when it
+    /// says more than the code; [`ClientError::field_faults`] reads it.
     #[error("db error [{code}]: {message}")]
-    Db { code: String, message: String },
+    Db {
+        code: String,
+        message: String,
+        fault: Option<Box<WireFault>>,
+    },
 
     #[error("server identity rotation pending: transition until {transition_until_ns}")]
     IdentityRotationPending {
@@ -595,6 +657,25 @@ pub enum ClientError {
 }
 
 impl ClientError {
+    /// The refusals of a refused write, each with its code and field path (ids
+    /// of the dictionary of the repo at scope slot `repo`): the nested faults,
+    /// or the one fault that names a field. Empty otherwise.
+    pub fn field_faults(&self) -> &[WireFault] {
+        let fault = match self {
+            ClientError::Db { fault, .. } => fault.as_deref(),
+            ClientError::TransactionOutcome(info) => info.reason.as_ref(),
+            _ => None,
+        };
+        match fault {
+            Some(WireFault {
+                faults: Some(leaves),
+                ..
+            }) => leaves,
+            Some(fault) if fault.path.is_some() => std::slice::from_ref(fault),
+            _ => &[],
+        }
+    }
+
     /// Typed abort reason carried by a non-committed transactional outcome.
     ///
     /// The client renders other `WireFault` codes locally (`render_fault`);

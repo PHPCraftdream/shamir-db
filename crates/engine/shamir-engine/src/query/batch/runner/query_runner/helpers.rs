@@ -2,9 +2,10 @@ use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::batch::{
     BatchLimits, LimitKind, TransactionAbortReason, TransactionInfo, TransactionStatus,
 };
-use shamir_query_types::read::OpSlot;
-use shamir_query_types::wire::WireFault;
+use shamir_query_types::read::{FieldId, IdPath, OpSlot};
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_storage::error::DbError;
+use shamir_storage::rejected_fault::RejectedFault;
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -264,6 +265,7 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
         BatchError::WalOutcomeUnknown { .. } => TransactionAbortReason::WalOutcomeUnknown,
         BatchError::AsOfVisibilityTimeout { .. } => TransactionAbortReason::AsOfVisibilityTimeout,
         BatchError::ResyncRequired { .. } => TransactionAbortReason::ResyncRequired,
+        BatchError::Rejected { fault, .. } => TransactionAbortReason::from_code(fault.code),
         BatchError::CrossRepoNotSupported { .. } => TransactionAbortReason::UnsupportedOperation,
         BatchError::CursorExpired { .. } => TransactionAbortReason::CursorExpired,
         BatchError::CursorLimitExceeded { .. } => TransactionAbortReason::CursorLimitExceeded,
@@ -383,6 +385,18 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 "not_found" => Some(TransactionAbortReason::NotFound),
                 "exists" | "already_exists" => Some(TransactionAbortReason::AlreadyExists),
                 "still_referenced" => Some(TransactionAbortReason::StillReferenced),
+                "missing_required" => Some(TransactionAbortReason::MissingRequired),
+                "type_mismatch" => Some(TransactionAbortReason::TypeMismatch),
+                "out_of_range" => Some(TransactionAbortReason::OutOfRange),
+                "not_in_enum" => Some(TransactionAbortReason::NotInEnum),
+                "wrong_length" => Some(TransactionAbortReason::WrongLength),
+                "too_short" => Some(TransactionAbortReason::TooShort),
+                "too_long" => Some(TransactionAbortReason::TooLong),
+                "null_not_allowed" => Some(TransactionAbortReason::NullNotAllowed),
+                "bad_format" => Some(TransactionAbortReason::BadFormat),
+                "compare_violation" => Some(TransactionAbortReason::CompareViolation),
+                "fk_requires_index" => Some(TransactionAbortReason::FkRequiresIndex),
+                "unique_requires_index" => Some(TransactionAbortReason::UniqueRequiresIndex),
                 "online_export_not_found" => Some(TransactionAbortReason::OnlineExportNotFound),
                 "online_export_unavailable" => {
                     Some(TransactionAbortReason::OnlineExportUnavailable)
@@ -412,7 +426,6 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                     Some(TransactionAbortReason::AccessDenied)
                 }
                 "bad_schema"
-                | "fk_requires_index"
                 | "pagination_too_large"
                 | "work_budget_exceeded"
                 | "nesting_too_deep"
@@ -552,12 +565,76 @@ fn db_error_abort_reason(error: &shamir_storage::error::DbError) -> Option<Trans
 }
 
 /// Stable wire code string for a `DbError` mapped at a write/commit boundary.
-pub(in crate::query::batch) fn db_error_code(
-    error: &shamir_storage::error::DbError,
-) -> Option<String> {
+fn db_error_code(error: &DbError) -> Option<String> {
     match db_error_abort_reason(error) {
         Some(reason) => Some(reason.code().label().to_owned()),
         None => error.code().map(str::to_owned),
+    }
+}
+
+/// The batch error of a failed write stage: a validator refusal keeps its
+/// faults, any other failure its code.
+pub(in crate::query::batch) fn write_error(alias: &str, error: &DbError) -> BatchError {
+    match error {
+        DbError::ValidatorRejected(refusals) => BatchError::Rejected {
+            alias: alias.to_string(),
+            message: error.to_string(),
+            fault: Box::new(validator_fault(refusals)),
+        },
+        _ => BatchError::QueryError {
+            alias: alias.to_string(),
+            message: error.to_string(),
+            code: db_error_code(error),
+        },
+    }
+}
+
+/// One refusal as it is; several as nested faults under their common code,
+/// else `validation`.
+fn validator_fault(refusals: &[RejectedFault]) -> WireFault {
+    let mut leaves: Vec<WireFault> = refusals.iter().map(refusal_leaf).collect();
+    if leaves.len() == 1 {
+        return leaves.remove(0);
+    }
+    let code = match leaves.split_first() {
+        Some((first, rest)) if rest.iter().all(|leaf| leaf.code == first.code) => first.code,
+        _ => WireFaultCode::Validation,
+    };
+    WireFault::nested(code, leaves)
+}
+
+/// A WASM validator names any code, so only rule refusals surface: none of them
+/// can claim a failure that a client retries.
+fn refusal_leaf(refusal: &RejectedFault) -> WireFault {
+    let code = match WireFaultCode::from_number(refusal.code) {
+        Some(
+            code @ (WireFaultCode::UniqueViolation
+            | WireFaultCode::FkViolation
+            | WireFaultCode::MissingRequired
+            | WireFaultCode::TypeMismatch
+            | WireFaultCode::OutOfRange
+            | WireFaultCode::NotInEnum
+            | WireFaultCode::WrongLength
+            | WireFaultCode::TooShort
+            | WireFaultCode::TooLong
+            | WireFaultCode::NullNotAllowed
+            | WireFaultCode::BadFormat
+            | WireFaultCode::CompareViolation),
+        ) => code,
+        _ => WireFaultCode::Validation,
+    };
+    let path = IdPath::new(
+        refusal
+            .path
+            .iter()
+            .copied()
+            .filter_map(FieldId::new)
+            .collect(),
+    );
+    WireFault {
+        repo: refusal.repo,
+        path: path.filter(|_| refusal.repo.is_some()),
+        ..WireFault::code(code)
     }
 }
 

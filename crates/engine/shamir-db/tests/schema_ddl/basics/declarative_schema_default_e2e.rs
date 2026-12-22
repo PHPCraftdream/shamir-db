@@ -467,7 +467,7 @@ async fn no_default_behaves_as_before() {
         "required field without default must still reject absence"
     );
     let err = bad.unwrap_err();
-    crate::record_names::assert_validator_fault(&err, 6);
+    crate::record_names::assert_validator_fault(&err, 86);
 
     // Verify nothing was persisted.
     let rows = read_all(&db, "testdb", "users").await;

@@ -330,7 +330,7 @@ describe.skipIf(!SERVER_AVAILABLE)('Phase D.2 — ON DELETE SET NULL', () => {
 // #236 FIXED — the drop-guard read the in-memory validator-binding cache,
 // which is incoherent between the admin DbInstance and the engine execute-path
 // instance. It now reads the persisted catalogue schema (system_store), so a
-// referenced parent is refused (drop_refused_fk) end-to-end.
+// referenced parent is refused (still_referenced) end-to-end.
 describe.skipIf(!SERVER_AVAILABLE)('Phase D.3 — drop-guard', () => {
   let srv: ServerHandle;
   let client: ShamirClient | null = null;
@@ -374,7 +374,7 @@ describe.skipIf(!SERVER_AVAILABLE)('Phase D.3 — drop-guard', () => {
     await srv?.stop();
   });
 
-  it('DropTable on a referenced table is refused (drop_refused_fk)', async () => {
+  it('DropTable on a referenced table is refused (still_referenced)', async () => {
     try {
       br(
         await Batch.create('drop-parent')
@@ -383,7 +383,7 @@ describe.skipIf(!SERVER_AVAILABLE)('Phase D.3 — drop-guard', () => {
       );
       expect.fail('should have refused dropping a referenced table');
     } catch (e: unknown) {
-      expect((e as Error).message).toContain('drop_refused_fk');
+      expect((e as Error).message).toContain('still_referenced');
     }
   });
 });

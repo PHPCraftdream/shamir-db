@@ -11,7 +11,7 @@ use crate::db_handler::{db_error_response, db_fault_label, db_fault_parts, fault
 
 /// The entire closed `WireFaultCode` namespace: numeric id, canonical label,
 /// and the code both must agree on.
-const CLOSED_SET: [(u64, &str, WireFaultCode); 85] = [
+const CLOSED_SET: [(u64, &str, WireFaultCode); 97] = [
     (0, "invalid_request", WireFaultCode::InvalidRequest),
     (1, "unknown_field_id", WireFaultCode::UnknownFieldId),
     (2, "dictionary_mismatch", WireFaultCode::DictionaryMismatch),
@@ -249,6 +249,22 @@ const CLOSED_SET: [(u64, &str, WireFaultCode); 85] = [
         WireFaultCode::BackupInvalidDestination,
     ),
     (84, "backup_io_error", WireFaultCode::BackupIoError),
+    (86, "missing_required", WireFaultCode::MissingRequired),
+    (87, "type_mismatch", WireFaultCode::TypeMismatch),
+    (88, "out_of_range", WireFaultCode::OutOfRange),
+    (89, "not_in_enum", WireFaultCode::NotInEnum),
+    (90, "wrong_length", WireFaultCode::WrongLength),
+    (91, "too_short", WireFaultCode::TooShort),
+    (92, "too_long", WireFaultCode::TooLong),
+    (93, "null_not_allowed", WireFaultCode::NullNotAllowed),
+    (94, "bad_format", WireFaultCode::BadFormat),
+    (95, "compare_violation", WireFaultCode::CompareViolation),
+    (96, "fk_requires_index", WireFaultCode::FkRequiresIndex),
+    (
+        97,
+        "unique_requires_index",
+        WireFaultCode::UniqueRequiresIndex,
+    ),
 ];
 
 /// Production labels that are legacy aliases of a canonical code.
@@ -257,7 +273,6 @@ const ALIASES: &[(&str, WireFaultCode)] = &[
     ("denied_repo", WireFaultCode::AccessDenied),
     ("tx_forbidden", WireFaultCode::AccessDenied),
     ("bad_schema", WireFaultCode::Validation),
-    ("fk_requires_index", WireFaultCode::Validation),
     ("malformed_marker", WireFaultCode::Validation),
     ("pagination_too_large", WireFaultCode::Validation),
     ("work_budget_exceeded", WireFaultCode::Validation),
@@ -361,6 +376,7 @@ const ALIASES: &[(&str, WireFaultCode)] = &[
 
 #[test]
 fn closed_set_is_total_one_to_one_and_round_trips() {
+    assert_eq!(CLOSED_SET.len(), WireFaultCode::all().count());
     for (id, label, code) in CLOSED_SET {
         assert_eq!(code as u64, id, "code {label:?} numbered {id}");
         assert_eq!(WireFaultCode::from_number(id), Some(code));
@@ -653,7 +669,7 @@ newly_separated_label_reaches_handler!(
 newly_separated_label_reaches_handler!(
     fk_requires_index_reaches_handler,
     "fk_requires_index",
-    WireFaultCode::Validation
+    WireFaultCode::FkRequiresIndex
 );
 newly_separated_label_reaches_handler!(
     malformed_marker_reaches_handler,

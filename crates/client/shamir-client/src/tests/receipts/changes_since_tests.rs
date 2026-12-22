@@ -199,7 +199,7 @@ fn fail_closed_bounded_rejections_map_to_their_typed_variants() {
             fault: Box::new(shamir_query_types::wire::WireFault::code(fault_code)),
         });
         match mapped {
-            Err(ClientError::Db { code, message }) => {
+            Err(ClientError::Db { code, message, .. }) => {
                 assert_eq!(code, expected);
                 assert_eq!(message, expected_message);
             }

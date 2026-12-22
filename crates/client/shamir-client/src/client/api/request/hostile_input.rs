@@ -146,8 +146,9 @@ fn assert_exact_refusal(case: &str, input: &[u8], err: ClientError, expected: Ex
                 ClientError::Db {
                     code: expected_code,
                     message: expected_message,
+                    ..
                 },
-                ClientError::Db { code, message },
+                ClientError::Db { code, message, .. },
             ) => {
                 assert_eq!(code, expected_code, "case={case} input={}", hex(input));
                 assert_eq!(
@@ -305,7 +306,7 @@ async fn named_error_refusal_is_typed_and_ping_recovers() {
     // The generic fault routes through the `ClientError::Db` arm with the
     // locally rendered stable code — never `Protocol`.
     match err {
-        ClientError::Db { code, message } => {
+        ClientError::Db { code, message, .. } => {
             assert_eq!(code, "internal");
             assert_eq!(message, "an internal server error occurred (internal)");
         }

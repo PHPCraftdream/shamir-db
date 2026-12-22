@@ -625,20 +625,18 @@ fn audit_initial_password(audit: &AuditChainWriter, session: &Session, now_ns: u
 
 /// Explicit allowlist of admin/DDL ops exempted from the coarse wire-admin
 /// gate (task #553, per `docs/dev-artifacts/design/root-user-group-dac-posture-550-decision.md`
-/// §2). Exactly the 4 ops the design decision named — `List`, `AccessTree`,
-/// `DescribeTable`, `GetTableSchema` — never derived from `is_write()` or
-/// any other classifier.
+/// §2), never derived from `is_write()` or any other classifier.
 ///
-/// Each of these 4 ops still runs its OWN independent per-table/per-path
-/// `authorize_access` check further down the stack (`admin_list.rs`,
-/// `admin_access.rs`'s `handle_access_tree`, `admin_describe.rs`,
-/// `admin_schema.rs`) — this predicate only stops the coarse gate from
-/// blocking them outright; it grants nothing by itself.
+/// Each exempted op still runs its OWN independent per-table/per-path
+/// `authorize_access` check further down the stack — this predicate only
+/// stops the coarse gate from blocking it outright; it grants nothing by
+/// itself. The dictionary ops are data-plane: the engine requires `Read`
+/// (dump) or `Write` (touch) on the repo (`admin_interner.rs`).
 ///
 /// The caller applies this allowlist only to leaves of `BatchTreeVisitor`.
 /// Containers are not exemptions: every nested leaf still undergoes the
-/// coarse gate and its own per-resource authorization. The other 8 ops that
-/// `is_write() == false` covers (`GetBufferConfig`, `MigrationStatus`, `InternerDump`,
+/// coarse gate and its own per-resource authorization. The other 7 ops that
+/// `is_write() == false` covers (`GetBufferConfig`, `MigrationStatus`,
 /// `ChangesSince`, `ListValidators`, `ListPublications`,
 /// `ListSubscriptions`, `ReplicationStatus`) are deliberately excluded too
 /// — extending the exemption to any of them is a separate, deliberate
@@ -649,6 +647,8 @@ pub(crate) fn is_coarse_admin_gate_exempt(op: &BatchOp) -> bool {
         BatchOp::List(_)
             | BatchOp::AccessTree(_)
             | BatchOp::DescribeTable(_)
+            | BatchOp::InternerDump(_)
+            | BatchOp::InternerTouch(_)
             // R1c 2b-1: the application-schema op is authorized inside the
             // engine handler per design §5.2 — `Read` on the database for
             // status (`Manage` will gate plan/apply in their steps). The

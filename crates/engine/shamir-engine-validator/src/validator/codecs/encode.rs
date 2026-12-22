@@ -16,9 +16,8 @@ use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
-/// Stable numeric code for a field-bound rule refusal that has no dedicated
-/// fault code (lane 1 exposes only `UniqueViolation` / `FkViolation`
-/// categories; every other declarative-rule refusal maps to `Validation`).
+/// Code of a refusal with no dedicated one: a guest's unknown spelling or a
+/// custom scalar predicate.
 pub(crate) const RULE_FAULT: WireFaultCode = WireFaultCode::Validation;
 
 /// Typed failure of encoding a [`Validation`] into the guest map form.

@@ -673,7 +673,7 @@ fn classify_raw(outcome: &Result<BatchResponse, ClientError>) -> RaceOutcome {
             );
             RaceOutcome::Applied(AppliedResponse::Typed(applied.clone()))
         }
-        Err(ClientError::Db { code, message }) => {
+        Err(ClientError::Db { code, message, .. }) => {
             // Typed refusal at the envelope level. The SDK renders the fault
             // locally, so the exact label plus its fixed prose pin it.
             assert_eq!(

@@ -112,8 +112,8 @@ async fn hybrid_repo_validator_genuinely_enforces_post_restart() {
         .expect("name is in the fixture scope")
         .get();
     assert!(
-        err.contains(&format!("Validator rejected: 0/[{name_id}]: 6")),
-        "error should carry the numeric typed fault (repo 0, field path, code 6), got: {err}"
+        err.contains(&format!("Validator rejected: 0/[{name_id}]: 86")),
+        "error should carry the numeric typed fault (repo 0, field path, code 86), got: {err}"
     );
 
     // A write that SATISFIES the schema must succeed, proving the validator

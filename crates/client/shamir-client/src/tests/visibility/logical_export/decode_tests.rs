@@ -349,7 +349,7 @@ async fn db_error_preserves_typed_code_and_message() {
         .await
         .expect_err("definitive rejection");
     match error {
-        ClientError::Db { code, message } => {
+        ClientError::Db { code, message, .. } => {
             assert_eq!(code, "internal");
             assert_eq!(message, "an internal server error occurred (internal)");
         }

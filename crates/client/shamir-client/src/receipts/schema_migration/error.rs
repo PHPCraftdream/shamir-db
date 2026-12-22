@@ -214,7 +214,7 @@ impl MigrationError {
                     detail: e.to_string(),
                 }
             }
-            ClientError::Db { code, message } => Self::from_server(code, message),
+            ClientError::Db { code, message, .. } => Self::from_server(code, message),
             _ => Self::UnknownOutcome {
                 attempt: Box::new(attempt),
                 detail: e.to_string(),
@@ -226,7 +226,7 @@ impl MigrationError {
     /// typed mapping; everything else is the plain transport failure.
     pub(super) fn from_read(e: ClientError) -> Self {
         match &e {
-            ClientError::Db { code, message } => Self::from_server(code, message),
+            ClientError::Db { code, message, .. } => Self::from_server(code, message),
             _ => Self::Client(e),
         }
     }

@@ -15,6 +15,7 @@ use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
 use shamir_query_types::read::FieldTarget;
 use shamir_query_types::write::DVal;
 use shamir_storage::error::DbResult;
+use shamir_storage::rejected_fault::RejectedFault;
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::record_view::scalar_ref_cmp;
 use shamir_types::record_view::RecordRef;
@@ -30,35 +31,22 @@ pub(super) fn validator_failure_to_db_error(
 ) -> shamir_storage::error::DbError {
     match failure {
         ValidatorFailure::Failed(errors) => {
-            // Numeric-only typed summary (§15 — the SDK renders prose
-            // locally): every entry renders as "repo/[id,…]: code"
-            // (record-level faults omit the path). No de-interning —
-            // codes and raw field ids only.
-            let msg = errors
-                .iter()
-                .map(|e| {
-                    let fault = &e.0;
-                    let mut out = String::new();
-                    if let Some(repo) = fault.repo {
-                        out.push_str(&repo.to_string());
-                        out.push('/');
-                    }
-                    if let Some(path) = &fault.path {
-                        out.push('[');
-                        for (i, seg) in path.segments().iter().enumerate() {
-                            if i > 0 {
-                                out.push(',');
-                            }
-                            out.push_str(&seg.get().to_string());
+            // Numeric only (§15): no names, the SDK renders prose locally.
+            shamir_storage::error::DbError::ValidatorRejected(
+                errors
+                    .into_iter()
+                    .map(|error| {
+                        let fault = error.0;
+                        RejectedFault {
+                            code: fault.code as u64,
+                            repo: fault.repo,
+                            path: fault.path.map_or_else(Vec::new, |path| {
+                                path.segments().iter().map(|id| id.get()).collect()
+                            }),
                         }
-                        out.push_str("]: ");
-                    }
-                    out.push_str(&(fault.code as u64).to_string());
-                    out
-                })
-                .collect::<Vec<_>>()
-                .join("; ");
-            shamir_storage::error::DbError::ValidatorRejected(msg)
+                    })
+                    .collect(),
+            )
         }
         ValidatorFailure::Missing { id } => shamir_storage::error::DbError::ValidatorInvalid(
             format!("validator {} not found in registry (fail-closed)", id),

@@ -20,7 +20,7 @@ export async function runTransaction<T>(
     validateTransactionVisibility(transaction);
     if (transaction.status === 'aborted') {
       throw Object.assign(new ShamirDbError(transaction.reason ?? 'tx_error',
-        `transaction aborted: ${transaction.reason ?? 'unknown'}`), { transaction });
+        `transaction aborted: ${transaction.reason ?? 'unknown'}`, transaction.faults), { transaction });
     }
     if (transaction.status === 'indeterminate') {
       throw Object.assign(new ShamirDbError(transaction.reason ?? 'wal_requires_reopen',

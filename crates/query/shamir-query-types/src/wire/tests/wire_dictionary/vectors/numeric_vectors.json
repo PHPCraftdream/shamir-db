@@ -797,6 +797,27 @@
     "hex": "810054"
   },
   {
+    "name": "wire-fault-missing_required",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810056"
+  },
+  {
+    "name": "wire-fault-schema-leaf-faults",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "8200060a9283005602000391038300580200039104"
+  },
+  {
+    "name": "wire-fault-unique_requires_index",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810061"
+  },
+  {
     "name": "wire-fault-forbidden-member-one",
     "family": "errors",
     "type": "WireFault",

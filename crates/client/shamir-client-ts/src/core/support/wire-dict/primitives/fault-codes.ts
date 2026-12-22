@@ -1,11 +1,12 @@
 /**
- * Shared numeric `WireFaultCode` label table (0..=84) — TS mirror of
+ * Shared numeric `WireFaultCode` label table — TS mirror of
  * `crates/query/shamir-query-types/src/wire/scalars/wire_fault.rs`
  * `WireFaultCode::label`, indexed by wire code.
  */
 
-/** Stable snake-case labels of `WireFaultCode`, indexed by wire code. */
-export const WIRE_FAULT_CODE_LABELS: readonly string[] = Object.freeze([
+/** Stable snake-case labels of `WireFaultCode`, indexed by wire code;
+ * `undefined` marks an unregistered number. */
+export const WIRE_FAULT_CODE_LABELS: readonly (string | undefined)[] = Object.freeze([
   'invalid_request', 'unknown_field_id', 'dictionary_mismatch', 'access_denied',
   'interner_quota_exceeded', 'bad_slot', 'validation', 'unique_violation',
   'fk_violation', 'unsupported_operation', 'internal', 'conflicting_binding',
@@ -52,12 +53,26 @@ export const WIRE_FAULT_CODE_LABELS: readonly string[] = Object.freeze([
   'invalid_owner',
   'backup_invalid_destination',
   'backup_io_error',
+  // 85 is reserved (task #2335).
+  undefined,
+  'missing_required',
+  'type_mismatch',
+  'out_of_range',
+  'not_in_enum',
+  'wrong_length',
+  'too_short',
+  'too_long',
+  'null_not_allowed',
+  'bad_format',
+  'compare_violation',
+  'fk_requires_index',
+  'unique_requires_index',
 ]);
 
-/** Highest registered fault code (0..=84). */
+/** Highest registered fault code. */
 export const MAX_WIRE_FAULT_CODE = WIRE_FAULT_CODE_LABELS.length - 1;
 
-/** Label for a numeric fault code; undefined outside 0..=84 or non-integer. */
+/** Label for a numeric fault code; undefined for an unregistered number. */
 export function wireFaultLabelFromCode(code: number): string | undefined {
   if (!Number.isInteger(code) || code < 0 || code > MAX_WIRE_FAULT_CODE) return undefined;
   return WIRE_FAULT_CODE_LABELS[code];

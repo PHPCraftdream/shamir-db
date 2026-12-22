@@ -292,10 +292,16 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
                 return Err(plan_err);
             }
 
-            let info = shamir_query_types::batch::TransactionInfo::aborted_reason(
-                tx_id,
-                plan_abort_reason(&plan_err),
-            );
+            let info = match plan_err {
+                // The whole fault travels: the field path and nested faults.
+                BatchError::Rejected { fault, .. } => {
+                    shamir_query_types::batch::TransactionInfo::aborted(tx_id, *fault)
+                }
+                other => shamir_query_types::batch::TransactionInfo::aborted_reason(
+                    tx_id,
+                    plan_abort_reason(&other),
+                ),
+            };
             Ok((new_map(), Some(info)))
         }
         Ok(results) => {

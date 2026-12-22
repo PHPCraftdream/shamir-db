@@ -140,7 +140,7 @@ export {
   isCursorHandleLost,
   RETRYABLE_ERROR_CODES,
 } from './core/support/errors.js';
-export type { FaultClientAction } from './core/support/errors.js';
+export type { FaultClientAction, FieldFault } from './core/support/errors.js';
 export type {
   TxOpened,
   ScramUserCreated,

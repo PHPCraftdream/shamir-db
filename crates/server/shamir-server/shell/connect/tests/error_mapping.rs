@@ -161,6 +161,7 @@ fn read_only_replica_is_its_own_refusal() {
         ClientError::Db {
             code: "read_only_replica".to_string(),
             message: "server text is dropped".to_string(),
+            fault: None,
         },
         ClientError::Server {
             code: "read_only_replica".to_string(),
@@ -182,6 +183,7 @@ fn cancelled_batch_is_its_own_refusal() {
     let mapped = request_error(ClientError::Db {
         code: "cancelled".to_string(),
         message: "request cancelled".to_string(),
+        fault: None,
     });
     assert_eq!(mapped, ShellError::Cancelled);
     assert_eq!(mapped.code(), "cancelled");
@@ -196,6 +198,7 @@ fn not_found_text_names_a_resource() {
     let mapped = request_error(ClientError::Db {
         code: "not_found".to_string(),
         message: "server text is dropped".to_string(),
+        fault: None,
     });
     assert_eq!(mapped, ShellError::NotFound);
     assert_eq!(mapped.exit(), 5);
@@ -211,6 +214,7 @@ fn backup_io_error_maps_to_the_typed_io_refusal() {
     let mapped = request_error(ClientError::Db {
         code: "backup_io_error".to_string(),
         message: "hostile server text: /srv/secret path denied".to_string(),
+        fault: None,
     });
     assert_eq!(mapped, ShellError::BackupIo);
     assert_eq!(mapped.code(), "backup_io_error");
@@ -359,6 +363,7 @@ fn schema_migration_refusals_are_typed() {
         let mapped = request_error(ClientError::Db {
             code: code.to_string(),
             message: "server text is dropped".to_string(),
+            fault: None,
         });
         assert_eq!(mapped, expected, "wrong mapping for {code}");
         assert_eq!(mapped.code(), code);

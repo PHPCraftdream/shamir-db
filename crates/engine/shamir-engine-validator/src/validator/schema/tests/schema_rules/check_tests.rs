@@ -58,7 +58,7 @@ fn string_rejects_int() {
     let qv = fields_from(vec![("name", QueryValue::Int(42))]);
     let v = check_rule(&rule, &qv);
     assert!(!v.is_ok());
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::TypeMismatch);
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn int_rejects_str() {
     let rule = simple_rule("age", TypeTag::Int);
     let qv = fields_from(vec![("age", QueryValue::Str("twenty".into()))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::TypeMismatch);
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn f64_rejects_int() {
     let rule = simple_rule("score", TypeTag::F64);
     let qv = fields_from(vec![("score", QueryValue::Int(3))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::TypeMismatch);
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn bool_rejects_str() {
     let rule = simple_rule("active", TypeTag::Bool);
     let qv = fields_from(vec![("active", QueryValue::Str("true".into()))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::TypeMismatch);
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn list_rejects_map() {
     let rule = simple_rule("tags", TypeTag::List);
     let qv = fields_from(vec![("tags", QueryValue::Map(new_map()))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::TypeMismatch);
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn int_min_reject() {
     };
     let qv = fields_from(vec![("age", QueryValue::Int(-1))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::OutOfRange);
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn int_max_reject() {
     };
     let qv = fields_from(vec![("age", QueryValue::Int(200))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::OutOfRange);
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn int_unsigned_reject_negative() {
     };
     let qv = fields_from(vec![("count", QueryValue::Int(-5))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::OutOfRange);
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn f64_out_of_range() {
     };
     let qv = fields_from(vec![("score", QueryValue::F64(100.1))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::OutOfRange);
 }
 
 // ── String constraints ──────────────────────────────────────────────────────
@@ -310,7 +310,7 @@ fn string_exact_len_reject() {
     };
     let qv = fields_from(vec![("zip", QueryValue::Str("1234".into()))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::WrongLength);
 }
 
 #[test]
@@ -341,7 +341,7 @@ fn string_max_len_reject() {
     };
     let qv = fields_from(vec![("name", QueryValue::Str("alice".into()))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::TooLong);
 }
 
 #[test]
@@ -357,7 +357,7 @@ fn string_min_len_reject() {
     };
     let qv = fields_from(vec![("name", QueryValue::Str("ab".into()))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::TooShort);
 }
 
 // ── Collection constraints ──────────────────────────────────────────────────
@@ -393,7 +393,7 @@ fn list_exact_len_reject() {
     };
     let qv = fields_from(vec![("items", QueryValue::List(vec![QueryValue::Int(1)]))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::WrongLength);
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn list_max_len_reject() {
         QueryValue::List(vec![QueryValue::Int(1), QueryValue::Int(2)]),
     )]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::TooLong);
 }
 
 #[test]
@@ -428,7 +428,7 @@ fn list_min_len_reject() {
     };
     let qv = fields_from(vec![("items", QueryValue::List(vec![QueryValue::Int(1)]))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::TooShort);
 }
 
 // ── array_of ────────────────────────────────────────────────────────────────
@@ -470,7 +470,7 @@ fn array_of_string_reject_mixed() {
         QueryValue::List(vec![QueryValue::Str("a".into()), QueryValue::Int(42)]),
     )]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::TypeMismatch);
 }
 
 #[test]
@@ -524,7 +524,7 @@ fn one_of_reject() {
     };
     let qv = fields_from(vec![("status", QueryValue::Str("deleted".into()))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::NotInEnum);
 }
 
 #[test]
@@ -562,7 +562,7 @@ fn one_of_const_single_element() {
 
     let qv2 = fields_from(vec![("version", QueryValue::Int(2))]);
     let v = check_rule(&rule, &qv2);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::NotInEnum);
 }
 
 // ── Nested path ─────────────────────────────────────────────────────────────
@@ -598,7 +598,7 @@ fn nested_path_wrong_type() {
     addr.insert("zip".to_string(), QueryValue::Int(12345));
     let qv = fields_from(vec![("address", QueryValue::Map(addr))]);
     let v = check_rule(&rule, &qv);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::TypeMismatch);
 }
 
 #[test]

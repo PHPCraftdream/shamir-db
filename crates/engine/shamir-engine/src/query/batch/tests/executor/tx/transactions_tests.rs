@@ -677,7 +677,7 @@ fn wal_disk_failure_commit_aborts_with_wal_durability_reason() {
 #[test]
 fn validator_rejection_commit_aborts_with_validation_reason() {
     let error = crate::tx::CommitError::Storage(shamir_storage::error::DbError::ValidatorRejected(
-        "email must be unique".into(),
+        Vec::new(),
     ));
     let info = commit_error_transaction_info(error, 22, 100);
     assert_eq!(info.status, TransactionStatus::Aborted);

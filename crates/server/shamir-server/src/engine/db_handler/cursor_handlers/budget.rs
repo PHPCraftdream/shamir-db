@@ -71,6 +71,9 @@ pub(in crate::engine::db_handler) fn error_response(e: &BatchError) -> DbRespons
             blocking_version: *blocking_version,
         };
     }
+    if let BatchError::Rejected { fault, .. } = e {
+        return crate::db_handler::validator_refusal_response(fault, &e.to_string());
+    }
     crate::db_handler::db_error_response(
         crate::db_handler::handler::error_code(e).to_string(),
         e.to_string(),

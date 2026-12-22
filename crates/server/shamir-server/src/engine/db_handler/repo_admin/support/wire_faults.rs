@@ -32,7 +32,6 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         // dedicated codes 34-36 so the mapping stays one-to-one for tests.
         "validation"
         | "bad_schema"
-        | "fk_requires_index"
         | "malformed_marker"
         | "pagination_too_large"
         | "work_budget_exceeded"
@@ -157,6 +156,19 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         "not_found" => WireFaultCode::NotFound,
         "exists" | "already_exists" => WireFaultCode::AlreadyExists,
         "still_referenced" => WireFaultCode::StillReferenced,
+        // Schema rule refusals and the DDL refusals an index resolves.
+        "missing_required" => WireFaultCode::MissingRequired,
+        "type_mismatch" => WireFaultCode::TypeMismatch,
+        "out_of_range" => WireFaultCode::OutOfRange,
+        "not_in_enum" => WireFaultCode::NotInEnum,
+        "wrong_length" => WireFaultCode::WrongLength,
+        "too_short" => WireFaultCode::TooShort,
+        "too_long" => WireFaultCode::TooLong,
+        "null_not_allowed" => WireFaultCode::NullNotAllowed,
+        "bad_format" => WireFaultCode::BadFormat,
+        "compare_violation" => WireFaultCode::CompareViolation,
+        "fk_requires_index" => WireFaultCode::FkRequiresIndex,
+        "unique_requires_index" => WireFaultCode::UniqueRequiresIndex,
         "online_export_not_found" => WireFaultCode::OnlineExportNotFound,
         "online_export_unavailable" => WireFaultCode::OnlineExportUnavailable,
         "online_export_already_running" => WireFaultCode::OnlineExportAlreadyRunning,
@@ -294,6 +306,18 @@ pub fn db_fault_label(fault: &WireFault) -> String {
         WireFaultCode::InvalidOwner => "invalid_owner".to_string(),
         WireFaultCode::BackupInvalidDestination => "backup_invalid_destination".to_string(),
         WireFaultCode::BackupIoError => "backup_io_error".to_string(),
+        WireFaultCode::MissingRequired => "missing_required".to_string(),
+        WireFaultCode::TypeMismatch => "type_mismatch".to_string(),
+        WireFaultCode::OutOfRange => "out_of_range".to_string(),
+        WireFaultCode::NotInEnum => "not_in_enum".to_string(),
+        WireFaultCode::WrongLength => "wrong_length".to_string(),
+        WireFaultCode::TooShort => "too_short".to_string(),
+        WireFaultCode::TooLong => "too_long".to_string(),
+        WireFaultCode::NullNotAllowed => "null_not_allowed".to_string(),
+        WireFaultCode::BadFormat => "bad_format".to_string(),
+        WireFaultCode::CompareViolation => "compare_violation".to_string(),
+        WireFaultCode::FkRequiresIndex => "fk_requires_index".to_string(),
+        WireFaultCode::UniqueRequiresIndex => "unique_requires_index".to_string(),
     }
 }
 
@@ -327,6 +351,19 @@ fn decode_member_hint(message: &str) -> Option<u64> {
         None
     }
     after_prefix("member ", message).or_else(|| after_prefix("integer `", message))
+}
+
+/// The reply to a write a validator refused: the fault travels whole, with its
+/// field path and nested faults.
+pub fn validator_refusal_response(fault: &WireFault, message: &str) -> DbResponse {
+    tracing::warn!(
+        fault = fault.code.label(),
+        cause = %message,
+        "write refused by a validator",
+    );
+    DbResponse::Error {
+        fault: Box::new(fault.clone()),
+    }
 }
 
 /// Build the flat `WireFault` error response from the legacy string
