@@ -279,7 +279,7 @@ while let Some(push) = subscription.next().await {
 2. `execute_with_touch` — отправить уже переведённый батч и назвать строки ответа. Имён он не регистрирует.
 3. `dump_repo`, `refresh_repo`, `touch_fields`, `repo_scope` — словарь вручную.
 4. `prepare_named` и `name_response` — две половины `execute_named`, если батч нужно отправить другим способом.
-5. Номера полей принимаются только вместе с объявленным словарём, иначе `invalid_request` и ничего не выполнено. `try_insert`, `try_query`, `try_create_index`, `try_add_schema_rule`, `try_remove_schema_rule` и `set_table_schema_scoped` объявляют его сами; для операции, переведённой заранее (в том числе конструкторами индексов `hash`, `vector`, …), вызовите `batch.scope_auto(&scope)`.
+5. Номера полей принимаются только вместе с объявленным словарём, иначе `invalid_request` и ничего не выполнено. `try_insert`, `try_query`, `try_create_index`, `try_add_schema_rule`, `try_remove_schema_rule`, `create_table_scoped` (таблица сразу с правилами) и `set_table_schema_scoped` объявляют его сами; для операции, переведённой заранее (в том числе конструкторами индексов `hash`, `vector`, …), вызовите `batch.scope_auto(&scope)`.
 
 ## Словарь и повторы
 

@@ -2,6 +2,7 @@
 //! every repository whose field ids it sends, and must not replace one it uses.
 
 use shamir_collections::{TFxSet, TMap};
+use shamir_query_types::admin::CreateTableOp;
 use shamir_query_types::batch::{BatchTreeVisitor, QueryEntry, SubBatchOp};
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
@@ -83,6 +84,9 @@ fn addressed<'a>(op: &'a BatchOp, out: &mut TFxSet<&'a str>) {
         BatchOp::CreateIndex(op) => {
             out.insert(op.repo.as_str());
         }
+        BatchOp::CreateTable(op) if has_rules(op) => {
+            out.insert(op.repo.as_str());
+        }
         BatchOp::SetTableSchema(op) => {
             out.insert(op.repo.as_str());
         }
@@ -111,6 +115,11 @@ fn addressed<'a>(op: &'a BatchOp, out: &mut TFxSet<&'a str>) {
         }
         _ => {}
     }
+}
+
+/// Whether a new table comes with schema rules, whose paths are field ids.
+fn has_rules(op: &CreateTableOp) -> bool {
+    op.schema.as_ref().is_some_and(|rules| !rules.is_empty())
 }
 
 /// Repositories whose field ids the request sends.
@@ -157,6 +166,7 @@ fn field_bearing(root: &TMap<OpSlot, QueryEntry>) -> TFxSet<&str> {
                 BatchOp::CreateIndex(op) if !op.fields.is_empty() || !op.include.is_empty() => {
                     usage.own_fields();
                 }
+                BatchOp::CreateTable(op) if has_rules(op) => usage.own_fields(),
                 BatchOp::SetTableSchema(op) if !op.schema.is_empty() => usage.own_fields(),
                 BatchOp::AddSchemaRule(_) | BatchOp::RemoveSchemaRule(_) => usage.own_fields(),
                 BatchOp::Call(call) => {

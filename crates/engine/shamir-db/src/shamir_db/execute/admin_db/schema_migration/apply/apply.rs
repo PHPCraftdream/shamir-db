@@ -83,7 +83,7 @@ use super::super::function_family::admission::{
 use super::super::function_family::gate::FunctionFamilyGate;
 use super::super::plan::{
     admission_refusal, applied_head, authorize_schema_rule_operations, coded, map_store_error,
-    operation_kind_and_target, operation_kind_name, submission_body,
+    operation_kind_and_target, operation_kind_name, preflight_new_table_schemas, submission_body,
 };
 use super::apply_journal::{applied_value, map_fence_error, plain};
 use super::apply_operations::{run_operations, FencedRun};
@@ -495,6 +495,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         .unwrap_or(0);
     let pending = body.operations.get(completed..).unwrap_or_default();
     on_heap(|| authorize_schema_rule_operations(executor, pending)).await?;
+    on_heap(|| preflight_new_table_schemas(executor, pending)).await?;
     on_heap(|| preflight_checks(executor, &body.operations)).await?;
 
     // Even without a function-family operation, another migration could rename

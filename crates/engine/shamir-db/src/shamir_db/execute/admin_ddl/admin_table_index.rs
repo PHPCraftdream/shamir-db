@@ -83,17 +83,24 @@ impl ShamirAdminExecutor {
         }
         // Route through ShamirDb so the table is persisted to the
         // catalogue and survives a restart (I.2).
-        self.shamir
-            .add_table_as_locked(
-                &self.db_name,
-                &op.repo,
-                &op.create_table,
-                false,
-                self.actor.clone(),
-                &_control,
-            )
-            .await
-            .map_err(|e| err(e.to_string()))?;
+        match op.schema.as_deref().filter(|rules| !rules.is_empty()) {
+            Some(rules) => {
+                self.create_table_with_schema(&op.repo, &op.create_table, rules)
+                    .await?
+            }
+            None => self
+                .shamir
+                .add_table_as_locked(
+                    &self.db_name,
+                    &op.repo,
+                    &op.create_table,
+                    false,
+                    self.actor.clone(),
+                    &_control,
+                )
+                .await
+                .map_err(|e| err(e.to_string()))?,
+        }
 
         // T3: apply per-table history retention at creation time.
         if let Some(ref dto) = op.retention {

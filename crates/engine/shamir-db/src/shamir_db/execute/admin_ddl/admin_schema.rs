@@ -52,7 +52,9 @@ use shamir_query_types::read::receipts::{
 
 #[path = "../repo_admin/admin_schema_admission.rs"]
 mod admission;
-#[path = "admin_schema_keyset.rs"]
+#[path = "schema/create_table_schema.rs"]
+mod create;
+#[path = "schema/admin_schema_keyset.rs"]
 mod keyset;
 use admission::{begin_schema_activation_barrier, err_code, schema_lock_key, schema_repo_permit};
 use keyset::stamp_keyset_safe;

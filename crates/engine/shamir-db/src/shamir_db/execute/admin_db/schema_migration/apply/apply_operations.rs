@@ -129,9 +129,12 @@ async fn run_operations_fenced(run: FencedRun<'_>) -> Result<QueryResult, BatchE
         // Check/reconcile existing journal work before executing a new effect.
         if !matches!(progress.state, JournalOpState::NotStarted) {
             intents_durable = true;
+            let later = body.operations.get(position + 1..).unwrap_or_default();
             progress.completion = Some(
-                on_heap(|| resume_operation(executor, db, &journal, operation, index, progress))
-                    .await?,
+                on_heap(|| {
+                    resume_operation(executor, db, &journal, operation, index, progress, later)
+                })
+                .await?,
             );
         } else {
             let (intent, completion) = on_heap(|| {
@@ -152,8 +155,9 @@ async fn run_operations_fenced(run: FencedRun<'_>) -> Result<QueryResult, BatchE
 
     // Predicates are independent: a later drop, rename, or alter that
     // supersedes an earlier predicate can make this conservative check fail.
-    for (operation, progress) in body.operations.iter().zip(&states) {
-        on_heap(|| verify_completed(executor, db, operation, progress)).await?;
+    for (position, (operation, progress)) in body.operations.iter().zip(&states).enumerate() {
+        let later = body.operations.get(position + 1..).unwrap_or_default();
+        on_heap(|| verify_completed(executor, db, operation, progress, later)).await?;
     }
 
     // Durable `applied` — only after all completions and final checks.
@@ -204,10 +208,19 @@ async fn verify_completed(
     db: &str,
     operation: &SchemaMigrationOp,
     progress: &OperationProgress,
+    later: &[SchemaMigrationOp],
 ) -> Result<String, BatchError> {
-    let observed =
-        on_heap(|| verify_postcondition(executor, db, operation, true, progress.intent.as_deref()))
-            .await?;
+    let observed = on_heap(|| {
+        verify_postcondition(
+            executor,
+            db,
+            operation,
+            true,
+            progress.intent.as_deref(),
+            later,
+        )
+    })
+    .await?;
     if admission::is_function_family(operation)
         && progress.completion.as_deref() != Some(observed.as_str())
     {
@@ -227,11 +240,12 @@ async fn resume_operation(
     operation: &SchemaMigrationOp,
     index: u32,
     progress: &OperationProgress,
+    later: &[SchemaMigrationOp],
 ) -> Result<String, BatchError> {
     let intent_evidence = progress.intent.as_deref();
     match progress.state {
         JournalOpState::Completed => {
-            on_heap(|| verify_completed(executor, db, operation, progress))
+            on_heap(|| verify_completed(executor, db, operation, progress, later))
                 .await
                 .map_err(|error| {
                     if admission::is_function_family(operation) && access_denied(&error) {
@@ -271,6 +285,7 @@ async fn resume_operation(
                             operation,
                             created_from_absent,
                             intent_evidence,
+                            &[],
                         )
                     })
                     .await;
@@ -385,6 +400,7 @@ async fn run_operation(
             operation,
             created_from_absent,
             intent_evidence.as_deref(),
+            &[],
         )
     })
     .await
@@ -655,7 +671,9 @@ async fn reconcile_pending(
                     // Absent at intent, and the maintenance fence blocked every
                     // other writer since: the table is this operation's effect.
                     // The same postcondition as a normal completion decides.
-                    return match on_heap(|| ddl_postconditions::verify_postcondition(executor, db, operation, true))
+                    return match on_heap(|| {
+                        ddl_postconditions::verify_postcondition(executor, db, operation, true, &[])
+                    })
                         .await
                     {
                         Ok(evidence) => Ok(ReconcileOutcome::AlreadyApplied(evidence)),
@@ -692,7 +710,9 @@ async fn reconcile_pending(
                     // Absent at intent, writers fenced since: the index is this
                     // operation's effect. The same postcondition as a normal
                     // completion decides.
-                    return match on_heap(|| ddl_postconditions::verify_postcondition(executor, db, operation, true))
+                    return match on_heap(|| {
+                        ddl_postconditions::verify_postcondition(executor, db, operation, true, &[])
+                    })
                         .await
                     {
                         Ok(evidence) => Ok(ReconcileOutcome::AlreadyApplied(evidence)),
@@ -838,12 +858,19 @@ async fn verify_postcondition(
     operation: &SchemaMigrationOp,
     created_from_absent: bool,
     intent: Option<&str>,
+    later: &[SchemaMigrationOp],
 ) -> Result<String, BatchError> {
     if admission::is_function_family(operation) {
         on_heap(|| reconcile::verify(executor, operation, intent)).await
     } else {
         on_heap(|| {
-            ddl_postconditions::verify_postcondition(executor, db, operation, created_from_absent)
+            ddl_postconditions::verify_postcondition(
+                executor,
+                db,
+                operation,
+                created_from_absent,
+                later,
+            )
         })
         .await
     }

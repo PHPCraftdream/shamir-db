@@ -3114,7 +3114,10 @@ for a wrong identity. Permissions (design §5.2): all three operations need
 `apply` additionally need `Manage`, and apply still passes every underlying
 operation's normal DDL authorization (that server-side `Manage` separation is
 the server's, not the client's). Schema rules, server-global code and validator
-bindings keep the rule they have outside a migration. `set_table_schema`,
+bindings keep the rule they have outside a migration. Rules in the `schema` of
+`create_table` are in force from the table's creation, and rules that cannot be
+stored are refused before anything is journaled; a migration body cannot carry
+`foreign_key` or `unique`. `set_table_schema`,
 `add_schema_rule` and `remove_schema_rule` need `Manage` on the table (its
 owner, or a superuser); `plan` and `apply` (fresh or resumed) refuse anyone
 else with `access_denied` before anything is journaled, and the rules of a table the
@@ -3932,7 +3935,7 @@ shamir-server shell --profile prod --secret-prompt -- function create price --fi
 shamir-server shell --profile prod --secret-prompt -- validator bind guard main invoices --on insert,update --yes
 ```
 
-Кроме `db`, все команды действуют в базе профиля. `db drop` и `repo drop` без `--cascade` сервер отклоняет, пока внутри есть хранилища или таблицы; у `table drop` `--cascade` вместе с таблицей убирает привязки валидаторов, схему и индексы, а внешний ключ другой таблицы блокирует удаление в любом случае. Документ схемы — `{"rules": [{"path": "email", "type": "string", "required": true}], "expected_version": 1}`; `schema add` читает одно правило; `table create --file` — `{"schema": [правила], "retention": {"max_count": 10}}`. Ключи правила: `path`, `type`, `required`, `nullable`, `unsigned`, `unique`, `auto_now`, `auto_now_add`, `min`, `max`, `len`, `min_len`, `max_len`, `array_of`, `format`, `scalar`, `one_of`, `default`, `foreign_key` (`table`, `field`, `on_delete`, `on_update`), `compare` (`other`, `op`). `table buffer-set` читает `max_bytes`, `max_entries`, `ttl_ms`, `flush_interval_ms`, `flush_batch_size`, `buffer-alter` — любое их подмножество; `repo alter --file` и `repo create --durability-file` — переопределение долговечности.
+Кроме `db`, все команды действуют в базе профиля. `db drop` и `repo drop` без `--cascade` сервер отклоняет, пока внутри есть хранилища или таблицы; у `table drop` `--cascade` вместе с таблицей убирает привязки валидаторов, схему и индексы, а внешний ключ другой таблицы блокирует удаление в любом случае. Документ схемы — `{"rules": [{"path": "email", "type": "string", "required": true}], "expected_version": 1}`; `schema add` читает одно правило; `table create --file` — `{"schema": [правила], "retention": {"max_count": 10}}`; правила из `create_table` действуют с самого создания: таблица появляется вместе с ними или не появляется вовсе. Проверки те же, что у `schema set`; у новой таблицы нет индексов, поэтому `unique` и `foreign_key` на саму себя отклоняются — добавьте их после индекса. Для `foreign_key` на другую таблицу нужны владение ею и индекс по полю. Таблицу с правилами, как и после `schema set`, нельзя переименовать, и `logical-export` её не выгружает; таблицу, на которую ссылается `foreign_key`, нельзя ни переименовать, ни удалить. Ключи правила: `path`, `type`, `required`, `nullable`, `unsigned`, `unique`, `auto_now`, `auto_now_add`, `min`, `max`, `len`, `min_len`, `max_len`, `array_of`, `format`, `scalar`, `one_of`, `default`, `foreign_key` (`table`, `field`, `on_delete`, `on_update`), `compare` (`other`, `op`). `table buffer-set` читает `max_bytes`, `max_entries`, `ttl_ms`, `flush_interval_ms`, `flush_batch_size`, `buffer-alter` — любое их подмножество; `repo alter --file` и `repo create --durability-file` — переопределение долговечности.
 
 Модуль функции или валидатора берётся из `--file`; `function check` и `validator check` проверяют его без сохранения; `--replace` заменяет существующий. `function export` пишет модуль в `--out` и исходник в `--source-out` только в новые файлы (`output_file_refused`). Экспорта валидатора сервер не предлагает.
 

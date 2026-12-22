@@ -314,13 +314,26 @@ impl SystemStore {
         store_id: Option<&shamir_types::types::record_id::RecordId>,
         meta: &ResourceMeta,
     ) -> DbResult<()> {
-        self.catalogue_write_fault_gate()?;
-        if let Some(store_id) = store_id {
-            store_id
-                .to_string()
-                .parse::<shamir_types::types::record_id::RecordId>()
-                .map_err(|error| DbError::Internal(format!("invalid table store_id: {error}")))?;
-        }
+        let record = Self::table_record(
+            db_name,
+            repo_name,
+            table_name,
+            enable_indexes,
+            store_id,
+            meta,
+        );
+        self.save_table_meta(&record).await
+    }
+
+    /// The catalogue row of a table, before any further fields are added.
+    pub(in crate::shamir_db) fn table_record(
+        db_name: &str,
+        repo_name: &str,
+        table_name: &str,
+        enable_indexes: bool,
+        store_id: Option<&shamir_types::types::record_id::RecordId>,
+        meta: &ResourceMeta,
+    ) -> QueryValue {
         let mut m = new_map();
         m.insert("db_name".to_string(), QueryValue::Str(db_name.to_string()));
         m.insert(
@@ -343,26 +356,7 @@ impl SystemStore {
         }
         let mut record = QueryValue::Map(m);
         meta.inject_into(&mut record);
-        let table = self.table(TABLE_TABLES).await?;
-        let mut key_m = new_map();
-        key_m.insert("db_name".to_string(), QueryValue::Str(db_name.to_string()));
-        key_m.insert(
-            "repo_name".to_string(),
-            QueryValue::Str(repo_name.to_string()),
-        );
-        key_m.insert(
-            "table_name".to_string(),
-            QueryValue::Str(table_name.to_string()),
-        );
-        let op = crate::query::write::SetOp {
-            set: crate::query::TableRef::new(TABLE_TABLES),
-            key: dval_from_qv(self, &table, &QueryValue::Map(key_m)).await?,
-            value: dval_from_qv(self, &table, &record).await?,
-        };
-        self.set_via_implicit_tx(&table, &op).await?;
-        self.persist_table_interner(&table, None).await?;
-        self.flush_system_repo_durable(&table).await?;
-        Ok(())
+        record
     }
 
     #[cfg(test)]

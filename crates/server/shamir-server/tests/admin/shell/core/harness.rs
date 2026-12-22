@@ -838,9 +838,8 @@ pub fn seed_catalogue_timeout(fixture: &ShellFixture, timeout: Duration) {
             super::seed_wasm::dictionary_scope(&client, DB_NAME, REPO_NAME, &["score", "label"])
                 .await;
 
-        // The schema table starts PLAIN (registered with the repo above) —
-        // an ordinary `CreateTable` NEVER applies rules, so they reach the
-        // catalogue only through the typed `set_table_schema` op. Assert its
+        // The schema table starts PLAIN (the repo's `tables` carry no rules),
+        // so they reach the catalogue through `set_table_schema`. Assert its
         // FULL actual typed receipt (persist + activate; `admin_schema.rs:583`).
         let mut b = Batch::new();
         b.scopes(scope.tables.clone());

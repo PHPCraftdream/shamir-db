@@ -80,15 +80,30 @@ pub(super) fn same_rules(stored: &[FieldRuleDto], intended: &[FieldRuleDto]) -> 
     stored.len() == intended.len() && stored.iter().zip(intended).all(|(s, i)| same_rule(s, i))
 }
 
+/// Whether an operation in `later` rewrites the rules of `repo/table`.
+pub(super) fn rules_rewritten_by(later: &[SchemaMigrationOp], repo: &str, table: &str) -> bool {
+    later.iter().any(|operation| {
+        let target = match operation {
+            SchemaMigrationOp::SetTableSchema(op) => (&op.repo, &op.set_table_schema),
+            SchemaMigrationOp::AddSchemaRule(op) => (&op.repo, &op.add_schema_rule),
+            SchemaMigrationOp::RemoveSchemaRule(op) => (&op.repo, &op.remove_schema_rule),
+            _ => return false,
+        };
+        target.0 == repo && target.1 == table
+    })
+}
+
 /// Exact §4.2 postcondition of one operation. `created_from_absent` carries
 /// the create-time pre-image (a create whose object already existed is a
-/// conflict, never `if_not_exists` success). Returns the completion evidence
-/// string on success.
+/// conflict, never `if_not_exists` success). `later` are the body's
+/// operations already allowed to have run after it. Returns the completion
+/// evidence string on success.
 pub(super) async fn verify_postcondition(
     executor: &ShamirAdminExecutor,
     db: &str,
     operation: &SchemaMigrationOp,
     created_from_absent: bool,
+    later: &[SchemaMigrationOp],
 ) -> Result<String, BatchError> {
     let failed = |detail: String| coded("schema_migration_postcondition_failed", detail);
     match operation {
@@ -105,6 +120,16 @@ pub(super) async fn verify_postcondition(
                     "create table '{}/{}': object is absent after execution",
                     op.repo, op.create_table
                 )));
+            }
+            let rules = op.schema.as_deref().unwrap_or_default();
+            if !rules.is_empty() && !rules_rewritten_by(later, &op.repo, &op.create_table) {
+                let stored = stored_rules(executor, &op.repo, &op.create_table).await?;
+                if !same_rules(&stored, rules) {
+                    return Err(failed(format!(
+                        "create table '{}/{}': stored rule set differs from the intended one",
+                        op.repo, op.create_table
+                    )));
+                }
             }
             Ok(format!("created table '{}/{}'", op.repo, op.create_table))
         }
