@@ -487,6 +487,10 @@ impl super::inner::SortedIndexManager {
         if let Some((_, old_epoch)) = self.last_mutation_version.remove_sync(&old_id) {
             self.note_mutation_at_version(new_id, old_epoch.load(Ordering::Acquire));
         }
+        // RENAME runs with writers drained, so the proof moves with the name.
+        if self.complete.remove_sync(&old_id).is_some() {
+            let _ = self.complete.insert_sync(new_id);
+        }
         self.persist_defs().await
     }
 

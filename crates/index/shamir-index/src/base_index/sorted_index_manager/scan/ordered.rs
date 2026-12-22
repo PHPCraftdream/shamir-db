@@ -11,7 +11,8 @@ use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::RecordKey;
 use shamir_tunables::store_defaults::MAINT_SCAN_BATCH;
 use shamir_types::core::sort_codec::{
-    compare_keys, comparison_ranges, is_number, is_number_tag, ordered_segments,
+    compare_keys, comparison_ranges, family_segments, is_null, is_number, is_number_tag,
+    ordered_segments,
 };
 use shamir_types::types::record_id::RecordId;
 
@@ -25,6 +26,11 @@ struct Position<'a> {
     seek: Option<&'a [u8]>,
     after_id: Option<&'a RecordId>,
     after_key: Option<&'a [u8]>,
+    /// Equal values come by ascending record id, as a scan's ORDER BY gives
+    /// them; otherwise their ids follow the walk's direction.
+    ties_ascending: bool,
+    /// Null postings are not part of the walk.
+    skip_null: bool,
 }
 
 impl Position<'_> {
@@ -32,21 +38,27 @@ impl Position<'_> {
         key_value_slice(key, self.value_start)
     }
 
-    /// Order of two physical keys: by value, then by record id.
+    fn ids_ascend(&self) -> bool {
+        self.forward || self.ties_ascending
+    }
+
+    /// Order in which the walk gives two physical keys.
     fn order(&self, a: &[u8], b: &[u8]) -> Ordering {
-        compare_keys(self.value_of(a), self.value_of(b))
-            .then_with(|| decode_record_id_suffix(a).cmp(&decode_record_id_suffix(b)))
+        let mut value = compare_keys(self.value_of(a), self.value_of(b));
+        if !self.forward {
+            value = value.reverse();
+        }
+        let mut id = decode_record_id_suffix(a).cmp(&decode_record_id_suffix(b));
+        if !self.ids_ascend() {
+            id = id.reverse();
+        }
+        value.then(id)
     }
 
     fn admits(&self, key: &[u8]) -> bool {
-        let past = if self.forward {
-            Ordering::Greater
-        } else {
-            Ordering::Less
-        };
         if self
             .after_key
-            .is_some_and(|after| self.order(key, after) != past)
+            .is_some_and(|after| self.order(key, after) != Ordering::Greater)
         {
             return false;
         }
@@ -54,8 +66,8 @@ impl Position<'_> {
             return true;
         };
         match compare_keys(self.value_of(key), seek) {
-            Ordering::Equal => !skip_boundary_row(key, self.after_id, self.forward),
-            order => order == past,
+            Ordering::Equal => !skip_boundary_row(key, self.after_id, self.ids_ascend()),
+            order => (order == Ordering::Greater) == self.forward,
         }
     }
 
@@ -146,9 +158,17 @@ impl SortedIndexManager {
         if !position.forward {
             groups.reverse();
         }
+        // A descending walk with ascending ids reads each run of equal values
+        // whole before answering it.
+        let buffered = !position.forward && position.ties_ascending;
+        let mut run: Vec<RecordKey> = Vec::new();
         for group in groups {
             let mut segments = Vec::with_capacity(group.len());
-            for (floor, ceil) in group {
+            for (mut floor, ceil) in group {
+                if position.skip_null && floor.is_empty() {
+                    // Start after the null segment.
+                    floor.clone_from(&family_segments()[0].1);
+                }
                 let Some((floor, ceil)) = position.narrow(floor, ceil) else {
                     continue;
                 };
@@ -174,14 +194,7 @@ impl SortedIndexManager {
                     let Some(key) = segment.ready.front().map(|key| key.as_ref()) else {
                         continue;
                     };
-                    let wins = next.is_none_or(|(_, best)| {
-                        let order = position.order(key, best);
-                        if position.forward {
-                            order.is_lt()
-                        } else {
-                            order.is_gt()
-                        }
-                    });
+                    let wins = next.is_none_or(|(_, best)| position.order(key, best).is_lt());
                     if wins {
                         next = Some((at, key));
                     }
@@ -192,15 +205,29 @@ impl SortedIndexManager {
                 let Some(key) = segments[at].ready.pop_front() else {
                     break;
                 };
-                if let Some(id) = decode_record_id_suffix(key.as_ref()) {
-                    out.push(id);
-                    if out.len() == k {
-                        return Ok((out, Some(Bytes::copy_from_slice(key.as_ref()))));
+                if !buffered {
+                    if let Some(cursor) = emit(&mut out, &key, k) {
+                        return Ok((out, Some(cursor)));
+                    }
+                    continue;
+                }
+                let new_value = run.first().is_some_and(|head| {
+                    compare_keys(
+                        position.value_of(head.as_ref()),
+                        position.value_of(key.as_ref()),
+                    )
+                    .is_ne()
+                });
+                if new_value {
+                    if let Some(cursor) = emit_run(&mut run, &mut out, k) {
+                        return Ok((out, Some(cursor)));
                     }
                 }
+                run.push(key);
             }
         }
-        Ok((out, None))
+        let cursor = emit_run(&mut run, &mut out, k);
+        Ok((out, cursor))
     }
 
     /// Walk the whole index from one end.
@@ -216,6 +243,8 @@ impl SortedIndexManager {
             seek: None,
             after_id: None,
             after_key: None,
+            ties_ascending: false,
+            skip_null: false,
         };
         Ok(self.walk(name_interned, k, position).await?.0)
     }
@@ -303,9 +332,103 @@ impl SortedIndexManager {
             seek: Some(seek_encoded),
             after_id,
             after_key,
+            ties_ascending: false,
+            // Nulls are not values past a value: the caller places them.
+            skip_null: !is_null(seek_encoded),
         };
         self.walk(name_interned, k, position).await
     }
+
+    /// Up to `k` entries in the order a scan's ORDER BY gives the non-null
+    /// values: by value in the walk's direction, equal values by ascending
+    /// record id. `seek`, `after_id`, `after_key` and the returned cursor
+    /// are as in [`Self::lookup_range_first_k_page`].
+    pub async fn lookup_page_in_scan_order(
+        &self,
+        name_interned: u64,
+        seek: Option<&[u8]>,
+        after_id: Option<&RecordId>,
+        after_key: Option<&[u8]>,
+        k: usize,
+        forward: bool,
+    ) -> DbResult<(Vec<RecordId>, Option<Bytes>)> {
+        // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
+        let Some(_guard) = self.reader_gate.enter() else {
+            return Err(drain_error(name_interned));
+        };
+        let position = Position {
+            value_start: self.entry_prefix(name_interned).len(),
+            forward,
+            seek,
+            after_id,
+            after_key,
+            ties_ascending: true,
+            skip_null: true,
+        };
+        self.walk(name_interned, k, position).await
+    }
+
+    /// Which families the index holds: null, boolean, number, text, bytes.
+    pub async fn families(&self, name_interned: u64) -> DbResult<[bool; 5]> {
+        // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
+        let Some(_guard) = self.reader_gate.enter() else {
+            return Err(drain_error(name_interned));
+        };
+        let mut found = [false; 5];
+        for (found, segment) in found.iter_mut().zip(family_segments()) {
+            *found = self.holds_segment(name_interned, segment).await?;
+        }
+        Ok(found)
+    }
+
+    /// Whether the index holds a byte value.
+    pub async fn holds_bytes(&self, name_interned: u64) -> DbResult<bool> {
+        // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
+        let Some(_guard) = self.reader_gate.enter() else {
+            return Err(drain_error(name_interned));
+        };
+        let [.., bytes] = family_segments();
+        self.holds_segment(name_interned, bytes).await
+    }
+
+    async fn holds_segment(
+        &self,
+        name_interned: u64,
+        (floor, ceil): (Vec<u8>, Vec<u8>),
+    ) -> DbResult<bool> {
+        let prefix = self.entry_prefix(name_interned);
+        let lower = Bytes::from([prefix.as_ref(), &floor].concat());
+        let upper = Bytes::from([prefix.as_ref(), &ceil].concat());
+        let stream = self
+            .info_store
+            .iter_range_stream(Some(lower), Some(upper), 1);
+        futures::pin_mut!(stream);
+        while let Some(batch) = stream.next().await {
+            if !batch?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Take one entry; the cursor once `k` are taken.
+fn emit(out: &mut Vec<RecordId>, key: &RecordKey, k: usize) -> Option<Bytes> {
+    out.push(decode_record_id_suffix(key.as_ref())?);
+    (out.len() == k).then(|| Bytes::copy_from_slice(key.as_ref()))
+}
+
+/// Take a run of equal values by ascending record id.
+fn emit_run(run: &mut Vec<RecordKey>, out: &mut Vec<RecordId>, k: usize) -> Option<Bytes> {
+    run.sort_unstable_by_key(|key| decode_record_id_suffix(key.as_ref()));
+    let mut cursor = None;
+    for key in run.drain(..) {
+        cursor = emit(out, &key, k);
+        if cursor.is_some() {
+            break;
+        }
+    }
+    cursor
 }
 
 /// We only have the numeric id here, so the error names it.

@@ -6,6 +6,7 @@
 use std::time::Instant;
 
 use crate::read::dispatch::explain::contains_vector_similarity;
+use crate::read::dispatch::scan::KeysetSource;
 use crate::read::vector::filtered_vector::{
     snapshot_vector_query, try_extract_filtered_vector_query,
 };
@@ -353,7 +354,14 @@ impl TableManager {
                     })
                 {
                     return self
-                        .read_snapshot_keyset(query, ctx, interner, tx, contract, start)
+                        .read_keyset_scan(
+                            query,
+                            ctx,
+                            interner,
+                            KeysetSource::Tx(tx),
+                            contract,
+                            start,
+                        )
                         .await;
                 }
                 return self
@@ -397,7 +405,7 @@ impl TableManager {
                 // half-populated index.
                 // P0-3a (#1037): IndexDrainInProgress also falls through.
                 if let Some(def) = self.sorted_indexes().find_by_field_ready(&field_path) {
-                    match self.sorted_indexes().lookup_min(def.name_interned).await {
+                    match self.sorted_extreme(def.name_interned, true).await {
                         Err(DbError::IndexDrainInProgress(_)) => {
                             // Index is in drain window — fall through to full scan.
                         }
@@ -440,7 +448,7 @@ impl TableManager {
                             )));
                         }
                         Ok(None) => {
-                            // Index genuinely has no entries — fall through to full scan.
+                            // No entries, or no answer a scan would share.
                         }
                     }
                 }
@@ -635,7 +643,7 @@ impl TableManager {
                 // F-72 (#899, P0): state-filtered — see the MIN arm above.
                 // P0-3a (#1037): IndexDrainInProgress also falls through.
                 if let Some(def) = self.sorted_indexes().find_by_field_ready(&field_path) {
-                    match self.sorted_indexes().lookup_max(def.name_interned).await {
+                    match self.sorted_extreme(def.name_interned, false).await {
                         Err(DbError::IndexDrainInProgress(_)) => {
                             // Index is in drain window — fall through to full scan.
                         }
@@ -682,7 +690,7 @@ impl TableManager {
                             });
                         }
                         Ok(None) => {
-                            // Index genuinely has no entries — fall through to full scan.
+                            // No entries, or no answer a scan would share.
                         }
                     }
                 }
@@ -718,7 +726,19 @@ impl TableManager {
                 )
                 .await
             {
-                Ok(result) => return Ok(result),
+                Ok(Some(result)) => return Ok(result),
+                Ok(None) => {
+                    return self
+                        .read_keyset_scan(
+                            query,
+                            ctx,
+                            interner,
+                            KeysetSource::Fallback(tx),
+                            contract,
+                            start,
+                        )
+                        .await;
+                }
                 Err(DbError::IndexDrainInProgress(_)) => {
                     // Index is in drain window — fall through to full scan below.
                 }
@@ -753,7 +773,8 @@ impl TableManager {
                 )
                 .await
             {
-                Ok(result) => return Ok(result),
+                Ok(Some(result)) => return Ok(result),
+                Ok(None) => {}
                 Err(DbError::IndexDrainInProgress(_)) => {
                     // Index is in drain window — fall through to full scan below.
                 }
@@ -827,5 +848,24 @@ impl TableManager {
 
         self.read_scan(query, ctx, interner, tx, contract, batch_size, start)
             .await
+    }
+}
+
+impl TableManager {
+    /// The row a scan's `min` (`forward`) or `max` picks, when the index can
+    /// tell: it holds values of one family, so no null or other family can
+    /// have been met first by a scan.
+    async fn sorted_extreme(&self, index_name: u64, forward: bool) -> DbResult<Option<RecordId>> {
+        let [null, boolean, number, text, bytes] =
+            self.sorted_indexes().families(index_name).await?;
+        let comparable = [boolean, number, text];
+        if null || bytes || comparable.iter().filter(|held| **held).count() != 1 {
+            return Ok(None);
+        }
+        let (ids, _cursor) = self
+            .sorted_indexes()
+            .lookup_page_in_scan_order(index_name, None, None, None, 1, forward)
+            .await?;
+        Ok(ids.first().copied())
     }
 }

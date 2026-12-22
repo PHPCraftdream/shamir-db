@@ -10,6 +10,7 @@ use crate::durable_family::{
 };
 use shamir_storage::error::DbResult;
 use shamir_storage::types::Store;
+use shamir_types::core::sort_codec;
 use shamir_types::types::common::THasher;
 use shamir_types::types::record_id::RecordId;
 
@@ -142,6 +143,9 @@ pub struct SortedIndexManager {
     /// is: a write applied through one clone's commit pipeline must advance
     /// the high-water for every other clone's `read_as_of` gate read.
     pub(super) last_mutation_version: Arc<scc::HashMap<u64, AtomicU64, THasher>>,
+    /// Indexes created by this process whose every planned row had a value
+    /// other than null. Not persisted: a loaded index is unproven.
+    pub(super) complete: Arc<scc::HashSet<u64, THasher>>,
 
     /// P0-3b (#972): in-memory mirror of the persisted tombstone set for
     /// in-progress DROP INDEX operations on the SORTED family. When
@@ -251,6 +255,7 @@ impl Clone for SortedIndexManager {
             indexes: Arc::clone(&self.indexes),
             generation: Arc::clone(&self.generation),
             last_mutation_version: Arc::clone(&self.last_mutation_version),
+            complete: Arc::clone(&self.complete),
             dropping_sorted: Arc::clone(&self.dropping_sorted),
             drop_index_pause_hook: Arc::clone(&self.drop_index_pause_hook),
             drop_index_post_sweep_hook: Arc::clone(&self.drop_index_post_sweep_hook),
@@ -282,6 +287,7 @@ impl SortedIndexManager {
             )),
             generation: Arc::new(AtomicU64::new(0)),
             last_mutation_version: Arc::new(scc::HashMap::with_hasher(THasher::default())),
+            complete: Arc::new(scc::HashSet::with_hasher(THasher::default())),
             dropping_sorted: Arc::new(Mutex::new(BTreeSet::new())),
             drop_index_pause_hook: Arc::new(arc_swap::ArcSwapOption::empty()),
             drop_index_post_sweep_hook: Arc::new(arc_swap::ArcSwapOption::empty()),
@@ -622,6 +628,11 @@ impl SortedIndexManager {
                 def.name_interned
             )));
         }
+        // Before the publish, so a writer that sees the definition can only
+        // take the proof away. CREATE is serialised by the DDL barrier.
+        if self.find_by_name_interned(def.name_interned).is_none() {
+            let _ = self.complete.insert_sync(def.name_interned);
+        }
         let rejected = std::cell::Cell::new(None);
         self.indexes.rcu(|cur| {
             rejected.set(None);
@@ -796,6 +807,19 @@ impl SortedIndexManager {
 
 // Physical key layout shared by the planner and the readers.
 impl SortedIndexManager {
+    /// Whether every row of the table is known to hold a non-null value the
+    /// index posts.
+    pub fn holds_every_row(&self, name_interned: u64) -> bool {
+        self.complete.contains_sync(&name_interned)
+    }
+
+    /// Take the proof away when a planned row has no such value.
+    pub(super) fn note_row(&self, name_interned: u64, encoded: Option<&[u8]>) {
+        if encoded.is_none_or(sort_codec::is_null) && self.holds_every_row(name_interned) {
+            self.complete.remove_sync(&name_interned);
+        }
+    }
+
     /// Build inclusive (lower, upper) physical-key bounds for one
     /// sorted-index range query.
     ///

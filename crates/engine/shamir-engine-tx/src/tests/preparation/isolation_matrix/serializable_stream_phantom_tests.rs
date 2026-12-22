@@ -27,12 +27,14 @@
 //! writer shape => `PhantomConflict`, making the streaming/non-streaming
 //! pair results equivalent.
 
+use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_tx::IsolationLevel;
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::InnerValue;
 
+use crate::query::filter::eval_context::FilterContext;
 use crate::table::table_manager::table_token_for;
 use crate::table::TableConfig;
 use crate::tx::CommitError;
@@ -320,4 +322,66 @@ async fn serializable_index_range_read_control_phantom_conflict_with_serializabl
         ),
     }
     assert_ne!(phantom, inside);
+}
+
+// ============================================================================
+// Numbers of the other type.
+// ============================================================================
+
+/// A range over a sorted field covers integers and floats alike: a
+/// Serializable reader with a float bound meets an inserted integer, one with
+/// an integer bound an inserted float. A Snapshot reader records nothing.
+#[tokio::test]
+async fn a_range_phantom_of_the_other_numeric_type_is_detected() {
+    let cases = [
+        (FilterValue::Float(1.5), InnerValue::Int(10)),
+        (FilterValue::Int(1), InnerValue::F64(10.5)),
+    ];
+    for isolation in [IsolationLevel::Serializable, IsolationLevel::Snapshot] {
+        for (bound, inserted) in cases.clone() {
+            let repo = make_repo();
+            let tbl = make_indexed_table(&repo).await;
+            let age_field = age_field_id(&tbl).await;
+            let mut filter = gte_age_filter(age_field, 0);
+            if let Filter::Gte { value, .. } = &mut filter {
+                *value = bound.clone();
+            }
+
+            let (mut reader, _g1) = repo.begin_tx(isolation).await.unwrap();
+            let interner = tbl.interner().get().await.unwrap();
+            let refs = shamir_types::types::common::new_map();
+            let ctx = FilterContext::new(interner, &refs);
+            let stream = tbl
+                .filter_stream_tx(Some(&reader), 10, &filter, &ctx)
+                .await
+                .unwrap();
+            assert!(collect_stream_bounded(stream).await.is_empty());
+
+            let (mut writer, _g2) = repo.begin_tx(IsolationLevel::Serializable).await.unwrap();
+            let mut record = new_map_wc(1);
+            record.insert(
+                shamir_types::core::interner::InternerKey::new(age_field),
+                inserted,
+            );
+            tbl.insert_tx(&InnerValue::Map(record), Some(&mut writer))
+                .await
+                .unwrap();
+            bounded("writer commit", repo.commit_tx(writer))
+                .await
+                .expect("the writer commits");
+
+            tbl.insert_tx(&age_record(age_field, -100), Some(&mut reader))
+                .await
+                .unwrap();
+            let outcome = bounded("reader commit", repo.commit_tx(reader)).await;
+            if isolation == IsolationLevel::Serializable {
+                assert!(
+                    matches!(outcome, Err(CommitError::PhantomConflict { .. })),
+                    "bound {bound:?} must see the insert"
+                );
+            } else {
+                assert!(outcome.is_ok(), "a Snapshot reader has no predicates");
+            }
+        }
+    }
 }

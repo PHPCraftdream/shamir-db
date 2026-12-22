@@ -201,6 +201,24 @@ fn int_float(i: i128, f: f64) -> Ordering {
     }
 }
 
+/// Whether an encoded key holds a null.
+pub fn is_null(key: &[u8]) -> bool {
+    key == [TAG_NULL]
+}
+
+/// Half-open key segments of the families no comparison crosses: null,
+/// boolean, number, text, bytes.
+pub fn family_segments() -> [(Vec<u8>, Vec<u8>); 5] {
+    [
+        (TAG_NULL, TAG_NULL),
+        (TAG_BOOL, TAG_BOOL),
+        (TAG_I64, TAG_F64),
+        (TAG_STR, TAG_STR),
+        (TAG_BYTES, TAG_BYTES),
+    ]
+    .map(|(first, last)| (vec![first], vec![last + 1]))
+}
+
 /// Whether an encoded key holds a number.
 pub fn is_number(key: &[u8]) -> bool {
     number(key).is_some()

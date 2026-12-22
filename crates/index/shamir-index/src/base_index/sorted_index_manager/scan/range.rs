@@ -130,13 +130,16 @@ impl super::super::inner::SortedIndexManager {
         if let Some(t) = tx {
             if t.isolation == shamir_tx::IsolationLevel::Serializable {
                 let prefix = self.entry_prefix(name_interned);
-                let (lower, upper) = self.range_bounds(&prefix, start_encoded, end_encoded);
-                t.record_predicate_shared(shamir_tx::predicate_set::PredicateDep::IndexRange {
-                    table_token,
-                    index_id: name_interned,
-                    lo: std::ops::Bound::Included(lower),
-                    hi: std::ops::Bound::Included(upper),
-                });
+                // Every range that is read, so a writer of another numeric
+                // type is seen.
+                for (lower, upper) in self.value_ranges(&prefix, start_encoded, end_encoded) {
+                    t.record_predicate_shared(shamir_tx::predicate_set::PredicateDep::IndexRange {
+                        table_token,
+                        index_id: name_interned,
+                        lo: std::ops::Bound::Included(lower),
+                        hi: std::ops::Bound::Included(upper),
+                    });
+                }
             }
         }
         self.lookup_range(name_interned, start_encoded, end_encoded)

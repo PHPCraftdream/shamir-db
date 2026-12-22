@@ -14,7 +14,9 @@ use shamir_query_builder::val::lit_u64;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::Query;
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::{FieldId, OrderBy, Pagination, QueryResult, ReadQuery, Select};
+use shamir_query_types::read::{
+    FieldId, NullsOrder, OrderBy, Pagination, QueryResult, ReadQuery, Select,
+};
 use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -256,9 +258,20 @@ async fn min_and_max_do_not_depend_on_an_index() {
         ("i1", InnerValue::Int(1)),
         ("f99.5", InnerValue::F64(99.5)),
     ];
-    for rows in [numbers(), floats] {
-        let plain = table("none", &rows, false).await;
-        let sorted = table("sorted", &rows, false).await;
+    // A scan keeps a null it meets first, and skips one it meets later.
+    let mut null_first = vec![("null", InnerValue::Null)];
+    null_first.extend(numbers());
+    let mut null_last = numbers();
+    null_last.push(("null", InnerValue::Null));
+    for (rows, absent) in [
+        (numbers(), false),
+        (numbers(), true),
+        (floats, false),
+        (null_first, false),
+        (null_last, true),
+    ] {
+        let plain = table("none", &rows, absent).await;
+        let sorted = table("sorted", &rows, absent).await;
         for largest in [false, true] {
             assert_eq!(
                 extreme(&sorted, largest).await,
@@ -270,12 +283,22 @@ async fn min_and_max_do_not_depend_on_an_index() {
 }
 
 async fn ordered(tbl: &TableManager, desc: bool, pagination: Pagination) -> Vec<String> {
+    ordered_with(tbl, desc, None, pagination).await
+}
+
+async fn ordered_with(
+    tbl: &TableManager,
+    desc: bool,
+    nulls: Option<NullsOrder>,
+    pagination: Pagination,
+) -> Vec<String> {
     let n = field_target(tbl.interner().get().await.unwrap(), "n");
-    let order = if desc {
+    let mut order = if desc {
         OrderBy::desc(n)
     } else {
         OrderBy::asc(n)
     };
+    order.items[0].nulls = nulls;
     let query = ReadQuery::new("data")
         .order_by(order)
         .pagination(pagination);
@@ -343,4 +366,64 @@ async fn a_keyset_page_in_a_transaction_follows_the_numbers() {
     assert_eq!(result.records.len(), 3, "{rows}");
     assert!(at("i2") < at("f2.5") && at("f2.5") < at("i10"), "{rows}");
     assert!(at("i2").is_some(), "{rows}");
+}
+
+#[tokio::test]
+async fn pages_place_ties_nulls_and_absent_rows_as_a_scan_does() {
+    let mut ties = numbers();
+    ties.push(("f2", InnerValue::F64(2.0)));
+    let mut nulls = ties.clone();
+    nulls.insert(0, ("null", InnerValue::Null));
+    let limit_offset = |limit, offset| Pagination::LimitOffset {
+        limit: Some(limit),
+        offset,
+    };
+    for (rows, absent) in [(ties, false), (nulls, true)] {
+        let plain = table("none", &rows, absent).await;
+        let sorted = table("sorted", &rows, absent).await;
+        for desc in [false, true] {
+            for nulls in [None, Some(NullsOrder::First), Some(NullsOrder::Last)] {
+                for (limit, offset) in [(1, 0), (4, 0), (2, 6), (100, 0)] {
+                    let page = || limit_offset(limit, offset);
+                    assert_eq!(
+                        ordered_with(&sorted, desc, nulls, page()).await,
+                        ordered_with(&plain, desc, nulls, page()).await,
+                        "desc {desc}, {nulls:?}, limit {limit}, offset {offset}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A keyset page that reaches the nulls and the absent rows keeps them.
+#[tokio::test]
+async fn keyset_pages_do_not_lose_rows_without_a_value() {
+    let mut rows = numbers();
+    rows.push(("null", InnerValue::Null));
+    let sorted = table("sorted", &rows, true).await;
+    let after = |key, limit| Pagination::after(vec![key], Some(limit));
+    assert_eq!(
+        ordered(&sorted, false, after(DVal::Int(2), 3)).await,
+        ["f2.5", "i10", "big-low"]
+    );
+    assert_eq!(
+        ordered(&sorted, false, after(DVal::Int(10), 10)).await,
+        ["big-low", "big-max", "null", "absent"]
+    );
+    assert_eq!(
+        ordered(&sorted, true, after(DVal::Int(2), 10)).await,
+        ["f1", "i0", "f-0.5", "i-5"]
+    );
+    assert_eq!(
+        ordered_with(
+            &sorted,
+            true,
+            Some(NullsOrder::Last),
+            after(DVal::Int(0), 10)
+        )
+        .await,
+        // A descending keyset orders tied ids downwards.
+        ["f-0.5", "i-5", "absent", "null"]
+    );
 }

@@ -3,5 +3,6 @@
 
 pub(crate) mod read_asof_seek;
 pub(crate) mod read_index_scan;
+mod read_ordered;
 pub(crate) mod read_planner;
 pub(crate) mod read_temporal;

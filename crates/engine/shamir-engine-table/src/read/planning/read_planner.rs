@@ -10,7 +10,7 @@ use shamir_engine_query::query::filter::{filter_value_to_inner, FilterValue};
 use shamir_engine_query::query::read::{exec, ReadQuery};
 use shamir_index::backend::{FtsMode, IndexQuery};
 use shamir_index::vector::SearchOpts;
-use shamir_query_types::read::FieldTarget;
+use shamir_query_types::read::{FieldTarget, NullsOrder, OrderByItem, OrderDirection};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::DbError;
 use shamir_types::core::interner::Interner;
@@ -52,15 +52,18 @@ fn equality_lookups(value: &FilterValue) -> Option<Vec<Vec<InnerValue>>> {
     )
 }
 
+/// Whether nulls, absent fields among them, come first under this item.
+pub(in crate::read) fn nulls_come_first(item: &OrderByItem) -> bool {
+    let default = match item.direction {
+        OrderDirection::Asc => NullsOrder::Last,
+        OrderDirection::Desc => NullsOrder::First,
+    };
+    item.nulls.unwrap_or(default) == NullsOrder::First
+}
+
 /// `try_plan_keyset_seek`'s eligibility result: `(index_name, encoded_key,
 /// seek_record_id, limit, direction)`.
-type KeysetSeekPlan = (
-    u64,
-    Vec<u8>,
-    Option<RecordId>,
-    usize,
-    shamir_query_types::read::OrderDirection,
-);
+type KeysetSeekPlan = (u64, Vec<u8>, Option<RecordId>, usize, OrderDirection);
 
 impl TableManager {
     // ============================================================================
@@ -518,7 +521,7 @@ impl TableManager {
         &self,
         query: &ReadQuery,
         interner: &Interner,
-    ) -> Option<(u64, usize, usize, shamir_query_types::read::OrderDirection)> {
+    ) -> Option<(u64, usize, usize, OrderDirection)> {
         self.try_plan_order_limit_fast_path_with_context(query, interner, None)
     }
 
@@ -527,7 +530,7 @@ impl TableManager {
         query: &ReadQuery,
         _interner: &Interner,
         _ctx: Option<&shamir_engine_query::query::filter::FilterContext<'_>>,
-    ) -> Option<(u64, usize, usize, shamir_query_types::read::OrderDirection)> {
+    ) -> Option<(u64, usize, usize, OrderDirection)> {
         // Shape guards.
         if query.r#where.is_some()
             || query.group_by.is_some()
@@ -564,6 +567,10 @@ impl TableManager {
         // this fast-path eligibility check, same as every other planner
         // lookup in this file.
         let def = mgr.find_by_field_ready(&field_path)?;
+        // Rows without a value have no posting to come first with.
+        if nulls_come_first(item) && !mgr.holds_every_row(def.name_interned) {
+            return None;
+        }
 
         Some((def.name_interned, take, skip, item.direction))
     }

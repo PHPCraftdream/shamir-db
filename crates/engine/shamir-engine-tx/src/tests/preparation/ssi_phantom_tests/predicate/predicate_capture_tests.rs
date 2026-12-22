@@ -50,8 +50,8 @@ async fn ssi_phantom_lookup_range_tx_records_exact_bounds_from_range_bounds() {
 
     assert_eq!(
         ctx.predicate_set.len(),
-        1,
-        "lookup_range_tx must record exactly one IndexRange dep"
+        2,
+        "lookup_range_tx must record the integer and the float range"
     );
 
     let mut found = false;
@@ -219,7 +219,11 @@ async fn ssi_phantom_eq_on_sorted_indexed_field_records_degenerate_interval() {
     };
 
     let deps = predicate_to_index_range(&filter, &mgr, &i, 7);
-    assert_eq!(deps.len(), 1, "Eq on sorted field must emit one IndexRange");
+    assert_eq!(
+        deps.len(),
+        2,
+        "Eq on a number must cover its integer and float forms"
+    );
 
     match &deps[0] {
         shamir_tx::predicate_set::PredicateDep::IndexRange {
