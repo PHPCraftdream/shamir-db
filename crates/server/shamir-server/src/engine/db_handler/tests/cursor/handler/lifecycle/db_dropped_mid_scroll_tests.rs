@@ -1,4 +1,4 @@
-//! A database dropped mid-scroll surfaces through the surviving table ACL.
+//! A database dropped mid-scroll leaves no table ACL behind.
 
 use shamir_db::access::{principal64, Actor};
 use shamir_query_builder::batch::Batch;
@@ -10,28 +10,11 @@ use crate::db_handler::config::CursorLimitsCap;
 
 use super::super::common::*;
 
-/// W-6 (#790, Wave D review): regression guard pinning the EXACT (accepted,
-/// documented) behavior change from CR-D5/N-9's `fetch_next` authorize-
-/// before-resolve reorder — a db dropped between `CreateCursor` and a later
-/// `FetchNext` surfaces through the surviving TABLE ACL (not `unknown_db`)
-/// for a non-admin actor, and that table-level refusal is now the SAME typed
-/// `unknown_table` every read path answers for an absent/forbidden table
-/// (read-refusal parity: not `access_denied`, which would disclose that the
-/// table exists).
-///
-/// Mechanism (see the comment at `fetch_next`'s N-9/W-6 authorize call
-/// site): `ShamirDb::remove_db` only deletes the db's OWN catalogue row
-/// (`TABLE_DATABASES`) plus the in-memory `dbs` registry entry — the
-/// table's own persisted ACL (`TABLE_TABLES`, untouched) survives. Under
-/// the NEW order, `authorize_cursor_read` runs first and denies bob (a
-/// non-owner) via that still-real, still-enforced table ACL BEFORE
-/// `resolve_repo` ever gets a chance to run and return `unknown_db` for
-/// the now-missing db. This is NOT a bug fix — it is a regression guard for
-/// the intentionally-accepted new behavior (the review calls it
-/// "defensible" / "arguably more correct"); it must never silently flip
-/// back to `unknown_db` without that being a deliberate, reviewed change.
+/// DROP removes every catalogue row of the database, its table ACLs included,
+/// so a later `FetchNext` passes the authorize step (absent rows are open) and
+/// ends at the missing parent: `unknown_db`, never a row.
 #[tokio::test]
-async fn fetch_next_after_db_dropped_mid_scroll_surfaces_unknown_table_not_unknown_db() {
+async fn fetch_next_after_db_dropped_mid_scroll_surfaces_unknown_db() {
     let handler = build_handler_with_rows(5, CursorLimitsCap::UNLIMITED).await;
     let bob = other_session();
 
@@ -48,10 +31,7 @@ async fn fetch_next_after_db_dropped_mid_scroll_surfaces_unknown_table_not_unkno
         other => panic!("expected CursorPage once opened, got {other:?}"),
     };
 
-    // Re-close the table to its enforced-default 0o700 (owner-only) AND
-    // drop the db's own catalogue/registry entry -- mirrors "db dropped
-    // mid-scroll": the table's real ACL (denying bob) survives the drop
-    // untouched, only the db's own row/registry entry disappears.
+    // Close the table to its owner before the drop: that ACL goes with it.
     let alice_owner = Actor::User(principal64([0xAB; 16]));
     let resource = ResourceRef::Table {
         table: ["app".into(), "main".into(), "items".into()],
@@ -73,20 +53,20 @@ async fn fetch_next_after_db_dropped_mid_scroll_surfaces_unknown_table_not_unkno
     let removed = handler.db().remove_db("app").await.unwrap();
     assert!(removed, "sanity: the db must have actually been removed");
 
+    let row = handler
+        .db()
+        .system_store()
+        .load_table_record("app", "main", "items")
+        .await
+        .unwrap();
+    assert!(row.is_none(), "DROP removes the table's catalogue row");
+
     let resp = send(&handler, &bob, fetch_next_req(cursor_id, 2)).await;
     match resp {
         DbResponse::Error { fault } => {
             let (code, _) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(
-                code, "unknown_table",
-                "a db dropped mid-scroll must surface through the surviving TABLE \
-                 ACL as unknown_table (the NEW, accepted CR-D5/N-9 \
-                 authorize-before-resolve order + read-refusal parity), not \
-                 unknown_db (the OLD, pre-reorder behavior) -- see W-6 (#790)"
-            );
+            assert_eq!(code, "unknown_db", "the database is gone");
         }
-        other => {
-            panic!("expected unknown_table for a db dropped mid-scroll (W-6, #790), got {other:?}")
-        }
+        other => panic!("expected unknown_db for a db dropped mid-scroll, got {other:?}"),
     }
 }

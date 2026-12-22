@@ -13,7 +13,7 @@ use super::schema_rules::{
     schema_validator_name, SCHEMA_FIELD, SCHEMA_VALIDATOR_ID_FIELD, SCHEMA_VERSION_FIELD,
 };
 use crate::access::{Actor, ResourceMeta};
-use crate::engine::table::TableConfig;
+use crate::engine::table::{table_store_names, TableConfig};
 use crate::shamir_db::shamir_db::ShamirDb;
 use crate::{DbError, DbResult};
 
@@ -41,6 +41,16 @@ impl ShamirDb {
         repo.check_table_rename_fence(table_name)?;
         let config = TableConfig::new(table_name).with_new_store_id();
         config.validate_store_name()?;
+        // The stores are opened before the row is saved: a creation that fails
+        // or is cancelled removes them.
+        let stores = table_store_names(table_name, config.store_id.as_ref());
+        let claim = self
+            .release_table_stores(
+                db_name,
+                repo_name,
+                &[stores.data, stores.info, stores.history],
+            )
+            .await?;
 
         let mut record = crate::shamir_db::SystemStore::table_record(
             db_name,
@@ -99,6 +109,7 @@ impl ShamirDb {
             }
             return Err(error);
         }
+        claim.keep().await;
         self.validators.add_binding(
             &validator_id,
             Self::table_ref_str(db_name, repo_name, table_name),

@@ -866,8 +866,7 @@ impl ShamirDb {
     /// (the live registry is the source of truth; the catalogue is
     /// durability insurance for `init` reload).
     /// Scoped to the moved `db` module tree: only the bind/unbind paths
-    /// here and `drop_table_cleaning_validators_locked` in
-    /// `table_management.rs` call it.
+    /// here and the table and repository drops call it.
     pub(in crate::shamir_db::shamir_db::db) async fn persist_validator_bound_in(
         &self,
         name: &str,

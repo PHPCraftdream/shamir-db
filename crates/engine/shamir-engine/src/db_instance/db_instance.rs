@@ -1,5 +1,5 @@
 use super::super::table::{TableConfig, TableManager};
-use crate::repo::{DurabilityPolicy, RepoConfig, RepoInstance, RepoWritePermit};
+use crate::repo::{DurabilityPolicy, ReleasedTable, RepoConfig, RepoInstance, RepoWritePermit};
 use dashmap::DashMap;
 use shamir_funclib::scalar_resolver::UserScalarLayer;
 use shamir_storage::error::{DbError, DbResult};
@@ -64,9 +64,8 @@ impl DbInstance {
         config: RepoConfig,
         policy: DurabilityPolicy,
     ) -> DbResult<()> {
-        let name = config.name.clone();
         let instance = RepoInstance::from_factory_with_durability(
-            name.clone(),
+            config.name,
             config.factory,
             config.tables,
             policy,
@@ -74,10 +73,16 @@ impl DbInstance {
         .await?;
         // The async constructor recovers/certifies before returning a handle.
         // Includes facade, config-driven and system-store callers.
+        self.install_repo(instance);
+        Ok(())
+    }
+
+    /// Register an already recovered repository, replacing a previous instance.
+    pub fn install_repo(&self, instance: RepoInstance) {
+        let name = instance.name().to_string();
         if let Some(previous) = self.repos.insert(name, instance) {
             previous.write_domain().announce_replaced();
         }
-        Ok(())
     }
 
     /// Publish a privately initialized repository while holding its write permit.
@@ -204,6 +209,11 @@ impl DbInstance {
 
     /// Remove a repository from the instance
     pub async fn remove_repo(&self, repo_name: &str) -> bool {
+        self.unregister_repo(repo_name)
+    }
+
+    /// Synchronous `remove_repo`, for cleanup of an abandoned creation.
+    pub fn unregister_repo(&self, repo_name: &str) -> bool {
         let removed = self.repos.remove(repo_name);
         if let Some((_, instance)) = &removed {
             instance.write_domain().announce_replaced();
@@ -306,6 +316,24 @@ impl DbInstance {
                 DbError::Internal(format!("repository write admission failed: {e}"))
             })?;
         repo.remove_table_admitted(table_name, &permit).await
+    }
+
+    /// `drop_table_checked` that reports what the table leaves behind.
+    pub async fn drop_table_releasing(
+        &self,
+        repo_name: &str,
+        table_name: &str,
+    ) -> DbResult<Option<ReleasedTable>> {
+        let repo = self
+            .repos
+            .get(repo_name)
+            .map(|r| r.clone())
+            .ok_or_else(|| DbError::NotFound(format!("Repository '{}' not found", repo_name)))?;
+        let permit =
+            repo.write_domain().admit().await.map_err(|e| {
+                DbError::Internal(format!("repository write admission failed: {e}"))
+            })?;
+        repo.release_table_admitted(table_name, &permit)
     }
 
     // ============================================================================

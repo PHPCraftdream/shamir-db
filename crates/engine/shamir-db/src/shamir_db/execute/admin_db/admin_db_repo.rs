@@ -258,7 +258,7 @@ impl ShamirAdminExecutor {
 
         // F-43 (#851): the wire DTO exposes `path`, but the server ALWAYS
         // computes the on-disk repo directory itself (`data_root/<db>/<repo>`,
-        // see the engine arms below). Silently discarding a client-supplied
+        // numbered while that is taken; see the engine arms below). Silently discarding a client-supplied
         // path is an API-honesty bug — a caller that sets `.path(...)` believes
         // it chose the storage location while the server would use a different
         // one and return success with no warning. Reject it loudly instead.
@@ -368,7 +368,11 @@ impl ShamirAdminExecutor {
                                 e
                             ))
                         })?;
-                        let path = db_dir.join(&op.create_repo);
+                        let path = self
+                            .shamir
+                            .fresh_repo_dir(&db_dir, &op.create_repo)
+                            .await
+                            .map_err(|e| err(e.to_string()))?;
                         BoxRepoFactory::fjall_raw(path)
                     }
                     None => BoxRepoFactory::in_memory(),
@@ -393,7 +397,11 @@ impl ShamirAdminExecutor {
                                 e
                             ))
                         })?;
-                        let path = db_dir.join(&op.create_repo);
+                        let path = self
+                            .shamir
+                            .fresh_repo_dir(&db_dir, &op.create_repo)
+                            .await
+                            .map_err(|e| err(e.to_string()))?;
                         BoxRepoFactory::hybrid(path)
                     }
                     None => {

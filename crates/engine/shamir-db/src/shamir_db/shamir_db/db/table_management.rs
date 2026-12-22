@@ -6,6 +6,7 @@ use crate::shamir_db::system_store::TableRenameKey;
 use crate::types::value::QueryValue;
 use crate::{DbError, DbResult};
 use shamir_types::types::record_id::RecordId;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use super::super::ShamirDb;
@@ -141,7 +142,25 @@ impl ShamirDb {
             .get_repo(repo_name)
             .ok_or_else(|| DbError::NotFound(format!("Repository '{}' not found", repo_name)))?;
         repo.check_table_rename_fence(table_name)?;
-        let removed = db.drop_table_checked(repo_name, table_name).await?;
+
+        // The stores are recorded before the drop and removed once nothing uses them.
+        let stores = repo.table_stores(table_name);
+        let mut release = self
+            .release_table_stores(db_name, repo_name, &stores)
+            .await?;
+
+        // Validator bindings and the schema validator go with the table.
+        let table_ref = Self::table_ref_str(db_name, repo_name, table_name);
+        for (id, name) in &self.validators.unbind_all_for_table(&table_ref) {
+            self.persist_validator_bound_in(name, id).await;
+        }
+        self.drop_schema_validator(db_name, repo_name, table_name);
+
+        let released = db.drop_table_releasing(repo_name, table_name).await?;
+        if let Some(released) = &released {
+            release.wait_for(&released.probes);
+        }
+        let removed = released.is_some();
 
         // Always clear the catalogue entry (idempotent), even if the
         // in-memory table was already gone, so a stale record can't
@@ -154,7 +173,18 @@ impl ShamirDb {
             .await
         {
             if !matches!(e, DbError::NotFound(_)) {
+                // The row still names the stores.
+                release.keep().await;
                 return Err(e);
+            }
+        }
+
+        // Kept in memory: nothing is recorded, and a reader keeps its own handle.
+        if removed && release.records_nothing() {
+            for store in &stores {
+                if let Err(error) = repo.delete_unused_store(store).await {
+                    log::warn!("drop table '{db_name}/{repo_name}/{table_name}': {error}");
+                }
             }
         }
 
@@ -185,25 +215,30 @@ impl ShamirDb {
         table_name: &str,
         control: &crate::shamir_db::shamir_db::ReplicationControlGuard<'_>,
     ) -> DbResult<bool> {
-        // 0. A fenced (in-doubt) name must be refused before any validator side effect.
-        if let Some(repo) = self.get_db(db_name).and_then(|db| db.get_repo(repo_name)) {
-            repo.check_table_rename_fence(table_name)?;
-        }
-
-        // 1. Clean validator bound_in references.
-        let table_ref = Self::table_ref_str(db_name, repo_name, table_name);
-        let affected = self.validators.unbind_all_for_table(&table_ref);
-        for (id, name) in &affected {
-            self.persist_validator_bound_in(name, id).await;
-        }
-
-        // 2. Remove the declarative schema validator (if any) so there is
-        //    no id/name leak in the registry after the table is gone.
-        self.drop_schema_validator(db_name, repo_name, table_name);
-
-        // 3. Drop the table itself.
         self.drop_table_locked(db_name, repo_name, table_name, control)
             .await
+    }
+
+    /// Keep dropped data on disk while the returned guard lives: a backup is
+    /// copying the data directory.
+    pub async fn hold_dropped_data(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        self.reclaimer.hold().await
+    }
+
+    /// `preferred`, or a numbered sibling while that one holds other data: a new
+    /// repository never opens an old directory.
+    pub async fn unused_repository_dir(&self, preferred: &Path) -> DbResult<PathBuf> {
+        let name = preferred.file_name().and_then(|name| name.to_str());
+        match (preferred.parent(), name) {
+            (Some(parent), Some(name)) => self.fresh_repo_dir(parent, name).await,
+            _ => Ok(preferred.to_path_buf()),
+        }
+    }
+
+    /// Repository directories under the data directory that no repository owns,
+    /// left by earlier versions. Reported at start and never removed.
+    pub async fn orphaned_repository_directories(&self) -> DbResult<Vec<PathBuf>> {
+        self.reclaimer.orphaned_dirs().await
     }
 
     /// Rename a table. Convenience wrapper around [`rename_table_as`]

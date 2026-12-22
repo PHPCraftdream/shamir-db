@@ -1,0 +1,228 @@
+//! What repository and table DDL asks of the removal of dropped data.
+
+use std::path::{Path, PathBuf};
+
+use crate::engine::db_instance::db_instance::DbInstance;
+use crate::shamir_db::shamir_db::ShamirDb;
+use crate::{DbError, DbResult};
+
+use super::claim::RepoClaim;
+use super::pending::PendingRemoval;
+use super::reclaimer::Release;
+use super::repo_dirs;
+
+impl ShamirDb {
+    /// `(repository, directory)` of every catalogued repository of `db_name`.
+    pub(in crate::shamir_db) async fn catalogued_repos(
+        &self,
+        db_name: &str,
+    ) -> DbResult<Vec<(String, Option<PathBuf>)>> {
+        Ok(self
+            .system_store
+            .load_repositories()
+            .await?
+            .iter()
+            .filter(|row| row["db_name"].as_str() == Some(db_name))
+            .filter_map(|row| {
+                let name = row["repo_name"].as_str()?.to_string();
+                Some((name, repo_dirs::row_dir(row)))
+            })
+            .collect())
+    }
+
+    pub(in crate::shamir_db) async fn catalogued_repo_dir(
+        &self,
+        db_name: &str,
+        repo_name: &str,
+    ) -> DbResult<Option<PathBuf>> {
+        Ok(self
+            .system_store
+            .load_repository_record(db_name, repo_name)
+            .await?
+            .as_ref()
+            .and_then(repo_dirs::row_dir))
+    }
+
+    /// Record the directories of repositories about to be dropped.
+    pub(in crate::shamir_db) async fn release_repo_dirs(
+        &self,
+        db_name: &str,
+        repos: &[(String, Option<PathBuf>)],
+    ) -> DbResult<Release> {
+        let db = self.get_db(db_name);
+        let mut jobs = Vec::new();
+        for (repo_name, dir) in repos {
+            let Some(dir) = dir else {
+                continue;
+            };
+            if !self.reclaimer.manages(dir) {
+                log::warn!(
+                    "repository '{db_name}/{repo_name}': {} is outside the data directory \
+                     and is not removed",
+                    dir.display()
+                );
+                continue;
+            }
+            let waits = db
+                .as_ref()
+                .and_then(|db| db.get_repo(repo_name))
+                .and_then(|repo| repo.release_probe())
+                .into_iter()
+                .collect::<Vec<_>>();
+            jobs.push((PendingRemoval::directory(dir.clone()), waits));
+        }
+        self.reclaimer.release(jobs).await
+    }
+
+    /// Record table stores about to be dropped, or being created.
+    pub(in crate::shamir_db) async fn release_table_stores(
+        &self,
+        db_name: &str,
+        repo_name: &str,
+        stores: &[String],
+    ) -> DbResult<Release> {
+        let dir = self.catalogued_repo_dir(db_name, repo_name).await?;
+        let jobs = dir
+            .iter()
+            .flat_map(|dir| {
+                stores.iter().map(move |store| {
+                    let item = PendingRemoval::store(dir.clone(), store.clone());
+                    (item, Vec::new())
+                })
+            })
+            .collect();
+        self.reclaimer.release(jobs).await
+    }
+
+    /// Whether this creates a NEW repository rather than reopening the one the
+    /// catalogue holds; refuses a directory that still has other data.
+    pub(in crate::shamir_db) async fn admit_repo_dir(
+        &self,
+        db_name: &str,
+        repo_name: &str,
+        live: bool,
+        dir: Option<&Path>,
+    ) -> DbResult<bool> {
+        let own = self
+            .system_store
+            .load_repository_record(db_name, repo_name)
+            .await?;
+        let reopened = own
+            .as_ref()
+            .is_some_and(|row| match (repo_dirs::row_dir(row), dir) {
+                (Some(saved), Some(dir)) => repo_dirs::same_dir(&saved, dir),
+                (None, None) => live,
+                _ => false,
+            });
+        if reopened {
+            return Ok(false);
+        }
+        let Some(dir) = dir else {
+            return Ok(!live);
+        };
+        for row in self.system_store.load_repositories().await? {
+            let (db, repo) = (row["db_name"].as_str(), row["repo_name"].as_str());
+            if (db, repo) != (Some(db_name), Some(repo_name))
+                && repo_dirs::row_dir(&row).is_some_and(|other| repo_dirs::overlaps(&other, dir))
+            {
+                return Err(DbError::Conflict(format!(
+                    "the directory given for '{db_name}/{repo_name}' belongs to repository \
+                     '{}/{}'",
+                    db.unwrap_or_default(),
+                    repo.unwrap_or_default()
+                )));
+            }
+        }
+        if self.reclaimer.is_pending(dir).await {
+            return Err(DbError::Conflict(format!(
+                "the directory given for '{db_name}/{repo_name}' is still being removed after \
+                 a drop"
+            )));
+        }
+        if self.reclaimer.manages(dir) && repo_dirs::holds_data(dir).await {
+            return Err(DbError::Conflict(format!(
+                "the directory given for '{db_name}/{repo_name}' holds data of an earlier \
+                 repository"
+            )));
+        }
+        Ok(true)
+    }
+
+    /// Guard the directory of a new repository; `None` outside the data directory.
+    pub(in crate::shamir_db) async fn claim_repo_dir(
+        &self,
+        db: &DbInstance,
+        db_name: &str,
+        repo_name: &str,
+        dir: PathBuf,
+    ) -> DbResult<Option<RepoClaim>> {
+        if !self.reclaimer.manages(&dir) {
+            return Ok(None);
+        }
+        let item = PendingRemoval::directory(dir);
+        let release = self.reclaimer.release(vec![(item, Vec::new())]).await?;
+        Ok(Some(RepoClaim::new(
+            db.clone(),
+            db_name,
+            repo_name,
+            release,
+        )))
+    }
+
+    /// `db_dir/<repo>`, or a numbered sibling while that one is taken, so a new
+    /// repository never opens an old directory.
+    pub(in crate::shamir_db) async fn fresh_repo_dir(
+        &self,
+        db_dir: &Path,
+        repo_name: &str,
+    ) -> DbResult<PathBuf> {
+        let rows = self.system_store.load_repositories().await?;
+        for attempt in 1..1000u32 {
+            let dir = match attempt {
+                1 => db_dir.join(repo_name),
+                n => db_dir.join(format!("{repo_name}~{n}")),
+            };
+            let owned = rows
+                .iter()
+                .filter_map(repo_dirs::row_dir)
+                .any(|other| repo_dirs::overlaps(&other, &dir));
+            if !owned && !self.reclaimer.is_pending(&dir).await && !repo_dirs::is_taken(&dir).await
+            {
+                return Ok(dir);
+            }
+        }
+        Err(DbError::Conflict(format!(
+            "no free directory for repository '{repo_name}'"
+        )))
+    }
+
+    /// Remove the catalogue rows, validator bindings and schema validators of the
+    /// tables of `db_name` (of one repository when named). Children go before
+    /// their parent's row, so a crash leaves no row without an owner; a new
+    /// repository also clears what an earlier one of its name left behind.
+    pub(in crate::shamir_db) async fn forget_tables(
+        &self,
+        db_name: &str,
+        repo_name: Option<&str>,
+    ) -> DbResult<()> {
+        for row in self.system_store.load_tables().await? {
+            let (Some(db), Some(repo), Some(table)) = (
+                row["db_name"].as_str(),
+                row["repo_name"].as_str(),
+                row["table_name"].as_str(),
+            ) else {
+                continue;
+            };
+            if db != db_name || repo_name.is_some_and(|wanted| wanted != repo) {
+                continue;
+            }
+            let table_ref = Self::table_ref_str(db, repo, table);
+            for (id, name) in &self.validators.unbind_all_for_table(&table_ref) {
+                self.persist_validator_bound_in(name, id).await;
+            }
+            self.drop_schema_validator(db, repo, table);
+            self.system_store.remove_table(db, repo, table).await?;
+        }
+        Ok(())
+    }
+}

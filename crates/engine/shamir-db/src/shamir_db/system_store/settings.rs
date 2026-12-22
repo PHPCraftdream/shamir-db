@@ -10,6 +10,8 @@ use super::store::{
 };
 use super::SystemStore;
 
+const PENDING_REMOVALS_KEY: &str = "pending_removals";
+
 impl SystemStore {
     pub(crate) async fn load_invocation_settings(
         &self,
@@ -100,6 +102,23 @@ impl SystemStore {
             .into_iter()
             .next()
             .and_then(|r| r.get_value_owned("value")))
+    }
+
+    /// The list of dropped data still to be removed from disk.
+    pub(in crate::shamir_db) async fn load_pending_removals(&self) -> DbResult<Option<QueryValue>> {
+        self.load_setting(PENDING_REMOVALS_KEY).await
+    }
+
+    /// Durable before it returns. It bypasses the DDL fault seams: it is
+    /// bookkeeping beside the catalogue write it protects.
+    pub(in crate::shamir_db) async fn save_pending_removals(
+        &self,
+        value: &QueryValue,
+    ) -> DbResult<()> {
+        self.save_setting(PENDING_REMOVALS_KEY, value).await?;
+        let table = self.table(TABLE_SETTINGS).await?;
+        self.system_repo()?.sync_wal().await?;
+        table.data_store_read_view().flush().await
     }
 
     // Users & Roles (tables ready, API to be implemented)

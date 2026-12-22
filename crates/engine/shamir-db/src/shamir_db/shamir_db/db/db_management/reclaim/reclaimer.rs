@@ -1,0 +1,415 @@
+//! Removes dropped data once nothing uses it. The list is durable before the
+//! catalogue forgets the data, so a removal cut short finishes at the next start.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use dashmap::DashMap;
+use shamir_types::types::common::THasher;
+use tokio::sync::{Mutex, OwnedRwLockReadGuard, RwLock};
+
+use crate::engine::db_instance::db_instance::DbInstance;
+use crate::engine::repo::ReleaseProbe;
+use crate::engine::table::table_store_names;
+use crate::shamir_db::system_store::table_config_from_catalogue_record;
+use crate::shamir_db::SystemStore;
+use crate::types::value::QueryValue;
+use crate::{DbError, DbResult};
+
+use super::pending::PendingRemoval;
+use super::repo_dirs;
+
+const FIRST_RETRY: Duration = Duration::from_millis(10);
+const MAX_RETRY: Duration = Duration::from_secs(5);
+
+/// A removal and the handles it waits for.
+pub(super) type Job = (PendingRemoval, Vec<ReleaseProbe>);
+
+pub(in crate::shamir_db) struct Reclaimer {
+    pub(super) system_store: SystemStore,
+    dbs: Arc<DashMap<String, DbInstance, THasher>>,
+    data_root: Option<PathBuf>,
+    system_dir: Option<PathBuf>,
+    // DDL and boot only; held across the save so saves stay ordered.
+    pending: Mutex<Vec<PendingRemoval>>,
+    // Backups share it; a removal takes it only when it is free.
+    backups: Arc<RwLock<()>>,
+}
+
+/// Recorded removals, started when this is dropped.
+pub(in crate::shamir_db) struct Release {
+    reclaimer: Arc<Reclaimer>,
+    jobs: Vec<Job>,
+}
+
+impl Release {
+    pub(super) fn reclaimer(&self) -> &Arc<Reclaimer> {
+        &self.reclaimer
+    }
+
+    /// Nothing was recorded: the data is not kept on disk.
+    pub(in crate::shamir_db) fn records_nothing(&self) -> bool {
+        self.jobs.is_empty()
+    }
+
+    /// Every recorded removal also waits for these.
+    pub(in crate::shamir_db) fn wait_for(&mut self, probes: &[ReleaseProbe]) {
+        for (_, waits) in &mut self.jobs {
+            waits.extend_from_slice(probes);
+        }
+    }
+
+    /// The data is wanted after all: a creation finished.
+    pub(in crate::shamir_db) async fn keep(mut self) {
+        let items: Vec<_> = self.jobs.drain(..).map(|(item, _)| item).collect();
+        self.reclaimer.forget(&items).await;
+    }
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.reclaimer.schedule(std::mem::take(&mut self.jobs));
+    }
+}
+
+impl Reclaimer {
+    pub(in crate::shamir_db) fn new(
+        system_store: SystemStore,
+        dbs: Arc<DashMap<String, DbInstance, THasher>>,
+        data_root: Option<PathBuf>,
+        system_dir: Option<PathBuf>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            system_store,
+            dbs,
+            data_root,
+            system_dir,
+            pending: Mutex::new(Vec::new()),
+            backups: Arc::new(RwLock::new(())),
+        })
+    }
+
+    pub(super) fn manages(&self, dir: &Path) -> bool {
+        repo_dirs::is_managed(dir, self.data_root.as_deref()) && !self.is_system(dir)
+    }
+
+    fn is_system(&self, dir: &Path) -> bool {
+        self.system_dir
+            .as_deref()
+            .is_some_and(|system| repo_dirs::overlaps(system, dir))
+    }
+
+    /// The directory is still waiting to be removed.
+    pub(super) async fn is_pending(&self, dir: &Path) -> bool {
+        self.pending
+            .lock()
+            .await
+            .iter()
+            .any(|item| item.store.is_none() && repo_dirs::overlaps(&item.dir, dir))
+    }
+
+    /// Record `jobs` durably; they run when the returned value is dropped.
+    pub(super) async fn release(self: &Arc<Self>, jobs: Vec<Job>) -> DbResult<Release> {
+        if !jobs.is_empty() {
+            let mut pending = self.pending.lock().await;
+            let mut next = pending.clone();
+            for (item, _) in &jobs {
+                if !next.contains(item) {
+                    next.push(item.clone());
+                }
+            }
+            self.save(&next).await?;
+            *pending = next;
+        }
+        Ok(Release {
+            reclaimer: Arc::clone(self),
+            jobs,
+        })
+    }
+
+    /// An entry left on disk by a failed save is harmless: it is checked
+    /// against the catalogue again before anything is removed.
+    async fn forget(&self, items: &[PendingRemoval]) {
+        let mut pending = self.pending.lock().await;
+        let before = pending.len();
+        pending.retain(|item| !items.contains(item));
+        if pending.len() != before {
+            if let Err(error) = self.save(&pending).await {
+                log::warn!("dropped data: saving the pending list failed: {error}");
+            }
+        }
+    }
+
+    async fn save(&self, items: &[PendingRemoval]) -> DbResult<()> {
+        let root = self.data_root.as_deref();
+        let value = QueryValue::List(items.iter().map(|item| item.encode(root)).collect());
+        self.system_store.save_pending_removals(&value).await
+    }
+
+    /// Held by a backup while it copies the data directory.
+    pub(in crate::shamir_db) async fn hold(&self) -> OwnedRwLockReadGuard<()> {
+        Arc::clone(&self.backups).read_owned().await
+    }
+
+    // The task holds a weak handle: it ends with the last `ShamirDb`. Without
+    // a runtime the durable list is finished at the next start.
+    fn schedule(self: &Arc<Self>, mut jobs: Vec<Job>) {
+        if jobs.is_empty() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        runtime.spawn(async move {
+            let mut delay = FIRST_RETRY;
+            while !jobs.is_empty() {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(MAX_RETRY);
+                let Some(reclaimer) = weak.upgrade() else {
+                    return;
+                };
+                let mut left = Vec::new();
+                for (item, waits) in jobs {
+                    let used = waits.iter().any(|probe| probe.strong_count() > 0);
+                    if used || !reclaimer.finished(&item).await {
+                        left.push((item, waits));
+                    }
+                }
+                jobs = left;
+            }
+        });
+    }
+
+    async fn finished(&self, item: &PendingRemoval) -> bool {
+        match self.attempt(item).await {
+            Ok(done) => done,
+            Err(error) => {
+                log::warn!(
+                    "dropped data: removing {} failed, will retry: {error}",
+                    item.dir.display()
+                );
+                false
+            }
+        }
+    }
+
+    /// `Ok(true)`: nothing is left to do for this entry.
+    async fn attempt(&self, item: &PendingRemoval) -> DbResult<bool> {
+        let Ok(_no_backup) = self.backups.try_write() else {
+            return Ok(false);
+        };
+        let rows = self.system_store.load_repositories().await?;
+        match &item.store {
+            None => self.remove_directory(&item.dir, &rows).await?,
+            Some(store) => {
+                if !self.remove_store(&item.dir, store, &rows).await? {
+                    return Ok(false);
+                }
+            }
+        }
+        self.forget(std::slice::from_ref(item)).await;
+        Ok(true)
+    }
+
+    // A directory a catalogued repository lives in (a drop that did not finish,
+    // or a rename) is never touched.
+    async fn remove_directory(&self, dir: &Path, rows: &[QueryValue]) -> DbResult<()> {
+        let owned = |path: &Path| {
+            rows.iter()
+                .filter_map(repo_dirs::row_dir)
+                .any(|other| repo_dirs::overlaps(&other, path))
+        };
+        if owned(dir) {
+            return Ok(());
+        }
+        if !self.manages(dir) {
+            log::warn!(
+                "dropped data: {} is outside the data directory and is left in place",
+                dir.display()
+            );
+            return Ok(());
+        }
+        let wal = repo_dirs::wal_dir(dir);
+        for path in [wal.as_path(), dir] {
+            if !owned(path) {
+                repo_dirs::remove_tree(path).await.map_err(|error| {
+                    DbError::Storage(format!("remove {}: {error}", path.display()))
+                })?;
+            }
+        }
+        self.remove_empty_database_dir(dir).await;
+        Ok(())
+    }
+
+    async fn remove_empty_database_dir(&self, dir: &Path) {
+        let Some(parent) = dir.parent().filter(|parent| self.manages(parent)) else {
+            return;
+        };
+        let Some(name) = parent.file_name().and_then(|name| name.to_str()) else {
+            return;
+        };
+        if self
+            .dbs
+            .iter()
+            .any(|db| db.key().eq_ignore_ascii_case(name))
+        {
+            return;
+        }
+        // Fails on a directory that is not empty, which is the point.
+        let _ = tokio::fs::remove_dir(parent).await;
+    }
+
+    // A store a catalogue row still names belongs to a drop that did not finish.
+    async fn catalogue_names_store(
+        &self,
+        db_name: &str,
+        repo_name: &str,
+        store: &str,
+    ) -> DbResult<bool> {
+        for row in self.system_store.load_tables().await? {
+            let (Some(db), Some(repo), Some(table)) = (
+                row["db_name"].as_str(),
+                row["repo_name"].as_str(),
+                row["table_name"].as_str(),
+            ) else {
+                continue;
+            };
+            if db != db_name || repo != repo_name {
+                continue;
+            }
+            let config = table_config_from_catalogue_record(table, &row)?;
+            let names = table_store_names(table, config.store_id.as_ref());
+            if [names.data, names.info, names.history]
+                .iter()
+                .any(|name| name == store)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// `Ok(false)`: the repository that owns the store is not open.
+    async fn remove_store(&self, dir: &Path, store: &str, rows: &[QueryValue]) -> DbResult<bool> {
+        let mut owned = false;
+        for row in rows {
+            if !repo_dirs::row_dir(row).is_some_and(|other| repo_dirs::same_dir(&other, dir)) {
+                continue;
+            }
+            owned = true;
+            let (Some(db_name), Some(repo_name)) =
+                (row["db_name"].as_str(), row["repo_name"].as_str())
+            else {
+                continue;
+            };
+            if self
+                .catalogue_names_store(db_name, repo_name, store)
+                .await?
+            {
+                return Ok(true);
+            }
+            // Clone out: no map guard may be held across the await.
+            let db = self.dbs.get(db_name).map(|db| db.clone());
+            if let Some(repo) = db.and_then(|db| db.get_repo(repo_name)) {
+                repo.delete_unused_store(store).await?;
+                return Ok(true);
+            }
+        }
+        // No owner: the repository went, and its directory with the store.
+        Ok(!owned)
+    }
+
+    /// Finish what an earlier run recorded, then report what nothing owns.
+    pub(in crate::shamir_db) async fn finish_at_boot(self: &Arc<Self>) {
+        let items: Vec<PendingRemoval> = match self.system_store.load_pending_removals().await {
+            Ok(value) => {
+                let root = self.data_root.as_deref();
+                value
+                    .as_ref()
+                    .and_then(QueryValue::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| PendingRemoval::decode(item, root))
+                    .collect()
+            }
+            Err(error) => {
+                log::warn!("dropped data: the pending list is unreadable: {error}");
+                Vec::new()
+            }
+        };
+        *self.pending.lock().await = items.clone();
+        let mut retry = Vec::new();
+        for item in items {
+            if !self.finished(&item).await {
+                retry.push((item, Vec::new()));
+            }
+        }
+        self.schedule(retry);
+        self.report_leftovers().await;
+    }
+
+    /// Repository directories under the data directory that no repository owns.
+    pub(in crate::shamir_db) async fn orphaned_dirs(&self) -> DbResult<Vec<PathBuf>> {
+        let Some(root) = self.data_root.clone() else {
+            return Ok(Vec::new());
+        };
+        let rows = self.system_store.load_repositories().await?;
+        let found = tokio::task::spawn_blocking(move || repo_dirs::repository_dirs(&root))
+            .await
+            .map_err(|error| DbError::Internal(error.to_string()))?
+            .map_err(|error| DbError::Storage(format!("scan of the data directory: {error}")))?;
+        let pending = self.pending.lock().await;
+        Ok(found
+            .into_iter()
+            .filter(|dir| {
+                !self.is_system(dir)
+                    && !rows
+                        .iter()
+                        .filter_map(repo_dirs::row_dir)
+                        .any(|other| repo_dirs::overlaps(&other, dir))
+                    && !pending
+                        .iter()
+                        .any(|item| repo_dirs::overlaps(&item.dir, dir))
+            })
+            .collect())
+    }
+
+    async fn report_leftovers(&self) {
+        match self.orphaned_dirs().await {
+            Ok(dirs) => {
+                for dir in dirs {
+                    log::warn!(
+                        "{} belongs to no repository (left by an earlier drop); \
+                         it is not removed",
+                        dir.display()
+                    );
+                }
+            }
+            Err(error) => log::warn!("dropped data: {error}"),
+        }
+        let dbs: Vec<(String, DbInstance)> = self
+            .dbs
+            .iter()
+            .map(|db| (db.key().clone(), db.value().clone()))
+            .collect();
+        for (db_name, db) in dbs {
+            for repo_name in db.list_repos() {
+                let Some(repo) = db.get_repo(&repo_name) else {
+                    continue;
+                };
+                match repo.unowned_table_stores().await {
+                    Ok(stores) if !stores.is_empty() => log::warn!(
+                        "repository '{db_name}/{repo_name}' keeps table stores no table owns \
+                         (left by an earlier drop or rename); they are not removed: {stores:?}"
+                    ),
+                    Ok(_) => {}
+                    Err(error) => {
+                        log::warn!("repository '{db_name}/{repo_name}': store list: {error}")
+                    }
+                }
+            }
+        }
+    }
+}

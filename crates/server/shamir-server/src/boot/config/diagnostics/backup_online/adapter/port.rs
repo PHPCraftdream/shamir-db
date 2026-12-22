@@ -36,6 +36,7 @@ use shamir_db::engine::repo::RepoInstance;
 use shamir_db::ShamirDb;
 use shamir_types::types::value::QueryValue;
 use tokio::runtime::Handle;
+use tokio::sync::OwnedRwLockReadGuard;
 
 use crate::sync::durability::backup::online::progress::{BackupStage, CancelFlag};
 use crate::sync::durability::backup::online::wal_capture::{
@@ -117,6 +118,9 @@ pub struct EngineBackupPort {
     /// Seal holds per repo, kept until `end_seal` (design "Step 1d
     /// decisions" (a)); removing the entry drops the hold (idempotent).
     seals: Mutex<TFxMap<String, SealHold>>,
+    /// Keeps dropped data on disk from step A to `release_pins`: the copy
+    /// passes must not see directories vanish.
+    reclaim_hold: Mutex<Option<OwnedRwLockReadGuard<()>>>,
 }
 
 impl EngineBackupPort {
@@ -136,6 +140,7 @@ impl EngineBackupPort {
             captured: Mutex::new(TFxMap::default()),
             pins: Mutex::new(Vec::new()),
             seals: Mutex::new(TFxMap::default()),
+            reclaim_hold: Mutex::new(None),
         }
     }
 
@@ -514,6 +519,8 @@ fn rel_slash(path: &Path) -> String {
 
 impl OnlineBackupPort for EngineBackupPort {
     fn catalogue(&self) -> Result<Vec<RepoSource>, PortError> {
+        let hold = self.bridge(self.db.hold_dropped_data());
+        *self.reclaim_hold.lock() = Some(hold);
         let records = self
             .bridge(self.db.system_store().load_repositories())
             .map_err(|error| {
@@ -718,6 +725,7 @@ impl OnlineBackupPort for EngineBackupPort {
 
     fn release_pins(&self) {
         self.pins.lock().clear();
+        *self.reclaim_hold.lock() = None;
     }
 }
 

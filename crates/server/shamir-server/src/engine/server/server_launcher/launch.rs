@@ -414,7 +414,18 @@ impl ServerLauncher {
             .await
             .map_err(|e| LaunchFailure::after_lock(e, &config.data_dir, &mut data_dir_lock))?;
         if !default_db.has_repo("main") {
-            let factory = BoxRepoFactory::fjall(&default_main_path);
+            // A dropped `default.main` may have left a directory behind.
+            let path = shamir
+                .unused_repository_dir(&default_main_path)
+                .await
+                .map_err(|e| {
+                    LaunchFailure::after_lock(
+                        BootError::ShamirDbInit(format!("default.main directory: {e}")),
+                        &config.data_dir,
+                        &mut data_dir_lock,
+                    )
+                })?;
+            let factory = BoxRepoFactory::fjall(&path);
             shamir
                 .add_repo("default", RepoConfig::new("main", factory))
                 .await
@@ -425,7 +436,7 @@ impl ServerLauncher {
                         &mut data_dir_lock,
                     )
                 })?;
-            tracing::info!(path = ?default_main_path, "created durable default.main repo");
+            tracing::info!(?path, "created durable default.main repo");
         }
 
         // Replay the wire-tables registry: re-register every table that a
@@ -436,24 +447,7 @@ impl ServerLauncher {
         let tables_registry = Arc::new(TablesRegistry::open(&config.data_dir).map_err(|e| {
             LaunchFailure::after_lock(BootError::from(e), &config.data_dir, &mut data_dir_lock)
         })?);
-        {
-            let snap = tables_registry.snapshot();
-            for (db_name, repo_name, table_name) in snap.iter_entries() {
-                if let Some(db) = shamir.get_db(db_name) {
-                    if !db.has_table(repo_name, table_name) {
-                        if let Err(e) = db.create_table_checked(repo_name, table_name).await {
-                            tracing::warn!(
-                                db = db_name,
-                                repo = repo_name,
-                                table = table_name,
-                                ?e,
-                                "tables_registry replay: create_table failed"
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        tables_registry.replay(&shamir).await;
         // RI-15 — global in-flight response-byte budget. F-29 (#822): the
         // code-level default is now finite
         // (`default_max_inflight_response_bytes`, 4x `max_result_size_bytes`'s

@@ -2,6 +2,7 @@ use self::rename_attempt::RenameAttempt;
 use self::rename_freeze::RenameFreeze;
 pub use self::rename_freeze::{begin_migration_freeze, begin_migration_freeze_admitted};
 pub use self::rename_outcome::RenamePersistOutcome;
+pub use self::repo_membership_impl::ReleasedTable;
 use super::RepoInstance;
 use crate::meta::repo_identity::RepoIdentity;
 use crate::repo::changelog_store::write_domain::RepoWritePermit;
