@@ -480,7 +480,21 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
             _ => {}
         }
     }
-    Box::pin(authorize_schema_rule_operations(executor, &body.operations)).await?;
+    // Completed operations are not run again and their renames are in place.
+    let completed = history
+        .events
+        .iter()
+        .filter(|event| {
+            resume
+                && event.migration == submission.metadata
+                && event.kind == JournalEventKind::OperationComplete
+        })
+        .filter_map(|event| event.operation_index)
+        .map(|index| index as usize + 1)
+        .max()
+        .unwrap_or(0);
+    let pending = body.operations.get(completed..).unwrap_or_default();
+    Box::pin(authorize_schema_rule_operations(executor, pending)).await?;
     Box::pin(preflight_checks(executor, &body.operations)).await?;
 
     // Even without a function-family operation, another migration could rename

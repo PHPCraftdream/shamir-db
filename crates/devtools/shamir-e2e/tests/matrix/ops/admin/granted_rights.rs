@@ -1,6 +1,7 @@
 //! What a granted right admits for a non-superuser, directly and through an
 //! application schema migration: ownership of a table (`Manage`) for its schema
-//! rules, `Execute` on `compiler://` for compiling source.
+//! rules and for foreign keys into it, `Execute` on `compiler://` for compiling
+//! `shamir` source.
 
 use std::fmt::Debug;
 
@@ -11,6 +12,9 @@ use shamir_client::schema_migration::{
     ApplicationMigrationSet, MigrationError, SchemaMigrationTarget,
 };
 use shamir_client::{Client, ClientError, ConnectOptions, QueryValue};
+use shamir_query_types::admin::types::schema_migration::{
+    MigrationDictionaries, PinnedFieldDictionary, SchemaMigrationBody,
+};
 use shamir_query_types::batch::BatchOp;
 use shamir_types::access::{principal64, OWNER_SYSTEM};
 use shamir_types::types::record_id::RecordId;
@@ -21,6 +25,7 @@ use crate::common::{boot, create_db_and_items, options, repo_field_dict, Matrix}
 const DB: &str = "rights";
 const PASSWORD: &str = "a long ordinary pass phrase";
 const SOURCE: &str = "@entry procedure answer() -> i64 { return 41; }";
+const RUST_SOURCE: &str = "pub fn never_compiled() {}";
 
 /// A new ordinary account and its principal id.
 async fn user(admin: &Client, matrix: &Matrix, name: &str) -> (Client, u64) {
@@ -98,8 +103,8 @@ async fn serving_target(client: &Client, set: &ApplicationMigrationSet) -> Schem
 }
 
 /// One migration per entry, ordinals from 1.
-fn migration_set(bodies: Vec<(&str, Vec<BatchOp>)>) -> ApplicationMigrationSet {
-    let bodies = bodies
+fn migration_bodies(bodies: Vec<(&str, Vec<BatchOp>)>) -> Vec<SchemaMigrationBody> {
+    bodies
         .into_iter()
         .zip(1..)
         .map(|((id, ops), ordinal)| {
@@ -109,8 +114,11 @@ fn migration_set(bodies: Vec<(&str, Vec<BatchOp>)>) -> ApplicationMigrationSet {
             }
             migration.build().expect("migration body validates")
         })
-        .collect();
-    ApplicationMigrationSet::new(bodies).expect("migration set")
+        .collect()
+}
+
+fn migration_set(bodies: Vec<(&str, Vec<BatchOp>)>) -> ApplicationMigrationSet {
+    ApplicationMigrationSet::new(migration_bodies(bodies)).expect("migration set")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -249,7 +257,7 @@ async fn compiling_source_follows_the_rights_on_the_compiler() {
     };
     let validator = || {
         ddl::create_validator("guard")
-            .source("pub fn never_compiled() {}")
+            .source(RUST_SOURCE)
             .build()
             .expect("validator builds")
     };
@@ -282,6 +290,27 @@ async fn compiling_source_follows_the_rights_on_the_compiler() {
         .expect("upload builds");
     assert_refused(run(&grantee, upload).await, "permission_denied");
     assert_refused(run(&bystander, check()).await, "permission_denied");
+
+    // Rust source runs on the host: the right does not cover it.
+    let rust_check = ddl::check_function()
+        .source(RUST_SOURCE)
+        .build()
+        .expect("check builds");
+    let rust_function = || {
+        ddl::create_function("native")
+            .lang("rust")
+            .source(RUST_SOURCE)
+            .build()
+            .expect("function builds")
+    };
+    for op in [rust_check.clone(), rust_function(), validator()] {
+        assert_refused(run(&grantee, op).await, "permission_denied");
+    }
+    for op in [rust_check, rust_function(), validator()] {
+        let native = migration_set(vec![("native", vec![op])]);
+        refused_at_plan_and_apply(&grantee, target, &native, "permission_denied").await;
+    }
+
     let applied = grantee
         .apply_next(DB, target, &set)
         .await
@@ -311,6 +340,140 @@ async fn compiling_source_follows_the_rights_on_the_compiler() {
 
     grantee.close().await;
     bystander.close().await;
+    admin.close().await;
+    matrix.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_foreign_key_needs_ownership_of_the_referenced_table() {
+    let matrix = boot().await;
+    let admin = Client::connect(options(matrix.tcp))
+        .await
+        .expect("admin login");
+    create_db_and_items(&admin, DB).await;
+    for table in ["victim", "bare"] {
+        run(&admin, ddl::create_table(table).repo("main").build())
+            .await
+            .expect("create the referenced table");
+    }
+    let dict = repo_field_dict(&admin, DB, "main", &["name", "id"]).await;
+    run(
+        &admin,
+        ddl::create_index("victim_id", "victim")
+            .field("id")
+            .build(dict.as_ref())
+            .expect("index builds"),
+    )
+    .await
+    .expect("index the referenced field");
+    let (manager, principal) = user(&admin, &matrix, "manager").await;
+    make_manager(&admin, principal).await;
+    admin
+        .chown(DB, res::table(DB, "main", "items"), principal)
+        .await
+        .expect("hand over the referencing table");
+
+    let reference = |parent: &str| {
+        ddl::field(["name"])
+            .int()
+            .foreign_key(parent, "id")
+            .build(dict.as_ref())
+            .expect("rule builds")
+    };
+    let add = |parent: &str| {
+        ddl::add_schema_rule("items")
+            .rule(reference(parent))
+            .build(dict.as_ref())
+            .expect("add builds")
+    };
+    let set_rules = |parent: &str| {
+        ddl::set_table_schema("items")
+            .rules([reference(parent)])
+            .build()
+    };
+    // The client checksums field paths against the ids it built them from.
+    let mut names = PinnedFieldDictionary::new();
+    let name_id = dict.field("name").expect("registered field");
+    names.insert(name_id, "name").expect("pin name");
+    let id_id = dict.field("id").expect("registered field");
+    names.insert(id_id, "id").expect("pin id");
+    let mut dictionaries = MigrationDictionaries::new();
+    dictionaries.pin("main", names);
+    let keyed = |parent: &str| {
+        let bodies = migration_bodies(vec![("key", vec![set_rules(parent)])]);
+        ApplicationMigrationSet::with_dictionaries(bodies, &dictionaries).expect("migration set")
+    };
+    let target = serving_target(&manager, &keyed("victim")).await;
+
+    // Indexed, unindexed and absent tables are refused alike.
+    for parent in ["victim", "bare", "ghost"] {
+        for op in [add(parent), set_rules(parent)] {
+            assert_refused(run(&manager, op).await, "access_denied");
+        }
+        refused_at_plan_and_apply(&manager, target, &keyed(parent), "access_denied").await;
+    }
+
+    admin
+        .chown(DB, res::table(DB, "main", "victim"), principal)
+        .await
+        .expect("grant the referenced table");
+    run(&manager, add("victim"))
+        .await
+        .expect("the owner of both tables adds the key");
+    // Nothing was journaled: the same ordinal applies.
+    let applied = manager
+        .apply_next(DB, target, &keyed("victim"))
+        .await
+        .expect("the owner of both tables migrates the key");
+    assert_eq!(applied.status, "applied");
+
+    manager.close().await;
+    admin.close().await;
+    matrix.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn renames_in_a_body_do_not_move_the_check_to_another_table() {
+    let matrix = boot().await;
+    let admin = Client::connect(options(matrix.tcp))
+        .await
+        .expect("admin login");
+    create_db_and_items(&admin, DB).await;
+    run(&admin, ddl::create_table("victim").repo("main").build())
+        .await
+        .expect("create the other table");
+    let (manager, principal) = user(&admin, &matrix, "manager").await;
+    make_manager(&admin, principal).await;
+    admin
+        .chown(DB, res::table(DB, "main", "items"), principal)
+        .await
+        .expect("hand over items");
+    // Data rights to rename it, not ownership.
+    admin
+        .chmod(DB, res::table(DB, "main", "victim"), 0o777)
+        .await
+        .expect("open the other table's data");
+
+    let swap = migration_set(vec![(
+        "swap",
+        vec![
+            ddl::rename_table("items", "spare").build(),
+            ddl::rename_table("victim", "items").build(),
+            ddl::set_table_schema("items").build(),
+        ],
+    )]);
+    let target = serving_target(&manager, &swap).await;
+    refused_at_plan_and_apply(&manager, target, &swap, "access_denied").await;
+
+    // No intent was journaled: the ordinal is still free for another body.
+    let own = migration_set(vec![("own", vec![ddl::set_table_schema("items").build()])]);
+    let applied = manager
+        .apply_next(DB, target, &own)
+        .await
+        .expect("the manager changes its own table's rules");
+    assert_eq!(applied.status, "applied");
+
+    manager.close().await;
     admin.close().await;
     matrix.shutdown().await;
 }

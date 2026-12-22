@@ -34,7 +34,7 @@ use super::apply_journal::{
 #[path = "ddl_postconditions.rs"]
 mod ddl_postconditions;
 
-use self::ddl_postconditions::{index_exists, stored_rules, table_exists};
+use self::ddl_postconditions::{index_exists, same_rule, same_rules, stored_rules, table_exists};
 
 /// Parameter bundle for one fenced run: the runner takes this single struct
 /// instead of a long argument list (rust-guard: no new `#[allow]`).
@@ -816,7 +816,7 @@ async fn reconcile_pending(
         }
         SchemaMigrationOp::SetTableSchema(op) => {
             let rules = stored_rules(executor, &op.repo, &op.set_table_schema).await?;
-            if rules == op.schema {
+            if same_rules(&rules, &op.schema) {
                 Ok(ReconcileOutcome::AlreadyApplied(format!(
                     "set schema of table '{}/{}' ({} rules)",
                     op.repo,
@@ -831,7 +831,7 @@ async fn reconcile_pending(
         }
         SchemaMigrationOp::AddSchemaRule(op) => {
             let rules = stored_rules(executor, &op.repo, &op.add_schema_rule).await?;
-            if rules.iter().any(|rule| rule == &op.rule) {
+            if rules.iter().any(|rule| same_rule(rule, &op.rule)) {
                 Ok(ReconcileOutcome::AlreadyApplied(format!(
                     "added schema rule to table '{}/{}'",
                     op.repo, op.add_schema_rule

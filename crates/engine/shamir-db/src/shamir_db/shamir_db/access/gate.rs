@@ -22,26 +22,31 @@ impl AccessGate for ShamirDb {
 impl ShamirDb {
     /// Whether a network server may pass an admin `op` of a non-superuser on to
     /// the engine. Schema rules are refused by their handler without `Manage` on
-    /// the table; compiling source needs `Execute` on `compiler://`. Uploading
-    /// bytes, grants of egress or secrets and validator replacement do not pass.
+    /// the table. Compiling `shamir` source, which stays in process, needs
+    /// `Execute` on `compiler://`. Rust source runs on the host behind a scan
+    /// that is no sandbox: it, validators, uploaded bytes and grants of egress or
+    /// secrets do not pass.
     pub async fn admitted_by_rights(&self, actor: &Actor, op: &BatchOp) -> bool {
-        let compiles_source = match op {
+        let compiles_shamir = match op {
             BatchOp::SetTableSchema(_)
             | BatchOp::AddSchemaRule(_)
             | BatchOp::RemoveSchemaRule(_) => return true,
             BatchOp::CreateFunction(op) => {
-                op.source.is_some()
+                op.lang.as_deref() == Some("shamir")
+                    && op.source.is_some()
                     && op.wasm.is_none()
                     && op.net_grants.is_empty()
                     && op.secret_grants.is_empty()
             }
             BatchOp::CheckFunction(op) => {
-                op.check_function.source.is_some() && op.check_function.wasm.is_none()
+                let spec = &op.check_function;
+                spec.lang.as_deref() == Some("shamir")
+                    && spec.source.is_some()
+                    && spec.wasm.is_none()
             }
-            BatchOp::CreateValidator(op) => op.source.is_some() && op.wasm.is_none() && !op.replace,
             _ => return false,
         };
-        compiles_source
+        compiles_shamir
             && self
                 .authorize_access(actor, &ResourcePath::WasmCompiler, Action::Execute)
                 .await
