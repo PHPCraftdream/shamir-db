@@ -52,7 +52,7 @@ runs:
         test -f "$bin"
         {
           echo "SHAMIR_SERVER_BIN=$bin"
-          echo "SHAMIR_SERVER_SHA256=$(sha256sum "$bin" | cut -d' ' -f1)"
+          echo "SHAMIR_SERVER_SHA256=$(sha256sum < "$bin" | cut -d' ' -f1)"
         } >> "$GITHUB_ENV"
     - name: Node e2e
       shell: bash
