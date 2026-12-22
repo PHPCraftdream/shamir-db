@@ -1,9 +1,10 @@
 //! Exact table/index/schema-rule postconditions shared by apply and reconcile.
 
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationOp;
+use shamir_query_types::write::DVal;
 use shamir_types::core::own_frame::on_heap;
 
-use crate::query::admin::FieldRuleDto;
+use crate::query::admin::{FieldRuleDto, SetTableSchemaOp};
 use crate::query::batch::BatchError;
 use crate::shamir_db::shamir_db::schema_management::SCHEMA_FIELD;
 use crate::shamir_db::ShamirDb;
@@ -81,6 +82,62 @@ pub(super) fn same_rule(stored: &FieldRuleDto, intended: &FieldRuleDto) -> bool 
 /// Whether the stored rule set is the intended one, in order.
 pub(super) fn same_rules(stored: &[FieldRuleDto], intended: &[FieldRuleDto]) -> bool {
     stored.len() == intended.len() && stored.iter().zip(intended).all(|(s, i)| same_rule(s, i))
+}
+
+/// Whether a `one_of` member holds a map.
+fn holds_map(member: &DVal) -> bool {
+    match member {
+        DVal::Map(_) => true,
+        DVal::Array(items) => items.iter().any(holds_map),
+        _ => false,
+    }
+}
+
+/// `member` as servers that lost map members stored it.
+fn maps_as_null(member: &DVal) -> DVal {
+    match member {
+        DVal::Map(_) => DVal::Null,
+        DVal::Array(items) => DVal::Array(items.iter().map(maps_as_null).collect()),
+        other => other.clone(),
+    }
+}
+
+/// An interrupted run of an earlier server stored a map member of `one_of` as
+/// null, which no postcondition accepts. When the stored rules differ from
+/// `intended` in that only, store the intended ones.
+pub(super) async fn restore_map_members(
+    executor: &ShamirAdminExecutor,
+    repo: &str,
+    table: &str,
+    intended: &[FieldRuleDto],
+) -> Result<(), BatchError> {
+    let members = |rule: &FieldRuleDto| rule.constraints.one_of.iter().flatten().any(holds_map);
+    if !intended.iter().any(members) {
+        return Ok(());
+    }
+    let mut lossy = intended.to_vec();
+    for member in lossy
+        .iter_mut()
+        .flat_map(|rule| rule.constraints.one_of.iter_mut().flatten())
+    {
+        *member = maps_as_null(member);
+    }
+    if !same_rules(&stored_rules(executor, repo, table).await?, &lossy) {
+        return Ok(());
+    }
+    log::warn!(
+        "schema migration resume: '{}/{repo}/{table}' holds null for a one_of map member; \
+         storing the rules of the migration",
+        executor.db_name
+    );
+    let op = SetTableSchemaOp {
+        set_table_schema: table.to_owned(),
+        repo: repo.to_owned(),
+        schema: intended.to_vec(),
+        expected_version: None,
+    };
+    on_heap(|| executor.handle_set_table_schema(&op)).await?;
+    Ok(())
 }
 
 /// Exact §4.2 postcondition of one operation. `created_from_absent` carries

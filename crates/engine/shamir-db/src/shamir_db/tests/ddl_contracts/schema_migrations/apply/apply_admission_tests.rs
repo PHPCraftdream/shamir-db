@@ -13,7 +13,10 @@ use shamir_query_builder::{batch::Batch, ddl};
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationBody, SchemaMigrationSubmission,
 };
+use shamir_query_types::admin::FieldRuleDto;
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::read::receipts::{SchemaReceiptDto, TypedReplyDto};
+use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_query_types::write::DVal;
 use shamir_query_types::WriteOp;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
@@ -25,6 +28,7 @@ use super::super::helpers::{
 use super::helpers::{
     apply_request, assert_code, empty_predecessor, grant_other_read_only, identity, journal_rows,
     persistent_owner_db, run_apply, run_apply_as, str_field, submission, submission_with_checksum,
+    OWNER,
 };
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -763,4 +767,129 @@ async fn an_interrupted_migration_with_old_default_checksum_resumes() {
         status.get("last_applied_checksum"),
         Some(&checksum_value(current))
     );
+}
+
+// ── a map in `one_of` ────────────────────────────────────────────────────────
+
+const MAPPED_FIELDS: [&str; 2] = ["extra", "a"];
+
+fn mapped_rules(resolver: &dyn FieldResolver, member: DVal) -> [FieldRuleDto; 1] {
+    [ddl::field(["extra"])
+        .map()
+        .one_of([member])
+        .build(resolver)
+        .unwrap()]
+}
+
+fn map_member(resolver: &dyn FieldResolver) -> DVal {
+    let mut map = shamir_types::types::common::TMap::default();
+    map.insert(resolver.field("a").unwrap(), DVal::Int(1));
+    DVal::Map(map)
+}
+
+/// Journal an interrupted run of a migration that creates `mapped` with a map
+/// in `one_of`, resume it, and check the stored rules. `stored_as` creates the
+/// table first, as a server that lost the member left it.
+async fn resume_mapped_migration(stored_as: Option<DVal>) {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    let scope = field_scope(&db, "testdb", "main", &MAPPED_FIELDS).await;
+    let resolver = scope.resolver.as_ref();
+    let rules = mapped_rules(resolver, map_member(resolver));
+    let file = SchemaMigration::new("old-001", 1, "map members")
+        .op(ddl::create_table("mapped").schema(rules.clone()).build())
+        .unwrap()
+        .build()
+        .unwrap();
+    let pins = dictionaries_with_fields(&file, "main", resolver, &MAPPED_FIELDS);
+    let checksum =
+        shamir_query_types::admin::types::schema_migration::journaled_body_checksum_with(
+            &file, &pins,
+        )
+        .unwrap();
+
+    let interrupted = stored_as.is_some();
+    if let Some(member) = stored_as {
+        let mut b = Batch::new();
+        b.scopes([scope.scope.clone()]);
+        b.create_table(
+            "ct",
+            ddl::create_table("mapped").schema(mapped_rules(resolver, member)),
+        );
+        db.execute_as(OWNER, "testdb", &b.try_build().unwrap())
+            .await
+            .unwrap();
+    }
+    let store = db.system_store();
+    let context = SchemaMigrationContext::new(Actor::System, FormatEpoch::Unknown);
+    let generation = store
+        .acquire_schema_migration_fence(
+            target,
+            0,
+            file.metadata.clone(),
+            file.clone(),
+            checksum,
+            false,
+            &context,
+        )
+        .await
+        .unwrap();
+    if interrupted {
+        let step = SchemaMigrationStep {
+            kind: JournalEventKind::OperationIntent,
+            operation_index: Some(0),
+            evidence: Some("pre_state=absent".to_owned()),
+        };
+        store
+            .append_schema_migration_event(
+                target,
+                generation,
+                file.metadata.clone(),
+                checksum,
+                step,
+                &context,
+            )
+            .await
+            .unwrap();
+    }
+
+    let resumed = run_apply(
+        &db,
+        apply_request(
+            &target,
+            empty_predecessor(),
+            generation,
+            SchemaMigrationSubmission::new(&file, checksum),
+        ),
+    )
+    .await
+    .expect("the journaled migration resumes");
+    assert_eq!(str_field(&resumed, "status"), "applied");
+
+    let mut b = Batch::new();
+    b.get_table_schema("gs", ddl::get_table_schema("mapped"));
+    let response = db
+        .execute_as(OWNER, "testdb", &b.try_build().unwrap())
+        .await
+        .unwrap();
+    let QueryRecord::TypedReply(reply) = &response.results[&OpSlot(0)].records[0] else {
+        panic!("expected a typed reply");
+    };
+    let TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt)) = &**reply else {
+        panic!("expected a schema");
+    };
+    assert_eq!(
+        receipt.schema[0].constraints.one_of,
+        rules[0].constraints.one_of
+    );
+}
+
+#[tokio::test]
+async fn a_journaled_migration_with_a_map_member_resumes() {
+    resume_mapped_migration(None).await;
+}
+
+#[tokio::test]
+async fn a_table_left_with_null_for_a_map_member_is_finished_on_resume() {
+    resume_mapped_migration(Some(DVal::Null)).await;
 }

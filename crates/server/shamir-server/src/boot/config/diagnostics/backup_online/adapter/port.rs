@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use shamir_collections::TFxMap;
+use shamir_collections::{TFxMap, TFxSet};
 use shamir_db::engine::repo::repo_instance::{OnlineBackupError, SealHold, TruncationPinGuard};
 use shamir_db::engine::repo::RepoInstance;
 use shamir_db::ShamirDb;
@@ -66,9 +66,53 @@ pub struct PortRunState {
     stage: AtomicU8,
     /// Repos excluded from the captured set, with the reason (Q8/Q9).
     excluded: Mutex<Vec<String>>,
-    /// Number of file-backed repos in the step-A catalogue snapshot; `None`
-    /// until it is taken.
-    snapshot_count: Mutex<Option<usize>>,
+    /// `"<db>/<repo>"` of the copied repos in the step-A catalogue snapshot;
+    /// `None` until it is taken.
+    snapshot: Mutex<Option<TFxSet<String>>>,
+}
+
+/// What a backup does with the repository of a catalogue row.
+pub(crate) enum CatalogueRepo {
+    /// It has files and a live instance.
+    Copied {
+        db_name: String,
+        repo_name: String,
+        store_dir: PathBuf,
+    },
+    /// Q8: it has no files.
+    InMemory,
+    /// Q9: a row without a live instance, a dropped repo's inert orphan dir.
+    Dropped,
+}
+
+/// The name and the fate of the repository of `record`. The snapshot and the
+/// count made at the end of a run both read it, so they count the same set.
+pub(crate) fn catalogue_repo(
+    db: &ShamirDb,
+    record: &QueryValue,
+) -> Option<(String, CatalogueRepo)> {
+    let QueryValue::Map(fields) = record else {
+        return None;
+    };
+    let db_name = fields.get("db_name").and_then(|v| v.as_str())?;
+    let repo_name = fields.get("repo_name").and_then(|v| v.as_str())?;
+    let repo = match fields.get("path").and_then(|v| v.as_str()) {
+        None => CatalogueRepo::InMemory,
+        Some(path)
+            if db
+                .get_db(db_name)
+                .and_then(|d| d.get_repo(repo_name))
+                .is_some() =>
+        {
+            CatalogueRepo::Copied {
+                db_name: db_name.to_string(),
+                repo_name: repo_name.to_string(),
+                store_dir: PathBuf::from(path),
+            }
+        }
+        Some(_) => CatalogueRepo::Dropped,
+    };
+    Some((format!("{db_name}/{repo_name}"), repo))
 }
 
 impl PortRunState {
@@ -84,14 +128,20 @@ impl PortRunState {
 
     /// Repos in the step-A catalogue snapshot.
     pub fn snapshot_count(&self) -> usize {
-        self.snapshot_count.lock().unwrap_or(0)
+        self.snapshot.lock().as_ref().map_or(0, |names| names.len())
     }
 
     /// How many of the `live` repos the snapshot does not have; none without
     /// a snapshot, which leaves nothing to compare with.
-    pub fn created_since_snapshot(&self, live: impl FnOnce() -> usize) -> usize {
-        let count = *self.snapshot_count.lock();
-        count.map_or(0, |count| live().saturating_sub(count))
+    pub fn created_since_snapshot(&self, live: impl FnOnce() -> Vec<String>) -> usize {
+        if self.snapshot.lock().is_none() {
+            return 0;
+        }
+        let live = live();
+        let snapshot = self.snapshot.lock();
+        snapshot.as_ref().map_or(0, |names| {
+            live.iter().filter(|name| !names.contains(*name)).count()
+        })
     }
 
     /// Stage hint mapped to a protocol stage.
@@ -591,39 +641,29 @@ impl OnlineBackupPort for EngineBackupPort {
         let mut captured = self.captured.lock();
         captured.clear();
         for record in &records {
-            let QueryValue::Map(fields) = record else {
+            let Some((qualified, repo)) = catalogue_repo(&self.db, record) else {
                 continue;
             };
-            let Some(db_name) = fields.get("db_name").and_then(|v| v.as_str()) else {
-                continue;
+            let copied = match repo {
+                CatalogueRepo::Copied {
+                    db_name,
+                    repo_name,
+                    store_dir,
+                } => Ok((db_name, repo_name, store_dir)),
+                CatalogueRepo::InMemory => Err("in-memory, not copied"),
+                // Still copied by the protocol's residual pass, but there is
+                // nothing to pin, capture or seal.
+                CatalogueRepo::Dropped => Err("dropped; dir copied as inert orphan"),
             };
-            let Some(repo_name) = fields.get("repo_name").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let _engine = fields.get("engine").and_then(|v| v.as_str());
-            let path = fields.get("path").and_then(|v| v.as_str());
-            let qualified = format!("{db_name}/{repo_name}");
-            // Q8: in-memory repos have no files; reported, never copied.
-            let Some(store_dir) = path.map(PathBuf::from) else {
-                self.run
-                    .excluded
-                    .lock()
-                    .push(format!("{qualified} (in-memory, not copied)"));
-                continue;
-            };
-            // A catalogue row without a live instance is a dropped repo's
-            // inert orphan dir (Q9): still copied by the protocol's residual
-            // pass, but there is nothing to pin, capture or seal.
-            let Some(_instance) = self
-                .db
-                .get_db(db_name)
-                .and_then(|db| db.get_repo(repo_name))
-            else {
-                self.run
-                    .excluded
-                    .lock()
-                    .push(format!("{qualified} (dropped; dir copied as inert orphan)"));
-                continue;
+            let (db_name, repo_name, store_dir) = match copied {
+                Ok(repo) => repo,
+                Err(reason) => {
+                    self.run
+                        .excluded
+                        .lock()
+                        .push(format!("{qualified} ({reason})"));
+                    continue;
+                }
             };
             // WAL dir convention (design 1.3 WAL / durability_access): a
             // sibling of the store dir, `<store file name>.shamirwal`.
@@ -632,21 +672,14 @@ impl OnlineBackupPort for EngineBackupPort {
                 wal.push(".shamirwal");
                 store_dir.with_file_name(wal)
             });
-            captured.insert(
-                qualified.clone(),
-                (
-                    db_name.to_string(),
-                    repo_name.to_string(),
-                    store_dir.clone(),
-                ),
-            );
+            captured.insert(qualified.clone(), (db_name, repo_name, store_dir.clone()));
             sources.push(RepoSource {
                 name: qualified,
                 store_dir,
                 wal_dir,
             });
         }
-        *self.run.snapshot_count.lock() = Some(sources.len());
+        *self.run.snapshot.lock() = Some(captured.keys().cloned().collect());
         Ok(sources)
     }
 

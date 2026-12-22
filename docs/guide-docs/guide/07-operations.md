@@ -1759,6 +1759,10 @@ durable-удаляется из staged-каталога и репозитори�
 исключённых. Если строки в копии нет, репозиторий в снимке и в отчёте
 просто отсутствует.
 
+`repos_in_snapshot` и `repos_created_during` считают один и тот же набор:
+репозитории с файлами и живым экземпляром. Репозитории в памяти не входят ни в
+одно из чисел.
+
 **Lock-файлы в снимке.** Online-снимок не содержит `.shamir.lock`
 (maintenance-lock сервера) и вложенных Fjall-артефактов `lock` — это
 runtime-артефакты, копирующий движок пропускает их по имени на всех ОС,
@@ -3121,6 +3125,31 @@ scrape_configs:
   Два процесса на одних данных → второй не стартует.
 * **Logging — non-blocking.** Никогда не блокирует горячий путь. Overflow
   — lossy (лучше потерять лог, чем запрос).
+
+## Schema rules: what is stored
+
+A rule is stored as it was sent, or refused with `bad_schema` before anything
+changes. This holds for `set_table_schema`, `add_schema_rule`, the `schema` of
+`create_table`, every client and the shell.
+
+* `one_of` takes literals: null, booleans, integers up to `u64`, floats,
+  strings, binary, lists and maps, nested freely. A map member is compared key
+  by key, and its keys are field names: on the wire their field ids, in
+  `shamir-client-ts` (`oneOf([{ kind: 'a' }])`) and the shell
+  (`"one_of": [{"kind": "a"}]`) names. `shamir-client-ts` refuses a `Date`,
+  `Map` or `Set`.
+* `default` takes a literal (no map), or `$fn` / `$expr` over literals.
+  `$ref`, `$query`, `$cond` and a list holding an expression are refused.
+* `min` and `max` are signed 64-bit integers or floats, not NaN. A bound holds
+  whether the value is an integer or a float.
+* `compare.other` and `foreign_key.ref_field` name fields of the repository.
+
+**Rules stored by an earlier version.** A map member of `one_of` was stored as
+null, and a `default` without a stored form was dropped. The server does not
+change stored rules. At start it logs a warning naming the table and the field
+for every rule whose `one_of` holds null. Such a rule refuses every map now.
+Read it with `get_table_schema` and set it again if a map was meant. A resumed
+migration that names the maps stores them.
 
 ## Application schema migrations (Rust client)
 

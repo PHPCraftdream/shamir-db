@@ -314,7 +314,8 @@ fn a_cancelled_backup_stops_waiting_for_the_data() {
             Err(PortError::ChangesRunning { .. })
         ));
         // No snapshot was taken, so nothing counts as created since it.
-        assert_eq!(state.created_since_snapshot(|| 3), 0);
+        let three = || ["app/main", "app/x", "app/y"].map(String::from).to_vec();
+        assert_eq!(state.created_since_snapshot(three), 0);
         drop(port);
         drop(run);
 
@@ -327,7 +328,7 @@ fn a_cancelled_backup_stops_waiting_for_the_data() {
             Arc::clone(&state),
         );
         port.catalogue().expect("nothing left to wait for");
-        assert_eq!(state.created_since_snapshot(|| 3), 2);
+        assert_eq!(state.created_since_snapshot(three), 2);
         drop(port);
         drop(fixture);
     })

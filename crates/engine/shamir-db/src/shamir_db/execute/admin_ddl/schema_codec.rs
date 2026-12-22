@@ -4,6 +4,9 @@
 //! the serialisation of `FieldRuleDto` rule sets into the catalogue record
 //! form and the reverse parsing (catalogue `QueryValue` -> DTOs), plus the
 //! `map_insert` utility used when assembling catalogue maps.
+//!
+//! Nothing is stored as something else: what has no catalogue form is refused.
+//! The catalogue spells names; `one_of` map keys included.
 
 use crate::query::admin::{
     CompareDto, ConstraintsDto, FieldRuleDto, FkAction, ForeignKeyDto, NumDto,
@@ -41,8 +44,7 @@ pub(super) fn map_insert(qv: &mut QueryValue, key: &str, value: QueryValue) {
 
 /// Serialise a list of DTO rules into the **catalogue form** (paths as
 /// interned-id `List[Int]`, exactly the shape `parse_schema` reads).
-/// Fallible: a base-intern over the per-repo quota surfaces the typed
-/// `interner_quota_exceeded` error (RU8 acceptance 8 — no panics).
+/// Fails on a literal or a field id that has no catalogue form.
 pub(super) fn serialise_rules(
     rules: &[FieldRuleDto],
     interner: &Interner,
@@ -74,7 +76,7 @@ fn serialise_one_rule_catalogue(
     m.insert("type".to_string(), QueryValue::Str(rule.r#type.clone()));
 
     // Constraints (optional fields, only inserted when present).
-    insert_constraint_fields(&mut m, &rule.constraints, interner);
+    insert_constraint_fields(&mut m, &rule.constraints, interner)?;
 
     // F-17 (#810) — persist `keyset_safe` only when true (omit when false
     // so legacy catalogue rows stay byte-identical).
@@ -92,9 +94,32 @@ fn id_str(interner: &Interner, id: u64) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// Scalar/structural `DVal` → `QueryValue` (constraint `one_of` literals).
-fn dval_scalar_to_qv(dval: &DVal) -> QueryValue {
-    match dval {
+/// The refusal of rules [`serialise_rules`] cannot store.
+pub(super) fn serialise_refusal(error: DbError) -> crate::query::batch::BatchError {
+    let code = match &error {
+        DbError::Validation(_) => "bad_schema",
+        other => other.code().unwrap_or("internal_error"),
+    };
+    crate::query::batch::BatchError::QueryError {
+        alias: String::new(),
+        message: error.to_string(),
+        code: Some(code.to_string()),
+    }
+}
+
+fn unstorable(what: impl Into<String>) -> DbError {
+    DbError::Validation(what.into())
+}
+
+/// The name behind a field id a rule mentions.
+fn spelled(interner: &Interner, id: u64) -> Result<String, DbError> {
+    id_str(interner, id).ok_or_else(|| unstorable(format!("unknown field id {id}")))
+}
+
+/// A `one_of` member in the catalogue form. Map keys are spelled by name, as
+/// records hold them, at every depth.
+fn member_to_catalogue(member: &DVal, interner: &Interner) -> Result<QueryValue, DbError> {
+    Ok(match member {
         DVal::Null => QueryValue::Null,
         DVal::Bool(v) => QueryValue::Bool(*v),
         DVal::Int(v) => QueryValue::Int(*v),
@@ -102,28 +127,87 @@ fn dval_scalar_to_qv(dval: &DVal) -> QueryValue {
         DVal::Float(v) => QueryValue::F64(*v),
         DVal::Binary(v) => QueryValue::Bin(v.clone()),
         DVal::String(v) => QueryValue::Str(v.clone()),
-        DVal::Array(items) => QueryValue::List(items.iter().map(dval_scalar_to_qv).collect()),
-        DVal::Map(_) | DVal::Executable(_) | DVal::ReflectiveKey { .. } => QueryValue::Null,
-    }
+        DVal::Array(items) => QueryValue::List(
+            items
+                .iter()
+                .map(|item| member_to_catalogue(item, interner))
+                .collect::<Result<_, _>>()?,
+        ),
+        DVal::Map(members) => {
+            let mut out = new_map();
+            for (field, value) in members {
+                out.insert(
+                    spelled(interner, field.get())?,
+                    member_to_catalogue(value, interner)?,
+                );
+            }
+            QueryValue::Map(out)
+        }
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => {
+            return Err(unstorable("one_of takes literal values only"))
+        }
+    })
 }
 
-/// Scalar `QueryValue` → `DVal` (catalogue `one_of` decode).
-fn qv_scalar_to_dval(v: &QueryValue) -> Option<DVal> {
-    Some(match v {
+/// The inverse of [`member_to_catalogue`].
+fn member_from_catalogue(value: &QueryValue, interner: &Interner) -> Result<DVal, String> {
+    Ok(match value {
         QueryValue::Null => DVal::Null,
         QueryValue::Bool(b) => DVal::Bool(*b),
         QueryValue::Int(i) => DVal::Int(*i),
         QueryValue::F64(f) => DVal::Float(*f),
         QueryValue::Str(s) => DVal::String(s.clone()),
         QueryValue::Bin(b) => DVal::Binary(b.clone()),
+        QueryValue::Big(big) => match (i64::try_from(big.clone()), u64::try_from(big.clone())) {
+            (Ok(v), _) => DVal::Int(v),
+            (_, Ok(v)) => DVal::Uint(v),
+            _ => return Err(format!("one_of holds an integer out of range: {big}")),
+        },
         QueryValue::List(items) => DVal::Array(
             items
                 .iter()
-                .map(qv_scalar_to_dval)
-                .collect::<Option<Vec<_>>>()?,
+                .map(|item| member_from_catalogue(item, interner))
+                .collect::<Result<_, _>>()?,
         ),
-        _ => return None,
+        QueryValue::Map(members) => {
+            let mut out = TMap::default();
+            for (name, value) in members {
+                let field = interner
+                    .get_ind(name)
+                    .and_then(|key| FieldId::new(key.id()))
+                    .ok_or_else(|| {
+                        format!(
+                            "one_of names a field the repository does not know: {name:?}; \
+                             set the schema again"
+                        )
+                    })?;
+                out.insert(field, member_from_catalogue(value, interner)?);
+            }
+            DVal::Map(out)
+        }
+        QueryValue::Dec(_) | QueryValue::Set(_) => {
+            return Err("one_of holds a decimal or a set".to_string())
+        }
     })
+}
+
+/// Register the names a map stored in `one_of` uses.
+fn intern_member_names(value: &QueryValue, interner: &Interner) -> Result<(), String> {
+    match value {
+        QueryValue::List(items) => {
+            for item in items {
+                intern_member_names(item, interner)?;
+            }
+        }
+        QueryValue::Map(members) => {
+            for (name, value) in members {
+                interner.touch_ind(name).map_err(|e| e.to_string())?;
+                intern_member_names(value, interner)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Insert the optional constraint fields from a DTO into a catalogue/flat
@@ -133,7 +217,7 @@ fn insert_constraint_fields(
     m: &mut TMap<String, QueryValue>,
     c: &ConstraintsDto,
     interner: &Interner,
-) {
+) -> Result<(), DbError> {
     if let Some(v) = c.required {
         m.insert("required".to_string(), QueryValue::Bool(v));
     }
@@ -171,30 +255,20 @@ fn insert_constraint_fields(
         m.insert("min_len".to_string(), QueryValue::Int(v as i64));
     }
     if let Some(items) = &c.one_of {
-        m.insert(
-            "one_of".to_string(),
-            QueryValue::List(items.iter().map(dval_scalar_to_qv).collect()),
-        );
+        let members = items
+            .iter()
+            .map(|item| member_to_catalogue(item, interner))
+            .collect::<Result<_, _>>()?;
+        m.insert("one_of".to_string(), QueryValue::List(members));
     }
-    // ③.2c — default (literal or expression; extends ②.4b literal-only).
-    // WRITE: FilterValue → QueryValue.
-    // Expression defaults project to the historical named marker-map catalogue
-    // form ({"$fn":...}/{"$expr":...}) that the typed lowering on the read
-    // path accepts; literals use a direct match.
-    // On failure we log a warning instead of silently dropping —
-    // boot-resilience is preserved (the field is omitted rather than
-    // aborting), but the failure is visible in the log.
+    // ③.2c — default: literals directly, expressions as named marker maps.
     if let Some(fv) = &c.default {
-        if let Some(qv) = filter_value_to_catalogue_qv(fv) {
-            m.insert("default".to_string(), qv);
-        } else {
-            log::warn!(
-                "admin_schema::insert_constraint_fields: \
-                 failed to serialise default FilterValue to QueryValue — \
-                 field omitted from catalogue. value = {:?}",
-                fv
-            );
-        }
+        let qv = filter_value_to_catalogue_qv(fv).ok_or_else(|| {
+            unstorable(format!(
+                "default takes a literal, or $fn/$expr over literals: {fv:?}"
+            ))
+        })?;
+        m.insert("default".to_string(), qv);
     }
     if let Some(s) = &c.array_of {
         m.insert("array_of".to_string(), QueryValue::Str(s.clone()));
@@ -212,9 +286,8 @@ fn insert_constraint_fields(
             .other
             .segments()
             .iter()
-            .filter_map(|seg| id_str(interner, seg.get()))
-            .map(QueryValue::Str)
-            .collect();
+            .map(|seg| spelled(interner, seg.get()).map(QueryValue::Str))
+            .collect::<Result<_, _>>()?;
         cmp_m.insert("other".to_string(), QueryValue::List(other_list));
         cmp_m.insert("op".to_string(), QueryValue::Str(cmp.op.clone()));
         m.insert("compare".to_string(), QueryValue::Map(cmp_m));
@@ -237,15 +310,12 @@ fn insert_constraint_fields(
             "ref_table".to_string(),
             QueryValue::Str(fk.ref_table.clone()),
         );
+        let [ref_field] = fk.ref_field.segments() else {
+            return Err(unstorable("foreign_key references one field"));
+        };
         fk_m.insert(
             "ref_field".to_string(),
-            QueryValue::Str(
-                fk.ref_field
-                    .segments()
-                    .first()
-                    .and_then(|seg| id_str(interner, seg.get()))
-                    .unwrap_or_default(),
-            ),
+            QueryValue::Str(spelled(interner, ref_field.get())?),
         );
         // Phase D — persist the ON DELETE action so reverse-FK discovery
         // (RESTRICT / CASCADE / SET NULL) survives the catalogue round-trip.
@@ -274,6 +344,7 @@ fn insert_constraint_fields(
         }
         m.insert("foreign_key".to_string(), QueryValue::Map(fk_m));
     }
+    Ok(())
 }
 
 /// Lowercase wire spelling for each [`FilterExprOp`] (matches the op names
@@ -395,14 +466,52 @@ pub(super) fn dto_list_from_catalogue(
             }
         }
     }
-    Ok(items
+    items
         .iter()
-        .filter_map(|item| dto_one_from_catalogue(item, interner))
-        .collect())
+        .filter_map(|item| {
+            let one_of = match item.get("one_of") {
+                Some(QueryValue::List(members)) => match members
+                    .iter()
+                    .map(|member| member_from_catalogue(member, interner))
+                    .collect::<Result<Vec<_>, _>>()
+                {
+                    Ok(members) => Some(members),
+                    Err(error) => return Some(Err(error)),
+                },
+                _ => None,
+            };
+            dto_one_from_catalogue(item, one_of, interner).map(Ok)
+        })
+        .collect()
+}
+
+/// The stored rules a mutation is about to rewrite. A map stored by name,
+/// before field ids, may use a name the dictionary lacks: register it, so the
+/// rule is kept.
+pub(super) fn rules_to_rewrite(
+    value: Option<&QueryValue>,
+    interner: &Interner,
+) -> Result<Vec<FieldRuleDto>, crate::query::batch::BatchError> {
+    if let Some(QueryValue::List(rules)) = value {
+        for members in rules.iter().filter_map(|rule| rule.get("one_of")) {
+            intern_member_names(members, interner).map_err(|message| {
+                crate::query::batch::BatchError::QueryError {
+                    alias: String::new(),
+                    message,
+                    code: Some("bad_schema".to_string()),
+                }
+            })?;
+        }
+    }
+    checked_catalogue_rules(value, interner)
 }
 
 /// Parse one catalogue rule Map into a DTO (de-interning the path).
-fn dto_one_from_catalogue(item: &QueryValue, interner: &Interner) -> Option<FieldRuleDto> {
+fn dto_one_from_catalogue(
+    item: &QueryValue,
+    one_of: Option<Vec<DVal>>,
+    interner: &Interner,
+) -> Option<FieldRuleDto> {
     let m = item.as_object()?;
 
     // path: List[Int] of published field ids → IdPath (no dictionary lookups).
@@ -424,18 +533,7 @@ fn dto_one_from_catalogue(item: &QueryValue, interner: &Interner) -> Option<Fiel
         len: m.get("len").and_then(|v| v.as_i64()).map(|v| v as u64),
         max_len: m.get("max_len").and_then(|v| v.as_i64()).map(|v| v as u64),
         min_len: m.get("min_len").and_then(|v| v.as_i64()).map(|v| v as u64),
-        one_of: m.get("one_of").and_then(|v| {
-            if let QueryValue::List(items) = v {
-                Some(
-                    items
-                        .iter()
-                        .map(qv_scalar_to_dval)
-                        .collect::<Option<Vec<_>>>()?,
-                )
-            } else {
-                None
-            }
-        }),
+        one_of,
         // ③.2c — default (literal or expression; extends ②.4b literal-only).
         // READ: QueryValue → FilterValue.
         // Literals use a direct match. Marker maps ({"$fn":...}) fall back to

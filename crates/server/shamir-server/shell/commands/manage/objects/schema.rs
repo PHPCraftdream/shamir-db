@@ -2,12 +2,13 @@
 
 use serde::Deserialize;
 use serde_json::Number;
+use shamir_client::NamedBuildError;
 use shamir_query_builder::ddl::schema::field;
-use shamir_query_builder::dict::{DictError, FieldResolver};
-use shamir_query_builder::write::filter_value_to_dval;
+use shamir_query_builder::dict::FieldResolver;
+use shamir_query_builder::write::literal_dval;
 use shamir_query_types::admin::{FieldRuleDto, FkAction, Retention};
 
-use crate::shell::commands::data::document::{FieldPath, Literal};
+use crate::shell::commands::data::document::{FieldPath, Literal, Tree};
 
 /// One schema rule: `{"path": "email", "type": "string", "required": true}`.
 #[derive(Debug, Clone, Deserialize)]
@@ -45,7 +46,7 @@ pub(in crate::shell) struct RuleDoc {
     #[serde(default)]
     scalar: Option<String>,
     #[serde(default)]
-    one_of: Option<Vec<Literal>>,
+    one_of: Option<Vec<Tree>>,
     #[serde(default)]
     default: Option<Literal>,
     #[serde(default)]
@@ -94,12 +95,12 @@ pub(in crate::shell) struct TableDoc {
 pub(super) fn lower_rules(
     rules: &[RuleDoc],
     scope: &dyn FieldResolver,
-) -> Result<Vec<FieldRuleDto>, DictError> {
+) -> Result<Vec<FieldRuleDto>, NamedBuildError> {
     rules.iter().map(|rule| rule.lower(scope)).collect()
 }
 
 impl RuleDoc {
-    pub(super) fn lower(&self, scope: &dyn FieldResolver) -> Result<FieldRuleDto, DictError> {
+    pub(super) fn lower(&self, scope: &dyn FieldResolver) -> Result<FieldRuleDto, NamedBuildError> {
         let mut rule = field(self.path.0.clone()).type_tag(self.kind.clone());
         if self.required {
             rule = rule.required();
@@ -122,13 +123,13 @@ impl RuleDoc {
         if let Some(min) = &self.min {
             rule = match min.as_i64() {
                 Some(min) => rule.min(min),
-                None => rule.min_f64(min.as_f64().unwrap_or(f64::NAN)),
+                None => rule.min_f64(float_bound(min)?),
             };
         }
         if let Some(max) = &self.max {
             rule = match max.as_i64() {
                 Some(max) => rule.max(max),
-                None => rule.max_f64(max.as_f64().unwrap_or(f64::NAN)),
+                None => rule.max_f64(float_bound(max)?),
             };
         }
         if let Some(len) = self.len {
@@ -150,11 +151,11 @@ impl RuleDoc {
             rule = rule.scalar(name.clone());
         }
         if let Some(values) = &self.one_of {
-            rule = rule.one_of(
-                values
-                    .iter()
-                    .map(|value| filter_value_to_dval(value.0.clone())),
-            );
+            let members = values
+                .iter()
+                .map(|value| literal_dval(&value.0, scope))
+                .collect::<Result<Vec<_>, _>>()?;
+            rule = rule.one_of(members);
         }
         if let Some(value) = &self.default {
             rule = rule.default(value.0.clone());
@@ -170,6 +171,15 @@ impl RuleDoc {
         if let Some(compare) = &self.compare {
             rule = rule.compare(compare.other.0.clone(), compare.op.clone());
         }
-        rule.build(scope)
+        Ok(rule.build(scope)?)
     }
+}
+
+/// A bound that is not a signed 64-bit integer: a float, never a rounded
+/// integer.
+fn float_bound(bound: &Number) -> Result<f64, NamedBuildError> {
+    bound
+        .as_f64()
+        .filter(|_| !bound.is_u64())
+        .ok_or_else(|| NamedBuildError::Other(format!("{bound} is out of the 64-bit signed range")))
 }

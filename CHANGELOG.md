@@ -16,6 +16,23 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Schema rules are stored as sent, or refused (breaking)
+- Fixed: a map in `one_of` was stored as `null`, so the rule admitted every map.
+  Maps are now stored and compared. A rule that still holds the `null` refuses
+  every map: the server names its table and field at start, set the rule again.
+- Fixed: a `u64` above `i64::MAX` in `one_of` was lost by the next
+  `add_schema_rule` or `remove_schema_rule`.
+- Fixed: a map value, or a list holding maps, reached `one_of`, `scalar`,
+  `unique` and `foreign_key` checks as `null`.
+- Fixed: a `min` or `max` of the other numeric kind than the value was ignored.
+- Refused with `bad_schema` instead of being silently altered: a `default` with
+  `$ref`, `$query`, `$cond` or a map, an unknown field id in `compare`, and a
+  NaN bound. `shamir-client-ts` refuses a `Date`, `Map` or `Set` in `oneOf`, and
+  the shell an integer `min` or `max` beyond `i64`.
+- The shell accepts maps and integers up to `u64` in `one_of`.
+- `repos_created_during` of an online backup no longer counts in-memory
+  repositories.
+
 ### Renames survive a crash
 - `RENAME TABLE` removes the old stores once readers release them. Before, they
   stayed on disk.

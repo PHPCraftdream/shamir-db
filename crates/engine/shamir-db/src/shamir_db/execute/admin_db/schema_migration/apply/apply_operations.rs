@@ -692,6 +692,16 @@ async fn reconcile_pending(
                     // Absent at intent, and the maintenance fence blocked every
                     // other writer since: the table is this operation's effect.
                     // The same postcondition as a normal completion decides.
+                    let rules = op.schema.as_deref().unwrap_or_default();
+                    on_heap(|| {
+                        ddl_postconditions::restore_map_members(
+                            executor,
+                            &op.repo,
+                            &op.create_table,
+                            rules,
+                        )
+                    })
+                    .await?;
                     return match on_heap(|| {
                         ddl_postconditions::verify_postcondition(executor, db, operation, true, &[])
                     })
@@ -820,7 +830,12 @@ async fn reconcile_pending(
             }
         }
         SchemaMigrationOp::SetTableSchema(op) => {
-            let rules = stored_rules(executor, &op.repo, &op.set_table_schema).await?;
+            let table = &op.set_table_schema;
+            on_heap(|| {
+                ddl_postconditions::restore_map_members(executor, &op.repo, table, &op.schema)
+            })
+            .await?;
+            let rules = stored_rules(executor, &op.repo, table).await?;
             if same_rules(&rules, &op.schema) {
                 Ok(ReconcileOutcome::AlreadyApplied(format!(
                     "set schema of table '{}/{}' ({} rules)",

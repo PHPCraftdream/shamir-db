@@ -136,6 +136,12 @@ impl Doc {
     }
 }
 
+/// The wire form of a literal tree: object keys at any depth are field names,
+/// lowered through `scope`.
+pub fn literal_dval(value: &QueryValue, scope: &dyn FieldResolver) -> Result<DVal, BuilderError> {
+    literal_to_dval(value, scope, 1)
+}
+
 /// Lower a literal tree, spelling object keys through `scope`.
 fn literal_to_dval(
     value: &QueryValue,

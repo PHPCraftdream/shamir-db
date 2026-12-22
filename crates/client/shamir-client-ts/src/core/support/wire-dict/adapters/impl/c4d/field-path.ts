@@ -303,6 +303,10 @@ const FIELD_RULE_KEYS: ReadonlySet<string> = new Set([
 function lowerLiteral(value: unknown, ctx: BridgeContext, lower: LowerFn): unknown {
   if (Array.isArray(value)) return value.map((item) => lowerLiteral(item, ctx, lower));
   if (!isPlainRecord(value)) return lower('DVal', value, ctx);
+  // A Date, Map or Set has no own keys: it would be stored as an empty map.
+  if (Object.prototype.toString.call(value) !== '[object Object]') {
+    shapeError('FieldRuleDto.one_of takes plain objects only');
+  }
   const names = Object.keys(value);
   const dictionary = activeDictionary(ctx);
   if (dictionary === undefined) {
