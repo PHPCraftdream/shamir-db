@@ -1,6 +1,7 @@
-//! Administrative operations: superuser and signed requests, and the access
-//! settings carried by a logical export.
+//! Administrative operations: superuser and signed requests, granted rights, and
+//! the access settings carried by a logical export.
 
 mod export_access;
+mod granted_rights;
 mod signed_ops;
 mod superuser;

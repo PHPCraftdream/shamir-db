@@ -188,7 +188,7 @@ pub struct ShamirDb {
     /// on it. One `AtomicBool`, written once at boot, read per admission.
     pub(in crate::shamir_db) node_read_only: Arc<std::sync::atomic::AtomicBool>,
     /// Set by a network server (`require_admin_for_migration_functions`): inside
-    /// a migration, function and validator operations need an administrator actor.
+    /// a migration, function and validator operations keep the server's gate.
     pub(in crate::shamir_db) migration_functions_admin_only: Arc<std::sync::atomic::AtomicBool>,
     /// S5c-X PR8b — lock-free cache of `(db, repo)` targets covered by a
     /// `resync_required` subscription; rebuilt wholesale by

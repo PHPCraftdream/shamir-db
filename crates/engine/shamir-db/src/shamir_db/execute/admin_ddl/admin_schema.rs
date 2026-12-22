@@ -1,8 +1,8 @@
 //! Admin handlers: SetTableSchema, AddSchemaRule, RemoveSchemaRule, GetTableSchema.
 //!
-//! All mutating schema ops are gated by `Action::Write` on the table
-//! resource (same as ALTER TABLE). `GetTableSchema` is gated by
-//! `Action::Read` (introspection).
+//! Mutating schema ops need `Action::Manage` on the table (its owner or a
+//! superuser): rules constrain writers, so data `Write` is not enough.
+//! `GetTableSchema` is gated by `Action::Read` (introspection).
 //!
 //! # Catalogue contract
 //!
@@ -363,12 +363,12 @@ impl ShamirAdminExecutor {
         let _namespace_guard = self.shamir.lock_replication_control().await;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;
 
-        // Authz: Action::Write on the table.
+        // Authz: Action::Manage on the table.
         self.shamir
             .authorize_access(
                 &self.actor,
                 &ResourcePath::table(db.clone(), repo.clone(), table.clone()),
-                Action::Write,
+                Action::Manage,
             )
             .await
             .map_err(err_access)?;
@@ -588,7 +588,7 @@ impl ShamirAdminExecutor {
             .authorize_access(
                 &self.actor,
                 &ResourcePath::table(db.clone(), repo.clone(), table.clone()),
-                Action::Write,
+                Action::Manage,
             )
             .await
             .map_err(err_access)?;
@@ -794,7 +794,7 @@ impl ShamirAdminExecutor {
             .authorize_access(
                 &self.actor,
                 &ResourcePath::table(db.clone(), repo.clone(), table.clone()),
-                Action::Write,
+                Action::Manage,
             )
             .await
             .map_err(err_access)?;

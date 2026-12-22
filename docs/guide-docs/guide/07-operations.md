@@ -3092,13 +3092,20 @@ for a wrong identity. Permissions (design §5.2): all three operations need
 `Read` on the database — the preflight read before a write — while `plan` and
 `apply` additionally need `Manage`, and apply still passes every underlying
 operation's normal DDL authorization (that server-side `Manage` separation is
-the server's, not the client's). Server-global code and validator bindings
-keep the rule they have outside a migration: a migration that creates, checks,
+the server's, not the client's). Schema rules, server-global code and validator
+bindings keep the rule they have outside a migration. `set_table_schema`,
+`add_schema_rule` and `remove_schema_rule` need `Manage` on the table (its
+owner, or a superuser); `plan` and `apply` (fresh or resumed) refuse anyone
+else with `access_denied` before anything is journaled, and the rules of a table the
+migration itself creates belong to its author. A migration that creates, checks,
 renames or alters a function, or creates, renames, binds or unbinds a
-validator, needs a **superuser**. `plan` and `apply` (fresh, resumed or
-repeated) refuse anyone else with `permission_denied`
-before anything is compiled, written or journaled; a database manager's
-migrations without such operations are unaffected. The journal, fence generation and stored
+validator, needs a **superuser** — except that creating or checking from
+`source` also passes with `Execute` on `compiler://` (without `net_grants`;
+`secret_grants` and replacement need an HMAC tag, which a migration cannot
+carry). `plan` and `apply` (fresh, resumed or repeated) refuse anyone
+else with `permission_denied` before anything is compiled, written or
+journaled; a database manager's migrations without such operations are
+unaffected. The journal, fence generation and stored
 bodies live in the server's durable system catalogue and survive restart;
 `status` and `plan` perform **no migration journal or DDL changes** — they
 are read-only with respect to migrations (the server's own legacy identity
@@ -3748,7 +3755,7 @@ shamir-server shell --profile prod --secret-prompt -- data get billing main invo
 
 ### 6. Права (только SCRAM)
 
-`user list`, `group tree [--db DB]`, `group members` и `rights show PATH` — просмотр; точное право просмотра (серверное `Manage` на корне ресурсов) и права изменений (superuser, `Manage` на цели, подпись текущей SCRAM-сессии) перечислены в [справочнике](#справочник-команд-оболочки). Изменения `chmod PATH MODE`, `chown PATH OWNER`, `chgrp PATH GROUP` требуют подтверждения: интерактивно `yes`, в пакетном режиме `--yes`; без подтверждения запрос не отправляется. Синтетический `root` изменять нельзя.
+`user list`, `group tree [--db DB]`, `group members` и `rights show PATH` — просмотр; точное право просмотра (серверное `Manage` на корне ресурсов) и права изменений (superuser, `Manage` на цели, подпись текущей SCRAM-сессии) перечислены в [справочнике](#справочник-команд-оболочки). Изменения `chmod PATH MODE`, `chown PATH OWNER`, `chgrp PATH GROUP` требуют подтверждения: интерактивно `yes`, в пакетном режиме `--yes`; без подтверждения запрос не отправляется. Синтетический `root` изменять нельзя. Владение таблицей открывает изменение правил её схемы, право на `compiler://` — компиляцию исходников ([этаж 4](./04-access.md)).
 
 ```sh
 shamir-server shell --profile prod --secret-prompt -- user list
@@ -3872,7 +3879,7 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 | `rights show PATH` | SCRAM, база маршрутизации; `Manage` на корне (как у `user list`) | Выбирает локально один узел из ответа AccessTree; поля: `path` (нормализованная форма селектора), `name`, `kind`, `owner`, `owner_name`, `group`, `group_name`, `mode`, `setuid`, у функции также `builtin`; `owner` — десятичная строка; `group` — десятичная строка или `null` (ресурс без группы); `owner_name`/`group_name` — строка или `null`; `mode` — восьмеричная строка, дополненная до **не менее** четырёх цифр (`0o4755` печатается как `"4755"`, `0o750` — как `"0750"`). Путь не отправляется как ссылка на ресурс. |
 | `chmod PATH MODE`, `chown PATH OWNER`, `chgrp PATH GROUP` | SCRAM, подтверждение (`--yes` пакетно) до вычисления подписи и до отправки; сервер проверяет superuser, `Manage` на цели и HMAC-подпись сессии | Изменяют один ресурс; синтетический root запрещён локально (`root_mutation_refused`, 6, запрос не отправляется). Аргументы owner/group — точные имена: оболочка ищет точное совпадение имени в списке пользователей (`chown`) или групп (`chgrp`) и не разбирает аргумент как числовой ID (группа с именем `123` ищется как имя `123`); имя, которого нет в списке, — `unknown_principal` (5); пустое имя, имя длиннее 256 байт или с управляющими байтами отклоняется локально (`usage`, 1). MODE — 1–4 восьмеричные цифры, максимум 7777 (`invalid_mode`, 1). Результат: `path` + `mode` (та же восьмеричная строка, не менее четырёх цифр), или `path` + `owner` + `owner_id`, или `path` + `group` + `group_id` (id — десятичные строки). |
 
-Селектор `root` или `/` означает синтетический корень; `db:NAME` адресует базу даже с именем root; `function:NAME` — функцию, имя которой может содержать `/` и не длиннее 1024 байт; голые пути адресуют базу, хранилище или таблицу по числу компонентов, компонент таблицы — не длиннее 244 байт (предел физического имени хранилища минус суффикс `__history__`; созданная сегодня таблица несёт ещё суффикс идентификатора, поэтому реальный предел движка ниже). Селектор, не проходящий эти локальные правила, отклоняется с `usage` (1) до любого подключения; у правила имён базы/хранилища предела длины нет. `rights show` проецирует только выбранный узел (потомки не входят в локальный предел узлов), хотя запрашивает всё дерево. Подпись прав — HMAC-SHA256 над каноническими байтами операции: дискриминатор, типизированная цель и новое значение. **База маршрутизации в подпись не входит и одноразового nonce нет**: тот же запрос тем же ключом сессии даёт тот же тег. Подпись вычисляется после подтверждения из ключа живой SCRAM-сессии и не выводится.
+Селектор `root` или `/` означает синтетический корень; `db:NAME` адресует базу даже с именем root; `function:NAME` — функцию, имя которой может содержать `/` и не длиннее 1024 байт; `compiler://` — компилятор исходников (только для `chmod`/`chown`/`chgrp`: в дереве доступа такого узла нет, `rights show compiler://` — `usage`); голые пути адресуют базу, хранилище или таблицу по числу компонентов, компонент таблицы — не длиннее 244 байт (предел физического имени хранилища минус суффикс `__history__`; созданная сегодня таблица несёт ещё суффикс идентификатора, поэтому реальный предел движка ниже). Селектор, не проходящий эти локальные правила, отклоняется с `usage` (1) до любого подключения; у правила имён базы/хранилища предела длины нет. `rights show` проецирует только выбранный узел (потомки не входят в локальный предел узлов), хотя запрашивает всё дерево. Подпись прав — HMAC-SHA256 над каноническими байтами операции: дискриминатор, типизированная цель и новое значение. **База маршрутизации в подпись не входит и одноразового nonce нет**: тот же запрос тем же ключом сессии даёт тот же тег. Подпись вычисляется после подтверждения из ключа живой SCRAM-сессии и не выводится.
 
 ### Активность
 
