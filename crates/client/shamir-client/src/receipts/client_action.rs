@@ -36,6 +36,7 @@ pub enum ClientAction {
     RetryWithBackoff,
     CheckPrivileges,
     SignRequest,
+    SimplifyRequest,
 }
 
 impl ClientAction {
@@ -65,6 +66,7 @@ impl ClientAction {
             Self::RetryWithBackoff => "retry_with_backoff",
             Self::CheckPrivileges => "check_privileges",
             Self::SignRequest => "sign_request",
+            Self::SimplifyRequest => "simplify_request",
         }
     }
 }
@@ -177,6 +179,7 @@ const fn fault_policy(code: WireFaultCode) -> (bool, Option<ClientAction>) {
         WireFaultCode::HmacRequired | WireFaultCode::HmacMismatch => {
             (false, Some(ClientAction::SignRequest))
         }
+        WireFaultCode::NestingTooDeep => (false, Some(ClientAction::SimplifyRequest)),
     }
 }
 

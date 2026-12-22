@@ -81,6 +81,8 @@ pub(crate) enum ShellError {
     /// The request was cancelled by another operator before it finished
     /// (`cancelled`): its effects may be partial.
     Cancelled,
+    /// The request is nested past a server bound (`nesting_too_deep`).
+    NestingTooDeep,
     /// `backup start` was refused because another online copy already runs on
     /// this node (`backup_already_running`).
     BackupAlreadyRunning,
@@ -245,6 +247,7 @@ impl ShellError {
             ShellError::TreeTooLarge => "tree_too_large",
             ShellError::ReadOnlyReplica => "read_only_replica",
             ShellError::Cancelled => "cancelled",
+            ShellError::NestingTooDeep => "nesting_too_deep",
             ShellError::BackupAlreadyRunning => "backup_already_running",
             ShellError::BackupInvalidDestination => "backup_invalid_destination",
             ShellError::BackupUnavailable => "backup_unavailable",
@@ -391,6 +394,9 @@ impl ShellError {
             ShellError::Cancelled => {
                 "the request was cancelled before it finished; its earlier effects may already be applied"
             }
+            ShellError::NestingTooDeep => {
+                "the request is nested past a server limit; simplify it"
+            }
             ShellError::BackupAlreadyRunning => {
                 "another online copy is already running on this node; wait for it to finish or cancel the current run"
             }
@@ -467,6 +473,7 @@ impl ShellError {
             | ShellError::TreeTooLarge
             | ShellError::ReadOnlyReplica
             | ShellError::Cancelled
+            | ShellError::NestingTooDeep
             | ShellError::BackupAlreadyRunning
             | ShellError::BackupInvalidDestination
             | ShellError::BackupUnavailable

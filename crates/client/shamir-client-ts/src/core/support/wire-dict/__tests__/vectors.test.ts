@@ -412,6 +412,8 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'wire-fault-invalid_owner',
       'wire-fault-leaf-faults',
       'wire-fault-lock_timeout',
+      'wire-fault-nesting_too_deep',
+      'wire-fault-nesting_too_deep-limit',
       'wire-fault-online_backup_follower_read_only',
       'wire-fault-permission_denied',
       'wire-fault-read_only_replica',

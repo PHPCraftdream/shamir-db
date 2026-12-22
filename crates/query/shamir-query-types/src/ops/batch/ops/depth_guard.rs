@@ -12,7 +12,8 @@ use std::cell::Cell;
 pub const MAX_BATCH_OP_DEPTH: usize = 10;
 
 /// Static refusal text; never echoes request bytes.
-pub(crate) const BATCH_NESTING_TOO_DEEP: &str = "batch nesting exceeds the decode bound (10)";
+pub(crate) const BATCH_NESTING_TOO_DEEP: &str =
+    "batch nesting exceeds the decode bound, nesting limit 10";
 
 thread_local! {
     /// Nesting depth of the `BatchOp` decode in progress on this thread.

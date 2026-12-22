@@ -313,7 +313,7 @@ allowlist of every operation-specific DDL/query code.
 
 The wire carries a numeric `WireFaultCode`, not these strings. Most labels
 have their own code; the following arrive folded: `limits`,
-`pagination_too_large`, `work_budget_exceeded`, `nesting_too_deep`,
+`pagination_too_large`, `work_budget_exceeded`,
 `too_many_iterations` and `invalid_page_size` as `validation`;
 `tx_cross_repo_not_supported` and `cursor_with_version_not_supported` as
 `unsupported_operation`; `query`, `tx_already_open`, `tx_wrong_db`,
@@ -325,7 +325,7 @@ have their own code; the following arrive folded: `limits`,
 | `pagination_too_large` | `LimitExceeded(PageSize / Offset)` |
 | `work_budget_exceeded` | `LimitExceeded(Work / TotalQueries)` |
 | `result_too_large` | `LimitExceeded(ResultBytes)`; policy-enabled execution materialization budget |
-| `nesting_too_deep` | `LimitExceeded(Depth)` or legacy `NestingTooDeep` |
+| `nesting_too_deep` | A nesting bound, see [Nesting refusals](#nesting-refusals) |
 | `too_many_iterations` | `LimitExceeded(Iterations)` or legacy `TooManyIterations` |
 | `limits` | `TooManyQueries` or `TooDeep` (dependency depth) |
 | `validation` | `CircularDependency`, `UnknownAlias`, `AfterPathIgnored`, `InvalidWhenFilter`, `InvalidCondCondition` |
@@ -343,6 +343,24 @@ have their own code; the following arrive folded: `limits`,
 | `cursor_with_version_not_supported` | `CursorWithVersionNotSupported` |
 | `invalid_page_size` | `InvalidPageSize` |
 | `cursor_page_too_large` | `CursorPageTooLarge` (serialized cursor page cap) |
+
+### Nesting refusals
+
+`nesting_too_deep` is its own wire code (85). It means "simplify the request",
+never "the client is broken": it is not retryable in any client, and the fault
+carries the bound that was exceeded in `numeric_limit` (member 9), never any
+part of the request. A transaction aborted by it carries the same code and
+bound in its `reason` fault. Depth is refused before the recursion it guards.
+
+| Bound | What is nested |
+|---|---|
+| 256 | MessagePack containers of the whole request body, and of one INSERT record |
+| 10 | Batch operations inside each other, at decode time |
+| `limits.max_nesting_depth` (default 4) | Sub-batches and `ForEach` bodies, at planning time |
+| 64 | Filters, filter values and select expressions; write operands and records; schema-default literals of a schema migration |
+
+The dependency-chain bound stays `limits` and the foreign-key cascade bound
+stays `fk_violation`: neither is the nesting of a body.
 
 ### Post-execution response rejection
 

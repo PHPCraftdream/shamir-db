@@ -365,7 +365,10 @@ impl std::fmt::Display for BatchError {
                 repos.join(", ")
             ),
             BatchError::NestingTooDeep { depth, max } => {
-                write!(f, "Sub-batch nesting too deep: {} (max: {})", depth, max)
+                write!(
+                    f,
+                    "Sub-batch nesting too deep: {depth}, nesting limit {max}"
+                )
             }
             BatchError::TooManyIterations { alias, actual, max } => {
                 write!(
@@ -470,6 +473,7 @@ impl BatchError {
             BatchError::AsOfVisibilityTimeout { .. } => Some("as_of_visibility_timeout"),
             BatchError::WalOutcomeUnknown { .. } => Some("wal_requires_reopen"),
             BatchError::ResyncRequired { .. } => Some("resync_required"),
+            BatchError::NestingTooDeep { .. } => Some("nesting_too_deep"),
             _ => None,
         }
     }

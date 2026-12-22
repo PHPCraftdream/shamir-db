@@ -366,4 +366,6 @@ let client = Client::connect_key_ws_browser(
 | `client_action()` | что делать приложению: `ClientAction`, имена как у TypeScript (`as_str()`) |
 | `is_outcome_unknown()` | запись могла быть применена; сначала сверьте состояние |
 
+Код `nesting_too_deep` означает «упростите запрос» (фильтр, вложенные батчи, документ), а не ошибку клиента: не повторяется, `client_action()` — `simplify_request`, предел называет текст ошибки (`limit=<n>`).
+
 Таблица кодов — та же, что у TypeScript-клиента (`core/support/errors.ts`). Одно отличие: истёкший `request_timeout` здесь **не** повторяем — запрос мог быть записью с неизвестным исходом (`ShamirTimeoutError` в TypeScript помечен повторяемым). Таймауты соединения и рукопожатия повторяемы.

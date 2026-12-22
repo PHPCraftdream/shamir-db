@@ -96,6 +96,9 @@ pub(super) fn write_value_error_to_batch_error(alias: &str, err: WriteValueError
         WriteValueError::MalformedMarker(message) => {
             BatchError::query_coded(alias, "malformed_marker", message)
         }
+        WriteValueError::NestingTooDeep(message) => {
+            BatchError::query_coded(alias, "nesting_too_deep", message)
+        }
         WriteValueError::UnboundParam(slot) => BatchError::query_coded(
             alias,
             "unbound_param",

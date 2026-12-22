@@ -562,9 +562,9 @@ impl RequestHandler for ShamirDbHandler {
             let DecodedRequest { request, .. } =
                 match super::super::native_handler::decode_request_gated(req) {
                     Ok(decoded) => decoded,
-                    Err((message, _)) => {
+                    Err(refused) => {
                         let response =
-                            crate::db_handler::db_error_response("invalid_request", message);
+                            crate::db_handler::db_error_response(refused.label, refused.message);
                         return encode_reply(&response, BodyCodec::Numeric)
                             .map_err(|encode_err| format!("response encode: {}", encode_err));
                     }

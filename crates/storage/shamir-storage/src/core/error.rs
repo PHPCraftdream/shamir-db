@@ -219,6 +219,10 @@ pub enum DbError {
     /// still surface it to operators.
     #[error("[schema_migration_durability_unavailable] schema migration journal unreadable: {0}")]
     SchemaMigrationJournalUnreadable(String),
+
+    /// A record is nested past its decode bound. Wire code `nesting_too_deep`.
+    #[error("record nesting exceeds the nesting limit {limit}")]
+    NestingTooDeep { limit: u64 },
 }
 
 /// Heap payload of [`DbError::SubscriptionCatalogue`].
@@ -333,6 +337,7 @@ impl DbError {
             DbError::SchemaMigrationJournalUnreadable(_) => {
                 Some("schema_migration_durability_unavailable")
             }
+            DbError::NestingTooDeep { .. } => Some("nesting_too_deep"),
             _ => None,
         }
     }

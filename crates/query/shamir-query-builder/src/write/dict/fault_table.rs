@@ -42,7 +42,7 @@ pub const fn guest_fault_kind(code: WireFaultCode) -> GuestFaultKind {
     GuestFaultKind::DbError(code)
 }
 
-const ALL_CODES: [WireFaultCode; 85] = [
+const ALL_CODES: [WireFaultCode; 86] = [
     WireFaultCode::InvalidRequest,
     WireFaultCode::UnknownFieldId,
     WireFaultCode::DictionaryMismatch,
@@ -128,6 +128,7 @@ const ALL_CODES: [WireFaultCode; 85] = [
     WireFaultCode::InvalidOwner,
     WireFaultCode::BackupInvalidDestination,
     WireFaultCode::BackupIoError,
+    WireFaultCode::NestingTooDeep,
 ];
 
 /// Map a raw numeric fault code; `None` for a code outside the closed set.

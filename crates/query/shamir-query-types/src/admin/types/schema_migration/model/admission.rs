@@ -47,17 +47,22 @@ fn validate_num(value: Option<&NumDto>) -> Result<(), SchemaMigrationError> {
     Ok(())
 }
 
+fn check_value_depth(depth: usize) -> Result<(), SchemaMigrationError> {
+    if depth > MAX_VALUE_DEPTH {
+        return Err(SchemaMigrationError::NestingTooDeep {
+            limit: MAX_VALUE_DEPTH,
+        });
+    }
+    Ok(())
+}
+
 fn validate_filter_value(
     value: Option<&FilterValue>,
     depth: usize,
     bytes: &mut usize,
     nodes: &mut usize,
 ) -> Result<(), SchemaMigrationError> {
-    if depth > MAX_VALUE_DEPTH {
-        return Err(SchemaMigrationError::UnsafeOperation(
-            "schema default nesting exceeds canonical bound",
-        ));
-    }
+    check_value_depth(depth)?;
     let Some(value) = value else {
         return Ok(());
     };
@@ -114,9 +119,10 @@ fn validate_dval_inner(
         .ok_or(SchemaMigrationError::UnsafeOperation(
             "DVal node count overflow",
         ))?;
-    if *nodes > MAX_VALUE_NODES || depth > MAX_VALUE_DEPTH {
+    check_value_depth(depth)?;
+    if *nodes > MAX_VALUE_NODES {
         return Err(SchemaMigrationError::UnsafeOperation(
-            "DVal exceeds canonical nesting or node bound",
+            "DVal exceeds canonical node bound",
         ));
     }
     match value {
@@ -206,9 +212,10 @@ fn validate_query_value_inner(
         .ok_or(SchemaMigrationError::UnsafeOperation(
             "query-value node count overflow",
         ))?;
-    if *nodes > MAX_VALUE_NODES || depth > MAX_VALUE_DEPTH {
+    check_value_depth(depth)?;
+    if *nodes > MAX_VALUE_NODES {
         return Err(SchemaMigrationError::UnsafeOperation(
-            "query value exceeds canonical nesting or node bound",
+            "query value exceeds canonical node bound",
         ));
     }
     match value {

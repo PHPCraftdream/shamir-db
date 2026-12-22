@@ -112,7 +112,7 @@ describe('visibility wire adoption', () => {
     [81, 'hmac_mismatch'],
     [82, 'invalid_owner'],
     [83, 'backup_invalid_destination'],
-    [84, 'backup_io_error']] as const)('preserves abort classification %s', async (faultCode, reason) => {
+    [84, 'backup_io_error'], [85, 'nesting_too_deep']] as const)('preserves abort classification %s', async (faultCode, reason) => {
     const f = await fixture();
     try {
       const result = f.client.db('db').tx(async () => 1);
@@ -219,6 +219,20 @@ describe('visibility wire adoption', () => {
     } finally { await f.client.close(); }
   });
 
+  it('a nesting refusal states its limit and is not retryable', async () => {
+    const f = await fixture();
+    try {
+      const result = f.client.waitForVisibility('db', 'main', 1n, { mode: 'bounded', timeout_ms: 0 });
+      const rejected = expect(result).rejects.toMatchObject({
+        name: 'ShamirDbError', code: 'nesting_too_deep', retryable: false, clientAction: 'simplify_request',
+        detail: 'The request is nested past a server limit; simplify it (limit 64)',
+      });
+      await f.nextRequest();
+      f.respondNumeric({ kind: 'error', code: 'nesting_too_deep', numeric_limit: 64n });
+      await rejected;
+    } finally { await f.client.close(); }
+  });
+
   it('keeps cursor_not_found distinct from cursor_expired and exposes required client actions', () => {
     const notFound = responseError({ kind: 'error', code: 'cursor_not_found' });
     const expired = responseError({ kind: 'error', code: 'cursor_expired' });
@@ -250,6 +264,7 @@ describe('visibility wire adoption', () => {
     [70, 'server_busy', true],
     [75, 'timeout', false],
     [79, 'permission_denied', false],
+    [85, 'nesting_too_deep', false],
   ] as const)('maps error reply for code %i to ShamirDbError kind %s', async (_faultCode, code, retryable) => {
     const f = await fixture();
     try {

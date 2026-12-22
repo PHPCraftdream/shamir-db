@@ -3,7 +3,7 @@ use shamir_query_types::batch::{
     BatchLimits, LimitKind, TransactionAbortReason, TransactionInfo, TransactionStatus,
 };
 use shamir_query_types::read::OpSlot;
-use shamir_query_types::wire::WireFault;
+use shamir_query_types::wire::{nesting_limit_in, WireFault, WireFaultCode};
 use shamir_storage::error::DbError;
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -255,6 +255,15 @@ pub(in crate::query::batch) fn skip_or_abort(
     Ok(skipped)
 }
 
+/// [`plan_abort_reason`] as a fault; a nesting refusal also names its bound.
+pub(in crate::query::batch) fn plan_abort_fault(error: &BatchError) -> WireFault {
+    let mut fault = plan_abort_reason(error).fault();
+    if fault.code == WireFaultCode::NestingTooDeep {
+        fault.numeric_limit = nesting_limit_in(&error.to_string());
+    }
+    fault
+}
+
 /// Closed numeric classification of a plan-stage abort: every stable
 /// batch-error code keeps its one-to-one abort reason (FK1 §15); only an
 /// unregistered private failure falls back to the fixed safe `Internal`.
@@ -280,12 +289,16 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
             kind: LimitKind::ResultBytes,
             ..
         } => TransactionAbortReason::ResultTooLarge,
+        BatchError::NestingTooDeep { .. }
+        | BatchError::LimitExceeded {
+            kind: LimitKind::Depth,
+            ..
+        } => TransactionAbortReason::NestingTooDeep,
         BatchError::LimitExceeded { .. }
         | BatchError::TooManyQueries { .. }
         | BatchError::CircularDependency { .. }
         | BatchError::TooDeep { .. }
         | BatchError::UnknownAlias { .. }
-        | BatchError::NestingTooDeep { .. }
         | BatchError::TooManyIterations { .. }
         | BatchError::InvalidWhenFilter { .. }
         | BatchError::InvalidCondCondition { .. }
@@ -415,7 +428,6 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 | "fk_requires_index"
                 | "pagination_too_large"
                 | "work_budget_exceeded"
-                | "nesting_too_deep"
                 | "too_many_iterations"
                 | "limits"
                 | "invalid_page_size"
@@ -431,6 +443,7 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 | "seed_wrong_schema"
                 | "seed_horizon_above_bookmark"
                 | "seed_bookmark_overflow" => Some(TransactionAbortReason::Validation),
+                "nesting_too_deep" => Some(TransactionAbortReason::NestingTooDeep),
                 "schema_migration_in_progress" => {
                     Some(TransactionAbortReason::SchemaMigrationInProgress)
                 }
@@ -547,6 +560,7 @@ fn db_error_abort_reason(error: &shamir_storage::error::DbError) -> Option<Trans
             Some(TransactionAbortReason::ReplicationDestinationQuarantined)
         }
         DbError::AtomicBatchUnsupported(_) => Some(TransactionAbortReason::UnsupportedOperation),
+        DbError::NestingTooDeep { .. } => Some(TransactionAbortReason::NestingTooDeep),
         _ => None,
     }
 }

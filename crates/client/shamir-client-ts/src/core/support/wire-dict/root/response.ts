@@ -25,7 +25,7 @@ import type { WireWriter } from '../primitives/writer.js';
 // `DB_RESPONSE_PAYLOAD_FIELDS['error']` table still carries the retired
 // `{code: string, message: string}` shape; the Rust codec is authoritative:
 // `WireFault` (wire/scalars/wire_fault.rs) is a keyed map with numeric member
-// slots — 0 code (fault code 0..=59), 1 FORBIDDEN, 2 repo, 3 path, 4 op_trace,
+// slots — 0 code (a fault code), 1 FORBIDDEN, 2 repo, 3 path, 4 op_trace,
 // 5 row_index, 6 column, 7 iteration_index, 8 grammar_member, 9 numeric_limit,
 // 10 faults (leaf faults, top level only). Every malformed frame is the
 // `decode` class (signed markers included); duplicate/unknown/forbidden
@@ -177,7 +177,7 @@ function faultUnsignedOf(value: FaultValue, wire: string): number | bigint {
 }
 
 function faultSlotOf(wire: string): number {
-  const index = wire === 'code' ? 0 : wire === 'repo' ? 2 : wire === 'path' ? 3 : wire === 'op_trace' ? 4 : wire === 'row_index' ? 5 : wire === 'column' ? 6 : wire === 'iteration_index' ? 7 : wire === 'grammar_member' ? 8 : 10;
+  const index = wire === 'code' ? 0 : wire === 'repo' ? 2 : wire === 'path' ? 3 : wire === 'op_trace' ? 4 : wire === 'row_index' ? 5 : wire === 'column' ? 6 : wire === 'iteration_index' ? 7 : wire === 'grammar_member' ? 8 : wire === 'numeric_limit' ? 9 : 10;
   return index;
 }
 

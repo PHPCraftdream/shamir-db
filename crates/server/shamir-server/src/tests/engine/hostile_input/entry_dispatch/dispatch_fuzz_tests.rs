@@ -310,7 +310,7 @@ const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
 /// before `rmp_serde::from_slice` — so a body nested past
 /// `msgpack_extent::DEFAULT_MAX_DEPTH` is deterministically
 /// refused typed at the gate; the recursion never starts. The deep case
-/// therefore ASSERTS the typed `invalid_request` refusal (the DB-layer
+/// therefore ASSERTS the typed `nesting_too_deep` refusal (the DB-layer
 /// `unknown_db` refusal is no longer reachable at this depth). The
 /// decoded-request counter is inaccessible from this subtree (see module
 /// doc) and is NOT asserted; the depth guard remains unreachable through
@@ -355,7 +355,7 @@ fn deep_nested_where_value_decodes_within_stack_budget() {
                         // decode) — never an arbitrary error or an
                         // acceptance.
                         let deep = dispatch(&handler, &session(), "nesting_bomb", &wire).await;
-                        assert_refused("nesting_bomb", &wire, &deep);
+                        assert_depth_gate_refusal("nesting_bomb", &wire, &deep);
                     })
             }));
             // Surface any inner panic with case + hex diagnostics intact,
@@ -417,34 +417,38 @@ fn cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
     (at_cap, above_cap)
 }
 
-/// Gate-refusal distinguisher: the gate's `Syntax` text is the ONLY
-/// refusal message that contains `protocol depth limit`, so an
-/// `invalid_request` carrying it proves the EARLY depth-only iterative
-/// gate refusal rather than a later recursive decode or alias-preflight
-/// refusal of these otherwise-valid producer bytes.
+/// Depth refusal: `nesting_too_deep` naming the raw wire bound, so these
+/// otherwise-valid producer bytes were refused for their depth alone.
 fn assert_depth_gate_refusal(case: &str, req: &[u8], response: &DbResponse) {
     match response {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(fault);
             assert_eq!(
-                code,
-                "invalid_request",
-                "case {case}: expected typed invalid_request refusal, got {code}; hex {}",
+                (code.as_str(), fault.numeric_limit),
+                ("nesting_too_deep", Some(256)),
+                "case {case}: expected the typed depth refusal; hex {}",
                 hex_head(req)
             );
         }
         other => panic!(
-            "case {case}: expected typed invalid_request refusal, got {other:?}; hex {}",
+            "case {case}: expected typed nesting_too_deep refusal, got {other:?}; hex {}",
             hex_head(req)
         ),
     }
 }
 
-/// At-cap bytes must NOT be refused by the EARLY depth gate: if the
-/// entrance refuses them at all it must be a LATER typed reason, never
-/// the gate's distinctive `protocol depth limit` message.
-fn assert_not_depth_gate(_case: &str, _req: &[u8], response: &DbResponse) {
-    if let DbResponse::Error { fault: _ } = response {}
+/// At-cap bytes must NOT be refused by the depth gate: if the entrance
+/// refuses them at all it must be a LATER typed reason.
+fn assert_not_depth_gate(case: &str, req: &[u8], response: &DbResponse) {
+    if let DbResponse::Error { fault } = response {
+        let (code, _message) = crate::db_handler::db_fault_parts(fault);
+        assert_ne!(
+            code,
+            "nesting_too_deep",
+            "case {case}: refused for depth at the bound; hex {}",
+            hex_head(req)
+        );
+    }
 }
 
 /// At-cap boundary at the real native entrance: the builder-produced request
@@ -494,6 +498,11 @@ fn request_at_encoded_depth_cap_traverses_gate_on_nominal_stack() {
                         )
                         .await;
                         assert_db_layer_typed("numeric_depth_cap_at", &numeric_response);
+                        assert_not_depth_gate(
+                            "numeric_depth_cap_at",
+                            &numeric_at_cap,
+                            &numeric_response,
+                        );
                         // Valid control on the SAME handler instance: a
                         // shallow request still decodes and reaches the DB layer.
                         let shallow =
@@ -547,8 +556,7 @@ fn request_at_encoded_depth_cap_traverses_gate_on_nominal_stack() {
 /// a spliced legal request cut short, so the DEPTH-ONLY gate must NOT
 /// refuse them (`depth_exceeds` is false: the cap is never crossed) and
 /// the request must reach the LATER stages (alias preflight, strict
-/// decoder), which refuse it with their own typed `invalid_request` text
-/// — never the gate's distinctive `protocol depth limit` message.
+/// decoder), which refuse it as `invalid_request` — never as a depth refusal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn truncated_under_cap_request_reaches_later_decoder_not_the_gate() {
     let (handler, _session) = fixture().await;

@@ -96,6 +96,7 @@ pub enum WireFaultCode {
     InvalidOwner = 82,
     BackupInvalidDestination = 83,
     BackupIoError = 84,
+    NestingTooDeep = 85,
 }
 
 impl WireFaultCode {
@@ -187,6 +188,7 @@ impl WireFaultCode {
             82 => Some(Self::InvalidOwner),
             83 => Some(Self::BackupInvalidDestination),
             84 => Some(Self::BackupIoError),
+            85 => Some(Self::NestingTooDeep),
             _ => None,
         }
     }
@@ -279,6 +281,7 @@ impl WireFaultCode {
             Self::InvalidOwner => "invalid_owner",
             Self::BackupInvalidDestination => "backup_invalid_destination",
             Self::BackupIoError => "backup_io_error",
+            Self::NestingTooDeep => "nesting_too_deep",
         }
     }
 }
@@ -294,7 +297,7 @@ impl<'de> Deserialize<'de> for WireFaultCode {
         impl<'de> Visitor<'de> for V {
             type Value = WireFaultCode;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("fault code 0..=84")
+                f.write_str("fault code 0..=85")
             }
             fn visit_u64<E: de::Error>(self, n: u64) -> Result<Self::Value, E> {
                 match n {
@@ -383,6 +386,7 @@ impl<'de> Deserialize<'de> for WireFaultCode {
                     82 => Ok(WireFaultCode::InvalidOwner),
                     83 => Ok(WireFaultCode::BackupInvalidDestination),
                     84 => Ok(WireFaultCode::BackupIoError),
+                    85 => Ok(WireFaultCode::NestingTooDeep),
                     _ => Err(E::custom("unknown fault code")),
                 }
             }
@@ -393,6 +397,19 @@ impl<'de> Deserialize<'de> for WireFaultCode {
         // supports; `deserialize_any` is a postcard `WontImplement`.
         d.deserialize_u64(V)
     }
+}
+
+/// Text before the bound in every server nesting refusal.
+pub const NESTING_LIMIT_MARKER: &str = "nesting limit ";
+
+/// The bound a server nesting refusal names (WireFault member 9); digits only.
+pub fn nesting_limit_in(message: &str) -> Option<u64> {
+    let start = message.rfind(NESTING_LIMIT_MARKER)? + NESTING_LIMIT_MARKER.len();
+    let rest = &message[start..];
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
 }
 
 /// Maximum leaf faults in WireFault member 10.

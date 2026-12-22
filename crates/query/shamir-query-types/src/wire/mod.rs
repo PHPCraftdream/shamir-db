@@ -31,4 +31,4 @@ pub use scalars::change_password_secrets::{ActiveKeysChoice, ChangePasswordSecre
 pub use scalars::cursor_id;
 pub use scalars::cursor_id::CursorId;
 pub use scalars::record_id_string;
-pub use scalars::wire_fault::{WireFault, WireFaultCode};
+pub use scalars::wire_fault::{nesting_limit_in, WireFault, WireFaultCode, NESTING_LIMIT_MARKER};

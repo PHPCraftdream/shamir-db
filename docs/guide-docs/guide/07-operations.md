@@ -3847,6 +3847,7 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 | `permission_denied`, `access_denied`, `export_scope_denied` | `permission_denied` | 4 |
 | `invalid_owner`, `hmac_mismatch`, `hmac_required` | те же | 5 |
 | `read_only_replica` | `read_only_replica` | 5 |
+| `nesting_too_deep` (вложенность сверх предела сервера; команду нужно упростить) | `nesting_too_deep` | 5 |
 | `cancelled` (целевой запрос был отменён другим оператором — не путать с успешным ответом отмены `data.outcome: cancelled`) | `cancelled` | 5 |
 | `session_expired`, `session_invalidated` | `authentication_failed` | 3 |
 | `not_supported`, `unsupported_operation` (в том числе ненастроенный экспорт) | `unsupported` | **6** |

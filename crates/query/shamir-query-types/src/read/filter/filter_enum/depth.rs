@@ -13,7 +13,9 @@ enum DepthNode<'a> {
 
 fn check_depth(depth: usize) -> Result<(), String> {
     if depth > MAX_FILTER_DEPTH {
-        Err(format!("filter nesting depth exceeds {}", MAX_FILTER_DEPTH))
+        Err(format!(
+            "filter nesting depth exceeds the nesting limit {MAX_FILTER_DEPTH}"
+        ))
     } else {
         Ok(())
     }

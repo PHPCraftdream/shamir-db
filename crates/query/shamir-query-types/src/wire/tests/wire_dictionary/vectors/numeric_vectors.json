@@ -790,6 +790,20 @@
     "hex": "810054"
   },
   {
+    "name": "wire-fault-nesting_too_deep",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810055"
+  },
+  {
+    "name": "wire-fault-nesting_too_deep-limit",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "820055090a"
+  },
+  {
     "name": "wire-fault-forbidden-member-one",
     "family": "errors",
     "type": "WireFault",
