@@ -81,7 +81,7 @@ pub use client::{
     ReconnectLocalOptions, ReconnectOptions, Signable,
 };
 pub mod visibility;
-pub use error::{ClientError, CloseCause};
+pub use error::{rendered_limit, ClientError, CloseCause};
 pub use interner_cache::{DictionaryCache, FieldMap, InternerCacheRegistry};
 // The path by name: build against `NameScopes`, get rows keyed by names.
 pub use interner_cache::{

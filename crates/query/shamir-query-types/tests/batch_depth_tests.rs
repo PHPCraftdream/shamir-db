@@ -89,6 +89,13 @@ fn nesting_past_the_bound_is_refused_without_exhausting_the_stack() {
     }
 }
 
+/// The refusal is classified as a nesting one and names the decode bound.
+#[test]
+fn a_batch_nesting_refusal_names_its_limit() {
+    let error = decode_db_request(&nested_execute(MAX_BATCH_OP_DEPTH + 1)).expect_err("too deep");
+    assert_eq!(error.nesting_limit(), Some(MAX_BATCH_OP_DEPTH as u64));
+}
+
 /// The bound counts nesting, not operations: siblings and later requests on
 /// the same thread start from zero again.
 #[test]

@@ -46,7 +46,7 @@ export function responseError(response: Record<string, unknown>): Error {
   try {
     const code = String(responseFaultCode(response) ?? 'unknown');
     return codes.has(code) ? new VisibilityError(response)
-      : new ShamirDbError(code, dbFaultDetail(code));
+      : new ShamirDbError(code, dbFaultDetail(code, response.numeric_limit));
   } catch (error) {
     return error instanceof Error ? error : new Error(String(error));
   }

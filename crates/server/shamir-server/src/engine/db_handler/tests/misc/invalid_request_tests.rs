@@ -532,7 +532,6 @@ fn fault_code_maps_limit_labels_to_validation() {
     let limits = [
         "pagination_too_large",
         "work_budget_exceeded",
-        "nesting_too_deep",
         "too_many_iterations",
         "limits",
         "invalid_page_size",

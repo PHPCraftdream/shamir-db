@@ -472,6 +472,7 @@ impl TxError {
                     WireFaultCode::ReplicationDestinationQuarantined
                 }
                 DbError::SubscriptionCatalogue(_) => WireFaultCode::Internal,
+                DbError::NestingTooDeep { .. } => WireFaultCode::NestingTooDeep,
                 DbError::Config(_)
                 | DbError::Codec(_)
                 | DbError::Function(_)

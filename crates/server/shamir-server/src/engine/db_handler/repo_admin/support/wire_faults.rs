@@ -7,7 +7,7 @@
 //! legacy labels and the numeric fault-code namespace, plus local
 //! (non-wire) accessors that reconstruct the legacy pair for tests.
 
-use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
+use shamir_query_types::wire::{nesting_limit_in, DbResponse, WireFault, WireFaultCode};
 
 /// Map a stable error classification onto the numeric fault-code namespace.
 ///
@@ -36,7 +36,6 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         | "malformed_marker"
         | "pagination_too_large"
         | "work_budget_exceeded"
-        | "nesting_too_deep"
         | "too_many_iterations"
         | "limits"
         | "invalid_page_size"
@@ -131,6 +130,7 @@ pub fn fault_code(code: &str) -> WireFaultCode {
         "invalid_owner" => WireFaultCode::InvalidOwner,
         "backup_invalid_destination" => WireFaultCode::BackupInvalidDestination,
         "backup_io_error" => WireFaultCode::BackupIoError,
+        "nesting_too_deep" => WireFaultCode::NestingTooDeep,
         "call_in_tx_not_supported" | "nested_tx_not_supported" => {
             WireFaultCode::CallInTxNotSupported
         }
@@ -294,6 +294,7 @@ pub fn db_fault_label(fault: &WireFault) -> String {
         WireFaultCode::InvalidOwner => "invalid_owner".to_string(),
         WireFaultCode::BackupInvalidDestination => "backup_invalid_destination".to_string(),
         WireFaultCode::BackupIoError => "backup_io_error".to_string(),
+        WireFaultCode::NestingTooDeep => "nesting_too_deep".to_string(),
     }
 }
 
@@ -332,12 +333,16 @@ fn decode_member_hint(message: &str) -> Option<u64> {
 /// Build the flat `WireFault` error response from the legacy string
 /// classification. Free-text messages are NOT carried on the wire; when the
 /// message names a refused wire member id, it is carried structurally in
-/// fault member 8 (`grammar_member`).
+/// fault member 8 (`grammar_member`), and the bound of a nesting refusal in
+/// member 9 (`numeric_limit`).
 pub fn db_error_response(code: impl Into<String>, message: impl std::fmt::Display) -> DbResponse {
     let message = message.to_string();
     let legacy_code = code.into();
     let grammar_member = decode_member_hint(&message);
     let fault_code = fault_code(&legacy_code);
+    let numeric_limit = (fault_code == WireFaultCode::NestingTooDeep)
+        .then(|| nesting_limit_in(&message))
+        .flatten();
     // CI-diagnosability without free text on the wire: every refusal logs
     // its classification, the refused member (when the decoder named one)
     // and the server-owned cause here, at warn, so a bare
@@ -353,6 +358,7 @@ pub fn db_error_response(code: impl Into<String>, message: impl std::fmt::Displa
     DbResponse::Error {
         fault: Box::new(WireFault {
             grammar_member,
+            numeric_limit,
             ..WireFault::code(fault_code)
         }),
     }

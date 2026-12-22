@@ -310,7 +310,17 @@ fn code_words(code: WireFaultCode) -> &'static str {
         WireFaultCode::BackupIoError => {
             "the backup failed on an I/O error on the server"
         }
+        WireFaultCode::NestingTooDeep => {
+            "the request is nested past a server limit; simplify it"
+        }
     }
+}
+
+/// The member-9 bound in a `ClientError::Db` message (`... limit=<n>`), for a
+/// binding that re-encodes the rendered error as a typed fault.
+pub fn rendered_limit(message: &str) -> Option<u64> {
+    let (_, rest) = message.rsplit_once(" limit=")?;
+    rest.split(' ').next()?.parse().ok()
 }
 
 /// Typed `WireFault` rendering (FK1 §15): the SDK renders prose locally

@@ -88,6 +88,7 @@ const ACTIONS: [(&str, &str); 47] = [
     ("invalid_owner", "correct_or_refresh_selection"),
     ("backup_invalid_destination", "correct_or_refresh_selection"),
     ("backup_io_error", "check_availability"),
+    ("nesting_too_deep", "simplify_request"),
 ];
 
 fn db(code: &str) -> ClientError {
@@ -100,7 +101,7 @@ fn db(code: &str) -> ClientError {
 #[test]
 fn every_wire_code_follows_the_typescript_tables() {
     let codes: Vec<WireFaultCode> = (0..).map_while(WireFaultCode::from_number).collect();
-    assert!(codes.len() >= 85, "closed code space");
+    assert!(codes.len() >= 86, "closed code space");
     for code in codes {
         let label = code.label();
         let error = db(label);

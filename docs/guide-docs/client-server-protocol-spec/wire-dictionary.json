@@ -18643,6 +18643,12 @@
      "wire": "BackupIoError",
      "shape": "unit",
      "serde": []
+    },
+    {
+     "name": "NestingTooDeep",
+     "wire": "NestingTooDeep",
+     "shape": "unit",
+     "serde": []
     }
    ]
   },

@@ -1,6 +1,17 @@
 use crate::read::{OpSlot, OutputSlot};
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::wire::scalars::wire_fault::{field_fault, WireFault, WireFaultCode};
+use crate::wire::scalars::wire_fault::{field_fault, nesting_limit_in, WireFault, WireFaultCode};
+
+#[test]
+fn nesting_limit_is_read_from_the_marker_only() {
+    assert_eq!(nesting_limit_in("x exceeds the nesting limit 64"), Some(64));
+    assert_eq!(
+        nesting_limit_in("Query 'nesting limit 9': nesting limit 10, then more"),
+        Some(10)
+    );
+    assert_eq!(nesting_limit_in("nesting limit "), None);
+    assert_eq!(nesting_limit_in("depth exceeds 64"), None);
+}
 
 #[test]
 fn member_ten_leaf_faults_are_exact_bounded_and_non_recursive() {
@@ -39,8 +50,8 @@ fn member_ten_and_fault_maps_refuse_invalid_forms() {
         &[0x82, 0x00, 0x0a, 0x00, 0x0e, 0xc0][..],
         &[0x82, 0x00, 0x0a, 0x00, 0x00, 0x06][..],
         &[0x81, 0x00, 0x0a, 0x00][..],
-        // unknown fault code 85 (FK1 §15 pins the closed namespace)
-        &[0x81, 0x00, 0x55][..],
+        // unknown fault code 86 (FK1 §15 pins the closed namespace)
+        &[0x81, 0x00, 0x56][..],
         &[0x82, 0x00, 0x0a, 0x0a, 0x90][..],
     ] {
         assert!(wire_decode::<WireFault>(bytes).is_err(), "{bytes:02x?}");
@@ -305,6 +316,7 @@ fn every_code_round_trips_number_label_and_serde() {
             WireFaultCode::BackupInvalidDestination,
         ),
         (84, "backup_io_error", WireFaultCode::BackupIoError),
+        (85, "nesting_too_deep", WireFaultCode::NestingTooDeep),
     ];
     for &(n, label, code) in TABLE {
         assert_eq!(code as u64, n, "code {label}");
@@ -325,6 +337,6 @@ fn every_code_round_trips_number_label_and_serde() {
         assert_eq!(bytes, expected, "encoding {label}");
         assert_eq!(wire_decode::<WireFault>(&bytes).unwrap(), fault);
     }
-    assert_eq!(WireFaultCode::from_number(85), None);
-    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 85]).is_err());
+    assert_eq!(WireFaultCode::from_number(86), None);
+    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 86]).is_err());
 }

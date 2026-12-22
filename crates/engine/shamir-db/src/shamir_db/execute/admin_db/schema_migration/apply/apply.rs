@@ -81,8 +81,8 @@ use super::super::function_family::admission::{
 };
 use super::super::function_family::gate::FunctionFamilyGate;
 use super::super::plan::{
-    applied_head, coded, map_store_error, operation_kind_and_target, operation_kind_name,
-    submission_body,
+    admission_refusal, applied_head, coded, map_store_error, operation_kind_and_target,
+    operation_kind_name, submission_body,
 };
 use super::apply_journal::{applied_value, map_fence_error, plain};
 use super::apply_operations::{run_operations, FencedRun};
@@ -187,7 +187,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
     // (4) Server-recomputed canonical checksum over the operations' pinned
     // LIVE repository dictionaries (field-id wire §11); `validate` mirrors
     // plan's typed-admission re-check.
-    body.validate().map_err(|error| plain(error.to_string()))?;
+    body.validate().map_err(admission_refusal)?;
     let dictionaries = body_dictionaries(&executor.shamir, &db, &body).await;
     let recomputed = canonical_body_checksum_with(&body, &dictionaries)
         .map_err(|error| plain(error.to_string()))?;

@@ -136,6 +136,7 @@ pub enum TransactionAbortReason {
     InvalidOwner = 82,
     BackupInvalidDestination = 83,
     BackupIoError = 84,
+    NestingTooDeep = 85,
 }
 
 impl TransactionAbortReason {
@@ -247,6 +248,7 @@ impl TransactionAbortReason {
             Self::InvalidOwner => WireFaultCode::InvalidOwner,
             Self::BackupInvalidDestination => WireFaultCode::BackupInvalidDestination,
             Self::BackupIoError => WireFaultCode::BackupIoError,
+            Self::NestingTooDeep => WireFaultCode::NestingTooDeep,
         }
     }
 
@@ -348,6 +350,7 @@ impl TransactionAbortReason {
             WireFaultCode::InvalidOwner => Self::InvalidOwner,
             WireFaultCode::BackupInvalidDestination => Self::BackupInvalidDestination,
             WireFaultCode::BackupIoError => Self::BackupIoError,
+            WireFaultCode::NestingTooDeep => Self::NestingTooDeep,
         }
     }
 

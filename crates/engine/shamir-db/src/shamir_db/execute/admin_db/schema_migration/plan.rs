@@ -20,7 +20,7 @@
 use shamir_collections::TFxSet;
 use shamir_query_types::admin::types::schema_migration::canonical::MigrationDictionaries;
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum_with, SchemaMigrationBody, SchemaMigrationOp,
+    canonical_body_checksum_with, SchemaMigrationBody, SchemaMigrationError, SchemaMigrationOp,
     SchemaMigrationOperationKind, SchemaMigrationPlanRequest, SchemaMigrationPlanResult,
     SchemaMigrationPlannedOperation, SchemaMigrationPredecessor, SchemaMigrationRecoveryAdvice,
     SchemaMigrationSubmission, SchemaMigrationWarning,
@@ -176,11 +176,7 @@ fn validate_submissions<'a>(
     let mut planned: Option<&'a SchemaMigrationSubmission> = None;
     for submission in &request.migrations {
         let body = submission_body(submission);
-        body.validate().map_err(|error| BatchError::QueryError {
-            alias: String::new(),
-            message: error.to_string(),
-            code: None,
-        })?;
+        body.validate().map_err(admission_refusal)?;
         let recomputed = canonical_body_checksum_with(&body, dictionaries).map_err(|error| {
             BatchError::QueryError {
                 alias: String::new(),
@@ -473,6 +469,19 @@ pub(in crate::shamir_db::execute) fn coded(code: &str, message: String) -> Batch
         alias: String::new(),
         message,
         code: Some(code.to_string()),
+    }
+}
+
+/// A refused migration body; only the nesting bound has a code of its own.
+pub(in crate::shamir_db::execute) fn admission_refusal(error: SchemaMigrationError) -> BatchError {
+    let code = match &error {
+        SchemaMigrationError::NestingTooDeep { .. } => Some("nesting_too_deep".to_string()),
+        _ => None,
+    };
+    BatchError::QueryError {
+        alias: String::new(),
+        message: error.to_string(),
+        code,
     }
 }
 

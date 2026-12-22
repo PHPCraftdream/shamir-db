@@ -322,6 +322,7 @@ fn fault_code(code: &str) -> Option<WireFaultCode> {
         "invalid_owner" => WireFaultCode::InvalidOwner,
         "backup_invalid_destination" => WireFaultCode::BackupInvalidDestination,
         "backup_io_error" => WireFaultCode::BackupIoError,
+        "nesting_too_deep" => WireFaultCode::NestingTooDeep,
         _ => return None,
     })
 }
@@ -332,14 +333,21 @@ fn fault_code(code: &str) -> Option<WireFaultCode> {
 /// The stable code spelling is narrowed back to the typed `WireFaultCode`
 /// locally and travels as the typed fault map `{0: code}` — never as a named
 /// field and never with server prose (member 1 is forbidden on the wire).
+/// A nesting refusal also keeps its bound (member 9).
 /// The JS wrapper renders the code name and the fault detail locally.
 ///
 fn encode_db_error(code: String, message: String) -> Result<Buffer> {
     let Some(fault_code) = fault_code(&code) else {
         return Err(Error::from_reason(format!("db error [{code}]: {message}")));
     };
+    let numeric_limit = (fault_code == WireFaultCode::NestingTooDeep)
+        .then(|| core::rendered_limit(&message))
+        .flatten();
     let err = DbResponse::Error {
-        fault: Box::new(WireFault::code(fault_code)),
+        fault: Box::new(WireFault {
+            numeric_limit,
+            ..WireFault::code(fault_code)
+        }),
     };
     let bytes =
         wire_encode(&err).map_err(|e| Error::from_reason(format!("encode db error: {e}")))?;

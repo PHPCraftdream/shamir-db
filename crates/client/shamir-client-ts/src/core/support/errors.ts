@@ -15,7 +15,7 @@
 
 /**
  * Numeric WireFault contract (FK1 §15): the server error reply carries ONLY
- * the numeric fault code (0..=84) — the design forbids free text on the wire
+ * the numeric fault code (0..=85) — the design forbids free text on the wire
  * (`wire/scalars/wire_fault.rs` has no `message` member). The SDK renders
  * readable prose LOCALLY from this single code -> text table; no consumer
  * may rely on server-provided error text.
@@ -106,11 +106,14 @@ export const FAULT_CODE_TEXT: Readonly<Record<string, string>> = Object.freeze({
   invalid_owner: 'Invalid owner or group',
   backup_invalid_destination: 'Invalid backup destination',
   backup_io_error: 'Backup I/O error',
+  nesting_too_deep: 'The request is nested past a server limit; simplify it',
 });
 
-/** Local prose for a wire fault code; unknown labels render verbatim. */
-export function dbFaultDetail(code: string): string {
-  return FAULT_CODE_TEXT[code] ?? code;
+/** Local prose for a wire fault code; unknown labels render verbatim.
+ * `limit` is the fault's `numeric_limit` member, when the server named one. */
+export function dbFaultDetail(code: string, limit?: unknown): string {
+  const text = FAULT_CODE_TEXT[code] ?? code;
+  return typeof limit === 'number' || typeof limit === 'bigint' ? `${text} (limit ${limit})` : text;
 }
 
 /** Required client recovery action for the dedicated M1 wire fault codes. */
@@ -138,9 +141,10 @@ export type FaultClientAction =
   | 'connect_to_primary'
   | 'retry_with_backoff'
   | 'check_privileges'
-  | 'sign_request';
+  | 'sign_request'
+  | 'simplify_request';
 
-/** Required client action per dedicated fault label (codes 38..=84). */
+/** Required client action per dedicated fault label (codes 38..=85). */
 export const FAULT_CODE_CLIENT_ACTION: Readonly<Record<string, FaultClientAction>> = Object.freeze({
   unknown_db: 'correct_or_refresh_selection',
   unknown_repo: 'correct_or_refresh_selection',
@@ -189,6 +193,7 @@ export const FAULT_CODE_CLIENT_ACTION: Readonly<Record<string, FaultClientAction
   invalid_owner: 'correct_or_refresh_selection',
   backup_invalid_destination: 'correct_or_refresh_selection',
   backup_io_error: 'check_availability',
+  nesting_too_deep: 'simplify_request',
 });
 
 /** Required client recovery action for a fault label; undefined for codes 0..=37 and unknown labels. */

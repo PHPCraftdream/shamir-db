@@ -11,6 +11,9 @@ use shamir_engine_validator::validator::WriteOp;
 use shamir_index::base_index::index_definition::IndexDefinition;
 use shamir_index::base_index::index_info_item::IndexInfoItem;
 use shamir_index::state::IndexState;
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::nesting_limit_in;
+use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
 use shamir_types::codecs::interned::record_view_to_query_value;
@@ -351,6 +354,14 @@ impl TableManager {
         let name_cache: RefCell<FxHashMap<u64, Option<std::sync::Arc<str>>>> =
             RefCell::new(FxHashMap::default());
         for (i, buf) in op.records_idmsgpack.iter().enumerate() {
+            // Decoded first: an over-deep record must be refused as such.
+            let dval: DVal =
+                wire_decode(buf.as_ref()).map_err(|e| match nesting_limit_in(&e.to_string()) {
+                    Some(limit) => DbError::NestingTooDeep { limit },
+                    None => DbError::Validation(format!(
+                        "on_conflict record {i}: malformed record bytes: {e}"
+                    )),
+                })?;
             let view = RecordView::new(buf.as_ref()).map_err(|e| {
                 DbError::Validation(format!(
                     "on_conflict record {i}: malformed record bytes: {e}"
@@ -368,12 +379,6 @@ impl TableManager {
                 &name_cache,
                 i,
             )?;
-            let dval: shamir_query_types::write::DVal =
-                shamir_query_types::wire::codec::wire_decode(buf.as_ref()).map_err(|e| {
-                    DbError::Validation(format!(
-                        "on_conflict record {i}: malformed record bytes: {e}"
-                    ))
-                })?;
             crate::write::insert::execute::reject_nonliteral_values(&dval, None, i)?;
             let probe_bytes = Self::build_probe_bytes(&view, target)?;
             let probe_view = RecordView::new(probe_bytes.as_ref())

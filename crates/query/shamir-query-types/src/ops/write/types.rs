@@ -16,6 +16,7 @@ use crate::read::filter::filter_enum::numeric_serde::NumericKeys;
 use crate::read::FieldTarget;
 use crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER;
 use crate::wire::codec::serialize_indexed;
+use crate::wire::preflight::raw_cursor::{walk_raw_body, RawCursorError};
 use crate::write::insert_conflict::InsertConflict;
 use crate::write::operand::{deserialize_write_dval, serialize_write_dval};
 use crate::TableRef;
@@ -432,6 +433,25 @@ const INSERT_OPERAND_EXTENSION_TAG: i8 = 1;
 /// bounds every recursive tree walk in this module.
 const INSERT_TEMPLATE_MAX_WALK_DEPTH: usize = 64;
 
+const INSERT_TEMPLATE_TOO_DEEP: &str =
+    "insert record nesting exceeds template decode depth, nesting limit 64";
+const INSERT_RECORD_TOO_DEEP: &str =
+    "insert record nesting exceeds the raw depth bound, nesting limit 256";
+
+/// Which bound the raw template walk hit: the record's physical depth, or
+/// the depth of the template (record and operand).
+fn template_walk_refusal(record: &[u8], error: RawCursorError) -> &'static str {
+    match error {
+        RawCursorError::DepthExceeded
+            if walk_raw_body(record) == Err(RawCursorError::DepthExceeded) =>
+        {
+            INSERT_RECORD_TOO_DEEP
+        }
+        RawCursorError::DepthExceeded => INSERT_TEMPLATE_TOO_DEEP,
+        _ => "malformed messagepack insert record",
+    }
+}
+
 /// Validates one INSERT record BIN for both decode and encode.
 ///
 /// Storage-compatible literal records take the fast path unchanged. Records
@@ -463,7 +483,7 @@ pub(crate) fn insert_record_template_operands(
     // trailing bytes, malformed markers, canonical BIN field ids) BEFORE any
     // decoding or AST allocation.
     crate::wire::preflight::raw_cursor::walk_template_storage_value(record)
-        .map_err(|_| "malformed messagepack insert record")?;
+        .map_err(|error| template_walk_refusal(record, error))?;
     // `walk_template_storage_value` guarantees exactly one complete value and no trailing
     // bytes, so a single `read_value` consumes the whole frame.
     let mut cursor = std::io::Cursor::new(record);
@@ -487,7 +507,7 @@ fn template_walk(
     operands: &mut Vec<FilterValue>,
 ) -> Result<(), &'static str> {
     if depth > INSERT_TEMPLATE_MAX_WALK_DEPTH {
-        return Err("insert record nesting exceeds template decode depth");
+        return Err(INSERT_TEMPLATE_TOO_DEEP);
     }
     match value {
         RmpvValue::Nil

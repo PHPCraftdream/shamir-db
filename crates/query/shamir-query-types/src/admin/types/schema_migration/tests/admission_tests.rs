@@ -155,6 +155,31 @@ fn dependency_names_must_be_unique_and_nonempty() {
 }
 
 #[test]
+fn schema_default_nesting_is_bounded_at_64() {
+    let refused = |levels: usize| {
+        let default = (0..levels).fold(crate::filter::FilterValue::Int(1), |inner, _| {
+            crate::filter::FilterValue::Array(vec![inner])
+        });
+        validate_schema_rules(&[crate::admin::types::FieldRuleDto {
+            path: crate::read::IdPath::new(vec![crate::read::FieldId::new(1).unwrap()]).unwrap(),
+            r#type: "list".to_owned(),
+            constraints: crate::admin::types::ConstraintsDto {
+                default: Some(default),
+                ..Default::default()
+            },
+            keyset_safe: false,
+        }])
+        .err()
+    };
+    assert_eq!(refused(63), None);
+    assert_eq!(refused(64), None);
+    assert_eq!(
+        refused(65),
+        Some(SchemaMigrationError::NestingTooDeep { limit: 64 })
+    );
+}
+
+#[test]
 fn query_value_literals_are_bounded() {
     let value = QueryValue::List(vec![QueryValue::Str("x".to_owned())]);
     assert!(validate_query_value(&value, 0).is_ok());

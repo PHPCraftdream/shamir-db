@@ -609,6 +609,8 @@ fn server_code(code: &str) -> ShellError {
         // batch was cancelled by another operator. Its effects may be partial,
         // so it is its own typed refusal, not a generic server failure.
         "cancelled" => ShellError::Cancelled,
+        // A nesting bound refused the request: the command must be simpler.
+        "nesting_too_deep" => ShellError::NestingTooDeep,
         _ => ShellError::Server,
     }
 }

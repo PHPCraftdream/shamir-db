@@ -11,7 +11,7 @@ use crate::db_handler::{db_error_response, db_fault_label, db_fault_parts, fault
 
 /// The entire closed `WireFaultCode` namespace: numeric id, canonical label,
 /// and the code both must agree on.
-const CLOSED_SET: [(u64, &str, WireFaultCode); 85] = [
+const CLOSED_SET: [(u64, &str, WireFaultCode); 86] = [
     (0, "invalid_request", WireFaultCode::InvalidRequest),
     (1, "unknown_field_id", WireFaultCode::UnknownFieldId),
     (2, "dictionary_mismatch", WireFaultCode::DictionaryMismatch),
@@ -249,6 +249,7 @@ const CLOSED_SET: [(u64, &str, WireFaultCode); 85] = [
         WireFaultCode::BackupInvalidDestination,
     ),
     (84, "backup_io_error", WireFaultCode::BackupIoError),
+    (85, "nesting_too_deep", WireFaultCode::NestingTooDeep),
 ];
 
 /// Production labels that are legacy aliases of a canonical code.
@@ -261,7 +262,6 @@ const ALIASES: &[(&str, WireFaultCode)] = &[
     ("malformed_marker", WireFaultCode::Validation),
     ("pagination_too_large", WireFaultCode::Validation),
     ("work_budget_exceeded", WireFaultCode::Validation),
-    ("nesting_too_deep", WireFaultCode::Validation),
     ("too_many_iterations", WireFaultCode::Validation),
     ("limits", WireFaultCode::Validation),
     ("invalid_page_size", WireFaultCode::Validation),

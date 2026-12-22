@@ -6,13 +6,15 @@
 
 use rmp_serde::decode::Error as RmpDecodeError;
 
+use crate::read::filter::MAX_FILTER_DEPTH;
 use crate::wire::codec::{wire_decode, StrictIdsError};
 use crate::wire::db_message::DbRequest;
 use crate::wire::preflight::numeric_caps::{
     validate_numeric_request_alias_caps, AliasWalkError, NumericPreflightError,
 };
-use crate::wire::preflight::raw_cursor::{walk_raw_body, RawCursorError};
+use crate::wire::preflight::raw_cursor::{walk_raw_body, RawCursorError, MAX_RAW_WIRE_DEPTH};
 use crate::wire::preflight::root_sniff::{sniff_root, BodyCodec, RootSniffError};
+use crate::wire::scalars::wire_fault::nesting_limit_in;
 
 /// A successfully decoded request, together with the codec that decoded it.
 #[derive(Debug)]
@@ -50,6 +52,22 @@ impl RequestDecodeError {
     /// numeric-only grammar.
     pub fn reply_codec(&self) -> BodyCodec {
         BodyCodec::Numeric
+    }
+
+    /// The nesting bound that refused the body, if that is why it was refused.
+    pub fn nesting_limit(&self) -> Option<u64> {
+        match self {
+            RequestDecodeError::NumericDepth(RawCursorError::DepthExceeded) => {
+                Some(MAX_RAW_WIRE_DEPTH as u64)
+            }
+            // The raw walk already bounds the physical depth, so the alias
+            // walk can only hit the filter bound.
+            RequestDecodeError::NumericCaps(NumericPreflightError::DepthExceeded) => {
+                Some(MAX_FILTER_DEPTH as u64)
+            }
+            RequestDecodeError::NumericDecode(error) => nesting_limit_in(&error.to_string()),
+            _ => None,
+        }
     }
 }
 

@@ -100,6 +100,12 @@ const errorBuf = (code, extra = {}) => {
     Buffer.from([Number(k), members[k]])));
   return Buffer.concat([Buffer.from([0x81, 0x0e, 0x80 + faultKeys.length]), fault]);
 };
+test('a nesting refusal keeps its limit and is not retryable', async () => {
+  response = errorBuf(85, { 9: 64 });
+  await assert.rejects(() => new wrapper.ShamirClient().execute('db', {}), error =>
+    error instanceof wrapper.ShamirDbError && error.code === 'nesting_too_deep' &&
+    error.retryable === false && error.detail.includes('limit=64'));
+});
 test('new statics return wrapped instances and forward options', async () => {
   const opts = {
     connectWs: { host: 'h', port: 1, serverName: 's', username: 'u', password: SECRET },

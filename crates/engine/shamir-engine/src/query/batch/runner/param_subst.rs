@@ -155,6 +155,9 @@ pub(in crate::query::batch) enum WriteValueError {
     /// malformed `$query`/`$fn` marker: it classifies as `unbound_param`.
     #[error("$param slot {0} is not bound in the current scope")]
     UnboundParam(u64),
+    /// A marker nested past the filter bound; carries the guard's message.
+    #[error("{0}")]
+    NestingTooDeep(String),
 }
 
 /// Recursively resolve ALL reserved markers (`$param`/`$query`/`$fn`/`$cond`/
@@ -316,13 +319,13 @@ pub(in crate::query::batch) fn resolve_insert_records(
 
 fn validate_marker_guards(marker: &FilterValue, original: &DVal) -> Result<(), WriteValueError> {
     shamir_query_types::filter::check_filter_value_depth(marker)
-        .and_then(|()| crate::query::filter::check_filter_value_patterns(marker))
-        .map_err(|message| {
-            WriteValueError::MalformedMarker(format!(
-                "marker {:?} failed executable filter guards: {message}",
-                original
-            ))
-        })
+        .map_err(WriteValueError::NestingTooDeep)?;
+    crate::query::filter::check_filter_value_patterns(marker).map_err(|message| {
+        WriteValueError::MalformedMarker(format!(
+            "marker {:?} failed executable filter guards: {message}",
+            original
+        ))
+    })
 }
 fn query_value_to_dval(qv: &QueryValue, ctx: &FilterContext) -> Result<DVal, WriteValueError> {
     let not_representable = |value: &QueryValue| {

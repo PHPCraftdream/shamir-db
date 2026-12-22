@@ -184,7 +184,8 @@ async fn validate_subscribe(
         if let Some(filter) = &source.filter {
             if let Err(message) = shamir_query_types::filter::check_filter_depth(filter) {
                 return Err(Box::new(crate::db_handler::db_error_response(
-                    "query", message,
+                    "nesting_too_deep",
+                    message,
                 )));
             }
             if let Err(message) = shamir_db::query::filter::check_filter_patterns(filter) {

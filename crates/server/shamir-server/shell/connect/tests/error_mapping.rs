@@ -221,6 +221,20 @@ fn backup_io_error_maps_to_the_typed_io_refusal() {
     );
 }
 
+/// A nesting refusal keeps its own code and tells the operator to simplify,
+/// never the generic `server_error`.
+#[test]
+fn nesting_too_deep_maps_to_its_typed_refusal() {
+    let mapped = request_error(ClientError::Db {
+        code: "nesting_too_deep".to_string(),
+        message: "server text is dropped".to_string(),
+    });
+    assert_eq!(mapped, ShellError::NestingTooDeep);
+    assert_eq!(mapped.code(), "nesting_too_deep");
+    assert_eq!(mapped.exit(), 5);
+    assert!(!mapped.message().contains("server text"));
+}
+
 /// The two new key-login typed outcomes keep their own shell error, stable
 /// code and exit class (session-invalidation is exit 3, a bad private key
 /// is a local input refusal, exit 6).

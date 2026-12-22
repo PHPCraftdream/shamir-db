@@ -146,7 +146,9 @@ fn decode_dval(value: rmpv::Value) -> Result<DVal, String> {
 
 fn decode_dval_at_depth(value: rmpv::Value, depth: usize) -> Result<DVal, String> {
     if depth > DVAL_MAX_DECODE_DEPTH {
-        return Err("DVal nesting exceeds maximum decode depth".to_owned());
+        return Err(format!(
+            "DVal nesting exceeds maximum decode depth, nesting limit {DVAL_MAX_DECODE_DEPTH}"
+        ));
     }
 
     match value {

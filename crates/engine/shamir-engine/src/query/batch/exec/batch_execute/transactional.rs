@@ -5,7 +5,7 @@ use crate::query::batch::execution_deadline::warn_if_op_slow;
 use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
 use crate::query::batch::op_watchdog::register_op_watchdog;
 use crate::query::batch::query_runner::{
-    build_resolved_refs, commit_error_transaction_info, plan_abort_reason, resolve_skip,
+    build_resolved_refs, commit_error_transaction_info, plan_abort_fault, resolve_skip,
     skip_or_abort, skipped_query_result, QueryRunner,
 };
 use crate::query::batch::result_size::ResultSize;
@@ -292,9 +292,9 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
                 return Err(plan_err);
             }
 
-            let info = shamir_query_types::batch::TransactionInfo::aborted_reason(
+            let info = shamir_query_types::batch::TransactionInfo::aborted(
                 tx_id,
-                plan_abort_reason(&plan_err),
+                plan_abort_fault(&plan_err),
             );
             Ok((new_map(), Some(info)))
         }

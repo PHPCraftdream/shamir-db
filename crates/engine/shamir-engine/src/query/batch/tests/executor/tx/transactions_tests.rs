@@ -566,6 +566,7 @@ fn plan_abort_reason_keeps_every_stable_classification() {
             TransactionAbortReason::BackupInvalidDestination,
         ),
         ("backup_io_error", TransactionAbortReason::BackupIoError),
+        ("nesting_too_deep", TransactionAbortReason::NestingTooDeep),
     ];
     for (code, expected) in coded {
         let error = BatchError::query_coded("0", code, "stage refusal");
@@ -643,6 +644,19 @@ fn plan_abort_reason_keeps_every_stable_classification() {
         }),
         TransactionAbortReason::Validation
     );
+    for error in [
+        BatchError::NestingTooDeep { depth: 5, max: 4 },
+        BatchError::LimitExceeded {
+            kind: LimitKind::Depth,
+            actual: 5,
+            max: 4,
+        },
+    ] {
+        assert_eq!(
+            plan_abort_reason(&error),
+            TransactionAbortReason::NestingTooDeep
+        );
+    }
     assert_eq!(
         plan_abort_reason(&BatchError::query_coded("0", "private_failure", "x")),
         TransactionAbortReason::Internal

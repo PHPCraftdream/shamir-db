@@ -172,6 +172,7 @@ const FAULT_CODE_NAMES = {
   82: 'invalid_owner',
   83: 'backup_invalid_destination',
   84: 'backup_io_error',
+  85: 'nesting_too_deep',
 };
 
 /** Local prose for the typed fault's optional numeric members. */

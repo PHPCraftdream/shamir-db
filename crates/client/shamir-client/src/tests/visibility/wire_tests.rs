@@ -156,6 +156,21 @@ fn render_fault_lists_every_present_member() {
     }
 }
 
+/// A nesting refusal states its bound, and a binding can read it back.
+#[test]
+fn a_nesting_refusal_renders_its_limit() {
+    let fault = WireFault {
+        numeric_limit: Some(64),
+        ..WireFault::code(WireFaultCode::NestingTooDeep)
+    };
+    let (code, message) = crate::error::render_fault(&fault);
+    assert_eq!(code, "nesting_too_deep");
+    assert!(message.ends_with(" limit=64"), "{message:?}");
+    assert_eq!(crate::rendered_limit(&message), Some(64));
+    let (_, bare) = crate::error::render_fault(&WireFault::code(WireFaultCode::NestingTooDeep));
+    assert_eq!(crate::rendered_limit(&bare), None);
+}
+
 /// Table pinning number <-> label <-> rendered public variant for ALL
 /// codes, including the new visibility family (FK1 §15: stable one-to-one
 /// mapping; never renumber).
@@ -399,6 +414,7 @@ fn fault_code_table_pins_numbers_labels_and_rendering() {
             WireFaultCode::BackupInvalidDestination,
         ),
         (84, "backup_io_error", WireFaultCode::BackupIoError),
+        (85, "nesting_too_deep", WireFaultCode::NestingTooDeep),
     ];
     for &(n, label, variant) in TABLE {
         assert_eq!(variant as u64, n, "code {label}");
