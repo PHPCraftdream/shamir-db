@@ -31,23 +31,34 @@ Subscriptions are scoped to one connection. They terminate on `UnsubscribeOp`,
 connection close, slow-consumer breach, or any bridge-side fatal error. Termination is
 always announced by a `closed` push (best-effort).
 
-A repository that is dropped, renamed or re-created (a source, or the target of a
-reactive batch or call) ends the subscription: one `Event` carrying
-`ReactiveError{dictionary_mismatch}`, then `Closed`, in every delivery mode,
-`records` and `keys` included. A `Subscribe` declares the dictionary of every
-repository it uses; a missing or stale scope is refused. See the fence in
+A subscription ends when something it delivers under goes away: one `Event`
+carrying a `ReactiveError`, then `Closed`, in every delivery mode, `records` and
+`keys` included. The server ends it at the change itself; nothing has to be
+written afterwards. The reasons are:
+
+| What happened | Reason |
+|---------------|--------|
+| A source table was dropped or renamed (another table taking the name is the same event) | `unknown_table` |
+| A repository (a source, or the target of a reactive batch or call) or its database was dropped or renamed | `unknown_table` |
+| Another repository instance took the name in place, or the repository's dictionary was replaced | `dictionary_mismatch` |
+
+A repository that is dropped and created again under the name is a drop: the
+reason is `unknown_table`. A renamed table or repository is not followed under
+its new name; subscribe to that name.
+
+When a source table is dropped or renamed, the changes it made before are
+delivered first, a journal resume (`from_version`) still replaying them
+included, and then the stream ends. Nothing of another table under the name is
+delivered. A dropped or renamed repository or database ends the stream at once:
+its journal is gone from that name, and changes not yet delivered are lost.
+
+A `Subscribe` declares the dictionary of every repository it uses; a missing or
+stale scope is refused. See the fence in
 [WIRE_BODY_CODEC.md](WIRE_BODY_CODEC.md#repository-dictionary-fence-normative).
 
 A subscription follows the table its source named at activation, not the name.
-When that table is dropped and created again (or another one is renamed into the
-name), the stream ends before anything of the new table is delivered: one `Event`
-carrying `ReactiveError{unknown_table}`, then `Closed`. The check runs when a
-change of the new table arrives (in a source's `events` mask) or its initial
-snapshot is read; a drop with nothing written under the name afterwards leaves
-the stream silent.
-
-A journal resume (`from_version`) that starts before such a replacement, made
-before this subscription, replays the changes of the earlier table too. Set
+A journal resume (`from_version`) that starts before that table took the name
+from an earlier one replays the changes of the earlier table too. Set
 `incarnations` to tell them apart: every record and key change then names the
 16-byte incarnation of its table, and a consumer keeps the value it applied last
 and compares.

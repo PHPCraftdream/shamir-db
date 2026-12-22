@@ -1,15 +1,16 @@
-//! The dictionaries and tables a subscription delivers under. A replaced
-//! repository, or a table dropped and created again under a source's name, ends
-//! the stream, with its reason, before anything of the new one leaves.
+//! The repositories and tables a subscription delivers under. A repository that
+//! is dropped, renamed or replaced ends the stream at once. A source table that
+//! is dropped or renamed ends it after the changes made before have been
+//! delivered. Nothing of another table leaves under a source's name.
 
-use std::hash::{BuildHasher, Hash, Hasher};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use shamir_connect::common::push_envelope::PushKind;
 use shamir_db::engine::repo::RepoWriteDomain;
+use shamir_db::engine::table::InternerReadView;
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::distinct_repos;
 use shamir_query_types::read::ScopeTable;
@@ -25,21 +26,51 @@ use crate::subscriptions::flow::reactive::live_scope_fence;
 use crate::subscriptions::push::encode_outer_frame;
 
 struct Watched {
+    name: String,
     domain: Arc<RepoWriteDomain>,
-    replaced: watch::Receiver<()>,
+    retired: watch::Receiver<bool>,
+    removed_tables: watch::Receiver<()>,
     incarnation: Vec<u8>,
+}
+
+impl Watched {
+    /// The registry dropped or renamed this instance.
+    fn removed(&self) -> bool {
+        self.retired.has_changed().unwrap_or(true) && !*self.retired.borrow()
+    }
 }
 
 /// One source's table as the stream opened on it.
 struct OpenedTable {
     repo: String,
     table: String,
+    /// The name held a table when the watch opened.
+    found: bool,
     incarnation: Option<[u8; 16]>,
+    /// The repository's dictionary: what the table wrote stays readable after
+    /// the table is gone.
+    interner: Option<Arc<InternerReadView>>,
+    /// Journal versions through here were written before the stream attached.
+    history_through: AtomicU64,
 }
 
-fn table_incarnation(db: &ShamirDb, db_name: &str, repo: &str, table: &str) -> Option<[u8; 16]> {
-    let instance = db.get_db(db_name)?.get_repo(repo)?;
-    instance.core().table_incarnation(table).map(|id| id.0)
+impl OpenedTable {
+    /// Whether the name still holds the table the stream opened on.
+    fn is_held(&self, db: &ShamirDb, db_name: &str) -> bool {
+        let Some(instance) = db.get_db(db_name).and_then(|db| db.get_repo(&self.repo)) else {
+            return false;
+        };
+        match self.incarnation {
+            Some(opened) => {
+                instance
+                    .core()
+                    .table_incarnation(&self.table)
+                    .map(|id| id.0)
+                    == Some(opened)
+            }
+            None => instance.has_table(&self.table),
+        }
+    }
 }
 
 /// One entry per repository the deliveries read (the sources and the targets
@@ -51,7 +82,8 @@ pub(crate) struct DictionaryWatch {
     gone: bool,
     /// Parallel to the subscription's sources.
     tables: Vec<OpenedTable>,
-    table_replaced: AtomicBool,
+    /// Something of another table was about to be delivered.
+    refused: AtomicBool,
 }
 
 impl DictionaryWatch {
@@ -82,7 +114,9 @@ impl DictionaryWatch {
                 continue;
             };
             let domain = Arc::clone(instance.write_domain());
-            let replaced = domain.replacement_watch();
+            // Both before the tables are read, so no removal falls in between.
+            let retired = domain.replacement_watch();
+            let removed_tables = domain.table_removal_watch();
             let incarnation = match declared {
                 Some(scope) => scope.incarnation.clone(),
                 None => match domain.current_dictionary_incarnation() {
@@ -94,29 +128,37 @@ impl DictionaryWatch {
                 },
             };
             repos.push(Watched {
+                name,
                 domain,
-                replaced,
+                retired,
+                removed_tables,
                 incarnation,
             });
         }
-        let tables = sources
-            .iter()
-            .map(|source| OpenedTable {
-                repo: source.table.repo.clone(),
-                table: source.table.table.clone(),
-                incarnation: table_incarnation(
-                    db,
-                    db_name,
-                    &source.table.repo,
-                    &source.table.table,
-                ),
-            })
-            .collect();
+        let mut tables = Vec::with_capacity(sources.len());
+        for source in sources {
+            let (repo, table) = (&source.table.repo, &source.table.table);
+            let instance = db.get_db(db_name).and_then(|db| db.get_repo(repo));
+            let found = instance
+                .as_ref()
+                .is_some_and(|instance| instance.has_table(table));
+            let incarnation = instance
+                .and_then(|instance| instance.core().table_incarnation(table))
+                .map(|id| id.0);
+            tables.push(OpenedTable {
+                repo: repo.clone(),
+                table: table.clone(),
+                found,
+                incarnation,
+                interner: db.get_table_interner_read_view(db_name, repo, table).await,
+                history_through: AtomicU64::new(0),
+            });
+        }
         Self {
             repos,
             gone,
             tables,
-            table_replaced: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
         }
     }
 
@@ -125,44 +167,105 @@ impl DictionaryWatch {
         self.tables.get(ordinal)?.incarnation
     }
 
-    /// Whether what was written under `written` may be delivered for source
-    /// `ordinal`: that is the table the stream opened on, or the name still
-    /// holds that table (a resumed journal replays earlier ones). `None` asks
-    /// only the latter. A refusal replaces the watch. Memory only.
+    /// The changefeed of `repo` is attached and `floor` is what was written
+    /// before: while the names still hold the opened tables, all of it was
+    /// written by them or by their predecessors.
+    pub(crate) fn attached(&self, db: &ShamirDb, db_name: &str, repo: &str, floor: u64) {
+        for table in self.tables.iter().filter(|table| table.repo == repo) {
+            if table.is_held(db, db_name) {
+                table.history_through.store(floor, Ordering::Release);
+            }
+        }
+    }
+
+    /// The dictionary `repo` had when the watch opened.
+    pub(crate) fn interner_of(&self, repo: &str) -> Option<Arc<InternerReadView>> {
+        self.tables
+            .iter()
+            .filter(|table| table.repo == repo)
+            .find_map(|table| table.interner.clone())
+    }
+
+    /// Whether what was written under `written`, at journal version `at`, may be
+    /// delivered for source `ordinal`: that is the table the stream opened on,
+    /// it was written before the stream attached, or the name still holds that
+    /// table. A refusal stops the stream. Memory only.
     pub(crate) fn admits_table(
         &self,
         db: &ShamirDb,
         db_name: &str,
         ordinal: usize,
         written: Option<[u8; 16]>,
+        at: Option<u64>,
     ) -> bool {
-        let Some(OpenedTable {
-            repo,
-            table,
-            incarnation: Some(opened),
-        }) = self.tables.get(ordinal)
-        else {
+        let Some(table) = self.tables.get(ordinal) else {
             return true;
         };
-        if written == Some(*opened) {
+        let Some(opened) = table.incarnation else {
+            return true;
+        };
+        if written == Some(opened)
+            || at.is_some_and(|at| at <= table.history_through.load(Ordering::Acquire))
+        {
             return true;
         }
-        let holds = table_incarnation(db, db_name, repo, table) == Some(*opened);
+        let holds = table.is_held(db, db_name);
         if !holds {
-            self.table_replaced.store(true, Ordering::Release);
+            self.refused.store(true, Ordering::Release);
         }
         holds
     }
 
+    /// Whether a source table of `repo` (of any repository for `None`) has left
+    /// its name. Memory only.
+    pub(crate) fn source_gone(&self, db: &ShamirDb, db_name: &str, repo: Option<&str>) -> bool {
+        self.tables
+            .iter()
+            .filter(|table| repo.is_none_or(|repo| table.repo == repo))
+            .any(|table| {
+                // No removal since the watch opened: nothing to look up.
+                let untouched = table.found
+                    && self.repos.iter().any(|watched| {
+                        watched.name == table.repo
+                            && !watched.removed_tables.has_changed().unwrap_or(true)
+                    });
+                !untouched && !table.is_held(db, db_name)
+            })
+    }
+
+    /// cancel-safe: yes — observes only. Resolves once a source table has left
+    /// its name.
+    pub(crate) async fn wait_source_gone(&self, db: &ShamirDb, db_name: &str) {
+        loop {
+            // Subscribed before looking, so a removal in between is not missed.
+            let mut signals: FuturesUnordered<_> = self
+                .repos
+                .iter()
+                .map(|watched| {
+                    let mut removal = watched.domain.table_removal_watch();
+                    async move {
+                        let _ = removal.changed().await;
+                    }
+                })
+                .collect();
+            if self.source_gone(db, db_name, None) {
+                return;
+            }
+            if signals.next().await.is_none() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
     /// Call after reading data and before pushing it. Memory only.
     pub(crate) fn is_replaced(&self) -> bool {
-        self.table_replaced.load(Ordering::Acquire) || self.repository_replaced()
+        self.refused.load(Ordering::Acquire) || self.repository_replaced()
     }
 
     fn repository_replaced(&self) -> bool {
         self.gone
             || self.repos.iter().any(|watched| {
-                watched.replaced.has_changed().unwrap_or(true)
+                watched.retired.has_changed().unwrap_or(true)
                     || watched
                         .domain
                         .current_dictionary_incarnation()
@@ -177,9 +280,9 @@ impl DictionaryWatch {
             .repos
             .iter()
             .map(|watched| {
-                let mut replaced = watched.replaced.clone();
+                let mut retired = watched.retired.clone();
                 async move {
-                    let _ = replaced.changed().await;
+                    let _ = retired.changed().await;
                 }
             })
             .collect();
@@ -188,23 +291,38 @@ impl DictionaryWatch {
         }
     }
 
-    /// Keeps the shared decode caches apart for two instances of one name.
-    pub(crate) fn discriminate(&self, base: u64) -> u64 {
-        let mut hasher = shamir_collections::THasher::default().build_hasher();
-        base.hash(&mut hasher);
-        for watched in &self.repos {
-            watched.incarnation.hash(&mut hasher);
-        }
-        hasher.finish()
+    /// The process-unique id of the watched instance of `repo`, which keys the
+    /// shared caches.
+    pub(crate) fn repo_instance(&self, repo: &str) -> Option<u64> {
+        self.repos
+            .iter()
+            .find(|watched| watched.name == repo)
+            .map(|watched| watched.domain.token())
     }
 
-    /// The last event of a replaced stream: `Closed` itself carries no data.
-    pub(crate) fn reason_frame(&self, sub_id: u64, seq: u64) -> Option<Vec<u8>> {
-        let code = if self.repository_replaced() {
-            WireFaultCode::DictionaryMismatch
-        } else {
-            WireFaultCode::UnknownTable
-        };
+    /// Why the stream has to say it ended: the name of a repository or table
+    /// leads nowhere (`unknown_table`), or to another dictionary
+    /// (`dictionary_mismatch`). `None` when neither is the case.
+    fn end_reason(&self, db: &ShamirDb, db_name: &str) -> Option<WireFaultCode> {
+        if self.gone || self.repos.iter().any(Watched::removed) {
+            return Some(WireFaultCode::UnknownTable);
+        }
+        if self.repository_replaced() {
+            return Some(WireFaultCode::DictionaryMismatch);
+        }
+        (self.refused.load(Ordering::Acquire) || self.source_gone(db, db_name, None))
+            .then_some(WireFaultCode::UnknownTable)
+    }
+
+    /// The last event of such a stream: `Closed` itself carries no data.
+    pub(crate) fn reason_frame(
+        &self,
+        db: &ShamirDb,
+        db_name: &str,
+        sub_id: u64,
+        seq: u64,
+    ) -> Option<Vec<u8>> {
+        let code = self.end_reason(db, db_name)?;
         let data = encode_subscription_data(&SubscriptionData::ReactiveError(ReactiveError {
             error: WireFault::code(code),
         }))

@@ -127,6 +127,23 @@ pub async fn follow_source_tables(repo: &RepoCore, sources: &[(String, [u8; 16])
     followed.save(&info).await
 }
 
+/// The replica tables that hold rows while nothing records which source table
+/// they follow: whether the source replaced one before now cannot be told.
+pub async fn unrecorded_tables(repo: &RepoCore) -> DbResult<Vec<String>> {
+    let info = repo.tx_info_store().await?;
+    let followed = TableSources::load(&info).await?;
+    let mut names = repo.list_table_names();
+    names.retain(|table| !followed.by_table.contains_key(table));
+    names.sort_unstable();
+    let mut holding = Vec::with_capacity(names.len());
+    for table in names {
+        if repo.get_table_unfenced(&table).await?.count().await? > 0 {
+            holding.push(table);
+        }
+    }
+    Ok(holding)
+}
+
 fn key() -> RecordKey {
     RecordKey::from_slice(MetaKey::ReplicationSources.as_record_id().as_bytes())
 }

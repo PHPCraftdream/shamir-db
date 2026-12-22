@@ -1,4 +1,3 @@
-use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,26 +20,24 @@ use shamir_query_types::read::{QueryRecord, ScopeTable};
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscribe::event_mask::EventMask;
 use shamir_query_types::subscribe::source::SubscriptionSource;
-use shamir_tx::ChangeOp;
 use tracing::Instrument;
 
 use crate::subscriptions::core::dictionary_watch::DictionaryWatch;
 #[cfg(test)]
 use crate::subscriptions::core::test_hooks as activation_gate_test_hooks;
 use crate::subscriptions::db_journal_source::DbJournalSource;
-use crate::subscriptions::decode_cache::{cache_evict_up_to, cache_get, cache_insert, CachedBytes};
-use crate::subscriptions::deliver_cache::{
-    deliver_cache_evict_up_to, deliver_cache_get, deliver_cache_insert,
+use crate::subscriptions::decode_cache::cache_evict_up_to;
+use crate::subscriptions::deliver_cache::deliver_cache_evict_up_to;
+use crate::subscriptions::filter_eval::CompiledFilterSlot;
+use crate::subscriptions::flow::change_payload::{
+    change_payload, decoded_record, ChangeAt, ChangeDelivery,
 };
-use crate::subscriptions::filter_eval::{bytes_to_arc, CompiledFilterSlot};
 use crate::subscriptions::journal_drain::JournalDrain;
 use crate::subscriptions::journal_source::wait_for_closed;
 use crate::subscriptions::payload::{
     dval_row_to_query_value, make_snapshot_data, make_snapshot_keys_data,
 };
-use crate::subscriptions::push::{
-    encode_outer_frame, make_deliver_data, push_required_gated, try_push_event_gated,
-};
+use crate::subscriptions::push::{encode_outer_frame, push_required_gated, try_push_event_gated};
 use crate::subscriptions::registry::SubscriptionRegistry;
 use crate::subscriptions::rights::SourceRights;
 use crate::subscriptions::target_match::{
@@ -74,21 +71,6 @@ struct SubscriptionSlotGuard {
 impl Drop for SubscriptionSlotGuard {
     fn drop(&mut self) {
         self.registry.remove(self.sub_id);
-    }
-}
-
-/// Convert cached raw bytes + interner to a `QueryValue` for delivery.
-///
-/// Delegates to the read view's engine-side decoder (zero-copy `RecordView`
-/// lens first; full `InnerValue` decode fallback for bare-scalar / non-map
-/// records).
-fn bytes_to_query_value(bytes: &[u8], interner: &InternerReadView) -> Option<QueryValue> {
-    match interner.record_bytes_to_query_value(bytes) {
-        Ok(value) => value,
-        Err(error) => {
-            tracing::warn!(%error, "subscription delivery: failed to de-intern record bytes");
-            None
-        }
     }
 }
 
@@ -266,23 +248,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
     let started = std::time::Instant::now();
     let activated = AtomicBool::new(false);
     let seq = AtomicU64::new(0);
-    // Unique per ShamirDb instance -- prevents deliver-cache pollution across
-    // distinct in-memory databases in tests.
-    let db_id = Arc::as_ptr(&db) as u64;
-    // Decode/deliver cache discriminator: combines the instance pointer AND
-    // the database NAME. The instance ptr alone is identical for every
-    // database hosted by one ShamirDb (the production / e2e shape: one server,
-    // many `createDb` databases), so a key without the db name lets two
-    // databases that share a repo name ("main") and overlapping low
-    // commit-versions collide in the GLOBAL cache — returning another db's
-    // record bytes for filter evaluation. Hashing in `db_name` isolates them.
     let mut watch = DictionaryWatch::default();
-    let db_disc: u64 = {
-        let mut h = shamir_collections::THasher::default().build_hasher();
-        db_id.hash(&mut h);
-        db_name.hash(&mut h);
-        h.finish()
-    };
 
     let run = async {
         // Authorization is rechecked at activation in case ACLs changed
@@ -341,7 +307,6 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
         };
 
         watch = DictionaryWatch::open(&db, &db_name, &sources, &deliver, &declared).await;
-        let db_disc = watch.discriminate(db_disc);
 
         // Subscribe to each repo's changefeed FIRST -- before journal backfill --
         // so we don't miss events between journal read and live subscription.
@@ -358,6 +323,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                         tracing::warn!(sub_id, repo, "activation cut unavailable");
                         return;
                     };
+                    watch.attached(&db, &db_name, repo, w);
                     // Journal versions start at 1: resume 0 includes all history,
                     // just like resume 1; saturating subtraction preserves both.
                     let cursor = from_version.map_or(w, |fv| fv.saturating_sub(1));
@@ -441,10 +407,15 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
             let source = DbJournalSource {
                 db: &db,
                 name: &db_name,
+                watch,
             };
+            // The shared caches are keyed by the repository instance.
+            let repo_instances: Vec<Option<u64>> =
+                repos.iter().map(|repo| watch.repo_instance(repo)).collect();
             let deliver_event = |ri: usize, event: shamir_tx::ChangelogEvent| {
                 let liveness = liveness.clone();
                 let repo = &repos[ri];
+                let repo_instance = repo_instances[ri];
                 let gate = &delivery_gates[ri];
                 let targets = &targets;
                 let target_index = &target_index;
@@ -504,37 +475,16 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                             );
                             continue;
                         }
-                        // Cache raw bytes + interner per event across all
-                        // bridge tasks: the cache deduplicates the interner
-                        // lookup so that N subscribers pay O(1).
-                        // No InnerValue decode on the filter path -- the
-                        // RecordView lens reads fields zero-copy.
-                        let decoded_arc: CachedBytes = match (&change.op, change.value.as_deref()) {
-                            (ChangeOp::Put, Some(bytes)) => {
-                                if let Some(cached) =
-                                    cache_get(db_disc, repo, event.commit_version, change_idx)
-                                {
-                                    cached
-                                } else {
-                                    let entry = db
-                                        .get_table_interner_read_view(db_name, repo, &change.table)
-                                        .await
-                                        .map(|interner| (bytes_to_arc(bytes), interner));
-                                    cache_insert(
-                                        db_disc,
-                                        repo,
-                                        event.commit_version,
-                                        change_idx,
-                                        entry,
-                                    )
-                                }
-                            }
-                            _ => {
-                                static NONE_ARC: std::sync::OnceLock<CachedBytes> =
-                                    std::sync::OnceLock::new();
-                                Arc::clone(NONE_ARC.get_or_init(|| Arc::new(None)))
-                            }
+                        let at = ChangeAt {
+                            db,
+                            db_name,
+                            repo,
+                            repo_instance,
+                            change,
+                            commit_version: event.commit_version,
+                            change_idx,
                         };
+                        let decoded_arc = decoded_record(&at, watch).await;
                         let bytes_ref = (*decoded_arc).as_ref();
                         if !matches_any_indexed(
                             targets,
@@ -557,134 +507,42 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                             .get(&(ri, change.table.clone()))
                             .and_then(|indices| indices.first().copied())
                             .map_or(0, |index| index as u64);
-                        if !watch.admits_table(db, db_name, source_ordinal as usize, written) {
+                        if !watch.admits_table(
+                            db,
+                            db_name,
+                            source_ordinal as usize,
+                            written,
+                            Some(event.commit_version),
+                        ) {
                             tracing::info!(sub_id, "subscription closed: a source was replaced");
                             return false;
                         }
-                        let carried = written.filter(|_| incarnations);
-                        // Lazy decode of the interner-encoded value into a
-                        // QueryValue. Only `DeliverMode::Records` reads it
-                        // (via `make_event_data`); Keys/Batch/Call never do.
-                        // We therefore defer the de-intern until we know we're
-                        // on a Records deliver-cache MISS -- on cache hits and
-                        // in every other mode the decode is skipped entirely.
-                        // Bit 1: the payload names the table incarnation.
-                        let deliver_mode_disc = match deliver {
-                            DeliverMode::Records => Some(0u8),
-                            DeliverMode::Keys => Some(1u8),
-                            _ => None,
-                        }
-                        .map(|mode| mode | (u8::from(incarnations) << 1));
-                        // For Records/Keys the payload is shared via Arc --
-                        // we borrow it for serialization (zero-copy fan-out).
-                        // For Batch/Call the payload is built per-subscriber.
-                        let cached_arc;
-                        let owned_buf;
-                        let data_ref: &[u8] = if let Some(mode) = deliver_mode_disc {
-                            if let Some(arc) = deliver_cache_get(
-                                db_disc,
-                                repo,
-                                event.commit_version,
-                                change_idx,
-                                mode,
-                            ) {
-                                cached_arc = arc;
-                                &cached_arc
-                            } else {
-                                // Cache MISS in the Records/Keys shared branch.
-                                // Only Records actually consumes value_qv
-                                // (`make_event_data`); Keys/Batch/Call ignore
-                                // it, so gate the de-intern on Records (mode 0)
-                                // to skip it entirely in Keys mode.
-                                let value_qv: Option<QueryValue> = if mode & 1 == 0 {
-                                    match bytes_ref {
-                                        Some((bytes, cell)) => bytes_to_query_value(bytes, cell),
-                                        None => None,
-                                    }
-                                } else {
-                                    None
-                                };
-                                // The interner rides along with the cached
-                                // record bytes; the `DVal` payload conversion
-                                // (report 451 §2) needs it to resolve record
-                                // map keys to canonical `FieldId`s.
-                                let interner: Option<&InternerReadView> =
-                                    bytes_ref.as_ref().map(|(_, cell)| cell.as_ref());
-                                let built = make_deliver_data(
-                                    deliver,
-                                    db,
-                                    db_name,
-                                    repo,
-                                    actor,
-                                    change,
-                                    value_qv.as_ref(),
-                                    interner,
-                                    event.commit_version,
-                                    source_ordinal,
-                                    carried,
-                                    query_limits,
-                                )
-                                .await;
-                                // An encoding failure is a delivery failure:
-                                // never cache (let alone send) empty success
-                                // bytes for it.
-                                let built = match built {
-                                    Ok(bytes) => bytes,
-                                    Err(error) => {
-                                        tracing::warn!(
-                                            sub_id,
-                                            %error,
-                                            "deliver payload encoding failed; closing the subscription",
-                                        );
-                                        return false;
-                                    }
-                                };
-                                cached_arc = deliver_cache_insert(
-                                    db_disc,
-                                    repo,
-                                    event.commit_version,
-                                    change_idx,
-                                    mode,
-                                    built,
+                        let data = match change_payload(ChangeDelivery {
+                            at,
+                            deliver,
+                            actor,
+                            record: bytes_ref,
+                            source_ordinal,
+                            incarnations,
+                            written,
+                            query_limits,
+                        })
+                        .await
+                        {
+                            Ok(data) => data,
+                            Err(error) => {
+                                tracing::warn!(
+                                    sub_id,
+                                    %error,
+                                    "deliver payload encoding failed; closing the subscription",
                                 );
-                                &cached_arc
+                                return false;
                             }
-                        } else {
-                            // Batch/Call: `make_deliver_data` ignores the
-                            // value_qv/interner args, so pass None and skip
-                            // the decode.
-                            owned_buf = match make_deliver_data(
-                                deliver,
-                                db,
-                                db_name,
-                                repo,
-                                actor,
-                                change,
-                                None,
-                                None,
-                                event.commit_version,
-                                source_ordinal,
-                                carried,
-                                query_limits,
-                            )
-                            .await
-                            {
-                                Ok(bytes) => bytes,
-                                Err(error) => {
-                                    tracing::warn!(
-                                        sub_id,
-                                        %error,
-                                        "deliver payload encoding failed; closing the subscription",
-                                    );
-                                    return false;
-                                }
-                            };
-                            &owned_buf
                         };
                         if watch.is_replaced() {
                             return false;
                         }
-                        if !try_push_event_gated(gate, push, sub_id, seq, data_ref).await {
+                        if !try_push_event_gated(gate, push, sub_id, seq, &data).await {
                             tracing::warn!(
                                 repo = %repo,
                                 commit_version = event.commit_version,
@@ -697,7 +555,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                             commit_version = event.commit_version,
                             table = ?change.table,
                             seq = seq.load(Ordering::Relaxed),
-                            bytes = data_ref.len(),
+                            bytes = data.len(),
                             "event pushed",
                         );
                     }
@@ -743,8 +601,9 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                 }
             }
 
-            // Initial snapshot: read existing records for subscribed tables.
-            if initial {
+            // Initial snapshot: read existing records for subscribed tables. A
+            // table already gone has none; the drain below ends the stream.
+            if initial && !watch.source_gone(&db, &db_name, None) {
                 #[cfg(test)]
                 bridge_snapshot_cut_tests::pause(0, 0).await;
                 for (ri, repo) in repos.iter().enumerate() {
@@ -810,7 +669,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                 #[cfg(test)]
                                 bridge_snapshot_cut_tests::pause(4, cut).await;
                                 // The rows were read by name.
-                                if !watch.admits_table(&db, &db_name, source_ordinal, None) {
+                                if !watch.admits_table(&db, &db_name, source_ordinal, None, None) {
                                     return;
                                 }
                                 let carried =
@@ -973,11 +832,9 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
     // unknown subscription. Once activated, self-exits remain observable.
     if activated.load(Ordering::Acquire) {
         let mut s = seq.load(Ordering::Relaxed);
-        if watch.is_replaced() {
-            if let Some(reason) = watch.reason_frame(sub_id, s) {
-                if push.try_push(reason).is_ok() {
-                    s += 1;
-                }
+        if let Some(reason) = watch.reason_frame(&db, &db_name, sub_id, s) {
+            if push.try_push(reason).is_ok() {
+                s += 1;
             }
         }
         let frame = encode_outer_frame(PushKind::Closed, sub_id, s, None, None);

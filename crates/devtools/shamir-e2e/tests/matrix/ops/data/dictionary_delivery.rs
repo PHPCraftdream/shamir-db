@@ -1,6 +1,6 @@
 //! Dictionaries over a live server: every login delivers them and the client
 //! uses them; reads and subscriptions declare them, fetch a missing or replaced
-//! one by themselves, and a watch of a replaced repository ends with its reason.
+//! one by themselves, and a watch of a dropped repository ends with its reason.
 
 use std::time::Duration;
 
@@ -224,8 +224,8 @@ async fn a_read_fetches_a_missing_or_replaced_dictionary_by_itself() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn records_and_keys_watches_end_with_the_reason_of_a_replaced_repository() {
-    let guard = FlakeGuard::new("watch of a replaced repository");
+async fn records_and_keys_watches_end_with_the_reason_of_a_dropped_repository() {
+    let guard = FlakeGuard::new("watch of a dropped repository");
     let matrix = boot().await;
     let watcher = login(&matrix).await;
     let writer = login(&matrix).await;
@@ -260,11 +260,7 @@ async fn records_and_keys_watches_end_with_the_reason_of_a_replaced_repository()
         })
         .await
         .expect("the watch ends");
-        assert_eq!(
-            reason,
-            Some(WireFaultCode::DictionaryMismatch),
-            "keys={keys}"
-        );
+        assert_eq!(reason, Some(WireFaultCode::UnknownTable), "keys={keys}");
         guard.mark("watch ended");
     }
 

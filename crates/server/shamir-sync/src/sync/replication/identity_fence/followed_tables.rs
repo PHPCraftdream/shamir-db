@@ -39,6 +39,10 @@ impl FollowedTables {
         })
     }
 
+    pub(crate) fn table_names(&self) -> impl Iterator<Item = &str> {
+        self.tables.iter().map(|(table, _)| table.as_str())
+    }
+
     /// Records the pending listing once the replica is at its version, or the
     /// leader has nothing more for it. Tables already recorded stay. A failure
     /// is logged and retried on the next reply.

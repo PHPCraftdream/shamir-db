@@ -351,6 +351,35 @@ pub(crate) async fn note_swallowed_failure(
     }
 }
 
+/// Writes a note about a running loop to its subscription's `status_message`,
+/// with the writer and the lock constraint of [`note_swallowed_failure`].
+/// `false` when it has to be tried again.
+pub(crate) async fn report_note(
+    local: (&ShamirDb, Option<&MaintenanceGate>, &CancellationToken),
+    node_id: &str,
+    subscription: Option<&str>,
+    generation: u64,
+    note: &str,
+) -> bool {
+    warn!(node_id = %node_id, "follower_loop: {note}");
+    let Some(name) = subscription else {
+        return true;
+    };
+    match persist_live_status(local, name, note, generation).await {
+        Some(Ok(())) => true,
+        Some(Err(e)) => {
+            warn!(
+                node_id = %node_id,
+                subscription = %name,
+                error = %e,
+                "follower_loop: failed to persist status_message (will retry)"
+            );
+            false
+        }
+        None => false,
+    }
+}
+
 /// PR6b-3: the bookmark advanced after a reported stall — overwrite the
 /// stall `status_message` with a progress note so a RECOVERED loop is as
 /// visible as a stalled one was. Uses the same generation-fenced,
@@ -364,12 +393,18 @@ pub(crate) async fn clear_stall(
     bookmark: u64,
     generation: u64,
     stall_reported: &mut bool,
+    standing_note: Option<&str>,
 ) {
     *stall_reported = false;
     let Some(name) = subscription else {
         return;
     };
-    let message = format!("replication progress restored; durable bookmark at {bookmark}");
+    let mut message = format!("replication progress restored; durable bookmark at {bookmark}");
+    // The stall message replaced what the status has to keep saying.
+    if let Some(note) = standing_note {
+        message.push_str("; ");
+        message.push_str(note);
+    }
     let Some(result) = persist_live_status(local, name, &message, generation).await else {
         return;
     };
