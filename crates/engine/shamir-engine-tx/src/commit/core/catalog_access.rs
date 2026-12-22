@@ -8,7 +8,7 @@ use crate::table::fk_reverse_cache::FkReverseCache;
 use crate::table::table_manager::table_token_for;
 use crate::table::{table_store_names, TableManager};
 use crate::tx::commit::cold_open::{ColdOpenRegistration, ColdOpenTasks};
-use shamir_collections::TFxSet;
+use shamir_collections::{TFxMap, TFxSet};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{fully_unwrap_store, Repo as _, Store};
 use shamir_types::types::record_id::RecordId;
@@ -100,10 +100,20 @@ impl RepoCore {
         })
     }
 
+    /// Writes of a table without a store id record no incarnation and resolve
+    /// by name, so recovery is told which names changed hands, and up to which
+    /// version. Set before recovery; a second call is ignored.
+    pub fn retire_names(&self, retired: TFxMap<u64, u64>) {
+        if !retired.is_empty() {
+            let _ = self.retired_names.set(retired);
+        }
+    }
+
     /// The tables of `entry` that were replaced since it was written. An
-    /// entry that records no incarnation (version 4) names none.
+    /// entry that records no incarnation (version 4) names only those whose
+    /// name was retired at or after its version.
     pub fn replaced_tables(&self, entry: &WalEntryV2) -> TFxSet<u64> {
-        entry
+        let mut replaced: TFxSet<u64> = entry
             .ops
             .iter()
             .filter_map(|op| match op {
@@ -115,7 +125,31 @@ impl RepoCore {
                     .then_some(*table_id_interned),
                 _ => None,
             })
-            .collect()
+            .collect();
+        if let Some(retired) = self.retired_names.get() {
+            let recorded: TFxSet<u64> = entry
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    WalOpV2::TableIncarnation {
+                        table_id_interned, ..
+                    } => Some(*table_id_interned),
+                    _ => None,
+                })
+                .collect();
+            let version = entry.commit_version;
+            replaced.extend(
+                entry
+                    .ops
+                    .iter()
+                    .filter_map(WalOpV2::table_token)
+                    .filter(|token| {
+                        !recorded.contains(token)
+                            && retired.get(token).is_some_and(|&upto| version <= upto)
+                    }),
+            );
+        }
+        replaced
     }
 
     /// Catalogue read; see `TableCatalog`.

@@ -13,6 +13,7 @@ use shamir_db::engine::tx::apply_replicated::apply_replicated_batch;
 use shamir_db::engine::tx::{ApplyOutcome, ApplyPolicy, ReplicatedEvent};
 use shamir_db::storage::storage_fjall::FjallRepo;
 use shamir_db::storage::types::{RecordKey, Repo};
+use shamir_db::types::record_id::RecordId;
 use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
@@ -66,21 +67,26 @@ fn on_big_stack(body: fn()) {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
+// A server restart reads the table's store id from its catalogue; this
+// fixture's catalogue is fresh on each boot, so it names the id.
+const ITEMS_STORE_ID: RecordId = RecordId([7; 16]);
+
 // The catalogue is fresh on each boot; the DATA repo is the same raw fjall
 // directory. This isolates certification from metadata/file-lock retry timing.
 async fn open(path: Option<&Path>) -> ShamirDb {
     let db = ShamirDb::init_memory().await.unwrap();
     db.create_db("app").await.expect("create_db");
-    let factory = match path {
-        Some(path) => BoxRepoFactory::fjall_raw(path),
-        None => BoxRepoFactory::in_memory(),
+    let items = TableConfig::new("items");
+    let (factory, items) = match path {
+        Some(path) => (
+            BoxRepoFactory::fjall_raw(path),
+            items.with_store_id(ITEMS_STORE_ID),
+        ),
+        None => (BoxRepoFactory::in_memory(), items),
     };
-    db.add_repo(
-        "app",
-        RepoConfig::new("main", factory).add_table(TableConfig::new("items")),
-    )
-    .await
-    .unwrap();
+    db.add_repo("app", RepoConfig::new("main", factory).add_table(items))
+        .await
+        .unwrap();
     db
 }
 

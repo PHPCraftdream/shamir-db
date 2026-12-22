@@ -33,6 +33,7 @@ impl ShamirDb {
     ) -> DbResult<()> {
         let repo_records = self.system_store.load_repositories().await?;
         let tables_by_repo = group_tables_by_repo(table_records, || {});
+        let dropped_by_repo = self.system_store.dropped_tables_by_repo().await?;
         let mut by_name_only = Vec::new();
         for rec in &repo_records {
             let db_name = rec["db_name"].as_str().ok_or_else(|| {
@@ -95,7 +96,10 @@ impl ShamirDb {
                 )?,
                 None => self.durability_policy(),
             };
-            db.add_repo_with_durability(config, policy).await?;
+            let dropped = dropped_by_repo
+                .get(&(db_name.to_string(), repo_name.to_string()))
+                .map_or(&[][..], Vec::as_slice);
+            db.add_repo_after_drops(config, dropped, policy).await?;
         }
         if !by_name_only.is_empty() {
             log::warn!(

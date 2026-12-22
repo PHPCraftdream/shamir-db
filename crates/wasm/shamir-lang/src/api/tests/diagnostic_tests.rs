@@ -97,7 +97,7 @@ fn mutation_rejects_nullable_predicate_values_with_t001() {
 
 #[test]
 fn mutation_rejects_nullable_predicate_records_with_t001() {
-    assert_predicate_rejected("filter", "filter: { id: i64 }?", "T001");
+    assert_predicate_rejected("predicate", "predicate: { id: i64 }?", "T001");
 }
 
 #[test]

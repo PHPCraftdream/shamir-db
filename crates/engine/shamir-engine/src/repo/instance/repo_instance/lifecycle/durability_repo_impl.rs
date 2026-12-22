@@ -3,6 +3,7 @@
 use crate::repo::durability_policy::{resolve, DurabilityMetricsSnapshot, DurabilityPolicy};
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::table::TableConfig;
+use shamir_collections::TFxMap;
 use shamir_query_types::{DurabilityOverride, ReplicationServe};
 
 use super::super::RepoInstance;
@@ -55,6 +56,18 @@ impl RepoInstance {
         configs: Vec<TableConfig>,
         policy: DurabilityPolicy,
     ) -> DbResult<Self> {
+        Self::from_factory_retiring(name, factory, configs, TFxMap::default(), policy).await
+    }
+
+    /// As [`Self::from_factory_with_durability`], with the names that changed
+    /// hands (see `RepoCore::retire_names`) told to recovery.
+    pub(crate) async fn from_factory_retiring(
+        name: String,
+        factory: BoxRepoFactory,
+        configs: Vec<TableConfig>,
+        retired: TFxMap<u64, u64>,
+        policy: DurabilityPolicy,
+    ) -> DbResult<Self> {
         #[cfg(test)]
         let fixture = crate::repo::tests::recovery_gap_marker_tests::take_open_fixture(&name);
         #[cfg(test)]
@@ -64,6 +77,7 @@ impl RepoInstance {
         };
         #[cfg(not(test))]
         let instance = Self::from_factory_unrecovered(name, factory, configs).await?;
+        instance.core.retire_names(retired);
         instance.set_durability(policy)?;
         // PR6b-3: refuse unsupported durable follower state BEFORE any WAL
         // replay, floor persistence or journal publication.

@@ -581,8 +581,8 @@ fn mutation_predicates_reject_invalid_shapes_for_update_and_delete() {
     assert_invalid_filter_both_operations("null", "", "T001");
     assert_invalid_filter_both_operations("key", "key: i64", "T001");
     assert_invalid_filter_both_operations("{ id: maybe }", "maybe: i64?", "T001");
-    assert_invalid_filter_both_operations("filter", "filter: { id: i64 }?", "T001");
-    assert_invalid_filter_both_operations("filter", "filter: { id: i64 }", "T001");
+    assert_invalid_filter_both_operations("predicate", "predicate: { id: i64 }?", "T001");
+    assert_invalid_filter_both_operations("predicate", "predicate: { id: i64 }", "T001");
     assert_invalid_filter_both_operations("{ id: key + 1 }", "key: i64", "T001");
     assert_invalid_filter_both_operations("{ id: to_i32(key) }", "key: i64", "T001");
     // Record-field access stands for a reference-shaped expression; references
