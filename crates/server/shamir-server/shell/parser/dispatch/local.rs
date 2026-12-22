@@ -6,7 +6,7 @@ use serde_json::{json, Value as Json};
 
 use super::super::grammar::{AuthKind, Mode, Outcome, ProfileCommand, ShellArgs};
 use super::super::session::{
-    check_secret_conflict, establish_profile, guarded, with_session, Ctx, Session,
+    check_secret_conflict, end_session, establish_profile, guarded, with_session, Ctx, Session,
 };
 use crate::shell::commands::Catalogue;
 use crate::shell::connect;
@@ -23,7 +23,8 @@ pub(super) fn connect_outcome(
     (name, auth): (Option<String>, Option<AuthKind>),
 ) -> Outcome {
     let auth = auth.unwrap_or(shell.auth);
-    // Drop the old connection before any profile, prompt or dial.
+    // End the old session before any profile, prompt or dial.
+    end_session(session, runtime);
     *session = Some(Session {
         auth,
         live: None,

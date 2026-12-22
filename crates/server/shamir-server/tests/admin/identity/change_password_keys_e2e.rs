@@ -98,8 +98,8 @@ fn key_options(
         kid: kid.to_string(),
         credential: credential.clone(),
         trusted_pin,
-        // The server binds the configured listener address.
-        canonical_authority: "127.0.0.1:0".to_string(),
+        // The loopback default: the listener's bound address.
+        canonical_authority: String::new(),
         origin: None,
         connect_timeout: None,
         handshake_timeout: None,

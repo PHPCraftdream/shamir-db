@@ -16,6 +16,7 @@
 //! ASCII tree.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use anyhow::{anyhow, Context};
 use zeroize::Zeroizing;
@@ -238,10 +239,10 @@ async fn fetch_online(args: &AccessTreeArgs, addr: &str) -> anyhow::Result<Query
         .try_build()
         .map_err(|e| anyhow!("build access_tree batch: {e}"))?;
 
-    let resp = client
-        .execute("default", batch)
-        .await
-        .map_err(|e| anyhow!("execute access_tree: {e}"))?;
+    let resp = client.execute("default", batch).await;
+    // One-shot command: a session left behind counts against the account's cap.
+    let _ = tokio::time::timeout(Duration::from_secs(5), client.logout(false)).await;
+    let resp = resp.map_err(|e| anyhow!("execute access_tree: {e}"))?;
 
     let qr = resp
         .results

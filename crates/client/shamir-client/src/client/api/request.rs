@@ -952,6 +952,8 @@ impl Client {
     /// Closes this connection only: the session stays reconnectable until the
     /// server ends it by its own rules (idle and absolute limits, password
     /// change, key revocation, restart). [`Client::logout`] ends it now.
+    /// Until then it counts against the account's limit of 16 sessions: a
+    /// program that logs in per operation should log out instead.
     pub async fn close(mut self) {
         if !self.abandoned.is_empty() {
             // Bounded: an unanswered rollback must not keep `close` waiting.
