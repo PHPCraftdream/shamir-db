@@ -53,8 +53,8 @@ async function setupDb(client, label, tableNames = ['items']) {
 }
 
 /**
- * Create tables in `default.main`, the repository with a write buffer (one
- * made by CREATE REPO has none). Returns their names, unique per `labels`.
+ * Create tables in `default.main`, the server's own buffered repository.
+ * Returns their names, unique per `labels`.
  */
 async function setupBufferedTables(client, labels) {
   const names = labels.map(uniqueDbName);

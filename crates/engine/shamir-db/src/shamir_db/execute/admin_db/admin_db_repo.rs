@@ -382,7 +382,7 @@ impl ShamirAdminExecutor {
                             .fresh_repo_dir(&db_dir, &op.create_repo)
                             .await
                             .map_err(|e| err(e.to_string()))?;
-                        BoxRepoFactory::fjall_raw(path)
+                        BoxRepoFactory::fjall(path)
                     }
                     None => BoxRepoFactory::in_memory(),
                 }

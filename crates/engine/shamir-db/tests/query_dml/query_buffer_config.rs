@@ -2,10 +2,14 @@
 //! `ShamirDb::execute`. All batch requests are built with
 //! `shamir_query_builder` and round-tripped through MessagePack.
 
+use std::path::PathBuf;
+use std::time::Duration;
+
 use shamir_db::engine::repo::repo_types::BoxRepoFactory;
 use shamir_db::engine::repo::RepoConfig;
 use shamir_db::engine::table::TableConfig;
 use shamir_db::query::batch::{BatchError, BatchResponse};
+use shamir_db::shamir_db::SystemStoreConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
@@ -117,6 +121,59 @@ async fn a_table_without_a_write_buffer_refuses_every_change() {
 
     let table = shamir.get_table("testdb", "main", "users").await.unwrap();
     assert!(table.get_buffer_config().await.unwrap().is_none());
+}
+
+async fn reopen(catalogue: PathBuf) -> ShamirDb {
+    for _ in 0..100 {
+        match ShamirDb::init(SystemStoreConfig::Fjall(catalogue.clone())).await {
+            Ok(shamir) => return shamir,
+            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    }
+    panic!("the catalogue stayed locked");
+}
+
+async fn accept(shamir: &ShamirDb, mut b: Batch) {
+    b.id(2);
+    let request = b.try_build().expect("batch request encoding");
+    shamir
+        .execute("testdb", &request)
+        .await
+        .unwrap_or_else(|e| panic!("a disk repository takes a buffer config: {e}"));
+}
+
+#[tokio::test]
+async fn a_repository_made_by_create_repo_has_a_buffer_also_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalogue = dir.path().join("meta");
+    {
+        let shamir = ShamirDb::init(SystemStoreConfig::Fjall(catalogue.clone()))
+            .await
+            .unwrap();
+        shamir.create_db("testdb").await.expect("create_db");
+        let mut b = Batch::new();
+        b.id(1);
+        b.create_repo("cr", ddl::create_repo("main").tables(["users"]));
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .expect("create repo");
+        accept(&shamir, set_batch(full_cfg())).await;
+        shamir.flush_all().await.expect("flush");
+    }
+
+    let shamir = reopen(catalogue).await;
+    let rows = shamir.system_store().load_repositories().await.unwrap();
+    assert!(rows.iter().any(|row| {
+        row.get("db_name").and_then(|v| v.as_str()) == Some("testdb")
+            && row.get("engine").and_then(|v| v.as_str()) == Some("fjall")
+    }));
+    let patch = BufPatch {
+        max_entries: Some(10),
+        ..Default::default()
+    };
+    accept(&shamir, alter_batch(patch)).await;
+    assert_eq!(persisted_cfg(&shamir).await.max_entries, 10);
 }
 
 #[tokio::test]
