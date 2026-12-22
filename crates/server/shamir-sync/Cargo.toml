@@ -51,6 +51,16 @@ dashmap = "6.1"
 scc = "3.8"
 clap = { version = "4", features = ["derive"] }
 
+# Maintenance lock: open without following links, count the file's names.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+] }
+
 [dev-dependencies]
 shamir-query-builder = { path = "../../query/shamir-query-builder" }
 tokio = { version = "1", features = ["test-util"] }

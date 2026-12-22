@@ -3908,6 +3908,7 @@ dependencies = [
  "hex",
  "indexmap",
  "ktav",
+ "libc",
  "metrics",
  "metrics-exporter-prometheus",
  "metrics-process",
@@ -4043,6 +4044,7 @@ dependencies = [
  "futures-util",
  "hex",
  "ktav",
+ "libc",
  "metrics",
  "metrics-exporter-prometheus",
  "parking_lot 0.13.0",
@@ -4075,6 +4077,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
