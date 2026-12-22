@@ -36,7 +36,7 @@ pub(crate) use handlers::{
     admin, scope_fence, subscribe_handler, subscribe_prevalidate, visibility_handlers,
 };
 
-pub(crate) use crate::security::user_directory::derive_scram_record;
+pub(crate) use crate::security::user_directory::derive_scram_record_in;
 pub use config::{CursorLimitsCap, NodeMode, QueryLimitsCap, SlowQueryConfig, TxLimitsCap};
 pub use handler::{DbRequest, DbResponse, ShamirDbHandler};
 pub(in crate::engine) use handler::{DisconnectCancel, MutationTasks};

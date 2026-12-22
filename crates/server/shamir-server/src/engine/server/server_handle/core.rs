@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use shamir_db::{ShamirDb, ShutdownReport, ShutdownWaitStage};
+use shamir_server_security::background::BackgroundJobs;
 use shamir_sync::durability::tx::ReleaseTails;
 use shamir_tunables::runtime::RuntimeTunables;
 use tokio::task::JoinHandle;
@@ -20,8 +21,8 @@ use super::release_source_stop::{
     stop_release_sources_and_drain_tails, ProducerSettlement, ProducerStatus, ReleaseStopBounds,
 };
 use super::shutdown_owner::{
-    drain_listener_tasks, early_stage_bound, record_expired_owner_wait, stage_bound, DataDirLock,
-    ShutdownOwner, CONN_DRAIN_TIMEOUT, REPO_FLUSH_BUDGET,
+    drain_listener_tasks, early_stage_bound, record_expired_owner_wait, settle_background_jobs,
+    stage_bound, DataDirLock, ShutdownOwner, CONN_DRAIN_TIMEOUT, REPO_FLUSH_BUDGET,
 };
 use super::{HttpListenerOutcome, Settlement};
 
@@ -228,6 +229,8 @@ pub struct ServerHandle {
     /// task (told to end through `shutdown_token`) has dropped its handler
     /// context and, with it, its references to the stores.
     pub(in crate::engine::server) conn_tasks: crate::connection::ConnTasks,
+    /// The detached jobs shutdown refuses new ones of and waits for.
+    pub(in crate::engine::server) background_jobs: Arc<BackgroundJobs>,
     /// The live session families, see [`ServerHandle::session_families`].
     #[cfg(feature = "test-util")]
     pub(in crate::engine::server) session_families:
@@ -394,6 +397,7 @@ impl ServerHandle {
             tx_registry: Some(Arc::clone(&self.tx_registry)),
             listener_tasks: std::mem::take(&mut self.listener_tasks),
             conn_tasks: self.conn_tasks.clone(),
+            background_jobs: Arc::clone(&self.background_jobs),
             connections_status: ProducerStatus::Pending,
             listeners_status: ProducerStatus::Pending,
             schedule_status: if schedule_started {
@@ -438,7 +442,9 @@ impl ServerHandle {
         // CancellationToken::cancel() is persistent: every existing waiter
         // resolves on its next poll, and new callers observe cancellation.
         self.cancel_refusal_audit.close();
+        // The root token cancels a running backup; no new job starts after it.
         self.shutdown_token.cancel();
+        owner.background_jobs.close();
         // 2. Wait for accept loops to finish, then wait for tracked accepted
         // tasks to quiesce before any repository flush.
         let early_cutoff = deadline_at.map(|outer| {
@@ -692,6 +698,14 @@ impl ServerHandle {
             }
             quiesced &= release_stop == Settlement::Settled;
         }
+        // 3d. Wait for the detached jobs, the lock releases of 3c included.
+        //     A job left over keeps the lock and marks the report; it writes to
+        //     no repository, so it does not skip the flush.
+        tracing::debug!(stage = "background_jobs", "shutdown stage");
+        let (jobs_deadline, jobs_budget) = early_stage_bound(early_cutoff, REPO_FLUSH_BUDGET);
+        let jobs = &owner.background_jobs;
+        settlement = settlement
+            .worst(settle_background_jobs(jobs, jobs_deadline, jobs_budget, report).await);
         // 4. Flush all repo MemBuffers to durable backing so buffered
         //    commits in the last ~500 ms window are not lost on graceful
         //    stop. Must happen AFTER accept loops have stopped (no new

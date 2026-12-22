@@ -56,7 +56,7 @@ impl ShamirDbHandler {
             .db
             .get_db(db_name)
             .and_then(|db| db.get_repo(repo_name));
-        super::activity::tx_abort_release(repo)
+        super::activity::tx_abort_release(repo, Arc::clone(&self.background_jobs))
     }
 
     /// Phase B BEGIN — open an interactive tx, park it in the registry bound
@@ -163,7 +163,10 @@ impl ShamirDbHandler {
             db_name.to_string(),
             repo_name.to_string(),
             INTERACTIVE_TX_MAX_LIFETIME,
-            super::activity::tx_abort_release(Some(repo.clone())),
+            super::activity::tx_abort_release(
+                Some(repo.clone()),
+                Arc::clone(&self.background_jobs),
+            ),
         )
         .with_bound_repo(repo);
         // The release-tail owner is bound by the registry at registration

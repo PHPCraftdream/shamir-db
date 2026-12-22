@@ -46,7 +46,7 @@ use shamir_connect::server::admin::UserDirectory;
 use shamir_connect::server::user_record::UserRecord;
 use zeroize::Zeroizing;
 
-use crate::db_handler::derive_scram_record;
+use crate::db_handler::derive_scram_record_in;
 use crate::user_directory::FjallUserDirectory;
 
 /// Default name of the auto-created superuser.
@@ -226,7 +226,7 @@ fn insert_superuser(dir: &FjallUserDirectory, name: &str, record: UserRecord) ->
 /// event fires, rather than continuing to function as a permanent
 /// credential (the bug this fixes).
 ///
-/// The random "password" fed into [`derive_scram_record`] is generated,
+/// The random "password" fed into [`derive_scram_record_in`] is generated,
 /// used once, and dropped immediately — it is never logged, returned, or
 /// persisted anywhere; only the derived `stored_key`/`server_key` reach the
 /// directory.
@@ -260,7 +260,7 @@ pub(crate) async fn rotate_bootstrap_credential_to_random(
     // parallel to the token-generation code above.
     let raw: [u8; 32] = try_random_array().map_err(|e| e.to_string())?;
     let random_password = URL_SAFE_NO_PAD.encode(raw);
-    let record = derive_scram_record(random_password, kdf).await?;
+    let record = derive_scram_record_in(user_dir.background_jobs(), random_password, kdf).await?;
     user_dir
         .replace_verifier(username, &record)
         .map_err(|e| e.to_string())

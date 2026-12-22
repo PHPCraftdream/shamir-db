@@ -24,9 +24,11 @@ use shamir_server_security::auth_keys::{
     AuthKeyRevokeError, KeyAdminAction, KeyAdminCaller, KeyAdminChannel, KeyAdminDenial,
     ED25519_PUBLIC_KEY_BYTES, MAX_ACTIVE_AUTH_KEYS_PER_USER, MAX_AUTH_KEY_LABEL_BYTES,
 };
+use shamir_server_security::background::JobKind;
 
 use super::super::admin::AdminGlue;
 use super::auth_key_challenges::{AuthKeyEnrollmentChallenges, ChallengeError, IssueEnrollment};
+use crate::engine::db_handler::activity::server_busy_response;
 
 /// Per-operation context assembled by the dispatch bridge.
 pub(crate) struct KeyAdminContext<'a> {
@@ -401,7 +403,13 @@ pub(crate) async fn add_auth_key(
     //    write lock. Bounded, secret-free actor (no key/signature bytes).
     let actor = actor_string(ctx.session);
     let user_dir = Arc::clone(&admin.user_dir);
-    let committed = tokio::task::spawn_blocking(move || {
+    let Some(job) = user_dir
+        .background_jobs()
+        .try_start(JobKind::DirectoryWrite)
+    else {
+        return server_busy_response();
+    };
+    let committed = tokio::task::spawn_blocking(job.cover_blocking(move || {
         let _maintenance = maintenance;
         let request = AuthKeyEnrollment {
             username: &target.username,
@@ -411,7 +419,7 @@ pub(crate) async fn add_auth_key(
             actor: &actor,
         };
         user_dir.enroll_auth_key_at_epoch(request, record.credential_epoch, now_ns)
-    })
+    }))
     .await;
     let error = match committed {
         Ok(Ok(outcome)) => {
@@ -478,10 +486,16 @@ pub(crate) async fn revoke_auth_key(
     let actor = actor_string(ctx.session);
     let user_dir = Arc::clone(&admin.user_dir);
     let revoked_kid = kid.clone();
-    let committed = tokio::task::spawn_blocking(move || {
+    let Some(job) = user_dir
+        .background_jobs()
+        .try_start(JobKind::DirectoryWrite)
+    else {
+        return server_busy_response();
+    };
+    let committed = tokio::task::spawn_blocking(job.cover_blocking(move || {
         let _maintenance = maintenance;
         user_dir.revoke_auth_key(&target.username, &revoked_kid, &actor, now_ns)
-    })
+    }))
     .await;
 
     match committed {

@@ -31,6 +31,7 @@ use shamir_db::access::{principal64, Actor};
 use shamir_connect::server::lockout::Subnet;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
+use shamir_server_security::background::JobKind;
 
 use crate::connection::dict::auth_ok_dictionaries;
 use crate::connection::handshake::{checked_query_version, HandshakeError};
@@ -227,10 +228,17 @@ async fn exchange<F: Framer>(
         // The usage stamp is flushed to disk: keep it off the async workers.
         let user_dir = Arc::clone(&ctx.user_dir);
         let kid = hello.kid.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            user_dir.record_auth_key_use(&user_id, &kid, answered_ns)
-        })
-        .await;
+        // Shutdown waits for it; once shutdown began the stamp is skipped.
+        if let Some(job) = user_dir
+            .background_jobs()
+            .try_start(JobKind::DirectoryWrite)
+        {
+            let _ =
+                tokio::task::spawn_blocking(job.cover_blocking(move || {
+                    user_dir.record_auth_key_use(&user_id, &kid, answered_ns)
+                }))
+                .await;
+        }
 
         // Open a fresh session family bound to the verified holder key.
         let new_family = NewFamily {

@@ -811,3 +811,23 @@ async fn commit_after_repo_rename_and_recreation_is_refused_not_diverted() {
     )
     .await;
 }
+
+/// Every end of a parked transaction releases through this closure, so
+/// counting it here covers the awaited, detached and `Drop` paths.
+#[tokio::test]
+async fn a_lock_release_is_counted_until_it_ends() {
+    tokio::time::timeout(TIMEOUT, async {
+        let (db, handler, actor) = fixture().await;
+        let release = handler.tx_abort_release(DB, REPO);
+        let (ctx, _snapshot, _) = db
+            .tx_begin_as(actor, DB, REPO, "pessimistic")
+            .await
+            .unwrap();
+        let pending = release(ctx);
+        assert_eq!(handler.background_jobs.live(), 1);
+        pending.await;
+        assert_eq!(handler.background_jobs.live(), 0);
+    })
+    .await
+    .expect("release scenario timed out");
+}

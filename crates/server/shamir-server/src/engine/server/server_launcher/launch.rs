@@ -235,7 +235,12 @@ impl ServerLauncher {
             config.security.auth_init_rate_per_second,
         ));
         let argon2_sem = Arc::new(Argon2Semaphore::with_capacity(config.argon2_concurrent_max));
-        let derivation_gate = Arc::new(ScramDerivationGate::new(Arc::clone(&argon2_sem)));
+        // One registry for every detached job: shutdown waits on it.
+        let background_jobs = Arc::clone(user_dir.background_jobs());
+        let derivation_gate = Arc::new(
+            ScramDerivationGate::new(Arc::clone(&argon2_sem))
+                .with_background_jobs(Arc::clone(&background_jobs)),
+        );
         let session_store = Arc::new(SessionStore::new());
         let family_store =
             Arc::new(shamir_connect::server::family::store::SessionFamilyStore::new());
@@ -360,7 +365,8 @@ impl ServerLauncher {
                 config.data_dir.clone(),
                 tokio::runtime::Handle::current(),
                 shutdown_token.clone(),
-            );
+            )
+            .with_background_jobs(Arc::clone(&background_jobs));
             Arc::new(match maintenance_gate.as_ref() {
                 Some(gate) => registry.with_maintenance_gate(gate.clone()),
                 None => registry,
@@ -672,6 +678,7 @@ impl ServerLauncher {
                     meta_snapshot_task: meta_snapshot_task.take(),
                     cursor_reaper,
                     owned_tracker: Arc::clone(&handler_owned_tracker),
+                    background_jobs: Arc::clone(&background_jobs),
                     drops: rollback_settlement::RollbackDrops {
                         handler,
                         handler_concrete,
@@ -798,6 +805,7 @@ impl ServerLauncher {
                     meta_snapshot_task: meta_snapshot_task.take(),
                     cursor_reaper,
                     owned_tracker: Arc::clone(&handler_owned_tracker),
+                    background_jobs: Arc::clone(&background_jobs),
                     drops: rollback_settlement::RollbackDrops {
                         handler,
                         handler_concrete,
@@ -891,6 +899,7 @@ impl ServerLauncher {
             shamir,
             data_dir: config.data_dir.clone(),
             conn_tasks: conn_tasks.clone(),
+            background_jobs,
             #[cfg(feature = "test-util")]
             session_families: family_store.clone(),
             #[cfg(feature = "test-util")]

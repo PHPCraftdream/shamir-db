@@ -19,6 +19,8 @@ use shamir_connect::server::admin::{ActiveKeys, UserDirectory};
 use shamir_connect::server::changepw::ChangePwApply;
 use shamir_connect::server::user_record::UserRecord;
 
+use crate::background::BackgroundJobs;
+
 use super::record::{
     project_user_ids_to_principal64, strict_decode_user, PersistedUser, UserDirectoryState,
     PRINCIPAL64_INDEX_KEYSPACE, USERS_KEYSPACE, USER_ID_INDEX_KEYSPACE,
@@ -96,6 +98,9 @@ pub struct FjallUserDirectory {
     audit_seq: AtomicU64,
     /// Ends the sessions a write revokes; installed by the server.
     session_fence: ArcSwapOption<Box<dyn SessionFence>>,
+    /// The detached work of the server that owns this directory: every
+    /// producer of such work already holds the directory or is given this.
+    background_jobs: Arc<BackgroundJobs>,
     /// Fails the fsync that follows a committed batch.
     #[cfg(any(test, feature = "test-hooks"))]
     persist_fault: AtomicBool,
@@ -162,11 +167,17 @@ impl FjallUserDirectory {
             auth_audit,
             audit_seq: AtomicU64::new(audit_seq),
             session_fence: ArcSwapOption::const_empty(),
+            background_jobs: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             persist_fault: AtomicBool::new(false),
             #[cfg(any(test, feature = "test-hooks"))]
             commit_fault: AtomicBool::new(false),
         })
+    }
+
+    /// The registry shutdown waits on; see [`BackgroundJobs`].
+    pub fn background_jobs(&self) -> &Arc<BackgroundJobs> {
+        &self.background_jobs
     }
 
     /// Warm the audit sequence counter: scan `auth_audit` for the maximum

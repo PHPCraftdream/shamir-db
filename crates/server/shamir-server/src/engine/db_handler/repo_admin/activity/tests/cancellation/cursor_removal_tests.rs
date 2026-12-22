@@ -537,3 +537,48 @@ async fn cross_user_admin_cancel_blocks_nonfinal_page_publication() {
 
 #[path = "../../../../tests/receipts/repo_audit/refused_read_coalescing_tests.rs"]
 mod refused_read_coalescing_round2;
+
+/// A dropped cancel leaves the removal running, so it stays counted for
+/// shutdown until the cursor is gone.
+#[tokio::test]
+async fn a_dropped_cancel_keeps_its_cursor_cleanup_counted() {
+    tokio::time::timeout(TIMEOUT, async {
+        let (_db, handler, _) = fixture().await;
+        let owner = session(1, 1);
+        let snapshot = RepoTxGate::new(0, 23).open_snapshot().await;
+        let cursor = Cursor::new(
+            ReadQuery::new("items"),
+            PaginationMode::Offset,
+            snapshot,
+            0,
+            10,
+            owner.session_id,
+            "app".into(),
+            "main".into(),
+        );
+        handler
+            .cursor_registry()
+            .register(823, owner.session_id, cursor, 4)
+            .unwrap();
+        let reached = Arc::new(tokio::sync::Barrier::new(2));
+        let resume = Arc::new(tokio::sync::Barrier::new(2));
+        let handler =
+            handler.with_cursor_remove_pause(823, Arc::clone(&reached), Arc::clone(&resume));
+        let task_handler = handler.clone();
+        let task =
+            tokio::spawn(async move { task_handler.cancel_cursor(&owner, CursorId(823)).await });
+        reached.wait().await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(handler.background_jobs.live(), 1);
+
+        resume.wait().await;
+        handler
+            .background_jobs
+            .settle(tokio::time::Instant::now() + TIMEOUT)
+            .await
+            .expect("the cleanup ends");
+    })
+    .await
+    .expect("dropped cancel scenario timed out");
+}

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use shamir_db::{ShutdownReport, ShutdownWaitStage};
+use shamir_server_security::background::BackgroundJobs;
 use shamir_sync::durability::tx::ReleaseTails;
 use tokio::task::JoinHandle;
 use tokio_util::sync::DropGuard;
@@ -355,6 +356,30 @@ pub(crate) fn report_store_release_outcome(
     }
 }
 
+/// Refuse new background jobs and wait until `deadline` for the running ones;
+/// an expiry records the stage and names the kinds left.
+///
+/// cancel-safe: yes, only the wait is abandoned.
+pub(super) async fn settle_background_jobs(
+    jobs: &BackgroundJobs,
+    deadline: tokio::time::Instant,
+    budget: Duration,
+    report: &mut ShutdownReport,
+) -> Settlement {
+    jobs.close();
+    #[cfg(test)]
+    super::shutdown_probes::fire_background_jobs_wait_probe();
+    match jobs.settle(deadline).await {
+        Ok(()) => Settlement::Settled,
+        Err(left) => {
+            report.add_error(format!(
+                "background jobs still running after {budget:?}: {left}"
+            ));
+            unsettled(ShutdownWaitStage::BackgroundJobsDrain, budget, report)
+        }
+    }
+}
+
 /// The shutdown state that must OUTLIVE the bounded shutdown wait.
 ///
 /// `runtime::serve` wraps the shutdown future in a deadline; on expiry that
@@ -396,6 +421,9 @@ pub(crate) struct ShutdownOwner {
     pub(super) listeners_status: ProducerStatus,
     pub(super) reaper_status: ProducerStatus,
     pub(super) schedule_status: ProducerStatus,
+    /// Every detached job of this server; the lock is released only once
+    /// none is running.
+    pub(super) background_jobs: Arc<BackgroundJobs>,
     /// Same discard discipline as the rest of the owner, wrapped in
     /// [`DataDirLock`]: the lock is released only by an explicit, completed,
     /// clean drain ([`DataDirLock::release_clean`]); any other end of this
@@ -609,6 +637,11 @@ impl ShutdownOwner {
             }
             settlement = settlement.worst(release_stop);
         }
+        // Last: the release stop above can still start lock releases.
+        let (jobs_deadline, jobs_budget) = stage_bound(None, budget, Duration::ZERO);
+        let jobs = &self.background_jobs;
+        settlement = settlement
+            .worst(settle_background_jobs(jobs, jobs_deadline, jobs_budget, report).await);
         match settlement {
             // Keep the advisory lock until the process exits: leave the
             // `DataDirLock` in place — its `Drop` impl leaks the inner `File`

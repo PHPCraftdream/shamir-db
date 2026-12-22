@@ -13,6 +13,7 @@
 use std::sync::Arc;
 
 use shamir_db::{ShutdownReport, ShutdownWaitStage};
+use shamir_server_security::background::BackgroundJobs;
 use shamir_sync::durability::tx::tx_registry::{ReaperTask, TxRegistry};
 
 use shamir_connect::server::audit_chain::{AuditChain, AuditChainWriter};
@@ -136,6 +137,7 @@ pub(super) struct RollbackSettlement<'a> {
     pub(super) meta_snapshot_task: Option<MetaSnapshotTask>,
     pub(super) cursor_reaper: Option<crate::cursor_registry::CursorReaperTask>,
     pub(super) owned_tracker: Arc<MutationTasks>,
+    pub(super) background_jobs: Arc<BackgroundJobs>,
     pub(super) drops: RollbackDrops,
     pub(super) lock: DataDirLock,
     pub(super) connections_settled: bool,
@@ -148,6 +150,7 @@ pub(super) struct RollbackSettlement<'a> {
 /// The ONE settlement for a failed launch.
 pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) -> RollbackTail {
     r.cancel_refusal_audit.close();
+    r.background_jobs.close();
     let mut settlement = Settlement::Settled;
     teardown_audit(
         AuditTeardown {
@@ -227,6 +230,18 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) -> RollbackTa
             .await,
         );
     drop(owned_tracker);
+    let jobs_deadline = tokio::time::Instant::now() + ROLLBACK_WORKER_DRAIN;
+    if let Err(left) = r.background_jobs.settle(jobs_deadline).await {
+        r.cleanup
+            .add_error(format!("background jobs still running: {left}"));
+        r.cleanup.record_expired_owner_wait(
+            ShutdownWaitStage::BackgroundJobsDrain,
+            ROLLBACK_WORKER_DRAIN,
+        );
+        settlement = settlement.worst(Settlement::Unsettled(
+            ShutdownWaitStage::BackgroundJobsDrain,
+        ));
+    }
     settlement = settlement.worst(join_cursor_reaper(r.cursor_reaper.take(), &mut r.cleanup).await);
     let RollbackSettlement {
         stage,
