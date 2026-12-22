@@ -48,6 +48,24 @@ impl DroppedTable {
     }
 }
 
+/// The highest version, per name token, written by a table no longer held under
+/// that name. A record whose table `configs` still holds says nothing: that
+/// drop or rename did not happen.
+pub(crate) fn retired_names(configs: &[TableConfig], dropped: &[DroppedTable]) -> TFxMap<u64, u64> {
+    let mut bounds: TFxMap<u64, u64> = TFxMap::default();
+    for table in dropped.iter().filter(|table| !held(configs, table)) {
+        let bound = bounds.entry(table_token_for(&table.name)).or_default();
+        *bound = table.upto.max(*bound);
+    }
+    bounds
+}
+
+fn held(configs: &[TableConfig], dropped: &DroppedTable) -> bool {
+    configs
+        .iter()
+        .any(|config| config.name == dropped.name && config.store_id == dropped.store_id)
+}
+
 /// A replay route could not be established without opening a store.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -99,26 +117,16 @@ impl ReplayScope {
     /// table the catalogue still holds says nothing: that drop or rename did
     /// not happen. Anything unrecorded stays, so any other loss still refuses.
     pub(super) fn discard_dropped(&self, entries: &mut [WalEntryV2]) {
-        let mut bounds: TFxMap<u64, u64> = TFxMap::default();
-        let mut retired: TFxSet<(u64, RecordId)> = TFxSet::default();
-        for dropped in &self.dropped {
-            let held = self
-                .configs
-                .iter()
-                .any(|config| config.name == dropped.name && config.store_id == dropped.store_id);
-            if held {
-                continue;
-            }
-            let token = table_token_for(&dropped.name);
-            let bound = bounds.entry(token).or_default();
-            *bound = dropped.upto.max(*bound);
-            if let Some(id) = dropped.store_id {
-                retired.insert((token, id));
-            }
-        }
+        let bounds = retired_names(&self.configs, &self.dropped);
         if bounds.is_empty() {
             return;
         }
+        let retired: TFxSet<(u64, RecordId)> = self
+            .dropped
+            .iter()
+            .filter(|table| !held(&self.configs, table))
+            .filter_map(|table| Some((table_token_for(&table.name), table.store_id?)))
+            .collect();
         for entry in entries {
             let version = entry.commit_version;
             let recorded: TFxMap<u64, RecordId> = entry

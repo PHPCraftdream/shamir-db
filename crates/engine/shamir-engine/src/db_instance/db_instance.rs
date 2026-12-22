@@ -1,4 +1,5 @@
 use super::super::table::{TableConfig, TableManager};
+use super::replay_to::{retired_names, DroppedTable};
 use crate::repo::{DurabilityPolicy, ReleasedTable, RepoConfig, RepoInstance, RepoWritePermit};
 use dashmap::DashMap;
 use shamir_funclib::scalar_resolver::UserScalarLayer;
@@ -83,6 +84,27 @@ impl DbInstance {
             policy,
         )
         .await
+    }
+
+    /// [`Self::add_repo_with_durability`] for a repository with tables dropped
+    /// or renamed away, whose writes its journal may still carry.
+    pub async fn add_repo_after_drops(
+        &self,
+        config: RepoConfig,
+        dropped: &[DroppedTable],
+        policy: DurabilityPolicy,
+    ) -> DbResult<()> {
+        let retired = retired_names(&config.tables, dropped);
+        let instance = RepoInstance::from_factory_retiring(
+            config.name.clone(),
+            config.factory,
+            config.tables,
+            retired,
+            policy,
+        )
+        .await?;
+        self.install_repo(instance);
+        Ok(())
     }
 
     /// Register a repository opened by [`Self::build_repo`], replacing one of

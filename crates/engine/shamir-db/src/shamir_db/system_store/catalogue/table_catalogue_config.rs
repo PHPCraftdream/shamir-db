@@ -132,6 +132,27 @@ impl SystemStore {
         }
     }
 
+    /// The dropped-table records of every repository that has some.
+    pub(in crate::shamir_db) async fn dropped_tables_by_repo(
+        &self,
+    ) -> DbResult<BTreeMap<(String, String), Vec<DroppedTable>>> {
+        let mut by_repo = BTreeMap::new();
+        for row in self.load_raw_repositories().await? {
+            let (Some(db), Some(repo), Some(path)) = (
+                row["db_name"].as_str(),
+                row["repo_name"].as_str(),
+                row["path"].as_str(),
+            ) else {
+                continue;
+            };
+            let tables = self.dropped_tables_at(path).await?;
+            if !tables.is_empty() {
+                by_repo.insert((db.to_string(), repo.to_string()), tables);
+            }
+        }
+        Ok(by_repo)
+    }
+
     /// Remember a table dropped or renamed away in a disk repository: its
     /// journal may still carry it. `Some`: the list changed and now holds so
     /// many. The caller serializes these updates.

@@ -168,7 +168,7 @@ fn fixture_names_from_blob(blob: &[u8]) -> Result<Vec<String>, DbGatewayError> {
 const READ_TO_READ: &str = r#"@entry procedure p() -> i64 {
     let b0 = batch_read(batch(), "source", "people", null);
     let b1 = batch_read(b0, "second", "people", null);
-    const filter: { bool_value: bool, bytes_value: bytes, f64_value: f64, i32_value: i32, i64_value: i64, label: string, string_value: string } = {
+    const selector: { bool_value: bool, bytes_value: bytes, f64_value: f64, i32_value: i32, i64_value: i64, label: string, string_value: string } = {
         bool_value: query_ref_field(b1, "source", 0, "bool_value"),
         bytes_value: query_ref_field(b1, "second", 0, "bytes_value"),
         f64_value: query_ref_field(b1, "source", 0, "f64_value"),
@@ -177,7 +177,7 @@ const READ_TO_READ: &str = r#"@entry procedure p() -> i64 {
         label: "literal",
         string_value: query_ref_field(b1, "second", 0, "string_value")
     };
-    let b2 = batch_read(b1, "target", "people", filter);
+    let b2 = batch_read(b1, "target", "people", selector);
     let response = db_execute(request(b2));
     return 1;
 }"#;

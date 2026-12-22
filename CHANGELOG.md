@@ -29,6 +29,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Rust (breaking): `ClientError::Db` and `AsOfVisibilityTimeout` have an
   `outcome` member.
 
+### A renamed table without a store id keeps its rows to itself
+- Fixed: after a restart or a restore, rows written to a table without a
+  store id (one made by an early version) could appear in a new table created
+  under its old name after it was dropped or renamed away.
+
 ### Logical dump and writes during shutdown
 - A logical dump carries a table's buffer configuration whole. A table with a
   non-default `max_bytes`, `max_entries` or flush setting no longer makes the
