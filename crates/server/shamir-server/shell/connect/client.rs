@@ -287,7 +287,7 @@ impl SessionClient {
 
     /// Sign the enrollment transcript of `challenge` with the new key; a
     /// challenge the client refuses is never signed.
-    pub(in crate::shell) fn sign_enrollment(
+    pub(in crate::shell) async fn sign_enrollment(
         &self,
         for_user: Option<&str>,
         credential: &CredentialKey,
@@ -297,7 +297,8 @@ impl SessionClient {
             .client
             .auth_key_enrollment_transcript(for_user, &credential.public_key(), challenge)
             .map_err(request_error)?;
-        Ok(credential.sign(&transcript).to_vec())
+        let signature = credential.sign(&transcript).await.map_err(request_error)?;
+        Ok(signature.to_vec())
     }
 
     /// Complete auth-key enrollment (id 30). cancel-safe: NO.

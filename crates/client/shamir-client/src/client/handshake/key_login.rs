@@ -1,12 +1,17 @@
 use std::fmt::{self, Write as _};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use zeroize::Zeroizing;
 
 use shamir_connect::client::key_login::KeyLoginClient;
 use shamir_connect::common::credential::{CredentialAlgorithm, HolderSigner, UserPublicKey};
-use shamir_connect::common::crypto::{sha256, try_random_array, Ed25519Keypair};
+use shamir_connect::common::crypto::{
+    ed25519_verify_strict, sha256, try_random_array, Ed25519Keypair,
+};
 use shamir_connect::common::error::EnvironmentError;
 use shamir_connect::common::key_login::{
     build_key_login_receipt_transcript, verify_key_login_receipt, KeyLoginHello,
@@ -55,17 +60,38 @@ fn parse_hex_64(text: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// User credential signing key (secret bytes redacted in `Debug`).
-pub struct CredentialKey {
-    inner: Ed25519Keypair,
+/// Why a [`CredentialSigner`] did not sign.
+pub type SignerError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A signature of a [`CredentialSigner`] in flight.
+pub type SignFuture<'a> = Pin<Box<dyn Future<Output = Result<[u8; 64], SignerError>> + Send + 'a>>;
+
+/// A credential key the caller holds: an HSM, an agent, a key service.
+///
+/// The library checks every signature against [`Self::public_key`] before it
+/// sends it. A login drops the future when its `handshake_timeout` elapses, so
+/// `sign` must not block its thread.
+pub trait CredentialSigner: Send + Sync {
+    /// The Ed25519 public key of the signing key; read once.
+    fn public_key(&self) -> [u8; 32];
+
+    /// The Ed25519 signature of `message`, exactly as given.
+    fn sign<'a>(&'a self, message: &'a [u8]) -> SignFuture<'a>;
 }
 
-impl Clone for CredentialKey {
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-        }
-    }
+#[derive(Clone)]
+enum KeySource {
+    Seed(Ed25519Keypair),
+    Signer {
+        public_key: [u8; 32],
+        signer: Arc<dyn CredentialSigner>,
+    },
+}
+
+/// User credential signing key (secret bytes redacted in `Debug`).
+#[derive(Clone)]
+pub struct CredentialKey {
+    inner: KeySource,
 }
 
 impl fmt::Debug for CredentialKey {
@@ -78,7 +104,7 @@ impl CredentialKey {
     /// Build from a 32-byte seed.
     pub fn from_seed(seed: [u8; 32]) -> Self {
         Self {
-            inner: Ed25519Keypair::from_seed(&seed),
+            inner: KeySource::Seed(Ed25519Keypair::from_seed(&seed)),
         }
     }
 
@@ -89,13 +115,26 @@ impl CredentialKey {
             .map(Zeroizing::new)
             .ok_or(ClientError::InvalidCredential("expected 64 hex digits"))?;
         Ok(Self {
-            inner: Ed25519Keypair::from_seed(&seed),
+            inner: KeySource::Seed(Ed25519Keypair::from_seed(&seed)),
         })
+    }
+
+    /// Use a key the caller holds; every login signs through `signer`.
+    pub fn from_signer(signer: Arc<dyn CredentialSigner>) -> Self {
+        Self {
+            inner: KeySource::Signer {
+                public_key: signer.public_key(),
+                signer,
+            },
+        }
     }
 
     /// Public key of this credential.
     pub fn public_key(&self) -> UserPublicKey {
-        UserPublicKey::from_bytes(self.inner.public_bytes())
+        UserPublicKey::from_bytes(match &self.inner {
+            KeySource::Seed(keypair) => keypair.public_bytes(),
+            KeySource::Signer { public_key, .. } => *public_key,
+        })
     }
 
     /// Domain-separated fingerprint of the public key.
@@ -113,13 +152,24 @@ impl CredentialKey {
         out
     }
 
-    /// Sign a message with the credential key.
-    pub fn sign(&self, message: &[u8]) -> [u8; 64] {
-        self.inner.sign(message)
-    }
-
-    pub(crate) fn keypair(&self) -> &Ed25519Keypair {
-        &self.inner
+    /// Sign a message with the credential key. A signer's answer that does not
+    /// verify against its public key is refused.
+    pub async fn sign(&self, message: &[u8]) -> Result<[u8; 64], ClientError> {
+        match &self.inner {
+            KeySource::Seed(keypair) => Ok(keypair.sign(message)),
+            KeySource::Signer { public_key, signer } => {
+                let signature = signer
+                    .sign(message)
+                    .await
+                    .map_err(ClientError::CredentialSigner)?;
+                if !ed25519_verify_strict(public_key, message, &signature) {
+                    return Err(ClientError::InvalidCredential(
+                        "the signature does not verify against the signer's public key",
+                    ));
+                }
+                Ok(signature)
+            }
+        }
     }
 }
 
@@ -263,8 +313,12 @@ where
         .presenting(pinned_hash));
     }
 
+    let signature = req
+        .credential
+        .sign(&client.credential_proof_input(&verified))
+        .await?;
     let proofs = client
-        .sign_verified(&verified, req.credential.keypair(), &session_keypair)
+        .assemble_proofs(&verified, signature, &session_keypair)
         .map_err(|e| ClientError::handshake_with(e.to_string(), e))?;
 
     let proofs_frame = KeyLoginProofsFrame {

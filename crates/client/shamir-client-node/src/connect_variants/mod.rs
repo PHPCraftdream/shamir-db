@@ -17,5 +17,5 @@ pub(crate) use connect_ws::connect_ws;
 pub(crate) use connect_ws_browser::{browser_trust, connect_ws_browser};
 pub(crate) use proof::{
     connect_key, connect_key_local, connect_key_plain, connect_key_ws, connect_key_ws_browser,
-    reconnect, reconnect_local, reconnect_plain, reconnect_ws, reconnect_ws_browser,
+    reconnect, reconnect_local, reconnect_plain, reconnect_ws, reconnect_ws_browser, Source,
 };

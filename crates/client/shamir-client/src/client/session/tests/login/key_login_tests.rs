@@ -30,7 +30,7 @@ use shamir_connect::frames::session::{SessionGrant, SESSION_AUDIENCE};
 use shamir_connect::server::key_login::{sign_key_login_receipt, KeyLoginServer};
 use shamir_transport_tcp::framing::{read_frame, write_frame, FrameError};
 
-use crate::client::session::entry_ws::bound_handshake;
+use crate::client::session::entry::bound_handshake;
 use crate::client::transport::ChannelBinding;
 use crate::client::{run_key_login, CredentialKey, KeyConnectOptions, KeyLoginRequest};
 use crate::error::{ClientError, IdentityFailure, PendingRotation};

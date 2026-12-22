@@ -47,6 +47,19 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Rust (breaking): `ClientError::Db` and `AsOfVisibilityTimeout` have an
   `outcome` member.
 
+### Own signer and resumed session in the Rust and Node clients (breaking)
+- Added: a key login takes a caller-held async signer next to the 32-byte seed
+  (Rust `CredentialSigner` with `CredentialKey::from_signer`; Node `publicKey`
+  and `sign`), on every transport. The signature is verified against the public
+  key before it is sent; the signer's error is the cause, and a silent signer
+  ends at the handshake deadline.
+- Added: the session state is exported and resumed after the client is gone
+  (Rust `Client::reconnect_state`, Node `reconnectState()`). It is never
+  printed, works once per generation and not after logout.
+- Breaking (Rust): `CredentialKey::sign` is `async` and returns a `Result`;
+  `ClientError` has the new variant `CredentialSigner`.
+- Node key-login options: `privateKey` is optional in the declarations.
+
 ### The Node client has every call of the TypeScript client
 - New on the Node `ShamirClient`: `changesSince`, `resolvePrincipal`, `signOp`,
   `startBackup`, `backupStatus`, `cancelBackup`, `startExport`, `exportStatus`,

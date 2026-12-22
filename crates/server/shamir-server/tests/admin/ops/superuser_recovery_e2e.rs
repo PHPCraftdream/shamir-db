@@ -74,7 +74,7 @@ async fn recovery_gives_the_superuser_a_new_way_in() {
     let transcript = admin
         .auth_key_enrollment_transcript(None, &credential.public_key(), &challenge)
         .expect("transcript");
-    let signature = credential.sign(&transcript).to_vec();
+    let signature = credential.sign(&transcript).await.expect("sign").to_vec();
     let kid = admin
         .add_auth_key(None, &challenge.challenge_id, &credential, signature)
         .await

@@ -47,6 +47,7 @@ const { abortable } = require('./facade/abort.js');
 const { faultCodeClientAction } = require('./facade/client-actions.js');
 const { liveRouter } = require('./facade/database.js');
 const {
+  isBytes,
   requireObject,
   optionalString,
   toU64,
@@ -489,7 +490,34 @@ function faultError(code) {
   return dbError(FAULT_CODE_NAMES[code] ?? String(code), '');
 }
 
-const KEY_BYTES = ['privateKey', 'trustedPin'];
+const KEY_BYTES = ['privateKey', 'publicKey', 'trustedPin'];
+
+/**
+ * A key login with valid `options`. With a `sign` of the caller its error is
+ * the `cause` of the rejection.
+ */
+async function keyLogin(login, options) {
+  const native = normaliseBytes(options, KEY_BYTES);
+  if (options.sign == null) return adopt(await typed(login(native)));
+  let failure;
+  // Always a promise for the native side, whatever `sign` returns or throws.
+  const sign = async (message) => {
+    try {
+      const signature = await options.sign(message);
+      if (!isBytes(signature)) throw new TypeError('sign must resolve to bytes');
+      return toBuffer(signature);
+    } catch (error) {
+      failure = { error };
+      throw error;
+    }
+  };
+  try {
+    return adopt(await typed(login({ ...native, sign })));
+  } catch (error) {
+    if (failure !== undefined) error.cause = failure.error;
+    throw error;
+  }
+}
 
 function rewrap(client) {
   Object.setPrototypeOf(client, ShamirClient.prototype);
@@ -522,6 +550,9 @@ const SERVER_CALLS = [
 function refuseAfterLogout(client) {
   const refused = () => Promise.reject(new errorClasses.LoggedOutError());
   for (const name of SERVER_CALLS) client[name] = refused;
+  client.reconnectState = () => {
+    throw new errorClasses.LoggedOutError();
+  };
 }
 
 /** The subscription router of each client, for the facade's `runLive`. */
@@ -574,6 +605,52 @@ class RestSession {
   }
 }
 
+/**
+ * What `client.reconnectState()` exports: it resumes the session after the
+ * client is gone, once. The secrets stay in native memory; printing it or
+ * turning it into JSON shows none.
+ */
+class ReconnectState {
+  #native;
+
+  constructor(state) {
+    this.#native = state;
+  }
+
+  async reconnect(options) {
+    validateReconnect(options);
+    return adopt(await typed(this.#native.reconnect(options)));
+  }
+
+  async reconnectWs(options) {
+    validateReconnect(options);
+    return adopt(await typed(this.#native.reconnectWs(options)));
+  }
+
+  async reconnectPlain(options) {
+    validateEndpoint(options);
+    return adopt(await typed(this.#native.reconnectPlain(options)));
+  }
+
+  async reconnectLocal(options) {
+    validateReconnectLocal(options);
+    return adopt(await typed(this.#native.reconnectLocal(options)));
+  }
+
+  async reconnectWsBrowser(options) {
+    validateReconnectBrowser(options);
+    return adopt(await typed(this.#native.reconnectWsBrowser(options)));
+  }
+
+  toString() {
+    return 'ReconnectState(<REDACTED>)';
+  }
+
+  toJSON() {
+    return '<REDACTED>';
+  }
+}
+
 class ShamirClient extends native.ShamirClient {
   static async connect(options) {
     if (options !== null && typeof options === 'object' && !Array.isArray(options)) {
@@ -604,27 +681,27 @@ class ShamirClient extends native.ShamirClient {
 
   static async connectKey(options) {
     validateConnectKey(options);
-    return adopt(await typed(super.connectKey(normaliseBytes(options, KEY_BYTES))));
+    return keyLogin((o) => super.connectKey(o), options);
   }
 
   static async connectKeyWs(options) {
     validateConnectKey(options);
-    return adopt(await typed(super.connectKeyWs(normaliseBytes(options, KEY_BYTES))));
+    return keyLogin((o) => super.connectKeyWs(o), options);
   }
 
   static async connectKeyPlain(options) {
     validateConnectKeyPlain(options);
-    return adopt(await typed(super.connectKeyPlain(normaliseBytes(options, KEY_BYTES))));
+    return keyLogin((o) => super.connectKeyPlain(o), options);
   }
 
   static async connectKeyLocal(options) {
     validateConnectKeyLocal(options);
-    return adopt(await typed(super.connectKeyLocal(normaliseBytes(options, KEY_BYTES))));
+    return keyLogin((o) => super.connectKeyLocal(o), options);
   }
 
   static async connectKeyWsBrowser(options) {
     validateConnectKeyBrowser(options);
-    return adopt(await typed(super.connectKeyWsBrowser(normaliseBytes(options, KEY_BYTES))));
+    return keyLogin((o) => super.connectKeyWsBrowser(o), options);
   }
 
   /**
@@ -654,6 +731,14 @@ class ShamirClient extends native.ShamirClient {
   async reconnectWsBrowser(options) {
     validateReconnectBrowser(options);
     return adopt(await typed(super.reconnectWsBrowser(options)));
+  }
+
+  /**
+   * Export what a reconnect needs; `close` then only closes and leaves the
+   * session to the state.
+   */
+  reconnectState() {
+    return new ReconnectState(super.reconnectState());
   }
 
   async ping(options) {
@@ -834,6 +919,7 @@ module.exports = {
   ShamirClient,
   ShamirDbError,
   RestSession,
+  ReconnectState,
   VisibilityError,
   isRetryableCode,
   isOutcomeUnknown,

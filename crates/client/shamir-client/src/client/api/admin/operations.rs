@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use zeroize::Zeroizing;
 
 use shamir_connect::common::credential::{build_auth_key_enrollment_transcript, UserPublicKey};
@@ -250,6 +252,8 @@ impl Client {
     /// server did not confirm the logout.
     pub async fn logout(self, other_sessions: bool) -> Result<u32, ClientError> {
         let req = shamir_query_builder::wire::admin::logout(other_sessions);
+        // Exported states of this session are refused from here on.
+        self.ended.store(true, Ordering::Release);
         let reply = self.roundtrip(&req).await;
         self.disconnect().await;
         sessions_ended(reply?)

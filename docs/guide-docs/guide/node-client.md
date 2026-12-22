@@ -114,6 +114,18 @@ const client = await ShamirClient.connectKey({
 
 `authority` — необязательный параметр: по умолчанию клиент подписывает набранные `host:port`. Слушатель должен на это отвечать: настройка `authority` принимает только своё значение, а без неё (только loopback) — его адрес и `localhost` с тем же портом. Задайте параметр или настройку, если клиенты набирают другое имя.
 
+Вместо `privateKey` можно дать свой подписант — ключ в HSM, агенте или службе ключей: `publicKey` (32 байта) и `sign(bytes)`, возвращающий 64-байтовую подпись Ed25519 или промис с ней.
+
+```js
+const client = await ShamirClient.connectKey({
+  host, port, serverName, username, kid, trustedPin,
+  publicKey,                       // Buffer, 32 байта
+  sign: (message) => keyService.sign(message),
+});
+```
+
+Библиотека проверяет подпись по `publicKey` до отправки; подписываемые байты те же, что и с `privateKey`. Ошибка `sign` приходит как `cause` отказа входа; молчащий `sign` обрывается по `handshakeTimeoutMs`.
+
 Есть варианты `connectKeyWs` (те же параметры), `connectKeyPlain` (только loopback, без `serverName`), `connectKeyLocal` (`addr` вместо `host` и `port`; `authority` по умолчанию равен `addr`) и `connectKeyWsBrowser` (браузерный профиль: к параметрам `connectKeyWs` добавляются `origin` и необязательный `caPem`).
 
 ## Незнакомый сервер
@@ -161,6 +173,13 @@ await next.ping();
 - `reconnectWs`, `reconnectPlain` и `reconnectLocal` делают то же через WebSocket, TCP без TLS (только loopback) и локальный IPC.
 - Привязка канала должна совпадать: TCP+TLS и обычный WebSocket взаимозаменяемы, а сессию TLS нельзя продолжить по TCP без TLS, и наоборот.
 - Для браузерного профиля — `reconnectWsBrowser({ host, port, serverName, caPem })`: `Origin` берётся тот, с которым открыта сессия.
+- `client.reconnectState()` выгружает состояние сессии, чтобы продолжить её после `disconnect()`: `state.reconnect*()` с теми же параметрами. После выгрузки `close()` только закрывает соединение. Секреты остаются в нативной памяти: `toString` и JSON их не показывают. Состояние работает один раз (сервер меняет handle при каждом переподключении); использованное или старое, а также любое после `logout()` отклоняется.
+
+```js
+const state = client.reconnectState();
+await client.disconnect();
+const next = await state.reconnect({ host, port, serverName: 'localhost' });
+```
 - Подписки на новое соединение не переносятся: подпишитесь заново.
 - После перезапуска сервера или истечения сессии нужен обычный вход. Закрытый клиент продолжить нельзя.
 
@@ -356,7 +375,7 @@ const pin = client.trustedPin();                            // то же, что
 const generation = client.generation();                     // растёт при reconnect
 ```
 
-`client.dictionaries` называет номера полей из `error.faults` и байтов `changesSince`. Секреты сессии наружу не выдаются (в TypeScript это `sessionHandle`, `holderSigner`, `reconnectState`): переподключает `client.reconnect*()`.
+`client.dictionaries` называет номера полей из `error.faults` и байтов `changesSince`. Секреты сессии наружу не выдаются (в TypeScript это `sessionHandle`, `holderSigner`): переподключают `client.reconnect*()` и `client.reconnectState()`.
 
 ## REST
 

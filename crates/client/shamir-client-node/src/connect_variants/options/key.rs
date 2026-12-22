@@ -1,4 +1,5 @@
 use napi::bindgen_prelude::*;
+use napi::threadsafe_function::ThreadsafeFunction;
 use napi_derive::napi;
 
 /// Parameters of `ShamirClient.connectKey` / `connectKeyWs`: login with an
@@ -7,7 +8,7 @@ use napi_derive::napi;
 /// The server identity pin is required: nothing is signed before the server
 /// has proven that identity. A JavaScript `Buffer` cannot be wiped; only the
 /// owned native copy of `privateKey` is zeroized.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct ConnectKeyOptions {
     /// Server host; only its first resolved address is used.
     pub host: String,
@@ -19,8 +20,13 @@ pub struct ConnectKeyOptions {
     pub username: String,
     /// Id of the enrolled key.
     pub kid: String,
-    /// Ed25519 private key seed, exactly 32 bytes.
-    pub private_key: Buffer,
+    /// Ed25519 private key seed, exactly 32 bytes. Or give `publicKey` and
+    /// `sign` instead.
+    pub private_key: Option<Buffer>,
+    /// Public key of the signer, exactly 32 bytes.
+    pub public_key: Option<Buffer>,
+    /// Resolves to the 64-byte Ed25519 signature of the bytes it is given.
+    pub sign: Option<ThreadsafeFunction<Buffer, Promise<Buffer>, Buffer, Status, false>>,
     /// Required pin of the server identity, exactly 32 bytes.
     pub trusted_pin: Buffer,
     /// Listener authority as the server configures it; it is part of the
@@ -39,7 +45,7 @@ pub struct ConnectKeyOptions {
 ///
 /// A JavaScript `Buffer` cannot be wiped; only the owned native copy of
 /// `privateKey` is zeroized.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct ConnectKeyPlainOptions {
     /// Server host; only its first resolved address is used.
     pub host: String,
@@ -49,8 +55,13 @@ pub struct ConnectKeyPlainOptions {
     pub username: String,
     /// Id of the enrolled key.
     pub kid: String,
-    /// Ed25519 private key seed, exactly 32 bytes.
-    pub private_key: Buffer,
+    /// Ed25519 private key seed, exactly 32 bytes. Or give `publicKey` and
+    /// `sign` instead.
+    pub private_key: Option<Buffer>,
+    /// Public key of the signer, exactly 32 bytes.
+    pub public_key: Option<Buffer>,
+    /// Resolves to the 64-byte Ed25519 signature of the bytes it is given.
+    pub sign: Option<ThreadsafeFunction<Buffer, Promise<Buffer>, Buffer, Status, false>>,
     /// Required pin of the server identity, exactly 32 bytes.
     pub trusted_pin: Buffer,
     /// Listener authority as the server configures it; it is part of the
@@ -69,7 +80,7 @@ pub struct ConnectKeyPlainOptions {
 ///
 /// A JavaScript `Buffer` cannot be wiped; only the owned native copy of
 /// `privateKey` is zeroized.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct ConnectKeyLocalOptions {
     /// Unix socket path or `\\.\pipe\name` Windows pipe, used as is.
     pub addr: String,
@@ -77,8 +88,13 @@ pub struct ConnectKeyLocalOptions {
     pub username: String,
     /// Id of the enrolled key.
     pub kid: String,
-    /// Ed25519 private key seed, exactly 32 bytes.
-    pub private_key: Buffer,
+    /// Ed25519 private key seed, exactly 32 bytes. Or give `publicKey` and
+    /// `sign` instead.
+    pub private_key: Option<Buffer>,
+    /// Public key of the signer, exactly 32 bytes.
+    pub public_key: Option<Buffer>,
+    /// Resolves to the 64-byte Ed25519 signature of the bytes it is given.
+    pub sign: Option<ThreadsafeFunction<Buffer, Promise<Buffer>, Buffer, Status, false>>,
     /// Required pin of the server identity, exactly 32 bytes.
     pub trusted_pin: Buffer,
     /// Listener address exactly as the server configures it; it is part of

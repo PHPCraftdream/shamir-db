@@ -151,12 +151,29 @@ impl KeyLoginClient {
         if &session_signing_key.public_bytes() != self.hello.session_signing_key.as_bytes() {
             return Err(Error::InvalidInput("session signing key mismatch"));
         }
-        let credential_transcript =
-            build_key_login_credential_proof_transcript(&verified.challenge_transcript);
+        let signature = credential_key.sign(&self.credential_proof_input(verified));
+        self.assemble_proofs(verified, signature, session_signing_key)
+    }
+
+    /// The bytes the credential key signs for a verified challenge.
+    pub fn credential_proof_input(&self, verified: &VerifiedKeyLoginChallenge) -> Vec<u8> {
+        build_key_login_credential_proof_transcript(&verified.challenge_transcript)
+    }
+
+    /// Client proofs from a `credential_signature` made over
+    /// [`Self::credential_proof_input`], by a key the caller holds.
+    pub fn assemble_proofs(
+        &self,
+        verified: &VerifiedKeyLoginChallenge,
+        credential_signature: [u8; 64],
+        session_signing_key: &Ed25519Keypair,
+    ) -> Result<KeyLoginClientProofs> {
+        if &session_signing_key.public_bytes() != self.hello.session_signing_key.as_bytes() {
+            return Err(Error::InvalidInput("session signing key mismatch"));
+        }
         let session_transcript =
             build_key_login_session_key_transcript(&verified.challenge_transcript);
-        let credential_proof =
-            UserSignature::from_bytes(credential_key.sign(&credential_transcript));
+        let credential_proof = UserSignature::from_bytes(credential_signature);
         let session_key_proof = HolderProof::Ed25519(session_signing_key.sign(&session_transcript));
         Ok(KeyLoginClientProofs {
             credential_proof,

@@ -77,10 +77,19 @@ export interface ConnectKeyOptions {
   /** Id of the enrolled key. */
   kid: string;
   /**
-   * Ed25519 private key seed (32 bytes). A JavaScript Buffer cannot be wiped
-   * by the library; only the native copy is zeroized.
+   * Ed25519 private key seed (32 bytes); or give `publicKey` and `sign`
+   * instead. A JavaScript Buffer cannot be wiped by the library; only the
+   * native copy is zeroized.
    */
-  privateKey: Buffer;
+  privateKey?: Buffer;
+  /** Public key of a signer the caller holds, exactly 32 bytes. */
+  publicKey?: Uint8Array;
+  /**
+   * The 64-byte Ed25519 signature of the bytes it is given, verified against
+   * `publicKey` before it is sent. An error of it is the `cause` of the
+   * rejection; silence ends at `handshakeTimeoutMs`.
+   */
+  sign?: (message: Buffer) => Uint8Array | Promise<Uint8Array>;
   /** Required server public-key pin (32 bytes). */
   trustedPin: Buffer;
   /** Listener authority the server configures; defaults to `host:port` as dialled. */
