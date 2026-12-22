@@ -24,7 +24,7 @@
  */
 
 import { WireStrictError } from '../../../../primitives/errors.js';
-import { BridgeUnsupportedError } from './lower-schema.js';
+import { lowerQueryPath } from '../query-path.js';
 import { baseAlias } from './lower-batch.js';
 import { isPlainRecord, type BridgeContext, type LowerFn, type TypeLowerer } from './lower-schema.js';
 import { lowerFieldTargetValue } from '../field-path.js';
@@ -72,16 +72,14 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
       if (typeof body !== 'string') shapeError('$query requires the alias string');
       const alias = baseAlias(body);
       const path = raw['path'];
-      if (path !== undefined && typeof path !== 'string') shapeError('$query path must be a string');
+      if (path !== undefined && path !== null && typeof path !== 'string') shapeError('$query path must be a string');
       // The wire QueryRef carries the NUMERIC OpSlot (`RefStep {0: op u64}`):
       // outside a batch request (no alias assignment) the bare string alias
       // cannot become a slot and is refused, never guessed.
       const slot = ctx.aliasSlots?.get(alias);
       if (slot === undefined) shapeError(`$query references the unknown alias "${alias}"`);
-      if (path !== undefined) {
-        throw new BridgeUnsupportedError('$query path needs a field-id resolver: the wire NavStep field member is a numeric field id');
-      }
-      return { variant: 'QueryRef', op: Number(slot), steps: [] };
+      const steps = typeof path === 'string' ? lowerQueryPath(path, ctx.refs?.get(alias), ctx) : [];
+      return { variant: 'QueryRef', op: Number(slot), steps };
     }
     case '$param': {
       if (typeof body !== 'string') shapeError('$param requires the parameter name');

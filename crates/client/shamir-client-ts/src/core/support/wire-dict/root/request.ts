@@ -15,6 +15,7 @@ import {
 } from './payload.js';
 import { SLICE_CODEC } from './nested.js';
 import { SLICE_DEPTH_BUDGET } from '../primitives/reader.js';
+import { REQUEST_DEPTH_BUDGET } from '../primitives/slice-depth.js';
 import { WireStrictError } from '../primitives/errors.js';
 import type { StrictReader } from '../primitives/reader.js';
 import type { WireWriter } from '../primitives/writer.js';
@@ -261,7 +262,7 @@ function writeCreateCursor(writer: WireWriter, value: unknown): void {
   writer.writeUnsigned(1);
   writer.writeStr(record['db'] as string);
   writer.writeUnsigned(2);
-  SLICE_CODEC.write(writer, 'ReadQuery', query, DEPTH_BUDGET);
+  SLICE_CODEC.write(writer, 'ReadQuery', query, REQUEST_DEPTH_BUDGET);
   writer.writeUnsigned(3);
   writeU32Member(writer, record['page_size'], 'create_cursor member "page_size"');
   writer.writeUnsigned(4);
@@ -297,8 +298,8 @@ const PAYLOAD_READERS: RootPayloadReaders = {
   'create_cursor': (reader: StrictReader) => readCreateCursor(reader),
 };
 const PAYLOAD_ENCODERS: RootPayloadEncoders = {
-  ...payloadEncodersFromTables(PAYLOAD_TABLES, SLICE_CODEC, DEPTH_BUDGET),
-  ...payloadEnumEncodersFromTables(PAYLOAD_ENUM_TABLES, SLICE_CODEC, DEPTH_BUDGET),
+  ...payloadEncodersFromTables(PAYLOAD_TABLES, SLICE_CODEC, REQUEST_DEPTH_BUDGET),
+  ...payloadEnumEncodersFromTables(PAYLOAD_ENUM_TABLES, SLICE_CODEC, REQUEST_DEPTH_BUDGET),
   'get_record': (writer: WireWriter, value: Record<string, unknown>) => writeGetRecord(writer, value),
   'create_cursor': (writer: WireWriter, value: Record<string, unknown>) => writeCreateCursor(writer, value),
 };

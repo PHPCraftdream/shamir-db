@@ -35,6 +35,7 @@ import {
   SLICE_STRUCTS,
 } from '../../../../ids/generated/nested.gen.js';
 import type { RootStructField } from '../../../../root/common.js';
+import type { RefTarget } from '../query-path.js';
 
 /** Raised for a type the bridge cannot lower (a typed TODO, never a guess). */
 export class BridgeUnsupportedError extends Error {
@@ -80,6 +81,8 @@ export interface BridgeDictionary {
 export interface BridgeContext {
   readonly operandSlot?: true;
   readonly aliasSlots?: ReadonlyMap<string, string>;
+  /** What each alias of the current body produces (`$query` paths). */
+  readonly refs?: ReadonlyMap<string, RefTarget>;
   readonly bindingSlots?: ReadonlyMap<string, string>;
   readonly nestedBatch?: true;
   readonly dictionaries?: ReadonlyMap<string, BridgeDictionary>;
@@ -429,7 +432,11 @@ function lowerUntaggedScalar(
   if (typeof value === 'boolean') wire = 'Bool';
   else if (typeof value === 'string') wire = 'String';
   else if (typeof value === 'bigint') wire = 'Int';
-  else if (typeof value === 'number') wire = Number.isInteger(value) ? 'Int' : 'Float';
+  else if (typeof value === 'number') {
+    // `NumDto` spells its float variant `F64`.
+    const float = table.variants.some((row) => row.wire === 'Float') ? 'Float' : 'F64';
+    wire = Number.isInteger(value) ? 'Int' : float;
+  }
   else return shapeError(`${type}: an untagged scalar value cannot be a ${typeof value}`);
   const row = pick(wire);
   if (row.unit || row.newtype !== true) shapeError(`${type} ${wire} variant is not a newtype`);

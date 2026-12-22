@@ -49,10 +49,10 @@ export const SUPPORTED_VERSION = 0x02;
  * Query-language wire version the client emits in every
  * `query_version`-carrying DbRequest envelope (`execute`, `tx_begin`,
  * `tx_execute`, `tx_commit`). MUST track `CURRENT_QUERY_LANG_VERSION` in
- * `crates/query/shamir-query-types/src/wire/db_message.rs` — v4 opts into required
- * committed visibility metadata and adds typed transaction options.
+ * `crates/query/shamir-query-types/src/wire/db_message.rs` — v5 adds the field-ID /
+ * scope request grammar; the server accepts no older version.
  */
-export const CURRENT_QUERY_LANG_VERSION = 4;
+export const CURRENT_QUERY_LANG_VERSION = 5;
 
 /** KDF parameters as carried in the server `challenge`. */
 export interface KdfParams {

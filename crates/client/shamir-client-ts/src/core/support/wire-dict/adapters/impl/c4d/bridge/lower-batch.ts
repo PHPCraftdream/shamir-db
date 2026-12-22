@@ -31,7 +31,7 @@
  */
 
 import { WireStrictError } from '../../../../primitives/errors.js';
-import { SLICE_DEPTH_BUDGET } from '../../../../primitives/reader.js';
+import { REQUEST_DEPTH_BUDGET } from '../../../../primitives/slice-depth.js';
 import { WireWriter } from '../../../../primitives/writer.js';
 import { BATCH_OP_ENUM_PAYLOADS, BATCH_OP_VARIANTS } from '../../../c4m/batch-op.js';
 import { sliceCodec } from '../../../slice-codec.js';
@@ -39,6 +39,7 @@ import { fieldIdToKey, writeDValNumber } from '../../c4e/dval.js';
 import { OperandExt } from '../../c4j/query-value.js';
 import { DictionaryFieldError } from '../../../../../dictionary/dictionary-cache.js';
 import { dictionaryFor, withRepository } from '../field-path.js';
+import { refTargets } from '../query-path.js';
 import {
   BridgeUnsupportedError,
   type BridgeContext,
@@ -446,15 +447,12 @@ function lowerBatchRequest(value: unknown, ctx: BridgeContext, lower: LowerFn): 
   if (value['id'] === undefined) shapeError('BatchRequest requires "id"');
   if (!isPlainRecord(value['queries'])) shapeError('BatchRequest requires a "queries" map');
   // String aliases are lowered to numeric OpSlots (field-id-wire.md §7): the
-  // wire frames carry only slots, the public labels stay client-side. An
-  // already-lowered (numeric-keyed) tree is idempotent: no re-assignment.
-  // String aliases are lowered to numeric OpSlots (field-id-wire.md §7): the
   // wire frames carry only slots, the public labels stay client-side. The
   // slots are zero-based per body; an already-lowered (numeric-keyed) body
   // re-lowers to itself (idempotent, no re-assignment).
   const assigned = assignBodySlots(value);
   const batchCtx: BridgeContext = assigned.aliasToSlot.size > 0
-    ? { ...ctx, aliasSlots: assigned.aliasToSlot }
+    ? { ...ctx, aliasSlots: assigned.aliasToSlot, refs: refTargets(value['queries']) }
     : ctx;
   const out: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
@@ -468,7 +466,10 @@ function lowerBatchRequest(value: unknown, ctx: BridgeContext, lower: LowerFn): 
       continue;
     }
     if (key === 'id') {
-      out['id'] = lower('QueryValue', raw, {});
+      // §7: the wire id is unsigned; any other correlation value stays local.
+      const unsigned = (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0)
+        || (typeof raw === 'bigint' && raw >= 0n && raw <= 0xffff_ffff_ffff_ffffn);
+      out['id'] = lower('QueryValue', unsigned ? raw : 0, {});
       continue;
     }
     if (key === 'visibility_wait') {
@@ -672,7 +673,7 @@ function rowOperandExt(record: Record<string, unknown>, lower: LowerFn, ctx: Bri
   }
   const operand = lower('FilterValue', record, ctx);
   const frameWriter = new WireWriter();
-  sliceCodec().write(frameWriter, 'FilterValue', operand, SLICE_DEPTH_BUDGET);
+  sliceCodec().write(frameWriter, 'FilterValue', operand, REQUEST_DEPTH_BUDGET);
   return new OperandExt(frameWriter.finish());
 }
 

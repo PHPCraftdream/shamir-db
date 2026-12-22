@@ -45,16 +45,13 @@ import {
 import { type PushEnvelope } from '../types/stream/subscribe.js';
 import { Db } from './db.js';
 import { encodeDbRequest } from '../support/wire-dict/root/request.js';
-import { deriveGrantExpectations, decodeDbReply, lowerDbRequest } from '../support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
+import { NumericSession, type AbsentNames } from '../support/dictionary/numeric/session.js';
+import { lowerForWire } from '../support/dictionary/numeric/executor.js';
+import { deriveGrantExpectations, decodeDbReply } from '../support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import type { GrantExpectation } from '../support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
 import { SubscriptionRouter } from './subscription-router.js';
 import { DictionaryCache } from '../support/dictionary/dictionary-cache.js';
-import {
-  executeWithDictionary,
-  prepareDictionaryRequest,
-  wireDictionaryTransport,
-  type DictionaryTransport,
-} from '../support/dictionary/dictionary-execute.js';
+import { wireDictionaryTransport } from '../support/dictionary/dictionary-execute.js';
 import { getDdlOpStatus } from './client-internals.js';
 import { openScramSession, openLocalSession, resumeSession, resumeLocalSession } from '../protocol/session/index.js';
 import type { SessionOpened, ChannelBinding } from '../protocol/session/index.js';
@@ -125,8 +122,8 @@ export class ShamirClient {
   private readonly subscriptionRouter = new SubscriptionRouter();
   /** Per-`(db, repo)` dictionaries delivered at authorization (FK1-D §4). */
   private readonly _dictionaries: DictionaryCache;
-  /** The op-60/61 control transport (dump and touch) over this session. */
-  private readonly _dictionaryTransport: DictionaryTransport;
+  /** Dictionary learning and reply naming around every request. */
+  private readonly _numeric: NumericSession;
   /**
    * Max query-language version advertised by the server in auth_ok / resume_ok.
    * 0 = pre-v2 server (no id-keyed write path). Set once at connect/resume.
@@ -201,9 +198,11 @@ export class ShamirClient {
     this._trustedPin = trustedPin;
     this._dictionaries = dictionaries;
     // The op-60/61 control transport rides this session's execute round-trip
-    // (dump and touch — FK1-D §2); the lowering context it feeds is built per
-    // request in `sendDbRequest` via `prepareDictionaryRequest`.
-    this._dictionaryTransport = wireDictionaryTransport((db, batch) => this.execute(db, batch));
+    // (dump and touch — FK1-D §2).
+    this._numeric = new NumericSession(
+      dictionaries,
+      wireDictionaryTransport((db, batch) => this.execute(db, batch)),
+    );
 
     // Start the persistent read loop immediately. The loop is the sole consumer
     // of framer.recv(); it routes each incoming frame to the matching pending
@@ -528,6 +527,10 @@ export class ShamirClient {
    * promise rejects with the send error.
    */
   private sendDbRequest(req: object, expectedResponse?: PendingRequest['expectedResponse']): Promise<Record<string, unknown>> {
+    return this._numeric.send(req, (r, absent) => this.roundtrip(r, absent, expectedResponse));
+  }
+
+  private roundtrip(req: object, absent: AbsentNames, expectedResponse?: PendingRequest['expectedResponse']): Promise<Record<string, unknown>> {
     // Terminal client: a fatal outer-frame failure already closed the framer;
     // every future request rejects IMMEDIATELY with that same typed error —
     // no send, no pending slot, and no dependence on `requestTimeoutMs`.
@@ -563,11 +566,7 @@ export class ShamirClient {
         // FK1-D §4: lower through the authorization-delivered dictionaries —
         // the `[repo, Inc]` scope table attaches from the cache and INSERT
         // rows lower to id-keyed msgpack through the delivered map.
-        const prepared = prepareDictionaryRequest(req, this._dictionaries, (r) => {
-          const db = (r as Record<string, unknown>)['db'];
-          return typeof db === 'string' ? db : undefined;
-        });
-        const loweredRequest = lowerDbRequest(prepared.request as { op: string }, prepared.ctx);
+        const loweredRequest = lowerForWire(this._dictionaries, req, absent);
         envelope = encodeRequestEnvelope({
           sessionId: this._sessionId,
           requestId: rid,
@@ -644,25 +643,11 @@ export class ShamirClient {
   }
 
   /**
-   * Execute a batch through the delivered dictionaries (FK1-D §4, the
-   * numeric replacement of the legacy interner bootstrap).
-   *
-   * 1. Collects field spellings from INSERT/SET/UPDATE ops, grouped by repo.
-   * 2. Pre-touches missing spellings per repo (ONE op-61 per distinct set);
-   *    a repo with no delivered dictionary fails closed.
-   * 3. Executes — the send path lowers INSERT rows to id-keyed msgpack and
-   *    auto-attaches the `[repo, Inc]` scope table from the cache.
-   * 4. De-interns id-keyed reply rows through the cache (names as keys); an
-   *    unknown id triggers ONE op-60 refresh and then fails closed.
+   * The entry of the builders' `.execute()`. {@link ShamirClient.execute}
+   * learns dictionaries and names the reply itself, so this is the same call.
    */
   async executeWithTouch(db: string, batch: object): Promise<BatchResponse> {
-    return executeWithDictionary(
-      this._dictionaries,
-      (execDb, execBatch) => this.execute(execDb, execBatch),
-      this._dictionaryTransport,
-      db,
-      batch,
-    );
+    return this.execute(db, batch);
   }
 
   // ── Interactive (multi-call) transactions ─────────────────────────

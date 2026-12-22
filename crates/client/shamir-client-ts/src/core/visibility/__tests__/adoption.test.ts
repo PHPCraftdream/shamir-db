@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { fixture } from './fixture.js';
 import { VisibilityError, responseError } from '../errors.js';
 import { ShamirDbError } from '../../support/errors.js';
+import { CURRENT_QUERY_LANG_VERSION } from '../../protocol/scram.js';
 
 // Oracle: protocol v3 receipts are committed independently of visibility/durability.
 describe('visibility wire adoption', () => {
@@ -14,7 +15,7 @@ describe('visibility wire adoption', () => {
       expect((await f.nextRequest()).op).toBe('tx_begin');
       f.respondNumeric({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
       const commit = await f.nextRequest();
-      expect(commit).toMatchObject({ op: 'tx_commit', query_version: 4,
+      expect(commit).toMatchObject({ op: 'tx_commit', query_version: CURRENT_QUERY_LANG_VERSION,
         visibility_wait: { variant: 'bounded', timeout_ms: 0 } });
       f.respondNumeric({ kind: 'tx_committed', transaction: {
         tx_id: 7, status: 'committed', commit_version: version, snapshot_version: 1,
@@ -27,7 +28,7 @@ describe('visibility wire adoption', () => {
         blocking_version: version - 1n, reason: 'timeout' });
       expect(f.requests.map((r) => r.op)).toEqual(['tx_begin', 'tx_commit']);
       const observed = f.client.waitForVisibility('db', 'main', version, { mode: 'bounded', timeout_ms: 0 });
-      expect(await f.nextRequest()).toMatchObject({ op: 'wait_for_visibility', version, query_version: 4 });
+      expect(await f.nextRequest()).toMatchObject({ op: 'wait_for_visibility', version, query_version: CURRENT_QUERY_LANG_VERSION });
       // VisibilityState's `visible` arm is a UNIT variant: the numeric
       // adapter named form is the bare wire string (only `pending` carries
       // the `{variant, ...members}` discriminated object).

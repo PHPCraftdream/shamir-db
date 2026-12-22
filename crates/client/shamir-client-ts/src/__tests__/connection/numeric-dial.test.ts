@@ -25,7 +25,8 @@ import { ShamirClient } from '../../core/client/client.js';
 import { StrictReader, type WireValue } from '../../core/support/wire-dict/primitives/reader.js';
 import { WireWriter } from '../../core/support/wire-dict/primitives/writer.js';
 import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
-import { decodeDbResponse } from '../../core/support/wire-dict/root/response.js';
+import { decodeDbResponse, encodeDbResponse } from '../../core/support/wire-dict/root/response.js';
+import { CURRENT_QUERY_LANG_VERSION } from '../../core/protocol/scram.js';
 import { decodeRequestEnvelope } from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import {
   mockSessionEnvelope,
@@ -544,7 +545,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
    * client.execute), so the harness wraps the built batch the same way
    * and reads `batch.queries[slot]` through the documented `unknown` hop. */
   function formEntry(batch: object, slot: string): Record<string, unknown> {
-    const request = { op: 'execute', query_version: 4, db: 'app', batch };
+    const request = { op: 'execute', query_version: CURRENT_QUERY_LANG_VERSION, db: 'app', batch };
     const rewritten = numericRequestForm(request) as unknown as {
       batch: { queries: Record<string, Record<string, unknown>> };
     };
@@ -564,7 +565,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     const { rid, req } = lastRequest(socket);
     const expected = encodeDbRequest({
       op: 'execute',
-      query_version: 4,
+      query_version: CURRENT_QUERY_LANG_VERSION,
       db: 'app',
       batch: {
         id: 1,
@@ -641,20 +642,19 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     expect(op.where).toEqual({ variant: 'eq', field: ['a'], value: { variant: 'Int', value: 1 } });
   });
 
-  it('a_builder_filter_with_a_named_field_is_refused_with_nothing_sent', async () => {
-    // The numeric Filter `field` member is the Target of design §4: a path
-    // of NONZERO FIELD IDS (or the {0: slot}/{1: nil} maps) — field-name
-    // strings are refused by the production encoder (`c4e/filter.ts`
-    // writeTarget), and no field-id resolver through the delivered
-    // dictionary exists yet (`lower-filter.ts` keeps the named form), so
-    // the dial FAILS CLOSED: nothing is sent, the request rejects with the
-    // adapter's typed error. (A producible positive frame needs the
-    // out-of-write-set resolver; pinned here until then.)
+  it('a_builder_filter_with_an_unresolved_field_sends_no_data_request', async () => {
+    // The Filter `field` member is a path of numeric FieldIds (design §4).
+    // With no delivered dictionary the client learns it first (op 60); when
+    // that is refused, the request FAILS CLOSED: zero data frames.
     const socket = new FakeSocket();
     const client = buildClient(socket);
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').where(filter.eq('a', 1)).build() } });
-    await expect(pending).rejects.toThrow(TypeError); // writeTarget's typed refusal
-    expect(socket.sent).toHaveLength(0); // NOTHING left the client
+    await new Promise((resolve) => setTimeout(resolve, 0)); // the learn step is asynchronous
+    expect(socket.sent).toHaveLength(1);
+    expect((decodedOp(sentRequest(socket), '0') as { variant?: unknown }).variant).toBe('interner_dump');
+    reply(socket, lastRequest(socket).rid, encodeDbResponse({ kind: 'error', code: 'access_denied' } as never));
+    await expect(pending).rejects.toThrow('access_denied');
+    expect(socket.sent).toHaveLength(1); // only the dictionary dump left the client
     await client.close();
   });
 
@@ -746,7 +746,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     // named form is the typed `{rowKind, value}` record — never a bare
     // user-fields map (the named row form has no numeric encoding).
     const socket = new FakeSocket();
-    const client = buildClient(socket);
+    const client = buildClient(socket, deliveredDictionaries([[1n, 'a'], [2n, 'b']]));
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').build() } });
     await Promise.resolve();
     const { rid } = lastRequest(socket);
@@ -760,13 +760,17 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     const row: WireValue = {
       entries: [{ key: 22, value: { entries: [{ key: 0, value: inner.finish() }] } }],
     };
-    reply(socket, rid, numericBatchReply({ '0': rowSlot([row]) }));
-    const response = await pending;
+    const body = numericBatchReply({ '0': rowSlot([row]) });
     // The typed full-row record: the DVal map keys decode as bigint field ids.
-    expect(response.results.r?.records[0]).toEqual({
+    const decoded = decodeDbResponse(body) as unknown as { response: { results: Record<string, { records: unknown[] }> } };
+    expect(decoded.response.results['0']?.records[0]).toEqual({
       rowKind: 'full',
       value: { entries: [{ key: 1n, value: 1 }, { key: 2n, value: 'x' }] },
     });
+    reply(socket, rid, body);
+    // The public result names them through the delivered dictionary.
+    const response = await pending;
+    expect(response.results.r?.records[0]).toEqual({ a: 1, b: 'x' });
     await client.close();
   });
 
