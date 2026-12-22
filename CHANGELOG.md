@@ -16,6 +16,18 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Renames survive a crash
+- `RENAME TABLE` removes the old stores once readers release them. Before, they
+  stayed on disk.
+- A `RENAME DATABASE` or `RENAME REPO` cut short is finished at the next start.
+- A repository row without its database no longer stops the server. The
+  repository is not opened, its database name cannot be reused, and
+  `doctor --db <name> --apply` restores the database record.
+- `DROP TABLE` and `RENAME TABLE` are refused with `replication_destination_bound`
+  while a publication or replication profile names the table. The refusal names
+  the holder only to a caller with `List` on the root.
+- A schema migration and an online backup exclude each other for the whole run.
+
 ### Foreign keys outside `main`
 - Fixed: the foreign key of a table in another repository looked for its parent
   in `main`. An existing parent was refused with `fk_violation`, and a table of
