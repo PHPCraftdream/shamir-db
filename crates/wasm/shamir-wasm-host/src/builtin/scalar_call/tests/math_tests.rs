@@ -1,5 +1,5 @@
 //! The `math` builtins against `ScalarRegistry::call`, over boundary and
-//! seeded values, and the arguments the host refuses on top of the registry.
+//! seeded values, tiny magnitudes included, and the calls they refuse.
 
 use std::sync::Arc;
 
@@ -37,8 +37,9 @@ const INT_BOUNDARIES: [i64; 11] = [
     i64::MAX,
 ];
 
-/// Ties of `round`, the ends of `i64` and of the decimal range.
-const FLOAT_BOUNDARIES: [f64; 25] = [
+/// Ties of `round`, the ends of `i64` and of the decimal range, and values
+/// below what a decimal holds.
+const FLOAT_BOUNDARIES: [f64; 31] = [
     0.0,
     -0.0,
     0.5,
@@ -64,6 +65,12 @@ const FLOAT_BOUNDARIES: [f64; 25] = [
     1e300,
     f64::MAX,
     f64::MIN,
+    1e-30,
+    -1e-30,
+    1e-60,
+    f64::MIN_POSITIVE,
+    5e-324,
+    -5e-324,
 ];
 
 fn int_vectors() -> Vec<i64> {
@@ -211,15 +218,6 @@ async fn rounding_and_square_roots_agree_with_the_registry() {
             &format!("@entry scalar probe(x: f64) -> {result} {{ return math::{plain}(x); }}"),
         );
         for x in float_vectors() {
-            // tiny magnitudes the host refuses: see the refusal test
-            let refused = match plain {
-                "ceil" | "floor" => x != 0.0 && x.abs() < 1e-25,
-                "sqrt" => x > 0.0 && x < 1e-20,
-                _ => false,
-            };
-            if refused {
-                continue;
-            }
             let name = format!("math/{plain}");
             agree(&function, &name, result, &[("x", QueryValue::F64(x))]).await;
         }
@@ -230,9 +228,9 @@ async fn rounding_and_square_roots_agree_with_the_registry() {
 #[test]
 fn square_roots_are_correctly_rounded() {
     let mut vectors = float_vectors();
-    vectors.extend([1e-20, 2.0, 3.0, 1e-19, 6.2e57]);
+    vectors.extend([1.5e-22, 2e-30, 1e-20, 2.0, 3.0, 1e-19]);
     for x in vectors {
-        if !(1e-20..6.2e57).contains(&x) {
+        if x.is_sign_negative() || x >= 6.2e57 {
             continue;
         }
         let args = QueryValue::List(vec![QueryValue::F64(x)])
@@ -309,35 +307,33 @@ fn assert_code(name: &str, args: Vec<QueryValue>, code: &str) {
     assert!(error.contains(&marker), "{label}: {error}");
 }
 
-/// Where the decimal arithmetic of the registry cannot hold the argument, the
-/// host refuses instead of answering with a changed value.
+/// Tiny arguments answer exactly, and what does not fit a type is refused.
 #[test]
-fn inexact_and_unrepresentable_calls_are_refused() {
+fn tiny_values_are_exact_and_unrepresentable_results_are_refused() {
     let float = |value: f64| vec![QueryValue::F64(value)];
-    // the registry itself answers zero for a tiny argument
-    for name in ["math/ceil", "math/floor"] {
-        for tiny in [1e-30, -1e-30, f64::MIN_POSITIVE, -5e-324] {
-            let registry = builtin_scalars().call(name, &float(tiny));
-            assert!(
-                matches!(&registry, Ok(QueryValue::Dec(decimal)) if decimal.is_zero()),
-                "{name}({tiny:e}): {registry:?}"
-            );
-            assert_code(name, float(tiny), "out_of_range");
-        }
+    for (name, x, expected) in [
+        ("math/floor", -1e-30, -1),
+        ("math/floor", 1e-30, 0),
+        ("math/ceil", 1e-30, 1),
+        ("math/ceil", -1e-30, 0),
+        ("math/trunc", -1e-30, 0),
+        ("math/round", 1e-30, 0),
+    ] {
+        assert_eq!(
+            dispatch(name, float(x)),
+            Ok(QueryValue::Int(expected)),
+            "{name}({x:e})"
+        );
     }
-    // `trunc` and `round` of a tiny value are zero, which is exact
-    for name in ["math/trunc", "math/round"] {
-        for tiny in [1e-30, -1e-30] {
-            assert_eq!(dispatch(name, float(tiny)), Ok(QueryValue::Int(0)));
-        }
+    for x in [1e-60_f64, 2e-30] {
+        let x = std::hint::black_box(x);
+        assert_eq!(
+            dispatch("math/sqrt", float(x)),
+            Ok(QueryValue::F64(x.sqrt()))
+        );
     }
-    assert_code("math/sqrt", float(1e-21), "out_of_range");
-    assert_code("math/sqrt", float(1e-60), "out_of_range");
-    assert_eq!(
-        dispatch("math/sqrt", float(1e-20)),
-        Ok(QueryValue::F64(1e-10))
-    );
     assert_code("math/sqrt", float(-1.0), "domain");
+    assert_code("math/sqrt", float(-1e-30), "domain");
     assert_code("math/sqrt", float(1e58), "out_of_range");
 
     let min = vec![QueryValue::Int(i64::MIN)];

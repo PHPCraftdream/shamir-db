@@ -59,8 +59,14 @@ REQUIRED_JOBS = [
     "semver",
     "ts-e2e",
     "node-e2e",
+    "recursion-release",
     "matrix-self-check",
 ]
+
+# Jobs of the weekly and manual runs only: skipped by design on every other
+# event, and never excused on these, not even by the matrix.
+SCHEDULED_ONLY_JOBS = frozenset({"recursion-release"})
+SCHEDULED_EVENTS = frozenset(("schedule", "workflow_dispatch"))
 
 # Only these explicitly named jobs may be skipped for push-tree equality.
 # Keep this aligned with workflow-level `if:` guards; source-integrity,
@@ -305,6 +311,11 @@ def evaluate(
                     notices.append(
                         "matrix-self-check skipped: event %s is not pull_request" % event
                     )
+                continue
+
+            if job in SCHEDULED_ONLY_JOBS:
+                if event in SCHEDULED_EVENTS:
+                    reasons.append("job %s unexpectedly skipped" % job)
                 continue
 
             # The fast tier is explicitly not merge-ready. Only full-tier jobs

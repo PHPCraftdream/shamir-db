@@ -448,14 +448,9 @@ impl Drop for DurationGuard {
     }
 }
 
-/// Guest kind-2 depth failure text (`bindings/raise.rs` rendering).
-const CALL_DEPTH_EXCEEDED: &str = "call depth exceeded";
-
-fn call_depth_error(context: &str) -> FunctionError {
-    FunctionError::Compute(format!(
-        "{context}: compute error: guest invalid argument: {CALL_DEPTH_EXCEEDED}"
-    ))
-}
+/// A native Wasm stack overflow: not the guest's recursion counter, which
+/// raises `call depth exceeded`.
+const STACK_EXHAUSTED: &str = "wasm stack exhausted";
 
 /// Map a surfaced [`wasmtime::Error`] onto the typed [`FunctionError`].
 pub(in crate::wasm) fn map_wasm_error(e: wasmtime::Error, context: &str) -> FunctionError {
@@ -488,7 +483,9 @@ pub(in crate::wasm) fn map_wasm_error(e: wasmtime::Error, context: &str) -> Func
         return match trap {
             wasmtime::Trap::OutOfFuel => FunctionError::FuelExhausted,
             wasmtime::Trap::Interrupt => FunctionError::Interrupted,
-            wasmtime::Trap::StackOverflow => call_depth_error(context),
+            wasmtime::Trap::StackOverflow => {
+                FunctionError::Compute(format!("{context}: compute error: {STACK_EXHAUSTED}"))
+            }
             _ => FunctionError::Compute(format!("{context} trap: {e:#}")),
         };
     }

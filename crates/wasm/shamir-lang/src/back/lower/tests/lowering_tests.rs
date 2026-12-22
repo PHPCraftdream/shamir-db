@@ -431,8 +431,10 @@ fn recursive_frame_limit_accounts_for_emitted_temporaries() {
         ..CompileLimits::default()
     };
     match lower_recursive_with(wide, &tight) {
-        Err(IrError::LimitExceeded { code: "B001", .. }) => {}
-        other => panic!("expected B001 limit rejection, got {:?}", other.map(|_| ())),
+        Err(IrError::Stack { message, .. }) => {
+            assert!(message.contains("recursive function `f`"), "{message}");
+        }
+        other => panic!("expected a stack rejection, got {:?}", other.map(|_| ())),
     }
     // The same body passes under the default 2048-byte frame cap.
     lower_recursive_source(wide, &CompileLimits::default());

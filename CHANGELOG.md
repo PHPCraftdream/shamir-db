@@ -23,6 +23,23 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   only when the result is exact; `pow`, `exp`, `ln` and `log` stay unavailable.
   See [the functions guide](docs/guide-docs/guide/05-functions.md).
 
+### `shamir` call chains are bounded by the stack (breaking)
+- A module whose call chain could exhaust the Wasm stack no longer compiles
+  (`B001`, naming the function). A stack overflow at run time now reports
+  `wasm stack exhausted`, not `call depth exceeded`.
+
+### Tiny floating point values in queries (breaking)
+- `math/floor` and `math/ceil` of a nonzero `float` below the decimal range now
+  answer -1 and 1 instead of 0, `math/sign` answers -1 or 1, and
+  `validate/in_range` orders it correctly.
+- `math/sqrt`, `pow`, `exp`, `ln`, `log`, `abs`, `neg`, `mod` and
+  `cast/to_float` return a `float`, not a truncated or zero `dec`, for a
+  nonzero value below `1e-11` in magnitude.
+- `math/mod` by a nonzero divisor below the decimal range reports
+  `out_of_range`, not `div_by_zero`.
+- Built-in functions cannot back a functional index, so no index needs a
+  rebuild; values already written to records are not rewritten.
+
 ### Lambdas in the `shamir` language (breaking)
 - `map`, `filter`, `fold` and `sort_by` are reserved builtin names: a source
   that declares one no longer compiles (`N002`).

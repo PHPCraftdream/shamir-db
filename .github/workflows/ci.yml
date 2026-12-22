@@ -1674,6 +1674,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/actions/live-node
 
+  # Evidence that admitted `shamir` recursion and call chains fit the Wasm
+  # stack in the release profile (fat LTO, as shipped) on all three OSes.
+  # Weekly and manual runs only, never the pull request matrix. A leg that gets
+  # no runner is cancelled or fails, never skipped, and the merge gate of such a
+  # run fails on it.
+  recursion-release:
+    name: shamir stack, release (${{ matrix.os }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
+      - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b  # v2.89.0
+        with:
+          tool: nextest@0.9.137
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - name: recursion and stack tests
+        shell: bash
+        run: ./scripts/test.sh -p shamir-wasm-host --release --locked -E 'test(/recurs|stack/)' --no-tests=fail
+
   matrix-self-check:
     name: matrix self-check
     runs-on: ubuntu-latest
@@ -1773,7 +1798,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [plan, affected, fast, fmt, clippy, wasm32-guest-check, test-build, test, integration, ts-unit, cooldown, deny, loom-model, source-integrity, rust-guard-selftest, rustdoc, engine-features, test-discovery, node-binding, semver, ts-e2e, node-e2e, matrix-self-check]
+    needs: [plan, affected, fast, fmt, clippy, wasm32-guest-check, test-build, test, integration, ts-unit, cooldown, deny, loom-model, source-integrity, rust-guard-selftest, rustdoc, engine-features, test-discovery, node-binding, semver, ts-e2e, node-e2e, recursion-release, matrix-self-check]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - env:
