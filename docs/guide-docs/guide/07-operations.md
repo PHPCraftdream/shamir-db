@@ -3824,7 +3824,7 @@ shamir-server shell --profile prod --secret-prompt -- data get billing main invo
 
 ### 6. Права (только SCRAM)
 
-`user list`, `group tree [--db DB]`, `group members` и `rights show PATH` — просмотр; точное право просмотра (серверное `Manage` на корне ресурсов) и права изменений (superuser, `Manage` на цели, подпись текущей SCRAM-сессии) перечислены в [справочнике](#справочник-команд-оболочки). Изменения `chmod PATH MODE`, `chown PATH OWNER`, `chgrp PATH GROUP` требуют подтверждения: интерактивно `yes`, в пакетном режиме `--yes`; без подтверждения запрос не отправляется. Синтетический `root` изменять нельзя. Владение таблицей открывает изменение правил её схемы, право на `compiler://` — компиляцию исходников ([этаж 4](./04-access.md)).
+`user list`, `group tree [--db DB]`, `group members` и `rights show PATH` — просмотр; точное право просмотра (серверное `Manage` на корне ресурсов) и права изменений (superuser, `Manage` на цели, подпись текущей SCRAM-сессии) перечислены в [справочнике](#справочник-команд-оболочки). Изменения `chmod PATH MODE`, `chown PATH OWNER`, `chgrp PATH GROUP` требуют подтверждения: интерактивно `yes`, в пакетном режиме `--yes`; без подтверждения запрос не отправляется. Синтетический `root` изменять нельзя. Владение таблицей открывает изменение правил её схемы (группе это не выдаётся: `chgrp` и биты mode дают только доступ к данным), право на `compiler://` — компиляцию исходников ([этаж 4](./04-access.md)).
 
 ```sh
 shamir-server shell --profile prod --secret-prompt -- user list

@@ -12,7 +12,7 @@ use shamir_query_types::write::DVal;
 use shamir_query_types::write::{ByteBuf, ConflictAction, InsertConflict, InsertOp, InsertSelect};
 use shamir_query_types::TableRef;
 
-use crate::dict::{self, FieldResolver};
+use crate::dict::{self, require_detached, FieldResolver};
 use crate::write::builder_error::BuilderError;
 use crate::write::ops::doc::Doc;
 
@@ -132,7 +132,11 @@ impl Insert {
     /// Lowers every textual key through `scope` and encodes each row as one
     /// id-keyed storage MessagePack BIN (wire mode, `K(F)` keys, data order
     /// preserved). The whole input is checked before any op is produced.
+    ///
+    /// A scope that declares a repository is refused: the bare op would lose
+    /// it. Use [`crate::batch::Batch::try_insert`].
     pub fn build(self, scope: &dyn FieldResolver) -> Result<InsertOp, BuilderError> {
+        require_detached(scope)?;
         let mut records_idmsgpack = Vec::with_capacity(self.rows.len() + self.row_dvals.len());
         // Declaration order: textual rows first, then pre-encoded rows —
         // mirrored by `row_dval` pushing into `row_dvals` before the

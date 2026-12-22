@@ -20,6 +20,8 @@ struct ActiveMigration {
     metadata: SchemaMigrationMetadata,
     checksum: [u8; 32],
     body: shamir_query_types::admin::types::schema_migration::SchemaMigrationBody,
+    /// `body` came from a named row: its ids are stand-ins.
+    named: bool,
     generation: u64,
     completed: usize,
     pending: Option<u32>,
@@ -113,6 +115,7 @@ pub(super) fn validate_history(
                     metadata: event.migration.clone(),
                     checksum: event.checksum,
                     body,
+                    named: event.named_fields.is_some(),
                     generation: event.fence_generation,
                     completed: 0,
                     pending: None,
@@ -136,7 +139,11 @@ pub(super) fn validate_history(
                 ) || state.metadata != event.migration
                     || state.checksum != event.checksum
                     || event.fence_generation <= last_generation
-                    || event.body.as_ref() != Some(&state.body)
+                    // Stand-in ids cannot match real ones; the checksum
+                    // above already ties the two bodies.
+                    || (!state.named
+                        && event.named_fields.is_none()
+                        && event.body.as_ref() != Some(&state.body))
                 {
                     return Err(corrupt(
                         row_id,

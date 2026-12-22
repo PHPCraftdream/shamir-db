@@ -21,6 +21,9 @@ pub trait DictionaryTouch {
 /// One repo's delivered dictionary as a builder scope: lowers textual
 /// spellings via the inner [`LocalFieldDictionary`] and projects the exact
 /// `[repo, Inc]` scope table for the batch wire (never a placeholder).
+///
+/// Builder terminals that yield a bare wire value refuse it: register through
+/// a `Batch::try_*` entry, which declares the table.
 pub struct RepoDictionaryScope {
     dict: LocalFieldDictionary,
     repo: String,
@@ -168,6 +171,9 @@ impl FieldResolver for RepoDictionaryScope {
 ///
 /// When `names` is empty, the touch candidate set is just the unknown
 /// spelling reported by the error.
+///
+/// `build` gets the repo scope itself: to lower a wire op in it, wrap the
+/// scope in [`Detached`](crate::dict::Detached) and declare the repo.
 pub fn lower_with_touch_retry<T>(
     scope: &mut RepoDictionaryScope,
     names: &[&str],

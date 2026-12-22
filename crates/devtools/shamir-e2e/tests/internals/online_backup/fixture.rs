@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl::{self, RepoEngine};
-use shamir_client::builder::dict::FieldResolver;
+use shamir_client::builder::dict::{Detached, FieldResolver};
 use shamir_client::{Client, ClientError, ConnectOptions};
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
 
@@ -342,7 +342,7 @@ pub async fn setup(client: &Client) {
         "idx-hash",
         ddl::create_index("rows_hash_idx", TABLE)
             .repo(REPO)
-            .hash(&dict, vec![vec!["writer".into()]])
+            .hash(&Detached(dict.as_ref()), vec![vec!["writer".into()]])
             .map_err(|e| format!("hash index spec invalid: {e}"))
             .expect("hash index spec validates"),
     );

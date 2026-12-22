@@ -45,6 +45,7 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
+use shamir_client::builder::dict::Detached;
 use shamir_client::builder::doc;
 use shamir_client::builder::filter::{is_not_null, is_null, value_gte, value_lt};
 use shamir_client::builder::val::NavStepInput;
@@ -566,7 +567,7 @@ async fn switch_three_branches_executes_exactly_one_over_real_wire() {
                 is_null(&dict, vec!["never_present_field"]).expect("is_null filter"),
                 insert("ledger")
                     .rows([doc! { "owner" => "carol", "kind" => "vip" }])
-                    .build(&dict)
+                    .build(&Detached(dict.as_ref()))
                     .expect("vip insert build"),
             ),
             (
@@ -574,7 +575,7 @@ async fn switch_three_branches_executes_exactly_one_over_real_wire() {
                 is_not_null(&dict, vec!["also_never_present"]).expect("is_not_null filter"),
                 insert("ledger")
                     .rows([doc! { "owner" => "carol", "kind" => "regular" }])
-                    .build(&dict)
+                    .build(&Detached(dict.as_ref()))
                     .expect("regular insert build"),
             ),
         ],
@@ -582,7 +583,7 @@ async fn switch_three_branches_executes_exactly_one_over_real_wire() {
             "newbie_insert",
             insert("ledger")
                 .rows([doc! { "owner" => "carol", "kind" => "newbie" }])
-                .build(&dict)
+                .build(&Detached(dict.as_ref()))
                 .expect("newbie insert build"),
         ),
     );

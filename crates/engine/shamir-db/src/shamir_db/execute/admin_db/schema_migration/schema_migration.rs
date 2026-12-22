@@ -210,18 +210,18 @@ async fn validate_last_applied_checksum(
     let Some(applied) = history.applied.last() else {
         return SchemaMigrationChecksumValidation::NotChecked;
     };
-    let body = history
-        .events
-        .iter()
-        .rev()
-        .find(|event| {
-            event.migration.id == applied.migration.id && event.kind == JournalEventKind::Started
-        })
-        .and_then(|event| event.body.as_ref());
-    let Some(body) = body else {
+    let started = history.events.iter().rev().find(|event| {
+        event.migration.id == applied.migration.id && event.kind == JournalEventKind::Started
+    });
+    let Some((event, body)) =
+        started.and_then(|event| event.body.as_ref().map(|body| (event, body)))
+    else {
         return SchemaMigrationChecksumValidation::MissingBody;
     };
-    let dictionaries = body_dictionaries(shamir, db_name, body).await;
+    let dictionaries = match &event.named_fields {
+        Some(named) => named.clone(),
+        None => body_dictionaries(shamir, db_name, body).await,
+    };
     match canonical_body_checksum_with(body, &dictionaries) {
         Ok(checksum) if checksum == applied.checksum => SchemaMigrationChecksumValidation::Valid,
         Ok(_) => SchemaMigrationChecksumValidation::Mismatch,

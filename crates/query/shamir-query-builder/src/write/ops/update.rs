@@ -6,7 +6,7 @@ use shamir_query_types::TableRef;
 
 use std::rc::Rc;
 
-use crate::dict::{self, FieldResolver, LocalFieldDictionary};
+use crate::dict::{self, require_detached, Detached, FieldResolver, LocalFieldDictionary};
 use crate::write::builder_error::BuilderError;
 use crate::write::ops::doc::Doc;
 
@@ -98,10 +98,6 @@ impl Update {
         self
     }
 
-    /// Consume the builder and produce the wire DTO.
-    ///
-    /// Refuses if `set` was never called, if a textual key could not be
-    /// resolved, or if the record could not be encoded.
     /// Bind the dictionary scope used at `build` time.
     pub fn scoped(mut self, scope: Rc<dyn FieldResolver>) -> Self {
         self.scope = scope;
@@ -115,7 +111,20 @@ impl Update {
         self.scope.scope_tables()
     }
 
+    /// The same builder over a [`Detached`] scope, for a caller that declares
+    /// the repository itself.
+    pub(crate) fn detached(mut self) -> Self {
+        self.scope = Rc::new(Detached(Rc::clone(&self.scope)));
+        self
+    }
+
+    /// Consume the builder and produce the wire DTO.
+    ///
+    /// Refuses if `set` was never called, if a textual key could not be
+    /// resolved, if the record could not be encoded, or if the bound scope
+    /// declares a repository (use [`crate::batch::Batch::try_update`]).
     pub fn build(self) -> Result<UpdateOp, BuilderError> {
+        require_detached(&*self.scope)?;
         let set = match self.set_value {
             Some(doc) => doc.build(&*self.scope)?,
             None => return Err(BuilderError::MissingSetValue),

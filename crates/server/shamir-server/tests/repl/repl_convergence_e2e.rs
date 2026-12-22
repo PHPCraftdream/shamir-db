@@ -48,6 +48,7 @@
 //! 4. **Idempotent re-pull:** after catch-up, re-run the loop → every event
 //!    is `Skipped`, the bookmark and the row count do not change.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use shamir_connect::common::time::UnixNanos;
@@ -66,7 +67,7 @@ use shamir_query_builder::dict::{DictError, FieldResolver, LocalFieldDictionary}
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
-use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
 use shamir_server::db_handler::{DbRequest, DbResponse, NodeMode, ShamirDbHandler};
 use shamir_server::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
 use shamir_server::replication::in_process::InProcessReplSource;
@@ -153,9 +154,25 @@ async fn write_rows(leader: &ShamirDb, n: usize) {
 }
 
 /// Count the rows readable in `app/main/items` on `db` (as `alice`). Used to
-/// prove DATA convergence — not just changefeed convergence. A read batch
-/// (SELECT *) is built through the query builder.
+/// prove DATA convergence — not just changefeed convergence.
 async fn count_rows(db: &ShamirDb) -> usize {
+    read_items(db).await.len()
+}
+
+/// The record ids of `app/main/items` as `db` serves them.
+async fn record_ids(db: &ShamirDb) -> BTreeSet<String> {
+    read_items(db)
+        .await
+        .into_iter()
+        .map(|record| match record {
+            QueryRecord::Full(_, Some(id)) => id.to_string(),
+            other => panic!("row carries no record id: {other:?}"),
+        })
+        .collect()
+}
+
+/// `SELECT *` on `app/main/items`, built through the query builder.
+async fn read_items(db: &ShamirDb) -> Vec<QueryRecord> {
     let owner = Actor::User(principal64_from_username(OWNER));
     let (resolver, scope) = repo_scope(db, &["id", "v"]).await;
     let mut batch = Batch::new();
@@ -171,7 +188,7 @@ async fn count_rows(db: &ShamirDb) -> usize {
         resp.results.contains_key(&OpSlot(h.slot())),
         "count read failed: {resp:?}",
     );
-    resp.results[&OpSlot(h.slot())].records.len()
+    resp.results[&OpSlot(h.slot())].records.clone()
 }
 
 /// The live dictionary resolver and scope fence for `{DB}/{REPO}`, built the
@@ -395,6 +412,11 @@ async fn repl_convergence_s1_follower_catches_up_to_leader() {
         follower_rows, N,
         "follower should have converged to {N} rows, got {follower_rows}",
     );
+    assert_eq!(
+        record_ids(&follower).await,
+        record_ids(&leader).await,
+        "the follower holds the leader's records",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -434,7 +456,7 @@ async fn repl_convergence_s2_incremental_append_catches_up() {
     // Re-run the loop. The source wraps the SAME leader (its journal now
     // carries N+M events). The follower's bookmark is at leader_v1, so the
     // loop pulls from leader_v1+1 onwards.
-    run_loop_until_caught_up(Arc::new(follower.clone()), leader, leader_v2).await;
+    run_loop_until_caught_up(Arc::new(follower.clone()), leader.clone(), leader_v2).await;
 
     let bookmark = follower_bookmark(&follower).await;
     assert!(
@@ -446,6 +468,11 @@ async fn repl_convergence_s2_incremental_append_catches_up() {
         N + M,
         "incremental: follower should have N+M = {} rows",
         N + M,
+    );
+    assert_eq!(
+        record_ids(&follower).await,
+        record_ids(&leader).await,
+        "incremental: the follower holds the leader's records",
     );
 }
 
