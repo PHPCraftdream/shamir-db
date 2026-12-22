@@ -403,9 +403,10 @@ impl FilterNode {
                 // field — expensive for container fields) + `inner_value_to_query_value`
                 // (a second conversion pass) + `set_contains_coercing_qv`.
                 //
-                // Semantics for a NON-scalar field (Map/List/Set/Bin) now match
+                // Semantics for a container field (Map/List/Set) match
                 // `FilterNode::In` exactly: `scalar_at` returns `None`, so the
                 // field is treated as ABSENT (`$in` → false, `$nin` → true).
+                // A big integer is no borrowed scalar either, but a value.
                 // The previous `materialize_at`-based form would have walked
                 // INTO a container and converted it to a `QueryValue::Map/List/`
                 // `Set` for an exact-match probe — but a literal `$in` set never
@@ -413,11 +414,13 @@ impl FilterNode {
                 // outcome (no match) is unchanged; the documented contract is
                 // now the consistent one shared with `In`. See
                 // `inset_against_container_field_*` regression tests.
-                let field_val = match record.scalar_at(field_path) {
-                    Some(v) => v,
-                    None => return *negate,
+                let found = match record.scalar_at(field_path) {
+                    Some(v) => set_contains_coercing(values, v),
+                    None => match exact_leaf(record, field_path, ctx) {
+                        Some(exact) => values.iter().any(|m| numeric_eq_values(m, &exact)),
+                        None => return *negate,
+                    },
                 };
-                let found = set_contains_coercing(values, field_val);
                 if *negate {
                     !found
                 } else {
@@ -432,9 +435,18 @@ impl FilterNode {
                 ref_column_sets,
                 negate,
             } => {
-                let field_val = match record.scalar_at(field_path) {
-                    Some(v) => v,
-                    None => return *negate,
+                let field_val = record.scalar_at(field_path);
+                let exact = match field_val {
+                    Some(_) => None,
+                    None => exact_leaf(record, field_path, ctx),
+                };
+                if field_val.is_none() && exact.is_none() {
+                    return *negate;
+                }
+                let equals = |literal: &QueryValue| match (field_val, &exact) {
+                    (Some(v), _) => scalar_ref_numeric_eq(v, literal),
+                    (None, Some(e)) => numeric_eq_values(e, literal),
+                    (None, None) => false,
                 };
 
                 // O(N²)→O(N): pre-resolve column-query-ref sets ONCE per
@@ -476,7 +488,7 @@ impl FilterNode {
                 let mut found = false;
                 for (i, fv) in values.iter().enumerate() {
                     if let Some(pre) = &pre_resolved[i] {
-                        if scalar_ref_numeric_eq(field_val, pre) {
+                        if equals(pre) {
                             found = true;
                             break;
                         }
@@ -494,7 +506,11 @@ impl FilterNode {
                         // comment previously acknowledged as a known
                         // pre-existing difference.
                         if let Some(set) = &col_sets[i] {
-                            if set_contains_coercing(set, field_val) {
+                            let member = match field_val {
+                                Some(v) => set_contains_coercing(set, v),
+                                None => set.iter().any(equals),
+                            };
+                            if member {
                                 found = true;
                                 break;
                             }
@@ -502,7 +518,7 @@ impl FilterNode {
                         continue;
                     }
                     if let Some(resolved) = resolve_filter_query(fv, record, ctx) {
-                        if scalar_ref_numeric_eq(field_val, &resolved) {
+                        if equals(&resolved) {
                             found = true;
                             break;
                         }
@@ -682,10 +698,14 @@ impl FilterNode {
                 pre_from,
                 pre_to,
             } => {
-                let field_val = match record.scalar_at(field_path) {
-                    Some(v) => v,
-                    None => return false,
+                let field_val = record.scalar_at(field_path);
+                let exact = match field_val {
+                    Some(_) => None,
+                    None => exact_leaf(record, field_path, ctx),
                 };
+                if field_val.is_none() && exact.is_none() {
+                    return false;
+                }
                 let owned_from;
                 let from_val: &QueryValue = if let Some(pre) = pre_from {
                     pre
@@ -706,13 +726,13 @@ impl FilterNode {
                     };
                     &owned_to
                 };
-                matches!(
-                    scalar_ref_cmp_qv(field_val, from_val),
-                    Some(Ordering::Greater | Ordering::Equal)
-                ) && matches!(
-                    scalar_ref_cmp_qv(field_val, to_val),
-                    Some(Ordering::Less | Ordering::Equal)
-                )
+                let order = |bound: &QueryValue| match (field_val, &exact) {
+                    (Some(v), _) => scalar_ref_cmp_qv(v, bound),
+                    (None, Some(e)) => compare_values(e, bound),
+                    (None, None) => None,
+                };
+                matches!(order(from_val), Some(Ordering::Greater | Ordering::Equal))
+                    && matches!(order(to_val), Some(Ordering::Less | Ordering::Equal))
             }
 
             FilterNode::Exists { field_path } => record.exists_at(field_path),
@@ -881,4 +901,18 @@ impl FilterNode {
             }
         }
     }
+}
+
+/// The value of a present big-integer or decimal leaf, which no `ScalarRef`
+/// carries; `None` when the field is absent or of another kind.
+fn exact_leaf(
+    record: &(impl RecordRef + ?Sized),
+    path: &[InternerKey],
+    ctx: &FilterContext,
+) -> Option<QueryValue> {
+    if record.present_kind_at(path) != Some(Kind::NonComparable) {
+        return None;
+    }
+    let leaf = record.materialize_at(path)?;
+    inner_value_to_query_value(&leaf, ctx.interner).ok()
 }

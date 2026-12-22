@@ -20,6 +20,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: an update or an upsert stored a value above `i64::MAX` as text, while
   an insert stored a number. A `one_of` member of that size came back as text
   after a later rule change. Rows already stored as text are not converted.
+- Filters, `$in`, `between`, index lookups, unique and foreign keys, upsert keys
+  and the logical export read such a number. A sorted index built before the
+  upgrade lacks it: drop the index and create it again.
 - The function `to_json` writes such a value as a number, not as a string.
 
 ### A partly applied batch is no longer reported as safe to repeat (breaking)

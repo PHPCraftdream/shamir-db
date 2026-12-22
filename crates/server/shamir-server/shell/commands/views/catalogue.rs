@@ -457,8 +457,8 @@ fn check_durability(
     }
     match policy.get(BUDGET) {
         None => Ok(None),
-        // Big budgets arrive as a decimal string (wire MessagePack of
-        // `Big`, decoded as `Str`); ASCII digits only, checked — zero and
+        // A budget above `i64::MAX` arrives as `Big`; an earlier server sent
+        // it as a decimal string (ASCII digits only, checked). Zero and
         // overflowing text keep the typed error. The single parsed result
         // is emitted as a JSON number by write_budget_numbers.
         Some(QueryValue::Int(n)) if *n > 0 => Ok(Some(*n as u64)),
