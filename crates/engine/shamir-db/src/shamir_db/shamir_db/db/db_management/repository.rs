@@ -250,9 +250,8 @@ impl ShamirDb {
             }
             let dir = self.catalogued_repo_dir(db_name, repo_name).await?;
             // Held to the end: removal is scheduled once the row is gone.
-            let _release = self
-                .release_repo_dirs(db_name, &[(repo_name.to_string(), dir)])
-                .await?;
+            let repos = [(repo_name.to_string(), dir)];
+            let _release = self.release_repo_dirs(db_name, &repos).await?;
             let rows = [(db_name.to_string(), repo_name.to_string())];
             self.reclaimer.note_dropped_rows(&rows).await?;
             // Unregistered first, then the repository row, then its tables' rows.
@@ -264,6 +263,7 @@ impl ShamirDb {
                     .remove_repository(db_name, repo_name)
                     .await?;
                 self.forget_tables(db_name, Some(repo_name)).await?;
+                self.forget_repo_records(&repos).await;
                 self.reclaimer.forget_dropped_rows(&rows).await;
             }
             Ok(removed)

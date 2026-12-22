@@ -9,7 +9,7 @@ use std::time::Duration;
 use dashmap::DashMap;
 use shamir_types::types::common::THasher;
 use shamir_types::types::record_id::RecordId;
-use tokio::sync::{Mutex, OwnedRwLockReadGuard, RwLock};
+use tokio::sync::{Mutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tokio::time::Instant;
 
 use crate::engine::db_instance::db_instance::DbInstance;
@@ -27,6 +27,8 @@ use super::repo_dirs;
 
 const FIRST_RETRY: Duration = Duration::from_millis(10);
 const MAX_RETRY: Duration = Duration::from_secs(5);
+// Long enough for a running removal, not for a backup.
+const BACKUP_WAIT: Duration = Duration::from_secs(5);
 
 /// A removal and the handles it waits for.
 pub(super) type Job = (PendingRemoval, Vec<ReleaseProbe>);
@@ -253,6 +255,13 @@ impl Reclaimer {
         self.stopped.load(Ordering::SeqCst)
     }
 
+    /// Keep backups out while a table is renamed: the catalogue, copied last,
+    /// would name stores the copy lacks. `None`: a backup is running.
+    pub(in crate::shamir_db) async fn exclude_backups(&self) -> Option<OwnedRwLockWriteGuard<()>> {
+        let free = Arc::clone(&self.backups).write_owned();
+        tokio::time::timeout(BACKUP_WAIT, free).await.ok()
+    }
+
     /// Held by a backup while it copies the data directory.
     pub(in crate::shamir_db) async fn hold(&self) -> OwnedRwLockReadGuard<()> {
         Arc::clone(&self.backups).read_owned().await
@@ -356,6 +365,10 @@ impl Reclaimer {
             }
         }
         self.remove_empty_database_dir(dir).await;
+        self.forget_dropped_tables(dir).await
+    }
+
+    pub(super) async fn forget_dropped_tables(&self, dir: &Path) -> DbResult<()> {
         let _ordered = self.pending.lock().await;
         self.system_store.forget_dropped_tables(dir).await
     }

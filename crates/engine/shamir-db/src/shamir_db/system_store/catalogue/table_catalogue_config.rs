@@ -59,7 +59,7 @@ pub async fn load_dropped_repo_paths(store: &SystemStore) -> DbResult<BTreeSet<S
         .collect())
 }
 
-/// `[repository path, name, store id or "", upto, earlier upto]`.
+/// `[repository path, name, store id or "", upto]`.
 fn encode_dropped(path: &str, table: &DroppedTable) -> QueryValue {
     let store_id = table.store_id.map(|id| id.to_string()).unwrap_or_default();
     QueryValue::List(vec![
@@ -67,27 +67,25 @@ fn encode_dropped(path: &str, table: &DroppedTable) -> QueryValue {
         QueryValue::Str(table.name.clone()),
         QueryValue::Str(store_id),
         QueryValue::Int(table.upto as i64),
-        QueryValue::Int(table.earlier_upto as i64),
     ])
 }
 
 fn decode_dropped(value: &QueryValue) -> Option<(String, DroppedTable)> {
-    let [path, name, store_id, upto, earlier] = value.as_array()?.as_slice() else {
+    let [path, name, store_id, upto] = value.as_array()?.as_slice() else {
         return None;
     };
     let store_id = match store_id.as_str()? {
         "" => None,
         id => Some(id.parse::<RecordId>().ok()?),
     };
-    let version = |value: &QueryValue| match value {
-        QueryValue::Int(version) => u64::try_from(*version).ok(),
-        _ => None,
+    let upto = match upto {
+        QueryValue::Int(version) => u64::try_from(*version).ok()?,
+        _ => return None,
     };
     let table = DroppedTable {
         name: name.as_str()?.to_string(),
         store_id,
-        upto: version(upto)?,
-        earlier_upto: version(earlier)?,
+        upto,
     };
     Some((path.as_str()?.to_string(), table))
 }
@@ -110,8 +108,8 @@ impl SystemStore {
         self.save_drop_list(DROPPED_TABLES, items).await
     }
 
-    /// Remember a table dropped from a disk repository: its journal may still
-    /// carry it. The caller serializes these updates.
+    /// Remember a table dropped or renamed away in a disk repository: its
+    /// journal may still carry it. The caller serializes these updates.
     pub(in crate::shamir_db) async fn record_dropped_table(
         &self,
         (db_name, repo_name): (&str, &str),
@@ -131,29 +129,24 @@ impl SystemStore {
             return Ok(());
         };
         let mut tables = self.dropped_tables().await?;
-        let mut table = DroppedTable {
-            name: name.to_string(),
-            store_id,
-            upto,
-            earlier_upto: 0,
-        };
-        if let Some(at) = tables
-            .iter()
-            .position(|(other, old)| other == path && old.name == name)
-        {
-            let (_, old) = tables.swap_remove(at);
-            table.earlier_upto = if old.store_id == store_id {
-                old.earlier_upto
-            } else {
-                old.upto.max(old.earlier_upto)
-            };
-            table.upto = upto.max(old.upto);
+        let known = tables
+            .iter_mut()
+            .find(|(other, old)| other == path && old.name == name && old.store_id == store_id);
+        match known {
+            Some((_, table)) => table.upto = upto.max(table.upto),
+            None => tables.push((
+                path.to_string(),
+                DroppedTable {
+                    name: name.to_string(),
+                    store_id,
+                    upto,
+                },
+            )),
         }
-        tables.push((path.to_string(), table));
         self.save_dropped_tables(&tables).await
     }
 
-    /// The directory is gone, and the journal with it.
+    /// The repository of `dir` was dropped: its records go with it.
     pub(in crate::shamir_db) async fn forget_dropped_tables(&self, dir: &Path) -> DbResult<()> {
         let resolve = |path: &str| match self.base_dir.as_deref() {
             Some(base) if Path::new(path).is_relative() => path

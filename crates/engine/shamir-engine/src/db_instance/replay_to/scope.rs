@@ -19,16 +19,14 @@ pub struct ReplayScope {
     dropped: Vec<DroppedTable>,
 }
 
-/// A table dropped from the repository whose journal entries may remain.
+/// A table dropped, or renamed away, whose journal entries may remain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DroppedTable {
     pub name: String,
-    /// Store id of the last dropped table of this name.
+    /// Its incarnation; `None` for a table without a store id.
     pub store_id: Option<RecordId>,
-    /// Highest version that table may have written.
+    /// Highest version it may have written under `name`.
     pub upto: u64,
-    /// The same bound for the tables of the name dropped before it.
-    pub earlier_upto: u64,
 }
 
 /// A replay route could not be established without opening a store.
@@ -74,29 +72,55 @@ impl ReplayScope {
         self
     }
 
-    /// Remove what dropped tables left in the journal: without a row it has no
-    /// route, and a table created again under the name must not receive it.
-    /// Versions above the recorded bound stay, so any other loss still refuses.
+    /// Remove what dropped and renamed-away tables left in the journal: it has
+    /// no route, and a table created again under the name must not receive it.
+    ///
+    /// An entry that records the incarnation is judged by it, whatever its
+    /// version; one that records none, by the version bound. A record whose
+    /// table the catalogue still holds says nothing: that drop or rename did
+    /// not happen. Anything unrecorded stays, so any other loss still refuses.
     pub(super) fn discard_dropped(&self, entries: &mut [WalEntryV2]) {
-        if self.dropped.is_empty() {
-            return;
-        }
-        let mut bounds = TFxMap::default();
+        let mut bounds: TFxMap<u64, u64> = TFxMap::default();
+        let mut retired: TFxSet<(u64, RecordId)> = TFxSet::default();
         for dropped in &self.dropped {
-            let current = self.configs.iter().find(|c| c.name == dropped.name);
-            let upto = match current {
-                // The catalogue still names that table: its drop did not happen.
-                Some(config) if config.store_id == dropped.store_id => dropped.earlier_upto,
-                _ => dropped.upto,
-            };
-            bounds.insert(table_token_for(&dropped.name), upto);
+            let held = self
+                .configs
+                .iter()
+                .any(|config| config.name == dropped.name && config.store_id == dropped.store_id);
+            if held {
+                continue;
+            }
+            let token = table_token_for(&dropped.name);
+            let bound = bounds.entry(token).or_default();
+            *bound = dropped.upto.max(*bound);
+            if let Some(id) = dropped.store_id {
+                retired.insert((token, id));
+            }
+        }
+        if bounds.is_empty() {
+            return;
         }
         for entry in entries {
             let version = entry.commit_version;
+            let recorded: TFxMap<u64, RecordId> = entry
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    WalOpV2::TableIncarnation {
+                        table_id_interned,
+                        incarnation,
+                    } => Some((*table_id_interned, *incarnation)),
+                    _ => None,
+                })
+                .collect();
             entry.ops.retain(|op| {
-                op_token(op)
-                    .and_then(|token| bounds.get(&token))
-                    .is_none_or(|&upto| version > upto)
+                let Some(token) = op.table_token() else {
+                    return true;
+                };
+                match recorded.get(&token) {
+                    Some(id) => !retired.contains(&(token, *id)),
+                    None => bounds.get(&token).is_none_or(|&upto| version > upto),
+                }
             });
         }
     }
@@ -150,27 +174,6 @@ impl ReplayScope {
     /// Hand off the original configs after scope validation, for offline open.
     pub(super) fn into_configs(self) -> Vec<TableConfig> {
         self.configs
-    }
-}
-
-fn op_token(op: &WalOpV2) -> Option<u64> {
-    match *op {
-        WalOpV2::Put {
-            table_id_interned, ..
-        }
-        | WalOpV2::Delete {
-            table_id_interned, ..
-        }
-        | WalOpV2::CounterDelta {
-            table_id_interned, ..
-        }
-        | WalOpV2::IndexPut {
-            table_id_interned, ..
-        }
-        | WalOpV2::IndexDel {
-            table_id_interned, ..
-        } => Some(table_id_interned),
-        WalOpV2::InternerOverlayMerge { .. } => None,
     }
 }
 

@@ -249,8 +249,8 @@ impl ShamirDb {
             .await
     }
 
-    /// Keep dropped data on disk while the returned guard lives: a backup is
-    /// copying the data directory.
+    /// Keep dropped data on disk, and table renames out, while the returned
+    /// guard lives: a backup is copying the data directory.
     pub async fn hold_dropped_data(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
         self.reclaimer.hold().await
     }
@@ -384,6 +384,11 @@ impl ShamirDb {
             return Err(crate::engine::table::TableManager::binding_in_doubt_error());
         }
         repo.check_rename_pair(from, to)?;
+        let Some(_no_backup) = self.reclaimer.exclude_backups().await else {
+            return Err(DbError::Conflict(format!(
+                "rename of '{from}': an online backup is running, retry when it ends"
+            )));
+        };
         let snapshot = self.table_catalogue_snapshot(db_name, repo_name).await?;
         let old = snapshot.get(from).cloned();
         let destination = snapshot.get(to).cloned();
@@ -510,6 +515,7 @@ impl ShamirDb {
             )));
         }
         Self::check_fk_snapshot(&snapshot, from)?;
+        let source_repo = &repo;
         let result = repo
             .rename_table_stores_with(from, to, |destination| async move {
                 let Some(destination_id) = destination.store_id.as_ref() else {
@@ -517,6 +523,13 @@ impl ShamirDb {
                         "rename destination has no store_id".into(),
                     ));
                 };
+                // The journal still carries `from`: recorded before the
+                // catalogue forgets it, with writes to it already frozen.
+                let note =
+                    self.note_dropped_table((db_name, repo_name), source_repo, from, source_id);
+                if let Err(error) = Box::pin(note).await {
+                    return RenamePersistOutcome::NotCommitted(error);
+                }
                 self.system_store
                     .rename_table_row_outcome(
                         TableRenameKey {

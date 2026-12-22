@@ -184,6 +184,7 @@ impl ShamirDb {
                 self.system_store.remove_repository(name, repo_name).await?;
             }
             self.forget_tables(name, None).await?;
+            self.forget_repo_records(&repos).await;
             self.reclaimer.forget_dropped_rows(&rows).await;
             self.system_store.remove_database(name).await?;
         }

@@ -220,8 +220,21 @@ impl ShamirDb {
         Ok(())
     }
 
-    /// Record a table about to be, or just, dropped: the repository's journal
-    /// may still carry it, and a restore skips its writes up to this version.
+    /// The dropped-table records of repositories that are gone. A record left
+    /// behind matches no repository, so a failure is only logged.
+    pub(in crate::shamir_db) async fn forget_repo_records(
+        &self,
+        repos: &[(String, Option<PathBuf>)],
+    ) {
+        for dir in repos.iter().filter_map(|(_, dir)| dir.as_deref()) {
+            if let Err(error) = self.reclaimer.forget_dropped_tables(dir).await {
+                log::warn!("dropped data: clearing {}: {error}", dir.display());
+            }
+        }
+    }
+
+    /// Record a table about to be, or just, dropped or renamed away: the
+    /// journal may still carry it, and a restore skips its writes.
     pub(in crate::shamir_db) async fn note_dropped_table(
         &self,
         route: (&str, &str),

@@ -90,7 +90,7 @@ impl OnlineBackupPort for AfterLastSeal<'_> {
 }
 
 /// Run one online backup with `during` in its copy window.
-fn back_up<'a>(fixture: &'a Fixture, during: impl FnOnce() + 'a) -> PathBuf {
+pub(super) fn back_up<'a>(fixture: &'a Fixture, during: impl FnOnce() + 'a) -> PathBuf {
     let port = EngineBackupPort::new(
         Arc::clone(&fixture.db),
         fixture.workspace.clone(),
@@ -115,7 +115,10 @@ fn back_up<'a>(fixture: &'a Fixture, during: impl FnOnce() + 'a) -> PathBuf {
     report.dest_dir
 }
 
-fn restore_and_boot(fixture: &Fixture, snapshot: &std::path::Path) -> (RestoreReport, ShamirDb) {
+pub(super) fn restore_and_boot(
+    fixture: &Fixture,
+    snapshot: &std::path::Path,
+) -> (RestoreReport, ShamirDb) {
     let target = fixture.target_data_dir();
     let report = restore_with_probe(snapshot, &target, false, |_| {
         panic!("legacy liveness probe must not run for an online snapshot");
@@ -131,7 +134,13 @@ fn restore_and_boot(fixture: &Fixture, snapshot: &std::path::Path) -> (RestoreRe
     (report, db)
 }
 
-fn rows(fixture: &Fixture, db: &ShamirDb, db_name: &str, repo: &str, table: &str) -> Vec<String> {
+pub(super) fn rows(
+    fixture: &Fixture,
+    db: &ShamirDb,
+    db_name: &str,
+    repo: &str,
+    table: &str,
+) -> Vec<String> {
     fixture
         .runtime
         .block_on(bounded("read rows", read_rows_in(db, db_name, repo, table)))

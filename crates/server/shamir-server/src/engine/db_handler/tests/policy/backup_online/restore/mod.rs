@@ -3,5 +3,6 @@
 
 pub mod dropped_during_backup_tests;
 pub mod fixture;
+pub mod renamed_before_backup_tests;
 pub mod restore_tests;
 pub mod schema_migration_restore_tests;

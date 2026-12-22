@@ -6,6 +6,7 @@ use tokio::time::Instant;
 
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::TableConfig;
+use crate::shamir_db::ShamirDb;
 use crate::DbError;
 
 use super::support::{
@@ -251,4 +252,29 @@ async fn shutdown_stops_removals_and_the_next_start_finishes_them() {
     drop(db);
     let _db = open(temp.path()).await;
     eventually("the next start removes it", || !dir.exists()).await;
+}
+
+async fn dropped_records(db: &ShamirDb) -> usize {
+    let value = db.system_store().load_setting("dropped_tables").await;
+    let value = value.unwrap().expect("the list is saved");
+    value.as_array().expect("a list").len()
+}
+
+/// Records of a repository outside the data directory: its directory is never
+/// removed, so the drop itself clears them.
+#[tokio::test]
+async fn dropping_a_repository_forgets_its_dropped_table_records() {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let db = open(temp.path()).await;
+    db.create_db("app").await.unwrap();
+    let factory = BoxRepoFactory::fjall_raw(outside.path().join("main"));
+    let config = RepoConfig::new("main", factory).add_table(TableConfig::new("items"));
+    db.add_repo("app", config).await.unwrap();
+    db.drop_table("app", "main", "items").await.unwrap();
+    assert_eq!(dropped_records(&db).await, 1);
+
+    db.remove_repo("app", "main").await.unwrap();
+
+    assert_eq!(dropped_records(&db).await, 0);
 }
