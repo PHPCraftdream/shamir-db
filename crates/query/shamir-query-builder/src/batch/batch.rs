@@ -234,7 +234,8 @@ impl Batch {
     /// Takes an already-built [`ReadQuery`]; to register a fluent
     /// [`crate::query::Query`] — whose textual fields lower through a
     /// dictionary scope at build time — use [`Batch::try_query`], which
-    /// surfaces a dictionary refusal as a typed error instead of panicking.
+    /// surfaces a dictionary refusal as a typed error instead of panicking and
+    /// declares the scope; a [`ReadQuery`] carries none.
     pub fn query(&mut self, alias: impl Into<String>, q: impl Into<ReadQuery>) -> Handle {
         self.add_entry(alias, BatchOp::Read(q.into()), true)
     }

@@ -10,6 +10,7 @@ use shamir_query_types::batch::{TransactionInfo, VisibilityWait};
 use shamir_query_types::read::OpSlot;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::Interner;
+use shamir_types::core::own_frame::on_heap;
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::QueryValue;
 
@@ -25,7 +26,8 @@ impl QueryRunner<'_> {
         // Boxed: the per-op future is large and must not be copied by value
         // through the task-local wrapper at every recursion level.
         let result =
-            super::dependency::scope(Box::pin(self.run_with_wait(alias, entry, refs, None))).await;
+            super::dependency::scope(on_heap(|| self.run_with_wait(alias, entry, refs, None)))
+                .await;
         self.observe_op(entry, started.elapsed(), result.as_ref().err());
         result
     }
@@ -169,7 +171,7 @@ pub(in crate::query::batch) async fn execute_plan(
             };
             let _guard = crate::query::batch::op_watchdog::register_op_watchdog(&alias_str);
             let started = std::time::Instant::now();
-            let outcome = runner.run_with_wait(&alias_str, entry, &refs, wait).await;
+            let outcome = on_heap(|| runner.run_with_wait(&alias_str, entry, &refs, wait)).await;
             runner.observe_op(entry, started.elapsed(), outcome.as_ref().err());
             let result = outcome?;
             if started.elapsed() > std::time::Duration::from_secs(1) {

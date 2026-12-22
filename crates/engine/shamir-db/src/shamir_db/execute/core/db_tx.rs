@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use shamir_query_types::batch::{ExecPolicy, ResyncRequiredDetail, VisibilityWait};
+use shamir_types::core::own_frame::on_heap;
 
 use crate::access::{Action, Actor, ResourcePath};
 use crate::query::batch::{
@@ -211,8 +212,7 @@ impl ShamirDb {
         request: &BatchRequest,
         tx: &mut crate::engine::tx::TxContext,
     ) -> Result<BatchResponse, BatchError> {
-        self.tx_execute_as(Actor::System, db_name, request, tx)
-            .await
+        on_heap(|| self.tx_execute_as(Actor::System, db_name, request, tx)).await
     }
 
     /// EXECUTE with an explicit [`Actor`].
@@ -236,7 +236,7 @@ impl ShamirDb {
         request: &BatchRequest,
         tx: &mut crate::engine::tx::TxContext,
     ) -> Result<BatchResponse, BatchError> {
-        self.tx_execute_with_policy(actor, db_name, request, tx, ExecPolicy::EMBEDDED)
+        on_heap(|| self.tx_execute_with_policy(actor, db_name, request, tx, ExecPolicy::EMBEDDED))
             .await
     }
 
@@ -249,8 +249,10 @@ impl ShamirDb {
         tx: &mut crate::engine::tx::TxContext,
         policy: ExecPolicy,
     ) -> Result<BatchResponse, BatchError> {
-        self.tx_execute_with_policy_and_budget(actor, db_name, request, tx, policy, None)
-            .await
+        on_heap(|| {
+            self.tx_execute_with_policy_and_budget(actor, db_name, request, tx, policy, None)
+        })
+        .await
     }
 
     /// Execute with an exact caller-owned cap, without changing request limits.
@@ -264,15 +266,17 @@ impl ShamirDb {
         policy: ExecPolicy,
         deadline_cap: Option<Duration>,
     ) -> Result<BatchResponse, BatchError> {
-        self.tx_execute_with_policy_and_budget_and_repo_observer(
-            actor,
-            db_name,
-            request,
-            tx,
-            policy,
-            deadline_cap,
-            None,
-        )
+        on_heap(|| {
+            self.tx_execute_with_policy_and_budget_and_repo_observer(
+                actor,
+                db_name,
+                request,
+                tx,
+                policy,
+                deadline_cap,
+                None,
+            )
+        })
         .await
     }
 
@@ -293,18 +297,20 @@ impl ShamirDb {
         deadline_cap: Option<Duration>,
         repo_admin_observer: Option<Arc<dyn crate::RepoAdminObserver>>,
     ) -> Result<BatchResponse, BatchError> {
-        self.tx_execute_with_options(
-            actor,
-            db_name,
-            request,
-            tx,
-            TxExecOptions {
-                policy,
-                deadline_cap,
-                repo_admin_observer,
-                admin_codec: crate::AdminReplyCodec::Named,
-            },
-        )
+        on_heap(|| {
+            self.tx_execute_with_options(
+                actor,
+                db_name,
+                request,
+                tx,
+                TxExecOptions {
+                    policy,
+                    deadline_cap,
+                    repo_admin_observer,
+                    admin_codec: crate::AdminReplyCodec::Named,
+                },
+            )
+        })
         .await
     }
 
@@ -326,8 +332,7 @@ impl ShamirDb {
         // Authorization must consume, not renew, the caller's remaining budget.
         let started = Instant::now();
         let pinned = PinnedRepos::bind(self.get_db(db_name).as_ref(), &request.scopes)?;
-        let mut auth = self
-            .authorize_batch(request, actor, db_name)
+        let mut auth = on_heap(|| self.authorize_batch(request, actor, db_name))
             .await?
             .with_policy(options.policy);
         if let Some(cap) = options.deadline_cap {
@@ -379,14 +384,16 @@ impl ShamirDb {
         };
         match options.admin_codec {
             crate::AdminReplyCodec::Named => {
-                execute_in_open_tx(auth, &resolver, Some(&admin), Some(&invoker), tx).await
+                on_heap(|| execute_in_open_tx(auth, &resolver, Some(&admin), Some(&invoker), tx))
+                    .await
             }
             crate::AdminReplyCodec::Numeric => {
                 let wrapped = super::admin_replication::StatusCodecAdminExecutor::new(
                     admin,
                     options.admin_codec,
                 );
-                execute_in_open_tx(auth, &resolver, Some(&wrapped), Some(&invoker), tx).await
+                on_heap(|| execute_in_open_tx(auth, &resolver, Some(&wrapped), Some(&invoker), tx))
+                    .await
             }
         }
     }

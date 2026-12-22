@@ -1,5 +1,6 @@
 //! Admitted batch dispatch, activity tracking, and response budgeting.
 
+use shamir_types::core::own_frame::on_heap;
 use std::sync::Arc;
 
 use shamir_connect::server::conn_services::ConnectionServices;
@@ -159,9 +160,10 @@ impl ShamirDbHandler {
         match super::export_gate::export_dispatch(session, &batch, db_name) {
             Err(refusal) => return *refusal,
             Ok(Some(dispatch)) => {
-                return self
-                    .dispatch_online_export(session, db_name, &batch, dispatch, conn)
-                    .await
+                return on_heap(|| {
+                    self.dispatch_online_export(session, db_name, &batch, dispatch, conn)
+                })
+                .await
             }
             Ok(None) => {}
         }
@@ -318,7 +320,7 @@ impl ShamirDbHandler {
 
         // Admin / auth gate. Ops it lets through for a non-superuser still run
         // their own per-resource authorization further down the stack.
-        if let Some(alias) = Box::pin(refused_admin_op(&self.db, session, &batch)).await {
+        if let Some(alias) = on_heap(|| refused_admin_op(&self.db, session, &batch)).await {
             return crate::db_handler::db_error_response(
                 "permission_denied",
                 format!("query '{}' requires superuser (admin/auth op)", alias),
@@ -371,10 +373,11 @@ impl ShamirDbHandler {
         }
 
         let actor = super::handler::session_actor(session);
-        let engine_batch = match scope_fence::prepare(&self.db, db_name, &actor, &batch).await {
-            Ok(engine_batch) => engine_batch,
-            Err(refusal) => return *refusal,
-        };
+        let engine_batch =
+            match on_heap(|| scope_fence::prepare(&self.db, db_name, &actor, &batch)).await {
+                Ok(engine_batch) => engine_batch,
+                Err(refusal) => return *refusal,
+            };
         let engine_batch = engine_batch.as_ref().unwrap_or(&batch);
 
         let reserve_bytes = batch
@@ -400,11 +403,11 @@ impl ShamirDbHandler {
         let final_response = if let Some(id) = single_cancel {
             // Cancel must reach saturated work even if its session has no slots
             // — true for all three cancel operations, which skip admission.
-            Box::pin(self.cancel_request(session, id)).await
+            on_heap(|| self.cancel_request(session, id)).await
         } else if let Some(handle) = single_cancel_tx {
-            Box::pin(self.cancel_tx(session, handle)).await
+            on_heap(|| self.cancel_tx(session, handle)).await
         } else if let Some(cursor_id) = single_cancel_cursor {
-            Box::pin(self.cancel_cursor_admin(session, cursor_id)).await
+            on_heap(|| self.cancel_cursor_admin(session, cursor_id)).await
         } else {
             let op_kind = match (seen_op, uniform_ops) {
                 (Some(name), true) => name,
@@ -442,9 +445,8 @@ impl ShamirDbHandler {
             if needs_budget && budget_guard.is_none() {
                 error_response(&BatchError::Cancelled)
             } else if let Some(req) = single_activity {
-                let response = self
-                    .list_activity(session, db_name, &req, Some(exec_id))
-                    .await;
+                let response =
+                    on_heap(|| self.list_activity(session, db_name, &req, Some(exec_id))).await;
                 if in_flight.finish() {
                     response
                 } else {
@@ -454,7 +456,7 @@ impl ShamirDbHandler {
                 // Read-only, local: no node-mode gate (the registry is
                 // in-memory per-repository telemetry, `is_write() == false`),
                 // exactly like `ListActivity`.
-                let response = self.list_shape_stats(session, db_name, &req).await;
+                let response = on_heap(|| self.list_shape_stats(session, db_name, &req)).await;
                 if in_flight.finish() {
                     response
                 } else {
@@ -468,9 +470,10 @@ impl ShamirDbHandler {
                 // cancellation arriving after the claim loses to
                 // `finish()`. No node-mode gate for the same reason as the
                 // listing above.
-                let response = self
-                    .reset_shape_stats(session, db_name, &req, in_flight.cancel_handle())
-                    .await;
+                let response = on_heap(|| {
+                    self.reset_shape_stats(session, db_name, &req, in_flight.cancel_handle())
+                })
+                .await;
                 if in_flight.finish() {
                     response
                 } else {
@@ -493,7 +496,7 @@ impl ShamirDbHandler {
                     let Ok(slot) = self.try_owned_mutation_slot() else {
                         return server_busy_response();
                     };
-                    let Some(maintenance) = self.maintenance_admission().await else {
+                    let Some(maintenance) = on_heap(|| self.maintenance_admission()).await else {
                         return server_busy_response();
                     };
                     let db = self.db.clone();
@@ -524,14 +527,15 @@ impl ShamirDbHandler {
                         async move {
                             let (_slot, _maintenance, _in_flight) =
                                 (slot, maintenance, worker_in_flight);
-                            let result = db
-                                .execute_with_admin_options(
+                            let result = on_heap(|| {
+                                db.execute_with_admin_options(
                                     worker_actor,
                                     &worker_db_name,
                                     &worker_batch,
                                     worker_options,
                                 )
-                                .await;
+                            })
+                            .await;
                             if result.is_ok() {
                                 persist_table_lifecycle(
                                     worker_registry.as_deref(),
@@ -586,8 +590,8 @@ impl ShamirDbHandler {
                     drop(disconnect_cancel);
                     exec_result
                 } else {
-                    self.db
-                        .execute_with_admin_options(
+                    on_heap(|| {
+                        self.db.execute_with_admin_options(
                             actor.clone(),
                             db_name,
                             engine_batch,
@@ -598,7 +602,8 @@ impl ShamirDbHandler {
                                 admin_codec: shamir_db::AdminReplyCodec::from_body_codec(codec),
                             },
                         )
-                        .await
+                    })
+                    .await
                 };
                 if !in_flight.finish() {
                     error_response(&BatchError::Cancelled)
@@ -651,19 +656,19 @@ impl ShamirDbHandler {
                                     ctx.session,
                                 )
                             });
-                            // Boxed: keeps the (large) activation future off the
-                            // worker stack of the debug request path.
-                            let activation = Box::pin(activate_subscriptions(
-                                activation_request(
-                                    conn,
-                                    &self.db,
-                                    db_name,
-                                    &batch,
-                                    actor.clone(),
-                                    liveness,
-                                ),
-                                &mut response,
-                            ))
+                            let activation = on_heap(|| {
+                                activate_subscriptions(
+                                    activation_request(
+                                        conn,
+                                        &self.db,
+                                        db_name,
+                                        &batch,
+                                        actor.clone(),
+                                        liveness,
+                                    ),
+                                    &mut response,
+                                )
+                            })
                             .await;
                             if activation.failed() {
                                 typed_canonical_refusal = true;

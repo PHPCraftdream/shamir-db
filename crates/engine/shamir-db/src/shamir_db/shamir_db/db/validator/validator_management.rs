@@ -1,4 +1,5 @@
 use base64::Engine;
+use shamir_types::core::own_frame::on_heap;
 use std::sync::Arc;
 
 use crate::access::{Action, Actor, ResourceMeta, ResourcePath};
@@ -303,12 +304,10 @@ impl ShamirDb {
         actor: Actor,
         admission: ValidatorTargetAdmission,
     ) -> Result<RecordId, ValidatorRegistrationError> {
-        let prepared = self
-            .prepare_validator_registration(name, source, actor, replace)
-            .await?;
+        let prepared =
+            on_heap(|| self.prepare_validator_registration(name, source, actor, replace)).await?;
         let control = self.lock_replication_control().await;
-        self.commit_validator_registration_locked(prepared, &admission, &control)
-            .await
+        on_heap(|| self.commit_validator_registration_locked(prepared, &admission, &control)).await
     }
 
     /// Compile/validate the candidate without any exclusion held.
@@ -420,8 +419,7 @@ impl ShamirDb {
         admission: ValidatorTargetAdmission,
     ) -> Result<RecordId, ValidatorRegistrationError> {
         let control = self.lock_replication_control().await;
-        self.commit_validator_registration_locked(prepared, &admission, &control)
-            .await
+        on_heap(|| self.commit_validator_registration_locked(prepared, &admission, &control)).await
     }
 
     /// Locked commit: authoritative replacement snapshot, target admission

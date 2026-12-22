@@ -4,8 +4,10 @@
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
+use shamir_client::builder::dict::FieldResolver;
 use shamir_client::builder::write::{doc, insert};
 use shamir_client::{Client, ClientError};
+use shamir_query_types::admin::FieldRuleDto;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::hmac::{canonical_batch_op, compute_tag_hex, derive_session_hmac_key};
@@ -40,6 +42,19 @@ async fn run(client: &Client, op: impl Into<BatchOp>) -> Result<(), ClientError>
     let mut batch = Batch::new();
     batch.id(30);
     batch.op("op", op.into());
+    client.execute(DB, batch.build()).await.map(|_| ())
+}
+
+/// Replace the rules of `table`; `scope` is what they were lowered through.
+async fn set_rules(
+    client: &Client,
+    table: &str,
+    rules: impl IntoIterator<Item = FieldRuleDto>,
+    scope: &dyn FieldResolver,
+) -> Result<(), ClientError> {
+    let mut batch = Batch::new();
+    batch.id(31);
+    batch.set_table_schema_scoped("op", ddl::set_table_schema(table).rules(rules), scope);
     client.execute(DB, batch.build()).await.map(|_| ())
 }
 
@@ -87,20 +102,20 @@ async fn setup(client: &Client) {
 
     let mut indexes = Batch::new();
     indexes.id(3);
-    indexes.op(
-        "parents_id",
-        ddl::create_index("parents_id", "parents")
-            .field("id")
-            .build(scope)
-            .expect("index builds"),
-    );
-    indexes.op(
-        "items_code",
-        ddl::create_index("items_code", "items")
-            .field("code")
-            .build(scope)
-            .expect("index builds"),
-    );
+    indexes
+        .try_create_index(
+            "parents_id",
+            ddl::create_index("parents_id", "parents").field("id"),
+            scope,
+        )
+        .expect("index builds");
+    indexes
+        .try_create_index(
+            "items_code",
+            ddl::create_index("items_code", "items").field("code"),
+            scope,
+        )
+        .expect("index builds");
     client
         .execute(DB, indexes.build())
         .await
@@ -113,7 +128,7 @@ async fn setup(client: &Client) {
         ddl::field(["code"]).int().unique(),
     ]
     .map(|rule| rule.build(scope).expect("rule builds"));
-    run(client, ddl::set_table_schema("items").rules(rules).build())
+    set_rules(client, "items", rules, scope)
         .await
         .expect("schema of items");
     let parent = ddl::field(["parent"])
@@ -121,12 +136,9 @@ async fn setup(client: &Client) {
         .foreign_key("parents", "id")
         .build(scope)
         .expect("rule builds");
-    run(
-        client,
-        ddl::set_table_schema("kids").rules([parent]).build(),
-    )
-    .await
-    .expect("schema of kids");
+    set_rules(client, "kids", [parent], scope)
+        .await
+        .expect("schema of kids");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -198,26 +210,14 @@ async fn refusals_name_the_rule_and_the_field() {
         .unique()
         .build(dict.as_ref())
         .expect("rule builds");
-    let (code, error) = refused(
-        run(
-            &client,
-            ddl::set_table_schema("parents").rules([unique]).build(),
-        )
-        .await,
-    );
+    let (code, error) = refused(set_rules(&client, "parents", [unique], dict.as_ref()).await);
     assert_eq!(code, "unique_requires_index", "{error}");
     let unindexed = ddl::field(["parent"])
         .int()
         .foreign_key("items", "age")
         .build(dict.as_ref())
         .expect("rule builds");
-    let (code, error) = refused(
-        run(
-            &client,
-            ddl::set_table_schema("parents").rules([unindexed]).build(),
-        )
-        .await,
-    );
+    let (code, error) = refused(set_rules(&client, "parents", [unindexed], dict.as_ref()).await);
     assert_eq!(code, "fk_requires_index", "{error}");
 
     // A referenced table cannot be dropped.

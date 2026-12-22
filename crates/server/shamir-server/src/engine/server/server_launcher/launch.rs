@@ -1,6 +1,7 @@
 //! [`ServerLauncher`]: builds the server runtime from a
 //! [`Config`](crate::config::Config) + bootstrap policy in `launch()`.
 
+use shamir_types::core::own_frame::on_heap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -93,7 +94,7 @@ impl ServerLauncher {
     /// "spawn the accept loops". Returns when all listeners are bound but
     /// before any connection arrives.
     pub async fn launch(self) -> Result<ServerHandle, BootError> {
-        self.launch_outer(schedule::runner::spawn).await
+        on_heap(|| self.launch_outer(schedule::runner::spawn)).await
     }
 
     #[cfg(test)]
@@ -118,7 +119,7 @@ impl ServerLauncher {
             CancellationToken,
         ) -> JoinHandle<()>,
     ) -> Result<ServerHandle, BootError> {
-        match self.launch_inner(spawn_backup).await {
+        match on_heap(|| self.launch_inner(spawn_backup)).await {
             Ok(handle) => Ok(handle),
             Err(failure) => {
                 if let Some(tail) = failure.tail {

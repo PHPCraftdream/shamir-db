@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering;
 
 use dashmap::mapref::entry::Entry;
 use shamir_query_types::batch::tree_visitor::BatchTreeVisitor;
+use shamir_types::core::own_frame::on_heap;
 
 use crate::query::batch::{BatchError, BatchOp, BatchRequest};
 use crate::shamir_db::shamir_db::ShamirDb;
@@ -355,14 +356,14 @@ impl ShamirDb {
         if !store.schema_migration_journal_durable() {
             return Ok(());
         }
-        let routed = Box::pin(store.schema_migration_journal_routed_identities()).await?;
+        let routed = on_heap(|| store.schema_migration_journal_routed_identities()).await?;
         let loaded: shamir_collections::TFxSet<_> = self
             .database_identities
             .iter()
             .map(|entry| *entry.value())
             .collect();
         for id in routed {
-            if let Some(generation) = Box::pin(store.owned_schema_migration_fence(id)).await? {
+            if let Some(generation) = on_heap(|| store.owned_schema_migration_fence(id)).await? {
                 if loaded.contains(&id) {
                     self.insert_fence_if_vacant(id, FenceState::InDoubt(generation));
                 }

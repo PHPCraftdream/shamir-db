@@ -1,5 +1,6 @@
 //! Connect, ping, the catalogue views and the local profile commands.
 
+use shamir_types::core::own_frame::on_heap;
 use std::io::Write;
 
 use serde_json::{json, Value as Json};
@@ -54,7 +55,7 @@ pub(super) fn ping_outcome(
     ctx: &mut Ctx<'_>,
 ) -> Outcome {
     let outcome = with_session(shell, mode, session, runtime, false, ctx)
-        .and_then(|(_, client)| runtime.block_on(guarded(ping(client))));
+        .and_then(|(_, client)| runtime.block_on(guarded(on_heap(|| ping(client)))));
     (
         "ping",
         Some("Ping"),
@@ -80,7 +81,7 @@ pub(super) fn catalogue(
     let outcome =
         with_session(shell, mode, session, runtime, true, ctx).and_then(|(profile, client)| {
             let database = profile.database.as_deref().ok_or(ShellError::Usage)?;
-            runtime.block_on(guarded(async { which.execute(client, database).await }))
+            runtime.block_on(guarded(on_heap(|| which.execute(client, database))))
         });
     (id, op, outcome)
 }

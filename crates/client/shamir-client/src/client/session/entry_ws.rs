@@ -15,6 +15,7 @@ use tokio::io::AsyncRead;
 
 use shamir_connect::common::types::ProtocolVersion;
 use shamir_connect::common::username::NormalizedUsername;
+use shamir_types::core::own_frame::on_heap;
 
 use crate::client::handshake::{run_scram, ScramRequest};
 use crate::client::session::client::Client;
@@ -55,7 +56,7 @@ impl Client {
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let handshake_timeout = opts.handshake_timeout;
-        let fut = Self::handshake_ws(opts, username, phase.clone());
+        let fut = on_heap(|| Self::handshake_ws(opts, username, phase.clone()));
         bound_handshake(handshake_timeout, &phase, fut).await
     }
 
@@ -64,14 +65,16 @@ impl Client {
         username: NormalizedUsername,
         phase: Arc<AtomicU8>,
     ) -> Result<Self, ClientError> {
-        let dialed = dial_ws_native(
-            opts.addr,
-            &opts.server_name,
-            opts.connect_timeout,
-            Some(phase.as_ref()),
-        )
+        let dialed = on_heap(|| {
+            dial_ws_native(
+                opts.addr,
+                &opts.server_name,
+                opts.connect_timeout,
+                Some(phase.as_ref()),
+            )
+        })
         .await?;
-        Self::scram_and_assemble(dialed, opts, username, phase.as_ref(), None).await
+        on_heap(|| Self::scram_and_assemble(dialed, opts, username, phase.as_ref(), None)).await
     }
 
     /// Open a session over plain TCP (`kind: tcp`, `profile: plain`, binding
@@ -86,7 +89,7 @@ impl Client {
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let handshake_timeout = opts.handshake_timeout;
-        let fut = Self::handshake_plain(opts, username, phase.clone());
+        let fut = on_heap(|| Self::handshake_plain(opts, username, phase.clone()));
         bound_handshake(handshake_timeout, &phase, fut).await
     }
 
@@ -95,8 +98,8 @@ impl Client {
         username: NormalizedUsername,
         phase: Arc<AtomicU8>,
     ) -> Result<Self, ClientError> {
-        let dialed = dial_tcp_plain(opts.addr, opts.connect_timeout).await?;
-        Self::scram_and_assemble(dialed, opts, username, phase.as_ref(), None).await
+        let dialed = on_heap(|| dial_tcp_plain(opts.addr, opts.connect_timeout)).await?;
+        on_heap(|| Self::scram_and_assemble(dialed, opts, username, phase.as_ref(), None)).await
     }
 
     async fn scram_and_assemble<R>(
@@ -110,20 +113,22 @@ impl Client {
         R: AsyncRead + Unpin + Send + 'static,
     {
         let account = username.as_str().to_owned();
-        let outcome = run_scram(
-            &mut dialed.read,
-            &mut dialed.write,
-            ScramRequest {
-                username,
-                binding: dialed.binding,
-                trusted_pin: opts.trusted_pin,
-                protocol_version: ProtocolVersion(2),
-                accept_new_host: opts.accept_new_host,
-                password: &opts.password,
-                origin,
-                phase: Some(phase),
-            },
-        )
+        let outcome = on_heap(|| {
+            run_scram(
+                &mut dialed.read,
+                &mut dialed.write,
+                ScramRequest {
+                    username,
+                    binding: dialed.binding,
+                    trusted_pin: opts.trusted_pin,
+                    protocol_version: ProtocolVersion(2),
+                    accept_new_host: opts.accept_new_host,
+                    password: &opts.password,
+                    origin,
+                    phase: Some(phase),
+                },
+            )
+        })
         .await?;
 
         Ok(Self::assemble(
@@ -152,26 +157,30 @@ impl Client {
         let handshake_timeout = opts.handshake_timeout;
         let canonical_authority = opts.authority_to_sign();
         let fut = async {
-            let dialed = dial_ws_native(
-                opts.addr,
-                &opts.server_name,
-                opts.connect_timeout,
-                Some(phase.as_ref()),
-            )
+            let dialed = on_heap(|| {
+                dial_ws_native(
+                    opts.addr,
+                    &opts.server_name,
+                    opts.connect_timeout,
+                    Some(phase.as_ref()),
+                )
+            })
             .await?;
-            Self::key_and_assemble(
-                dialed,
-                KeyLoginInputs {
-                    username,
-                    kid: opts.kid,
-                    credential: opts.credential,
-                    trusted_pin: opts.trusted_pin,
-                    canonical_authority,
-                    origin: opts.origin,
-                    request_timeout: opts.request_timeout,
-                },
-                Some(phase.as_ref()),
-            )
+            on_heap(|| {
+                Self::key_and_assemble(
+                    dialed,
+                    KeyLoginInputs {
+                        username,
+                        kid: opts.kid,
+                        credential: opts.credential,
+                        trusted_pin: opts.trusted_pin,
+                        canonical_authority,
+                        origin: opts.origin,
+                        request_timeout: opts.request_timeout,
+                    },
+                    Some(phase.as_ref()),
+                )
+            })
             .await
         };
         bound_handshake(handshake_timeout, &phase, fut).await
@@ -194,28 +203,32 @@ impl Client {
         let canonical_authority = opts.authority_to_sign();
         let fut = async {
             let origin = opts.origin.unwrap_or_default();
-            let dialed = dial_ws_browser(
-                opts.addr,
-                &opts.server_name,
-                &origin,
-                &trust,
-                opts.connect_timeout,
-                Some(phase.as_ref()),
-            )
+            let dialed = on_heap(|| {
+                dial_ws_browser(
+                    opts.addr,
+                    &opts.server_name,
+                    &origin,
+                    &trust,
+                    opts.connect_timeout,
+                    Some(phase.as_ref()),
+                )
+            })
             .await?;
-            Self::key_and_assemble(
-                dialed,
-                KeyLoginInputs {
-                    username,
-                    kid: opts.kid,
-                    credential: opts.credential,
-                    trusted_pin: opts.trusted_pin,
-                    canonical_authority,
-                    origin: Some(origin),
-                    request_timeout: opts.request_timeout,
-                },
-                Some(phase.as_ref()),
-            )
+            on_heap(|| {
+                Self::key_and_assemble(
+                    dialed,
+                    KeyLoginInputs {
+                        username,
+                        kid: opts.kid,
+                        credential: opts.credential,
+                        trusted_pin: opts.trusted_pin,
+                        canonical_authority,
+                        origin: Some(origin),
+                        request_timeout: opts.request_timeout,
+                    },
+                    Some(phase.as_ref()),
+                )
+            })
             .await
         };
         bound_handshake(handshake_timeout, &phase, fut).await
@@ -230,21 +243,24 @@ impl Client {
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let handshake_timeout = opts.handshake_timeout;
         let fut = async {
-            let mut dialed = dial_ws_native(
-                opts.addr,
-                &opts.server_name,
-                opts.connect_timeout,
-                Some(phase.as_ref()),
-            )
+            let mut dialed = on_heap(|| {
+                dial_ws_native(
+                    opts.addr,
+                    &opts.server_name,
+                    opts.connect_timeout,
+                    Some(phase.as_ref()),
+                )
+            })
             .await?;
-            let mut meta = self
-                .reconnect_exchange(
+            let mut meta = on_heap(|| {
+                self.reconnect_exchange(
                     &mut dialed.read,
                     &mut dialed.write,
                     dialed.binding,
                     Some(phase.as_ref()),
                 )
-                .await?;
+            })
+            .await?;
             meta.request_timeout = opts.request_timeout.or(self.request_timeout);
             Ok::<Self, ClientError>(Self::assemble(
                 dialed.read,
@@ -273,23 +289,26 @@ impl Client {
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let handshake_timeout = opts.handshake_timeout;
         let fut = async {
-            let mut dialed = dial_ws_browser(
-                opts.addr,
-                &opts.server_name,
-                origin,
-                &trust,
-                opts.connect_timeout,
-                Some(phase.as_ref()),
-            )
+            let mut dialed = on_heap(|| {
+                dial_ws_browser(
+                    opts.addr,
+                    &opts.server_name,
+                    origin,
+                    &trust,
+                    opts.connect_timeout,
+                    Some(phase.as_ref()),
+                )
+            })
             .await?;
-            let mut meta = self
-                .reconnect_exchange(
+            let mut meta = on_heap(|| {
+                self.reconnect_exchange(
                     &mut dialed.read,
                     &mut dialed.write,
                     dialed.binding,
                     Some(phase.as_ref()),
                 )
-                .await?;
+            })
+            .await?;
             meta.request_timeout = opts.request_timeout.or(self.request_timeout);
             Ok::<Self, ClientError>(Self::assemble(
                 dialed.read,
@@ -315,7 +334,7 @@ impl Client {
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let handshake_timeout = opts.inner.handshake_timeout;
-        let fut = Self::handshake_ws_browser(opts, username, phase.clone());
+        let fut = on_heap(|| Self::handshake_ws_browser(opts, username, phase.clone()));
         bound_handshake(handshake_timeout, &phase, fut).await
     }
 
@@ -329,22 +348,26 @@ impl Client {
             origin,
             trust,
         } = opts;
-        let dialed = dial_ws_browser(
-            inner.addr,
-            &inner.server_name,
-            &origin,
-            &trust,
-            inner.connect_timeout,
-            Some(phase.as_ref()),
-        )
+        let dialed = on_heap(|| {
+            dial_ws_browser(
+                inner.addr,
+                &inner.server_name,
+                &origin,
+                &trust,
+                inner.connect_timeout,
+                Some(phase.as_ref()),
+            )
+        })
         .await?;
-        Self::scram_and_assemble(
-            dialed,
-            inner,
-            username,
-            phase.as_ref(),
-            Some(origin.as_str()),
-        )
+        on_heap(|| {
+            Self::scram_and_assemble(
+                dialed,
+                inner,
+                username,
+                phase.as_ref(),
+                Some(origin.as_str()),
+            )
+        })
         .await
     }
 }

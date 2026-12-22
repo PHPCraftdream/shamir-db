@@ -64,6 +64,7 @@
 //! derivation) is delegated to `tokio::task::spawn_blocking` so the worker
 //! remains free during derivation.
 
+use shamir_types::core::own_frame::on_heap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -78,7 +79,6 @@ use shamir_connect::server::Sid;
 use shamir_db::access::Actor;
 use shamir_db::engine::db_instance::logical_export::MaintenanceGate;
 use shamir_db::engine::table::writer_drain_barrier::WriterDrainGuard;
-use shamir_db::query::batch::BatchError;
 use shamir_db::ShamirDb;
 use shamir_query_types::hmac as canon;
 use shamir_query_types::wire::preflight::DecodedRequest;
@@ -106,7 +106,7 @@ use super::super::admin::{
 use super::super::config::{
     CursorLimitsCap, NodeMode, QueryLimitsCap, SlowQueryConfig, TxLimitsCap,
 };
-use super::super::cursor_handlers::error_response;
+use super::super::cursor_handlers::{error_code, error_response};
 use super::super::cursor_support::{authorize_cursor_read, resolve_repo};
 use super::super::handlers::guards::auth_key_challenges::AuthKeyEnrollmentChallenges;
 use super::super::handlers::guards::identity_admin;
@@ -626,14 +626,16 @@ impl ShamirDbHandler {
                 version,
                 visibility_wait,
             } => {
-                self.wait_for_visibility(
-                    session,
-                    query_version,
-                    &db,
-                    &repo,
-                    version,
-                    visibility_wait,
-                )
+                on_heap(|| {
+                    self.wait_for_visibility(
+                        session,
+                        query_version,
+                        &db,
+                        &repo,
+                        version,
+                        visibility_wait,
+                    )
+                })
                 .await
             }
             DbRequest::Execute {
@@ -642,7 +644,7 @@ impl ShamirDbHandler {
                 batch,
             } => {
                 let ctx = super::super::execute::ExecuteCtx::new(session, conn, client_rid, codec);
-                self.execute_with_rid(&ctx, query_version, &db, batch).await
+                on_heap(|| self.execute_with_rid(&ctx, query_version, &db, batch)).await
             }
             // R3-2b — identity mutations are enrolled: admission is taken
             // around the handler call and retained through it, so an
@@ -654,42 +656,48 @@ impl ShamirDbHandler {
                 roles,
                 hmac,
             } => {
-                let _maintenance = self.maintenance_admission().await;
-                create_scram_user(
-                    self.admin.as_ref(),
-                    session,
-                    name,
-                    password,
-                    roles,
-                    hmac,
-                    top_level_canonical,
-                )
+                let _maintenance = on_heap(|| self.maintenance_admission()).await;
+                on_heap(|| {
+                    create_scram_user(
+                        self.admin.as_ref(),
+                        session,
+                        name,
+                        password,
+                        roles,
+                        hmac,
+                        top_level_canonical,
+                    )
+                })
                 .await
             }
             DbRequest::SetSuperuser { user, on, hmac } => {
-                let maintenance = self.maintenance_admission().await;
-                set_superuser(
-                    self.admin.as_ref(),
-                    session,
-                    maintenance,
-                    user,
-                    on,
-                    hmac,
-                    top_level_canonical,
-                )
+                let maintenance = on_heap(|| self.maintenance_admission()).await;
+                on_heap(|| {
+                    set_superuser(
+                        self.admin.as_ref(),
+                        session,
+                        maintenance,
+                        user,
+                        on,
+                        hmac,
+                        top_level_canonical,
+                    )
+                })
                 .await
             }
             DbRequest::SetReplicator { user, on, hmac } => {
-                let maintenance = self.maintenance_admission().await;
-                set_replicator(
-                    self.admin.as_ref(),
-                    session,
-                    maintenance,
-                    user,
-                    on,
-                    hmac,
-                    top_level_canonical,
-                )
+                let maintenance = on_heap(|| self.maintenance_admission()).await;
+                on_heap(|| {
+                    set_replicator(
+                        self.admin.as_ref(),
+                        session,
+                        maintenance,
+                        user,
+                        on,
+                        hmac,
+                        top_level_canonical,
+                    )
+                })
                 .await
             }
             request @ (DbRequest::Logout { .. } | DbRequest::KickSessions { .. }) => {
@@ -702,8 +710,17 @@ impl ShamirDbHandler {
                 repo,
                 isolation,
             } => {
-                self.tx_begin_with_rid(session, query_version, &db, &repo, isolation, client_rid)
-                    .await
+                on_heap(|| {
+                    self.tx_begin_with_rid(
+                        session,
+                        query_version,
+                        &db,
+                        &repo,
+                        isolation,
+                        client_rid,
+                    )
+                })
+                .await
             }
             DbRequest::TxExecute {
                 query_version,
@@ -714,8 +731,10 @@ impl ShamirDbHandler {
                 // S8: codec rides the dispatch ctx (additive admin reply
                 // codec selection, immutable per-request value).
                 let ctx = super::super::execute::ExecuteCtx::new(session, conn, client_rid, codec);
-                self.tx_execute_with_rid(session, query_version, &db, tx_handle, batch, &ctx)
-                    .await
+                on_heap(|| {
+                    self.tx_execute_with_rid(session, query_version, &db, tx_handle, batch, &ctx)
+                })
+                .await
             }
             DbRequest::TxCommit {
                 query_version,
@@ -727,41 +746,46 @@ impl ShamirDbHandler {
                     crate::db_handler::db_error_response("unsupported_query_version", e.to_string())
                 } else {
                     match visibility_wait {
-                        None => self.tx_commit(session, &db, tx_handle).await,
+                        None => on_heap(|| self.tx_commit(session, &db, tx_handle)).await,
                         Some(wait) => {
-                            self.tx_commit_with_options(session, &db, tx_handle, Some(wait))
-                                .await
+                            on_heap(|| {
+                                self.tx_commit_with_options(session, &db, tx_handle, Some(wait))
+                            })
+                            .await
                         }
                     }
                 }
             }
             DbRequest::TxRollback { db, tx_handle } => {
-                self.tx_rollback(session, &db, tx_handle).await
+                on_heap(|| self.tx_rollback(session, &db, tx_handle)).await
             }
             // REPLICATION §5 — privileged pull-API (R0-b).
             // Role + per-repo authorisation enforced inside `handle_repl`.
             DbRequest::Repl(repl_req) => {
-                DbResponse::Repl(self.handle_repl(session, repl_req).await)
+                DbResponse::Repl(on_heap(|| self.handle_repl(session, repl_req)).await)
             }
             // changePassword (spec §12.5) — see `db_handler::admin`.
             DbRequest::ChangePasswordChallenge { client_nonce_cp } => {
-                change_password_challenge(self.admin.as_ref(), session, client_nonce_cp).await
+                on_heap(|| change_password_challenge(self.admin.as_ref(), session, client_nonce_cp))
+                    .await
             }
             // R3-2b — `ChangePasswordVerify` writes the credential row:
             // enrolled.
             DbRequest::ChangePasswordVerify(secrets) => {
-                let maintenance = self.maintenance_admission().await;
-                change_password_verify(
-                    self.admin.as_ref(),
-                    maintenance,
-                    self.audit.as_ref(),
-                    session,
-                    secrets.client_proof_old,
-                    secrets.new_salt,
-                    secrets.new_stored_key,
-                    secrets.new_server_key,
-                    secrets.active_keys,
-                )
+                let maintenance = on_heap(|| self.maintenance_admission()).await;
+                on_heap(|| {
+                    change_password_verify(
+                        self.admin.as_ref(),
+                        maintenance,
+                        self.audit.as_ref(),
+                        session,
+                        secrets.client_proof_old,
+                        secrets.new_salt,
+                        secrets.new_stored_key,
+                        secrets.new_server_key,
+                        secrets.active_keys,
+                    )
+                })
                 .await
             }
             request @ (DbRequest::OpenRestSession { .. } | DbRequest::IssueRestNonces { .. }) => {
@@ -773,7 +797,7 @@ impl ShamirDbHandler {
             | DbRequest::BeginAuthKeyEnrollment { .. }
             | DbRequest::AddAuthKey { .. }
             | DbRequest::RevokeAuthKey { .. }) => {
-                identity_admin::dispatch_key_admin(self, session, request).await
+                on_heap(|| identity_admin::dispatch_key_admin(self, session, request)).await
             }
             // --- FG-5b: server-side result cursors ---
             // See `crate::cursor_registry` and `db_handler::cursor_handlers`
@@ -786,23 +810,24 @@ impl ShamirDbHandler {
                 page_size,
                 scopes,
             } => {
-                self.create_cursor(session, query_version, &db, query, page_size, scopes, codec)
-                    .await
+                on_heap(|| {
+                    self.create_cursor(session, query_version, &db, query, page_size, scopes, codec)
+                })
+                .await
             }
             DbRequest::FetchNext {
                 cursor_id,
                 page_size,
-            } => self.fetch_next(session, cursor_id, page_size, codec).await,
-            DbRequest::CancelCursor { cursor_id } => self.cancel_cursor(session, cursor_id).await,
+            } => on_heap(|| self.fetch_next(session, cursor_id, page_size, codec)).await,
+            DbRequest::CancelCursor { cursor_id } => {
+                on_heap(|| self.cancel_cursor(session, cursor_id)).await
+            }
             DbRequest::GetDdlOpStatus {
                 db,
                 repo,
                 table,
                 op_id,
-            } => {
-                self.get_ddl_op_status(session, &db, &repo, &table, &op_id)
-                    .await
-            }
+            } => on_heap(|| self.get_ddl_op_status(session, &db, &repo, &table, &op_id)).await,
             // Admin-shell PR3, P2 — the typed exact-key point read. See
             // `repo_admin/operator_state.rs` for the gate ordering
             // (authorization before lookup), the quarantine probe, and the
@@ -813,16 +838,13 @@ impl ShamirDbHandler {
                 table,
                 key,
                 scopes,
-            } => {
-                self.get_record(session, &db, &repo, &table, key, scopes, codec)
-                    .await
-            }
+            } => on_heap(|| self.get_record(session, &db, &repo, &table, key, scopes, codec)).await,
             // Admin-shell PR3, P1 — the typed operator status snapshot.
             // See `repo_admin/operator_state.rs`: superuser gate, boot
             // capture (no request-time stamp or data-dir inspection; the
             // one catalogue read may touch disk), exported replication
             // snapshot.
-            DbRequest::Status => self.operator_status(session, codec).await,
+            DbRequest::Status => on_heap(|| self.operator_status(session, codec)).await,
         };
 
         // CR-B2: reuse the bytes `execute` already serialized and stashed. Lane 4: the measured
@@ -834,78 +856,6 @@ impl ShamirDbHandler {
         }
 
         encode_reply(&response, codec).map_err(|e| format!("encode_error: {}", e))
-    }
-}
-
-/// Classification of a [`BatchError`] for the wire `code` tag.
-///
-/// When the error carries a structured `code` (DDL / admin errors set one
-/// since §5 error-codes; the engine's implicit-commit receipt mapping sets
-/// the commit-admission codes `wal_requires_reopen` /
-/// `wal_retention_exceeded`), that code is returned verbatim. Untagged
-/// errors use the safe generic fallback (`"query"` or `"access_denied"`),
-/// never a new dedicated code inferred from prose.
-pub(in crate::engine::db_handler) fn error_code(e: &BatchError) -> &str {
-    match e {
-        BatchError::LimitExceeded { kind, .. } => match kind {
-            shamir_query_types::batch::LimitKind::PageSize
-            | shamir_query_types::batch::LimitKind::Offset => "pagination_too_large",
-            shamir_query_types::batch::LimitKind::Work
-            | shamir_query_types::batch::LimitKind::TotalQueries => "work_budget_exceeded",
-            shamir_query_types::batch::LimitKind::ResultBytes => "result_too_large",
-            shamir_query_types::batch::LimitKind::Depth => "nesting_too_deep",
-            shamir_query_types::batch::LimitKind::Iterations => "too_many_iterations",
-        },
-        BatchError::Cancelled => shamir_query_types::wire::error_code::CANCELLED,
-        BatchError::TooManyIterations { .. } => "too_many_iterations",
-        BatchError::TooManyQueries { .. } | BatchError::TooDeep { .. } => "limits",
-        BatchError::CircularDependency { .. }
-        | BatchError::UnknownAlias { .. }
-        | BatchError::InvalidWhenFilter { .. }
-        | BatchError::InvalidCondCondition { .. } => "validation",
-        BatchError::Timeout { .. } | BatchError::ExecutionTimedOut { .. } => "timeout",
-        BatchError::LockTimeout { .. } => "lock_timeout",
-        BatchError::QueryError { message, code, .. } => {
-            // Prefer structured code when present.
-            if let Some(c) = code {
-                return c.as_str();
-            }
-            // Safe generic fallback for untagged errors; never a dedicated
-            // code inferred from prose.
-            if message.starts_with("access denied:") {
-                "access_denied"
-            } else {
-                "query"
-            }
-        }
-        BatchError::Rejected { fault, .. } => fault.code.label(),
-        BatchError::CrossRepoNotSupported { .. } => "tx_cross_repo_not_supported",
-        BatchError::NestingTooDeep { .. } => "nesting_too_deep",
-        // FG-5b: wire error codes for the cursor protocol.
-        BatchError::CursorNotFound { .. } => "cursor_not_found",
-        BatchError::CursorExpired { .. } => "cursor_expired",
-        BatchError::CursorLimitExceeded { .. } => "cursor_limit_exceeded",
-        // FG-5b: `CreateCursor` rejects AsOf/History queries outright (see
-        // the variant's doc comment for the scope-cut rationale).
-        BatchError::CursorTemporalNotSupported => "cursor_temporal_not_supported",
-        // CR-B5: `CreateCursor` rejects `with_version = true` outright (see
-        // the variant's doc comment — a cursor's AsOf-pinned reads hard-code
-        // `versions: None`, so honoring the flag would silently drop it).
-        BatchError::CursorWithVersionNotSupported => "cursor_with_version_not_supported",
-        // CR-A3: `page_size == 0` (infinite-loop hazard) or `page_size` above
-        // `max_cursor_page_size` (unbounded materialization hazard).
-        BatchError::InvalidPageSize { .. } => "invalid_page_size",
-        // CR-A5: a cursor page's serialized size exceeded
-        // `max_result_size_bytes`; rejected outright, never truncated.
-        BatchError::CursorPageTooLarge { .. } => "cursor_page_too_large",
-        BatchError::AsOfVisibilityTimeout { .. } => "as_of_visibility_timeout",
-        // RV-WAL-3B29232E: implicit single-op commit whose WAL outcome was
-        // unknown after queueing — stable code; the attempted commit_version
-        // rides in the typed error payload, no success claim.
-        BatchError::WalOutcomeUnknown { .. } => "wal_requires_reopen",
-        // S5c-X PR8b: read refused — replication destination in
-        // `resync_required` quarantine; non-retryable until reseed.
-        BatchError::ResyncRequired { .. } => "resync_required",
     }
 }
 

@@ -62,6 +62,7 @@ use shamir_query_types::admin::types::schema_migration::{
     canonical_body_checksum_with, SchemaMigrationApplyRequest, SchemaMigrationOp,
     SchemaMigrationPredecessor,
 };
+use shamir_types::core::own_frame::on_heap;
 
 use std::collections::BTreeSet;
 
@@ -127,9 +128,8 @@ tokio::task_local! {
     pub(in crate::shamir_db) static APPLIED_RETRY_PAUSE: std::sync::Arc<AppliedRetryPause>;
 }
 
-/// The apply entry point. Called from the dispatcher arm (already `Manage`-
-/// authorized) through `Box::pin` so the many DDL-handler awaits live on the
-/// heap, not in the dispatcher's own future (Windows debug-build overflow).
+/// The apply entry point, called from the dispatcher arm (already `Manage`-
+/// authorized).
 pub(in crate::shamir_db::execute) async fn apply_application_schema(
     executor: &ShamirAdminExecutor,
     request: &SchemaMigrationApplyRequest,
@@ -148,15 +148,10 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
     }
 
     // (2a) Fresh apply, resume and applied retry alike, before any store access.
-    Box::pin(authorize_superuser_operations(
-        executor,
-        &request.migration.operations,
-    ))
-    .await?;
+    on_heap(|| authorize_superuser_operations(executor, &request.migration.operations)).await?;
 
     let store = executor.shamir.system_store();
-    let serving = store
-        .schema_migration_identity(&db)
+    let serving = on_heap(|| store.schema_migration_identity(&db))
         .await
         .map_err(map_store_error)?;
 
@@ -181,8 +176,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         ));
     }
 
-    let history = store
-        .read_schema_migration_history(serving)
+    let history = on_heap(|| store.read_schema_migration_history(serving))
         .await
         .map_err(map_store_error)?;
     let submission = &request.migration;
@@ -192,7 +186,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
     // LIVE repository dictionaries (field-id wire §11); `validate` mirrors
     // plan's typed-admission re-check.
     body.validate().map_err(admission_refusal)?;
-    let dictionaries = body_dictionaries(&executor.shamir, &db, &body).await;
+    let dictionaries = on_heap(|| body_dictionaries(&executor.shamir, &db, &body)).await;
     let recomputed = canonical_body_checksum_with(&body, &dictionaries)
         .map_err(|error| plain(error.to_string()))?;
     if recomputed != submission.checksum {
@@ -242,13 +236,15 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                 // identity revalidation, the pinning snapshot, and (Applied
                 // tails only) the atomic release reservation. The durable
                 // release and the tail run outside the lock.
-                let (pinned, gate) = Box::pin(classify_applied_tail(
-                    executor,
-                    &db,
-                    serving,
-                    applied.fence_generation,
-                    tail_kind == JournalEventKind::Applied,
-                ))
+                let (pinned, gate) = on_heap(|| {
+                    classify_applied_tail(
+                        executor,
+                        &db,
+                        serving,
+                        applied.fence_generation,
+                        tail_kind == JournalEventKind::Applied,
+                    )
+                })
                 .await?;
                 if pinned {
                     // The gate leaves `Live(generation)` only after the
@@ -268,13 +264,15 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                     gate.hold(applied.fence_generation);
                     let context =
                         SchemaMigrationContext::new(executor.actor.clone(), FormatEpoch::Unknown);
-                    Box::pin(store.release_schema_migration_fence(
-                        serving,
-                        applied.fence_generation,
-                        applied.migration.clone(),
-                        applied.checksum,
-                        &context,
-                    ))
+                    on_heap(|| {
+                        store.release_schema_migration_fence(
+                            serving,
+                            applied.fence_generation,
+                            applied.migration.clone(),
+                            applied.checksum,
+                            &context,
+                        )
+                    })
                     .await
                     .map_err(|error| super::apply_journal::durability_error(error, true))?;
                     gate.mark_succeeded();
@@ -282,7 +280,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                     // No release route ran: perform the journal partition's
                     // explicit durable tail before acknowledging. A retained
                     // in-doubt marker stays; reopen reconciles it.
-                    Box::pin(store.sync_schema_migration_journal_tail())
+                    on_heap(|| store.sync_schema_migration_journal_tail())
                         .await
                         .map_err(|error| super::apply_journal::durability_error(error, true))?;
                 }
@@ -455,20 +453,22 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                 last_intent.is_some_and(|last| index <= last) || introduced.contains(name)
             });
             if !defer_source {
-                Box::pin(authorize_family_operation(executor, operation)).await?;
+                on_heap(|| authorize_family_operation(executor, operation)).await?;
             } else if matches!(operation, SchemaMigrationOp::RenameFunction(_)) {
-                Box::pin(executor.shamir.authorize_access(
-                    &executor.actor,
-                    &ResourcePath::FunctionNamespace,
-                    Action::Create,
-                ))
+                on_heap(|| {
+                    executor.shamir.authorize_access(
+                        &executor.actor,
+                        &ResourcePath::FunctionNamespace,
+                        Action::Create,
+                    )
+                })
                 .await
                 .map_err(|error| coded("access_denied", error.to_string()))?;
             }
             defer_bind(operation)?;
         }
         preflight_repo_exists(executor, &db, operation, migration_id)?;
-        Box::pin(preflight_authorized(executor, operation)).await?;
+        on_heap(|| preflight_authorized(executor, operation)).await?;
         match operation {
             SchemaMigrationOp::CreateFunction(op) => {
                 introduced.insert(&op.create_function);
@@ -494,8 +494,8 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         .max()
         .unwrap_or(0);
     let pending = body.operations.get(completed..).unwrap_or_default();
-    Box::pin(authorize_schema_rule_operations(executor, pending)).await?;
-    Box::pin(preflight_checks(executor, &body.operations)).await?;
+    on_heap(|| authorize_schema_rule_operations(executor, pending)).await?;
+    on_heap(|| preflight_checks(executor, &body.operations)).await?;
 
     // Even without a function-family operation, another migration could rename
     // a declared endpoint. Hold the gate from lookup through the runner.
@@ -503,12 +503,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         || body.operations.iter().any(is_function_family))
     .then(|| FunctionFamilyGate::acquire(&executor.shamir.function_family_migration_gate))
     .transpose()?;
-    Box::pin(preflight_dependencies(
-        executor,
-        &body.function_dependencies,
-        true,
-    ))
-    .await?;
+    on_heap(|| preflight_dependencies(executor, &body.function_dependencies, true)).await?;
 
     // Status/plan/fresh-apply classification is observational before atomic
     // reservation. Resume and applied-tail retry preserve their special paths.
@@ -571,11 +566,13 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                 .into_iter()
                 .collect();
             Some(
-                Box::pin(executor.shamir.begin_validator_rename_migration(
-                    &sources,
-                    Some(serving),
-                    &_control,
-                ))
+                on_heap(|| {
+                    executor.shamir.begin_validator_rename_migration(
+                        &sources,
+                        Some(serving),
+                        &_control,
+                    )
+                })
                 .await
                 .map_err(|error| error.into_batch_error(|e| plain(e.to_string())))?,
             )
@@ -585,34 +582,39 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         (gate, rename_migration)
     };
     let context = SchemaMigrationContext::new(executor.actor.clone(), FormatEpoch::Unknown);
-    let generation = Box::pin(store.acquire_schema_migration_fence_tracked(
-        (serving, expected_generation),
-        submission.metadata.clone(),
-        body.clone(),
-        recomputed,
-        resume,
-        &context,
-        &mut |generation| gate.observe_acquire_commit(generation),
-    ))
+    let mut observe_commit = |generation: Option<u64>| gate.observe_acquire_commit(generation);
+    let generation = on_heap(|| {
+        store.acquire_schema_migration_fence_tracked(
+            (serving, expected_generation),
+            submission.metadata.clone(),
+            body.clone(),
+            recomputed,
+            resume,
+            &context,
+            &mut observe_commit,
+        )
+    })
     .await
     .map_err(map_fence_error)?;
 
     // Fence owned durably: the runner promotes the reservation before its first await.
-    Box::pin(run_operations(
-        FencedRun {
-            executor,
-            serving,
-            db: &db,
-            submission,
-            body: &body,
-            protocol_version: request.protocol_version,
-            generation,
-            resume,
-            context: &context,
-            rename: rename_migration,
-        },
-        gate,
-    ))
+    on_heap(|| {
+        run_operations(
+            FencedRun {
+                executor,
+                serving,
+                db: &db,
+                submission,
+                body: &body,
+                protocol_version: request.protocol_version,
+                generation,
+                resume,
+                context: &context,
+                rename: rename_migration,
+            },
+            gate,
+        )
+    })
     .await
 }
 

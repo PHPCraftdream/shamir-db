@@ -5,6 +5,7 @@ use std::sync::Arc;
 use shamir_query_types::batch::tree_visitor::BatchTreeVisitor;
 use shamir_query_types::batch::{BatchOp, ExecPolicy};
 use shamir_tx::CancelHandle;
+use shamir_types::core::own_frame::on_heap;
 
 use crate::access::Actor;
 use crate::query::batch::{execute_batch, BatchError, BatchRequest, BatchResponse};
@@ -90,14 +91,16 @@ impl ShamirDb {
         policy: ExecPolicy,
         repo_admin_observer: Option<std::sync::Arc<dyn RepoAdminObserver>>,
     ) -> Result<BatchResponse, BatchError> {
-        Box::pin(self.execute_with_policy_and_repo_observer_and_cancel(
-            actor,
-            db_name,
-            request,
-            policy,
-            repo_admin_observer,
-            None,
-        ))
+        on_heap(|| {
+            self.execute_with_policy_and_repo_observer_and_cancel(
+                actor,
+                db_name,
+                request,
+                policy,
+                repo_admin_observer,
+                None,
+            )
+        })
         .await
     }
 
@@ -121,9 +124,7 @@ impl ShamirDb {
             cancel,
             admin_codec: crate::AdminReplyCodec::Named,
         };
-        // Box::pin keeps this rarely-taken delegation out of the caller's
-        // future (Round-12 Windows stack discipline, unchanged shape).
-        Box::pin(self.execute_with_admin_options(actor, db_name, request, options)).await
+        on_heap(|| self.execute_with_admin_options(actor, db_name, request, options)).await
     }
 
     /// Execute with the ADDITIVE admin reply-codec selection (S8, network
@@ -205,14 +206,14 @@ impl ShamirDb {
         };
         let response = match options.admin_codec {
             crate::AdminReplyCodec::Named => {
-                execute_batch(auth, &resolver, Some(&admin), Some(&invoker)).await?
+                on_heap(|| execute_batch(auth, &resolver, Some(&admin), Some(&invoker))).await?
             }
             crate::AdminReplyCodec::Numeric => {
                 let wrapped = super::admin_replication::StatusCodecAdminExecutor::new(
                     admin,
                     options.admin_codec,
                 );
-                execute_batch(auth, &resolver, Some(&wrapped), Some(&invoker)).await?
+                on_heap(|| execute_batch(auth, &resolver, Some(&wrapped), Some(&invoker))).await?
             }
         };
 

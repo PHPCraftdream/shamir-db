@@ -2,6 +2,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use shamir_types::core::own_frame::on_heap;
 
 use crate::query::batch::{BatchError, BatchOp};
 use crate::query::read::QueryResult;
@@ -224,10 +225,15 @@ impl ShamirAdminExecutor {
             let bytes = STANDARD
                 .decode(wasm_b64)
                 .map_err(|e| err(format!("invalid base64 wasm: {e}")))?;
-            self.shamir
-                .check_function_as(self.actor.clone(), FunctionSource::Wasm(&bytes), optimize)
-                .await
-                .map_err(facade_err)?
+            on_heap(|| {
+                self.shamir.check_function_as(
+                    self.actor.clone(),
+                    FunctionSource::Wasm(&bytes),
+                    optimize,
+                )
+            })
+            .await
+            .map_err(facade_err)?
         } else {
             // `spec.source` is Some: the exactly-one guard above proves it.
             let src = spec.source.as_deref().expect("source present");
@@ -239,10 +245,12 @@ impl ShamirAdminExecutor {
             } else {
                 FunctionSource::Source(src)
             };
-            self.shamir
-                .check_function_as(self.actor.clone(), source, optimize)
-                .await
-                .map_err(facade_err)?
+            on_heap(|| {
+                self.shamir
+                    .check_function_as(self.actor.clone(), source, optimize)
+            })
+            .await
+            .map_err(facade_err)?
         };
 
         Ok(admin_result(mpack!({

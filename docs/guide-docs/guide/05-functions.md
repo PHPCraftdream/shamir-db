@@ -585,21 +585,22 @@ await Batch.create('bind')
 5. Если валидатор установил `stop: true` — последующие валидаторы не
   вызываются.
 
-Пример ответа при ошибке валидации (wire form; MessagePack на проводе):
+Пример того, что возвращает валидатор при отказе:
 
 ```
 {
-  "error": {
-    "code": "validation_failed",
-    "details": {
-      "errors": [
-        { "field": ["age"], "code": "too_young" },
-        { "field": ["name"], "code": "name_required" }
-      ]
-    }
-  }
+  "errors": [
+    { "field": ["age"], "code": "too_young" },
+    { "field": ["name"], "code": "too_short" }
+  ],
+  "stop": false
 }
 ```
+
+Свои строки кодов клиенту не передаются: строка, совпадающая с кодом ошибки
+сервера (`too_short`, `out_of_range`, `bad_format`, …), приходит этим кодом,
+любая другая (здесь `too_young`) — кодом `validation`. Пути полей приходят
+номерами полей.
 
 ### Отвязка
 

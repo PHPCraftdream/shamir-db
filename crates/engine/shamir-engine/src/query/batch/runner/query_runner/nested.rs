@@ -1,6 +1,7 @@
 use shamir_query_types::read::OpSlot;
 
 use shamir_types::access::Actor;
+use shamir_types::core::own_frame::on_heap;
 use shamir_types::types::common::TMap;
 use shamir_types::types::value::QueryValue;
 
@@ -70,19 +71,21 @@ pub(super) fn run_nested_body_in_outer_tx<'a>(
         // of `execute_batch_impl` for the non-tx recursion path.
         scope.check()?;
 
-        execute_plan_tx_impl(
-            plan,
-            &body.queries,
-            resolver,
-            admin,
-            invoker,
-            actor,
-            db_name,
-            tx,
-            depth,
-            params,
-            scope,
-        )
+        on_heap(|| {
+            execute_plan_tx_impl(
+                plan,
+                &body.queries,
+                resolver,
+                admin,
+                invoker,
+                actor,
+                db_name,
+                tx,
+                depth,
+                params,
+                scope,
+            )
+        })
         .await
     })
 }

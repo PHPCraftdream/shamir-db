@@ -27,6 +27,7 @@
 //! fallback, no unbounded wait: `accept_new_host` is always `false`, so
 //! without a pin no session can ever be established.
 
+use shamir_types::core::own_frame::on_heap;
 use std::io::Read;
 use std::time::Duration;
 
@@ -170,7 +171,7 @@ impl Connection {
     /// Learn the pin of the server behind an unpinned target: the login stops
     /// at the verified challenge, so no password is needed or sent.
     pub(in crate::shell) async fn presented_pin(self) -> Result<[u8; 32], ShellError> {
-        match self.connect(Zeroizing::new(Vec::new())).await {
+        match on_heap(|| self.connect(Zeroizing::new(Vec::new()))).await {
             Err(ClientError::UnknownServer { presented_pin }) => Ok(presented_pin),
             Err(error) => Err(request_error(error)),
             // Without a pin and without consent no session is established.
@@ -187,8 +188,10 @@ impl Connection {
         password: Zeroizing<Vec<u8>>,
     ) -> Result<Client, ClientError> {
         match self.transport {
-            Transport::TlsTcp | Transport::NativeWss => self.connect_network(password).await,
-            Transport::Ipc => self.connect_ipc(password).await,
+            Transport::TlsTcp | Transport::NativeWss => {
+                on_heap(|| self.connect_network(password)).await
+            }
+            Transport::Ipc => on_heap(|| self.connect_ipc(password)).await,
         }
     }
 
@@ -234,9 +237,9 @@ impl Connection {
         // the typed primary outcome, this only fires if it cannot.
         tokio::time::timeout_at(auth_deadline, async {
             if native_wss {
-                Client::connect_ws(opts).await
+                on_heap(|| Client::connect_ws(opts)).await
             } else {
-                Client::connect(opts).await
+                on_heap(|| Client::connect(opts)).await
             }
         })
         .await
@@ -258,7 +261,7 @@ impl Connection {
             connect_timeout: Some(DIAL_TIMEOUT),
             request_timeout: Some(REQUEST_TIMEOUT),
         };
-        tokio::time::timeout_at(auth_deadline, Client::connect_local(opts))
+        tokio::time::timeout_at(auth_deadline, on_heap(|| Client::connect_local(opts)))
             .await
             .map_err(|_| ClientError::HandshakeTimeout(CONNECT_TOTAL, "scram".into()))?
     }
@@ -311,8 +314,10 @@ impl KeyConnection {
         credential: CredentialKey,
     ) -> Result<Client, ClientError> {
         match self.inner.transport {
-            Transport::TlsTcp | Transport::NativeWss => self.connect_key_network(credential).await,
-            Transport::Ipc => self.connect_key_ipc(credential).await,
+            Transport::TlsTcp | Transport::NativeWss => {
+                on_heap(|| self.connect_key_network(credential)).await
+            }
+            Transport::Ipc => on_heap(|| self.connect_key_ipc(credential)).await,
         }
     }
 
@@ -351,9 +356,9 @@ impl KeyConnection {
         };
         tokio::time::timeout_at(auth_deadline, async {
             if native_wss {
-                Client::connect_key_ws(opts).await
+                on_heap(|| Client::connect_key_ws(opts)).await
             } else {
-                Client::connect_key(opts).await
+                on_heap(|| Client::connect_key(opts)).await
             }
         })
         .await
@@ -374,7 +379,7 @@ impl KeyConnection {
             connect_timeout: Some(DIAL_TIMEOUT),
             request_timeout: Some(REQUEST_TIMEOUT),
         };
-        tokio::time::timeout_at(auth_deadline, Client::connect_key_local(opts))
+        tokio::time::timeout_at(auth_deadline, on_heap(|| Client::connect_key_local(opts)))
             .await
             .map_err(|_| ClientError::HandshakeTimeout(CONNECT_TOTAL, "key_login".into()))?
     }

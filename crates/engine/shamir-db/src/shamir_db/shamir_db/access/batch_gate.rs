@@ -1,3 +1,4 @@
+use shamir_types::core::own_frame::on_heap;
 use std::hash::BuildHasher;
 
 use dashmap::DashMap;
@@ -105,7 +106,7 @@ impl ShamirDb {
             db: self,
             memo: AclMemo::default(),
         };
-        Box::pin(Authorized::authorize(request, actor, db_name, &gate)).await
+        on_heap(|| Authorized::authorize(request, actor, db_name, &gate)).await
     }
 }
 

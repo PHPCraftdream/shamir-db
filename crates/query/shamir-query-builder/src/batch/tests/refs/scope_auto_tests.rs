@@ -9,6 +9,7 @@ use std::rc::Rc;
 use shamir_query_types::read::{FieldId, ScopeTable};
 
 use crate::batch::Batch;
+use crate::ddl;
 use crate::filter;
 use crate::query::Query;
 use crate::write::{self, doc, RepoDictionaryScope};
@@ -255,4 +256,45 @@ fn nested_sub_batch_and_for_each_lift_scopes_and_clear_inner() {
         fe.batch.scopes.is_empty(),
         "nested loop body must not re-declare scopes"
     );
+}
+
+#[test]
+fn ddl_entries_declare_the_dictionary_they_lower_through() {
+    let dict = scope("main", INC_A, &[("name", 1)]);
+    let scope = dict.as_ref();
+    let rule = || ddl::field(["name"]).string();
+
+    let mut b = Batch::new();
+    b.try_create_index(
+        "i",
+        ddl::create_index("by_name", "items").field("name"),
+        scope,
+    )
+    .unwrap();
+    assert_one_scope(&b, "main", INC_A);
+
+    let mut b = Batch::new();
+    b.try_add_schema_rule("r", ddl::add_schema_rule("items").rule(rule()), scope)
+        .unwrap();
+    assert_one_scope(&b, "main", INC_A);
+
+    let mut b = Batch::new();
+    b.try_remove_schema_rule("d", ddl::remove_schema_rule("items", ["name"]), scope)
+        .unwrap();
+    assert_one_scope(&b, "main", INC_A);
+
+    let mut b = Batch::new();
+    b.set_table_schema_scoped(
+        "s",
+        ddl::set_table_schema("items").rules([rule().build(scope).unwrap()]),
+        scope,
+    );
+    assert_one_scope(&b, "main", INC_A);
+}
+
+#[test]
+#[should_panic(expected = "use Batch::try_query")]
+fn unwrap_build_refuses_to_drop_a_declared_scope() {
+    let dict = scope("main", INC_A, &[("id", 1)]);
+    Query::from("items").with_scope(dict).unwrap_build();
 }

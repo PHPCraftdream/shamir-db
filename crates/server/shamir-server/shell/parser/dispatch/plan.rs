@@ -9,6 +9,7 @@ use super::security::CONFIRM_PROMPT;
 use crate::shell::commands::data::document::read_bounded;
 use crate::shell::commands::manage::{Guard, Plan, Refusal};
 use crate::shell::output::{self, ShellError};
+use shamir_types::core::own_frame::on_heap;
 
 /// Runs one plan. Everything that can be refused locally is refused before
 /// any dial or secret read.
@@ -65,11 +66,9 @@ pub(super) fn plan_outcome(
     };
     let mut tx = state.tx.take();
     let outcome = match state.live.as_ref() {
-        Some((profile, client)) => runtime.block_on(guarded(work.run(
-            client,
-            profile.database.as_deref(),
-            &mut tx,
-        ))),
+        Some((profile, client)) => runtime.block_on(guarded(on_heap(|| {
+            work.run(client, profile.database.as_deref(), &mut tx)
+        }))),
         None => Err(ShellError::Connection),
     };
     state.tx = tx;

@@ -7,6 +7,7 @@ use std::fmt::Debug;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl::{self, res};
+use shamir_client::builder::dict::FieldResolver;
 use shamir_client::builder::{FilterValue, SchemaMigration};
 use shamir_client::schema_migration::{
     ApplicationMigrationSet, MigrationError, SchemaMigrationTarget,
@@ -58,6 +59,18 @@ async fn run(client: &Client, op: BatchOp) -> Result<(), ClientError> {
     let mut batch = Batch::new();
     batch.id(1);
     batch.op("op", op);
+    client.execute(DB, batch.build()).await.map(|_| ())
+}
+
+/// [`run`] for an op whose field ids were lowered through `dict`.
+async fn run_lowered(
+    client: &Client,
+    dict: &dyn FieldResolver,
+    op: BatchOp,
+) -> Result<(), ClientError> {
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.scope_auto(dict).op("op", op);
     client.execute(DB, batch.build()).await.map(|_| ())
 }
 
@@ -154,7 +167,9 @@ async fn schema_rules_follow_ownership_of_their_table() {
             .expect("remove builds")
     };
     let clear = || ddl::set_table_schema("items").build();
-    run(&admin, add()).await.expect("the superuser sets a rule");
+    run_lowered(&admin, dict.as_ref(), add())
+        .await
+        .expect("the superuser sets a rule");
 
     let weaken = || ("weaken", vec![clear()]);
     let set = migration_set(vec![weaken()]);
@@ -169,7 +184,10 @@ async fn schema_rules_follow_ownership_of_their_table() {
     )]);
 
     for op in [add(), remove(), clear()] {
-        assert_refused(run(&manager, op).await, "access_denied");
+        assert_refused(
+            run_lowered(&manager, dict.as_ref(), op).await,
+            "access_denied",
+        );
     }
     refused_at_plan_and_apply(&manager, target, &set, "access_denied").await;
     refused_at_plan_and_apply(&manager, target, &moved, "access_denied").await;
@@ -179,7 +197,7 @@ async fn schema_rules_follow_ownership_of_their_table() {
         .await
         .expect("grant the table");
     for op in [remove(), add(), clear(), add()] {
-        run(&manager, op)
+        run_lowered(&manager, dict.as_ref(), op)
             .await
             .expect("the table's owner changes its rules");
     }
@@ -193,7 +211,10 @@ async fn schema_rules_follow_ownership_of_their_table() {
         .await
         .expect("revoke the table");
     for op in [add(), remove(), clear()] {
-        assert_refused(run(&manager, op).await, "access_denied");
+        assert_refused(
+            run_lowered(&manager, dict.as_ref(), op).await,
+            "access_denied",
+        );
     }
     refused_at_plan_and_apply(&manager, target, &set, "access_denied").await;
 
@@ -357,8 +378,9 @@ async fn a_foreign_key_needs_ownership_of_the_referenced_table() {
             .expect("create the referenced table");
     }
     let dict = repo_field_dict(&admin, DB, "main", &["name", "id"]).await;
-    run(
+    run_lowered(
         &admin,
+        dict.as_ref(),
         ddl::create_index("victim_id", "victim")
             .field("id")
             .build(dict.as_ref())
@@ -408,7 +430,10 @@ async fn a_foreign_key_needs_ownership_of_the_referenced_table() {
     // Indexed, unindexed and absent tables are refused alike.
     for parent in ["victim", "bare", "ghost"] {
         for op in [add(parent), set_rules(parent)] {
-            assert_refused(run(&manager, op).await, "access_denied");
+            assert_refused(
+                run_lowered(&manager, dict.as_ref(), op).await,
+                "access_denied",
+            );
         }
         refused_at_plan_and_apply(&manager, target, &keyed(parent), "access_denied").await;
     }
@@ -417,7 +442,7 @@ async fn a_foreign_key_needs_ownership_of_the_referenced_table() {
         .chown(DB, res::table(DB, "main", "victim"), principal)
         .await
         .expect("grant the referenced table");
-    run(&manager, add("victim"))
+    run_lowered(&manager, dict.as_ref(), add("victim"))
         .await
         .expect("the owner of both tables adds the key");
     // Nothing was journaled: the same ordinal applies.

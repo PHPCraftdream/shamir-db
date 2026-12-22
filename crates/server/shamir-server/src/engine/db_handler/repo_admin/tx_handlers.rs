@@ -2,6 +2,7 @@ use shamir_connect::server::session::Session;
 use shamir_db::query::batch::{BatchError, BatchOp, BatchRequest};
 use shamir_query_types::batch::{BatchTreeVisitor, IsolationLevel, VisibilityWait};
 use shamir_types::access::{Action, ResourcePath};
+use shamir_types::core::own_frame::on_heap;
 use std::sync::Arc;
 
 use crate::tx_registry::{InteractiveTx, TxAbortRelease, TxRegistryError};
@@ -244,14 +245,16 @@ impl ShamirDbHandler {
         batch: BatchRequest,
         ctx: &super::execute::ExecuteCtx<'_>,
     ) -> DbResponse {
-        self.tx_execute_inner(
-            session,
-            query_version,
-            db_name,
-            tx_handle,
-            batch,
-            (ctx.client_rid(), ctx.codec()),
-        )
+        on_heap(|| {
+            self.tx_execute_inner(
+                session,
+                query_version,
+                db_name,
+                tx_handle,
+                batch,
+                (ctx.client_rid(), ctx.codec()),
+            )
+        })
         .await
     }
 
@@ -528,8 +531,8 @@ impl ShamirDbHandler {
                 let mut guard = it.ctx().lock().await;
                 match guard.as_mut() {
                     Some(tx) => {
-                        let r = db
-                            .tx_execute_with_options(
+                        let r = on_heap(|| {
+                            db.tx_execute_with_options(
                                 actor,
                                 it.db(),
                                 &batch,
@@ -541,7 +544,8 @@ impl ShamirDbHandler {
                                     admin_codec,
                                 },
                             )
-                            .await;
+                        })
+                        .await;
                         // Measure staged size INSIDE the same lock as the engine call.
                         r.map(|resp| (resp, guard.as_ref().map_or(0, |tx| tx.staged_bytes())))
                     }
