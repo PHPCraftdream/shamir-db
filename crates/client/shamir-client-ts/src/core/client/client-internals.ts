@@ -308,6 +308,7 @@ export async function changePassword(
       'changePassword requires a full connect() session (not resume)',
     );
   }
+  assertPasswordPolicy(newPassword);
 
   // ── Step 1: challenge ──────────────────────────────────────────────
   const clientNonceCp = platform.randomBytes(32);
@@ -354,34 +355,53 @@ export async function changePassword(
     kdf,
     authMessageCp,
   );
-
-  // New credential material: fresh salt, same KDF params (server ignores
-  // the client's KDF choice for new material per ChangePwApply). We only
-  // need .storedKey and .serverKey — the dummy authMessage is required
-  // by computeClientProof but its proof output is discarded.
-  const newSalt = platform.randomBytes(16);
-  const newCreds = await computeClientProof(
-    platform,
-    newPassword,
-    newSalt,
-    kdf,
-    new Uint8Array(1),
-  );
-
-  // ── Step 3: verify ─────────────────────────────────────────────────
-  const r = await sendDbRequest({
-    op: 'change_password_verify',
-    client_proof_old: oldProof.clientProof,
-    new_salt: newSalt,
-    new_stored_key: newCreds.storedKey,
-    new_server_key: newCreds.serverKey,
-    active_keys: activeKeys,
-  });
-  if (r.kind !== 'change_password_ok') {
-    throw new Error(
-      `unexpected DbResponse kind for change_password_verify: ${r.kind}`,
+  // Every derived key is wiped on every path.
+  let newCreds: Awaited<ReturnType<typeof computeClientProof>> | undefined;
+  try {
+    // New credential material: fresh salt, same KDF params (server ignores
+    // the client's KDF choice for new material per ChangePwApply). We only
+    // need .storedKey and .serverKey — the dummy authMessage is required
+    // by computeClientProof but its proof output is discarded.
+    const newSalt = platform.randomBytes(16);
+    newCreds = await computeClientProof(
+      platform,
+      newPassword,
+      newSalt,
+      kdf,
+      new Uint8Array(1),
     );
+
+    // ── Step 3: verify ───────────────────────────────────────────────
+    const r = await sendDbRequest({
+      op: 'change_password_verify',
+      client_proof_old: oldProof.clientProof,
+      new_salt: newSalt,
+      new_stored_key: newCreds.storedKey,
+      new_server_key: newCreds.serverKey,
+      active_keys: activeKeys,
+    });
+    if (r.kind !== 'change_password_ok') {
+      throw new Error(
+        `unexpected DbResponse kind for change_password_verify: ${r.kind}`,
+      );
+    }
+  } finally {
+    for (const key of [oldProof.clientKey, oldProof.serverKey, newCreds?.clientKey, newCreds?.serverKey]) {
+      key?.fill(0);
+    }
   }
+}
+
+/** The policy the Rust SDK and the Node package apply to a new password. */
+function assertPasswordPolicy(password: string): void {
+  const chars = [...password];
+  const reason =
+    chars.length < 12 ? 'shorter than 12 characters'
+      : chars.length > 1024 ? 'longer than 1024 characters'
+        : password.trim() === '' ? 'only whitespace'
+          : chars.every((c) => c === chars[0]) ? 'a single repeated character'
+            : undefined;
+  if (reason !== undefined) throw new TypeError(`new password refused: ${reason}`);
 }
 
 /**

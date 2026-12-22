@@ -62,8 +62,8 @@ describe.skipIf(!SERVER_AVAILABLE)(
         // Change password — should resolve without error.
         await user.changePassword(oldPw, newPw, 'keep_active');
       } finally {
-        // The server kills other sessions on password change, but the
-        // caller's own session survives — close it cleanly.
+        // The server ended every session, this one included; close() is
+        // a no-op on the client that changePassword already closed.
         try { await user.close(); } catch { /* ok */ }
       }
 

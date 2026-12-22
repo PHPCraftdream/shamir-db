@@ -8,6 +8,7 @@ use shamir_connect::common::activation::{
     activation_transcript_hash, derive_activation_holder_key, ActivationClient,
 };
 use shamir_connect::common::credential::HolderSigner;
+use shamir_connect::common::crypto::sha256;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::transcript::SessionBindingProfile;
@@ -178,9 +179,13 @@ where
     mark_phase(req.phase, PHASE_SCRAM);
     let mut hb = HandshakeBuilder::new(req.username, req.binding.transport, req.binding.mode)
         .tls_exporter(req.binding.exporter);
+    // An unknown server without consent is followed up to its verified v2
+    // challenge only, to learn the pin it presents.
     hb = match req.trusted_pin {
         Some(pin) => hb.pinned_hash(pin),
-        None => hb.accept_new_host(req.accept_new_host),
+        None => {
+            hb.accept_new_host(req.accept_new_host || req.protocol_version == ProtocolVersion(2))
+        }
     };
     let mut hs = hb
         .build()
@@ -310,6 +315,12 @@ where
             .min(u64::MAX as u128) as u64;
         hs.verify_challenge_identity(&challenge_v2, now_ns)
             .map_err(|error| ClientError::handshake_with(error.to_string(), error))?;
+        // Nothing derived from the password has been sent yet.
+        if req.trusted_pin.is_none() && !req.accept_new_host {
+            return Err(ClientError::UnknownServer {
+                presented_pin: sha256(&key),
+            });
+        }
         key
     } else {
         [0; 32]

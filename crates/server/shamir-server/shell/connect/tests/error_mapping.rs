@@ -2,7 +2,7 @@
 //! local SDK error values for the R5-2b misclassification fixes — and the
 //! authority a key login signs.
 
-use shamir_client::ClientError;
+use shamir_client::{ClientError, CloseCause};
 use shamir_connect::Error as ConnectError;
 use shamir_transport_tcp::framing::FrameError;
 use tokio_tungstenite::tungstenite::http::Response;
@@ -287,4 +287,28 @@ fn key_login_authority_is_the_canonical_profile_address() {
     };
     assert_eq!(authority("[::1]:7331"), "[::1]:7331");
     assert_eq!(authority("DB.Example.com:7331"), "db.example.com:7331");
+}
+
+/// The outcomes a password change and an unpinned dial add: each keeps its own
+/// typed refusal.
+#[test]
+fn password_and_identity_outcomes_are_typed() {
+    for (error, expected) in [
+        (
+            ClientError::ConnectionClosed(CloseCause::PasswordChanged),
+            ShellError::PrimaryLoginRequired,
+        ),
+        (
+            ClientError::InvalidPassword("too short"),
+            ShellError::PasswordPolicy,
+        ),
+        (
+            ClientError::UnknownServer {
+                presented_pin: [0; 32],
+            },
+            ShellError::MissingPin,
+        ),
+    ] {
+        assert_eq!(request_error(error), expected);
+    }
 }

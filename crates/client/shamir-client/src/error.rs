@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
@@ -347,6 +348,14 @@ pub(crate) fn reply_decode_refusal(error: ReplyDecodeError) -> ClientError {
     }
 }
 
+/// Lowercase hex of a server pin.
+fn pin_hex(pin: &[u8; 32]) -> String {
+    pin.iter().fold(String::with_capacity(64), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
 /// All errors surfaced by the SDK.
 #[derive(Debug, Error)]
 pub enum ClientError {
@@ -439,6 +448,22 @@ pub enum ClientError {
 
     #[error("primary login required")]
     PrimaryLoginRequired,
+
+    /// No `trusted_pin` and no `accept_new_host`: the login stopped after the
+    /// verified challenge, before anything derived from the password was sent.
+    /// Show `presented_pin` and retry with it as `trusted_pin`.
+    #[error(
+        "unknown server: no trusted_pin and accept_new_host is not set (presented pin {})",
+        pin_hex(.presented_pin)
+    )]
+    UnknownServer {
+        /// `SHA256(server_pub_key)` the server presented.
+        presented_pin: [u8; 32],
+    },
+
+    /// The new password does not meet the password policy; nothing was sent.
+    #[error("new password refused: {0}")]
+    InvalidPassword(&'static str),
 
     #[error("invalid credential key: {0}")]
     InvalidCredential(&'static str),
@@ -535,6 +560,9 @@ pub enum CloseCause {
     ReaderCancelled,
     /// The request sequence claimer overflowed its allocated space.
     SequenceExhausted,
+    /// [`Client::change_password`](crate::Client::change_password) succeeded:
+    /// the server ended every session of the account.
+    PasswordChanged,
 }
 
 impl std::fmt::Display for CloseCause {
@@ -548,6 +576,11 @@ impl std::fmt::Display for CloseCause {
             CloseCause::ClientDropped => write!(f, "client dropped"),
             CloseCause::ReaderCancelled => write!(f, "reader cancelled"),
             CloseCause::SequenceExhausted => write!(f, "sequence exhausted"),
+            CloseCause::PasswordChanged => write!(
+                f,
+                "password changed: the server ended every session of this account; \
+                 log in with the new password"
+            ),
         }
     }
 }

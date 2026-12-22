@@ -366,8 +366,12 @@ throws `TypeError` before anything is sent.
 | `'keep_active'` | They stay usable. |
 | `'revoke_all'` | Every one is revoked and never comes back; enroll new keys afterwards. |
 
-With either value every session of the user ends, this one included: connect
-again with the new password. After a suspected break-in use `'revoke_all'` — a
+With either value every session of the user ends, this one included: the
+client closes itself, later requests reject with `PasswordChangedError`, and
+the next step is `connect` with the new password. A wrong old password is a
+`ShamirDbError` with code `access_denied`. A new password needs 12 to 1024
+characters, not only whitespace and not one repeated character; otherwise
+`TypeError` and nothing is sent. After a suspected break-in use `'revoke_all'` — a
 key added through a stolen session would otherwise outlive the new password.
 For a routine change use `'keep_active'`, then check the key list
 (`listAuthKeys()`) and revoke the ones you do not recognise.
@@ -525,14 +529,15 @@ const client = await connect({
 });
 
 // Reconnect after a dropped socket uses the in-memory session material:
-//   `client.reconnectState()` — handle, holder signer and server pin;
+//   `client.reconnectState()` — handle, holder signer, server pin, identity
+//   and the username (so `changePassword` works on the resumed client);
 //   `client.generation()`     — increments by one per reconnect grant.
 // The secrets are in-memory only: never persisted, never logged, redacted in
 // debug output. If the handle/holder is lost (page reload etc.) the caller must do
 // a primary login (`connect` or `connectWithKey`) — never an automatic
 // fallback. The server identity pin for the next `connect` is
-//   `client.trustedPin()` — SHA256(server_pub_key), passed as `trustedPin`.
-//   (`client.serverPubKeyPin()` is the RAW public key — different bytes.)
+//   `client.serverPubKeyPin()` (same as `client.trustedPin()`) —
+//   SHA256(server_pub_key), passed as `trustedPin`.
 const resumed = await reconnect({
   host: 'db.example.com',
   port: 443,

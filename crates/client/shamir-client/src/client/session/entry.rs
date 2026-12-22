@@ -65,6 +65,8 @@ pub(in crate::client) fn phase_name(phase: u8) -> &'static str {
 
 pub(in crate::client) fn session_meta(
     outcome: ScramOutcome,
+    binding: ChannelBinding,
+    account: String,
     request_timeout: Option<Duration>,
     origin: Option<String>,
 ) -> SessionMeta {
@@ -93,6 +95,8 @@ pub(in crate::client) fn session_meta(
         dictionaries: grant.dictionaries,
         server_identity_version: 0,
         origin,
+        binding,
+        account: Some(account),
     }
 }
 
@@ -200,6 +204,8 @@ impl Client {
             opts.addr = addr;
             match Self::connect_until(opts.clone(), budget, deadline).await {
                 Ok(client) => return Ok(client),
+                // The server answered: show its pin instead of trying the next address.
+                Err(e @ ClientError::UnknownServer { .. }) => return Err(e),
                 Err(e) => last = Some(e),
             }
         }
@@ -242,10 +248,9 @@ impl Client {
         Ok(Self::assemble(
             dialed.read,
             dialed.write,
-            session_meta(outcome, opts.request_timeout, None),
+            session_meta(outcome, dialed.binding, account, opts.request_timeout, None),
             LifecycleHooks::default(),
-        )
-        .with_account(account))
+        ))
     }
 
     /// Run the full IPC→SCRAM handshake (no TLS) over a local Unix domain
@@ -281,10 +286,9 @@ impl Client {
         Ok(Self::assemble(
             dialed.read,
             dialed.write,
-            session_meta(outcome, opts.request_timeout, None),
+            session_meta(outcome, dialed.binding, account, opts.request_timeout, None),
             LifecycleHooks::default(),
-        )
-        .with_account(account))
+        ))
     }
 
     /// Shared tail for every key-login path: run the key login on an
@@ -306,6 +310,7 @@ impl Client {
             origin,
             request_timeout,
         } = inputs;
+        let account = username.as_str().to_owned();
         let KeyLoginOutcome {
             grant,
             holder,
@@ -315,7 +320,7 @@ impl Client {
             &mut dialed.read,
             &mut dialed.write,
             KeyLoginRequest {
-                username: username.as_str().to_owned(),
+                username: account.clone(),
                 kid,
                 credential: &credential,
                 binding: dialed.binding,
@@ -345,10 +350,11 @@ impl Client {
                 dictionaries: grant.dictionaries,
                 server_identity_version,
                 origin,
+                binding: dialed.binding,
+                account: Some(account),
             },
             LifecycleHooks::default(),
-        )
-        .with_account(username.as_str().to_owned()))
+        ))
     }
 
     /// Run the full TCP→TLS→key-login handshake and return a ready client.
@@ -668,6 +674,8 @@ impl Client {
             dictionaries: grant.dictionaries,
             server_identity_version: challenge.server_identity_version,
             origin: self.origin.clone(),
+            binding,
+            account: self.account.clone(),
         })
     }
 

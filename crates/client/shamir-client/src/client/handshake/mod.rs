@@ -1,5 +1,6 @@
 mod auth_ok;
 mod key_login;
+mod password_change;
 mod scram;
 #[cfg(test)]
 mod tests;

@@ -262,10 +262,10 @@ impl Client {
     }
 
     /// The bytes the key being enrolled signs: this session's server identity,
-    /// the target account (`for_user`, else the account of the primary login),
-    /// the key fingerprint and the challenge. A reconnected client does not
-    /// know its account name, so it must pass `for_user`. Refuses a nonce that
-    /// is not 32 bytes: a server cannot get an arbitrary message signed.
+    /// the target account (`for_user`, else the account of the primary login,
+    /// which a reconnect keeps), the key fingerprint and the challenge. Refuses
+    /// a nonce that is not 32 bytes: a server cannot get an arbitrary message
+    /// signed.
     pub fn auth_key_enrollment_transcript(
         &self,
         for_user: Option<&str>,
@@ -279,7 +279,7 @@ impl Client {
                 .to_owned(),
             None => self.account.clone().ok_or_else(|| {
                 ClientError::InvalidUsername(
-                    "a reconnected client must name the account (for_user)".into(),
+                    "this client has no account name: pass for_user".into(),
                 )
             })?,
         };

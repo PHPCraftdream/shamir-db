@@ -12,7 +12,9 @@ use shamir_connect::common::handle::{HandleDigest, SessionHandle};
 use shamir_connect::common::proof_envelope::SequenceClaimer;
 use shamir_connect::common::wire::RotationInProgressPayload;
 
-use crate::client::transport::{reader_task, Lifecycle, LifecycleHooks, ShutdownGuard, WriteSink};
+use crate::client::transport::{
+    reader_task, ChannelBinding, Lifecycle, LifecycleHooks, ShutdownGuard, WriteSink,
+};
 use crate::interner_cache::{DictionaryCache, InternerCacheRegistry};
 
 /// Session metadata shared by every client-construction path; consumed by
@@ -34,6 +36,10 @@ pub(crate) struct SessionMeta {
     pub(crate) dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
     pub(crate) server_identity_version: u64,
     pub(crate) origin: Option<String>,
+    /// Channel binding of the connection that opened this session.
+    pub(crate) binding: ChannelBinding,
+    /// Canonical account name of the primary login; a reconnect keeps it.
+    pub(crate) account: Option<String>,
 }
 
 /// Connected, authenticated client.
@@ -89,9 +95,11 @@ pub struct Client {
     pub(in crate::client) kdf_upgrade_required: bool,
     pub(in crate::client) server_identity_version: u64,
     pub(in crate::client) origin: Option<String>,
-    /// Canonical account name of the primary login; `None` on a reconnected
-    /// client. Signed into key enrollments.
+    /// Canonical account name of the primary login, kept across reconnects.
+    /// Signed into key enrollments and password changes.
     pub(in crate::client) account: Option<String>,
+    /// Channel binding of this connection.
+    pub(in crate::client) binding: ChannelBinding,
     /// Test-only lifecycle hooks (P0 C1). The type is zero-sized in
     /// production; the fields (and this field's readers) are test-only.
     #[cfg(test)]
@@ -154,16 +162,11 @@ impl Client {
             kdf_upgrade_required: meta.kdf_upgrade_required,
             server_identity_version: meta.server_identity_version,
             origin: meta.origin,
-            account: None,
+            account: meta.account,
+            binding: meta.binding,
             #[cfg(test)]
             hooks,
         }
-    }
-
-    /// Record the account a primary login authenticated.
-    pub(in crate::client) fn with_account(mut self, account: String) -> Self {
-        self.account = Some(account);
-        self
     }
 
     /// The cached dictionary snapshot for `repo` in `database` (FK1-D §4):
@@ -275,6 +278,8 @@ impl Client {
                 dictionaries: Vec::new(),
                 server_identity_version,
                 origin,
+                binding: ChannelBinding::tcp_plain(),
+                account: None,
             },
             hooks,
         )

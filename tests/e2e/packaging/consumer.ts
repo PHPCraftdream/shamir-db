@@ -9,6 +9,8 @@
 import {
   ShamirClient,
   ShamirDbError,
+  UnknownServerError,
+  PasswordChangedError,
   isRetryableCode,
 } from 'shamir-client';
 
@@ -91,6 +93,22 @@ export async function checkMatrix(): Promise<void> {
   const nextLocal: ShamirClient = await local.reconnectLocal({ addr: 'shamir.sock' });
 
   console.log(ws, plain, local, byKey, byKeyLocal, next, nextPlain, nextLocal);
+}
+
+// Password change and server identity: type-level only, never called.
+export async function checkPasswordAndIdentity(client: ShamirClient): Promise<void> {
+  try {
+    await client.changePassword('old password', 'new password', 'keep_active');
+    await client.changePassword('old password', 'new password', 'revoke_all');
+  } catch (e) {
+    if (e instanceof UnknownServerError) {
+      const pin: Buffer = e.presentedPin;
+      console.log(pin.length, e.code);
+    }
+    if (e instanceof PasswordChangedError) {
+      console.log(e.code, e.retryable);
+    }
+  }
 }
 
 void check();

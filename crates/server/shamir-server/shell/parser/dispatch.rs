@@ -8,18 +8,18 @@ use serde_json::{json, Value as Json};
 
 use super::grammar::{
     command_id, ActivityCli, BackupCli, Command, DbCommand, DiagCli, ExportCli, FunctionCommand,
-    GroupCommand, ImportCli, IndexCommand, KeyCli, Mode, OnlineExportCli, Outcome, ProfileCommand,
-    RepoCommand, RightsCommand, ScheduleCli, SchemaMigrationCli, ShellArgs, TableCommand,
-    UserCommand,
+    GroupCommand, ImportCli, IndexCommand, KeyCli, Mode, OnlineExportCli, Outcome, PasswordCli,
+    ProfileCommand, RepoCommand, RightsCommand, ScheduleCli, SchemaMigrationCli, ShellArgs,
+    TableCommand, UserCommand,
 };
 use super::session::{
-    check_secret_conflict, establish_profile, guarded, read_credential_source, with_session, Ctx,
-    Session,
+    check_secret_conflict, establish_profile, guarded, password_input, read_credential_source,
+    read_password_change, with_session, Ctx, Session,
 };
 use super::state_args::{DataCommand, ReplicationCommand, VersionCommand};
 use crate::shell::commands::{
     AccessCommand, ActivityCommand, Catalogue, JobsCommand, KeyCommand, MaintenanceCommand,
-    StateCommand,
+    PasswordChange, StateCommand,
 };
 use crate::shell::connect;
 use crate::shell::connect::{Profile, SessionClient};
@@ -294,6 +294,12 @@ pub(super) fn dispatch(
                 },
             )
         }
+        Command::Password {
+            action: PasswordCli::Change { active_keys, yes },
+        } => {
+            let action = PasswordChange { active_keys, yes };
+            return password_outcome(shell, mode, session, runtime, ctx, action);
+        }
         Command::Activity { action } => {
             return activity_outcome(
                 shell,
@@ -465,6 +471,36 @@ fn keys_outcome(
             runtime.block_on(guarded(action.execute(client, credential.as_ref())))
         });
     (id, Some(action.op()), outcome)
+}
+
+/// `password change`. The key choice, the password input and the confirmation
+/// are settled before any dial or secret read; the two passwords are read
+/// after the login, so on stdin they follow the login secret.
+fn password_outcome(
+    shell: &ShellArgs,
+    mode: Mode,
+    session: &mut Option<Session>,
+    runtime: &tokio::runtime::Runtime,
+    ctx: &mut Ctx<'_>,
+    action: PasswordChange,
+) -> Outcome {
+    let id = PasswordChange::ID;
+    let input = match action
+        .choice()
+        .and_then(|_| password_input(shell, mode))
+        .and_then(|input| {
+            ctx.confirm(mode, action.yes, CONFIRM_PROMPT)
+                .map(|()| input)
+        }) {
+        Ok(input) => input,
+        Err(err) => return (id, None, Err(err)),
+    };
+    let outcome =
+        with_session(shell, mode, session, runtime, false, ctx).and_then(|(_, client)| {
+            let (old_password, new_password) = read_password_change(input, ctx)?;
+            runtime.block_on(guarded(action.execute(client, old_password, new_password)))
+        });
+    (id, Some(PasswordChange::OP), outcome)
 }
 
 /// State and narrow-data commands (design §§4.2, §4.4), delegated to the

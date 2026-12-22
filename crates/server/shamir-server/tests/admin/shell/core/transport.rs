@@ -407,9 +407,16 @@ fn shell_transport_typed_refusals() {
         )
     };
 
-    // Missing pin (empty pin string omits the field): refusal before any dial.
+    // Missing pin (empty pin string omits the field): refused before any secret
+    // is read; the shell dials only to show the pin the server presents.
     write_profile_with_pin(&fixture, "");
     expect_refusal(&fixture, &["ping"], "ping", "missing_pin", 6);
+    let shown = run_shell(&fixture, &["ping"]);
+    assert!(
+        String::from_utf8_lossy(&shown.stderr)
+            .contains(&format!("server presented pin: {}", fixture.pin_hex())),
+        "the presented pin is shown"
+    );
 
     // Wrong pin (well-formed 64 hex, not the server identity): exit 6.
     write_profile_with_pin(&fixture, &"ab".repeat(32));

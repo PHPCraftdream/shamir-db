@@ -180,6 +180,11 @@ pub(super) enum Command {
         #[command(subcommand)]
         action: KeyCli,
     },
+    /// The password of the logged-in account.
+    Password {
+        #[command(subcommand)]
+        action: PasswordCli,
+    },
     /// Operator activity view and cooperative cancellation (activity §4.5).
     Activity {
         #[command(subcommand)]
@@ -408,6 +413,20 @@ pub(super) enum KeyCli {
     },
 }
 
+/// `password` grammar.
+#[derive(clap::Subcommand)]
+pub(super) enum PasswordCli {
+    /// Change the password; both passwords come from the prompt or stdin.
+    Change {
+        /// `keep_active` or `revoke_all`. Mandatory, but checked after
+        /// parsing so that the refusal can explain both values.
+        #[arg(long, value_name = "CHOICE")]
+        active_keys: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 #[derive(clap::Subcommand)]
 pub(super) enum ProfileCommand {
     /// List the profile names in the profile directory.
@@ -503,6 +522,9 @@ pub(super) fn command_id(command: &Command) -> &'static str {
         Command::Rights {
             action: RightsCommand::Show { .. },
         } => "rights show",
+        Command::Password {
+            action: PasswordCli::Change { .. },
+        } => "password change",
         Command::Key { action } => match action {
             KeyCli::List { .. } => "key list",
             KeyCli::Enroll { .. } => "key enroll",

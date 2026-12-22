@@ -1,48 +1,87 @@
-//! The key choice of a password change against a live server: both values end
-//! every session and replace the password; `keep_active` leaves an enrolled key
-//! usable, `revoke_all` kills it.
+//! A password change through the SDK against a live server, over TLS TCP and
+//! local IPC: both key choices end every session and replace the password;
+//! `keep_active` leaves an enrolled key usable, `revoke_all` kills it.
 
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use tempfile::TempDir;
-use tokio::net::TcpStream;
-use tokio_rustls::client::TlsStream;
-use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
-use shamir_client::{Client, ConnectOptions, CredentialKey, KeyConnectOptions};
-use shamir_connect::common::changepw::{build_auth_message_cp, ChangePwAuthMessageInputs};
-use shamir_connect::common::crypto::hmac_sha256;
-use shamir_connect::common::envelope::ResponseEnvelope;
-use shamir_connect::common::kdf_params::KdfParams;
-use shamir_connect::common::scram::DerivedKeys;
-use shamir_connect::common::types::{BindingMode, TransportKind};
-use shamir_connect::common::username::NormalizedUsername;
-use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::{ActiveKeysChoice, ChangePasswordSecrets, DbRequest, DbResponse};
-use shamir_scram_test_support::{v2_scram_exchange, HeldSession};
-use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
-use shamir_transport_tcp::tls::{
-    extract_tls_exporter, make_client_config_app_authenticated, AppLayerServerAuth,
+use shamir_client::{
+    ActiveKeysChoice, Client, ClientError, CloseCause, ConnectLocalOptions, ConnectOptions,
+    CredentialKey, KeyConnectOptions, ReconnectOptions,
 };
+use shamir_server::config::{ListenerConfig, ListenerKind, ProfileKind};
+use shamir_server::server::{BootstrapMode, ServerHandle, ServerLauncher};
 
 use crate::common;
 
 const PASSWORD: &str = "correct horse battery staple";
 const NEW_PASSWORD: &str = "donkey stapler paperclip";
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The transport the password is changed over.
+#[derive(Clone, Copy)]
+enum Over {
+    /// From a reconnected TLS client: the account and the new connection's
+    /// channel binding must both carry over.
+    ReconnectedTls,
+    Ipc,
+}
+
+fn secret(password: &str) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(password.as_bytes().to_vec())
+}
+
+async fn spawn(temp: &TempDir) -> ServerHandle {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let mut config = common::make_test_config(temp, "127.0.0.1:0");
+    config.listeners.push(ListenerConfig {
+        kind: ListenerKind::Unix,
+        addr: common::ipc_test_addr(temp),
+        profile: Some(ProfileKind::Plain),
+        path: None,
+        kdf_override: None,
+        browser_origin_allowlist: vec![],
+        authority: None,
+    });
+    ServerLauncher {
+        config,
+        bootstrap: BootstrapMode::Password {
+            username: "admin".into(),
+            password: secret(PASSWORD),
+        },
+        node_mode: Default::default(),
+    }
+    .launch()
+    .await
+    .expect("launcher boot")
+}
 
 fn password_options(addr: SocketAddr, password: &str) -> ConnectOptions {
     ConnectOptions {
         addr,
         server_name: "localhost".to_string(),
         username: "admin".to_string(),
-        password: Zeroizing::new(password.as_bytes().to_vec()),
+        password: secret(password),
         accept_new_host: true,
         trusted_pin: None,
         connect_timeout: None,
         handshake_timeout: None,
-        request_timeout: Some(Duration::from_secs(10)),
+        request_timeout: Some(TIMEOUT),
+    }
+}
+
+fn local_options(path: &str, password: &str) -> ConnectLocalOptions {
+    ConnectLocalOptions {
+        addr: path.to_string(),
+        username: "admin".to_string(),
+        password: secret(password),
+        accept_new_host: true,
+        trusted_pin: None,
+        connect_timeout: None,
+        request_timeout: Some(TIMEOUT),
     }
 }
 
@@ -64,107 +103,27 @@ fn key_options(
         origin: None,
         connect_timeout: None,
         handshake_timeout: None,
-        request_timeout: Some(Duration::from_secs(10)),
+        request_timeout: Some(TIMEOUT),
     }
 }
 
-async fn request(
-    tls: &mut TlsStream<TcpStream>,
-    session: &HeldSession,
-    request_id: u32,
-    request: &DbRequest,
-) -> DbResponse {
-    let body = wire_encode(request).expect("encode request");
-    write_frame(tls, &session.request(request_id, body))
-        .await
-        .expect("send request");
-    let bytes = read_frame(tls, MAX_FRAME_SIZE_DEFAULT)
-        .await
-        .expect("read response");
-    let envelope = ResponseEnvelope::from_msgpack(&bytes).expect("response envelope");
-    wire_decode::<DbResponse>(&envelope.res).expect("decode response")
+async fn login(
+    over: Over,
+    addr: SocketAddr,
+    path: &str,
+    password: &str,
+) -> Result<Client, ClientError> {
+    match over {
+        Over::ReconnectedTls => Client::connect(password_options(addr, password)).await,
+        Over::Ipc => Client::connect_local(local_options(path, password)).await,
+    }
 }
 
-/// The SDK has no password change yet: run the two steps by hand.
-async fn change_password(addr: SocketAddr, active_keys: ActiveKeysChoice) {
-    let connector = TlsConnector::from(
-        make_client_config_app_authenticated(AppLayerServerAuth::exporter_bound())
-            .expect("client tls config"),
-    );
-    let server_name = rustls::pki_types::ServerName::try_from("localhost").expect("server name");
-    let tcp = TcpStream::connect(addr).await.expect("tcp connect");
-    let mut tls = connector
-        .connect(server_name, tcp)
-        .await
-        .expect("tls connect");
-    let exporter = extract_tls_exporter(&tls).expect("tls exporter");
-    let session = v2_scram_exchange(&mut tls, "admin", PASSWORD.as_bytes(), exporter).await;
-
-    let client_nonce_cp = [0x33u8; 32];
-    let challenge = DbRequest::ChangePasswordChallenge {
-        client_nonce_cp: client_nonce_cp.to_vec(),
-    };
-    let DbResponse::ChangePasswordChallenge {
-        server_nonce_cp,
-        salt,
-        kdf_memory_kb,
-        kdf_time,
-        kdf_parallelism,
-        kdf_argon2_version,
-    } = request(&mut tls, &session, 1, &challenge).await
-    else {
-        panic!("expected a change password challenge");
-    };
-    let kdf_params = KdfParams {
-        memory_kb: kdf_memory_kb,
-        time: kdf_time,
-        parallelism: kdf_parallelism,
-        argon2_version: kdf_argon2_version,
-    };
-    let salt: [u8; 16] = salt.try_into().expect("16-byte salt");
-    let server_nonce_cp: [u8; 32] = server_nonce_cp.try_into().expect("32-byte nonce");
-    let old = DerivedKeys::derive(PASSWORD.as_bytes(), &salt, &kdf_params).expect("derive old");
-    let auth_message = build_auth_message_cp(ChangePwAuthMessageInputs {
-        username: &NormalizedUsername::from_raw("admin").expect("username"),
-        session_id: &session,
-        client_nonce_cp: &client_nonce_cp,
-        server_nonce_cp: &server_nonce_cp,
-        salt: &salt,
-        kdf_params,
-        transport_kind: TransportKind::Tcp,
-        binding_mode: BindingMode::TlsExporter,
-        channel_binding_at_auth: &exporter,
-    })
-    .expect("auth message");
-    let signature = hmac_sha256(&old.stored_key.0, &auth_message);
-    let proof: Vec<u8> = old
-        .client_key
-        .iter()
-        .zip(signature)
-        .map(|(key, signature)| key ^ signature)
-        .collect();
-
-    let new_salt = [0xBBu8; 16];
-    let new =
-        DerivedKeys::derive(NEW_PASSWORD.as_bytes(), &new_salt, &kdf_params).expect("derive new");
-    let verify = DbRequest::ChangePasswordVerify(ChangePasswordSecrets {
-        client_proof_old: proof,
-        new_salt: new_salt.to_vec(),
-        new_stored_key: new.stored_key.0.to_vec(),
-        new_server_key: new.server_key.to_vec(),
-        active_keys,
-    });
-    let reply = request(&mut tls, &session, 2, &verify).await;
-    assert!(
-        matches!(reply, DbResponse::ChangePasswordOk),
-        "expected ChangePasswordOk, got {reply:?}"
-    );
-}
-
-async fn change_password_with_an_enrolled_key(active_keys: ActiveKeysChoice) {
+async fn change_password_with_an_enrolled_key(over: Over, active_keys: ActiveKeysChoice) {
     let temp = TempDir::new().expect("tempdir");
-    let handle = common::spawn_ephemeral(&temp, PASSWORD.as_bytes()).await;
+    let handle = spawn(&temp).await;
     let addr = handle.first_tls_exporter_addr().expect("bound");
+    let path = handle.first_ipc_path().expect("IPC bound").to_owned();
 
     let owner = Client::connect(password_options(addr, PASSWORD))
         .await
@@ -189,19 +148,62 @@ async fn change_password_with_an_enrolled_key(active_keys: ActiveKeysChoice) {
         .expect("key login");
     by_key.ping().await.expect("ping before the change");
 
-    change_password(addr, active_keys).await;
+    let first = login(over, addr, &path, PASSWORD)
+        .await
+        .expect("login that changes the password");
+    let (changer, _retired) = match over {
+        Over::ReconnectedTls => {
+            let resumed = first
+                .reconnect(ReconnectOptions {
+                    addr,
+                    server_name: "localhost".to_string(),
+                    connect_timeout: None,
+                    handshake_timeout: None,
+                    request_timeout: Some(TIMEOUT),
+                })
+                .await
+                .expect("reconnect");
+            (resumed, Some(first))
+        }
+        Over::Ipc => (first, None),
+    };
 
+    let wrong = changer
+        .change_password(
+            secret("not the current password"),
+            secret(NEW_PASSWORD),
+            active_keys,
+        )
+        .await;
+    assert!(
+        matches!(&wrong, Err(ClientError::Db { code, .. }) if code == "access_denied"),
+        "a wrong old password is refused, got {wrong:?}"
+    );
+    changer.ping().await.expect("the session is still usable");
+
+    changer
+        .change_password(secret(PASSWORD), secret(NEW_PASSWORD), active_keys)
+        .await
+        .expect("change password");
+
+    let after_change = changer.ping().await;
+    assert!(
+        matches!(
+            after_change,
+            Err(ClientError::ConnectionClosed(CloseCause::PasswordChanged))
+        ),
+        "the client reports the ended session, got {after_change:?}"
+    );
     assert!(owner.ping().await.is_err(), "the password session ended");
     assert!(by_key.ping().await.is_err(), "the key session ended");
     assert!(
-        Client::connect(password_options(addr, PASSWORD))
-            .await
-            .is_err(),
+        login(over, addr, &path, PASSWORD).await.is_err(),
         "the old password is dead"
     );
-    let after = Client::connect(password_options(addr, NEW_PASSWORD))
+    let after = login(over, addr, &path, NEW_PASSWORD)
         .await
         .expect("the new password works");
+    after.ping().await.expect("its session sends a request");
     let keys = after.list_auth_keys(None).await.expect("list keys");
     let key = keys.iter().find(|key| key.kid == kid).expect("listed");
     let again = Client::connect_key(key_options(addr, pin, &kid, &credential)).await;
@@ -222,10 +224,20 @@ async fn change_password_with_an_enrolled_key(active_keys: ActiveKeysChoice) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn change_password_keeping_the_keys_leaves_the_key_usable() {
-    change_password_with_an_enrolled_key(ActiveKeysChoice::KeepActive).await;
+    change_password_with_an_enrolled_key(Over::ReconnectedTls, ActiveKeysChoice::KeepActive).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn change_password_revoking_the_keys_kills_the_key() {
-    change_password_with_an_enrolled_key(ActiveKeysChoice::RevokeAll).await;
+    change_password_with_an_enrolled_key(Over::ReconnectedTls, ActiveKeysChoice::RevokeAll).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn change_password_over_ipc_keeping_the_keys_leaves_the_key_usable() {
+    change_password_with_an_enrolled_key(Over::Ipc, ActiveKeysChoice::KeepActive).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn change_password_over_ipc_revoking_the_keys_kills_the_key() {
+    change_password_with_an_enrolled_key(Over::Ipc, ActiveKeysChoice::RevokeAll).await;
 }

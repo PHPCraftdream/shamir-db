@@ -14,6 +14,8 @@ pub(in crate::shell) mod jobs;
 #[path = "rights/keys.rs"]
 pub(in crate::shell) mod keys;
 pub(in crate::shell) mod maintenance;
+#[path = "rights/password.rs"]
+pub(in crate::shell) mod password;
 #[path = "rights/selector.rs"]
 pub(in crate::shell) mod selector;
 pub(in crate::shell) mod state;
@@ -24,4 +26,5 @@ pub(in crate::shell) use catalogue::Catalogue;
 pub(in crate::shell) use jobs::JobsCommand;
 pub(in crate::shell) use keys::KeyCommand;
 pub(in crate::shell) use maintenance::MaintenanceCommand;
+pub(in crate::shell) use password::PasswordChange;
 pub(in crate::shell) use state::StateCommand;

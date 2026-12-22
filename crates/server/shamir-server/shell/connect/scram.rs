@@ -7,7 +7,9 @@
 //!   secret is read or any dial is attempted**; every unsupported transport,
 //!   plaintext alias, deferral, resume marker, missing pin and incompatible
 //!   profile field is refused here as a typed [`ShellError`] (exit 6 rows of
-//!   the §3.2 table), nothing is ever sent.
+//!   the §3.2 table). For a missing pin only, the runner then dials the
+//!   [`Connection::prepare_unpinned`] target to show the presented pin: the
+//!   login stops at the verified challenge and no secret is read or sent.
 //! * [`Connection::connect`] dials with absolute deadlines: one 10 s
 //!   budget covering DNS and the TCP connect (or the IPC dial) and a
 //!   separate 30 s budget for the whole auth (TLS + SCRAM). ONE resolved
@@ -22,8 +24,8 @@
 //!   handshake metadata.
 //!
 //! No plaintext path, no resume, no `--accept-new-host`, no CA bypass, no
-//! fallback, no unbounded wait: `accept_new_host` is always `false` and the
-//! trusted pin is always `Some`.
+//! fallback, no unbounded wait: `accept_new_host` is always `false`, so
+//! without a pin no session can ever be established.
 
 use std::io::Read;
 use std::time::Duration;
@@ -31,8 +33,8 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 use shamir_client::{
-    Client, ClientError, ConnectLocalOptions, ConnectOptions, CredentialKey, KeyConnectOptions,
-    KeyLocalOptions,
+    Client, ClientError, CloseCause, ConnectLocalOptions, ConnectOptions, CredentialKey,
+    KeyConnectOptions, KeyLocalOptions,
 };
 use shamir_connect::common::key_login::canonical_authority;
 use shamir_connect::Error as ConnectError;
@@ -86,9 +88,9 @@ pub(in crate::shell) struct Connection {
     /// Canonical authority bound into the challenge transcript: the profile's
     /// `host:port` for TLS/WSS, the platform endpoint for IPC.
     authority: String,
-    /// Verified `SHA256(server_pub_key)` pin from the profile; `prepare`
-    /// refuses with [`ShellError::MissingPin`] when absent.
-    pin: [u8; 32],
+    /// Verified `SHA256(server_pub_key)` pin from the profile; `None` only
+    /// for the target that learns the presented pin.
+    pin: Option<[u8; 32]>,
 }
 
 impl Connection {
@@ -97,12 +99,7 @@ impl Connection {
     /// and the transport-specific address/fields. Incompatible fields (SNI
     /// on IPC) are rejected, never ignored.
     pub(in crate::shell) fn prepare(profile: &Profile) -> Result<Connection, ShellError> {
-        let transport = match profile.transport_kind()? {
-            ProfileTransport::TlsTcp => Transport::TlsTcp,
-            ProfileTransport::Ipc => Transport::Ipc,
-            ProfileTransport::NativeWss => Transport::NativeWss,
-            ProfileTransport::Plaintext => return Err(ShellError::Plaintext),
-        };
+        let transport = classify(profile)?;
 
         // Verified pin only (§3.2, §6): missing pin is a hard refusal and
         // the stored value must be a 64-hex-digit SHA256 capture.
@@ -110,7 +107,20 @@ impl Connection {
             None => return Err(ShellError::MissingPin),
             Some(pin) => decode_pin(pin).ok_or(ShellError::InvalidProfile)?,
         };
+        Connection::target(profile, transport, Some(pin))
+    }
 
+    /// The dial target of a profile without a pin, for
+    /// [`Connection::presented_pin`] only.
+    pub(in crate::shell) fn prepare_unpinned(profile: &Profile) -> Result<Connection, ShellError> {
+        Connection::target(profile, classify(profile)?, None)
+    }
+
+    fn target(
+        profile: &Profile,
+        transport: Transport,
+        pin: Option<[u8; 32]>,
+    ) -> Result<Connection, ShellError> {
         let username = profile.username.clone().ok_or(ShellError::InvalidProfile)?;
         match transport {
             Transport::TlsTcp | Transport::NativeWss => {
@@ -153,6 +163,17 @@ impl Connection {
                     pin,
                 })
             }
+        }
+    }
+
+    /// Learn the pin of the server behind an unpinned target: the login stops
+    /// at the verified challenge, so no password is needed or sent.
+    pub(in crate::shell) async fn presented_pin(self) -> Result<[u8; 32], ShellError> {
+        match self.connect(Zeroizing::new(Vec::new())).await {
+            Err(ClientError::UnknownServer { presented_pin }) => Ok(presented_pin),
+            Err(error) => Err(request_error(error)),
+            // Without a pin and without consent no session is established.
+            Ok(_) => Err(ShellError::MissingPin),
         }
     }
 
@@ -200,7 +221,7 @@ impl Connection {
             password,
             // Verified-pin only; enrollment is a profile step (§6).
             accept_new_host: false,
-            trusted_pin: Some(self.pin),
+            trusted_pin: self.pin,
             connect_timeout: Some(
                 dial_deadline.saturating_duration_since(tokio::time::Instant::now()),
             ),
@@ -232,7 +253,7 @@ impl Connection {
             username: self.username,
             password,
             accept_new_host: false,
-            trusted_pin: Some(self.pin),
+            trusted_pin: self.pin,
             connect_timeout: Some(DIAL_TIMEOUT),
             request_timeout: Some(REQUEST_TIMEOUT),
         };
@@ -240,6 +261,21 @@ impl Connection {
             .await
             .map_err(|_| ClientError::HandshakeTimeout(CONNECT_TOTAL, "scram".into()))?
     }
+}
+
+/// The transport of a profile; plaintext is refused.
+fn classify(profile: &Profile) -> Result<Transport, ShellError> {
+    Ok(match profile.transport_kind()? {
+        ProfileTransport::TlsTcp => Transport::TlsTcp,
+        ProfileTransport::Ipc => Transport::Ipc,
+        ProfileTransport::NativeWss => Transport::NativeWss,
+        ProfileTransport::Plaintext => return Err(ShellError::Plaintext),
+    })
+}
+
+/// Free-function alias of [`Connection::prepare_unpinned`].
+pub(in crate::shell) fn prepare_unpinned(profile: &Profile) -> Result<Connection, ShellError> {
+    Connection::prepare_unpinned(profile)
 }
 
 /// Free-function alias of [`Connection::prepare`] — the parser-facing
@@ -255,12 +291,14 @@ pub(in crate::shell) fn prepare(profile: &Profile) -> Result<Connection, ShellEr
 pub(in crate::shell) struct KeyConnection {
     inner: Connection,
     kid: String,
+    pin: [u8; 32],
 }
 
 pub(in crate::shell) fn prepare_key(profile: &Profile) -> Result<KeyConnection, ShellError> {
     let inner = Connection::prepare(profile)?;
     let kid = profile.kid.clone().ok_or(ShellError::InvalidProfile)?;
-    Ok(KeyConnection { inner, kid })
+    let pin = inner.pin.ok_or(ShellError::MissingPin)?;
+    Ok(KeyConnection { inner, kid, pin })
 }
 
 impl KeyConnection {
@@ -301,7 +339,7 @@ impl KeyConnection {
             username: self.inner.username,
             kid: self.kid,
             credential,
-            trusted_pin: self.inner.pin,
+            trusted_pin: self.pin,
             canonical_authority: self.inner.authority,
             origin: None,
             connect_timeout: Some(
@@ -329,7 +367,7 @@ impl KeyConnection {
             username: self.inner.username,
             kid: self.kid,
             credential,
-            trusted_pin: self.inner.pin,
+            trusted_pin: self.pin,
             canonical_authority: self.inner.authority,
             origin: None,
             connect_timeout: Some(DIAL_TIMEOUT),
@@ -395,6 +433,13 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         // Malformed private key material (64 ASCII hex digits expected);
         // the detail string is dropped, never reproduced.
         ClientError::InvalidCredential(_) => ShellError::InvalidCredential,
+        // Every shell dial pins, so this is the missing-pin refusal.
+        ClientError::UnknownServer { .. } => ShellError::MissingPin,
+        ClientError::InvalidPassword(_) => ShellError::PasswordPolicy,
+        // This session changed the password, so the server ended it.
+        ClientError::ConnectionClosed(CloseCause::PasswordChanged) => {
+            ShellError::PrimaryLoginRequired
+        }
         // Identity rotation pending: hard shell-policy refusal (§3.2/§6).
         ClientError::IdentityRotationPending { .. } => ShellError::PinMismatch,
         // Native WSS upgrade rejected BEFORE SCRAM: dial_ws.rs wraps the

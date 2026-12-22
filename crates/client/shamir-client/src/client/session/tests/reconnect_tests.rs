@@ -179,7 +179,7 @@ async fn reconnect_replaces_the_generation_after_a_verified_proof() {
     let now = now_ns();
 
     let (old_c2s_client, _old_c2s_server, old_s2c_client, _old_s2c_server) = old_pipes();
-    let client = Client::for_test_with_pin(
+    let mut client = Client::for_test_with_pin(
         old_s2c_client,
         old_c2s_client,
         LifecycleHooks::default(),
@@ -187,6 +187,7 @@ async fn reconnect_replaces_the_generation_after_a_verified_proof() {
         SERVER_VERSION,
         None,
     );
+    client.set_account_for_test("alice");
     let (mut c2s_client, c2s_server) = duplex(64 * 1024);
     let (mut s2c_client, s2c_server) = duplex(64 * 1024);
 
@@ -275,6 +276,8 @@ async fn reconnect_replaces_the_generation_after_a_verified_proof() {
     assert_eq!(meta.pinned_hash, client_pin);
     assert_eq!(meta.server_identity_version, SERVER_VERSION);
     assert!(meta.origin.is_none());
+    // A reconnected client still knows whose session it holds.
+    assert_eq!(meta.account.as_deref(), Some("alice"));
 
     let next = Client::assemble_for_test(s2c_client, c2s_client, meta);
     next.ping().await.expect("ping on the resumed session");

@@ -57,6 +57,18 @@ pub struct ConnectOptions {
     pub request_timeout_ms: Option<u32>,
 }
 
+/// The key choice of a password change; no default.
+fn active_keys_choice(value: &str) -> Result<core::ActiveKeysChoice> {
+    match value {
+        "keep_active" => Ok(core::ActiveKeysChoice::KeepActive),
+        "revoke_all" => Ok(core::ActiveKeysChoice::RevokeAll),
+        _ => Err(Error::from_reason(
+            "activeKeys must be 'keep_active' (the login keys stay usable) or 'revoke_all' \
+             (every login key is revoked); there is no default",
+        )),
+    }
+}
+
 /// Validated core options plus the host and port that still need resolving.
 pub(crate) struct PreparedConnect {
     pub(crate) host: String,
@@ -441,6 +453,48 @@ impl ShamirClient {
                     let bytes = encode_wire_buffer(&resp, "encode set_replicator response")?;
                     Ok(bytes)
                 }
+                Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
+                Err(error) => Err(infra_error(error)),
+            }
+        })
+    }
+
+    /// Change the password of this session's account. `activeKeys` is
+    /// `'keep_active'` (the login keys stay usable) or `'revoke_all'` (every
+    /// login key is revoked); there is no default. On success the server has
+    /// ended every session of the account, this one included: log in again
+    /// with the new password. JavaScript strings cannot be wiped; only the
+    /// native copies are.
+    #[napi]
+    pub fn change_password<'env>(
+        &self,
+        env: &'env Env,
+        old_password: String,
+        new_password: String,
+        active_keys: String,
+    ) -> Result<PromiseRaw<'env, Buffer>> {
+        let old_password = secrets::protect(old_password.into_bytes());
+        let new_password = secrets::protect(new_password.into_bytes());
+        // Refused here, before anything is sent.
+        let active_keys = active_keys_choice(&active_keys)?;
+        let deadline = self.request_deadline();
+        let timeout = self.request_timeout;
+        let state = Arc::clone(&self.inner);
+        let mut shutdown = self.shutdown.subscribe();
+        env.spawn_future(async move {
+            let result = run_request(&state, &mut shutdown, deadline, timeout, |client| {
+                Box::pin(async move {
+                    client
+                        .change_password(old_password, new_password, active_keys)
+                        .await
+                })
+            })
+            .await?;
+            match result {
+                Ok(()) => encode_wire_buffer(
+                    &DbResponse::ChangePasswordOk,
+                    "encode change_password response",
+                ),
                 Err(core::ClientError::Db { code, message }) => encode_db_error(code, message),
                 Err(error) => Err(infra_error(error)),
             }

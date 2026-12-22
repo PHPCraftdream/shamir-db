@@ -21,7 +21,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { encode } from '../../protocol/framing.js';
 import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
 import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
-import { ShamirDbError, ShamirTimeoutError } from '../../support/errors.js';
+import { PasswordChangedError, ShamirDbError, ShamirTimeoutError } from '../../support/errors.js';
 import { ShamirClient } from '../client.js';
 import {
   numericPushEnvelope,
@@ -796,5 +796,37 @@ describe('numeric dictionary execute path (FK1-D §4)', () => {
       .toThrow(/60 or 61/);
     expect(() => parseDictionaryReceipt({ 0: 61, 1: incBytes(), 2: 2 }))
       .toThrow(/member 3/);
+  });
+});
+
+describe('ShamirClient identity and password change', () => {
+  it('serverPubKeyPin is the fingerprint and reconnectState keeps the username', async () => {
+    const { client } = await openSession({ normalizedUser: 'alice' });
+    expect(client.serverPubKeyPin()).toHaveLength(32);
+    expect(Array.from(client.serverPubKeyPin())).toEqual(Array.from(client.trustedPin()));
+    expect(client.reconnectState().normalizedUser).toBe('alice');
+  });
+
+  it('after changePassword the client is closed and says why', async () => {
+    const { client, socket } = await openSession({ normalizedUser: 'alice' });
+    const changed = client.changePassword(
+      'correct horse battery staple',
+      'donkey stapler paperclip',
+      'keep_active',
+    );
+    await waitFor(() => socket.bodySent.length >= 3, 2000, 'challenge request frame');
+    pushDbResponse(socket, 1, {
+      kind: 'change_password_challenge',
+      server_nonce_cp: new Uint8Array(32).fill(2),
+      salt: new Uint8Array(16).fill(3),
+      kdf_memory_kb: 19456,
+      kdf_time: 2,
+      kdf_parallelism: 1,
+      kdf_argon2_version: 19,
+    });
+    await waitFor(() => socket.bodySent.length >= 4, 2000, 'verify request frame');
+    pushDbResponse(socket, 2, { kind: 'change_password_ok' });
+    await changed;
+    await expect(client.ping()).rejects.toThrow(PasswordChangedError);
   });
 });

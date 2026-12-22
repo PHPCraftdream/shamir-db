@@ -102,6 +102,15 @@ export declare class ShamirClient {
    */
   setReplicator(user: string, on: boolean): Promise<Buffer>
   /**
+   * Change the password of this session's account. `activeKeys` is
+   * `'keep_active'` (the login keys stay usable) or `'revoke_all'` (every
+   * login key is revoked); there is no default. On success the server has
+   * ended every session of the account, this one included: log in again
+   * with the new password. JavaScript strings cannot be wiped; only the
+   * native copies are.
+   */
+  changePassword(oldPassword: string, newPassword: string, activeKeys: string): Promise<Buffer>
+  /**
    * Close the TLS write half cleanly. Idempotent — second call is
    * a no-op.
    */

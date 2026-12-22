@@ -183,12 +183,30 @@ fn shell_secure_transport_refusals() {
         fixture,
         &super::ktav_edit::remove_setting(&profile("native-wss", &wss), "pin"),
     );
-    policy_probe(
-        fixture,
-        &["ping"],
+    // No pin: still refused, and stderr shows the pin the server presents.
+    let run = run_shell(fixture, &["ping"]);
+    assert!(
+        !run.contains_canary(fixture.canary.as_str()),
+        "shell secret leaked"
+    );
+    assert_eq!(run.exit_code, 6, "a missing pin is refused");
+    assert!(
+        String::from_utf8_lossy(&run.stderr)
+            .contains(&format!("server presented pin: {}", fixture.pin_hex())),
+        "the presented pin is shown"
+    );
+    let refused = ShellRun {
+        exit_code: run.exit_code,
+        stdout: run.stdout,
+        stderr: Vec::new(),
+    };
+    assert_refusal(
+        &refused,
         "ping",
         Some("Ping"),
-        ("missing_pin", MISSING_PIN),
+        6,
+        "missing_pin",
+        MISSING_PIN,
     );
     let wrong_pin = if fixture.pin == [0; 32] { "ab" } else { "00" }.repeat(32);
     let text = super::ktav_edit::set_string(&profile("wss", &wss), "pin", &wrong_pin);

@@ -9,6 +9,8 @@ use std::io::Write;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use zeroize::Zeroize;
+
 use crate::common::credential::{HolderProof, HolderSigner, HolderVerifier};
 use crate::common::crypto::sha256;
 use crate::common::domain_tags::SESSION_REQUEST_V1;
@@ -244,6 +246,14 @@ pub struct ProofRequestFrame {
     envelope: AuthenticatedRequestEnvelope,
     authenticated_bytes: Vec<u8>,
     proof: HolderProof,
+}
+
+impl Drop for ProofRequestFrame {
+    /// A request body may carry credentials: wipe both copies of it.
+    fn drop(&mut self) {
+        self.envelope.body.zeroize();
+        self.authenticated_bytes.zeroize();
+    }
 }
 
 impl core::fmt::Debug for ProofRequestFrame {

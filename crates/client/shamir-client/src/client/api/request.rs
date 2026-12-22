@@ -593,7 +593,7 @@ impl Client {
                     )));
                 }
             };
-            let frame_bytes = match proof_frame.to_msgpack() {
+            let mut frame_bytes = match proof_frame.to_msgpack() {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     self.state
@@ -613,6 +613,7 @@ impl Client {
             // card RV-TRANSPORT-TCP-79910BA5).
             framed_vec.extend_from_slice(&[0u8; 4]);
             framed_vec.extend_from_slice(&frame_bytes);
+            frame_bytes.zeroize();
             let len = (framed_vec.len() - 4) as u32;
             let len = len.to_be_bytes();
             framed_vec[0..4].copy_from_slice(&len);
