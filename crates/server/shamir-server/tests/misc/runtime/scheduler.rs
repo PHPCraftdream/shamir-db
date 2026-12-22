@@ -5,7 +5,12 @@
 //! - Lockout GC: same pattern with a stub `LockoutStore`.
 //! - Audit checkpoint: a `MockAuditAppender` counts `checkpoint(...)` calls.
 
+use shamir_connect::common::credential::HolderSigner;
+use shamir_connect::common::transcript::SessionBindingProfile;
+use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::audit_chain::{AuditAppender, AuditChain, AuditEntry};
+use shamir_connect::server::family::snapshot::NewFamily;
+use shamir_connect::server::family::store::SessionFamilyStore;
 use shamir_connect::server::lockout::{
     FailureOutcome, InMemoryLockoutStore, LockoutStore, PairKey, PairStatus,
 };
@@ -16,6 +21,7 @@ use shamir_server::scheduler::{Scheduler, SchedulerConfig, SchedulerInputs};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -118,6 +124,7 @@ fn build_inputs(
         lockout,
         rate_limit,
         session_store: Arc::new(SessionStore::new()),
+        family_store: Arc::new(SessionFamilyStore::new()),
         session_max_age_ns: 24 * 60 * 60 * 1_000_000_000,
         session_idle_ttl_ns: 30 * 60 * 1_000_000_000,
         audit_chain: Arc::new(AuditChain::new([0u8; 32])),
@@ -183,6 +190,42 @@ async fn audit_checkpoint_runs_at_interval() {
         "audit_checkpoint should have been called at least once; got {}",
         checkpoints
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_gc_drops_expired_families() {
+    let families = Arc::new(SessionFamilyStore::new());
+    families
+        .open_family(
+            NewFamily {
+                user_id: [7; 16],
+                credential_id: String::new(),
+                credential_epoch: 0,
+                audience: "shamir-db".to_owned(),
+                origin: None,
+                binding: SessionBindingProfile::new(
+                    "tcp".to_owned(),
+                    TransportKind::Tcp,
+                    BindingMode::None,
+                    [0; 32],
+                ),
+                holder: HolderSigner::Mac(Zeroizing::new([9; 32])).verifying(),
+            },
+            1,
+        )
+        .expect("open family");
+    let mut inputs = build_inputs(
+        Arc::new(InMemoryLockoutStore::new()),
+        Arc::new(InMemoryRateLimiter::new(0)),
+        Arc::new(MockAuditAppender::default()),
+    );
+    inputs.family_store = families.clone();
+    let scheduler = Scheduler::spawn(inputs, fast_config());
+
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    scheduler.shutdown().await;
+
+    assert_eq!(families.family_count(), 0, "expired family is collected");
 }
 
 #[tokio::test(start_paused = true)]

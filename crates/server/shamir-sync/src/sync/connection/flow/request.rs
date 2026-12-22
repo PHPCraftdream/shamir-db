@@ -1,11 +1,14 @@
 //! Connection session state, directory rechecks and strict sequence gate.
 
-use shamir_connect::common::handle::SessionHandle;
+use shamir_connect::common::handle::{SessionHandle, SessionIdentity};
 use shamir_connect::common::proof_envelope::ProofRequestFrame;
 use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::server::family::snapshot::FamilyGenerationSnapshot;
+use shamir_connect::server::lockout::Subnet;
+use shamir_connect::server::Sid;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 
+use crate::connection::handshake::{audit_emit, prefix_8, HandshakeError};
 use crate::connection::ConnectionContext;
 use crate::user_directory::UserDirectoryState;
 
@@ -43,6 +46,80 @@ pub(crate) fn binding_profile(
         ctx.binding_mode,
         exporter,
     )
+}
+
+/// Keep the family store and the session store in step after a capped
+/// admission: a session evicted by one of them is dropped from the other.
+/// Returns every evicted session id.
+pub(crate) fn drop_evicted(
+    ctx: &ConnectionContext,
+    families: &[SessionIdentity],
+    sessions: &[Sid],
+) -> Vec<Sid> {
+    let mut all: Vec<Sid> = sessions.to_vec();
+    for sid in sessions {
+        ctx.session
+            .family_store
+            .revoke_family(&SessionIdentity::from_bytes(*sid));
+    }
+    for identity in families {
+        if ctx.session_store.remove(identity.as_bytes()).is_some() {
+            all.push(*identity.as_bytes());
+        }
+    }
+    all
+}
+
+/// Audit the outcome of a login that has no password step. `method` is the
+/// audit result label; transport and decode errors are not login attempts.
+/// `user` names the account a failed attempt claimed.
+pub(crate) fn audit_login(
+    ctx: &ConnectionContext,
+    subnet: Subnet,
+    method: &str,
+    user: &str,
+    outcome: &Result<ConnectionSession, HandshakeError>,
+) {
+    match outcome {
+        Ok(session) => {
+            let Some(snapshot) = ctx
+                .session
+                .family_store
+                .snapshot_for_handle(&session.handle)
+            else {
+                return;
+            };
+            let state = ctx.user_dir.state_by_user_id(&snapshot.user_id);
+            audit_emit(
+                ctx,
+                "auth_success",
+                state.as_ref().map_or(user, |state| state.username.as_str()),
+                subnet,
+                Some(&prefix_8(snapshot.internal_identity.as_bytes())),
+                method,
+            );
+        }
+        Err(
+            HandshakeError::BadProof { .. }
+            | HandshakeError::Admission
+            | HandshakeError::UnknownUser,
+        ) => audit_emit(ctx, "auth_failed", user, subnet, None, method),
+        Err(_) => {}
+    }
+}
+
+/// Audit sessions evicted by a capped admission (idle LRU, spec §7.4).
+pub(crate) fn audit_evicted(ctx: &ConnectionContext, subnet: Subnet, user: &str, evicted: &[Sid]) {
+    for sid in evicted {
+        audit_emit(
+            ctx,
+            "session_evicted",
+            user,
+            subnet,
+            Some(&prefix_8(sid)),
+            "max_sessions_lru",
+        );
+    }
 }
 
 /// Recheck a family snapshot against the live user directory.

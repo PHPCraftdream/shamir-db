@@ -42,7 +42,7 @@ use crate::connection::wire;
 use crate::connection::ConnectionContext;
 use crate::framer::Framer;
 
-use super::request::ConnectionSession;
+use super::request::{audit_evicted, drop_evicted, ConnectionSession};
 
 fn now_unix_nanos(
     ctx: &ConnectionContext,
@@ -528,7 +528,7 @@ pub(crate) async fn run<F: Framer>(
             now_ns,
             MAX_SESSIONS_PER_USER,
         ) {
-            Admission::Admitted { evicted, .. } => evicted,
+            Admission::Admitted { evicted, .. } => drop_evicted(ctx, &opened.evicted, &evicted),
             Admission::Rejected(reason) => {
                 // Spec §7.4: every existing session active within 60 s (or
                 // sid conflict) => reject. Roll the family back; internal
@@ -610,16 +610,7 @@ pub(crate) async fn run<F: Framer>(
         }
 
         // Eviction audits from the capped admission (idle LRU, spec §7.4).
-        for victim_sid in &evicted {
-            audit_emit(
-                ctx,
-                "session_evicted",
-                username.as_str(),
-                subnet,
-                Some(&prefix_8(victim_sid)),
-                "max_sessions_lru",
-            );
-        }
+        audit_evicted(ctx, subnet, username.as_str(), &evicted);
         audit_emit(
             ctx,
             "auth_success",

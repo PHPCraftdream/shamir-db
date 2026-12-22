@@ -602,6 +602,7 @@ impl ServerLauncher {
                 lockout: lockout.clone(),
                 rate_limit: rate_limit.clone(),
                 session_store: session_store.clone(),
+                family_store: family_store.clone(),
                 session_max_age_ns: 24 * shamir_connect::common::time::ns::HOUR,
                 session_idle_ttl_ns: 30 * shamir_connect::common::time::ns::MINUTE,
                 audit_chain: audit_chain.clone(),

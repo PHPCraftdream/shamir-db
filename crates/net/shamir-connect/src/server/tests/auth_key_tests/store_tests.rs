@@ -1,5 +1,6 @@
 use zeroize::Zeroizing;
 
+use crate::common::admit::ACTIVE_WINDOW_NS;
 use crate::common::credential::{HolderSigner, HolderVerifier};
 use crate::common::handle::{Generation, SessionHandle};
 use crate::common::time::ns;
@@ -92,6 +93,66 @@ fn per_user_family_cap_enforced() {
     assert_eq!(store.family_count(), MAX_FAMILIES_PER_USER);
     assert_eq!(store.user_family_count(&[0x07; 16]), MAX_FAMILIES_PER_USER);
     assert!(store.open_family(new_family(0x08), NOW).is_ok());
+}
+
+#[test]
+fn full_user_cap_evicts_the_least_recently_active_idle_family() {
+    let store = SessionFamilyStore::new();
+    let opened: Vec<_> = (0..MAX_FAMILIES_PER_USER)
+        .map(|_| store.open_family(new_family(0x07), NOW).unwrap())
+        .collect();
+    // Everything except the third family is used again later.
+    let later = NOW + ACTIVE_WINDOW_NS;
+    for (index, family) in opened.iter().enumerate() {
+        if index != 2 {
+            store
+                .note_user_activity(&family.handle, NOW + 1 + index as u64)
+                .unwrap();
+        }
+    }
+
+    let newest = store.open_family(new_family(0x07), later).unwrap();
+    assert_eq!(newest.evicted, vec![opened[2].internal_identity]);
+    assert_eq!(store.user_family_count(&[0x07; 16]), MAX_FAMILIES_PER_USER);
+    assert_eq!(store.family_count(), MAX_FAMILIES_PER_USER);
+    assert!(store.snapshot_for_handle(&opened[2].handle).is_none());
+    assert!(store.snapshot_for_handle(&newest.handle).is_some());
+
+    // The rest were active less than a window ago: nothing to evict.
+    assert!(matches!(
+        store.open_family(new_family(0x07), later),
+        Err(FamilyError::UserLimitReached)
+    ));
+}
+
+#[test]
+fn family_with_a_running_request_is_not_evicted() {
+    let store = SessionFamilyStore::with_limits(FamilyLimits {
+        max_per_user: 1,
+        ..FamilyLimits::default()
+    });
+    let busy = store.open_family(new_family(0x07), NOW).unwrap();
+    let permit = store.admit(&busy.handle, NOW).unwrap();
+    let later = NOW + ACTIVE_WINDOW_NS;
+    assert!(matches!(
+        store.open_family(new_family(0x07), later),
+        Err(FamilyError::UserLimitReached)
+    ));
+    drop(permit);
+    assert!(store.open_family(new_family(0x07), later).is_ok());
+}
+
+#[test]
+fn expired_families_never_block_a_new_login() {
+    let store = SessionFamilyStore::new();
+    for _ in 0..MAX_FAMILIES_PER_USER {
+        store.open_family(new_family(0x07), NOW).unwrap();
+    }
+    let later = NOW + SESSION_IDLE_TTL_NS + 1;
+    let opened = store.open_family(new_family(0x07), later).unwrap();
+    assert!(opened.evicted.is_empty(), "expiry is not an eviction");
+    assert_eq!(store.user_family_count(&[0x07; 16]), 1);
+    assert_eq!(store.family_count(), 1);
 }
 
 #[test]

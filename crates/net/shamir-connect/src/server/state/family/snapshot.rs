@@ -172,6 +172,9 @@ pub(crate) struct GenerationUpdate {
 /// Result of opening a brand-new session family.
 #[derive(Clone)]
 pub struct OpenedFamily {
+    /// Idle families of the same user evicted to make room (spec §7.4); the
+    /// caller drops their session rows.
+    pub evicted: Vec<SessionIdentity>,
     /// Internal session identity of the family.
     pub internal_identity: SessionIdentity,
     /// Live session handle.

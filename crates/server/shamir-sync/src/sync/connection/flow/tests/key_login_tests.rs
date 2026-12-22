@@ -41,6 +41,7 @@ async fn key_login_happy_path_and_request() {
         other => panic!("expected a response frame, got {other:?}"),
     }
     assert_eq!(seen.lock().expect("seen lock").len(), 1);
+    assert_eq!(cores.appender.event_names(), ["auth_success"]);
 }
 
 #[tokio::test]
@@ -72,6 +73,7 @@ async fn unknown_kid_gets_challenge_then_fails() {
         frames.is_empty(),
         "a failed proof must close without a grant frame"
     );
+    assert_eq!(cores.appender.event_names(), ["auth_failed"]);
     assert_eq!(cores.family_store.family_count(), 0);
 }
 

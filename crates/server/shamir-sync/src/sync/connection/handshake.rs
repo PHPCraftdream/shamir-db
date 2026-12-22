@@ -293,12 +293,26 @@ pub async fn handle_connection<F>(
             .await
         }
         Some(FirstFrameKind::KeyLogin) => {
-            super::flow::key_login::run(&ctx, &mut framer, &frame_buf, &mut write_scratch, exporter)
-                .await
+            super::flow::key_login::run(
+                &ctx,
+                &mut framer,
+                &frame_buf,
+                &mut write_scratch,
+                subnet,
+                exporter,
+            )
+            .await
         }
         Some(FirstFrameKind::Reconnect) => {
-            super::flow::reconnect::run(&ctx, &mut framer, &frame_buf, &mut write_scratch, exporter)
-                .await
+            super::flow::reconnect::run(
+                &ctx,
+                &mut framer,
+                &frame_buf,
+                &mut write_scratch,
+                subnet,
+                exporter,
+            )
+            .await
         }
         None => Err(HandshakeError::Decode),
     };

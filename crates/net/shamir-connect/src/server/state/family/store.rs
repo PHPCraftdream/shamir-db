@@ -7,6 +7,7 @@ use scc::hash_map::Entry;
 use scc::HashMap;
 use shamir_collections::THasher;
 
+use crate::common::admit::ACTIVE_WINDOW_NS;
 use crate::common::credential::HolderProof;
 use crate::common::crypto::{try_random_array, Ed25519Keypair};
 use crate::common::handle::{
@@ -124,7 +125,50 @@ impl SessionFamilyStore {
         Some(snapshot)
     }
 
+    /// Free one per-user slot (spec §7.4): drop revoked and expired families,
+    /// then, if the user is still at the cap, the least recently active one
+    /// that has been idle for `ACTIVE_WINDOW_NS`. Returns the idle victim.
+    fn make_room(&self, user_id: &[u8; 16], now_ns: u64) -> Vec<SessionIdentity> {
+        if self.user_family_count(user_id) < self.limits.max_per_user {
+            return Vec::new();
+        }
+        let ids: Vec<SessionIdentity> = self
+            .by_user
+            .read_sync(user_id, |_, slot| slot.ids.iter().copied().collect())
+            .unwrap_or_default();
+        let mut idle = None;
+        for identity in ids {
+            let Some(cell) = self
+                .families
+                .read_sync(&identity, |_, cell| Arc::clone(cell))
+            else {
+                continue;
+            };
+            if cell.is_revoked() || cell.is_expired(&cell.load_snapshot(), now_ns, &self.limits) {
+                self.revoke_family(&identity);
+                continue;
+            }
+            let last = cell.last_activity_ns();
+            if cell.active_admissions() == 0
+                && now_ns.saturating_sub(last) >= ACTIVE_WINDOW_NS
+                && idle.is_none_or(|(oldest, _)| last < oldest)
+            {
+                idle = Some((last, identity));
+            }
+        }
+        if self.user_family_count(user_id) < self.limits.max_per_user {
+            return Vec::new();
+        }
+        idle.filter(|(_, identity)| self.revoke_family(identity))
+            .map(|(_, identity)| identity)
+            .into_iter()
+            .collect()
+    }
+
     /// Open a brand-new session family with `Generation::INITIAL`.
+    ///
+    /// At the per-user cap an idle family is evicted; with every family
+    /// active the login is refused with [`FamilyError::UserLimitReached`].
     pub fn open_family(&self, new: NewFamily, now_ns: u64) -> Result<OpenedFamily, FamilyError> {
         let identity = SessionIdentity::from_bytes(random_nonzero::<32>()?);
         let handle = SessionHandle::from_bytes(random_nonzero::<32>()?);
@@ -149,6 +193,7 @@ impl SessionFamilyStore {
             created_at_ns: now_ns,
         };
         let cell = Arc::new(SessionFamilyCell::new(snapshot, now_ns));
+        let evicted = self.make_room(&new.user_id, now_ns);
         let reservation = self.reserve_node()?;
 
         match self.by_user.entry_sync(new.user_id) {
@@ -170,6 +215,7 @@ impl SessionFamilyStore {
                 occupied.get_mut().ids.push(identity);
                 reservation.commit();
                 Ok(OpenedFamily {
+                    evicted,
                     internal_identity: identity,
                     handle,
                     generation: Generation::INITIAL,
@@ -194,6 +240,7 @@ impl SessionFamilyStore {
                 vacant.insert_entry(UserFamilies::new(identity));
                 reservation.commit();
                 Ok(OpenedFamily {
+                    evicted,
                     internal_identity: identity,
                     handle,
                     generation: Generation::INITIAL,

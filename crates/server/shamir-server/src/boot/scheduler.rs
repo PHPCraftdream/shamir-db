@@ -14,6 +14,7 @@
 use shamir_connect::common::error::EnvironmentError;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::audit_chain::{AuditAppender, AuditChain};
+use shamir_connect::server::family::store::SessionFamilyStore;
 use shamir_connect::server::lockout::LockoutStore;
 use shamir_connect::server::rate_limit::RateLimiter;
 use shamir_connect::server::rotation::ServerIdentityState;
@@ -72,6 +73,8 @@ pub struct SchedulerInputs {
     pub rate_limit: Arc<dyn RateLimiter>,
     /// Live session store (spec §7).
     pub session_store: Arc<SessionStore>,
+    /// Session families (reconnectable sessions); they carry their own TTLs.
+    pub family_store: Arc<SessionFamilyStore>,
     /// Session max-age for GC (spec §7.4 — typically 24h).
     pub session_max_age_ns: u64,
     /// Session idle TTL for GC (spec §7.7 — typically 30 min).
@@ -212,6 +215,7 @@ impl Scheduler {
         // 3. Session GC.
         {
             let store = inputs.session_store.clone();
+            let families = inputs.family_store.clone();
             let rx = shutdown_tx.subscribe();
             let period = config.session_gc_period;
             let max_age_ns = inputs.session_max_age_ns;
@@ -223,7 +227,9 @@ impl Scheduler {
                         None => return,
                     };
                     let store = store.clone();
+                    let families = families.clone();
                     safe_run("session_gc", move || {
+                        families.gc_expired(now_ns);
                         let evicted = store.gc_expired(now_ns, max_age_ns, idle_ttl_ns);
                         if evicted > 0 {
                             tracing::info!(evicted, "session_gc evicted expired sessions");

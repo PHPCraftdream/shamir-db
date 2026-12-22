@@ -27,6 +27,7 @@ use shamir_connect::server::{Admission, Session, SessionPermissions};
 
 use shamir_db::access::{principal64, Actor};
 
+use shamir_connect::server::lockout::Subnet;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 
@@ -36,7 +37,9 @@ use crate::connection::ConnectionContext;
 use crate::framer::Framer;
 use crate::user_directory::UserDirectoryState;
 
-use super::request::{binding_profile, ConnectionSession};
+use super::request::{
+    audit_evicted, audit_login, binding_profile, drop_evicted, ConnectionSession,
+};
 
 /// Absolute wall-clock budget for the post-hello challenge → proof exchange
 /// (spec §8: the key-login challenge TTL is 15 s, so the whole flow fits
@@ -53,13 +56,38 @@ pub(crate) async fn run<F: Framer>(
     framer: &mut F,
     first_frame: &[u8],
     write_scratch: &mut Vec<u8>,
+    subnet: Subnet,
     exporter: [u8; 32],
 ) -> Result<ConnectionSession, HandshakeError> {
     let hello_frame =
         KeyLoginHelloFrame::decode(first_frame).map_err(|_| HandshakeError::Decode)?;
-    let hello = hello_frame.to_hello();
     let normalized =
         NormalizedUsername::from_raw(&hello_frame.username).map_err(|_| HandshakeError::Decode)?;
+    let outcome = exchange(
+        ctx,
+        framer,
+        &hello_frame,
+        &normalized,
+        write_scratch,
+        subnet,
+        exporter,
+    )
+    .await;
+    audit_login(ctx, subnet, "key_login", normalized.as_str(), &outcome);
+    outcome
+}
+
+/// Challenge → proofs → grant for a decoded hello.
+async fn exchange<F: Framer>(
+    ctx: &ConnectionContext,
+    framer: &mut F,
+    hello_frame: &KeyLoginHelloFrame,
+    normalized: &NormalizedUsername,
+    write_scratch: &mut Vec<u8>,
+    subnet: Subnet,
+    exporter: [u8; 32],
+) -> Result<ConnectionSession, HandshakeError> {
+    let hello = hello_frame.to_hello();
     if hello.audience != ctx.session.audience {
         return Err(HandshakeError::Policy);
     }
@@ -227,7 +255,10 @@ pub(crate) async fn run<F: Framer>(
         now_ns,
         MAX_SESSIONS_PER_USER,
     ) {
-        Admission::Admitted { .. } => {}
+        Admission::Admitted { evicted, .. } => {
+            let evicted = drop_evicted(ctx, &opened.evicted, &evicted);
+            audit_evicted(ctx, subnet, normalized.as_str(), &evicted);
+        }
         Admission::Rejected(_) => {
             ctx.session
                 .family_store

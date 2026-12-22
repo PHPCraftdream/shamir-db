@@ -19,6 +19,7 @@ use shamir_connect::frames::session::SessionGrant;
 use shamir_connect::server::family::error::FamilyError;
 use shamir_connect::server::family::reconnect::ReconnectRequest;
 use shamir_connect::server::family::snapshot::SESSION_ABSOLUTE_TTL_NS;
+use shamir_connect::server::lockout::Subnet;
 use shamir_connect::server::session::MAX_SESSIONS_PER_USER;
 use shamir_connect::server::{Admission, Session, SessionPermissions};
 
@@ -31,7 +32,7 @@ use crate::connection::handshake::{checked_query_version, HandshakeError};
 use crate::connection::ConnectionContext;
 use crate::framer::Framer;
 
-use super::request::{check_family_admission, ConnectionSession};
+use super::request::{audit_login, check_family_admission, ConnectionSession};
 
 /// Absolute wall-clock budget for the challenge → proof → grant exchange
 /// (the reconnect challenge TTL is 15 s, so the whole flow fits inside one
@@ -44,6 +45,20 @@ const RECONNECT_FLOW_BUDGET: Duration = Duration::from_secs(15);
 /// [`ReconnectRequestFrame`]; the dispatcher guarantees classification,
 /// this module still decodes strictly.
 pub(crate) async fn run<F: Framer>(
+    ctx: &ConnectionContext,
+    framer: &mut F,
+    first_frame: &[u8],
+    write_scratch: &mut Vec<u8>,
+    subnet: Subnet,
+    exporter: [u8; 32],
+) -> Result<ConnectionSession, HandshakeError> {
+    let outcome = exchange(ctx, framer, first_frame, write_scratch, exporter).await;
+    audit_login(ctx, subnet, "reconnect", "<unknown>", &outcome);
+    outcome
+}
+
+/// Request → challenge → proof → grant.
+async fn exchange<F: Framer>(
     ctx: &ConnectionContext,
     framer: &mut F,
     first_frame: &[u8],

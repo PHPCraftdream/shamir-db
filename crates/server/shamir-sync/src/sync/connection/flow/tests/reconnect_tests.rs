@@ -257,6 +257,11 @@ async fn reconnect_flow_rotates_and_serves_requests() {
         "the retired handle must not dispatch"
     );
     assert_eq!(seen_second.lock().expect("seen lock").len(), 1);
+    assert_eq!(
+        cores.appender.event_names(),
+        ["auth_success", "auth_success"],
+        "login and reconnect are both audited"
+    );
 }
 
 #[tokio::test]
@@ -368,6 +373,10 @@ async fn reconnect_rejects_bad_holder_proof() {
     assert!(
         frames.is_empty(),
         "a bad holder proof must close without a grant"
+    );
+    assert_eq!(
+        cores.appender.event_names(),
+        ["auth_success", "auth_failed"]
     );
     assert!(
         cores

@@ -60,6 +60,7 @@ use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::audit_chain::{
     AuditAppender, AuditChain, AuditChainWriter, AuditError,
 };
+use shamir_connect::server::family::store::SessionFamilyStore;
 use shamir_connect::server::lockout::InMemoryLockoutStore;
 use shamir_connect::server::rate_limit::InMemoryRateLimiter;
 use shamir_connect::server::rotation::ServerIdentityState;
@@ -375,6 +376,7 @@ async fn run_scheduler_tick_never_returns() {
             lockout: Arc::new(InMemoryLockoutStore::new()),
             rate_limit: Arc::new(InMemoryRateLimiter::new(0)),
             session_store: Arc::new(SessionStore::new()),
+            family_store: Arc::new(SessionFamilyStore::new()),
             session_max_age_ns: 24 * 60 * 60 * 1_000_000_000,
             session_idle_ttl_ns: 30 * 60 * 1_000_000_000,
             audit_chain: Arc::new(AuditChain::new([7u8; 32])),
