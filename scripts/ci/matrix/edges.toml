@@ -39,11 +39,12 @@ reason = "the TypeScript numeric-dial test pins its BatchOp discriminator table 
 paths = [
   "crates/query/shamir-query-types/src/wire/scalars/wire_fault.rs",
   "crates/client/shamir-client-node/js/wrapper.js",
+  "crates/client/shamir-client-node/src/lib.rs",
 ]
 crates = []
 propagate = "tests"
 flags = ["ts"]
-reason = "the TypeScript fault-code test pins the shared WireFaultCode table against the Rust enum source and the Node wrapper's table; a change to either file must run ts-unit"
+reason = "the TypeScript fault-code test pins the shared WireFaultCode table against the Rust enum source, the Node wrapper's table and the Node addon's table; a change to any of them must run ts-unit"
 
 [[edge]]
 paths = ["crates/query/shamir-query-builder/tests/fixtures/wire_ops_matrix.json"]
