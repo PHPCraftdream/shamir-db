@@ -14,9 +14,6 @@ use crate::user_directory::record::UserDirectoryState;
 pub trait SessionFence: Send + Sync {
     /// The account or its keys were written, or the write may have landed.
     fn account_written(&self, directory: &FjallUserDirectory, user_id: &[u8; 16]);
-
-    /// The account lost rights that are kept outside its record.
-    fn rights_removed(&self, user_id: &[u8; 16]);
 }
 
 /// Calls the fence for the written accounts when dropped. Declare it before
@@ -55,13 +52,6 @@ impl FjallUserDirectory {
     /// Install the fence; a later one replaces it.
     pub fn install_session_fence(&self, fence: Box<dyn SessionFence>) {
         self.session_fence.store(Some(Arc::new(fence)));
-    }
-
-    /// The account lost rights kept outside the directory (a group membership).
-    pub fn rights_removed(&self, user_id: &[u8; 16]) {
-        if let Some(fence) = self.session_fence.load_full() {
-            fence.rights_removed(user_id);
-        }
     }
 
     /// The account state when `family` may still be served: the user exists, is

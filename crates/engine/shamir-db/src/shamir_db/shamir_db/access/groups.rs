@@ -126,13 +126,8 @@ impl ShamirDb {
             .entry(group_id)
             .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
             .clone();
-        let group_guard = group_lock.lock().await;
-        let members = self.group_members(group_id).await?;
-        let removed = self.system_store.remove_group(group_id).await;
-        drop(group_guard);
-        // Also after an error: the delete may have landed.
-        self.rights_removed(&members).await;
-        removed
+        let _group_guard = group_lock.lock().await;
+        self.system_store.remove_group(group_id).await
     }
 
     /// Rename an existing group.
@@ -293,7 +288,7 @@ impl ShamirDb {
             .entry(group_id)
             .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
             .clone();
-        let group_guard = group_lock.lock().await;
+        let _group_guard = group_lock.lock().await;
         // Existence guard under the group lock — root auth path returns
         // before any existence check.
         if self.system_store.load_group(group_id).await?.is_none() {
@@ -302,25 +297,9 @@ impl ShamirDb {
                 group_id
             )));
         }
-        // Removing a non-member takes no rights away, so it ends nothing.
-        let was_member = self.user_in_group(user_id, group_id).await?;
-        let removed = self
-            .system_store
+        self.system_store
             .remove_group_member(group_id, user_id)
-            .await;
-        drop(group_guard);
-        if was_member {
-            self.rights_removed(&[user_id]).await;
-        }
-        removed
-    }
-
-    /// Tell the embedding server that members lost a group's rights, so that
-    /// it ends their sessions. Called with no group lock held.
-    async fn rights_removed(&self, members: &[u64]) {
-        if let Some(port) = self.user_admin_port() {
-            port.rights_removed(members).await;
-        }
+            .await
     }
 
     /// Shared self-defense gate for the group-CRUD `*_as` methods (task

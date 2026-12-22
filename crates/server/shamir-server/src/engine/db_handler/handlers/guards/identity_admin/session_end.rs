@@ -127,13 +127,6 @@ impl SessionFence for WatchedStores {
             }
         }
     }
-
-    fn rights_removed(&self, user_id: &[u8; 16]) {
-        let Some(cut) = self.cut() else { return };
-        for identity in cut.sessions_of(user_id) {
-            cut.end(&identity);
-        }
-    }
 }
 
 impl ShamirDbHandler {

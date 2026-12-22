@@ -21,9 +21,12 @@ use shamir_query_types::batch::{
 use shamir_query_types::filter::Filter;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscribe::{SubscribeOp, UnsubscribeOp};
 use shamir_query_types::subscription_wire::{SubscribeGrant, SubscriptionResultValue};
 use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
+
+use super::admin::is_coarse_admin_gate_exempt;
 
 fn table_unavailable_response() -> Box<DbResponse> {
     Box::new(crate::db_handler::db_error_response(
@@ -97,6 +100,12 @@ async fn prevalidate_subscriptions(
         let BatchOp::Subscribe(op) = &visit.entry.op else {
             continue;
         };
+        if matches!(actor, Actor::User(_)) && delivers_admin_ops(&op.deliver) {
+            return Some(Box::new(crate::db_handler::db_error_response(
+                "permission_denied",
+                "a reactive delivery of admin ops requires superuser",
+            )));
+        }
         if let Err(refusal) = validate_subscribe(db, db_name, actor, op).await {
             return Some(refusal);
         }
@@ -135,6 +144,16 @@ pub(crate) fn fill_subscribe_placeholders(batch: &BatchRequest, response: &mut B
         }
         result.value = Some(subscribe_placeholder(op.subscribe.len()));
     }
+}
+
+/// The delivery batch runs as the subscriber, past the superuser gate of
+/// `Execute`, so the gate is applied to it here.
+fn delivers_admin_ops(deliver: &DeliverMode) -> bool {
+    let DeliverMode::Batch(sub) = deliver else {
+        return false;
+    };
+    BatchTreeVisitor::new(&sub.batch.queries)
+        .any(|visit| visit.entry.op.is_admin() && !is_coarse_admin_gate_exempt(&visit.entry.op))
 }
 
 fn has_subscribe_ops(queries: &TMap<OpSlot, QueryEntry>) -> bool {

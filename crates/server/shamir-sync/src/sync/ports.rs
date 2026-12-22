@@ -185,25 +185,4 @@ impl UserAdminPort for DirectoryPorts {
         self.write(move |dir| dir.set_superuser(&user, on, now_ns).map(drop))
             .await
     }
-
-    async fn rights_removed(&self, principals: &[u64]) {
-        let principals = principals.to_vec();
-        // A large group ends many sessions: off the async worker.
-        let ended = self
-            .write(move |dir| {
-                for principal in principals {
-                    // A superuser's rights do not come from groups.
-                    if let Some(state) = dir.resolve_by_principal64(principal) {
-                        if !state.superuser {
-                            dir.rights_removed(&state.user_id);
-                        }
-                    }
-                }
-                Ok(())
-            })
-            .await;
-        if let Err(error) = ended {
-            tracing::error!(%error, "ending the sessions of removed group members failed");
-        }
-    }
 }

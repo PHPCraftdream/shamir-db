@@ -254,6 +254,13 @@ impl ShamirDb {
             .map(Some)
     }
 
+    /// The commit gate of the system repository. Access rules, groups and
+    /// names are catalogue writes, so its positions move whenever what an
+    /// actor may read can have changed. `None` if the repository is not open.
+    pub async fn catalogue_gate(&self) -> Option<Arc<shamir_tx::RepoTxGate>> {
+        self.system_store.system_repo().ok()?.tx_gate().await.ok()
+    }
+
     /// Completion cut for subscription activation, not last committed version.
     pub async fn changelog_visible_floor(&self, db: &str, repo: &str) -> Option<u64> {
         let repo = self.get_db(db)?.get_repo(repo)?;

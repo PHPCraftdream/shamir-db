@@ -186,9 +186,4 @@ pub trait UserAdminPort: Send + Sync {
     /// completeness; no live shamir-db-internal caller uses it today (the
     /// wire path is the top-level `DbRequest::SetSuperuser` from #557).
     async fn set_superuser(&self, user: &str, on: bool) -> Result<(), PortError>;
-
-    /// The principals lost rights that are kept outside their account records
-    /// (a group membership): end what they hold open. Default: nothing is
-    /// held.
-    async fn rights_removed(&self, _principals: &[u64]) {}
 }
