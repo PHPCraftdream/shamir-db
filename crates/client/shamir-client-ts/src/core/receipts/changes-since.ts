@@ -29,9 +29,9 @@ function asBytes(v: unknown): Uint8Array {
 }
 
 /** One u64 position as it travels the `QueryValue` wire: `u64 <= i64::MAX`
- * arrives as an int (number/bigint); anything above arrives as the `Big`
- * form — the DECIMAL STRING of the digits (server `to_qv`, mirrored by
- * `u64_wire::deserialize`, `changes_since_response/u64_wire.rs`, whose
+ * arrives as an int (number/bigint); anything above as a uint64 (bigint),
+ * or, from an earlier server, as the DECIMAL STRING of the digits (mirrored
+ * by `u64_wire::deserialize`, `changes_since_response/u64_wire.rs`, whose
  * `visit_str` is Rust `parse::<u64>`: an optional leading `+`, ASCII
  * digits, no sign else, no whitespace). Lossless via bigint, range-checked
  * to the full u64 domain; any other string is the malformed-payload

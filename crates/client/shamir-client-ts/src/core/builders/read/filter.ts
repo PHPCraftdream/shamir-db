@@ -479,10 +479,9 @@ export function bin(bytes: Uint8Array | number[]): Uint8Array {
  *
  * Unified u64 contract (FG-1): values representable in `i64`
  * (`<= 9223372036854775807`) stay a `number` (unchanged, msgpack-safe
- * integer). Values above `i64::MAX` become their EXACT decimal `string` —
- * matching how Rust `Value::Big` / `QueryValue::Big` serialises on the wire
- * (`serializer.serialize_str(&b.to_string())`) and how Rust
- * `FilterValue::String(v.to_string())` represents the same overflow case.
+ * integer). Values above `i64::MAX` become their EXACT decimal `string`, as
+ * Rust `FilterValue::String(v.to_string())` does: a filter literal has no
+ * unsigned form. The server compares such text with a stored number by value.
  *
  * JS strings are exact for arbitrary-precision decimal text, so no `bigint`
  * is needed on this side for correctness (the value only needs a wire

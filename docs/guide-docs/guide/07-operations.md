@@ -2677,11 +2677,13 @@ replication-конфигурация (`profiles`/`publications`/`subscriptions`)
 секреты в дамп не попадают никогда; импортированная база получает новую,
 независимую lineage.
 
-**Stored shapes, не исходные типы.** Storage codec сохраняет `Dec`/`Big` как
-строки и `Set` как список, поэтому дамп фиксирует то, что реально хранится:
-сохранённая строка возвращается как `str`, сохранённый список — как `list`
-(рекурсивно внутри вложенных map/list). Round trip байт-в-байт воспроизводит
-сохранённые байты; `Dec`/`Big` приходят обратно как `str`, `Set` — как `list`.
+**Stored shapes, не исходные типы.** Целое больше `i64::MAX` (до `u64::MAX`)
+хранится числом и выгружается с тегом `big`. `Dec` и прочие `Big` Storage codec
+сохраняет как строки, а `Set` как список, поэтому дамп фиксирует то, что реально
+хранится: сохранённая строка возвращается как `str`, сохранённый список — как
+`list` (рекурсивно внутри вложенных map/list). Round trip байт-в-байт
+воспроизводит сохранённые байты; `Dec` приходит обратно как `str`, `Set` — как
+`list`.
 Импорт принимает все теги value envelope (`dec`, `big`, `set` включительно),
 поэтому будущий экспортёр с явной типизацией не потребует изменений импорта.
 
@@ -3177,12 +3179,12 @@ A constraint is accepted on these types only (`required`, `nullable` and
 
 | Constraint | Types |
 |---|---|
-| `min`, `max` | `int`, `f64`, `dec`, `any` |
+| `min`, `max` | `int`, `f64`, `any` |
 | `len`, `min_len`, `max_len` | `string`, `list`, `map`, `set`, `any` |
 | `unsigned`, `auto_now`, `auto_now_add` | `int`, `any` |
 | `array_of` | `list` |
 | `format` (`email`, `url`, `uuid`, `date`) | `string`, `any` |
-| `compare` | `string`, `int`, `f64`, `dec`, `bool`, `any` |
+| `compare` | `string`, `int`, `f64`, `bool`, `any` |
 | `one_of`, `scalar`, `unique`, `foreign_key` | every type but `null` |
 
 * A path, nested ones too, takes the constraints of its `type`. A union of types
@@ -3194,10 +3196,10 @@ A constraint is accepted on these types only (`required`, `nullable` and
   value.
 * `compare` refuses a value it cannot order against the other field: another
   kind, a list or a map. An absent field is not compared.
-* A record cannot hold a decimal or a set today: they are stored as a string and
-  a list. A `dec` or `set` rule therefore refuses every value except null.
-* `insert` keeps an integer above `i64::MAX` as a number; `update` and `upsert`
-  store it as a string, which numeric bounds under `any` do not judge.
+* The types `dec` and `set`, also as `array_of`, are refused: a record holds
+  neither (a decimal is stored as a string, a set as a list), so such a rule
+  could only refuse every value but null. Keep a decimal as a string or as a
+  scaled `int`, a set as a `list`.
 
 * `one_of` takes literals: null, booleans, integers up to `u64`, floats,
   strings, binary, lists and maps, nested freely. A map member is compared key
@@ -3235,6 +3237,42 @@ stores them.
 * A replica takes the schema of its source as it is and names such rules when it
   restarts. A restored copy behaves as the upgraded server does.
 * A logical import refuses an artifact that carries any schema.
+
+A stored `dec` or `set` rule is reported the same way and keeps refusing every
+value but null.
+
+## Integers above `i64::MAX`
+
+Every write stores an integer from `i64::MAX + 1` to `u64::MAX` as a number:
+`insert`, `update`, `set`, upsert, `on_conflict`, `for_each` over a query
+result, stored procedure writes, cascades, logical import and replication.
+Filters, `ORDER BY`, indexes and `unique` read it as that number. A schema type
+`int` means a signed 64-bit integer and refuses it; use `any`.
+
+A literal in an operand position (a filter, a `for_each` list, a `$fn`
+argument, a `$cond` branch, a schema `default`) has no unsigned form: the
+builders send it as a decimal string (`lit_u64`, `litU64`), and a shell filter
+takes it as a string. A filter compares that string with a stored number by
+value. A write that takes such a literal stores a string.
+
+A filter whose bound is such a string does not use a sorted index; the table is
+scanned.
+
+**Data written by an earlier version.**
+
+* `update` and `set`/upsert stored such an integer as a string. So could other
+  fields of a row those versions rewrote whole (an update that found the row
+  through an index, a cascade), and rows of a replica whose field ids differ
+  from its source's. Nothing converts them: the row keeps the string until a
+  write replaces the value. An index, a `unique` check and an upsert key take
+  the string and the number for two different values, so a unique column may
+  already hold both.
+* To find the strings, filter the field by the pattern `^[0-9]{19,20}$`
+  (`regex` in the builders and the shell). Numbers match no pattern. Then write
+  each value back as a number with `update`.
+* A sorted index built before the upgrade has no entry for the numbers it
+  skipped. If a column holds integers above `i64::MAX`, drop its sorted index
+  and create it again.
 
 **Values in `shamir-client-ts` and the Node package.** A record, filter,
 parameter or schema value is a scalar, a `Uint8Array`, an array or a plain

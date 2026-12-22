@@ -289,9 +289,9 @@ fn lineage_field(element: &QueryValue) -> Result<Value, ShellError> {
 /// - a `QueryValue::Big` (the in-process engine shape) whose value is a
 ///   real `u64` (`0..=u64::MAX`), since a version is a `u64` and a larger
 ///   `Big` can never become one;
-/// - canonical decimal text strictly above `i64::MAX` — the encoder emits
-///   exactly that text for a `u64` above `i64::MAX`, while anything that
-///   fits in an `i64` is emitted as `Int`.
+/// - canonical decimal text strictly above `i64::MAX` —
+///   `optional_version_value` builds that text for such a `u64`, and an
+///   earlier server sent it; anything that fits in an `i64` is an `Int`.
 ///
 /// Arbitrary text is NOT that shape: `"abc"`, `"7"`, `"007"`, `"+1"`,
 /// `" 7"`, `"7 "`, `"-1"` and anything above `u64::MAX` are refused.

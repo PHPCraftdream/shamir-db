@@ -61,3 +61,36 @@ fn rules_that_would_be_refused_now_are_reported_by_path() {
 
     assert_eq!(reported, ["name", "state", "by"]);
 }
+
+#[test]
+fn rules_of_a_type_no_record_holds_are_reported_by_path() {
+    let interner = Interner::new();
+    let rule = |field: &str, ty: &str, elements: Option<&str>| {
+        let id = interner.touch_ind(field).unwrap().into_key().id() as i64;
+        let mut map = new_map();
+        map.insert(
+            "path".to_string(),
+            QueryValue::List(vec![QueryValue::Int(id)]),
+        );
+        map.insert("type".to_string(), QueryValue::Str(ty.to_string()));
+        if let Some(elements) = elements {
+            map.insert(
+                "array_of".to_string(),
+                QueryValue::Str(elements.to_string()),
+            );
+        }
+        QueryValue::Map(map)
+    };
+    let schema = QueryValue::List(vec![
+        rule("price", "dec", None),
+        rule("tags", "set", None),
+        rule("prices", "list", Some("dec")),
+        rule("names", "list", Some("string")),
+    ]);
+
+    let reported: Vec<String> = refused_rules(&schema, &interner)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(reported, ["price", "tags", "prices"]);
+}

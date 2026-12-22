@@ -7,7 +7,7 @@
  * (`adapters/impl/c4j/query-value.ts`): scalars untouched, arrays element-
  * wise, a MAP as `{entries:[{key,value},…]}` in insertion order (the Rust
  * `TMap` is an IndexMap, so wire order is preserved), a `bigint` above
- * `i64::MAX` as its exact decimal string (Rust `Value::Big`) in a
+ * `i64::MAX` as its exact decimal string in a
  * `QueryValue` slot, while a `DVal` slot keeps that `bigint` unsigned
  * (Rust `DVal::Uint`).
  *
