@@ -10,6 +10,7 @@ use crate::common::types::{BindingMode, TransportKind};
 use crate::server::family::error::FamilyError;
 use crate::server::family::snapshot::{FamilyLimits, NewFamily, OpenedFamily};
 use crate::server::family::store::SessionFamilyStore;
+use crate::server::state::rest_nonce::nonce::RestNonce;
 use crate::server::state::rest_nonce::store::{RestNonceError, RestNonceStore};
 
 const NOW: u64 = 1_000_000;
@@ -43,7 +44,7 @@ fn issue_one(
     families: &SessionFamilyStore,
     nonces: &RestNonceStore,
     identity: &SessionIdentity,
-) -> crate::server::state::rest_nonce::nonce::RestNonce {
+) -> RestNonce {
     nonces
         .issue_for_family(families, identity, 1, NOW)
         .expect("issue")
