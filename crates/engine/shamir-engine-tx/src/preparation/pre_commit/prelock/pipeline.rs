@@ -16,7 +16,7 @@ use crate::tx::pre_commit::stale_value::rederive_stale_value_ops_post_stage;
 /// Performs:
 /// - Phase 1: PARTIAL interner overlay merge (already-present names only —
 ///   no new name enters base; #2196 leak fix) + remap of those ids in the
-///   staged bytes. See [`interner`].
+///   staged bytes. See `interner`.
 /// - Phase 2.5: acquire per-table `unique_write_lock` guards in sorted
 ///   token order, for every table with a unique guard OR (#538 Part A) an
 ///   in-flight `create_index_v2` barrier (`needs_write_barrier()`). These

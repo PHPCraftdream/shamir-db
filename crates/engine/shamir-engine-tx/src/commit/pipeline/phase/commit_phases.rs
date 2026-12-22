@@ -57,7 +57,7 @@ pub static FAIL_PHASE_5A_TABLE_TOKEN: std::sync::atomic::AtomicU64 =
 /// [`FAIL_PHASE_5A_TX_ID`] (fails EVERY attempt, proving deferral), this
 /// pair fails exactly [`FAIL_PHASE_5A_TRANSIENT_REMAINING`] attempts for
 /// the matching tx and then lets the real call through — so a test can
-/// prove the bounded retry in [`retry_materialize`] genuinely RECOVERS
+/// prove the bounded retry in `retry_materialize` genuinely RECOVERS
 /// (not just defers) once `apply_data_batch` no longer needs an upfront
 /// `ops.clone()`: the SAME borrowed `&[KvOp]` must still be applied
 /// correctly on the attempt that finally succeeds.
@@ -122,7 +122,7 @@ pub static FAIL_VECTOR_PROMOTE_ONCE_REMAINING: std::sync::atomic::AtomicU32 =
 pub static FAIL_VECTOR_DELTA_TX_ID: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-/// F-74 (#901) test-only ordering toggle for [`apply_index_batch`]. When
+/// F-74 (#901) test-only ordering toggle for `apply_index_batch`. When
 /// `true`, Phase 5c temporarily reverts to the OLD, buggy apply-then-bump
 /// order (postings land, THEN the per-index epoch is bumped) instead of the
 /// fixed bump-then-apply order, so a test can reconstruct the exact TOCTOU
@@ -134,7 +134,7 @@ pub static TEST_LEGACY_APPLY_THEN_BUMP_ORDER: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// F-74 (#901) test-only pause/resume handshake for
-/// [`apply_index_batch`]'s bump-vs-apply seam. Shape mirrors
+/// `apply_index_batch`'s bump-vs-apply seam. Shape mirrors
 /// `read_asof_seek.rs`'s `SeekLoopPreIterHook` / `TEST_SEEK_LOOP_PRE_ITER_HOOK`
 /// (F-58) and `commit.rs`'s `PostValidatePrePublishHook` /
 /// `TEST_POST_VALIDATE_PRE_PUBLISH_HOOK`: `reached` lets the driving test
@@ -157,7 +157,7 @@ pub static TEST_INDEX_BATCH_BUMP_APPLY_HOOK: std::sync::OnceLock<
 
 /// Parks on `TEST_INDEX_BATCH_BUMP_APPLY_HOOK` if a test installed one; a
 /// true no-op otherwise. Fires strictly between the bump and apply calls in
-/// [`apply_index_batch`], regardless of which of the two orderings
+/// `apply_index_batch`, regardless of which of the two orderings
 /// (`TEST_LEGACY_APPLY_THEN_BUMP_ORDER`) is active — i.e. always at the exact
 /// program point between "epoch bump" and "posting apply", whichever one ran
 /// first.
@@ -842,7 +842,7 @@ pub(crate) async fn apply_index_batch(
 
 /// R2a follow-up 3: repository-scoped, one-shot gate that detaches the
 /// marker save into a non-abortable task inside `persist_markers` (see
-/// [`orphan_marker_park_save`]). Process-global (per-test process
+/// `orphan_marker_park_save`). Process-global (per-test process
 /// isolation).
 #[cfg(any(test, feature = "test-util"))]
 pub struct OrphanMarkerSaveHook {

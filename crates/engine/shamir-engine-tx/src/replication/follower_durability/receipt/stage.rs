@@ -255,7 +255,7 @@ fn marker_key(key: MetaKey) -> RecordKey {
 /// reprojected downstream event HERE so the journal bytes and the receipt's
 /// `downstream_events` are literally identical byte sequences. Counters are
 /// filled later (materialize time, when the before-values are known) via
-/// [`set_counters`].
+/// `set_counters`.
 ///
 /// NOTE the combined structural bound: the caller CHUNKS before this point;
 /// this check is the fail-loud backstop (`encode_receipt` would reject it

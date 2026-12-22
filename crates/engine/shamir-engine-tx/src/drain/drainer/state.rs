@@ -25,7 +25,7 @@ const DEFAULT_WINDOW_HIGH_WATERMARK: usize = 64 * 1024;
 
 /// Repo-level single-owner drainer.
 ///
-/// Holds a [`Notify`] so a producer (the commit path, in P1d-2b) can wake
+/// Holds a `Notify` so a producer (the commit path, in P1d-2b) can wake
 /// the drain loop on every commit, plus a monotonic counter of versions
 /// drained so far (telemetry / tests). One background task per repo owns
 /// the loop; explicit drains serialize with it across awaited replay I/O.

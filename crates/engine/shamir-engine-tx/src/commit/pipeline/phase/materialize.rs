@@ -80,8 +80,8 @@ pub static TEST_PRE_MATERIALIZE_REPO: std::sync::OnceLock<String> = std::sync::O
 /// Data and index projections govern snapshot visibility. Counter drift is
 /// advisory, and HNSW promotion remains a derived post-lock accelerator.
 ///
-/// Returns a [`PostPublishState`] that the caller passes to
-/// [`post_publish_cleanup`]. Phase 6.5 (markers) and Phase 7 (WAL cleanup)
+/// Returns a `PostPublishState` that the caller passes to
+/// `post_publish_cleanup`. Phase 6.5 (markers) and Phase 7 (WAL cleanup)
 /// are I/O-bound and also run outside the lock.
 ///
 /// Phase 6 settles visibility only after the data and index projections succeed.
@@ -353,7 +353,7 @@ pub(in crate::tx) async fn apply_tracked_counter_phase(
     }
 }
 
-/// State carried from [`materialize`] to [`post_publish_cleanup`].
+/// State carried from [`materialize`] to `post_publish_cleanup`.
 /// Both run outside `commit_lock` (P2b).
 pub(in crate::tx) struct PostPublishState {
     pub tx_id: u64,
@@ -493,7 +493,7 @@ pub static FORCE_A5_UNSAFE: std::sync::atomic::AtomicBool =
 /// interner delta max-id is safe — i.e. the repo's persisted interner
 /// high-water mark covers the entry's max id.
 ///
-/// Shared by the inline Phase-7 path ([`post_publish_cleanup`]) and the
+/// Shared by the inline Phase-7 path (`post_publish_cleanup`) and the
 /// background [`Drainer`](crate::tx::drainer::Drainer): truncating an entry
 /// whose delta references intern-ids NOT yet persisted would, on a crash,
 /// leave the interner unable to decode the very records the (now-truncated)
@@ -544,7 +544,7 @@ pub(crate) async fn interner_delta_safe_to_truncate(
 ///
 /// #426 (VR-4 variant A): this is the GRAPH half only. The DURABLE delta
 /// chunk (`DeltaOp::Upsert`/`Delete`) is appended PRE-publish by
-/// [`apply_vector_delta_batch`] (called from [`apply_vector_delta_phase`](super::commit_phases::apply_vector_delta_phase)),
+/// `apply_vector_delta_batch` (called from [`apply_vector_delta_phase`](super::commit_phases::apply_vector_delta_phase)),
 /// so a post-lock graph-promote failure leaves the mutation durable in the
 /// delta-log — `restore_on_open::replay_delta` re-materializes it on the
 /// next open.
@@ -693,7 +693,7 @@ pub(crate) async fn apply_vector_graph_batch(
 /// `version_guard.commit()` so the delta chunk is durable by the time the
 /// tx is reader-visible. A restart loads snapshot + delta via
 /// `restore_on_open::replay_delta` and re-materializes the vectors. The
-/// GRAPH half ([`apply_vector_graph_batch`]) stays post-lock.
+/// GRAPH half (`apply_vector_graph_batch`) stays post-lock.
 ///
 /// Idempotency: `replay_delta` applies ops via `adapter.upsert/delete`
 /// (last-write-wins); a duplicate chunk on retry overwrites the same
