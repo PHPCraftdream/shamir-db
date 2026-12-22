@@ -63,11 +63,11 @@ declare interface IDBOpenDBRequest extends IDBRequest<IDBDatabase> {
 declare interface IDBObjectStore {
   put(value: unknown, key?: string | number): IDBRequest<IDBValidKey>;
   get(key: string | number): IDBRequest<unknown>;
+  getKey(key: string | number): IDBRequest<IDBValidKey | undefined>;
   getAll(): IDBRequest<unknown[]>;
   getAllKeys(): IDBRequest<IDBValidKey[]>;
   delete(key: string | number): IDBRequest<undefined>;
   clear(): IDBRequest<undefined>;
-  containsKey(key: string | number): IDBRequest<boolean>;
 }
 
 declare interface IDBTransaction {

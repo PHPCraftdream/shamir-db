@@ -141,6 +141,14 @@ class FakeObjectStore {
     return req as unknown as IDBRequest<Stored | undefined>;
   }
 
+  getKey(key: IDBValidKey): IDBRequest<IDBValidKey | undefined> {
+    this.tx.requestCreated();
+    const req = new FakeRequest<IDBValidKey | undefined>(this.store.has(key) ? key : undefined, undefined, (failed) =>
+      this.tx.requestDone(failed),
+    );
+    return req as unknown as IDBRequest<IDBValidKey | undefined>;
+  }
+
   getAll(): IDBRequest<Stored[]> {
     this.tx.requestCreated();
     const req = new FakeRequest<Stored[]>(Array.from(this.store.values()), undefined, (failed) =>
@@ -164,14 +172,6 @@ class FakeObjectStore {
       this.tx.requestDone(failed),
     );
     return req as unknown as IDBRequest<undefined>;
-  }
-
-  containsKey(key: IDBValidKey): IDBRequest<boolean> {
-    this.tx.requestCreated();
-    const req = new FakeRequest<boolean>(this.store.has(key), undefined, (failed) =>
-      this.tx.requestDone(failed),
-    );
-    return req as unknown as IDBRequest<boolean>;
   }
 
   clear(): IDBRequest<undefined> {
@@ -550,5 +550,14 @@ describe('IndexedDB failure paths return typed failures', () => {
       indexedDB: idb as unknown as IDBFactory,
     });
     expect(result).toMatchObject({ ok: false, code: 'store_failed' });
+  });
+});
+
+describe('a delete that cannot be carried out', () => {
+  it('rejects instead of answering that there was no record', async () => {
+    const { env, idb } = fakeEnv();
+    const options = { databaseName: 'broken', crypto: env.crypto, indexedDB: env.indexedDB };
+    idb.failure.failOpen = true;
+    await expect(deleteBrowserCredential('any', options)).rejects.toThrow('open failed');
   });
 });

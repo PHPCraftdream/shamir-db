@@ -296,6 +296,16 @@ class DeclaredEdgeAndPathRuleTest(unittest.TestCase):
         self.assertEqual(prose["crates"], [])
         self.assertFalse(prose["flags"]["ts"])
 
+    def test_browser_guide_alone_runs_the_ts_suite_that_pins_its_example(self):
+        guide = "docs/guide-docs/client-server-protocol-spec/CLIENT_BROWSER.md"
+        packages = [pkg("shamir-query-types", directory="crates/query/shamir-query-types")]
+        result = select([guide], packages, real_edges())
+        self.assertTrue(result["flags"]["ts"])
+        self.assertFalse(result["flags"]["live"])
+        self.assertEqual(result["crates"], [])
+        trimmed = without_edges(real_edges(), "CLIENT_BROWSER.md")
+        self.assertFalse(select([guide], packages, trimmed)["flags"]["ts"])
+
     def test_numeric_vectors_alone_set_ts_flag_and_stay_bounded(self):
         # A vectors-only change must run ts-unit (the TS wire-dictionary
         # suites read the file) and the Node binding's error_wire target (it

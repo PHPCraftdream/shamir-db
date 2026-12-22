@@ -9,7 +9,8 @@ name: ts-e2e-nightly
 #
 #  - `ts-e2e`   : `.github/actions/live-ts` — the pure-TypeScript client
 #                 (`crates/client/shamir-client-ts`, TCP/WS, no native
-#                 binding). ubuntu-latest.
+#                 binding) and its browser entry in headless Chrome.
+#                 ubuntu-latest.
 #  - `node-e2e` : `.github/actions/live-node` — the Node.js native binding
 #                 (`shamir-client-node`) driven through `tests/e2e/`.
 #                 windows-latest: MSVC is the established napi build path of

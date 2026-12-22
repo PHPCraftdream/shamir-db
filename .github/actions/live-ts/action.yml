@@ -5,10 +5,11 @@ description: >
   nightly (ts-e2e-nightly.yml) and the release (release.yml). Builds the
   release-profile server once, runs typecheck and the whole vitest suite
   (`src/__tests__/**/e2e-*.test.ts` stop self-skipping because the server
-  binary exists), then applies the fail-closed live-evidence contract: a
-  lane that skips a test is a failure. The caller checks out the candidate
-  first and chooses the runner (ubuntu). A caller may cheapen the build
-  through job-level `CARGO_PROFILE_RELEASE_*` variables.
+  binary exists) and then the browser entry in the runner's headless Chrome
+  (`npm run test:browser`), each under the fail-closed live-evidence
+  contract: a run that executes no test or skips one is a failure. The caller
+  checks out the candidate first and chooses the runner (ubuntu). A caller may
+  cheapen the build through job-level `CARGO_PROFILE_RELEASE_*` variables.
 
 runs:
   using: composite
@@ -82,4 +83,28 @@ runs:
           --fixture crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json \
           --fixture crates/devtools/shamir-e2e/tests/matrix/legacy/fixtures/captured_named_ping_body.bin \
           --counts "$RUNNER_TEMP/ts-e2e.json" \
+          --counts-kind vitest-json
+    # The browser entry in a real Chrome over WSS against the same binary; its
+    # own counts, so a browser run that skipped everything cannot hide in the
+    # suite above. Runs even when that suite failed.
+    - name: TS client in a real browser (vitest)
+      if: ${{ !cancelled() }}
+      shell: bash
+      working-directory: crates/client/shamir-client-ts
+      run: |
+        set -euo pipefail
+        npm run test:browser -- --reporter=default --reporter=json \
+          --outputFile.json="$RUNNER_TEMP/ts-browser.json" 2>&1 | tee "$RUNNER_TEMP/ts-browser.log"
+    - name: Browser live-evidence contract (fail closed)
+      if: always()
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 -I scripts/ci/gates/merge_gate_check.py --live-evidence \
+          --expected-sha "$GITHUB_SHA" \
+          --actual-sha "$(git rev-parse HEAD)" \
+          --server-binary "${SHAMIR_SERVER_BIN:-}" \
+          --server-sha256 "${SHAMIR_SERVER_SHA256:-}" \
+          --fixture crates/client/shamir-client-ts/src/platform/__tests__/live-browser/page/example.js \
+          --counts "$RUNNER_TEMP/ts-browser.json" \
           --counts-kind vitest-json
