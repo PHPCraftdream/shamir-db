@@ -57,6 +57,7 @@ class NativeClient {
   async reconnect() { return new NativeClient(); }
   async openRestSession() {
     return {
+      expiresAtNs: () => 1800000000000000000n,
       execute: async (db, bytes) => {
         if (restFailure) throw new Error(restFailure);
         // The native method: `this` is wrapped, its `execute` takes objects.
@@ -593,6 +594,88 @@ test('receipts are reachable from this package', async () => {
   assert.deepStrictEqual(observed, [{ repo: 'main', version: 3n, visibility: { state: 'visible' } }]);
 });
 
+test('changesSince and resolvePrincipal run through execute', async () => {
+  const client = start();
+  const batches = [];
+  const answers = [
+    { changes_since: { records: [{ changes_since: 4, events: [], gap_at: null, visible_through: 9 }] } },
+    { u: { records: [{ users: [{ name: 'bob', principal64: 7 }] }] } },
+    { u: { records: [{ users: [] }] } },
+  ];
+  client.execute = async (db, batch) => {
+    batches.push([db, batch]);
+    return { results: answers.shift() };
+  };
+  assert.deepStrictEqual(await client.changesSince('shop', 'main', 4, 10, true),
+    { changes_since: 4n, events: [], gap_at: null, visible_through: 9n });
+  assert.equal(await client.resolvePrincipal('bob'), 7n);
+  await assert.rejects(() => client.resolvePrincipal('nobody'), /no such user/);
+  assert.deepEqual(batches.map(([db]) => db), ['shop', 'default', 'default']);
+});
+
+test('the backup and export calls are one execute request each', async () => {
+  const { decodeRequest } = await codec();
+  const refused = faultReply(9);
+  const client = start(refused, refused, refused, refused, refused, refused);
+  const calls = [
+    () => client.startBackup('shop', 'to'), () => client.backupStatus('shop'),
+    () => client.cancelBackup('shop'), () => client.startExport('shop'),
+    () => client.exportStatus('shop'), () => client.cancelExport('shop'),
+  ];
+  for (const call of calls) {
+    await assert.rejects(call, error =>
+      error instanceof wrapper.ShamirDbError && error.code === 'unsupported_operation');
+  }
+  assert.deepEqual(sent.map(s => decodeRequest(s.bytes).op), new Array(6).fill('execute'));
+});
+
+test('signOp tags an operation with the key of this session', async () => {
+  const { ddl, canonicalBatchOp } = await builders();
+  await connected();
+  const client = start();
+  const op = ddl.dropTable({ hmacTagHex: () => 'other' }, 'shop', 'main', 'items');
+  const signed = client.signOp('shop', op);
+  assert.equal(signed.hmac, Buffer.from(canonicalBatchOp('shop', op)).toString('hex'));
+  assert.equal(op.hmac, 'other');
+});
+
+test('a raw cursor request, the dictionaries and the REST session facts', async () => {
+  const { reply } = await codec();
+  const { cancelCursor } = await builders();
+  const probing = start(reply({ kind: 'cursor_closed', cursor_id: 3n }));
+  assert.equal((await probing.probeCursorOp(cancelCursor(3n))).kind, 'cursor_closed');
+
+  const { Batch } = await builders();
+  const client = await connected('dump_named', 'quickstart_row');
+  await client.execute('shop', Batch.create('r').add('r', await byId()).build());
+  assert.deepStrictEqual(client.dictionaries.repos(), [['shop', 'main']]);
+
+  const rest = await client.openRestSession('localhost:8443');
+  assert.equal(rest.authority, 'localhost:8443');
+  assert.equal(rest.expiresAtNs, 1800000000000000000n);
+  await assert.rejects(() => client.openRestSession('localhost:8443', { requestTimeoutMs: -1 }), TypeError);
+});
+
+test('a subscription can be read by callback and counts what it lost', async () => {
+  const { subscribe } = await builders();
+  const { record, pushData } = await codec();
+  const client = start('dump_named');
+  const data = pushData({
+    variant: 'records', table: 'items', op: 'put', key: 'k', value: record.value, valuePresent: true,
+    commitVersion: 4n, sourceOrdinal: 0n,
+  });
+  const subscription = await client.subscription('shop', subscribe({ table: 'items' }), 7);
+  pushes = [{ kind: 'event', seq: 0n, data }, { kind: 'event', seq: 3n, data }];
+  const seen = await new Promise(resolve => {
+    const got = [];
+    subscription.on(push => {
+      if (got.push(push.seq) === 2) resolve(got);
+    });
+  });
+  assert.deepEqual(seen, [0, 3]);
+  assert.equal(subscription.dropped, 2);
+});
+
 test('a refused batch that applies operation by operation is unknown, not retryable', async () => {
   const { Batch, ddl } = await builders();
   const one = () => Batch.create('w').add('a', ddl.createDb('a')).build();
@@ -601,4 +684,10 @@ test('a refused batch that applies operation by operation is unknown, not retrya
     error instanceof wrapper.ShamirDbError && wrapper.isOutcomeUnknown(error) && !error.retryable);
   await assert.rejects(() => start(faultReply(15)).execute('default', one()), error =>
     !wrapper.isOutcomeUnknown(error) && error.retryable);
+});
+
+test('an operator write refused after it ran is unknown', async () => {
+  const client = start(faultReply(59));
+  await assert.rejects(() => client.startBackup('shop', 'to'), error =>
+    error instanceof wrapper.ShamirDbError && wrapper.isOutcomeUnknown(error) && !error.retryable);
 });

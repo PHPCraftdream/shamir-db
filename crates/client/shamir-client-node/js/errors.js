@@ -96,11 +96,14 @@ class ServerIdentityChangedError extends Error {
   }
 }
 
+/** A client deadline passed: the request's, the connect's or the login's. */
+class ShamirTimeoutError extends Error {}
+
 /**
  * No reply within `requestTimeoutMs`. A read is `retryable`; the server may
  * still apply a write, so its outcome is unknown and it is not.
  */
-class RequestTimeoutError extends Error {
+class RequestTimeoutError extends ShamirTimeoutError {
   constructor(message, unknownOutcome = true) {
     super(message);
     this.name = 'RequestTimeoutError';
@@ -116,7 +119,7 @@ class RequestTimeoutError extends Error {
  * The connection or the login did not finish within `connectTimeoutMs` or
  * `handshakeTimeoutMs`. No request was sent, so trying again is safe.
  */
-class ConnectTimeoutError extends Error {
+class ConnectTimeoutError extends ShamirTimeoutError {
   constructor(phase, message) {
     super(message);
     this.name = 'ConnectTimeoutError';
@@ -181,7 +184,69 @@ class ShamirAbortError extends Error {
   }
 }
 
+/** The server closed a login where a reply was due: it refuses and throttles without a body. */
+class LoginRefusedError extends Error {
+  constructor(stage) {
+    super(`login refused ${stage}: the server closed the connection. It throttles logins `
+      + '(10 per second per address range), locks out repeated failures and keeps at most 16 sessions per account');
+    this.name = 'LoginRefusedError';
+    this.code = 'login_refused';
+  }
+}
+
+class ChallengeLayoutError extends Error {
+  constructor(detail) {
+    super(detail);
+    this.name = 'ChallengeLayoutError';
+    this.code = 'challenge_layout';
+  }
+}
+
+/** This client logged out: the session is over. Log in again for a new one. */
+class LoggedOutError extends Error {
+  constructor() {
+    super('logged out: this session has ended; log in again');
+    this.name = 'LoggedOutError';
+    this.code = 'logged_out';
+    this.retryable = false;
+  }
+}
+
+/** Session-layer authentication failed; `code` names the check. */
+class SessionAuthError extends Error {
+  constructor(code, detail) {
+    super(`session auth failed (${code}): ${detail}`);
+    this.name = 'SessionAuthError';
+    this.code = code;
+  }
+}
+
+/** The REST session cannot be configured as asked. */
+class RestConfigError extends Error {
+  constructor(detail) {
+    super(`invalid REST config: ${detail}`);
+    this.name = 'RestConfigError';
+    this.code = 'invalid_rest_config';
+    this.retryable = false;
+  }
+}
+
+/** The handshake contexts of the Rust client that are session authentication. */
+const SESSION_AUTH_CODES = {
+  'activation session identity mismatch': 'activation_mismatch',
+  'activation challenge expired': 'challenge_expired',
+  'key login grant mismatch': 'grant_mismatch',
+  'reconnect binding mismatch': 'reconnect_rejected',
+};
+
 const REASONS = [
+  [/^client closed$/, () => new ConnectionClosedError('client closed', false)],
+  [/^handshake: login refused (.*)$/s, ([, stage]) => new LoginRefusedError(stage)],
+  [/^handshake: (invalid (?:v1 )?challenge layout)$/,
+    ([, detail]) => new ChallengeLayoutError(detail)],
+  [new RegExp(`^handshake: (${Object.keys(SESSION_AUTH_CODES).join('|')})$`),
+    ([, detail]) => new SessionAuthError(SESSION_AUTH_CODES[detail], detail)],
+  [/^protocol: (REST authority .*)$/s, ([, detail]) => new RestConfigError(detail)],
   [/^unknown_server:([0-9a-f]{64})$/, ([, pin]) => new UnknownServerError(Buffer.from(pin, 'hex'))],
   [/^password_changed$/, () => new PasswordChangedError()],
   [/^connection_closed:(none|unknown):(.*)$/s,
@@ -241,6 +306,16 @@ module.exports = {
     RestUnknownOutcomeError,
     RestNotSentError,
     ShamirAbortError,
+    ShamirTimeoutError,
+    LoginRefusedError,
+    ChallengeLayoutError,
+    LoggedOutError,
+    SessionAuthError,
+    RestConfigError,
+    // The names `@shamir/client` gives the same conditions.
+    ConnectionLostError: ConnectionClosedError,
+    ShamirServerError: ServerEnvelopeError,
+    HandshakeVersionMismatchError: LoginRefusedError,
   },
   typed,
   typedError,

@@ -106,6 +106,7 @@ pub struct ShamirClient {
     pin: [u8; 32],
     pub(super) session_id: Snapshot<Vec<u8>>,
     expires_at_ns: u64,
+    generation: u64,
     /// The `requestTimeoutMs` option as given. The deadline it stands for
     /// bounds each JS call (lock wait + write + response wait) from the moment
     /// it starts (RV-CLIENT-NODE-1CFB3796).
@@ -125,6 +126,7 @@ pub(crate) fn from_core(client: core::Client, request_timeout: Option<Duration>)
     let pin = client.server_pub_key_pin();
     let session_id = client.session_id().to_vec();
     let expires_at_ns = client.expires_at_ns();
+    let generation = client.generation();
     let server_query_version = client.server_query_version();
     let kdf_upgrade_required = client.kdf_upgrade_required();
     let rotation = client
@@ -138,6 +140,7 @@ pub(crate) fn from_core(client: core::Client, request_timeout: Option<Duration>)
         pin,
         session_id: Snapshot::new(session_id),
         expires_at_ns,
+        generation,
         request_timeout,
         server_query_version,
         kdf_upgrade_required,
@@ -334,15 +337,24 @@ impl ShamirClient {
         BigInt::from(self.expires_at_ns)
     }
 
+    /// Session generation: it grows with every reconnect.
+    #[napi]
+    pub fn generation(&self) -> BigInt {
+        BigInt::from(self.generation)
+    }
+
     /// Open the REST session for `authority`, the `host[:port]` of the
     /// server's REST listener. Its certificate is the one this connection
     /// names; `caPem` trusts that CA instead, for a proxy in front.
+    /// `requestTimeoutMs` is the deadline of its requests (`0`: none) instead
+    /// of the connection's.
     #[napi]
     pub fn open_rest_session<'env>(
         &self,
         env: &'env Env,
         authority: String,
         ca_pem: Option<String>,
+        request_timeout_ms: Option<u32>,
     ) -> Result<PromiseRaw<'env, RestSession>> {
         let trust = ca_pem
             .map(|pem| core::WssTrust::pem(pem.as_bytes()))
@@ -350,7 +362,8 @@ impl ShamirClient {
             .map_err(infra_error)?;
         let (state, mut shutdown, deadline, timeout) = self.request_parts();
         let closed = self.shutdown.subscribe();
-        let configured = self.configured_timeout();
+        let own_timeout = millis(request_timeout_ms);
+        let configured = own_timeout.or(self.configured_timeout());
         env.spawn_future(async move {
             let lost = core::LostOutcome::NothingApplied;
             let session = run_request(&state, &mut shutdown, deadline, timeout, lost, |client| {
@@ -360,6 +373,10 @@ impl ShamirClient {
             .map_err(infra_error)?;
             let session = match trust {
                 Some(trust) => session.with_trust(&trust).map_err(infra_error)?,
+                None => session,
+            };
+            let session = match own_timeout {
+                Some(timeout) => session.with_request_timeout(timeout),
                 None => session,
             };
             Ok(RestSession::new(session, state, closed, configured))

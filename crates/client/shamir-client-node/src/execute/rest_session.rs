@@ -43,6 +43,12 @@ impl RestSession {
 
 #[napi]
 impl RestSession {
+    /// Absolute expiry of the REST session (unix nanoseconds).
+    #[napi]
+    pub fn expires_at_ns(&self) -> BigInt {
+        BigInt::from(self.session.expires_at_ns())
+    }
+
     /// `GET /shamir/v1/ping` on the REST listener.
     #[napi(ts_return_type = "Promise<void>")]
     pub fn ping<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {

@@ -14,6 +14,8 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
  * HTTPS. It ends with the connection that opened it.
  */
 export declare class RestSession {
+  /** Absolute expiry of the REST session (unix nanoseconds). */
+  expiresAtNs(): bigint
   /** `GET /shamir/v1/ping` on the REST listener. */
   ping(): Promise<void>
   /**
@@ -100,12 +102,16 @@ export declare class ShamirClient {
    * in JS because nanoseconds since epoch overflow `Number`.
    */
   expiresAtNs(): bigint
+  /** Session generation: it grows with every reconnect. */
+  generation(): bigint
   /**
    * Open the REST session for `authority`, the `host[:port]` of the
    * server's REST listener. Its certificate is the one this connection
    * names; `caPem` trusts that CA instead, for a proxy in front.
+   * `requestTimeoutMs` is the deadline of its requests (`0`: none) instead
+   * of the connection's.
    */
-  openRestSession(authority: string, caPem?: string | undefined | null): Promise<RestSession>
+  openRestSession(authority: string, caPem?: string | undefined | null, requestTimeoutMs?: number | undefined | null): Promise<RestSession>
   /** Health check. */
   ping(): Promise<void>
   /**

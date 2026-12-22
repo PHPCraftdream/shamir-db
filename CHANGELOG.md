@@ -47,6 +47,21 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Rust (breaking): `ClientError::Db` and `AsOfVisibilityTimeout` have an
   `outcome` member.
 
+### The Node client has every call of the TypeScript client
+- New on the Node `ShamirClient`: `changesSince`, `resolvePrincipal`, `signOp`,
+  `startBackup`, `backupStatus`, `cancelBackup`, `startExport`, `exportStatus`,
+  `cancelExport`, `probeCursorOp`, `trustedPin`, `generation`, `dictionaries`.
+  REST sessions have `authority` and `expiresAtNs`, and `openRestSession` takes
+  `requestTimeoutMs`. Cursors have `terminate`; subscriptions have `on`,
+  `dropped` and `throw`.
+- The Node package also exports the TypeScript error names for the same
+  conditions: `ConnectionLostError`, `ShamirServerError`, `ShamirTimeoutError`,
+  `LoginRefusedError`, `HandshakeVersionMismatchError`, `ChallengeLayoutError`,
+  `LoggedOutError`, `SessionAuthError`, `RestConfigError`.
+- Changed: a call on a closed Node client rejects with `ConnectionClosedError`
+  instead of a plain `Error`, and after `logout` with `LoggedOutError`.
+- Rust: `Client::generation` and `RestSession::with_request_timeout`.
+
 ### Logical dump and writes during shutdown
 - A logical dump carries a table's buffer configuration whole. A table with a
   non-default `max_bytes`, `max_entries` or flush setting no longer makes the
