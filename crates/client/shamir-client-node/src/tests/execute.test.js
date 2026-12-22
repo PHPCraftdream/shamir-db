@@ -500,7 +500,7 @@ test('db(name) is the facade of the TypeScript client over this client', async (
       kind: 'tx_committed',
       transaction: {
         tx_id: 7n, status: 'committed', commit_version: 10n, snapshot_version: 9n,
-        materialized: true, visibility: { state: 'visible' },
+        materialized: true, visibility: 'visible',
       },
     }),
     opened(6n),
