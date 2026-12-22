@@ -25,7 +25,8 @@ import {
   SessionAuthError,
 } from '../core/support/errors.js';
 import { ShamirClient } from '../core/client/client.js';
-import type { KeyLoginConnectOptions, ReconnectOptions } from '../core/protocol/session/open.js';
+import type { KeyLoginConnectOptions } from '../core/protocol/session/key-login.js';
+import type { ReconnectOptions } from '../core/protocol/session/open.js';
 import { FakePeerSocket, testPlatform } from './session-peer.js';
 import { ed25519Sign } from '../session-wire/credential.js';
 import {
@@ -421,6 +422,11 @@ describe('reconnect successor checks and lost peer', () => {
 
   it('grant echoing the OLD handle → ReconnectRequiredError', async () => {
     const socket = await expectSuccessorFailure(grantForWith({ handle: HANDLE_OLD }));
+    expect(socket.bodySent.length).toBe(2);
+  });
+
+  it('grant naming another session identity → ReconnectRequiredError', async () => {
+    const socket = await expectSuccessorFailure(grantForWith({ internalIdentity: hex32(0x64) }));
     expect(socket.bodySent.length).toBe(2);
   });
 

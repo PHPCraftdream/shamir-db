@@ -8,6 +8,14 @@
     "nonce_hex": "2121212121212121212121212121212121212121212121212121212121212121",
     "expires_at_ns": 1000000000000
   },
+  "username_forms": [
+    { "raw": "Alice", "normalized": "alice" },
+    { "raw": "\uff21\uff2c\uff29\uff23\uff25", "normalized": "alice" },
+    { "raw": "\uff71\uff98\uff7d", "normalized": "\u30a2\u30ea\u30b9" },
+    { "raw": "\uff76\uff9e", "normalized": "\u30ac" },
+    { "raw": "\u039f\u0394\u039f\u03a3", "normalized": "\u03bf\u03b4\u03bf\u03c3" },
+    { "raw": "\u0130", "normalized": "i\u0307" }
+  ],
   "domain_tags": {
     "auth_key_enroll_v1": "5348414d49522d415554482d4b45592d454e524f4c4c2d7631"
   },

@@ -27,6 +27,8 @@ mod seed_wasm;
 // the Rust module tree (and every `super::` path inside the file) exactly
 // as before the move. The secure-listener fixture moved to the same folder
 // but stays anchored at `harness.rs`, which owned it before the move.
+#[path = "secure/key_login.rs"]
+mod key_login;
 #[path = "secure/refusals.rs"]
 mod refusals;
 mod secure_transports;

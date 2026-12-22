@@ -93,18 +93,20 @@ pub(super) struct SpawnedListeners {
 }
 
 impl ListenerEnv<'_> {
-    /// Per-connection context for one listener.
+    /// Per-connection context for one listener bound at `bound` (`None` for
+    /// local IPC).
     fn context(
         &self,
         binding_mode: BindingMode,
         transport_kind: TransportKind,
         l: &ListenerConfig,
+        bound: Option<SocketAddr>,
     ) -> Arc<ConnectionContext> {
         // Connection-level security knobs from config (slow-loris timeout, etc.)
         let auth_init_timeout =
             Duration::from_millis(self.config.security.connection.auth_init_timeout_ms);
-        let canonical_authority = l.key_login_authority();
-        if canonical_authority.is_none() {
+        let canonical_authorities = l.key_login_authorities(bound);
+        if canonical_authorities.is_empty() {
             tracing::warn!(
                 addr = %l.addr,
                 "key login is refused on this listener: set its `authority` to the \
@@ -114,7 +116,7 @@ impl ListenerEnv<'_> {
         let session = crate::connection::SessionSettings {
             family_store: Arc::clone(self.family_store),
             audience: STREAM_AUDIENCE.to_owned(),
-            canonical_authority,
+            canonical_authorities,
             // The browser accept loop sets the origin of each connection.
             origin: None,
             listener_profile: shamir_connect::frames::session::listener_profile_name(
@@ -214,7 +216,7 @@ pub(super) async fn spawn_listeners(
                     .await
                     .map_err(|e| BootError::Bind(format!("unix {}: {e}", l.addr)))?;
                 tracing::info!(path = %l.addr, kind = ?l.kind, profile = ?l.profile, "listener bound");
-                let ctx = env.context(BindingMode::None, TransportKind::Unix, l);
+                let ctx = env.context(BindingMode::None, TransportKind::Unix, l, None);
                 let token = shutdown_token.clone();
                 let limiter = conn_limiter.clone();
                 let per_ip = per_ip_limiter.clone();
@@ -281,7 +283,7 @@ pub(super) async fn spawn_listeners(
                         .local_addr()
                         .map_err(|e| BootError::Bind(format!("local_addr: {e}")))?;
                     tracing::info!(local_addr = %local_addr, kind = ?l.kind, profile = ?l.profile, "listener bound");
-                    let ctx = env.context(binding_mode, transport_kind, l);
+                    let ctx = env.context(binding_mode, transport_kind, l, Some(local_addr));
                     let acceptor = tls_acceptor.clone();
                     let token = shutdown_token.clone();
                     let limiter = conn_limiter.clone();
@@ -299,7 +301,7 @@ pub(super) async fn spawn_listeners(
                         .local_addr()
                         .map_err(|e| BootError::Bind(format!("local_addr: {e}")))?;
                     tracing::info!(local_addr = %local_addr, kind = ?l.kind, profile = ?l.profile, "listener bound");
-                    let ctx = env.context(binding_mode, transport_kind, l);
+                    let ctx = env.context(binding_mode, transport_kind, l, Some(local_addr));
                     let token = shutdown_token.clone();
                     let limiter = conn_limiter.clone();
                     let per_ip = per_ip_limiter.clone();
@@ -316,7 +318,7 @@ pub(super) async fn spawn_listeners(
                         .local_addr()
                         .map_err(|e| BootError::Bind(format!("local_addr: {e}")))?;
                     tracing::info!(local_addr = %local_addr, kind = ?l.kind, profile = ?l.profile, "listener bound");
-                    let ctx = env.context(binding_mode, transport_kind, l);
+                    let ctx = env.context(binding_mode, transport_kind, l, Some(local_addr));
                     let acceptor = tls_acceptor.clone();
                     let token = shutdown_token.clone();
                     let limiter = conn_limiter.clone();
@@ -345,7 +347,7 @@ pub(super) async fn spawn_listeners(
                         .local_addr()
                         .map_err(|e| BootError::Bind(format!("local_addr: {e}")))?;
                     tracing::info!(local_addr = %local_addr, kind = ?l.kind, profile = ?l.profile, "listener bound");
-                    let ctx = env.context(binding_mode, transport_kind, l);
+                    let ctx = env.context(binding_mode, transport_kind, l, Some(local_addr));
                     let acceptor = tls_acceptor.clone();
                     let token = shutdown_token.clone();
                     let limiter = conn_limiter.clone();

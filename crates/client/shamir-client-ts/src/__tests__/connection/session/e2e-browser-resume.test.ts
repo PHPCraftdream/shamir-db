@@ -132,6 +132,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
         handle,
         holder,
         trustedPin: firstPin!,
+        internalIdentity: identityBefore,
       });
       try {
         expect(await reconnected.ping()).toBeDefined();

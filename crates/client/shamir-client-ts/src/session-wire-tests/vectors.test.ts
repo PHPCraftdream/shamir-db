@@ -301,7 +301,7 @@ describe('session_frames_v1 vectors vs production encoders', () => {
       audience: fixedStr('audience', v),
       sessionSigningKey: array32(fixedStr('session_signing_key_hex', v)),
     };
-    const bytes = encodeKeyLoginHello(hello);
+    const bytes = encodeKeyLoginHello(hello, fixedStr('authority', v));
     expectBytesEqual(bytes, requireExpected(v.expected, 'key_login_hello_hex'), 'hello');
   });
 

@@ -80,11 +80,11 @@ describe('key login codec strictness', () => {
   };
 
   it('decodes the canonical hello and rejects unknown algorithm / arity / trailing bytes / short nonce', () => {
-    const canonical = encodeKeyLoginHello(hello);
+    const canonical = encodeKeyLoginHello(hello, 'shamir.test:443');
     expect(() => decodeKeyLoginHello(canonical)).not.toThrow();
 
     const wrongAlgorithm = new WireWriter();
-    wrongAlgorithm.writeArrayHeader(7);
+    wrongAlgorithm.writeArrayHeader(8);
     wrongAlgorithm.writeUnsigned(0x10);
     wrongAlgorithm.writeStr('alice');
     wrongAlgorithm.writeStr('kid-1');
@@ -92,6 +92,7 @@ describe('key login codec strictness', () => {
     wrongAlgorithm.writeBin(CLIENT_NONCE);
     wrongAlgorithm.writeStr('shamir-db');
     wrongAlgorithm.writeBin(sessionPub);
+    wrongAlgorithm.writeStr('shamir.test:443');
     expect(() => decodeKeyLoginHello(wrongAlgorithm.finish())).toThrow(SessionAuthError);
 
     const wrongArity = new WireWriter();
@@ -107,7 +108,7 @@ describe('key login codec strictness', () => {
     expectStrictError(() => decodeKeyLoginHello(withTrailing(canonical)));
 
     const shortNonce = new WireWriter();
-    shortNonce.writeArrayHeader(7);
+    shortNonce.writeArrayHeader(8);
     shortNonce.writeUnsigned(0x10);
     shortNonce.writeStr('alice');
     shortNonce.writeStr('kid-1');
@@ -115,6 +116,7 @@ describe('key login codec strictness', () => {
     shortNonce.writeBin(new Uint8Array(31).fill(0x11));
     shortNonce.writeStr('shamir-db');
     shortNonce.writeBin(sessionPub);
+    shortNonce.writeStr('shamir.test:443');
     expectStrictError(() => decodeKeyLoginHello(shortNonce.finish()));
   });
 

@@ -289,6 +289,7 @@ export function reconnectOpts(extra: Partial<ReconnectOptions> = {}): ReconnectO
     handle: HANDLE,
     holder: createMacHolderSigner(platform, hex32(0x51)),
     trustedPin: platform.sha256(serverPub),
+    internalIdentity: INTERNAL_IDENTITY,
     ...extra,
   };
 }

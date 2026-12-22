@@ -39,6 +39,8 @@ pub(in crate::engine) use handler::{DisconnectCancel, MutationTasks};
 pub(crate) use handler::{ExportActivityProjection, ExportJobActivityGuard};
 pub use handlers::admin::AdminGlue;
 /// Authorization-time repo dictionary snapshot reader (field-id-dictionary-delivery §5).
-pub use handlers::dictionary_snapshot::DictionarySnapshotService;
+pub use handlers::dictionary_snapshot::{
+    DictionarySnapshotService, DICTIONARY_FRAME_BUDGET, GRANT_ENVELOPE_RESERVE_BYTES,
+};
 pub(crate) use repo_audit::CancelRefusalAudit;
 pub use wire_faults::{db_error_response, db_fault_label, db_fault_parts, fault_code};

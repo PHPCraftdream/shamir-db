@@ -25,7 +25,7 @@ pub const KEY_LOGIN_PROOFS_TAG: u8 = 0x12;
 pub const KEY_LOGIN_GRANT_TAG: u8 = 0x13;
 
 /// Element count of the hello frame array.
-const HELLO_LEN: usize = 7;
+const HELLO_LEN: usize = 8;
 /// Element count of the challenge frame array.
 const CHALLENGE_LEN: usize = 9;
 /// Element count of the proofs frame array.
@@ -48,11 +48,15 @@ pub struct KeyLoginHelloFrame {
     pub audience: String,
     /// Ephemeral session-signing public key.
     pub session_signing_key: UserPublicKey,
+    /// Authority the client dialled and signs over (`host:port` or the IPC
+    /// endpoint); the server signs it only when the listener answers to it.
+    pub authority: String,
 }
 
 impl KeyLoginHelloFrame {
-    /// Build the wire frame from the lane-2 hello payload.
-    pub fn from_hello(hello: &KeyLoginHello) -> Self {
+    /// Build the wire frame from the lane-2 hello payload and the dialled
+    /// authority.
+    pub fn from_hello(hello: &KeyLoginHello, authority: &str) -> Self {
         Self {
             username: hello.username.clone(),
             kid: hello.kid.clone(),
@@ -60,6 +64,7 @@ impl KeyLoginHelloFrame {
             client_nonce: hello.client_nonce,
             audience: hello.audience.clone(),
             session_signing_key: hello.session_signing_key,
+            authority: authority.to_owned(),
         }
     }
 
@@ -85,6 +90,7 @@ impl KeyLoginHelloFrame {
             Value::Binary(self.client_nonce.to_vec()),
             Value::from(self.audience.as_str()),
             Value::Binary(self.session_signing_key.as_bytes().to_vec()),
+            Value::from(self.authority.as_str()),
         ])
     }
 
@@ -107,6 +113,7 @@ impl KeyLoginHelloFrame {
                 "key login hello",
                 "session_signing_key",
             )?),
+            authority: field_str(fields[7], "key login hello", "authority")?,
         })
     }
 }

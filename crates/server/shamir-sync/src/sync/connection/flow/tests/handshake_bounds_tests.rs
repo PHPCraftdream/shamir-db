@@ -103,7 +103,7 @@ async fn key_login_without_a_listener_authority_is_refused() {
     let cores = FixtureCores::open();
     let kid = enrolled_key(&cores);
     let mut ctx = (*echo_context(&cores)).clone();
-    ctx.session.canonical_authority = None;
+    ctx.session.canonical_authorities = Vec::new();
     let (framer, mut peer) = duplex();
     let _join = FixtureCores::spawn(Arc::new(ctx), framer);
 

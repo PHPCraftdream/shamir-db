@@ -6,6 +6,8 @@
  */
 
 import { createHash, createHmac, randomBytes as nodeRandomBytes, timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import type { Socket as NetSocket } from 'node:net';
 import type { Socket, Platform, Argon2Params } from '../core/support/platform.js';
 import { ShamirClient } from '../core/client/client.js';
 import {
@@ -32,6 +34,7 @@ import {
   type ReconnectChallenge,
 } from '../session-wire/reconnect.js';
 import type { DictionarySnapshot } from '../core/support/dictionary/dictionary-cache.js';
+import { NodeIpcSocket } from '../platform/node.js';
 
 // ── fake socket ──────────────────────────────────────────────────────────────
 
@@ -92,6 +95,44 @@ export class FakePeerSocket implements Socket {
     if (this.#messageHandlerSet) this.messageHandler(out);
     else this.#queue.push(out);
   }
+}
+
+// ── the real local-IPC socket ────────────────────────────────────────────────
+
+/**
+ * `NodeIpcSocket` over a scripted peer. A frame reaches it the moment the peer
+ * answers, so the reader's limit of that moment applies to it.
+ */
+export function ipcSocketOver(peer: Socket): NodeIpcSocket {
+  const net = new EventEmitter();
+  let attached = false;
+  const end = (): void => { net.emit('close'); };
+  Object.assign(net, {
+    write: (data: Uint8Array): boolean => {
+      // Attach on the first write: the reader above the socket is listening.
+      if (!attached) {
+        attached = true;
+        peer.onMessage((frame) => net.emit('data', Buffer.from(frame)));
+      }
+      peer.send(new Uint8Array(data));
+      return true;
+    },
+    end,
+    destroy: end,
+  });
+  return new NodeIpcSocket(net as unknown as NetSocket);
+}
+
+/** Dictionary snapshots that put a grant well above the 4 KiB pre-login limit. */
+export function largeDictionaries(): DictionarySnapshot[] {
+  return [{
+    database: 'default',
+    repo: 'main',
+    incarnation: new Uint8Array(16).fill(0xab),
+    watermark: 400n,
+    complete: true,
+    entries: Array.from({ length: 400 }, (_, i): [bigint, string] => [BigInt(i + 1), `field_name_${i}_padding`]),
+  }];
 }
 
 // ── utilities ────────────────────────────────────────────────────────────────
@@ -261,6 +302,7 @@ export async function openFakeSessionClient(opts: FakeClientOptions = {}): Promi
     handle: initialHandle,
     holder,
     trustedPin: platform.sha256(ed25519PublicKeyFromSeed(serverSeed)),
+    internalIdentity,
     requestTimeoutMs: opts.requestTimeoutMs ?? 250,
   };
   const client = transport === 'ipc'

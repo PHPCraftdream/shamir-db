@@ -92,10 +92,21 @@ async fn exchange<F: Framer>(
     if hello.audience != ctx.session.audience {
         return Err(HandshakeError::Policy);
     }
-    let Some(canonical_authority) = ctx.session.canonical_authority.clone() else {
-        tracing::debug!("key login refused: the listener has no authority");
+    // The server signs only an authority this listener answers to, and it is
+    // the one the client dialled: a relayed hello cannot borrow another name.
+    let canonical_authority = hello_frame.authority.clone();
+    if !ctx
+        .session
+        .canonical_authorities
+        .contains(&canonical_authority)
+    {
+        tracing::debug!(
+            accepted = ?ctx.session.canonical_authorities,
+            "key login refused: not an authority of this listener; \
+             set its `authority` to the host:port clients dial"
+        );
         return Err(HandshakeError::Policy);
-    };
+    }
 
     let now_ns = ctx.meta.now_unix_nanos().map_err(|_| HandshakeError::Io)?;
     let snapshot = ctx.identity.snapshot_at(now_ns);

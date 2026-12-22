@@ -10,6 +10,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildAuthKeyEnrollmentTranscript } from '../wire.js';
+import { normalizeUsername } from '../../../../protocol/scram.js';
 import {
   AUTH_KEY_ENROLL_V1,
   KEY_LOGIN_CREDENTIAL_PROOF_V1,
@@ -38,6 +39,7 @@ const vector = JSON.parse(readFileSync(resolve(
   };
   domain_tags: Record<string, string>;
   expected: Record<string, string>;
+  username_forms: { raw: string; normalized: string }[];
 };
 
 const platform = {
@@ -65,10 +67,20 @@ describe('auth-key enrollment transcript', () => {
   it('matches the shared transcript and signature vector', () => {
     expect(hexOf(utf8(AUTH_KEY_ENROLL_V1))).toBe(vector.domain_tags['auth_key_enroll_v1']);
     expect(hexOf(ed25519PublicKeyFromSeed(seed))).toBe(vector.fixed.user_credential_public_hex);
-    for (const account of [vector.fixed.account, 'Alice']) {
+    const spellings = vector.username_forms
+      .filter((form) => form.normalized === vector.fixed.account)
+      .map((form) => form.raw);
+    expect(spellings.length).toBeGreaterThan(1);
+    for (const account of [vector.fixed.account, ...spellings]) {
       const transcript = buildAuthKeyEnrollmentTranscript(platform, serverKey, account, publicKey, challenge);
       expect(hexOf(transcript)).toBe(vector.expected['transcript_hex']);
       expect(hexOf(ed25519Sign(transcript, seed))).toBe(vector.expected['signature_hex']);
+    }
+  });
+
+  it('names an account the way the server profile does', () => {
+    for (const { raw, normalized } of vector.username_forms) {
+      expect(normalizeUsername(raw), JSON.stringify(raw)).toBe(normalized);
     }
   });
 

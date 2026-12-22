@@ -26,9 +26,9 @@ pub struct SessionSettings {
     pub family_store: Arc<SessionFamilyStore>,
     /// Target audience bound into login, activation and reconnect transcripts.
     pub audience: String,
-    /// Canonical authority bound into key-login transcripts; `None` refuses
-    /// key login on this listener.
-    pub canonical_authority: Option<String>,
+    /// Authorities a key login may dial this listener by; the one the client
+    /// declares is bound into its transcripts. Empty refuses key login.
+    pub canonical_authorities: Vec<String>,
     /// Optional web origin bound into login and activation transcripts.
     pub origin: Option<String>,
     /// Listener profile name bound into the session binding profile.

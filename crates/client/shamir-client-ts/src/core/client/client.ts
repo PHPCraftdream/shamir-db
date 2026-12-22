@@ -44,6 +44,7 @@ import {
   type SessionOpened,
   type ChannelBinding,
   type KeyLoginConnectOptions,
+  type KeyLoginLocalOptions,
   type ReconnectOptions,
   type ReconnectLocalOptions,
   type ReconnectState,
@@ -242,7 +243,7 @@ export class ShamirClient {
   }
 
   /** Primary login with an Ed25519 credential key (hello → challenge → proofs → grant). */
-  static async connectWithKey(platform: Platform, opts: KeyLoginConnectOptions): Promise<ShamirClient> {
+  static async connectWithKey(platform: Platform, opts: KeyLoginConnectOptions | KeyLoginLocalOptions): Promise<ShamirClient> {
     return ShamirClient.fromOpened(platform, await openKeyLoginConnect(platform, opts), opts.requestTimeoutMs);
   }
 
@@ -312,10 +313,10 @@ export class ShamirClient {
 
   /**
    * What `reconnect` / `reconnectLocal` need, spread into their options:
-   * handle, holder signer and server pin. Secrets: never persist or log it.
+   * handle, holder signer, server pin and identity. Never persist or log it.
    */
   reconnectState(): ReconnectState {
-    return { handle: this._handle, holder: this._holder, trustedPin: this._trustedPin };
+    return { handle: this._handle, holder: this._holder, trustedPin: this._trustedPin, internalIdentity: this._internalIdentity };
   }
 
   /** Session generation (incremented per reconnect grant). */

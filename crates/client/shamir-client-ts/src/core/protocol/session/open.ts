@@ -5,11 +5,12 @@
  * PLATFORM-AGNOSTIC.
  */
 
-import type { Platform } from '../../support/platform.js';
+import type { Platform, Socket } from '../../support/platform.js';
 import * as ed from '@noble/ed25519';
 import { sha512 } from '@noble/hashes/sha512';
 import { WsFramer } from '../framing.js';
 import { runHandshake } from '../protocol.js';
+import { normalizeUsername } from '../scram.js';
 import { withConnectTimeout } from '../../client/client-internals.js';
 import { DEFAULT_CONNECT_TIMEOUT_MS } from '../../types/connection.js';
 import type {
@@ -31,25 +32,9 @@ import {
   bindingProfileFor,
 } from '../../../session-wire/transcript.js';
 import {
-  CREDENTIAL_ALGORITHM_ED25519,
-  Ed25519Keypair,
-  createEd25519HolderSigner,
   createMacHolderSigner,
-  type Ed25519KeyHandle,
   type HolderSigner,
 } from '../../../session-wire/credential.js';
-import {
-  type KeyLoginChallengeFrame,
-  type KeyLoginHello,
-  type VerifiedKeyLoginChallenge,
-  decodeKeyLoginChallengeFrame,
-  decodeKeyLoginGrantFrame,
-  encodeKeyLoginHello,
-  encodeKeyLoginProofsFrame,
-  signKeyLoginProofs,
-  verifyKeyLoginChallenge,
-  verifyKeyLoginGrant,
-} from '../../../session-wire/key_login.js';
 import {
   decodeActivationChallengeFrame,
   decodeActivationGrantFrame,
@@ -135,7 +120,7 @@ export function buildIdentityInput(
 }
 
 /** Key login and reconnect have no trust-on-first-use: refuse before any I/O. */
-function requireServerPin(trustedPin: Uint8Array | undefined, call: string): Uint8Array {
+export function requireServerPin(trustedPin: Uint8Array | undefined, call: string): Uint8Array {
   if (trustedPin?.length !== 32) {
     throw new ShamirDbError(
       'invalid_request',
@@ -143,6 +128,14 @@ function requireServerPin(trustedPin: Uint8Array | undefined, call: string): Uin
     );
   }
   return trustedPin;
+}
+
+/**
+ * The server is verified: lift the IPC reader's pre-login 4 KiB frame limit
+ * (TRANSPORT_UNIX.md §2) before the grant; other sockets have no such limit.
+ */
+export function raiseFrameLimit(socket: Socket): void {
+  (socket as unknown as { markAuthenticated?: () => void }).markAuthenticated?.();
 }
 
 /** Everything needed to verify the server's auth_ok identity. Steps 2-4 of
@@ -240,9 +233,9 @@ export interface SessionOpenPolicy {
  * Run the SCRAM handshake over an already-open link, verify the server's
  * identity (pin + `identity_sig`), run the MANDATORY activation exchange
  * (challenge → confirm → grant) and return the plain result. The server never
- * enters the request loop before activation, so `markAuthenticated` happens
- * only after the grant. Closes the framer and rethrows on any failure; error
- * messages never include handle/nonce/proof/client-key bytes.
+ * enters the request loop before activation. Closes the framer and rethrows on
+ * any failure; error messages never include handle/nonce/proof/client-key
+ * bytes.
  */
 export async function openSession(
   platform: Platform,
@@ -278,6 +271,8 @@ export async function openSession(
       binding: link.binding,
       trustedPin: policy.trustedPin,
     });
+    // The grant carries the dictionaries.
+    raiseFrameLimit(link.socket);
 
     // --- mandatory activation exchange (before the request loop) ---
     const challengeFrame = decodeActivationChallengeFrame(await framer.recv());
@@ -306,12 +301,6 @@ export async function openSession(
       ? grantFrame.session.serverQueryVersion
       : serverQueryVersion;
 
-    // The connection is authenticated: raise the IPC reader's frame ceiling
-    // from the pre-auth 4 KiB to the 16 MiB data limit (TRANSPORT_UNIX.md
-    // §2). The optional marker is a NodeIpcSocket-only capability; other
-    // transports ignore it.
-    (link.socket as unknown as { markAuthenticated?: () => void })
-      .markAuthenticated?.();
     return {
       framer,
       handle: grantFrame.session.handle,
@@ -323,7 +312,7 @@ export async function openSession(
       serverPubKey,
       expiresAtNs: grantFrame.session.expiresAtNs,
       serverQueryVersion: sessionQueryVersion,
-      normalizedUser: username.normalize('NFC'),
+      normalizedUser: normalizeUsername(username),
       binding: link.binding,
       trustedPin,
       dictionaries,
@@ -561,160 +550,6 @@ export async function openLocalSession(
   );
 }
 
-// ── key login (primary login with an Ed25519 credential key) ───────────────
-
-/**
- * Canonical `host:port` authority as the server expects it in
- * `SessionSettings.canonical_authority`: lowercase host, IPv6 literals
- * stripped of surrounding brackets and re-wrapped in `[...]` when the host
- * contains a colon.
- */
-export function canonicalAuthorityFor(host: string, port: number): string {
-  let h = host.toLowerCase();
-  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
-  if (h.includes(':')) h = `[${h}]`;
-  return `${h}:${port}`;
-}
-
-/** Options for {@link openKeyLoginSession} (over an already-open link). */
-export interface KeyLoginOpenOptions {
-  username: string;
-  kid: string;
-  /** The user's stored credential key handle (Ed25519). */
-  credentialKey: Ed25519KeyHandle;
-  /**
-   * Server `SessionSettings.canonical_authority`, e.g. "shamir.test:443" —
-   * must match exactly (defaults via {@link canonicalAuthorityFor}).
-   */
-  canonicalAuthority?: string;
-  /** Transcript origin (web origin; ws-browser only). */
-  origin?: string;
-  /** Session audience; defaults to SESSION_AUDIENCE ('shamir-db'). */
-  audience?: string;
-  /** `SHA256(server_pub_key)`; required, key login never trusts on first use. */
-  trustedPin: Uint8Array;
-  /** Override the wall-clock now (ns) used for expiry checks. */
-  nowNs?: bigint;
-}
-
-/** Dial + key-login options (see {@link ConnectOptions} for shared fields). */
-export interface KeyLoginConnectOptions extends KeyLoginOpenOptions {
-  host: string;
-  port: number;
-  transport?: SessionTransport;
-  tls?: { rejectUnauthorized?: boolean; ca?: string | Uint8Array };
-  /**
-   * Origin header / transcript origin. For ws-browser it defaults to the
-   * page origin in a browser, else `https://${host}`; ignored for native
-   * transports.
-   */
-  origin?: string;
-  connectTimeoutMs?: number;
-  requestTimeoutMs?: number;
-}
-
-/**
- * Run the key-login exchange (hello → challenge → proofs → grant) over an
- * already-open link and return the opened session. Challenge verification
- * (pin, signature, expiry) happens BEFORE any signing. Closes the framer and
- * rethrows on any failure; no secret bytes ever reach error messages.
- */
-export async function openKeyLoginSession(
-  platform: Platform,
-  link: SessionLink,
-  options: KeyLoginOpenOptions,
-): Promise<SessionOpened> {
-  const framer = new WsFramer(link.socket);
-  try {
-    const trustedPin = requireServerPin(options.trustedPin, 'key login');
-    const canonicalAuthority = options.canonicalAuthority ?? '';
-    // Ephemeral session signing key; the holder signer wraps the same handle.
-    const sessionKey = Ed25519Keypair.generate(platform.randomBytes);
-    const normalizedUser = options.username.normalize('NFC');
-    const clientNonce = platform.randomBytes(32);
-    const audience = options.audience ?? SESSION_AUDIENCE;
-    const hello: KeyLoginHello = {
-      username: normalizedUser,
-      kid: options.kid,
-      algorithm: CREDENTIAL_ALGORITHM_ED25519,
-      clientNonce,
-      audience,
-      sessionSigningKey: sessionKey.publicKey,
-    };
-    framer.send(encodeKeyLoginHello(hello));
-    const challengeFrame: KeyLoginChallengeFrame = decodeKeyLoginChallengeFrame(await framer.recv());
-    const profile = bindingProfileFor(link.binding);
-    // Pin / rotation-chain / signature / expiry verification BEFORE any signing.
-    const verified: VerifiedKeyLoginChallenge = verifyKeyLoginChallenge(platform, hello, challengeFrame, {
-      canonicalAuthority,
-      origin: options.origin,
-      binding: profile,
-      trustedPin,
-      nowNs: options.nowNs,
-    });
-    // A signed rotation is not taken silently: the caller decides, as with
-    // password login. Nothing is signed before that.
-    if (!platform.timingSafeEqual(verified.serverPin, trustedPin)) {
-      throw new ServerIdentityChangedError('pin_mismatch', 'server identity rotation pending', verified.serverPin);
-    }
-    const proofs = await signKeyLoginProofs(platform, verified, hello, options.credentialKey, sessionKey);
-    framer.send(encodeKeyLoginProofsFrame({ challengeId: challengeFrame.challenge.challengeId, proofs }));
-    const grantFrame = decodeKeyLoginGrantFrame(await framer.recv());
-    verifyKeyLoginGrant(platform, { hello, verified, grantFrame });
-    const session = grantFrame.session;
-    const dictionaries = new DictionaryCache();
-    dictionaries.applySnapshots(session.dictionaries);
-    const holder = createEd25519HolderSigner(sessionKey);
-    (link.socket as unknown as { markAuthenticated?: () => void })
-      .markAuthenticated?.();
-    return {
-      framer,
-      handle: session.handle,
-      generation: session.generation,
-      generationNonce: session.generationNonce,
-      connectionNonce: session.connectionNonce,
-      holder,
-      internalIdentity: session.internalIdentity,
-      serverPubKey: verified.serverIdentityKey,
-      expiresAtNs: session.expiresAtNs,
-      serverQueryVersion: session.serverQueryVersion,
-      normalizedUser,
-      binding: link.binding,
-      trustedPin: verified.serverPin,
-      dictionaries,
-      audience,
-      ...(options.origin === undefined ? {} : { origin: options.origin }),
-      serverIdentityVersion: verified.serverIdentityVersion,
-    };
-  } catch (e) {
-    await framer.close();
-    throw e;
-  }
-}
-
-/**
- * Dial the selected transport and run the key-login exchange.
- */
-export async function openKeyLoginConnect(
-  platform: Platform,
-  opts: KeyLoginConnectOptions,
-): Promise<SessionOpened> {
-  const trustedPin = requireServerPin(opts.trustedPin, 'key login');
-  const endpoint = endpointFromOptions(opts);
-  const link = await dialEndpoint(platform, endpoint, opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
-  const origin = endpoint.kind === 'ws-browser' ? (opts.origin ?? endpoint.origin) : undefined;
-  return openKeyLoginSession(platform, link, {
-    username: opts.username,
-    kid: opts.kid,
-    credentialKey: opts.credentialKey,
-    canonicalAuthority: opts.canonicalAuthority ?? canonicalAuthorityFor(opts.host, opts.port),
-    origin,
-    audience: opts.audience,
-    trustedPin,
-    nowNs: opts.nowNs,
-  });
-}
-
 // ── reconnect (in-memory handle + fresh challenge/proof) ────────────────────
 
 /**
@@ -728,6 +563,8 @@ export interface ReconnectState {
   holder: HolderSigner;
   /** `SHA256(server_pub_key)`; checked before the client proves anything. */
   trustedPin: Uint8Array;
+  /** Identity of the session being resumed; the grant must name the same one. */
+  internalIdentity: Uint8Array;
 }
 
 /** Reconnect over an already-open link. */
@@ -742,7 +579,7 @@ export interface ReconnectSessionOptions extends ReconnectState {
   expectedServerIdentityVersion?: bigint;
   /** Override the wall-clock now (ns) used for expiry checks. */
   nowNs?: bigint;
-  /** NFC username carried over from the original session, when known. */
+  /** Normalized username carried over from the original session, when known. */
   normalizedUser?: string;
 }
 
@@ -864,6 +701,8 @@ export async function openReconnectSession(
       throw mismatch('reconnect challenge origin mismatch');
     }
 
+    // The server is verified; the grant carries the dictionaries.
+    raiseFrameLimit(link.socket);
     // Only now sign.
     const { proof } = await createReconnectProof(platform, challenge, options.holder);
     framer.send(encodeReconnectProofFrame({ proof }));
@@ -876,6 +715,9 @@ export async function openReconnectSession(
     if (!platform.timingSafeEqual(session.connectionNonce, challenge.newConnectionNonce)) {
       throw new SessionAuthError('grant_mismatch', 'reconnect grant connection nonce does not match the challenge');
     }
+    if (!platform.timingSafeEqual(session.internalIdentity, options.internalIdentity)) {
+      throw new SessionAuthError('grant_mismatch', 'reconnect grant names a different session identity');
+    }
     const newHandleBytes = session.handle.bytes();
     const oldHandleBytes = options.handle.bytes();
     if (bytesEqual(newHandleBytes, oldHandleBytes)) {
@@ -883,9 +725,6 @@ export async function openReconnectSession(
     }
     const dictionaries = new DictionaryCache();
     dictionaries.applySnapshots(session.dictionaries);
-
-    (link.socket as unknown as { markAuthenticated?: () => void })
-      .markAuthenticated?.();
     return {
       framer,
       handle: session.handle,

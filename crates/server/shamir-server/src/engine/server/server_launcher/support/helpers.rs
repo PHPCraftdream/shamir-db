@@ -25,11 +25,10 @@ use shamir_transport_ws::browser::BrowserOriginPolicy;
 use shamir_db::access::Actor;
 use shamir_db::ShamirDb;
 use shamir_sync::DictionaryProvider;
-use shamir_transport_tcp::MAX_FRAME_SIZE_DEFAULT;
 
 use crate::config::{Config, ResolvedSchedule};
 use crate::connection::{ConnTasks, ConnectionContext};
-use crate::db_handler::DictionarySnapshotService;
+use crate::db_handler::{DictionarySnapshotService, DICTIONARY_FRAME_BUDGET};
 use crate::server::boot_error::BootError;
 use crate::server_meta::ServerMetaStore;
 use crate::sync::durability::backup::provision_snapshot_lease;
@@ -178,8 +177,7 @@ pub(super) fn build_ctx(
     let idle_timeout = shamir_tunables::instance_defaults::CONN_IDLE_TIMEOUT;
     // Dictionary delivery at authorization (field-id-dictionary-delivery §5):
     // every listener context carries the production snapshot reader bound by
-    // the post-auth frame budget (the transport MAX_FRAME_SIZE_DEFAULT). The
-    // trait is not
+    // the post-auth frame minus the grant envelope. The trait is not
     // named here — coercion into the ConnectionContext field type applies.
     let dictionary_provider = DictionarySnapshotService::new(db.clone());
     ConnectionContext::new(
@@ -202,7 +200,7 @@ pub(super) fn build_ctx(
         max_in_flight,
         meta.clone(),
         Some(Arc::new(dictionary_provider)),
-        MAX_FRAME_SIZE_DEFAULT,
+        DICTIONARY_FRAME_BUDGET,
         tasks,
     )
 }

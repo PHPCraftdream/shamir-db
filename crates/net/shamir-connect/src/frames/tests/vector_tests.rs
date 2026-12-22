@@ -38,6 +38,7 @@ struct FixedInputs {
     algorithm: u8,
     client_nonce_hex: String,
     audience: String,
+    authority: String,
     session_signing_key_hex: String,
     server_identity_key_hex: String,
     server_identity_version: u64,
@@ -183,6 +184,7 @@ fn key_login_hello_vector() {
                 .try_into()
                 .expect("key"),
         ),
+        authority: v.fixed.authority.clone(),
     };
     let bytes = frame.encode().expect("encode");
     assert_vector(&bytes, &v.expected.key_login_hello_hex);

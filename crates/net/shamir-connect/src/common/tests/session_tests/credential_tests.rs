@@ -9,6 +9,7 @@ use crate::common::domain_tags::{
     AUTH_KEY_ENROLL_V1, AUTH_KEY_FINGERPRINT_V1, KEY_LOGIN_CREDENTIAL_PROOF_V1,
 };
 use crate::common::key_login::build_key_login_credential_proof_transcript;
+use crate::common::username::NormalizedUsername;
 
 fn fixed_keypair(seed_byte: u8) -> Ed25519Keypair {
     Ed25519Keypair::from_seed(&[seed_byte; 32])
@@ -248,6 +249,13 @@ struct EnrollmentVector {
     fixed: EnrollmentVectorFixed,
     domain_tags: EnrollmentVectorTags,
     expected: EnrollmentVectorExpected,
+    username_forms: Vec<UsernameForm>,
+}
+
+#[derive(serde::Deserialize)]
+struct UsernameForm {
+    raw: String,
+    normalized: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -315,6 +323,21 @@ fn auth_key_enrollment_vector_pins_transcript_and_signature() {
         hex::encode(keypair.sign(&transcript)),
         vector.expected.signature_hex
     );
+}
+
+/// The raw spellings of the shared vector reach the names the TypeScript
+/// client signs over.
+#[test]
+fn username_forms_of_the_vector_match_the_server_profile() {
+    let vector: EnrollmentVector = toml::from_str(include_str!(
+        "../../../../test-vectors/auth_key_enrollment_v1.toml"
+    ))
+    .unwrap();
+    assert!(!vector.username_forms.is_empty());
+    for form in &vector.username_forms {
+        let name = NormalizedUsername::from_raw(&form.raw).expect("accepted name");
+        assert_eq!(name.as_str(), form.normalized, "raw {:?}", form.raw);
+    }
 }
 
 #[test]

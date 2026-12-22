@@ -459,8 +459,8 @@ async fn token_session_sets_a_lasting_credential() {
         kid: key.kid,
         credential,
         trusted_pin: first.server_pub_key_pin(),
-        // The server binds the configured listener address.
-        canonical_authority: "127.0.0.1:0".to_string(),
+        // The loopback default: the listener's bound address.
+        canonical_authority: String::new(),
         origin: None,
         connect_timeout: None,
         handshake_timeout: None,

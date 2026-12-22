@@ -110,6 +110,10 @@ async fn read_hello(server_r: &mut ReadHalf<DuplexStream>) -> KeyLoginHello {
     assert_eq!(frame.username, "alice");
     assert_eq!(frame.kid, "kid-1");
     assert_eq!(frame.audience, SESSION_AUDIENCE);
+    assert_eq!(
+        frame.authority, CANONICAL_AUTHORITY,
+        "the signed authority is declared"
+    );
     assert_ne!(frame.client_nonce, [0u8; 32], "client nonce must be fresh");
     let hello = frame.to_hello();
     assert_eq!(hello.algorithm, CredentialAlgorithm::Ed25519);

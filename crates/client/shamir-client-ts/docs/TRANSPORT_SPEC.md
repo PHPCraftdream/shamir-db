@@ -103,8 +103,9 @@ activation mismatches throw `SessionAuthError`.
 
 Primary login with an Ed25519 credential key:
 
-1. **Hello** → server: username (NFC), `kid`, algorithm Ed25519, client nonce,
-   audience, and the client's ephemeral session signing public key.
+1. **Hello** → server: username (UsernameCaseMapped form), `kid`, algorithm
+   Ed25519, client nonce, audience, the client's ephemeral session signing
+   public key, and the authority it dialled.
 2. **Challenge** ← server: signed challenge (challenge id, server identity key,
    identity version, expiry, canonical authority, optional origin, binding
    profile, optional rotation chain `[previous_pub, transition_until_ns, rotation_proof]`).
@@ -119,8 +120,8 @@ Primary login with an Ed25519 credential key:
    Ed25519 signer over the ephemeral session key.
 
 `canonicalAuthority` defaults to `canonicalAuthorityFor(host, port)`
-(`host:port`, IPv6 re-wrapped in brackets) and must match the server's
-`SessionSettings.canonical_authority`.
+(`host:port`, IPv6 re-wrapped in brackets; the endpoint over local IPC) and
+must be one of the server's `SessionSettings.canonical_authorities`.
 
 ## Session Frames (post-auth)
 

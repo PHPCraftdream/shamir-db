@@ -17,6 +17,7 @@ import {
   BINDING_MODE_TLS_EXPORTER,
   BINDING_MODE_TLS_NO_EXPORT,
   SUPPORTED_VERSION,
+  normalizeUsername,
   type KdfParams,
 } from './scram.js';
 import { browserWsBinding } from './session/binding.js';
@@ -255,9 +256,8 @@ export async function runHandshake(
         bindingMode: (legacyBindingModeIfNumber ?? BINDING_MODE_TLS_NO_EXPORT) as ChannelBinding['bindingMode'],
         exporter: new Uint8Array(32) }
     : binding;
-  // Server normalises the username (PRECIS UsernameCaseMapped + NFC).
-  // We send the NFC form so the two byte strings agree for ASCII usernames.
-  const normalizedUser = username.normalize('NFC');
+  // The server signs over its normalised name; both sides must hash the same.
+  const normalizedUser = normalizeUsername(username);
 
   // --- msg1: auth_init ---
   const clientNonce = platform.randomBytes(32);

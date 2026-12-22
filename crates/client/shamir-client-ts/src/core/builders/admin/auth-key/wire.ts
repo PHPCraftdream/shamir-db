@@ -33,6 +33,7 @@ import {
   concatBytes,
   utf8,
 } from '../../../../session-wire/transcript.js';
+import { normalizeUsername } from '../../../protocol/scram.js';
 import type { Platform } from '../../../support/platform.js';
 
 const encoder = new TextEncoder();
@@ -158,8 +159,8 @@ export function buildAuthKeyEnrollmentTranscript(
   const fingerprint = platform.sha256(concatBytes([utf8(AUTH_KEY_FINGERPRINT_V1), publicKey]));
   return new Transcript(AUTH_KEY_ENROLL_V1)
     .bytes(platform.sha256(serverPublicKey))
-    // The server signs over the case-mapped account name.
-    .bytes(utf8(account.toLowerCase().normalize('NFC')))
+    // The server signs over the normalised account name.
+    .bytes(utf8(normalizeUsername(account)))
     .bytes(fingerprint)
     .bytes(utf8(challenge.challenge_id))
     .bytes(challenge.nonce)

@@ -197,6 +197,7 @@ fn key_login_frames_match_the_vector() {
             &fixed,
             "session_signing_key_hex",
         ))),
+        authority: get(&fixed, "authority").to_owned(),
     };
     assert_eq!(
         hello.encode().expect("hello encode"),

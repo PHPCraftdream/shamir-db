@@ -218,7 +218,7 @@ Authentication is session-only: SCRAM-PIN v2 over TCP/TCP+TLS, native WSS, local
 
 The signed REST listener (`security.rest_listener`) is not available yet: no request nonces or REST sessions are issued, and a server with `enabled: true` refuses to start with a configuration error.
 
-Key login signs the listener's `authority`, the canonical lowercase `host:port` clients dial (IPv6 in brackets). Unset, a loopback listener uses its `addr` and local IPC its endpoint; on any other address, `0.0.0.0` included, key login is refused and the server warns at start:
+Key login signs the authority the client dialled, the canonical lowercase `host:port` (IPv6 in brackets), and the listener accepts it only if it answers to it. A listener's `authority` is then the only accepted value. Unset, a loopback listener accepts its bound address and `localhost` with the same port, and local IPC its endpoint; on any other address, `0.0.0.0` included, key login is refused and the server warns at start. Set `authority` to the `host:port` clients dial:
 
 ```ktav
 listeners: [

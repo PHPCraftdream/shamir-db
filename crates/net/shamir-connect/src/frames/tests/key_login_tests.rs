@@ -19,6 +19,7 @@ fn sample_hello() -> KeyLoginHelloFrame {
         client_nonce: [0x11; 32],
         audience: "shamir-db".to_owned(),
         session_signing_key: UserPublicKey::from_bytes([0x22; 32]),
+        authority: "shamir.example:443".to_owned(),
     }
 }
 
@@ -80,12 +81,15 @@ fn sample_grant() -> KeyLoginGrantFrame {
 fn hello_round_trip() {
     let frame = sample_hello();
     let bytes = frame.encode().expect("encode");
-    assert_eq!(bytes[0], 0x97);
+    assert_eq!(bytes[0], 0x98);
     assert_eq!(bytes[1], KEY_LOGIN_HELLO_TAG);
     let decoded = KeyLoginHelloFrame::decode(&bytes).expect("decode");
     assert_eq!(decoded, frame);
     assert_eq!(decoded.to_hello(), frame.to_hello());
-    assert_eq!(KeyLoginHelloFrame::from_hello(&frame.to_hello()), frame);
+    assert_eq!(
+        KeyLoginHelloFrame::from_hello(&frame.to_hello(), &frame.authority),
+        frame
+    );
 }
 
 #[test]
@@ -158,7 +162,7 @@ fn hello_rejects_map_encoding() {
 #[test]
 fn hello_rejects_wrong_field_count() {
     let mut bytes = sample_hello().encode().expect("encode");
-    bytes[0] = 0x96; // array of 6 instead of 7
+    bytes[0] = 0x97; // array of 7 instead of 8
     let truncated = &bytes[..bytes.len() - 1];
     assert!(KeyLoginHelloFrame::decode(truncated).is_err());
     assert!(KeyLoginHelloFrame::decode(&bytes).is_err());

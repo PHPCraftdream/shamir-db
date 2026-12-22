@@ -14,9 +14,6 @@ export {
   openSession,
   openScramSession,
   openLocalSession,
-  openKeyLoginSession,
-  openKeyLoginConnect,
-  canonicalAuthorityFor,
   endpointFromOptions,
   dialEndpoint,
   buildIdentityInput,
@@ -26,9 +23,17 @@ export {
 export type {
   EndpointOptions,
   SessionOpenPolicy,
+} from './open.js';
+export {
+  openKeyLoginSession,
+  openKeyLoginConnect,
+  canonicalAuthorityFor,
+} from './key-login.js';
+export type {
   KeyLoginOpenOptions,
   KeyLoginConnectOptions,
-} from './open.js';
+  KeyLoginLocalOptions,
+} from './key-login.js';
 export {
   openReconnectSession,
   openReconnectConnect,

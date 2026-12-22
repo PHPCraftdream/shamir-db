@@ -193,7 +193,7 @@ where
         req.binding.exporter,
     );
 
-    let hello_bytes = KeyLoginHelloFrame::from_hello(&hello)
+    let hello_bytes = KeyLoginHelloFrame::from_hello(&hello, &req.canonical_authority)
         .encode()
         .map_err(|e| ClientError::Protocol(format!("key login hello encode: {e}")))?;
     write_frame(&mut *w, &hello_bytes)

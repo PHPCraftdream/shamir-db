@@ -159,7 +159,7 @@ const local = await reconnectLocal({
 });
 ```
 
-`reconnectLocal({ addr, handle, holder, trustedPin, ... })` is the Node-only IPC counterpart of `reconnect` — the same `ReconnectSessionOptions` as `reconnect` plus the IPC address.
+`reconnectLocal({ addr, handle, holder, trustedPin, internalIdentity, ... })` is the Node-only IPC counterpart of `reconnect` — the same `ReconnectSessionOptions` as `reconnect` plus the IPC address.
 
 ---
 
@@ -215,12 +215,17 @@ Primary login with an Ed25519 authentication key (`hello → challenge → proof
 grant`) via `connectWithKey`. Options: `username`, `kid`, `credentialKey` (the
 user's stored credential key handle, e.g. from
 `generateBrowserKeyCredential`), `canonicalAuthority` (defaults to
-`canonicalAuthorityFor(host, port)`, i.e. `host:port`; must match the server's
-`SessionSettings.canonical_authority` exactly), `origin`, `audience`,
+`canonicalAuthorityFor(host, port)`, i.e. `host:port`; the listener must answer
+to it: its `authority` setting, or on an unset loopback listener its address or
+`localhost` with the same port), `origin`, `audience`,
 `trustedPin` (required: key login never trusts on first use),
 `transport`/`tls` (shared with `ConnectOptions`). The client
 generates an ephemeral session signing key; the grant's holder is an Ed25519
 signer over that key.
+
+Node only: `connectLocalWithKey({ addr, username, kid, credentialKey,
+trustedPin })` is the same login over local IPC; `canonicalAuthority` defaults
+to `addr`.
 
 The server identity pin is **verified before any signing**: an invalid signature
 or pin mismatch throws `ServerIdentityChangedError`. As with password login, a
@@ -295,9 +300,10 @@ subscription pushes; the old role-0 request envelopes are gone.
 
 `reconnect` (and the Node-only `reconnectLocal`) re-establish a connection from
 the **in-memory session state** of a live `ShamirClient`:
-`client.reconnectState()` returns the session handle, the holder signer and the
-server pin (`trustedPin`). A call without the pin is refused before anything is
-sent.
+`client.reconnectState()` returns the session handle, the holder signer, the
+server pin (`trustedPin`) and the session's `internalIdentity`; a grant naming
+another identity is refused. A call without the pin is refused before anything
+is sent.
 
 1. Send the reconnect request (handle, client nonce, audience, origin,
    binding profile, expected server identity version).

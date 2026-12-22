@@ -518,7 +518,7 @@ impl FixtureCores {
             SessionSettings {
                 family_store: Arc::clone(&self.family_store),
                 audience: AUDIENCE.to_owned(),
-                canonical_authority: Some(AUTHORITY.to_owned()),
+                canonical_authorities: vec![AUTHORITY.to_owned()],
                 origin: None,
                 listener_profile: listener_profile_name(TransportKind::Tcp).to_owned(),
             },
@@ -706,7 +706,7 @@ pub(crate) fn key_login_hello_frame(kid: &str, session_seed: &[u8; 32], audience
         audience: audience.to_owned(),
         session_signing_key: UserPublicKey::from_bytes(session_keypair.public_bytes()),
     };
-    KeyLoginHelloFrame::from_hello(&hello)
+    KeyLoginHelloFrame::from_hello(&hello, AUTHORITY)
         .encode()
         .expect("encode key login hello")
 }

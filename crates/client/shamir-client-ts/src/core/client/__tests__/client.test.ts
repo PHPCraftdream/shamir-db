@@ -422,6 +422,7 @@ describe('ShamirClient — request/connect timeouts (Finding 2.2)', () => {
         handle: SessionHandle.fromBytes(new Uint8Array(32).fill(0x62)),
         holder: createMacHolderSigner(platform, new Uint8Array(32).fill(0x51)),
         trustedPin: new Uint8Array(32).fill(0x47),
+        internalIdentity: new Uint8Array(32).fill(0x63),
       }).then(
         () => {
           throw new Error('expected connect timeout');

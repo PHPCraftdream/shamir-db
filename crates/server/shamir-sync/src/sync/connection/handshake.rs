@@ -11,17 +11,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use shamir_connect::common::latency::{target_constant_time_ms, LatencyPadGuard};
-use shamir_connect::common::msgpack_reader::MsgpackReader;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::limits::MAX_PRE_AUTH_FRAME;
 use shamir_connect::common::types::TransportKind;
-use shamir_connect::frames::key_login::KEY_LOGIN_HELLO_TAG;
-use shamir_connect::frames::reconnect::RECONNECT_REQUEST_TAG;
 use shamir_connect::server::lockout::subnet_of;
 use shamir_connect::server::rate_limit::RateDecision;
 
 use crate::framer::Framer;
 
+use super::flow::first_frame::{classify_first_frame, FirstFrameKind};
 use super::request_loop::request_loop;
 use super::ConnectionContext;
 
@@ -135,47 +133,6 @@ pub(super) enum HandshakeError {
     /// Client requested a handshake-protocol version this server does not
     /// implement. Fast-rejected before any Argon2id work.
     UnsupportedVersion,
-}
-
-/// Classification of the strict-decoded first frame.
-enum FirstFrameKind {
-    Scram,
-    KeyLogin,
-    Reconnect,
-}
-
-/// Strictly classify a pre-auth first frame.
-///
-/// The whole buffer must be exactly one MessagePack ARRAY (trailing
-/// bytes, maps, named maps and non-arrays are all refused). The tag in
-/// slot 0 decides:
-/// - numeric `KEY_LOGIN_HELLO_TAG` → key login,
-/// - numeric `RECONNECT_REQUEST_TAG` → reconnect,
-/// - a string in slot 0 of a 4-slot array → SCRAM activation.
-///
-/// Anything else — including old numeric request envelopes (role
-/// 0/1/2/3) and old resume frames — is rejected (`None`).
-fn classify_first_frame(buf: &[u8]) -> Option<FirstFrameKind> {
-    let len = shamir_connect::common::msgpack_extent::scan(buf)?;
-    if len != buf.len() {
-        return None;
-    }
-    let mut fields = MsgpackReader::new(buf);
-    let count = fields.array_len()?;
-    if count == 0 {
-        return None;
-    }
-    let tag = fields.uint();
-    if tag == Some(u64::from(KEY_LOGIN_HELLO_TAG)) {
-        return Some(FirstFrameKind::KeyLogin);
-    }
-    if tag == Some(u64::from(RECONNECT_REQUEST_TAG)) {
-        return Some(FirstFrameKind::Reconnect);
-    }
-    if count == 4 && fields.str().is_some() {
-        return Some(FirstFrameKind::Scram);
-    }
-    None
 }
 
 /// Top-level entry — drive a single accepted connection through its

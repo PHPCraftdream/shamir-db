@@ -154,14 +154,17 @@ function writeRotation(w: WireWriter, rotation: ChallengeRotation): void {
   w.writeBin(rotation.rotationProof);
 }
 
-/** Encode the key-login hello frame. */
-export function encodeKeyLoginHello(hello: KeyLoginHello): Uint8Array {
+/**
+ * Encode the key-login hello frame. `authority` is the `host:port` (or IPC
+ * endpoint) the client dialled and signs over.
+ */
+export function encodeKeyLoginHello(hello: KeyLoginHello, authority: string): Uint8Array {
   requireLen(hello.clientNonce, NONCE_BYTES, 'client nonce');
   requireLen(hello.sessionSigningKey, KEY_BYTES, 'session signing key');
   if (hello.algorithm !== CREDENTIAL_ALGORITHM_ED25519) {
     throw new RangeError(`unsupported credential algorithm: ${hello.algorithm}`);
   }
-  return encodeFrameFields(7, (w) => {
+  return encodeFrameFields(8, (w) => {
     w.writeUnsigned(KEY_LOGIN_HELLO_TAG);
     w.writeStr(hello.username);
     w.writeStr(hello.kid);
@@ -169,13 +172,14 @@ export function encodeKeyLoginHello(hello: KeyLoginHello): Uint8Array {
     w.writeBin(hello.clientNonce);
     w.writeStr(hello.audience);
     w.writeBin(hello.sessionSigningKey);
+    w.writeStr(authority);
   });
 }
 
 /** Strict decode of the key-login hello frame (only algorithm 1 accepted). */
-export function decodeKeyLoginHello(bytes: Uint8Array): KeyLoginHello {
+export function decodeKeyLoginHello(bytes: Uint8Array): KeyLoginHello & { authority: string } {
   const context = 'key login hello frame';
-  const reader = openFrame(bytes, 7, context);
+  const reader = openFrame(bytes, 8, context);
   readTag(reader, KEY_LOGIN_HELLO_TAG, context);
   const username = readStr(reader, context, 'username');
   const kid = readStr(reader, context, 'kid');
@@ -186,8 +190,9 @@ export function decodeKeyLoginHello(bytes: Uint8Array): KeyLoginHello {
   const clientNonce = readBinExact(reader, NONCE_BYTES, context, 'client_nonce');
   const audience = readStr(reader, context, 'audience');
   const sessionSigningKey = readBinExact(reader, KEY_BYTES, context, 'session_signing_key');
+  const authority = readStr(reader, context, 'authority');
   finishFrame(reader, context);
-  return { username, kid, algorithm, clientNonce, audience, sessionSigningKey };
+  return { username, kid, algorithm, clientNonce, audience, sessionSigningKey, authority };
 }
 
 /** Encode the key-login challenge frame. */

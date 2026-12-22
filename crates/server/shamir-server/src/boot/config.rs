@@ -378,26 +378,29 @@ pub struct ListenerConfig {
     #[serde(default)]
     pub browser_origin_allowlist: Vec<String>,
     /// Canonical lowercase `host:port` that clients dial, bound into key
-    /// login. Unset: `addr` on loopback and local IPC; elsewhere key login is
-    /// refused.
+    /// login. Unset: a loopback listener answers to its address and to
+    /// `localhost` with the same port, local IPC to `addr`; elsewhere key
+    /// login is refused.
     #[serde(default)]
     pub authority: Option<String>,
 }
 
 impl ListenerConfig {
-    /// The authority key login signs on this listener, if it has one.
-    pub fn key_login_authority(&self) -> Option<String> {
+    /// The authorities key login accepts on this listener; empty refuses it.
+    /// `bound` is the address the socket got (`None` for local IPC).
+    pub fn key_login_authorities(&self, bound: Option<SocketAddr>) -> Vec<String> {
         if let Some(authority) = &self.authority {
-            return Some(authority.clone());
+            return vec![authority.clone()];
         }
         if self.kind == ListenerKind::Unix {
-            return Some(self.addr.clone());
+            return vec![self.addr.clone()];
         }
-        let addr: SocketAddr = self.addr.parse().ok()?;
-        addr.ip()
-            .to_canonical()
-            .is_loopback()
-            .then(|| addr.to_string())
+        match bound {
+            Some(addr) if addr.ip().to_canonical().is_loopback() => {
+                vec![addr.to_string(), format!("localhost:{}", addr.port())]
+            }
+            _ => Vec::new(),
+        }
     }
 }
 

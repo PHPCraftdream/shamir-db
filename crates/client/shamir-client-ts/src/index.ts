@@ -6,6 +6,7 @@ import type { ConnectOptions, ConnectLocalOptions } from './core/types/connectio
 import type {
   KeyLoginConnectOptions,
   KeyLoginOpenOptions,
+  KeyLoginLocalOptions,
   ReconnectOptions,
   ReconnectSessionOptions,
   ReconnectLocalOptions,
@@ -54,6 +55,14 @@ export async function connectWithKey(opts: KeyLoginConnectOptions): Promise<Sham
 }
 
 /**
+ * Key login over local IPC (Unix domain socket / Windows Named Pipe).
+ * Node-only: NOT exported from `browser.ts`.
+ */
+export async function connectLocalWithKey(opts: KeyLoginLocalOptions): Promise<ShamirClient> {
+  return ShamirClient.connectWithKey(NodePlatform, opts);
+}
+
+/**
  * Reconnect with the in-memory session state of a live `ShamirClient`
  * (`reconnectState()`: handle, holder, server pin). No resumption
  * tickets exist; a lost or rejected reconnect surfaces as
@@ -90,6 +99,7 @@ export type {
   ServerSessionFrame,
   KeyLoginConnectOptions,
   KeyLoginOpenOptions,
+  KeyLoginLocalOptions,
   ReconnectOptions,
   ReconnectSessionOptions,
   ReconnectState,

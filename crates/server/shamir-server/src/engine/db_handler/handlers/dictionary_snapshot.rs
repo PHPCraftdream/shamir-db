@@ -23,10 +23,21 @@
 
 use std::sync::Arc;
 
+use shamir_connect::common::types::limits::MAX_PRE_AUTH_FRAME;
 use shamir_connect::common::wire::RepoDictionarySnapshot;
 use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::engine::db_instance::db_instance::DbInstance;
 use shamir_db::ShamirDb;
+use shamir_transport_tcp::MAX_FRAME_SIZE_DEFAULT;
+
+/// Grant frame bytes besides the dictionary snapshots: the key-login grant
+/// echoes username, key id and audience of a hello capped at the pre-login
+/// frame; every other member, the dictionaries array header included, is
+/// fixed-size.
+pub const GRANT_ENVELOPE_RESERVE_BYTES: usize = MAX_PRE_AUTH_FRAME + 1024;
+
+/// Wire bytes the dictionary snapshots of one grant may take.
+pub const DICTIONARY_FRAME_BUDGET: usize = MAX_FRAME_SIZE_DEFAULT - GRANT_ENVELOPE_RESERVE_BYTES;
 
 /// Exact MessagePack width of the shortest positive uint encoding for
 /// `value` (fixint, uint8, uint16, uint32 or uint64).
@@ -128,19 +139,21 @@ impl DictionarySnapshotService {
     /// For every (database, repo) pair whose Store resource the actor may
     /// `Action::Read` (the admin-interner Read path), one snapshot is
     /// produced; entries are id-ascending and the contiguous watermark `W`
-    /// of the live incarnation `Inc` is reported. When a repo's full entry
-    /// list does not fit in `frame_budget_bytes` (shared across the whole
-    /// reply, measured with exact MessagePack wire sizes), the snapshot is
-    /// emitted with `complete=false, entries=[]` — `Inc` and `W` stay
-    /// accurate and the client bootstraps via control op 60. An empty
-    /// dictionary is `complete=true, W=0, entries=[]`.
+    /// of the live incarnation `Inc` is reported. The snapshots together take
+    /// at most `frame_budget_bytes` (exact MessagePack wire sizes): every
+    /// repo's header is reserved first, and a repo whose full entry list does
+    /// not fit in what is left is emitted with `complete=false, entries=[]` —
+    /// `Inc` and `W` stay accurate and the client bootstraps via control op
+    /// 60. A repo whose header does not fit is left out (op 60 as well). An
+    /// empty dictionary is `complete=true, W=0, entries=[]`.
     pub async fn snapshots_for(
         &self,
         actor: &Actor,
         frame_budget_bytes: usize,
     ) -> Vec<RepoDictionarySnapshot> {
-        let mut remaining = frame_budget_bytes;
-        let mut out = Vec::new();
+        // Bytes no header has claimed; an entry list spends only these.
+        let mut unclaimed = frame_budget_bytes;
+        let mut readable = Vec::new();
         for database in self.db.list_dbs() {
             let Some(db) = self.db.get_db(&database) else {
                 continue;
@@ -160,40 +173,65 @@ impl DictionarySnapshotService {
                 {
                     continue;
                 }
-                let Some(read) = self.repo_snapshot(&db, &database, &repo, remaining).await else {
+                // The widest watermark: the header fits whatever is read.
+                let header = snapshot_fixed_wire_bytes(&database, &repo, u64::MAX, 0);
+                let Some(rest) = unclaimed.checked_sub(header) else {
+                    tracing::warn!(
+                        database = %database,
+                        repo = %repo,
+                        "auth dictionary snapshot header exceeds the reply frame budget; \
+                         omitting the repo (client will bootstrap via op 60)"
+                    );
                     continue;
                 };
-                let snapshot = match read.entries {
-                    Some(entries) => RepoDictionarySnapshot {
-                        database: database.clone(),
+                unclaimed = rest;
+                readable.push((database.clone(), repo, header));
+            }
+        }
+
+        let mut out = Vec::with_capacity(readable.len());
+        for (database, repo, header) in readable {
+            let budget = unclaimed + header;
+            let read = match self.db.get_db(&database) {
+                Some(db) => self.repo_snapshot(&db, &database, &repo, budget).await,
+                None => None,
+            };
+            let Some(read) = read else {
+                unclaimed = budget;
+                continue;
+            };
+            let snapshot = match read.entries {
+                Some(entries) => RepoDictionarySnapshot {
+                    database,
+                    repo,
+                    incarnation: read.incarnation,
+                    watermark: read.watermark,
+                    complete: true,
+                    entries,
+                },
+                None => {
+                    // Never truncate-and-claim completeness: omit the
+                    // entries, keep Inc and W accurate (delivery §1).
+                    tracing::warn!(
+                        database = %database,
+                        repo = %repo,
+                        "auth dictionary snapshot exceeded the reply frame budget; \
+                         emitting complete=false (client will bootstrap via op 60)"
+                    );
+                    RepoDictionarySnapshot {
+                        database,
                         repo,
                         incarnation: read.incarnation,
                         watermark: read.watermark,
-                        complete: true,
-                        entries,
-                    },
-                    None => {
-                        // Never truncate-and-claim completeness: omit the
-                        // entries, keep Inc and W accurate (delivery §1).
-                        tracing::warn!(
-                            database = %database,
-                            repo = %repo,
-                            "auth dictionary snapshot exceeded the reply frame budget; \
-                             emitting complete=false (client will bootstrap via op 60)"
-                        );
-                        RepoDictionarySnapshot {
-                            database: database.clone(),
-                            repo,
-                            incarnation: read.incarnation,
-                            watermark: read.watermark,
-                            complete: false,
-                            entries: Vec::new(),
-                        }
+                        complete: false,
+                        entries: Vec::new(),
                     }
-                };
-                remaining = remaining.saturating_sub(snapshot_wire_bytes(&snapshot));
-                out.push(snapshot);
-            }
+                }
+            };
+            // `repo_snapshot` fits the entries into `budget`, and a snapshot
+            // without entries is no wider than its reserved header.
+            unclaimed = budget.saturating_sub(snapshot_wire_bytes(&snapshot));
+            out.push(snapshot);
         }
         out
     }

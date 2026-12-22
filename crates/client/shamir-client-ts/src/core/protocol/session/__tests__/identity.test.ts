@@ -17,7 +17,10 @@ import { describe, it, expect } from 'vitest';
 import * as ed from '@noble/ed25519';
 import { sha512 } from '@noble/hashes/sha512';
 import { sha256 } from '@noble/hashes/sha256';
-import { openScramSession, buildIdentityInput, IDENTITY_V1 } from '../open.js';
+import { openScramSession, openSession, buildIdentityInput, IDENTITY_V1 } from '../open.js';
+import { browserWsBinding } from '../binding.js';
+import { ipcSocketOver, largeDictionaries } from '../../../../session-wire-tests/session-peer.js';
+import type { DictionarySnapshot } from '../../../support/dictionary/dictionary-cache.js';
 import { serverChallenge } from '../../../support/__tests__/challenge-fixtures.js';
 import { buildAuthMessage, ARGON2_VERSION_13 } from '../../scram.js';
 import { encode, decode } from '../../framing.js';
@@ -351,7 +354,7 @@ function activationChallenge(): Uint8Array {
  * Queue challenge + auth_ok + activation challenge, and answer the client's
  * activation confirm frame with an activation grant.
  */
-function setup(socket: FakeSocket, authOk: Uint8Array): void {
+function setup(socket: FakeSocket, authOk: Uint8Array, dictionaries: DictionarySnapshot[] = []): void {
   socket.pushFrame(challengeFrame());
   socket.pushFrame(authOk);
   socket.pushFrame(encodeActivationChallengeFrame({
@@ -378,7 +381,7 @@ function setup(socket: FakeSocket, authOk: Uint8Array): void {
         connectionNonce: new Uint8Array(32).fill(0x44),
         expiresAtNs: EXPIRES,
         serverQueryVersion: 2,
-        dictionaries: [],
+        dictionaries,
       },
     }));
   };
@@ -537,6 +540,27 @@ describe('server identity pin (auth_ok identity_sig)', () => {
     const confirm = decodeActivationConfirmFrame(socket.sent[2].subarray(4));
     expect(new Uint8Array(confirm.challenge)).toEqual(activationChallenge());
     expect(confirm.mac.length).toBe(32);
+  });
+
+  it('signs over the server form of a capitalised full-width name', async () => {
+    const socket = new FakeSocket();
+    const { platform } = makeFakePlatform(socket);
+    // The fake server's auth_message and signatures are over USERNAME.
+    setup(socket, authOkBody(validIdentitySig()));
+    const opened = await openScramSession(platform, { ...TOFU, username: '\uff21\uff2c\uff29\uff23\uff25' });
+    expect((decode(socket.sent[0].subarray(4)) as unknown[])[0]).toBe(USERNAME);
+    expect(opened.normalizedUser).toBe(USERNAME);
+  });
+
+  it('reads a grant above 4 KiB on the local-IPC socket', async () => {
+    const socket = new FakeSocket();
+    const { platform } = makeFakePlatform(socket);
+    setup(socket, authOkBody(validIdentitySig()), largeDictionaries());
+    const opened = await openSession(
+      platform, { socket: ipcSocketOver(socket), binding: browserWsBinding() }, USERNAME, PASSWORD,
+      { acceptNewHost: true },
+    );
+    expect(Array.from(opened.internalIdentity)).toEqual(Array.from(FAMILY_IDENTITY));
   });
 
   it('keeps TOFU pin private until final identity verification succeeds', async () => {

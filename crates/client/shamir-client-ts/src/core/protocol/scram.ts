@@ -219,6 +219,16 @@ function xor(a: Uint8Array, b: Uint8Array): Uint8Array {
 }
 
 /**
+ * The server's form of an account name (RFC 8265 UsernameCaseMapped):
+ * full-width and half-width forms mapped, lower-cased per code point (no
+ * context rules: a final Σ stays σ), then NFC. Signed names take this form.
+ */
+export function normalizeUsername(username: string): string {
+  const width = username.replace(/[\u3000\uff01-\uffee]/g, (c) => c.normalize('NFKC'));
+  return Array.from(width, (c) => c.toLowerCase()).join('').normalize('NFC');
+}
+
+/**
  * Build the canonical `auth_message` byte string (spec §4.1).
  *
  * Layout (mirrors auth_message.rs::build):

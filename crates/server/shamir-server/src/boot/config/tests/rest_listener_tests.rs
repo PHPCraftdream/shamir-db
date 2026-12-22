@@ -163,27 +163,36 @@ fn listener(addr: &str) -> ListenerConfig {
 }
 
 #[test]
-fn key_login_authority_defaults_to_addr_only_on_loopback() {
-    for addr in ["127.0.0.1:7340", "[::1]:7340"] {
-        assert_eq!(listener(addr).key_login_authority().as_deref(), Some(addr));
-    }
+fn key_login_authorities_default_to_the_bound_loopback_address_and_localhost() {
+    let authorities = |addr: &str, bound: &str| {
+        listener(addr).key_login_authorities(Some(bound.parse().expect("bound")))
+    };
+    assert_eq!(
+        authorities("127.0.0.1:7340", "127.0.0.1:7340"),
+        ["127.0.0.1:7340", "localhost:7340"]
+    );
+    // Port 0: what was bound counts, not what was configured.
+    assert_eq!(
+        authorities("[::1]:0", "[::1]:49152"),
+        ["[::1]:49152", "localhost:49152"]
+    );
     for addr in ["0.0.0.0:7340", "[::]:7340", "192.0.2.10:7340"] {
-        assert_eq!(listener(addr).key_login_authority(), None, "{addr}");
+        assert!(authorities(addr, addr).is_empty(), "{addr}");
     }
 
-    let mut public = listener("0.0.0.0:7340");
-    public.authority = Some("db.example.com:7340".to_owned());
-    assert_eq!(
-        public.key_login_authority().as_deref(),
-        Some("db.example.com:7340")
-    );
+    // A configured authority is the only one, loopback or not.
+    for addr in ["0.0.0.0:7340", "127.0.0.1:7340"] {
+        let mut set = listener(addr);
+        set.authority = Some("db.example.com:7340".to_owned());
+        assert_eq!(
+            set.key_login_authorities(Some(addr.parse().expect("bound"))),
+            ["db.example.com:7340"]
+        );
+    }
 
     let mut ipc = listener("/run/shamir-db.sock");
     ipc.kind = ListenerKind::Unix;
-    assert_eq!(
-        ipc.key_login_authority().as_deref(),
-        Some("/run/shamir-db.sock")
-    );
+    assert_eq!(ipc.key_login_authorities(None), ["/run/shamir-db.sock"]);
 }
 
 #[test]

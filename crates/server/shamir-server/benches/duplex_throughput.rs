@@ -227,7 +227,7 @@ fn make_ctx(max_in_flight: usize) -> (Arc<ConnectionContext>, SharedGrant) {
         SessionSettings {
             family_store,
             audience: "shamir-db".to_owned(),
-            canonical_authority: Some("127.0.0.1:0".to_owned()),
+            canonical_authorities: vec!["127.0.0.1:0".to_owned()],
             origin: None,
             listener_profile: "tcp".to_owned(),
         },

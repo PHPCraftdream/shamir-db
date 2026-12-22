@@ -8,6 +8,7 @@ use shamir_connect::common::envelope::RequestEnvelope;
 use shamir_connect::frames::activation::ActivationChallengeFrame;
 
 use super::support::{duplex, expect_close, recv_frame, EchoHandler, FixtureCores, PeerHandle};
+use crate::connection::flow::first_frame::{classify_first_frame, FirstFrameKind};
 use crate::connection::ConnectionContext;
 
 /// Spawn a server connection over the fixture duplex and return the
@@ -139,4 +140,24 @@ async fn unknown_first_frame_closes() {
     let frame = rmp_serde::to_vec(&(9u64, 1u64)).expect("encode unknown frame");
     peer.send_frame(frame).await;
     assert_closed_without_output(&mut peer, &seen).await;
+}
+
+/// An unknown integer tag is consumed from slot 0: the string behind it must
+/// not turn the frame into a password login.
+#[test]
+fn unknown_integer_tag_is_not_classified_as_a_password_login() {
+    let frame = |slot0: rmpv::Value| {
+        rmp_serde::to_vec(&rmpv::Value::Array(vec![
+            slot0,
+            rmpv::Value::from("alice"),
+            rmpv::Value::Nil,
+            rmpv::Value::Nil,
+        ]))
+        .expect("encode first frame")
+    };
+    assert!(classify_first_frame(&frame(rmpv::Value::from(99u64))).is_none());
+    assert!(matches!(
+        classify_first_frame(&frame(rmpv::Value::from("alice"))),
+        Some(FirstFrameKind::Scram)
+    ));
 }
