@@ -274,22 +274,21 @@ fn check_inst_kinds(
         | InstKind::CellIsNull(cell)
         | InstKind::CellPass(cell)
         | InstKind::CellUnwrap(cell)
-        | InstKind::CellLen(cell)
-        | InstKind::CharLen(cell) => {
+        | InstKind::CellLen(cell) => {
             want(kind(*cell), ValueKind::I32, String::from("cell operand"))?
         }
-        InstKind::Concat { left, right } => {
-            want(kind(*left), ValueKind::I32, String::from("left operand"))?;
-            want(kind(*right), ValueKind::I32, String::from("right operand"))?;
-        }
-        InstKind::Slice { value, start, len } => {
-            want(kind(*value), ValueKind::I32, String::from("value operand"))?;
-            want(kind(*start), ValueKind::I32, String::from("start operand"))?;
-            want(kind(*len), ValueKind::I32, String::from("length operand"))?;
-        }
-        InstKind::CharAt { value, index } => {
-            want(kind(*value), ValueKind::I32, String::from("value operand"))?;
-            want(kind(*index), ValueKind::I32, String::from("index operand"))?;
+        InstKind::GuestOp { op, args } => {
+            if args.len() != op.arity() {
+                return Err(kind_error(
+                    function_index,
+                    block_index,
+                    inst_id,
+                    format!("{:?} expects {} args, got {}", op, op.arity(), args.len()),
+                ));
+            }
+            for (position, arg) in args.iter().enumerate() {
+                want(kind(*arg), ValueKind::I32, format!("operand {}", position))?;
+            }
         }
         InstKind::CellStoreAux { cell, value } => {
             want(kind(*cell), ValueKind::I32, String::from("cell operand"))?;

@@ -35,8 +35,13 @@ pub enum BuiltinId {
     CallChecked,
     /// Supported scalar read-reference field builtin.
     QueryRefField,
-    /// `slice(string, start, len)` in code points.
+    /// `slice(string | list, start, len)`; code points of a string.
     Slice,
+    Push,
+    SetAt,
+    Reverse,
+    Sort,
+    Keys,
 }
 
 /// Classification driving capability checks and effect recording.
@@ -51,7 +56,7 @@ pub enum BuiltinCategory {
 }
 
 /// Number of reserved builtin names; kept in sync with `BUILTIN_TABLE`.
-pub const BUILTIN_NAME_COUNT: usize = 34;
+pub const BUILTIN_NAME_COUNT: usize = 39;
 
 /// Private const-ordered (name, identity) table scanned linearly.
 const BUILTIN_TABLE: [(&str, BuiltinId); BUILTIN_NAME_COUNT] = [
@@ -89,6 +94,11 @@ const BUILTIN_TABLE: [(&str, BuiltinId); BUILTIN_NAME_COUNT] = [
     ("call", BuiltinId::CallChecked),
     ("query_ref_field", BuiltinId::QueryRefField),
     ("slice", BuiltinId::Slice),
+    ("push", BuiltinId::Push),
+    ("set_at", BuiltinId::SetAt),
+    ("reverse", BuiltinId::Reverse),
+    ("sort", BuiltinId::Sort),
+    ("keys", BuiltinId::Keys),
 ];
 
 /// The exact source name of one builtin.
@@ -128,6 +138,11 @@ pub fn builtin_name(id: BuiltinId) -> &'static str {
         BuiltinId::CallChecked => "call",
         BuiltinId::QueryRefField => "query_ref_field",
         BuiltinId::Slice => "slice",
+        BuiltinId::Push => "push",
+        BuiltinId::SetAt => "set_at",
+        BuiltinId::Reverse => "reverse",
+        BuiltinId::Sort => "sort",
+        BuiltinId::Keys => "keys",
     }
 }
 
@@ -143,7 +158,12 @@ pub fn builtin_category(id: BuiltinId) -> BuiltinCategory {
         | BuiltinId::ToI32
         | BuiltinId::ToI32F64
         | BuiltinId::ToI64F64
-        | BuiltinId::Slice => BuiltinCategory::Pure,
+        | BuiltinId::Slice
+        | BuiltinId::Push
+        | BuiltinId::SetAt
+        | BuiltinId::Reverse
+        | BuiltinId::Sort
+        | BuiltinId::Keys => BuiltinCategory::Pure,
         BuiltinId::Accept
         | BuiltinId::Reject
         | BuiltinId::RejectPath

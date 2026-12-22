@@ -1,7 +1,10 @@
+use std::collections::BTreeSet;
+
 use crate::api::Span;
 use crate::back::ir::ids::BlockId;
 use crate::back::ir::ids::InstId;
 use crate::back::ir::ops::BlockKind;
+use crate::back::ir::ops::GuestOp;
 use crate::back::ir::ops::InstKind;
 use crate::back::ir::ops::Terminator;
 use crate::back::ir::ops::ValueKind;
@@ -165,10 +168,27 @@ impl IrModule {
         found.sort();
         found
     }
+
+    /// Distinct guest helpers the module calls, in `GuestOp` order. Indexing a
+    /// string is a one-code-point slice, so it needs that helper too.
+    pub(crate) fn guest_ops(&self) -> Vec<GuestOp> {
+        let mut found = BTreeSet::new();
+        for function in &self.functions {
+            for inst in &function.insts {
+                if let InstKind::GuestOp { op, .. } = &inst.kind {
+                    found.insert(*op);
+                    if *op == GuestOp::CharAt {
+                        found.insert(GuestOp::Slice);
+                    }
+                }
+            }
+        }
+        found.into_iter().collect()
+    }
 }
 
-/// Which typed-builder and string helpers a module needs; all false for modules
-/// without those operations, so their emission stays unchanged.
+/// Which typed-builder helpers a module needs; all false for modules without
+/// builder intrinsics, so their emission stays unchanged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BatchUses {
     pub append: bool,
@@ -185,10 +205,6 @@ pub(crate) struct BatchUses {
     pub normalize_doc: bool,
     pub encode_doc: bool,
     pub filter_value: bool,
-    pub concat: bool,
-    pub char_len: bool,
-    pub slice: bool,
-    pub char_at: bool,
 }
 
 impl BatchUses {
@@ -217,10 +233,6 @@ impl IrModule {
                     InstKind::NormalizeDocument { .. } => uses.normalize_doc = true,
                     InstKind::EncodeDocument { .. } => uses.encode_doc = true,
                     InstKind::ToFilterValue { .. } => uses.filter_value = true,
-                    InstKind::Concat { .. } => uses.concat = true,
-                    InstKind::CharLen(_) => uses.char_len = true,
-                    InstKind::Slice { .. } => uses.slice = true,
-                    InstKind::CharAt { .. } => uses.char_at = true,
                     _ => {}
                 }
             }

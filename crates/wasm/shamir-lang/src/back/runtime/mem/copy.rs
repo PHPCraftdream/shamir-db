@@ -1,5 +1,5 @@
-//! The shared byte copy of the string helpers. A loop, not `memory.copy`: fuel
-//! is charged per instruction, so the work of a copy follows its length.
+//! The byte copy of the guest helpers. A loop, not `memory.copy`: fuel is
+//! charged per instruction, so the work of a copy follows its length.
 
 use wasm_encoder::{BlockType, Function, Instruction, MemArg};
 
@@ -11,7 +11,7 @@ const UNALIGNED: MemArg = MemArg {
 
 /// Copies `n` bytes from `src` to `dst` (locals), advancing both and leaving
 /// `n` at zero.
-pub(super) fn emit_copy(function: &mut Function, dst: u32, src: u32, n: u32) {
+pub(in crate::back::runtime) fn emit_copy(function: &mut Function, dst: u32, src: u32, n: u32) {
     // whole words, then the tail
     copy_loop(function, dst, src, n, 8);
     copy_loop(function, dst, src, n, 1);

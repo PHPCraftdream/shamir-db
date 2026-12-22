@@ -29,8 +29,8 @@ use crate::back::emit::support::db::{
     emit_response_affected_helper, emit_response_get_helper, emit_response_skip_check_helper,
     emit_response_tx_check_helper, host_import_name, TxCheckPlan,
 };
+use crate::back::emit::support::guest_ops::{emit_guest_ops, GuestLimits, SIZE_MESSAGE};
 use crate::back::emit::support::scalar_call::emit_scalar_call_helper;
-use crate::back::emit::support::text::{emit_text_helpers, TextLimits, STRING_CAP_MESSAGE};
 use crate::back::emit::support::value::eq::{emit_bytes_compare, emit_eq_helper};
 use crate::back::emit::support::value::projection::{
     append_builder_messages, append_message_block, append_raise_messages,
@@ -40,7 +40,7 @@ use crate::back::emit::support::value::projection::{
 use crate::back::emit::support::workspace::{
     compute_workspace, validate_caps, validate_cell_codec,
 };
-use crate::back::ir::{inst_result_kind, DbOp, IrModule, ParamProjection};
+use crate::back::ir::{inst_result_kind, DbOp, GuestOp, IrModule, ParamProjection};
 use crate::back::runtime::{emit_allocator, emit_error_raiser, RuntimeCaps, KEY_MODE_RECORD};
 use crate::front::CompileBudget;
 
@@ -157,8 +157,9 @@ pub(crate) fn emit_compiled_module(
     } else {
         0
     };
-    let msg_string_cap = if batch_uses.concat {
-        append_message_block(&mut static_bytes, &[STRING_CAP_MESSAGE], static_limit)?[0]
+    let guest_ops = ir.guest_ops();
+    let msg_size = if guest_ops.iter().any(|&op| op.checks_size()) {
+        append_message_block(&mut static_bytes, &[SIZE_MESSAGE], static_limit)?[0]
     } else {
         0
     };
@@ -436,11 +437,10 @@ pub(crate) fn emit_compiled_module(
     let filter_value_index = take_index(batch_uses.filter_value);
     let query_slot_index = take_index(batch_uses.query_slot);
     let batch_id_index = take_index(batch_uses.batch_id);
-    let concat_index = take_index(batch_uses.concat);
-    let char_len_index = take_index(batch_uses.char_len);
-    // indexing is a one-code-point slice
-    let slice_index = take_index(batch_uses.slice || batch_uses.char_at);
-    let char_at_index = take_index(batch_uses.char_at);
+    let guest_op_indices: Vec<(GuestOp, u32)> = guest_ops
+        .iter()
+        .filter_map(|&op| take_index(true).map(|index| (op, index)))
+        .collect();
     let tx_check_plan = match (tx_check_index, tx_check_strings) {
         (Some(helper_index), Some(strings)) => Some(TxCheckPlan {
             helper_index,
@@ -511,10 +511,7 @@ pub(crate) fn emit_compiled_module(
         filter_value_index,
         query_slot_index,
         batch_id_index,
-        concat_index,
-        char_len_index,
-        slice_index,
-        char_at_index,
+        guest_ops: guest_op_indices,
         msg_alias,
         msg_bound: baked.scalar[3],
         msg_arg: baked.wrapper.arg,
@@ -556,13 +553,10 @@ pub(crate) fn emit_compiled_module(
                     + u64::from(plan.encode_doc_index.is_some())
                     + u64::from(plan.filter_value_index.is_some())
                     + u64::from(plan.query_slot_index.is_some())
-                    + u64::from(plan.batch_id_index.is_some())
-                    + u64::from(plan.concat_index.is_some())
-                    + u64::from(plan.char_len_index.is_some())
-                    + u64::from(plan.slice_index.is_some())
-                    + u64::from(plan.char_at_index.is_some()),
+                    + u64::from(plan.batch_id_index.is_some()),
             )
         })
+        .and_then(|total| total.checked_add(plan.guest_ops.len() as u64))
         .ok_or(EmitError::Internal("function count overflow"))?;
     if total_functions > MAX_DEFINED_FUNCTIONS {
         return Err(EmitError::LimitExceeded {
@@ -782,13 +776,13 @@ pub(crate) fn emit_compiled_module(
     if plan.batch_id_index.is_some() {
         push_helper(1, emit_batch_id_helper(&plan)?, budget)?;
     }
-    let text_limits = TextLimits {
-        cap_message: msg_string_cap,
+    let guest_limits = GuestLimits {
+        size_message: msg_size,
         range_message: baked.scalar[2],
         bound_message: baked.scalar[3],
-        cap: caps.string_bytes,
+        string_cap: caps.string_bytes,
     };
-    for (type_index, function) in emit_text_helpers(&plan, &text_limits) {
+    for (type_index, function) in emit_guest_ops(&plan, &guest_limits)? {
         push_helper(type_index, function, budget)?;
     }
 

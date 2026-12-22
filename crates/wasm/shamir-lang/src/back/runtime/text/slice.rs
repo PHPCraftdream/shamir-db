@@ -1,6 +1,6 @@
 use wasm_encoder::{BlockType, Function, Instruction, MemArg, ValType};
 
-use super::copy::emit_copy;
+use crate::back::runtime::mem::copy::emit_copy;
 
 const BYTE: MemArg = MemArg {
     offset: 0,

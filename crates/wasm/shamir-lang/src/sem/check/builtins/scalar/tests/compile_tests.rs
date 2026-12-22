@@ -208,3 +208,18 @@ fn string_operations_need_no_host_import() {
     assert_eq!(import_names(&module.wasm), ["raise_error"]);
     assert_eq!(module.wasm, compiled(source).wasm);
 }
+
+#[test]
+fn list_operations_need_no_host_import() {
+    let source = "@entry scalar probe(
+                      xs: [i64], fs: [f64], ss: [string], r: { b: i64, a: i64 }, i: i32
+                  ) -> [string] {
+                    let a = push(xs, 1) + slice(xs, i, i > 0 ? 1 : 2) + set_at(xs, i > 0 ? 0 : 1, 3);
+                    let n = len(sort(a)) + len(sort(fs)) + len(reverse(a));
+                    if (n > 0) { return sort(ss) + [reverse(ss[i > 0 ? 0 : 1])]; }
+                    return keys(r);
+                  }";
+    let module = compiled(source);
+    assert_eq!(import_names(&module.wasm), ["raise_error"]);
+    assert_eq!(module.wasm, compiled(source).wasm);
+}

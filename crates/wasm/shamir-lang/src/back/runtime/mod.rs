@@ -1,5 +1,6 @@
 mod codec;
 mod error;
+mod list;
 mod mem;
 #[cfg(test)]
 mod tests;
@@ -20,8 +21,11 @@ pub(crate) use codec::{
 };
 pub(crate) use error::emit_error_raiser;
 pub use error::RuntimeError;
+pub(crate) use list::{
+    emit_list_join, emit_list_reverse, emit_list_set, emit_list_slice, emit_sort, SortKey,
+};
 pub(crate) use mem::alloc::emit_allocator;
 pub(crate) use mem::cell::{Cell, CellTag};
 pub use mem::layout::RuntimeCaps;
 pub(crate) use mem::layout::{Layout, MAX_ADDRESS, MAX_STATIC_BYTES, PAGE_BYTES, STATIC_START};
-pub(crate) use text::{emit_char_at, emit_char_len, emit_concat, emit_slice};
+pub(crate) use text::{emit_char_at, emit_char_len, emit_concat, emit_slice, emit_text_reverse};

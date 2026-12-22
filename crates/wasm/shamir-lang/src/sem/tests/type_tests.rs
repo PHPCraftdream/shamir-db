@@ -74,7 +74,7 @@ fn strings_and_bytes_concatenate_within_one_family() {
         "@entry scalar probe(a: i64, b: string) -> i64 { return a + b; }",
         "@entry scalar probe(a: string, b: string?) -> string { return a + b; }",
         "@entry scalar probe(a: string?, b: string) -> string { return a + b; }",
-        "@entry scalar probe(a: [i64], b: [i64]) -> [i64] { return a + b; }",
+        "@entry scalar probe(a: [i64], b: [i32]) -> [i64] { return a + b; }",
         "@entry scalar probe(a: string) -> string { return a - a; }",
     ] {
         assert_eq!(expect_codes(body), vec!["T003"], "{body}");
@@ -109,6 +109,56 @@ fn string_indexing_and_slice_are_typed() {
         expect_codes("@entry scalar probe(s: string) -> string { let slice = s; return s; }").len(),
         1
     );
+}
+
+#[test]
+fn list_operations_are_typed() {
+    expect_clean(
+        "@entry scalar probe(xs: [i64], n: i32) -> [i64] {
+           let empty: [i64] = [] + xs;
+           let a = push(xs, 1) + empty + set_at(xs, n, 2) + slice(xs, 0, n);
+           return sort(reverse(a + push([], 3)));
+         }",
+    );
+    expect_clean(
+        "@entry scalar probe(r: { b: i64, a: string? }) -> [string] {
+           let words: [string] = sort([]);
+           return keys(r) + words + [reverse(\"ab\")];
+         }",
+    );
+    for (body, code) in [
+        ("fn f(a: [i64]) -> [i64] { return push(a, true); }", "T001"),
+        ("fn f(a: [i64]) -> [i64] { return push(a); }", "T004"),
+        ("fn f(a: i64) -> i64 { return push(a, 1); }", "T001"),
+        ("fn f(a: [i64]?) -> [i64] { return reverse(a); }", "T001"),
+        (
+            "fn f(a: [i32], v: i64) -> [i32] { return set_at(a, 0, v); }",
+            "T002",
+        ),
+        (
+            "fn f(a: [i64], i: i64) -> [i64] { return set_at(a, i, 1); }",
+            "T002",
+        ),
+        ("fn f(a: [bool]) -> [bool] { return sort(a); }", "T003"),
+        ("fn f(a: [bytes]) -> [bytes] { return sort(a); }", "T003"),
+        ("fn f(a: [[i64]]) -> [[i64]] { return sort(a); }", "T003"),
+        ("fn f(a: [i64?]) -> [i64?] { return sort(a); }", "T003"),
+        (
+            "fn f(a: [{ x: i64 }]) -> [{ x: i64 }] { return sort(a); }",
+            "T003",
+        ),
+        ("fn f(a: string) -> string { return sort(a); }", "T001"),
+        ("fn f(a: [i64]) -> [string] { return keys(a); }", "T001"),
+        ("fn f(a: bytes) -> bytes { return reverse(a); }", "T001"),
+        ("fn f(a: [i64]) -> [i64?] { return a + [null]; }", "T001"),
+        (
+            "fn f(a: [i64]) -> i64 { let keys = 1; return keys; }",
+            "N002",
+        ),
+    ] {
+        let source = format!("{body}\n@entry scalar probe() -> i64 {{ return 1; }}");
+        assert_eq!(expect_codes(&source).first(), Some(&code), "{body}");
+    }
 }
 
 #[test]
