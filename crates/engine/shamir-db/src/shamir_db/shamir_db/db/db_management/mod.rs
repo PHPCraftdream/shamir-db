@@ -1,5 +1,6 @@
 //! Database and repository lifecycle — module manifest.
 
+mod catalogue_repair;
 mod database;
 mod flush;
 mod lifecycle_error;

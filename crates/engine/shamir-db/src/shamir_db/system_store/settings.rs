@@ -17,6 +17,8 @@ use super::SystemStore;
 pub(in crate::shamir_db) const PENDING_REMOVALS: &str = "pending_removals";
 pub(in crate::shamir_db) const DROPPED_TABLES: &str = "dropped_tables";
 pub(in crate::shamir_db) const DROPPED_ROWS: &str = "dropped_rows";
+/// The database or repository rename under way.
+pub(in crate::shamir_db) const PENDING_RENAMES: &str = "pending_renames";
 
 impl SystemStore {
     pub(crate) async fn load_invocation_settings(

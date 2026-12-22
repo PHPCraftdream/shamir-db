@@ -8,8 +8,9 @@ use crate::engine::repo::durability_policy::{effective_wal_segment_bytes, resolv
 use crate::engine::repo::RepoConfig;
 use crate::shamir_db::repo_durability::durability_from_record;
 use crate::shamir_db::shamir_db::{ReplicationControlGuard, ShamirDb};
-use crate::types::value::QueryValue;
 use crate::{DbError, DbResult};
+
+use super::catalogue_repair::PendingRename;
 
 impl ShamirDb {
     /// System-actor convenience wrapper around
@@ -306,6 +307,7 @@ impl ShamirDb {
         let _create_guard = repo_lock.lock().await;
         let _control = self.lock_replication_control().await;
         let _change = self.hold_off_backup(&format!("rename of repository '{from}'"))?;
+        self.finish_renames().await?;
         // S5c-X PR8b-2: refuse RENAME of a destination referenced by a
         // durable subscription binding BEFORE any live or durable mutation.
         self.ensure_destinations_unbound(db_name, Some(from), "RENAME")
@@ -337,10 +339,6 @@ impl ShamirDb {
             )));
         }
 
-        // Snapshot the table list BEFORE the re-key so the catalogue rows
-        // can be rewritten once the in-memory re-key has succeeded.
-        let table_names = db.list_tables(from).unwrap_or_default();
-
         // Load the persisted repo record to preserve engine/path/meta
         // across the re-key.
         let old_repo_record = self
@@ -370,60 +368,34 @@ impl ShamirDb {
         //    name without a row is closed, and a failed save changes nothing.
         //    Write-new-before-remove-old stays (RV-DB-6540DC7B), so a crash
         //    in between leaves the new repo resolvable on reboot.
-        self.system_store
-            .save_repository(
-                db_name,
-                to,
-                &engine,
-                path.as_deref(),
-                &existing_meta,
-                existing_durability.as_ref(),
-            )
-            .await?;
-        // 2. In-memory re-key (no per-table store copy).
-        let renamed = db.rename_repo(from, to);
-        debug_assert!(renamed, "rename_repo returned false despite has_repo guard");
-        self.system_store.remove_repository(db_name, from).await?;
-
-        // 3. Re-key every child table's catalogue row: load the old row,
-        //    write a new one under `(db, to, table)` preserving meta +
-        //    enable_indexes, then remove the old `(db, from, table)` row.
-        //    Write-before-remove so a crash leaves the new row resolvable.
-        for table_name in &table_names {
-            match self
-                .system_store
-                .load_table_record(db_name, from, table_name)
-                .await
-            {
-                Ok(Some(rec)) => {
-                    let mut new_rec = rec.clone();
-                    if let QueryValue::Map(fields) = &mut new_rec {
-                        fields.insert("db_name".to_string(), QueryValue::Str(db_name.to_string()));
-                        fields.insert("repo_name".to_string(), QueryValue::Str(to.to_string()));
-                    } else {
-                        return Err(DbError::Internal(format!(
-                            "table catalogue row for '{}/{}/{}' is not a map",
-                            db_name, from, table_name
-                        )));
-                    }
-                    // Re-key the complete row so schema and validator fields survive.
-                    self.system_store.save_table_meta(&new_rec).await?;
-                    self.system_store
-                        .remove_table(db_name, from, table_name)
-                        .await?;
-                }
-                Ok(None) => {
-                    log::warn!(
-                        "shamir_db::rename_repo: no catalogue row for '{}/{}/{}' \
-                         (continuing)",
-                        db_name,
-                        from,
-                        table_name
-                    );
-                }
-                Err(e) => return Err(e),
-            }
+        let rename = PendingRename::repository(db_name, from, to);
+        self.begin_rename(&rename).await?;
+        let moved: DbResult<()> = async {
+            self.system_store
+                .save_repository(
+                    db_name,
+                    to,
+                    &engine,
+                    path.as_deref(),
+                    &existing_meta,
+                    existing_durability.as_ref(),
+                )
+                .await?;
+            // 2. In-memory re-key (no per-table store copy).
+            let renamed = db.rename_repo(from, to);
+            debug_assert!(renamed, "rename_repo returned false despite has_repo guard");
+            // 3. The old row, then every table row.
+            self.move_repository_rows(db_name, from, to).await?;
+            Ok::<_, DbError>(())
         }
+        .await;
+        if let Err(error) = moved {
+            if let Err(left) = self.finish_renames().await {
+                log::warn!("rename of repository '{from}': left to the next start: {left}");
+            }
+            return Err(error);
+        }
+        self.end_rename().await?;
 
         Ok(())
     }

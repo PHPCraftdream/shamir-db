@@ -151,7 +151,7 @@ impl ShamirAdminExecutor {
                 },
             )
             .await
-            .map_err(repl_guard_error_to_batch)?;
+            .map_err(self.holder_error_mapper().await)?;
 
         // Round-5 T6 test seam: parked INSIDE the interlock after the
         // binding check — a moved lock acquisition turns the T6 assertions
@@ -226,13 +226,13 @@ impl ShamirAdminExecutor {
             self.shamir
                 .remove_repo_locked(&op.drop_db, repo_name, &control)
                 .await
-                .map_err(repl_guard_error_to_batch)?;
+                .map_err(self.holder_error_mapper().await)?;
         }
         let removed = self
             .shamir
             .remove_db_locked(&op.drop_db, &control, reservation)
             .await
-            .map_err(repl_guard_error_to_batch)?;
+            .map_err(self.holder_error_mapper().await)?;
         Ok(admin_result(mpack!({
             "dropped": @(QueryValue::Str(op.drop_db.clone())),
             "existed": @(QueryValue::Bool(removed)),
@@ -519,7 +519,7 @@ impl ShamirAdminExecutor {
                 },
             )
             .await
-            .map_err(repl_guard_error_to_batch)?;
+            .map_err(self.holder_error_mapper().await)?;
 
         // Round-5 T6 test seam: parked INSIDE the interlock after the
         // binding check — a moved lock acquisition turns the T6 assertions
@@ -586,7 +586,7 @@ impl ShamirAdminExecutor {
             .shamir
             .remove_repo_locked(&self.db_name, &op.drop_repo, &_control)
             .await
-            .map_err(repl_guard_error_to_batch)?;
+            .map_err(self.holder_error_mapper().await)?;
         Ok(admin_result(mpack!({
             "dropped_repo": @(QueryValue::Str(op.drop_repo.clone())),
             "existed": @(QueryValue::Bool(removed)),
@@ -645,7 +645,7 @@ impl ShamirAdminExecutor {
         self.shamir
             .rename_repo_as(&self.db_name, &op.rename_repo, &op.to, self.actor.clone())
             .await
-            .map_err(repl_guard_error_to_batch)?;
+            .map_err(self.holder_error_mapper().await)?;
 
         Ok(admin_result(mpack!({
             "renamed_repo": @(QueryValue::Str(op.rename_repo.clone())),
@@ -693,12 +693,11 @@ impl ShamirAdminExecutor {
             ));
         }
 
+        let holder_error = self.holder_error_mapper().await;
         self.shamir
             .rename_db_locked(&op.rename_db, &op.to, &control)
             .await
-            .map_err(|error| {
-                error.into_batch_error("rename", &op.rename_db, repl_guard_error_to_batch)
-            })?;
+            .map_err(|error| error.into_batch_error("rename", &op.rename_db, holder_error))?;
 
         Ok(admin_result(mpack!({
             "renamed_db": @(QueryValue::Str(op.rename_db.clone())),

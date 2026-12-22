@@ -47,6 +47,12 @@ impl ShamirDb {
                 receipt.source_db
             )));
         }
+        // Its row would take over repositories left without a database.
+        if self.holds_database(db).await? {
+            return Err(DbError::Storage(
+                "destination database name is held by repositories without a database".into(),
+            ));
+        }
         // R1c-4 follow-up defect 2: refuse seed publication onto a database
         // with an in-doubt marker — the install persists a `databases` row
         // (and repository/table rows) under this name, replacing the

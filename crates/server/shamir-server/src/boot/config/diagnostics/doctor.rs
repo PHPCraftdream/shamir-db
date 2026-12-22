@@ -233,7 +233,8 @@ pub async fn run(config: &Config, args: &DoctorArgs) -> anyhow::Result<DoctorRep
         let mut last_err = None;
         let mut opened = None;
         for _ in 0..20 {
-            match ShamirDb::init(SystemStoreConfig::Fjall(meta_path.clone())).await {
+            let store = SystemStoreConfig::Fjall(meta_path.clone());
+            match ShamirDb::init_holding_orphans(store, Default::default()).await {
                 Ok(db) => {
                     opened = Some(db);
                     break;
@@ -254,6 +255,39 @@ pub async fn run(config: &Config, args: &DoctorArgs) -> anyhow::Result<DoctorRep
             }
         }
     };
+
+    // Repositories left without their database are not opened; `--db NAME
+    // --apply` restores the database record they wait for.
+    let held = shamir
+        .held_out_repositories()
+        .await
+        .context("read the catalogue")?;
+    for (db, repo) in &held {
+        eprintln!(
+            "repository '{db}/{repo}' has no parent database and is not opened; \
+             `doctor --db {db} --apply` restores the database record"
+        );
+    }
+    if let Some(name) = args.db.as_deref() {
+        if args.apply && held.iter().any(|(db, _)| db == name) {
+            shamir
+                .adopt_database(name)
+                .await
+                .with_context(|| format!("restore database '{name}'"))?;
+            shamir.flush_all().await.context("flush the catalogue")?;
+            eprintln!(
+                "database '{name}' restored, owned by the system: its repositories open at the \
+                 next start. DROP DATABASE removes them if they are not wanted."
+            );
+            return Ok(DoctorReport {
+                tables: Vec::new(),
+                healthy: true,
+                total_tables: 0,
+                unhealthy_before: 0,
+                repaired: 0,
+            });
+        }
+    }
 
     // Replay the wire-tables registry: re-register every table that a wire
     // client created in a previous boot so its data file is re-attached to

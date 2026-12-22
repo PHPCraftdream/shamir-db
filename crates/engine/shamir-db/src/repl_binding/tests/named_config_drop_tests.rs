@@ -3,7 +3,8 @@
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{
-    drop_publication, drop_replication_profile, publication, repl_scope, replication_profile,
+    drop_publication, drop_replication_profile, drop_repo, publication, repl_scope,
+    replication_profile,
 };
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 
@@ -96,4 +97,62 @@ async fn a_replication_profile_keeps_its_database_and_repository() {
         .expect("builds");
     run(&db, batch).await;
     assert!(db.remove_db("pubdb").await.expect("released"));
+}
+
+#[tokio::test]
+async fn a_publication_keeps_its_table() {
+    let db = setup().await;
+    let mut batch = Batch::new();
+    let scope = repl_scope("pubdb").repo("main").table("t").build();
+    batch.op("pub", publication("pub").scope(scope));
+    run(&db, batch).await;
+    add_main(&db).await;
+    db.add_table("pubdb", "main", "t", false).await.unwrap();
+
+    let held = "publication 'pub'";
+    assert_refused(db.drop_table("pubdb", "main", "t").await, held);
+    assert_refused(db.rename_table("pubdb", "main", "t", "u").await, held);
+
+    let mut batch = Batch::new();
+    batch
+        .try_op("drop", drop_publication("pub").hmac("x"))
+        .expect("builds");
+    run(&db, batch).await;
+    assert!(db.drop_table("pubdb", "main", "t").await.expect("released"));
+}
+
+/// Only a caller who may list publications learns their names.
+#[tokio::test]
+async fn a_refusal_names_the_holder_only_to_who_may_list_it() {
+    let db = ShamirDb::init_memory().await.expect("init");
+    let owner = Actor::User(7);
+    db.create_db_as("owned", owner.clone()).await.unwrap();
+    let mut batch = Batch::new();
+    batch.op(
+        "pub",
+        publication("secret-feed").scope(repl_scope("owned").repo("main").build()),
+    );
+    db.execute("owned", &batch.try_build().expect("batch request encoding"))
+        .await
+        .expect("publication");
+    let config = RepoConfig::new("main", BoxRepoFactory::in_memory());
+    db.add_repo_as("owned", config, owner.clone())
+        .await
+        .unwrap();
+    let mut batch = Batch::new();
+    batch.op(
+        "drop",
+        drop_repo("main").hmac("x").build().expect("build op"),
+    );
+    let request = batch.try_build().expect("batch request encoding");
+
+    let refused = db
+        .execute_as(owner, "owned", &request)
+        .await
+        .expect_err("held");
+    assert_eq!(refused.code(), Some("replication_destination_bound"));
+    assert!(!refused.to_string().contains("secret-feed"), "{refused}");
+
+    let named = db.execute("owned", &request).await.expect_err("held");
+    assert!(named.to_string().contains("secret-feed"), "{named}");
 }
