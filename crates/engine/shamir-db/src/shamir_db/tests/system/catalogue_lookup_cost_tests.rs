@@ -174,7 +174,7 @@ async fn rv_db_5977a782_group_name_resolution_is_keyed() {
 
 #[tokio::test]
 async fn rv_db_a7a29b02_factory_skip_has_repository_context_in_source() {
-    let source = include_str!("../../shamir_db/core.rs");
+    let source = include_str!("../../shamir_db/db/db_management/catalogue_repair/open.rs");
     assert!(source.contains("skipping repository '{}/{}'"));
     assert!(source.contains("backend='{}', path={:?}"));
     assert!(source.contains("no factory available"));
@@ -250,9 +250,9 @@ async fn invocation_reads_one_function_and_one_settings_snapshot() {
 
 #[tokio::test]
 async fn rv_db_3eb43ac7_boot_groups_tables_before_repository_iteration() {
-    let source = include_str!("../../shamir_db/core.rs");
+    let source = include_str!("../../shamir_db/db/db_management/catalogue_repair/open.rs");
     let grouping = source
-        .find("catalog::group_tables_by_repo")
+        .find("= group_tables_by_repo(")
         .expect("boot grouping helper call");
     let repo_loop = source[grouping..]
         .find("for rec in &repo_records")
