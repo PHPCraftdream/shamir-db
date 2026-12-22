@@ -5,7 +5,7 @@
 //! and local (Unix socket / named pipe) password connects, Ed25519 key login
 //! and session reconnect over TLS, native WebSocket, plain loopback TCP and
 //! local IPC, batch execution, replication, SCRAM user administration,
-//! password change, logout and kick.
+//! password change, logout and kick, and REST sessions.
 //!
 //! The addon speaks the numeric wire only. `js/wrapper.js` is the package
 //! entry: it turns field names into ids and back with the executor of the
@@ -56,9 +56,9 @@ use std::time::Duration;
 use napi::bindgen_prelude::*;
 use tokio::sync::watch;
 
-mod batch_reply;
 mod client;
 mod connect_variants;
+mod execute;
 mod request_state;
 mod secrets;
 use request_state::{Closed, State};
@@ -220,6 +220,13 @@ fn infra_error(e: core::ClientError) -> Error {
         }
         core::ClientError::ConnectionClosed(core::CloseCause::PasswordChanged) => {
             Error::from_reason("password_changed")
+        }
+        // Reasons the JS wrapper turns into typed errors.
+        core::ClientError::RestStatus { status } => {
+            Error::from_reason(format!("rest_status:{status}"))
+        }
+        core::ClientError::RestOutcomeUnknown { detail } => {
+            Error::from_reason(format!("rest_unknown_outcome:{detail}"))
         }
         other => Error::from_reason(other.to_string()),
     }

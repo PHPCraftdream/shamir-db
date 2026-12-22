@@ -3,5 +3,6 @@
 pub mod cell;
 pub mod error;
 pub mod reconnect;
+mod rest;
 pub mod snapshot;
 pub mod store;

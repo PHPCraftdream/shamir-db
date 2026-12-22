@@ -4,9 +4,10 @@
 //! a non-loopback plain address. `browser/` (T9-8a): session and reconnect over
 //! the browser-profile WebSocket listener (`tls_no_export`, binding mode
 //! 0x02, `Origin` required), key login included. `ops/`: interactive
-//! transactions, superuser and HMAC-signed operations, logout and kick,
-//! the nesting limits, and data replies (`ops/data/`: computed numbers, user
-//! dictionary, write refusals).
+//! transactions, superuser and HMAC-signed operations, logout and kick, the
+//! nesting limits, database REST, access settings carried by a logical export,
+//! and data replies (`ops/data/`: computed numbers, user dictionary, write
+//! refusals).
 
 mod browser;
 mod common;

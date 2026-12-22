@@ -1,110 +1,60 @@
 //! REST session verification over the shared session-family store, the
-//! one-use nonce store and the live user directory.
+//! family's session row, the one-use nonce store and the live user directory.
 
 use std::sync::Arc;
 
+use shamir_connect::server::family::cell::AdmissionPermit;
+use shamir_connect::server::family::error::FamilyError;
+use shamir_connect::server::family::snapshot::FamilyGenerationSnapshot;
 use shamir_connect::server::family::store::SessionFamilyStore;
-use shamir_connect::server::rest_nonce::store::{RestNonceError, RestNonceStore};
+use shamir_connect::server::rest_nonce::store::{NonceClaim, RestNonceStore};
 use shamir_connect::server::rest_nonce::transcript::{
     build_rest_request_proof_transcript, RestRequestProofFields,
 };
+use shamir_connect::server::session::{Session, SessionStore};
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 use shamir_transport_http::{
-    RestRequestPresentation, RestSessionVerifier, RestVerifyError, RestVerifyFuture,
-    VerifiedRestSession,
+    RestPendingRequest, RestRequestHead, RestSessionVerifier, RestVerifyError, VerifiedRestSession,
 };
 
 use crate::user_directory::FjallUserDirectory;
 
-/// Verifies REST request presentations against the session-family store,
-/// the nonce store and the live user directory. Never logs handles,
-/// nonces or proofs.
-pub(in crate::engine::server::server_launcher) struct RestSessionVerifierImpl {
+/// What a REST request is checked against. Never logs handles, nonces or
+/// proofs.
+struct Stores {
     families: Arc<SessionFamilyStore>,
     nonces: Arc<RestNonceStore>,
+    sessions: Arc<SessionStore>,
     user_dir: Arc<FjallUserDirectory>,
-    authority: String,
-    audience: String,
 }
 
-impl RestSessionVerifierImpl {
-    /// Build a verifier over the shared stores for one REST listener.
-    pub(in crate::engine::server::server_launcher) fn new(
-        families: Arc<SessionFamilyStore>,
-        nonces: Arc<RestNonceStore>,
-        user_dir: Arc<FjallUserDirectory>,
-        authority: String,
-        audience: String,
-    ) -> Self {
-        Self {
-            families,
-            nonces,
-            user_dir,
-            authority,
-            audience,
-        }
-    }
-
-    fn verify_now(
+impl Stores {
+    /// The family's session row, while its control connection is open and the
+    /// account and credential it logged in with still stand.
+    fn live_session(
         &self,
-        request: RestRequestPresentation,
+        family: &FamilyGenerationSnapshot,
         now_ns: u64,
-    ) -> Result<VerifiedRestSession, RestVerifyError> {
-        // 1. The presentation must target this listener.
-        if request.audience != self.audience || request.authority != self.authority {
+    ) -> Result<Arc<Session>, RestVerifyError> {
+        let session = self
+            .sessions
+            .lookup_at(family.internal_identity.as_bytes(), now_ns)
+            .ok_or(RestVerifyError::Unauthorized)?;
+        let state = self
+            .user_dir
+            .state_by_user_id(&family.user_id)
+            .ok_or(RestVerifyError::Unauthorized)?;
+        let invalid_before = self
+            .user_dir
+            .tickets_invalid_before_ns_by_user_id(&family.user_id);
+        if state.disabled
+            || state.credentials_quarantined
+            || state.credential_epoch != family.credential_epoch
+            || !session.is_valid_for_user(invalid_before)
+        {
             return Err(RestVerifyError::Unauthorized);
         }
-        // 2. The handle must name a live generation.
-        let Some(snapshot) = self.families.snapshot_for_handle(&request.handle) else {
-            return Err(RestVerifyError::Unauthorized);
-        };
-        // 3. The holder proof is checked BEFORE the nonce is consumed so a
-        //    failed proof never burns a legitimately issued nonce.
-        let fields = RestRequestProofFields {
-            handle_digest: snapshot.handle_digest,
-            generation: snapshot.generation.as_u64(),
-            generation_nonce: *snapshot.generation_nonce.as_bytes(),
-            request_nonce: *request.nonce.as_bytes(),
-            audience: request.audience.clone(),
-            authority: request.authority.clone(),
-            method: request.method.clone(),
-            path: request.path.clone(),
-            content_type: request.content_type.clone(),
-            request_id: request.request_id,
-            body_sha256: request.body_sha256,
-        };
-        let transcript = build_rest_request_proof_transcript(&fields);
-        if !snapshot.holder.verify(&transcript, &request.proof) {
-            return Err(RestVerifyError::Unauthorized);
-        }
-        // 4. Exactly one caller wins the one-use nonce.
-        let permit = self
-            .nonces
-            .consume(
-                &self.families,
-                &request.handle,
-                &request.nonce,
-                &request.audience,
-                now_ns,
-            )
-            .map_err(|error| match error {
-                RestNonceError::CapReached => RestVerifyError::Capacity,
-                RestNonceError::Entropy => RestVerifyError::Unavailable,
-                _ => RestVerifyError::Unauthorized,
-            })?;
-        // 5. Directory recheck on the live snapshot (mirrors the sync
-        //    connection flow's `check_family_admission`).
-        let snap = permit.snapshot();
-        let Some(state) = self.user_dir.state_by_user_id(&snap.user_id) else {
-            return Err(RestVerifyError::Unauthorized);
-        };
-        if state.disabled || state.credentials_quarantined {
-            return Err(RestVerifyError::Unauthorized);
-        }
-        if state.credential_epoch != snap.credential_epoch {
-            return Err(RestVerifyError::Unauthorized);
-        }
-        if snap.credential_id.is_empty() {
+        if family.credential_id.is_empty() {
             // Password (SCRAM) family: password login must not be disabled.
             if state.password_login_disabled {
                 return Err(RestVerifyError::Unauthorized);
@@ -114,7 +64,7 @@ impl RestSessionVerifierImpl {
             // current epoch, and Ed25519.
             let Ok(Some(record)) = self
                 .user_dir
-                .lookup_auth_key(&snap.user_id, &snap.credential_id)
+                .lookup_auth_key(&family.user_id, &family.credential_id)
             else {
                 return Err(RestVerifyError::Unauthorized);
             };
@@ -125,17 +75,135 @@ impl RestSessionVerifierImpl {
                 return Err(RestVerifyError::Unauthorized);
             }
         }
-        Ok(VerifiedRestSession {
-            internal_identity: snap.internal_identity,
-            user_id: snap.user_id,
-            credential_id: snap.credential_id.clone(),
-            audience: snap.audience.clone(),
-        })
+        Ok(session)
+    }
+}
+
+/// Verifies REST requests of one listener.
+pub(in crate::engine::server::server_launcher) struct RestSessionVerifierImpl {
+    stores: Arc<Stores>,
+    authority: String,
+    audience: String,
+}
+
+impl RestSessionVerifierImpl {
+    /// Build a verifier over the shared stores for one REST listener.
+    pub(in crate::engine::server::server_launcher) fn new(
+        families: Arc<SessionFamilyStore>,
+        nonces: Arc<RestNonceStore>,
+        sessions: Arc<SessionStore>,
+        user_dir: Arc<FjallUserDirectory>,
+        authority: String,
+        audience: String,
+    ) -> Self {
+        Self {
+            stores: Arc::new(Stores {
+                families,
+                nonces,
+                sessions,
+                user_dir,
+            }),
+            authority,
+            audience,
+        }
     }
 }
 
 impl RestSessionVerifier for RestSessionVerifierImpl {
-    fn verify(&self, request: RestRequestPresentation, now_ns: u64) -> RestVerifyFuture<'_> {
-        Box::pin(async move { self.verify_now(request, now_ns) })
+    fn admit(
+        &self,
+        head: RestRequestHead,
+        now_ns: u64,
+    ) -> Result<Box<dyn RestPendingRequest>, RestVerifyError> {
+        // The request must target this listener.
+        if head.audience != self.audience || head.authority != self.authority {
+            return Err(RestVerifyError::Unauthorized);
+        }
+        // A stream handle names another audience and stops here.
+        let family = self
+            .stores
+            .families
+            .snapshot_for_handle(&head.handle)
+            .filter(|family| family.audience == self.audience)
+            .ok_or(RestVerifyError::Unauthorized)?;
+        let session = self.stores.live_session(&family, now_ns)?;
+        // The family's request rate and in-flight slots, shared with its
+        // stream connections.
+        if session.check_post_auth_rate_limit(now_ns).is_some() {
+            return Err(RestVerifyError::RateLimited);
+        }
+        let permit =
+            self.stores
+                .families
+                .admit(&head.handle, now_ns)
+                .map_err(|error| match error {
+                    FamilyError::AdmissionLimitReached => RestVerifyError::Capacity,
+                    _ => RestVerifyError::Unauthorized,
+                })?;
+        let claim = self
+            .stores
+            .nonces
+            .claim(&permit, &head.nonce, &self.audience, now_ns)
+            .map_err(|_| RestVerifyError::Unauthorized)?;
+        Ok(Box::new(Pending {
+            stores: Arc::clone(&self.stores),
+            head,
+            permit,
+            claim,
+        }))
+    }
+}
+
+/// An admitted request: its family slot and claimed nonce.
+struct Pending {
+    stores: Arc<Stores>,
+    head: RestRequestHead,
+    permit: AdmissionPermit,
+    claim: NonceClaim,
+}
+
+impl RestPendingRequest for Pending {
+    fn verify(
+        self: Box<Self>,
+        body_sha256: [u8; 32],
+        now_ns: u64,
+    ) -> Result<VerifiedRestSession, RestVerifyError> {
+        let Pending {
+            stores,
+            head,
+            permit,
+            claim,
+        } = *self;
+        let family = permit.snapshot();
+        let fields = RestRequestProofFields {
+            handle_digest: family.handle_digest,
+            generation: family.generation.as_u64(),
+            generation_nonce: *family.generation_nonce.as_bytes(),
+            request_nonce: *head.nonce.as_bytes(),
+            audience: head.audience,
+            authority: head.authority,
+            method: head.method,
+            path: head.path,
+            content_type: head.content_type,
+            request_id: head.request_id,
+            body_sha256,
+        };
+        // A failed proof does not burn the nonce: the claim is dropped.
+        let transcript = build_rest_request_proof_transcript(&fields);
+        if !family.holder.verify(&transcript, &head.proof) {
+            return Err(RestVerifyError::Unauthorized);
+        }
+        claim
+            .consume(now_ns)
+            .map_err(|_| RestVerifyError::Unauthorized)?;
+        // The body may have been long in arriving.
+        if !stores.families.is_live(&permit, now_ns) {
+            return Err(RestVerifyError::Unauthorized);
+        }
+        let session = stores.live_session(family, now_ns)?;
+        Ok(VerifiedRestSession {
+            session,
+            admission: permit,
+        })
     }
 }

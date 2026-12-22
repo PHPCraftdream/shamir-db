@@ -125,6 +125,13 @@ security: {
         ## inflight / max_result — see docs/guide-docs/guide/07-operations.md).
         max_inflight_response_bytes: 268435456
     }
+    ## Optional HTTPS REST for logged-in sessions; off by default. It serves
+    ## the `tls` certificate; `authority` is the host:port clients dial.
+    ## rest_listener: {
+    ##     enabled: true
+    ##     addr: 0.0.0.0:7443
+    ##     authority: db.example.com:7443
+    ## }
 }
 
 audit: {

@@ -7,7 +7,7 @@ use shamir_query_types::batch::BatchResponse;
 
 use crate::error::ClientError;
 
-pub(super) fn check_batch_reply_slots(
+pub(in crate::client::api) fn check_batch_reply_slots(
     response: &BatchResponse,
     op_count: usize,
 ) -> Result<(), ClientError> {

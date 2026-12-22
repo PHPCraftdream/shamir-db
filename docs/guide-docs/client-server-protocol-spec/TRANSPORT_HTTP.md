@@ -1,14 +1,10 @@
 # Transport: HTTPS REST (Numeric-Only)
 
-Status: implemented for 0.1.0 in the crate `crates/net/shamir-transport-http`.
-This transport serves exactly two fixed HTTP/1.1 routes over TLS 1.3 and is
-**transport-only**: session verification and operation dispatch are injected
-via the `RestSessionVerifier` and `RestDispatcher` traits, wired by the server.
-
-**Not available in the server yet:** nothing issues request nonces or
-REST-audience sessions, so a server with `security.rest_listener.enabled: true`
-refuses to start with a configuration error. The acquisition steps below describe
-the target contract.
+Status: implemented for 0.1.0. The crate `crates/net/shamir-transport-http`
+serves exactly two fixed HTTP/1.1 routes over TLS 1.3 and is **transport-only**:
+the connection gate, session verification and operation dispatch are injected
+via the `RestConnectionGate`, `RestSessionVerifier` and `RestDispatcher` traits.
+The server wires them when `security.rest_listener.enabled` is `true` (§14).
 
 ## 1. Scope
 
@@ -19,8 +15,9 @@ the target contract.
 
 - There is **no HTTP login**, no password login, no bearer token, no cookie,
   no credential-administration route, and no other route of any kind.
-- REST-only sessions are acquired **out-of-band** over a WS/native control
-  connection, for one explicitly configured authoritative HTTPS authority.
+- REST-only sessions are acquired over an authenticated control connection
+  (§10), for the one configured HTTPS authority, and live only while that
+  connection is open.
 - The REST audience is `rest:<authority>` (see §8). A stream-audience handle
   cannot be used on REST and vice versa.
 - The `POST /shamir/v1/request` body is **unchanged numeric wire bytes**
@@ -45,8 +42,7 @@ One request per TLS connection: every response carries `Connection: close`.
 No keep-alive, pipelining, HTTP/2, redirects, or compression. After writing
 the response the server shuts down its write side and lingers at most
 **500 ms** discarding up to **64 KiB** of still-inbound bytes, then closes
-(so a still-uploading client can receive the response). On shutdown, in-flight
-connections are drained up to `connection_drain_timeout`, then aborted.
+(so a still-uploading client can receive the response). Shutdown: §14.
 
 ## 3. Limits and Defaults (`RestLimits`)
 
@@ -60,6 +56,11 @@ connections are drained up to `connection_drain_timeout`, then aborted.
 | `body_timeout` | 30 s | `408` |
 | `write_timeout` | 30 s | — |
 | `connection_drain_timeout` | 5 s | — |
+
+Every accepted socket first passes the server's connection caps
+(`security.connection.max_active_connections` and
+`max_active_connections_per_ip`), which REST shares with the stream listeners.
+A refused socket is closed before TLS.
 
 The head is read **byte-bounded** (the limit is enforced per buffered byte,
 with CRLF transition checks inline). The body is read to **exactly** the
@@ -144,10 +145,9 @@ Canonical encodings are strict and re-encoded round-trip checked:
 A duplicate security header is caught at head-parse time (§5) → `400`
 before any verification. None of these checks apply to `ping`.
 
-## 7. Verification and Dispatch
+## 7. Admission, Verification and Dispatch
 
-After framing and header checks the transport builds a
-`RestRequestPresentation`:
+After framing and header checks the transport builds a `RestRequestHead`:
 
 ```text
 handle            decoded SessionHandle (from Authorization)
@@ -159,34 +159,50 @@ path              "/shamir/v1/request" (as received)
 authority         configured canonical authority
 audience          derived "rest:<authority>"
 content_type      "application/msgpack"
-body_sha256       SHA-256 of the exact transmitted body bytes
-body_len          exact body length
+body_len          declared Content-Length
 ```
 
-It stamps `now_ns = UnixNanos::try_now()` (failure → `500`) and calls
-`RestSessionVerifier::verify`. The verifier is expected to verify the holder
-proof against the live session generation (transcript, §9), enforce the REST
-audience, and **atomically consume the one-use nonce** against the still-live
-generation, returning a `VerifiedRestSession` (`internal_identity`,
-`user_id`, `credential_id`, `audience`).
+**Admission, before the body is read** (`RestSessionVerifier::admit`):
+
+1. audience and authority are this listener's;
+2. the handle is the REST handle of a live session family (a stream handle
+   names another audience);
+3. the family's control connection is open and its login still stands: account
+   enabled and not quarantined, same credential epoch, login not invalidated;
+   password login enabled for a password login, the key active for a key login;
+4. the family's request rate (`429`);
+5. one of the family's in-flight slots (`503`);
+6. the nonce is outstanding and is claimed: it serves one request at a time.
+
+**Verification, after the body** (`RestPendingRequest::verify`): the holder
+proof over the transcript (§9) with the SHA-256 of the transmitted bytes, then
+the claimed nonce is consumed and the generation and login are checked again.
+A failed proof frees the claim and does not burn the nonce.
 
 | Verifier outcome | Status |
 |---|---|
 | `RestVerifyError::Unauthorized` | `401` |
+| `RestVerifyError::RateLimited` | `429` |
 | `RestVerifyError::Capacity` / `Unavailable` | `503` |
 
-Then `RestDispatcher::dispatch(&session, request_id, body)` receives the
-**unchanged** exact numeric body bytes:
+Then `RestDispatcher::dispatch` receives the **unchanged** numeric body bytes
+and runs them as the family's session: the same rights, rate limit and
+in-flight slots as its stream connections. The in-flight slot and the response
+byte reservation are held until the response is written.
 
 | Dispatcher outcome | Status |
 |---|---|
-| `Ok(reply_bytes)` | `200`, `Content-Type: application/msgpack`, body = reply bytes |
+| reply | `200`, `Content-Type: application/msgpack` |
 | `Unsupported(Transaction / Cursor / Subscription / Replication / CredentialAdministration)` | `403` |
 | `InvalidRequest` | `400` |
 | `Internal` | `500` |
 
-Unsupported operations are surfaced as typed
-`RestUnsupportedOperation` values and never dispatched to the database.
+Unsupported operations are never dispatched. A batch is walked at any depth:
+subscriptions, replication operations, transaction and cursor cancellation,
+user creation and removal and role grants refuse the whole request. Key
+administration, superuser and replicator flags, password change, `Logout`,
+`KickSessions` and the REST session requests themselves are credential
+administration.
 
 ## 8. Audience and Authority
 
@@ -197,6 +213,7 @@ Unsupported operations are surfaced as typed
   `RestConfigError::InvalidAuthority`.
 - The proof binds the **configured** authority and derived audience; the
   client `Host` header is never trusted.
+- A configured port of `0` stands for the port the listener bound.
 
 ## 9. Proof Transcript
 
@@ -230,39 +247,46 @@ and `.toml` (cases `ed25519_style_request_with_numeric_body` and
 `handle_wire`, `authorization_header`, `request_nonce_wire` and
 `body_sha256_hex`).
 
-## 10. One-Use Nonces (`rest_nonce`)
+## 10. The REST Session and One-Use Nonces
 
-- A REST nonce is a fresh, unpredictable 32-byte value (`RestNonce`), issued
-  **only over the authenticated control connection** (never over HTTP) via
-  `RestNonceStore::issue(families, handle, expected_audience, now)` for a
-  live family's **current generation**.
-- At most **32** outstanding nonces per family. Occupancy is tracked by an
-  atomic counter mirror per family; `scc::HashMap::len` is never used.
-- TTL at most **30 seconds** (`with_limits` clamps both caps to the global
-  maxima).
-- Each issued record (`RestNonceRecord`) binds: handle digest, generation,
-  generation nonce, audience, and expiry. A nonce issued for one family
-  generation is invalid for another.
+Both are obtained **only over the authenticated control connection**, never
+over HTTP, with two wire requests (request ids 34 and 35, reply ids 33 and 34):
 
-`RestNonceStore::consume(families, handle, nonce, expected_audience, now)`:
+| Request | Reply |
+|---|---|
+| `OpenRestSession { authority }` | `RestSessionOpened { handle, generation, generation_nonce, certificate_sha256, expires_at_ns }` |
+| `IssueRestNonces { count }` | `RestNoncesIssued { nonces, ttl_ms }` — `nonces` is `count × 32` bytes, concatenated |
 
-1. Admits the handle and snapshots the live generation.
-2. Atomically **removes** the nonce from the family bucket — exactly one
-   concurrent caller wins; every other caller gets `UnknownOrUsed`.
-3. Expired (checked after removal, so the nonce is burned) → `Expired`.
-4. Audience mismatch (record, expected, or snapshot) → `WrongAudience`.
-5. Record handle digest / generation / generation nonce not matching the
-   live snapshot → `StaleGeneration` (also re-checked on a fresh admission
-   permit).
-6. Family revocation removes the family and its handle index so a later
-   consume fails admission (`UnknownHandle`, or `Revoked` if it raced with
-   revocation); after rotation the old handle is unknown (`UnknownHandle`)
-   and issuing on the new handle yields fresh nonces.
+Refusals: `not_supported` (no REST listener), `validation` (another authority,
+no REST session, `count` outside 1..=32), `server_busy` (the family already has
+32 outstanding nonces).
 
-`cancel_family(identity)` drops all outstanding nonces for a family and
-returns the removed occupancy. Expired nonces are pruned lazily at issue
-time. The reference verifier checks the holder **proof before** calling
-`consume`.
+The REST session is a second handle of the connection's **session family**:
+
+- audience `rest:<authority>`, bound to the family's current generation;
+- the family's holder key, login time (so the same absolute expiry), rate
+  limit, in-flight slots and revocation;
+- it ends when the control connection closes, reconnects or rotates, on
+  `Logout` and `KickSessions` (which also cancel its outstanding nonces), when
+  the login is invalidated (password or key change, superuser or replicator
+  change, disabled account), and when another `OpenRestSession` replaces it,
+  which cancels the nonces too;
+- the stream handle does not work on REST, and the REST handle does not work
+  for reconnect, rotation or other stream operations.
+
+`certificate_sha256` is the SHA-256 of the DER certificate the listener serves.
+Clients pin it; a deployment that terminates TLS in front of the listener gives
+the client its own trust instead.
+
+Nonces (`RestNonceStore`):
+
+- 32 unpredictable bytes, at most **32** outstanding per family, lifetime at
+  most **30 seconds** (`nonce_ttl_ms`);
+- bound to the REST handle digest, generation, generation nonce, audience and
+  expiry, so a nonce of one generation is invalid for another;
+- claimed at admission and consumed after the proof verifies, against the
+  still-live generation: one successful use, one request in flight;
+- expired nonces are pruned when more are issued.
 
 ## 11. Response Wire Format
 
@@ -293,6 +317,7 @@ Status table (complete):
 | 411 | missing `Content-Length` on request |
 | 413 | declared body length > `max_body_bytes` |
 | 415 | missing/wrong `Content-Type`, or any `Content-Encoding` |
+| 429 | the session family's request rate |
 | 431 | head byte limit or header count exceeded |
 | 500 | clock unavailable (`UnixNanos::try_now` failure) or dispatcher `Internal` |
 | 503 | verifier `Capacity` or `Unavailable` |
@@ -319,19 +344,55 @@ I/O failures before/while reading produce **no response** (connection closed).
 - No transactions, cursors, subscriptions, or replication.
 - No redirects, no compression / `Content-Encoding`, no keep-alive,
   pipelining, or HTTP/2, no response streaming.
+- No CORS: a browser can call the listener only from a page whose origin is the
+  REST authority itself (and trusts its certificate).
 - No client-IP or forwarded-authority trust.
 - No automatic retry by the server.
 
-## 14. Source Map
+## 14. Configuration and Shutdown
 
-- Transport: `crates/net/shamir-transport-http/src/` — `lib.rs`,
-  `config.rs`, `dispatch.rs`, `route.rs`, `server.rs`,
-  `framing/head.rs`, `framing/body.rs`.
-- Nonce store and proof layout: `crates/net/shamir-connect/src/server/state/rest_nonce/`
-  — `layout.rs` (paths, headers, header codecs), `audience.rs`
-  (`rest:<authority>`), `nonce.rs` (`RestNonce`, records), `store.rs`
-  (`RestNonceStore`), `transcript.rs` (proof transcript).
-- Tests: `crates/net/shamir-transport-http/src/tests/` and
-  `crates/net/shamir-connect/src/server/state/rest_nonce/tests/`.
+```ktav
+security: {
+    rest_listener: {
+        enabled: true
+        addr: 0.0.0.0:7443
+        authority: db.example.com:7443
+        nonce_ttl_ms: 30000
+    }
+}
+```
+
+`addr` and `authority` are required when `enabled`; `nonce_ttl_ms` is optional
+(1..=30000, default 30000). An incomplete or non-canonical section refuses
+start-up with a configuration error. The listener serves the certificate of the
+`tls` section. It is up before the stream listeners accept, so a control
+connection can always open a REST session.
+
+On shutdown the listener stops accepting, closes connections still sending a
+request, and drains dispatched requests up to `connection_drain_timeout`; every
+connection task is joined within the server's shutdown.
+
+## 15. Clients
+
+A lost reply to a sent request is an unknown outcome and is never retried (§12).
+
+| Client | Open | Send |
+|---|---|---|
+| Rust `shamir-client` | `Client::open_rest_session(authority)` | `RestSession::{ping, request, execute}`; `prepare`/`send` |
+| Node `shamir-client-node` | `client.openRestSession(authority, { caPem })` | `ping()`, `execute(db, request)` |
+| TypeScript `shamir-client-ts` | `client.openRestSession(authority, options)` | `ping()`, `request(body)`, `execute(db, batch)` |
+| Shell `shamir-server shell` | per command | `rest ping --authority <host:port>`, `rest count <db> <repo> <table> --authority <host:port>` |
+
+## 16. Source Map
+
+- Transport: `crates/net/shamir-transport-http/src/` — `lib.rs`, `config.rs`,
+  `dispatch.rs`, `route.rs`, `server.rs`, `framing/head.rs`, `framing/body.rs`.
+- Session family and nonces: `crates/net/shamir-connect/src/server/state/` —
+  `family/rest.rs`, and `rest_nonce/` (`layout.rs`, `audience.rs`, `nonce.rs`,
+  `store.rs`, `transcript.rs`).
+- Server: `crates/server/shamir-server/src/engine/server/server_launcher/http/`.
+- Tests: `crates/net/shamir-transport-http/src/tests/`,
+  `crates/net/shamir-connect/src/server/state/rest_nonce/tests/`,
+  `crates/devtools/shamir-e2e/tests/matrix/ops/rest/`.
 - Related: session handle wire format (`ss1.` prefix, handle digest domain
   tag) in `crates/net/shamir-connect/src/common/model/session/handle.rs`.

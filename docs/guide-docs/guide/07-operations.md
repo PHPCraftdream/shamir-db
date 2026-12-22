@@ -216,7 +216,19 @@ identity запрещает даже первый контакт; отключе
 
 Authentication is session-only: SCRAM-PIN v2 over TCP/TCP+TLS, native WSS, local IPC and the browser WSS profile `/shamir/v1/browser` (a `kind: ws` listener). Obsolete token, `kind: http` listener and `admin_ui` configuration is rejected at startup; old persisted `api_tokens` keyspaces and `server_meta.token_key` rows are ignored silently.
 
-The signed REST listener (`security.rest_listener`) is not available yet: no request nonces or REST sessions are issued, and a server with `enabled: true` refuses to start with a configuration error.
+The optional HTTPS REST listener serves stateless requests of a session that is already logged in. It is off by default:
+
+```ktav
+security: {
+    rest_listener: {
+        enabled: true
+        addr: 0.0.0.0:7443
+        authority: db.example.com:7443
+    }
+}
+```
+
+`authority` is the canonical lowercase `host[:port]` clients dial; a port of `0` stands for the bound port. It serves the `tls` certificate over TLS 1.3, and `nonce_ttl_ms` (1..=30000, default 30000) shortens the life of a one-use request nonce. A client opens a REST session over its authenticated connection and keeps that connection open; closing it, or reconnecting, ends the REST session. REST shares the connection caps, the session's rate and in-flight limits and its login time. Transactions, cursors, subscriptions, replication and credential administration are refused there. Wire contract: [TRANSPORT_HTTP.md](../client-server-protocol-spec/TRANSPORT_HTTP.md). The shell checks it with `rest ping --authority db.example.com:7443` and `rest count <db> <repo> <table> --authority db.example.com:7443`.
 
 Key login signs the authority the client dialled, the canonical lowercase `host:port` (IPv6 in brackets), and the listener accepts it only if it answers to it. A listener's `authority` is then the only accepted value. Unset, a loopback listener accepts its bound address and `localhost` with the same port, and local IPC its endpoint; on any other address, `0.0.0.0` included, key login is refused and the server warns at start. Set `authority` to the `host:port` clients dial:
 
@@ -2618,6 +2630,35 @@ identity создаются **disabled и passwordless** (`insert_disabled_impor
 grant. Уже существующие chown/chgrp работают с импортированными владельцами как
 обычно.
 
+### Настройки доступа: что переносится
+
+Переносятся, восстанавливаются, проверяются после загрузки и перечисляются в
+итоговой строке `logical-import` (`access settings [...]`):
+
+* владелец и mode базы, каждого repository и каждой таблицы из области дампа;
+* записи `root://`, `fn://` и `compiler://`, изменённые через
+  `chmod`/`chown`/`chgrp` (для `root://` на проводе ссылки нет: запись появляется
+  только через встраиваемый API). Они серверные и входят в дамп любой базы, в том
+  числе суженный `--repo`/`--table`; нетронутые записи не переносятся, действуют
+  значения по умолчанию.
+
+Настройка, которую нельзя восстановить как есть (группа, `root://` с владельцем
+без бита execute, mode больше `7777`, повтор записи), — отказ импорта в preflight,
+до любой записи на диск. Экспорт отказывает на сохранённой записи `activity://`
+и на любой другой настройке доступа, для которой нет переноса.
+
+Не переносится намеренно (каждый экспорт перечисляет это в своём логе строкой
+`logical-export not exported by design: ...`): учётные данные, роли и
+superuser-флаги (владельцы идут как disabled identity, остальные пользователи не
+идут вовсе), replication profiles/publications/subscriptions, история записей,
+время создания и identity базы, счётчик id групп. Журнал миграций схемы:
+live-экспорт отказывает, офлайн-экспорт не переносит его и пишет об этом в лог.
+
+Импортируйте той же или более новой версией: более ранняя не восстанавливает
+`root://` и mode (всё создаётся как `0700`) и отклоняет дамп с `fn://` или
+`compiler://`. Повторный `logical-import` в каталог, опубликованный такой
+версией, отклоняется как не совпадающий с артефактом.
+
 ### Шифрование дампа и онлайн-экспорта своими средствами
 
 Сервер не шифрует ни дамп, ни онлайн-экспорт (так же, как копии: см. «Шифрование
@@ -2660,6 +2701,7 @@ Fail-closed: неподдерживаемое содержимое вызыва�
   ссылается: анализ замыкания ссылок — будущая работа.
 * **Группы** — group identities, membership, group ACL и расширенные grants —
   будущая работа; group-метаданные в repository/table/ACL-элементах — отказ.
+* **Неизвестные настройки доступа** (в том числе `activity://`) — отказ.
 * **Guest modules** — `--include-artifacts` всегда отказ; артефакт с
   guest-artifact scope на импорте отклоняется.
 * Также отказываются: in-memory/hybrid repositories, non-default durability
@@ -2879,11 +2921,12 @@ shamir-server shell --profile prod --secret-prompt -- export online start billin
 К онлайн-заданию применяются перечисленные выше ограничения формата, в том
 числе отказ для функций и их исходников. Дополнительно live-экспорт явно
 отклоняет **любую строку журнала миграций схемы на всём сервере**, даже вне
-выбранной базы, и сохранённые `fn_namespace_meta`. Офлайн-экспорт может записать
-`fn_namespace_meta`, но неизменённый импортёр пока отклоняет такой дамп.
-Изменённый ACL компилятора `compiler://` (владелец и mode) переносят и live-, и
-офлайн-экспорт, а импорт восстанавливает его; дамп с ним прежний импортёр
-отклоняет.
+выбранной базы. Изменённые `root://`, `fn://` и `compiler://` переносят и live-,
+и офлайн-экспорт (см. «Настройки доступа: что переносится»). Права на эти три
+записи даёт само требование суперюзера: ужесточение корня или `fn://` не делает
+базу неэкспортируемой. На базе, repository и таблицах области Read/Manage
+проверяются по ACL: объект, переданный через `chown` другому пользователю,
+даёт `export_scope_denied`; используйте офлайн-экспорт.
 Режима data-only нет; импорт только офлайн в новый или пустой каталог,
 без слияния или перезаписи.
 

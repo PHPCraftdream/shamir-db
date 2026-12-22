@@ -63,7 +63,7 @@
 //! derivation) is delegated to `tokio::task::spawn_blocking` so the worker
 //! remains free during derivation.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::mutation_tracker::MutationTasks;
@@ -276,6 +276,8 @@ pub struct ShamirDbHandler {
     /// AUTH-KEY-IMPL — server-local single-use enrollment challenges for
     /// key administration. Shared across all clones of the handler (`Arc`).
     pub(in crate::engine::db_handler) auth_key_challenges: Arc<AuthKeyEnrollmentChallenges>,
+    /// Set once the REST listener is bound.
+    pub(in crate::engine) rest_control: Arc<OnceLock<crate::server::RestControl>>,
     /// Operator boot metadata captured by `ServerLauncher` and attached
     /// via [`Self::with_operator_boot`]. `None` for handlers built
     /// outside the server boot path (unit tests).
@@ -365,6 +367,7 @@ impl ShamirDbHandler {
             online_export: None,
             operator_boot: None,
             auth_key_challenges: Arc::new(AuthKeyEnrollmentChallenges::new()),
+            rest_control: Arc::default(),
             #[cfg(test)]
             shape_reset_pause: None,
             #[cfg(test)]
@@ -410,6 +413,7 @@ impl ShamirDbHandler {
             online_export: None,
             operator_boot: None,
             auth_key_challenges: Arc::new(AuthKeyEnrollmentChallenges::new()),
+            rest_control: Arc::default(),
             #[cfg(test)]
             shape_reset_pause: None,
             #[cfg(test)]
@@ -463,20 +467,6 @@ impl ShamirDbHandler {
     /// bump-on-promote are R3; for now this is a static field.
     pub fn with_leader_epoch(mut self, epoch: u64) -> Self {
         self.leader_epoch = epoch;
-        self
-    }
-
-    /// Give this handler access to the server-wide [`SessionStore`] so
-    /// `ChangePasswordVerify` can kill every OTHER live session of the
-    /// calling user (spec §12.5.3) after a successful credential change.
-    /// Without this, `SessionStore` — which is owned by the connection/
-    /// server layer and passed to `dispatch_request_view` as its own
-    /// parameter, not through the `RequestHandler` trait — is unreachable
-    /// from inside `handle`. Default `None`: the credential update in
-    /// `ChangePasswordVerify` still lands, but the session-kill step is
-    /// skipped.
-    pub fn with_session_store(mut self, session_store: Arc<SessionStore>) -> Self {
-        self.session_store = Some(session_store);
         self
     }
 
@@ -774,6 +764,9 @@ impl ShamirDbHandler {
                     secrets.active_keys,
                 )
                 .await
+            }
+            request @ (DbRequest::OpenRestSession { .. } | DbRequest::IssueRestNonces { .. }) => {
+                self.rest_reply(session, &request)
             }
             // AUTH-KEY-IMPL — key administration (enrolled, like the other
             // identity mutations).

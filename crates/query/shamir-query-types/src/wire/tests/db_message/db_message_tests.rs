@@ -7,7 +7,7 @@ use crate::batch::{
 use crate::read::{ReadQuery, ScopeTable};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::wire::cursor_id::CursorId;
-use crate::wire::db_message::{DbRequest, DbResponse, SessionsEnded, CURRENT_QUERY_LANG_VERSION};
+use crate::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use crate::wire::preflight::decode_db_request;
 
 fn hex(s: &str) -> Vec<u8> {
@@ -940,39 +940,4 @@ fn auth_key_view_public_key_is_msgpack_bin_on_the_wire() {
         bytes.windows(5).any(|w| w == [0xc4, 0x03, 1, 2, 3]),
         "public_key must be msgpack bin: {bytes:02x?}"
     );
-}
-
-#[test]
-fn session_end_variants_roundtrip_numeric_and_named() {
-    let requests: [(u8, DbRequest); 2] = [
-        (
-            32,
-            DbRequest::Logout {
-                other_sessions: true,
-            },
-        ),
-        (
-            33,
-            DbRequest::KickSessions {
-                user: "alice".into(),
-                session: None,
-                hmac: Some("00".into()),
-            },
-        ),
-    ];
-    for (id, request) in requests {
-        let bytes = wire_encode(&request).expect("numeric encode");
-        assert_eq!(&bytes[..2], &[0x81, id], "prefix for id {id}");
-        let decoded = wire_decode::<DbRequest>(&bytes).expect("numeric decode");
-        assert_eq!(format!("{decoded:?}"), format!("{request:?}"));
-    }
-
-    let response = DbResponse::SessionsEnded(SessionsEnded { count: 3 });
-    let bytes = wire_encode(&response).expect("numeric encode");
-    assert_eq!(&bytes[..2], &[0x81, 32]);
-    let decoded = wire_decode::<DbResponse>(&bytes).expect("numeric decode");
-    assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
-    let named = rmp_serde::to_vec_named(&response).expect("named encode");
-    let decoded: DbResponse = rmp_serde::from_slice(&named).expect("named decode");
-    assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
 }

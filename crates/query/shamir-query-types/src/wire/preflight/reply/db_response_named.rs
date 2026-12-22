@@ -211,6 +211,31 @@ fn named_map(value: &DbResponse) -> Result<Value, String> {
                 (Value::from("key"), field_value(key)?),
             ]
         }
+        DbResponse::RestSessionOpened {
+            handle,
+            generation,
+            generation_nonce,
+            certificate_sha256,
+            expires_at_ns,
+        } => vec![
+            tag("rest_session_opened"),
+            (Value::from("handle"), field_value(&BytesWire(handle))?),
+            (Value::from("generation"), field_value(generation)?),
+            (
+                Value::from("generation_nonce"),
+                field_value(&BytesWire(generation_nonce))?,
+            ),
+            (
+                Value::from("certificate_sha256"),
+                field_value(&BytesWire(certificate_sha256))?,
+            ),
+            (Value::from("expires_at_ns"), field_value(expires_at_ns)?),
+        ],
+        DbResponse::RestNoncesIssued { nonces, ttl_ms } => vec![
+            tag("rest_nonces_issued"),
+            (Value::from("nonces"), field_value(&BytesWire(nonces))?),
+            (Value::from("ttl_ms"), field_value(ttl_ms)?),
+        ],
         DbResponse::AuthKeyRevoked { kid } => {
             vec![
                 tag("auth_key_revoked"),

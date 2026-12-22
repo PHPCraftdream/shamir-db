@@ -22,9 +22,9 @@ mod tests;
 
 pub use config::{RestConfigError, RestLimits, RestServerConfig};
 pub use dispatch::{
-    RestDispatchError, RestDispatchFuture, RestDispatcher, RestRequestPresentation,
-    RestSessionVerifier, RestUnsupportedOperation, RestVerifyError, RestVerifyFuture,
-    VerifiedRestSession,
+    RestConnectionGate, RestDispatchError, RestDispatchFuture, RestDispatcher, RestHeld,
+    RestPendingRequest, RestReply, RestRequestHead, RestSessionVerifier, RestUnsupportedOperation,
+    RestVerifyError, VerifiedRestSession,
 };
 pub use framing::{HeadParseError, RequestHead};
 pub use route::{resolve_route, Route, RouteError};

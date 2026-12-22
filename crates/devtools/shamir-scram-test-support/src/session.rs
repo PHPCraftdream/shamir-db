@@ -9,7 +9,7 @@ use shamir_connect::common::activation::{
 };
 use shamir_connect::common::auth_message::AuthMessage;
 use shamir_connect::common::credential::HolderSigner;
-use shamir_connect::common::handle::{HandleDigest, SessionIdentity};
+use shamir_connect::common::handle::{HandleDigest, SessionHandle, SessionIdentity};
 use shamir_connect::common::proof_envelope::{AuthenticatedRequestEnvelope, ProofRequestFrame};
 use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::{BindingMode, TransportKind};
@@ -133,6 +133,7 @@ impl Activation {
 #[derive(Clone, Copy)]
 pub struct HeldSession {
     identity: [u8; 32],
+    handle: [u8; 32],
     handle_digest: [u8; 32],
     generation: u64,
     connection_nonce: [u8; 32],
@@ -144,12 +145,23 @@ impl HeldSession {
     fn new(grant: &SessionGrant, holder_key: [u8; 32]) -> Self {
         Self {
             identity: *grant.internal_identity.as_bytes(),
+            handle: *grant.handle.as_bytes(),
             handle_digest: *grant.handle.digest().as_bytes(),
             generation: grant.generation.as_u64(),
             connection_nonce: *grant.connection_nonce.as_bytes(),
             generation_nonce: *grant.generation_nonce.as_bytes(),
             holder_key,
         }
+    }
+
+    /// The stream session handle.
+    pub fn handle(&self) -> SessionHandle {
+        SessionHandle::from_bytes(self.handle)
+    }
+
+    /// Signer of the family's holder key, which its REST session shares.
+    pub fn signer(&self) -> HolderSigner {
+        HolderSigner::Mac(Zeroizing::new(self.holder_key))
     }
 
     /// Signed request frame at an explicit connection sequence (from 0).
@@ -163,8 +175,7 @@ impl HeldSession {
             request_id: Some(request_id),
             body,
         };
-        let signer = HolderSigner::Mac(Zeroizing::new(self.holder_key));
-        ProofRequestFrame::sign(envelope, &signer)
+        ProofRequestFrame::sign(envelope, &self.signer())
             .and_then(|frame| frame.to_msgpack())
             .expect("encode signed request")
     }

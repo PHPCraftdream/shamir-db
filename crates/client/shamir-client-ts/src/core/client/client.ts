@@ -63,11 +63,11 @@ import { encodeDbRequest } from '../support/wire-dict/root/request.js';
 import { NumericSession, type AbsentNames } from '../support/dictionary/numeric/session.js';
 import { lowerForWire } from '../support/dictionary/numeric/executor.js';
 import { deriveGrantExpectations, decodeDbReply } from '../support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
-import type { GrantExpectation } from '../support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
 import { SubscriptionRouter, toPushEnvelope } from './subscription-router.js';
 import { DictionaryCache } from '../support/dictionary/dictionary-cache.js';
 import { wireDictionaryTransport } from '../support/dictionary/dictionary-execute.js';
 import { getDdlOpStatus } from './client-internals.js';
+import { RestSession, type RestSessionOptions } from '../protocol/rest/session.js';
 import {
   createScramUser,
   setSuperuser,
@@ -77,6 +77,7 @@ import {
   logoutSession,
   kickSessions,
   type LogoutOptions,
+  type PendingRequest,
   type TxOpened,
   type ScramUserCreated,
   type SuperuserSet,
@@ -103,20 +104,6 @@ import type {
 } from '../builders/admin/auth-key/model.js';
 
 export type { TxOpened, ScramUserCreated, SuperuserSet, ReplicatorSet, LogoutOptions } from './client-internals.js';
-
-/** Pending request slot awaiting a server response. */
-interface PendingRequest {
-  resolve: (v: Record<string, unknown>) => void;
-  reject: (e: Error) => void;
-  expectedResponse?: 'activity_page';
-  expectedGrants?: ReadonlyMap<string, GrantExpectation>;
-  /**
-   * Per-request timeout handle (Finding 2.2). Cleared when the response
-   * arrives / the request is rejected. `undefined` when timeouts are disabled
-   * (`requestTimeoutMs === 0`).
-   */
-  timer?: ReturnType<typeof setTimeout>;
-}
 
 export class ShamirClient {
   private readonly platform: Platform;
@@ -322,6 +309,13 @@ export class ShamirClient {
    */
   hmacTagHex(canonical: Uint8Array): string {
     return signCanonical(this.platform, this._internalIdentity, canonical);
+  }
+
+  /** REST session for `authority` (`host[:port]` of the server's REST listener); ends with this connection. */
+  openRestSession(authority: string, options?: RestSessionOptions): Promise<RestSession> {
+    const carry = (req: object, transport: (body: Uint8Array) => Promise<Uint8Array>) =>
+      this._numeric.send(req, async (r, absent) => decodeDbReply(await transport(encodeDbRequest(lowerForWire(this._dictionaries, r, absent) as never))));
+    return RestSession.open({ platform: this.platform, holder: this._holder, control: (req) => this.sendDbRequest(req), carry }, authority, options);
   }
 
   /**

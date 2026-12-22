@@ -22,6 +22,7 @@ import type { Platform, Socket, Argon2Params } from '../core/support/platform.js
 import { ARGON2_VERSION_13 } from '../core/protocol/scram.js';
 import { MAX_FRAME_SIZE_DEFAULT } from '../core/protocol/framing.js';
 import { ShamirDbError } from '../core/support/errors.js';
+import { pinnedRestFetch } from './connect/rest-fetch.js';
 
 export class NodeSocket implements Socket {
   private readonly ws: WebSocket;
@@ -140,6 +141,8 @@ export const NodePlatform: Platform = {
   },
 
   openIpcSocket,
+
+  restFetch: pinnedRestFetch,
 };
 
 /**

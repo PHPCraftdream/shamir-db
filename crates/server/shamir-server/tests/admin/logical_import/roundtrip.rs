@@ -12,6 +12,7 @@ use shamir_db::engine::repo::RepoConfig;
 use shamir_db::ShamirDb;
 use shamir_db::SystemStoreConfig;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::ddl::{chgrp, chmod, chown, res};
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::read::{FieldId, QueryRecord, ScopeTable};
 use shamir_query_types::write::DVal;
@@ -59,7 +60,6 @@ async fn scope_of(
 use shamir_query_builder::ddl::rename_table;
 use shamir_query_builder::doc;
 use shamir_query_builder::write;
-use shamir_server::logical_dump;
 use shamir_server::logical_import;
 use shamir_server::logical_import::LogicalImportError;
 use shamir_server_security::user_directory::FjallUserDirectory;
@@ -240,12 +240,10 @@ fn retry_with_a_different_artifact_is_refused() {
     });
     drop(reopened);
     let other = root.join("dump2.mpack");
-    rt.block_on(logical_dump::export(
+    rt.block_on(export_waiting_for_locks(
         &root,
         &export_args("app", &other, false),
-        CancellationToken::new(),
-    ))
-    .unwrap();
+    ));
     let error = import_now(&import_args(&other, &target), CancellationToken::new()).unwrap_err();
     assert!(matches!(error, LogicalImportError::Receipt(_)));
     // The published target is untouched and still idempotent for the original.
@@ -599,4 +597,156 @@ fn changed_compiler_acl_round_trips() {
         export_waiting_for_locks(&target, &export_args("app", &again, false)),
     );
     assert_eq!(compiler_setting(&again), Some(exported));
+}
+
+/// Paths whose entry the round trip must reproduce.
+fn restored_paths() -> Vec<ResourcePath> {
+    vec![
+        ResourcePath::Root,
+        ResourcePath::FunctionNamespace,
+        ResourcePath::WasmCompiler,
+        ResourcePath::database("app"),
+        ResourcePath::store("app", "main"),
+        ResourcePath::store("app", "cold"),
+        ResourcePath::table("app", "main", "rows"),
+        ResourcePath::table("app", "main", "users"),
+        ResourcePath::table("app", "cold", "events"),
+    ]
+}
+
+/// `(path, owner NAME, group, mode)`: ids differ between directories.
+async fn access_entries(
+    home: &ShamirDb,
+    users: &std::path::Path,
+) -> Vec<(String, Option<String>, Option<u64>, u16)> {
+    let directory = FjallUserDirectory::open(users).unwrap();
+    let mut entries = Vec::new();
+    for path in restored_paths() {
+        let meta = home.resource_meta(&path).await.unwrap();
+        let owner = match meta.owner {
+            Actor::System => None,
+            owner => {
+                Some(owner_name(&directory, Some(owner.to_owner_id())).expect("owner has a name"))
+            }
+        };
+        entries.push((path.to_string(), owner, meta.group, meta.mode));
+    }
+    entries
+}
+
+/// Database, repository and table definitions as the artifact carries them
+/// (the database item includes the server-wide access settings).
+fn definition_items(artifact: &std::path::Path) -> Vec<PortableItem> {
+    artifact_items(artifact)
+        .into_iter()
+        .filter(|item| {
+            matches!(
+                item,
+                PortableItem::Database(_) | PortableItem::Repository(_) | PortableItem::Table(_)
+            )
+        })
+        .collect()
+}
+
+/// Every access entry changed with the real operations survives export and
+/// import: database, repository and table modes and owners, `fn://`,
+/// `compiler://` and the root (no wire reference, so its storage API).
+#[test]
+fn changed_access_settings_and_modes_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let rt = runtime();
+    let fixture = stage_timeout(&rt, "fixture timed out", build_fixture(&root));
+    let owner = fixture.owner_principal;
+    let auditor = {
+        let directory = FjallUserDirectory::open(root.join("users")).unwrap();
+        let user_id = directory
+            .insert_disabled_import("auditor".into(), None)
+            .unwrap();
+        principal64(user_id)
+    };
+    let table = |repo: &str, name: &str| res::table("app", repo, name);
+    let changes = [
+        chmod(res::database("app"), 0o750).hmac("t").build(),
+        chmod(res::store("app", "main"), 0o710).hmac("t").build(),
+        chmod(table("main", "rows"), 0o4640).hmac("t").build(),
+        chown(table("main", "users"), auditor).hmac("t").build(),
+        chmod(table("cold", "events"), 0o000).hmac("t").build(),
+        chmod(res::function_namespace(), 0o750).hmac("t").build(),
+        chown(res::function_namespace(), auditor).hmac("t").build(),
+        chgrp(res::function_namespace(), None).hmac("t").build(),
+        chmod(res::compiler(), 0o750).hmac("t").build(),
+        chown(res::compiler(), owner).hmac("t").build(),
+    ];
+    // One batch each: two changes of one entry must not run concurrently.
+    for change in changes {
+        let mut batch = Batch::new();
+        batch.op("change", change.expect("tagged access op"));
+        stage_timeout(
+            &rt,
+            "access change timed out",
+            fixture.home.execute("app", &batch.build()),
+        )
+        .expect("access change applies");
+    }
+    stage_timeout(
+        &rt,
+        "root change timed out",
+        fixture.home.set_resource_meta(
+            &ResourcePath::Root,
+            &ResourceMeta {
+                owner: Actor::User(owner),
+                group: None,
+                mode: 0o750,
+            },
+        ),
+    )
+    .unwrap();
+    let source = stage_timeout(
+        &rt,
+        "source read timed out",
+        access_entries(&fixture.home, &root.join("users")),
+    );
+    stage_timeout(&rt, "flush timed out", fixture.home.flush_all_waiting()).unwrap();
+    drop(fixture.home);
+
+    let artifact = root.join("dump.mpack");
+    stage_timeout(
+        &rt,
+        "export timed out",
+        export_waiting_for_locks(&root, &export_args("app", &artifact, false)),
+    );
+    let target = root.join("target");
+    let report = stage_timeout(
+        &rt,
+        "import timed out",
+        logical_import::import(import_args(&artifact, &target), CancellationToken::new()),
+    )
+    .unwrap();
+    let mut restored = report.access_settings.clone();
+    restored.sort();
+    assert_eq!(restored, ["compiler://", "fn://", "root://"]);
+    let retry = stage_timeout(
+        &rt,
+        "retry timed out",
+        logical_import::import(import_args(&artifact, &target), CancellationToken::new()),
+    )
+    .expect("the untouched target still matches the artifact");
+    assert!(!retry.published);
+
+    let imported = stage_timeout(&rt, "target read timed out", async {
+        let home = ShamirDb::init(SystemStoreConfig::Fjall(target.join("shamir_db_meta.redb")))
+            .await
+            .unwrap();
+        access_entries(&home, &target.join("users")).await
+    });
+    assert_eq!(imported, source);
+
+    let again = root.join("again.mpack");
+    stage_timeout(
+        &rt,
+        "re-export timed out",
+        export_waiting_for_locks(&target, &export_args("app", &again, false)),
+    );
+    assert_eq!(definition_items(&again), definition_items(&artifact));
 }

@@ -1,7 +1,7 @@
 //! Strict schema for the optional `security.rest_listener` block: absent
 //! and disabled sections keep parsing, an enabled section needs a valid
 //! socket `addr` and a canonical lowercase `authority`, unknown keys are
-//! refused naming the key, and a server start refuses an enabled listener.
+//! refused naming the key, and the nonce lifetime stays within the cap.
 //! Also the per-listener `authority` of key login.
 
 use crate::config::{Config, ConfigError, ListenerConfig, ListenerKind};
@@ -135,24 +135,54 @@ fn unknown_key_inside_rest_listener_is_refused_naming_the_key() {
 }
 
 #[test]
-fn enabled_rest_listener_is_refused_at_server_start() {
-    let source = rest_config(
+fn a_complete_rest_listener_starts_and_an_incomplete_one_is_refused() {
+    let complete = rest_config(
         "        enabled: true\n        addr: 127.0.0.1:0\n        authority: localhost:8443\n",
     );
-    let cfg: Config = ktav::from_str(&source).expect("enabled rest_listener must parse");
-    match cfg.validate_for_launch() {
-        Err(ConfigError::Validation(msg)) => {
-            assert!(msg.contains("rest_listener"), "message: {msg}");
-            assert!(msg.contains("not available"), "message: {msg}");
-        }
-        other => panic!("expected the launch to refuse REST, got {other:?}"),
-    }
+    let cfg: Config = ktav::from_str(&complete).expect("enabled rest_listener must parse");
+    cfg.validate_for_launch()
+        .expect("a complete section starts");
+    assert_eq!(
+        cfg.security.rest_listener.map(|rest| rest.nonce_ttl_ms),
+        Some(30_000),
+        "the nonce lifetime defaults to the protocol cap"
+    );
 
-    let disabled: Config = ktav::from_str(&rest_config("        enabled: false\n"))
-        .expect("disabled rest_listener must parse");
-    disabled
-        .validate_for_launch()
-        .expect("a disabled section starts");
+    for (incomplete, names) in [
+        (
+            "        enabled: true\n        addr: 127.0.0.1:0\n",
+            "authority",
+        ),
+        (
+            "        enabled: true\n        authority: localhost:8443\n",
+            "addr",
+        ),
+    ] {
+        let cfg: Config = ktav::from_str(&rest_config(incomplete)).expect("must parse");
+        match cfg.validate_for_launch() {
+            Err(ConfigError::Validation(msg)) => {
+                assert!(msg.contains("rest_listener"), "message: {msg}");
+                assert!(msg.contains(names), "message: {msg}");
+            }
+            other => panic!("expected the launch to refuse {names}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn rest_nonce_lifetime_is_bounded_by_the_protocol_cap() {
+    for ttl in ["0", "30001"] {
+        let source = rest_config(&format!(
+            "        enabled: true\n        addr: 127.0.0.1:0\n        authority: localhost:8443\n        nonce_ttl_ms: {ttl}\n",
+        ));
+        let cfg: Config = ktav::from_str(&source).expect("must parse");
+        match cfg.validate() {
+            Err(ConfigError::Validation(msg)) => {
+                assert!(msg.contains("nonce_ttl_ms"), "message: {msg}");
+            }
+            other => panic!("expected {ttl} ms to be refused, got {other:?}"),
+        }
+    }
 }
 
 fn listener(addr: &str) -> ListenerConfig {

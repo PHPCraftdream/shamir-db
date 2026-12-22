@@ -109,20 +109,16 @@ pub(crate) async fn run(
         let owner = actor_for(item.owner.as_deref(), &user_ids)?;
         create_table(&home, &db_name, item, owner).await?;
     }
-    if let Some(acl) = &pf.compiler_acl {
-        let meta = ResourceMeta {
-            owner: actor_for(acl.owner.as_deref(), &user_ids)?,
-            group: None,
-            mode: acl.mode,
-        };
-        home.set_resource_meta(&ResourcePath::WasmCompiler, &meta)
-            .await
-            .map_err(|e| load(format!("cannot restore the compiler:// ACL: {e}")))?;
-    }
+    restore_access(&home, &db_name, pf, &user_ids).await?;
     phase(
         "definitions",
         definitions_started,
-        &format!("repositories={} tables={}", pf.repos.len(), pf.tables.len()),
+        &format!(
+            "repositories={} tables={} access_settings={}",
+            pf.repos.len(),
+            pf.tables.len(),
+            pf.access.len()
+        ),
     );
     let cap_bytes = boundary
         .as_ref()
@@ -182,6 +178,57 @@ fn actor_for(
             Ok(Actor::User(principal64(*user_id)))
         }
     }
+}
+
+/// Exported modes and server-wide access entries. Runs once every definition
+/// exists, so no restored restriction can block the load.
+async fn restore_access(
+    home: &ShamirDb,
+    db_name: &str,
+    pf: &Preflight,
+    user_ids: &BTreeMap<String, [u8; 16]>,
+) -> Result<(), LogicalImportError> {
+    let database = &pf.database;
+    let mut definitions = vec![(
+        ResourcePath::database(db_name),
+        &database.owner,
+        database.mode,
+    )];
+    for item in pf.repos.values() {
+        let path = ResourcePath::store(db_name, &item.name);
+        definitions.push((path, &item.owner, item.mode));
+    }
+    for item in pf.tables.values() {
+        let path = ResourcePath::table(db_name, &item.repository, &item.name);
+        definitions.push((path, &item.owner, item.mode));
+    }
+    for (path, owner, mode) in definitions {
+        let owner = actor_for(owner.as_deref(), user_ids)?;
+        // Creation already stored the private default.
+        let created = ResourceMeta::owned_enforced(owner);
+        if mode != created.mode {
+            set_meta(home, &path, ResourceMeta { mode, ..created }).await?;
+        }
+    }
+    for setting in &pf.access {
+        let meta = ResourceMeta {
+            owner: actor_for(setting.owner.as_deref(), user_ids)?,
+            group: None,
+            mode: setting.mode,
+        };
+        set_meta(home, &setting.path(), meta).await?;
+    }
+    Ok(())
+}
+
+async fn set_meta(
+    home: &ShamirDb,
+    path: &ResourcePath,
+    meta: ResourceMeta,
+) -> Result<(), LogicalImportError> {
+    home.set_resource_meta(path, &meta)
+        .await
+        .map_err(|e| load(format!("cannot restore the access entry of {path}: {e}")))
 }
 
 async fn create_repo(

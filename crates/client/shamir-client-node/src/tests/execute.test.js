@@ -40,9 +40,19 @@ const faultReply = code => Buffer.from([0x81, 0x0e, 0x81, 0x00, code]);
 
 let script = [];
 let sent = [];
+let restFailure;
 class NativeClient {
   static async connect() { return new NativeClient(); }
   async reconnect() { return new NativeClient(); }
+  async openRestSession() {
+    return {
+      execute: async (db, bytes) => {
+        if (restFailure) throw new Error(restFailure);
+        // The native method: `this` is wrapped, its `execute` takes objects.
+        return NativeClient.prototype.execute.call(this, db, bytes);
+      },
+    };
+  }
   async execute(db, bytes) {
     assertNumericKeys(bytes);
     sent.push({ db, bytes });
@@ -201,6 +211,26 @@ test('each client instance has one dictionary cache; a reconnected one starts an
   const next = await client.reconnect({ host: 'h', port: 1, serverName: 's' });
   await next.execute('shop', batch);
   assert.equal(sent.length, 5);
+});
+
+test('a REST session takes the batches execute takes and types its failures', async () => {
+  const { Batch, Query, filter } = await builders();
+  const batch = Batch.create('r')
+    .add('r', Query.from('items').where(filter.eq('id', 'a')))
+    .build();
+  const client = start('dump_named', 'quickstart_row');
+  const rest = await client.openRestSession('localhost:8443');
+  const reply = await rest.execute('shop', batch);
+  assert.equal(sent.length, 2);
+  assert.deepStrictEqual(reply.results.r.records, [{ _id: ID1, id: 'a', min: 1 }]);
+
+  restFailure = 'rest_status:403';
+  await assert.rejects(rest.execute('shop', batch),
+    error => error instanceof wrapper.RestHttpError && error.status === 403);
+  restFailure = 'rest_unknown_outcome:reply lost';
+  await assert.rejects(rest.execute('shop', batch),
+    error => error instanceof wrapper.RestUnknownOutcomeError);
+  restFailure = undefined;
 });
 
 test('integers and binary are sent exactly, as they were at the call', async () => {

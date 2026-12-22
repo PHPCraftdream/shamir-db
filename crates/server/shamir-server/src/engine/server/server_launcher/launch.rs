@@ -43,7 +43,7 @@ use super::helpers::{boot_now_ns, default_node_id, REPL_RECONCILE_INTERVAL};
 
 /// Bound for draining the detached mutation workers and the online-export
 /// service in a launch rollback arm (the boot error still wins afterwards).
-use super::http::BootGuard;
+use super::http::{rest_nonce_store, BootGuard};
 use super::listeners::{drain_listener_producers, spawn_listeners, ListenerEnv, SpawnedListeners};
 use super::load_metrics::bind_load_source;
 
@@ -238,8 +238,7 @@ impl ServerLauncher {
         let session_store = Arc::new(SessionStore::new());
         let family_store =
             Arc::new(shamir_connect::server::family::store::SessionFamilyStore::new());
-        let rest_nonces =
-            Arc::new(shamir_connect::server::rest_nonce::store::RestNonceStore::new());
+        let rest_nonces = Arc::new(rest_nonce_store(&config));
 
         // Spawn the periodic meta-snapshot task. One 60s tick persists
         // BOTH the lockout store and the rate-limiter buckets. Errors are
@@ -622,6 +621,7 @@ impl ServerLauncher {
             conn_limiter,
             bound_addrs,
             bound_ipc_paths,
+            rest_addr,
             listener_tasks,
         } = match spawn_listeners(
             &ListenerEnv {
@@ -862,6 +862,7 @@ impl ServerLauncher {
             backup_schedule_task,
             bound_addrs,
             bound_ipc_paths,
+            rest_addr,
             listener_tasks,
             scheduler,
             audit_appender,

@@ -20,6 +20,8 @@
 //   5. **changePassword**, and the typed `UnknownServerError` /
 //      `PasswordChangedError`.
 //   6. **logout / kickSessions** — resolve to the number of sessions ended.
+//   7. **openRestSession** — a `RestSession` whose `execute` takes objects and
+//      whose failures are `RestHttpError` / `RestUnknownOutcomeError`.
 //
 // **Why a JS-side wrapper (task #519):** napi-rs 3.x async `#[napi]` fns
 // hard-pin the error type to `napi::Error<Status>`, so a structured error
@@ -297,12 +299,43 @@ class PasswordChangedError extends Error {
   }
 }
 
+/** The REST listener refused a request. A 500 does not prove a write was not applied. */
+class RestHttpError extends Error {
+  constructor(status) {
+    super(`REST request failed (HTTP ${status})`);
+    this.name = 'RestHttpError';
+    this.code = 'rest_status';
+    this.status = status;
+    this.retryable = status === 408 || status === 429 || status === 503;
+  }
+}
+
+/**
+ * The REST request was sent and no usable reply arrived. A write may have been
+ * applied: never resend it.
+ */
+class RestUnknownOutcomeError extends Error {
+  constructor(detail) {
+    super(`REST outcome unknown: ${detail}`);
+    this.name = 'RestUnknownOutcomeError';
+    this.code = 'rest_unknown_outcome';
+    this.unknownOutcome = true;
+    this.retryable = false;
+  }
+}
+
 // The exact reasons `infra_error` in `src/lib.rs` produces for typed errors.
 const UNKNOWN_SERVER_REASON = /^unknown_server:([0-9a-f]{64})$/;
 
 function typedError(error) {
   if (!(error instanceof Error)) return error;
   if (error.message === 'password_changed') return new PasswordChangedError();
+  if (error.message.startsWith('rest_status:')) {
+    return new RestHttpError(Number(error.message.slice('rest_status:'.length)));
+  }
+  if (error.message.startsWith('rest_unknown_outcome:')) {
+    return new RestUnknownOutcomeError(error.message.slice('rest_unknown_outcome:'.length));
+  }
   const unknown = UNKNOWN_SERVER_REASON.exec(error.message);
   return unknown === null ? error : new UnknownServerError(Buffer.from(unknown[1], 'hex'));
 }
@@ -399,25 +432,35 @@ function loadNumeric() {
   return numericModule;
 }
 
-// One executor, and so one dictionary cache, per client instance.
+// One executor, and so one dictionary cache, per client or REST session.
 const executors = new WeakMap();
 
-function executorFor(client) {
-  let executor = executors.get(client);
+/** `send` is the native `execute` of `owner`. */
+function executorFor(owner, send) {
+  let executor = executors.get(owner);
   if (executor === undefined) {
     executor = loadNumeric().then(({ createNumericExecutor }) => createNumericExecutor({
       async execute(db, batchBytes) {
-        const reply = await typed(
-          native.ShamirClient.prototype.execute.call(client, db, toBuffer(batchBytes)),
-        );
+        const reply = await typed(send(db, toBuffer(batchBytes)));
         throwIfError(reply);
         return reply;
       },
     }));
-    executors.set(client, executor);
-    executor.catch(() => executors.delete(client));
+    executors.set(owner, executor);
+    executor.catch(() => executors.delete(owner));
   }
   return executor;
+}
+
+/** A named batch in, named results out, over the native `send`. */
+async function executeNamed(owner, send, db, batchObj) {
+  const batch = snapshot(batchObj);
+  const executor = await executorFor(owner, send);
+  try {
+    return publicNumbers(await executor.execute(db, batch));
+  } catch (error) {
+    throw ownError(error);
+  }
 }
 
 /** Errors raised by the lowering itself become this package's `ShamirDbError`. */
@@ -581,6 +624,27 @@ function rewrap(client) {
   return client;
 }
 
+/** REST session over the native one, with object-level `execute`. */
+class RestSession {
+  #native;
+
+  constructor(session) {
+    this.#native = session;
+  }
+
+  async ping() {
+    await typed(this.#native.ping());
+  }
+
+  /**
+   * Same objects as `ShamirClient.execute`; stateless batches only. Field names
+   * are looked up over REST too.
+   */
+  async execute(db, batchObj) {
+    return executeNamed(this, (name, bytes) => this.#native.execute(name, bytes), db, batchObj);
+  }
+}
+
 class ShamirClient extends native.ShamirClient {
   static async connect(options) {
     if (options !== null && typeof options === 'object' && !Array.isArray(options)) {
@@ -658,6 +722,18 @@ class ShamirClient extends native.ShamirClient {
   }
 
   /**
+   * Open the REST session for `authority` (`host[:port]` of the server's REST
+   * listener). It ends with this connection. `caPem` trusts that CA instead of
+   * the certificate the connection names, for a proxy in front.
+   */
+  async openRestSession(authority, options = {}) {
+    if (typeof authority !== 'string') throw new TypeError('authority must be a string');
+    requireObject(options);
+    optionalString(options, 'caPem');
+    return new RestSession(await typed(super.openRestSession(authority, options.caPem)));
+  }
+
+  /**
    * Change the password of this session's account. `activeKeys` is mandatory:
    * 'keep_active' keeps the login keys usable, 'revoke_all' revokes every one.
    * On success every session of the account has ended, this one included:
@@ -707,13 +783,8 @@ class ShamirClient extends native.ShamirClient {
    * must be BigInt within the int64/uint64 range. Throws ShamirDbError for DB errors.
    */
   async execute(db, batchObj) {
-    const batch = snapshot(batchObj);
-    const executor = await executorFor(this);
-    try {
-      return publicNumbers(await executor.execute(db, batch));
-    } catch (error) {
-      throw ownError(error);
-    }
+    const send = (name, bytes) => native.ShamirClient.prototype.execute.call(this, name, bytes);
+    return executeNamed(this, send, db, batchObj);
   }
 
   /**
@@ -758,8 +829,11 @@ module.exports = {
   ...native,
   ShamirClient,
   ShamirDbError,
+  RestSession,
   UnknownServerError,
   PasswordChangedError,
+  RestHttpError,
+  RestUnknownOutcomeError,
   isRetryableCode,
   RETRYABLE_ERROR_CODES,
 };

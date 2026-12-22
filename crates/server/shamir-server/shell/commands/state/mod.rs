@@ -1,11 +1,13 @@
 //! State command module manifest — re-exports only; the command plumbing
-//! lives in [`command`] and the strict `replication subscriptions` field
-//! projection in [`projection`].
+//! lives in [`command`], the strict `replication subscriptions` field
+//! projection in [`projection`] and the REST session commands in [`rest`].
 
 mod command;
 mod projection;
+mod rest;
 
 pub(in crate::shell) use command::StateCommand;
+pub(in crate::shell) use rest::RestCommand;
 
 #[cfg(test)]
 pub(in crate::shell) use command::{

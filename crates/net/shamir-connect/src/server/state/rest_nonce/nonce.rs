@@ -1,5 +1,7 @@
 //! One-use REST nonce newtype and its issued-nonce record.
 
+use std::sync::atomic::AtomicBool;
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 
@@ -82,4 +84,6 @@ pub(super) struct RestNonceRecord {
     pub(super) audience: String,
     /// Expiry timestamp in nanoseconds.
     pub(super) expires_at_ns: u64,
+    /// Set while one request is using the nonce.
+    pub(super) claimed: AtomicBool,
 }

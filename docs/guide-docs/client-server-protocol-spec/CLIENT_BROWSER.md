@@ -244,7 +244,7 @@ await client.logout(); // завершает сессию на сервере и
 
 SDK responsibilities: Worker для Argon2id, lifecycle, переподключение в той же вкладке, error mapping, zeroize на `beforeunload`.
 
-Браузерный клиент использует только сессионный WSS `/shamir/v1/browser` (SCRAM-PIN v2, `binding_mode = 0x02`); database REST data routes удалены. Browser API не предоставляет TLS-настроек Node или пользовательского Origin.
+Браузерный клиент входит по сессионному WSS `/shamir/v1/browser` (SCRAM-PIN v2, `binding_mode = 0x02`). Сессионный REST ([TRANSPORT_HTTP.md](TRANSPORT_HTTP.md)) открывается по этому соединению; CORS сервер не поддерживает, поэтому запросы из браузера проходят только со страницы того же origin, что и REST-authority. Browser API не предоставляет TLS-настроек Node или пользовательского Origin.
 
 ---
 

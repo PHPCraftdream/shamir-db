@@ -10,6 +10,15 @@ use shamir_sync::replication_seed::{
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
+/// What a dump never carries; every export reports it.
+pub(super) const LEFT_OUT: &str = "not exported by design: credentials, roles and superuser \
+    flags (owners travel as disabled identities, other accounts not at all), replication \
+    profiles/publications/subscriptions, record history, database creation time and identity, \
+    the group id counter";
+
+/// Offline only: the live job refuses such a database instead.
+pub(super) const LEFT_OUT_JOURNAL: &str = "not exported: the schema migration journal";
+
 /// Allowlisted projections only. Never serialize catalogue rows or credentials.
 pub(super) struct Projection {
     directory: Option<Arc<FjallUserDirectory>>,
@@ -51,12 +60,14 @@ impl Projection {
         let value = row
             .get("value")
             .ok_or_else(|| anyhow!("missing setting value"))?;
-        // `chmod compiler://` stores the entry with its own `key` member.
-        let members: &[&str] = match kind {
-            SettingKey::CompilerMeta => &["key", "owner", "group", "mode"],
-            SettingKey::RootMeta | SettingKey::FunctionNamespaceMeta => &["owner", "group", "mode"],
-        };
-        fields(value, members, "setting ACL")?;
+        // `chmod`/`chown`/`chgrp` store the entry with its own `key` member.
+        fields(value, &["key", "owner", "group", "mode"], "setting ACL")?;
+        if value
+            .get("key")
+            .is_some_and(|own| own.as_str() != Some(key))
+        {
+            bail!("logical-export setting ACL '{key}' names another key");
+        }
         let (owner, group, mode) = self.meta(value, resource(db, None, None, Some(key)))?;
         let logical = |name: Option<String>| name.map_or(LogicalValue::Null, LogicalValue::Str);
         Ok(SettingItem {
@@ -109,7 +120,8 @@ impl Projection {
         }
         let mode = match row.get("mode") {
             None => 0o777,
-            Some(QueryValue::Int(mode)) if (0..=0o777).contains(mode) => u16::try_from(*mode)?,
+            // Up to 7777, as the shell's `chmod` accepts.
+            Some(QueryValue::Int(mode)) if (0..=0o7777).contains(mode) => u16::try_from(*mode)?,
             _ => bail!("logical-export malformed ACL mode"),
         };
         let key = vec![

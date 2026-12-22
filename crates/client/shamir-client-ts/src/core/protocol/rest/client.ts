@@ -14,6 +14,7 @@ import {
   RestConfigError,
   RestHttpError,
   RestNonceReuseError,
+  RestNotSentError,
   RestUnknownOutcomeError,
 } from '../../support/errors.js';
 import {
@@ -223,7 +224,8 @@ export class RestClient {
         cache: 'no-store',
         ...(signal !== undefined ? { signal } : {}),
       });
-    } catch {
+    } catch (err) {
+      if (err instanceof RestNotSentError) throw err;
       // The write may have been applied; the outcome is unknowable.
       throw new RestUnknownOutcomeError();
     } finally {

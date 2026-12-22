@@ -434,6 +434,31 @@ fn panic_after_stage_cleans_stage_and_wakes_writer() {
 }
 
 #[test]
+/// A tightened root and `fn://` do not make a database unexportable: the
+/// superuser requirement carries root authority.
+fn tightened_server_wide_entries_export_for_a_superuser() {
+    on_big_stack(|| async {
+        let fixture = Fixture::new(WorkerControls::default()).await;
+        let tightened = ResourceMeta {
+            owner: Actor::System,
+            group: None,
+            mode: 0o700,
+        };
+        for path in [ResourcePath::Root, ResourcePath::FunctionNamespace] {
+            fixture
+                .db
+                .set_resource_meta(&path, &tightened)
+                .await
+                .unwrap();
+        }
+        fixture.start().await.unwrap();
+        assert!(fixture.service.wait_idle().await);
+        let status = fixture.service.status_for(&fixture.owner, DB).unwrap();
+        assert_eq!((status.phase, status.failure), (ExportPhase::Done, None));
+    });
+}
+
+#[test]
 fn small_deadline_thaws_drain_even_while_original_writer_is_still_admitted() {
     on_big_stack(|| async {
         let arrived = Arc::new(Notify::new());

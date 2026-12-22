@@ -10,6 +10,21 @@
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
 
 /**
+ * REST session of a connected client: `ping` and stateless batches over
+ * HTTPS. It ends with the connection that opened it.
+ */
+export declare class RestSession {
+  /** `GET /shamir/v1/ping` on the REST listener. */
+  ping(): Promise<void>
+  /**
+   * Execute a numeric `BatchRequest` over `POST /shamir/v1/request`; the
+   * reply is that of `ShamirClient.execute`. A lost reply fails with
+   * `rest_unknown_outcome` and is never resent.
+   */
+  execute(db: string, batch: Buffer): Promise<Buffer>
+}
+
+/**
  * Connected, authenticated client (password or key login over TLS /
  * WebSocket / plain loopback / local IPC).
  */
@@ -69,6 +84,12 @@ export declare class ShamirClient {
    * in JS because nanoseconds since epoch overflow `Number`.
    */
   expiresAtNs(): bigint
+  /**
+   * Open the REST session for `authority`, the `host[:port]` of the
+   * server's REST listener. Its certificate is the one this connection
+   * names; `caPem` trusts that CA instead, for a proxy in front.
+   */
+  openRestSession(authority: string, caPem?: string | undefined | null): Promise<RestSession>
   /** Health check. */
   ping(): Promise<void>
   /**

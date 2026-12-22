@@ -9,8 +9,8 @@ use serde_json::{json, Value as Json};
 use super::grammar::{
     command_id, ActivityCli, BackupCli, Command, DbCommand, DiagCli, ExportCli, FunctionCommand,
     GroupCommand, ImportCli, IndexCommand, KeyCli, Mode, OnlineExportCli, Outcome, PasswordCli,
-    ProfileCommand, RepoCommand, RightsCommand, ScheduleCli, SchemaMigrationCli, ShellArgs,
-    TableCommand, UserCommand,
+    ProfileCommand, RepoCommand, RestCli, RightsCommand, ScheduleCli, SchemaMigrationCli,
+    ShellArgs, TableCommand, UserCommand,
 };
 use super::session::{
     check_secret_conflict, establish_profile, guarded, password_input, read_credential_source,
@@ -19,7 +19,7 @@ use super::session::{
 use super::state_args::{DataCommand, ReplicationCommand, VersionCommand};
 use crate::shell::commands::{
     AccessCommand, ActivityCommand, Catalogue, JobsCommand, KeyCommand, MaintenanceCommand,
-    PasswordChange, SessionCommand, StateCommand,
+    PasswordChange, RestCommand, SessionCommand, StateCommand,
 };
 use crate::shell::connect;
 use crate::shell::connect::{Profile, SessionClient};
@@ -269,6 +269,23 @@ pub(super) fn dispatch(
                 AccessCommand::Chgrp { path, group },
                 Some(yes),
             )
+        }
+        Command::Rest { action } => {
+            let action = match action {
+                RestCli::Ping { authority } => RestCommand::Ping { authority },
+                RestCli::Count {
+                    database,
+                    repo,
+                    table,
+                    authority,
+                } => RestCommand::Count {
+                    authority,
+                    db: database,
+                    repo,
+                    table,
+                },
+            };
+            return rest_outcome(shell, mode, session, runtime, ctx, action);
         }
         Command::Key { action } => {
             return keys_outcome(
@@ -581,6 +598,25 @@ fn state_outcome(
             runtime.block_on(guarded(action.execute(client, routing_db)))
         },
     );
+    (id, Some(action.op()), outcome)
+}
+
+/// REST session commands, delegated to the REST worker
+/// (`shell/commands/state/rest.rs`); the authority is checked before any dial.
+fn rest_outcome(
+    shell: &ShellArgs,
+    mode: Mode,
+    session: &mut Option<Session>,
+    runtime: &tokio::runtime::Runtime,
+    ctx: &mut Ctx<'_>,
+    action: RestCommand,
+) -> Outcome {
+    let id = action.id();
+    if let Err(err) = action.validate() {
+        return (id, None, Err(err));
+    }
+    let outcome = with_session(shell, mode, session, runtime, false, ctx)
+        .and_then(|(_, client)| runtime.block_on(guarded(action.execute(client))));
     (id, Some(action.op()), outcome)
 }
 
