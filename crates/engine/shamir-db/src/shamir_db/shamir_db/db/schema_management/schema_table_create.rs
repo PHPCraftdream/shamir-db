@@ -101,7 +101,7 @@ impl ShamirDb {
         }
         self.validators.add_binding(
             &validator_id,
-            &Self::table_ref_str(db_name, repo_name, table_name),
+            Self::table_ref_str(db_name, repo_name, table_name),
         );
         Ok(())
     }
