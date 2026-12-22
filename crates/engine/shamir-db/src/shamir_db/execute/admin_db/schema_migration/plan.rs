@@ -17,7 +17,7 @@
 //! `map_store_error`, `applied_head`, `submission_body`, `coded`,
 //! `operation_kind_and_target`) are shared with `apply.rs`.
 
-use shamir_collections::TFxSet;
+use shamir_collections::{TFxMap, TFxSet};
 use shamir_query_types::admin::types::schema_migration::canonical::MigrationDictionaries;
 use shamir_query_types::admin::types::schema_migration::{
     canonical_body_checksum_with, SchemaMigrationBody, SchemaMigrationError, SchemaMigrationOp,
@@ -57,6 +57,47 @@ pub(in crate::shamir_db::execute) async fn authorize_database_manage(
             message: error.to_string(),
             code: Some("access_denied".to_string()),
         })
+}
+
+/// Schema rules need `Manage` on their table, as outside a migration, before
+/// anything is journaled. A table the body is yet to rename is checked under
+/// its present name; one it is yet to create, by its handler once it exists.
+pub(in crate::shamir_db::execute) async fn authorize_schema_rule_operations(
+    executor: &ShamirAdminExecutor,
+    operations: &[SchemaMigrationOp],
+) -> Result<(), BatchError> {
+    let db = &executor.db_name;
+    let mut renamed: TFxMap<(&str, &str), &str> = TFxMap::default();
+    for operation in operations {
+        let (repo, table) = match operation {
+            SchemaMigrationOp::RenameTable(op) => {
+                renamed.insert((op.repo.as_str(), op.to.as_str()), &op.rename_table);
+                continue;
+            }
+            SchemaMigrationOp::SetTableSchema(op) => (&op.repo, &op.set_table_schema),
+            SchemaMigrationOp::AddSchemaRule(op) => (&op.repo, &op.add_schema_rule),
+            SchemaMigrationOp::RemoveSchemaRule(op) => (&op.repo, &op.remove_schema_rule),
+            _ => continue,
+        };
+        let mut name = table.as_str();
+        // Bounded: renames may form a cycle.
+        for _ in 0..=renamed.len() {
+            if executor.shamir.catalogue_table_exists(db, repo, name) == Some(true) {
+                let path = ResourcePath::table(db.as_str(), repo.as_str(), name);
+                executor
+                    .shamir
+                    .authorize_access(&executor.actor, &path, Action::Manage)
+                    .await
+                    .map_err(|error| coded("access_denied", error.to_string()))?;
+                break;
+            }
+            let Some(previous) = renamed.get(&(repo.as_str(), name)) else {
+                break;
+            };
+            name = *previous;
+        }
+    }
+    Ok(())
 }
 
 /// Validate the submitted set against the durable journal and encode the
@@ -129,10 +170,11 @@ pub(in crate::shamir_db::execute) async fn plan_application_schema(
     let dictionaries = live_dictionaries(&executor.shamir, &executor.db_name, &repos).await;
     let next = validate_submissions(&history, request, predecessor.ordinal, &dictionaries)?;
     // Only the planned migration counts; the applied prefix is not re-run.
-    authorize_superuser_operations(executor, &next.operations)?;
+    Box::pin(authorize_superuser_operations(executor, &next.operations)).await?;
     for operation in &next.operations {
         validate_binding_scope(&executor.db_name, operation)?;
     }
+    Box::pin(authorize_schema_rule_operations(executor, &next.operations)).await?;
     Box::pin(preflight_checks(executor, &next.operations)).await?;
     let dependencies_resolved = Box::pin(preflight_dependencies(
         executor,

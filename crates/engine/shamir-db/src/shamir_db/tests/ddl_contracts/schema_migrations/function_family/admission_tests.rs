@@ -3,15 +3,19 @@ use shamir_query_types::admin::types::schema_migration::SchemaMigrationFunctionD
 use shamir_query_types::read::OpSlot;
 use shamir_types::types::record_id::RecordId;
 
+use super::super::helpers::checksum;
 use super::crash_tests::{journal_prefix, reopen, CrashWindow};
 use super::helpers::{
     apply_request, body, bounded, create_function, create_validator, history, identity,
-    persistent_owner_db, run_apply, run_batch, run_op, run_plan, wasm, DB, REPO,
+    persistent_owner_db, run_apply, run_batch, run_op, run_plan, wasm, DB, OWNER, REPO,
 };
 use crate::query::batch::BatchError;
+use crate::shamir_db::system_store::{
+    FormatEpoch, JournalEventKind, SchemaMigrationContext, SchemaMigrationStep,
+};
 use crate::types::value::QueryValue;
 use crate::ShamirDb;
-use shamir_types::access::Actor;
+use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 
 use crate::shamir_db::dict_scope::field_scope;
 
@@ -316,7 +320,7 @@ async fn apply_as_superuser(
 }
 
 /// A network server: the database manager holds every ACL these operations
-/// check, and is still refused.
+/// check, and is still refused; only compiling source follows its ACL.
 #[tokio::test]
 async fn a_database_manager_cannot_run_function_operations_on_a_server() {
     let (_dir, db) = persistent_owner_db().await;
@@ -330,11 +334,6 @@ async fn a_database_manager_cannot_run_function_operations_on_a_server() {
     for operation in [
         create_function("denied_fn"),
         create_validator("denied_guard"),
-        ddl::check_function()
-            .lang("shamir")
-            .source("@entry scalar five() -> i64 { return 5; }")
-            .build()
-            .unwrap(),
         ddl::check_function().wasm(wasm()).build().unwrap(),
         ddl::rename_function("greeter", "renamed_fn"),
         ddl::alter_function("greeter", "never"),
@@ -371,6 +370,38 @@ async fn a_database_manager_cannot_run_function_operations_on_a_server() {
     for name in ["denied_guard", "renamed_guard"] {
         assert!(store.load_validator(name).await.unwrap().is_none());
     }
+
+    // The fixture's compiler right admits a source check; without it, refused.
+    let source = body(
+        "source",
+        1,
+        [ddl::check_function()
+            .lang("shamir")
+            .source("@entry procedure five() -> i64 { return 5; }")
+            .build()
+            .unwrap()],
+    );
+    run_plan(&db, target, &source)
+        .await
+        .expect("the compiler right admits source");
+    let closed = ResourceMeta {
+        owner: Actor::System,
+        group: None,
+        mode: 0o700,
+    };
+    db.set_resource_meta(&ResourcePath::WasmCompiler, &closed)
+        .await
+        .unwrap();
+    let plan = run_plan(&db, target, &source)
+        .await
+        .expect_err("plan must refuse");
+    let apply = run_apply(&db, apply_request(target, None, 0, &source))
+        .await
+        .expect_err("apply must refuse");
+    for error in [plan, apply] {
+        assert_eq!(error.code(), Some("permission_denied"), "{error}");
+    }
+    assert_eq!(history(&db, target).await, pristine);
 }
 
 #[tokio::test]
@@ -430,5 +461,74 @@ async fn resuming_an_interrupted_code_migration_needs_a_superuser() {
         .is_none());
 
     let applied = apply_as_superuser(&db, request).await;
+    assert_eq!(applied["status"].as_str(), Some("applied"));
+}
+
+/// Data `Write` on a table is not the right to drop its rules: resume needs
+/// `Manage` on it, as a fresh apply does.
+#[tokio::test]
+async fn resuming_a_schema_rule_migration_needs_manage_on_the_table() {
+    let (dir, db) = persistent_owner_db().await;
+    run_op(&db, ddl::create_table("items").repo(REPO).build())
+        .await
+        .unwrap();
+    let table = ResourcePath::table(DB, REPO, "items");
+    let mut meta = ResourceMeta {
+        owner: Actor::User(99),
+        group: None,
+        mode: 0o777,
+    };
+    db.set_resource_meta(&table, &meta).await.unwrap();
+    let migration = body(
+        "clear-rules",
+        1,
+        [ddl::set_table_schema("items").repo(REPO).build()],
+    );
+    let target = identity(&db).await;
+    let context = SchemaMigrationContext::new(OWNER, FormatEpoch::Unknown);
+    let generation = bounded(
+        "acquire migration fence",
+        db.system_store().acquire_schema_migration_fence(
+            target,
+            0,
+            migration.metadata.clone(),
+            migration.clone(),
+            checksum(&migration),
+            false,
+            &context,
+        ),
+    )
+    .await
+    .unwrap();
+    bounded(
+        "journal operation intent",
+        db.system_store().append_schema_migration_event(
+            target,
+            generation,
+            migration.metadata.clone(),
+            checksum(&migration),
+            SchemaMigrationStep {
+                kind: JournalEventKind::OperationIntent,
+                operation_index: Some(0),
+                evidence: None,
+            },
+            &context,
+        ),
+    )
+    .await
+    .unwrap();
+    let db = reopen(&dir, db).await;
+    let unresolved = history(&db, target).await;
+    let request = apply_request(target, None, generation, &migration);
+
+    let error = run_apply(&db, request.clone()).await.expect_err("resume");
+    assert_eq!(error.code(), Some("access_denied"), "{error}");
+    assert_eq!(history(&db, target).await, unresolved);
+
+    meta.owner = OWNER;
+    db.set_resource_meta(&table, &meta).await.unwrap();
+    let applied = run_apply(&db, request)
+        .await
+        .expect("the table owner resumes");
     assert_eq!(applied["status"].as_str(), Some("applied"));
 }

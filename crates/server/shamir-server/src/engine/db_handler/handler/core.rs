@@ -37,8 +37,9 @@
 //! ([`SessionPermissions`](shamir_connect::server::session::SessionPermissions))
 //! currently tracks only `is_superuser` + `roles: Vec<String>`. This bridge
 //! enforces a single coarse rule: **any [`BatchOp`] for which
-//! [`BatchOp::is_admin`] returns true requires `is_superuser`**. Read/write
-//! ops on data tables are accepted from any authenticated session.
+//! [`BatchOp::is_admin`] returns true requires `is_superuser`**, unless it is
+//! exempt or `ShamirDb::admitted_by_rights` passes it (see
+//! `refused_admin_op`). Data ops are accepted from any authenticated session.
 //!
 //! Fine-grained per-table RBAC (mapping role names → DB-side
 //! [`SessionPermissions`](shamir_db::query::auth::SessionPermissions) +

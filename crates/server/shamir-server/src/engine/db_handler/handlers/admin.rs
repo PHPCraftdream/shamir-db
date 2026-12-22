@@ -12,6 +12,7 @@ use shamir_connect::server::changepw::{
 use shamir_connect::server::session::Session;
 use shamir_db::engine::table::writer_drain_barrier::WriterDrainGuard;
 use shamir_db::query::batch::{BatchOp, BatchRequest};
+use shamir_db::ShamirDb;
 use shamir_query_types::auth::SecretString;
 use shamir_query_types::batch::BatchTreeVisitor;
 use shamir_query_types::hmac as canon;
@@ -23,7 +24,7 @@ use shamir_server_security::user_directory::{
     derive_scram_record_gated, ScramDerivationError, ScramDerivationGate,
 };
 
-use crate::db_handler::handler::DbResponse;
+use crate::db_handler::handler::{session_actor, DbResponse};
 
 /// Optional admin glue — supplied by the boot path so admin ops that
 /// require server-side state (the SCRAM user directory + KDF cost
@@ -710,6 +711,31 @@ pub(crate) fn is_coarse_admin_gate_exempt(op: &BatchOp) -> bool {
             | BatchOp::ListShapeStats(_)
             | BatchOp::ResetShapeStats(_)
     )
+}
+
+/// The coarse superuser gate of `Execute`: the alias of the first admin op a
+/// non-superuser may not send, being neither exempt nor admitted by a granted
+/// right.
+pub(crate) async fn refused_admin_op(
+    db: &ShamirDb,
+    session: &Session,
+    batch: &BatchRequest,
+) -> Option<String> {
+    if session.permissions.is_superuser {
+        return None;
+    }
+    let actor = session_actor(session);
+    for visit in BatchTreeVisitor::new(&batch.queries).filter(|visit| visit.body_depth().is_none())
+    {
+        let op = &visit.entry.op;
+        if op.is_admin()
+            && !is_coarse_admin_gate_exempt(op)
+            && !db.admitted_by_rights(&actor, op).await
+        {
+            return Some(visit.op.0.to_string());
+        }
+    }
+    None
 }
 
 fn as_array_32(bytes: &[u8]) -> Option<[u8; 32]> {

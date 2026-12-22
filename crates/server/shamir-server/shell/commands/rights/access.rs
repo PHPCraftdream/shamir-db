@@ -135,7 +135,10 @@ impl AccessCommand {
             AccessCommand::Users
             | AccessCommand::GroupTree { .. }
             | AccessCommand::GroupMembers => Ok(()),
-            AccessCommand::RightsShow { path } => parse_selector(path).map(|_| ()),
+            AccessCommand::RightsShow { path } => match parse_selector(path)? {
+                Selector::Compiler => Err(ShellError::Usage),
+                _ => Ok(()),
+            },
             AccessCommand::Chmod { path, mode } => {
                 mutate::validate(&Mutation::Chmod { path, mode })
             }
@@ -759,6 +762,8 @@ fn select_node<'a>(qv: &'a QueryValue, selector: &Selector) -> Result<&'a QueryV
                 .find(|entry| raw_name(entry) == Some(name.as_str()))
                 .ok_or(ShellError::NotFound)
         }
+        // Refused by `validate`: the tree has no compiler node.
+        Selector::Compiler => Err(ShellError::Usage),
         Selector::Resource(segments) => {
             let mut current = match resources {
                 QueryValue::Map(_) => resources,

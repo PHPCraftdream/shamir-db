@@ -81,8 +81,8 @@ use super::super::function_family::admission::{
 };
 use super::super::function_family::gate::FunctionFamilyGate;
 use super::super::plan::{
-    admission_refusal, applied_head, coded, map_store_error, operation_kind_and_target,
-    operation_kind_name, submission_body,
+    admission_refusal, applied_head, authorize_schema_rule_operations, coded, map_store_error,
+    operation_kind_and_target, operation_kind_name, submission_body,
 };
 use super::apply_journal::{applied_value, map_fence_error, plain};
 use super::apply_operations::{run_operations, FencedRun};
@@ -148,7 +148,11 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
     }
 
     // (2a) Fresh apply, resume and applied retry alike, before any store access.
-    authorize_superuser_operations(executor, &request.migration.operations)?;
+    Box::pin(authorize_superuser_operations(
+        executor,
+        &request.migration.operations,
+    ))
+    .await?;
 
     let store = executor.shamir.system_store();
     let serving = store
@@ -476,6 +480,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
             _ => {}
         }
     }
+    Box::pin(authorize_schema_rule_operations(executor, &body.operations)).await?;
     Box::pin(preflight_checks(executor, &body.operations)).await?;
 
     // Even without a function-family operation, another migration could rename
@@ -706,9 +711,10 @@ fn preflight_repo_exists(
 
 /// §5.2 authorization preflight mirroring each DDL handler's own check
 /// (Create on the store for create-table; Delete on the table for drop-table;
-/// Write on the table for every other admitted op). The handlers re-run the
-/// same checks unchanged — this preflight only moves a denial BEFORE the
-/// operation intent is written.
+/// Write on the table for rename-table and index ops; schema rules go through
+/// `authorize_schema_rule_operations`). The handlers re-run the same checks
+/// unchanged — this preflight only moves a denial BEFORE the operation intent
+/// is written.
 async fn preflight_authorized(
     executor: &ShamirAdminExecutor,
     operation: &SchemaMigrationOp,
@@ -739,19 +745,7 @@ async fn preflight_authorized(
             ResourcePath::table(db.clone(), op.repo.clone(), op.table.clone()),
             Action::Write,
         ),
-        SchemaMigrationOp::SetTableSchema(op) => (
-            ResourcePath::table(db.clone(), op.repo.clone(), op.set_table_schema.clone()),
-            Action::Write,
-        ),
-        SchemaMigrationOp::AddSchemaRule(op) => (
-            ResourcePath::table(db.clone(), op.repo.clone(), op.add_schema_rule.clone()),
-            Action::Write,
-        ),
-        SchemaMigrationOp::RemoveSchemaRule(op) => (
-            ResourcePath::table(db.clone(), op.repo.clone(), op.remove_schema_rule.clone()),
-            Action::Write,
-        ),
-        _ => return Ok(()), // function-family authorization is handled separately
+        _ => return Ok(()), // schema rules and function family are handled separately
     };
     executor
         .shamir

@@ -22,7 +22,7 @@ use crate::boot::config::diagnostics::logical::export_online::ServiceError;
 use crate::tables_registry::TablesRegistry;
 
 use super::activity::server_busy_response;
-use super::admin::{check_destructive_hmacs, is_coarse_admin_gate_exempt};
+use super::admin::{check_destructive_hmacs, refused_admin_op};
 use super::config::NodeMode;
 use super::cursor_handlers::error_response;
 use super::handlers::backup_handlers;
@@ -316,23 +316,13 @@ impl ShamirDbHandler {
             }
         }
 
-        // Admin / auth gate. An explicit 4-op allowlist (`List`,
-        // `AccessTree`, `DescribeTable`, `GetTableSchema` — task #553, see
-        // `is_coarse_admin_gate_exempt`) is exempted from this coarse
-        // block; each still runs its own real per-table/per-path
-        // authorization further down the stack.
-        if !session.permissions.is_superuser {
-            for visit in
-                BatchTreeVisitor::new(&batch.queries).filter(|visit| visit.body_depth().is_none())
-            {
-                let (alias, entry) = (visit.op.0.to_string(), visit.entry);
-                if entry.op.is_admin() && !is_coarse_admin_gate_exempt(&entry.op) {
-                    return crate::db_handler::db_error_response(
-                        "permission_denied",
-                        format!("query '{}' requires superuser (admin/auth op)", alias),
-                    );
-                }
-            }
+        // Admin / auth gate. Ops it lets through for a non-superuser still run
+        // their own per-resource authorization further down the stack.
+        if let Some(alias) = Box::pin(refused_admin_op(&self.db, session, &batch)).await {
+            return crate::db_handler::db_error_response(
+                "permission_denied",
+                format!("query '{}' requires superuser (admin/auth op)", alias),
+            );
         }
 
         // Read-only replica gate. A `ReadOnly` node rejects any client write

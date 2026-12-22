@@ -3,7 +3,7 @@ use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
 use crate::access::{AccessError, Action, Actor, Mode, ResourceMeta, ResourcePath};
-use crate::query::batch::AccessGate;
+use crate::query::batch::{AccessGate, BatchOp};
 
 use super::super::ShamirDb;
 
@@ -16,6 +16,36 @@ impl AccessGate for ShamirDb {
         action: Action,
     ) -> Result<(), AccessError> {
         self.authorize_access(actor, path, action).await
+    }
+}
+
+impl ShamirDb {
+    /// Whether a network server may pass an admin `op` of a non-superuser on to
+    /// the engine. Schema rules are refused by their handler without `Manage` on
+    /// the table; compiling source needs `Execute` on `compiler://`. Uploading
+    /// bytes, grants of egress or secrets and validator replacement do not pass.
+    pub async fn admitted_by_rights(&self, actor: &Actor, op: &BatchOp) -> bool {
+        let compiles_source = match op {
+            BatchOp::SetTableSchema(_)
+            | BatchOp::AddSchemaRule(_)
+            | BatchOp::RemoveSchemaRule(_) => return true,
+            BatchOp::CreateFunction(op) => {
+                op.source.is_some()
+                    && op.wasm.is_none()
+                    && op.net_grants.is_empty()
+                    && op.secret_grants.is_empty()
+            }
+            BatchOp::CheckFunction(op) => {
+                op.check_function.source.is_some() && op.check_function.wasm.is_none()
+            }
+            BatchOp::CreateValidator(op) => op.source.is_some() && op.wasm.is_none() && !op.replace,
+            _ => return false,
+        };
+        compiles_source
+            && self
+                .authorize_access(actor, &ResourcePath::WasmCompiler, Action::Execute)
+                .await
+                .is_ok()
     }
 }
 

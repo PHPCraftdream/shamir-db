@@ -38,8 +38,9 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) fn family_batch_op(
     }
 }
 
-/// Operations a network server admits from a superuser only, inside a migration
-/// as outside it. A WASM check is one too: it compiles up to a whole module.
+/// Operations a network server leaves to superusers unless a right admits them,
+/// inside a migration as outside it. A WASM check is one too: it compiles up to
+/// a whole module.
 /// Drops are absent because they need an HMAC tag, which a migration cannot
 /// carry.
 fn needs_superuser(operation: &SchemaMigrationOp) -> bool {
@@ -66,9 +67,10 @@ fn needs_superuser(operation: &SchemaMigrationOp) -> bool {
     }
 }
 
-/// Refuses a migration with a superuser-only function or validator operation,
-/// before anything is compiled, written or journaled.
-pub(in crate::shamir_db::execute::admin_db_schema_migration) fn authorize_superuser_operations(
+/// Refuses a migration with a function or validator operation left to
+/// superusers, before anything is compiled, written or journaled. Compiling
+/// source passes with `Execute` on `compiler://`, as outside a migration.
+pub(in crate::shamir_db::execute::admin_db_schema_migration) async fn authorize_superuser_operations(
     executor: &ShamirAdminExecutor,
     operations: &[SchemaMigrationOp],
 ) -> Result<(), BatchError> {
@@ -77,16 +79,24 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) fn authorize_superu
     {
         return Ok(());
     }
-    match operations.iter().find(|op| needs_superuser(op)) {
-        Some(operation) => Err(coded(
+    for operation in operations {
+        if !needs_superuser(operation) {
+            continue;
+        }
+        if let Some(op) = family_batch_op(operation) {
+            if Box::pin(executor.shamir.admitted_by_rights(&executor.actor, &op)).await {
+                continue;
+            }
+        }
+        return Err(coded(
             "permission_denied",
             format!(
                 "migration operation '{}' requires superuser",
                 operation_kind_name(operation_kind_and_target(operation).0)
             ),
-        )),
-        None => Ok(()),
+        ));
     }
+    Ok(())
 }
 
 pub(in crate::shamir_db::execute::admin_db_schema_migration) fn is_function_family(

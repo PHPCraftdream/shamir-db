@@ -97,9 +97,9 @@ impl ShamirDb {
         self.node_read_only.load(Ordering::Relaxed)
     }
 
-    /// Network servers call this: a session without superuser rights cannot run
-    /// function or validator DDL, so a migration must not let it either. One-way.
-    /// Embedded use keeps the ACL checks alone.
+    /// Network servers call this: a session without superuser rights runs no
+    /// function or validator DDL beyond what `admitted_by_rights` passes, so a
+    /// migration must not let it either. One-way. Embedded use keeps the ACLs.
     pub fn require_admin_for_migration_functions(&self) {
         self.migration_functions_admin_only
             .store(true, Ordering::Relaxed);
