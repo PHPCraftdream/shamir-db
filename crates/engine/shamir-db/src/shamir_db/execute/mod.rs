@@ -106,6 +106,9 @@ mod helpers;
 #[path = "core/table_resolver.rs"]
 mod table_resolver;
 
+#[path = "core/scope_pin/mod.rs"]
+mod scope_pin;
+
 #[path = "core/function_invoker.rs"]
 mod function_invoker;
 

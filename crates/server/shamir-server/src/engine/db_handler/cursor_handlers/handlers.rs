@@ -118,12 +118,12 @@ impl ShamirDbHandler {
         let Some(authorized_config) = repo.table_config(&table_name) else {
             return error_response(&crate::db_handler::operator_state::table_unavailable_error());
         };
-        if let Err(e) =
-            crate::db_handler::cursor_support::validate_scope_fence(&repo, &repo_name, &scopes)
-                .await
-        {
-            return error_response(&e);
-        }
+        let dictionary = match crate::db_handler::cursor_support::validate_scope_fence(
+            &repo, &repo_name, &scopes,
+        ) {
+            Ok(incarnation) => incarnation,
+            Err(e) => return error_response(&e),
+        };
         let Some(authorized_registration) = repo.table_registration(&table_name) else {
             return error_response(&crate::db_handler::operator_state::table_unavailable_error());
         };
@@ -200,6 +200,11 @@ impl ShamirDbHandler {
                 "access_denied",
                 "the authorized table registration changed during the request",
             ));
+        }
+        if let Err(e) =
+            crate::db_handler::cursor_support::validate_scope_fence(&repo, &repo_name, &scopes)
+        {
+            return error_response(&e);
         }
         let gate = match repo.tx_gate().await {
             Ok(g) => g,
@@ -555,6 +560,7 @@ impl ShamirDbHandler {
         // construction so `CursorRegistry::register` mirrors it inside its
         // existing linearization point. Safe fields only — no bearer token,
         // prefix, query literal or row data ever enters `CursorActivity`.
+        .with_dictionary(dictionary)
         .with_activity(CursorActivity {
             session_handle: session.activity_handle(),
             user_id: session.user_id,

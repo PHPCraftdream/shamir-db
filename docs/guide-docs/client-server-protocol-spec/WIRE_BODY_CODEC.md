@@ -25,3 +25,35 @@ Legacy bincode file families are rejected; the active durable formats use postca
 The database OQL/DDL exchange is numeric only: there is no named request or reply grammar, no fallback decode path, no body-codec negotiation header and no named-versus-numeric rollout switch.
 
 Non-database interfaces and stored contracts keep their own representations: SCRAM authentication messages remain unchanged until the separate authentication migration; health/readiness text responses, Prometheus exposition, and shell output remain readable text; `/info` keeps its current MessagePack representation; durable and interchange artifacts (logical dumps, seed artifacts, backups) and local persistent contracts keep their existing bytes.
+
+## Repository dictionary fence (normative)
+
+Field ids belong to one repository dictionary, named by its 16-byte incarnation.
+A request declares the incarnation of each repository it uses in its scope table
+(`BatchRequest.scopes`, `CreateCursor`/`GetRecord` scopes, the `Inc` of
+dictionary ops 60/61).
+
+* **Stale scope.** A declared incarnation that is not the live one is refused
+  with `dictionary_mismatch`: batches, nested and `for_each` bodies, stored
+  calls, every `tx_execute`, `Subscribe`, `CreateCursor`, `GetRecord`,
+  dictionary dump (with `Inc`) and touch.
+* **Nothing has happened** when `dictionary_mismatch` is sent: no operation of
+  the request ran, nothing was written or registered and the request left no
+  lock. A client may therefore discard the dictionary, fetch it again and
+  resend the same request once.
+* **Missing scope.** A request that sends field ids of a repository it does not
+  declare (any write, a filter, projection, ordering or `$query` field step, a
+  field-path DDL op) is refused with `invalid_request` before anything runs.
+  A request without field ids needs no scope. Application-schema migration
+  bodies are fenced by their canonical checksum instead.
+* **One dictionary per execution.** The request stays on the repository it was
+  verified against; a drop or re-create that overlaps it never redirects it to
+  the replacement. A batch that drops or renames a repository it also addresses
+  under a scope is refused with `invalid_request`.
+* **Transactions.** A stale scope leaves a healthy transaction open. If the
+  transaction's repository was replaced, the refusal also releases the handle
+  and its record locks.
+* **Open cursors** answer the next `FetchNext` with `dictionary_mismatch` and
+  are closed. **Open subscriptions** end with one `Event` carrying
+  `ReactiveError{dictionary_mismatch}` followed by `Closed`; no event of the
+  replacement repository is delivered.

@@ -341,6 +341,7 @@ pub(crate) async fn activate_subscriptions(
                         query_limits: batch.limits.clone(),
                         registry: Arc::clone(&registry),
                         liveness: liveness.clone(),
+                        declared: batch.scopes.clone(),
                     },
                     Arc::clone(&request_activation_gate),
                 ));

@@ -19,6 +19,7 @@ use shamir_query_types::read::receipts::{
 use super::super::shamir_db::{ShamirDb, ValidatorTargetAdmission, SYSTEM_DB_NAME};
 use super::admin_db_schema_migration::SchemaMigrationLifecycleGuard;
 use super::helpers::admin_typed_result;
+use super::scope_pin::PinnedRepos;
 
 /// Names an explicit database mutation (including the namespace slot for
 /// CREATE), not a read, global object's reference or rename destination.
@@ -52,6 +53,8 @@ pub(super) struct ShamirAdminExecutor {
     pub(super) db_name: String,
     pub(super) actor: Actor,
     pub(super) repo_admin_observer: Option<std::sync::Arc<dyn RepoAdminObserver>>,
+    /// The request's declared dictionaries, for DDL that carries field ids.
+    pub(super) pinned: PinnedRepos,
 }
 
 #[async_trait::async_trait]

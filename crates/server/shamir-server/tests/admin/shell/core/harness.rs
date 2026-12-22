@@ -869,6 +869,7 @@ pub fn seed_catalogue_timeout(fixture: &ShellFixture, timeout: Duration) {
         super::seed_wasm::assert_schema_mutation(result, SCHEMA_TABLE, REPO_NAME, 1);
 
         let mut b = Batch::new();
+        b.scopes(scope.tables.clone());
         let built = ddl::create_index(INDEX_NAME, INDEXED_TABLE)
             .repo(REPO_NAME)
             .field("score")
@@ -890,6 +891,7 @@ pub fn seed_catalogue_timeout(fixture: &ShellFixture, timeout: Duration) {
 
         // Distinct field, so it never collides with `by_score` — escape it.
         let mut b = Batch::new();
+        b.scopes(scope.tables.clone());
         let built = ddl::create_index(INDEX_ODD_NAME, INDEXED_TABLE)
             .repo(REPO_NAME)
             .field("label")

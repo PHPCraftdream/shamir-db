@@ -23,6 +23,7 @@ use super::keyset::{
 use crate::db_handler::cursor_support::{authorize_cursor_read, resolve_repo};
 use crate::db_handler::handler::{error_code, session_actor, DbResponse, ShamirDbHandler};
 use crate::db_handler::operator_state::table_unavailable_response;
+use crate::db_handler::scope_fence::{dictionary_is, dictionary_mismatch};
 use crate::engine::db_handler::repo_audit::enqueue_refused_read_audit;
 use crate::engine::subscriptions::core::payload::dval_from_query_value;
 
@@ -374,6 +375,17 @@ impl ShamirDbHandler {
             Ok(repo) => repo,
             Err(parent) => return error_response(&parent),
         };
+        // A replaced repository has another dictionary: the cursor ends here,
+        // before anything of the replacement can be read.
+        if cursor
+            .dictionary()
+            .is_some_and(|bound| !dictionary_is(&repo, bound))
+        {
+            self.remove_cursor_identity_locked(cursor_id.0, &cursor)
+                .await;
+            drop(state);
+            return error_response(&dictionary_mismatch(cursor.repo()));
+        }
         let Some(authorized_config) = repo.table_config(&table_name) else {
             self.remove_cursor_identity_locked(cursor_id.0, &cursor)
                 .await;
@@ -447,6 +459,16 @@ impl ShamirDbHandler {
                 return table_unavailable_response();
             }
         };
+        // `get_table` resolved by name: the dictionary must still be the same.
+        if cursor
+            .dictionary()
+            .is_some_and(|bound| !dictionary_is(&repo, bound))
+        {
+            self.remove_cursor_identity_locked(cursor_id.0, &cursor)
+                .await;
+            drop(state);
+            return error_response(&dictionary_mismatch(cursor.repo()));
+        }
         let Some(current_config) = repo.table_config(&table_name) else {
             self.remove_cursor_identity_locked(cursor_id.0, &cursor)
                 .await;

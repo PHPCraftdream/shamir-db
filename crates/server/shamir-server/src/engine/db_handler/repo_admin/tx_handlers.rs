@@ -11,6 +11,7 @@ use super::admin::{check_destructive_hmacs, is_coarse_admin_gate_exempt};
 use super::handler::{
     DbResponse, ParkedCommitCleanup, ShamirDbHandler, INTERACTIVE_TX_MAX_LIFETIME,
 };
+use super::scope_fence;
 
 use crate::db_handler::config::NodeMode;
 
@@ -391,6 +392,12 @@ impl ShamirDbHandler {
             );
         }
 
+        // Field ids without their scope are refused before any admission.
+        if let Some(refusal) = scope_fence::preflight(&self.db, db_name, &batch) {
+            return refusal;
+        }
+        let batch = scope_fence::with_control_fences(&batch, None).unwrap_or(batch);
+
         // Take admission after preflight and before acquiring the tx context.
         // Share the leaf classification with stateless Execute, not its
         // backup-control exemption: TxExecute previously enrolled CancelBackup.
@@ -463,6 +470,21 @@ impl ShamirDbHandler {
                 "tx_wrong_db",
                 format!("handle pinned to db '{}', got '{}'", it.db(), db_name),
             );
+        }
+        // Before the binding check: a client holding the replaced repository's
+        // dictionary must learn that it is stale.
+        if let Some((refusal, repo_gone)) = scope_fence::stale_tx_scope(
+            &self.db,
+            db_name,
+            it.repo(),
+            &batch.scopes,
+            it.bound_repo(),
+        ) {
+            if repo_gone {
+                self.tx_registry.remove_owned(tx_handle, &it);
+            }
+            drop(it);
+            return refusal;
         }
         if let Some(reason) = super::tx_binding::tx_execute_binding_refusal(
             &self.db,

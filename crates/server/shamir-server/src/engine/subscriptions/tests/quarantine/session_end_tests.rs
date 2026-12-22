@@ -130,6 +130,7 @@ async fn bridge_with_dead_session_stops_delivery_and_exits() {
             query_limits: BatchLimits::default(),
             registry: registry.clone(),
             liveness: Some(liveness),
+            declared: Vec::new(),
         },
         gate,
     ));
@@ -193,6 +194,7 @@ async fn bridge_stops_after_session_removal() {
             query_limits: BatchLimits::default(),
             registry: registry.clone(),
             liveness: Some(BridgeLiveness::new(Arc::clone(&store), &row)),
+            declared: Vec::new(),
         },
         gate,
     ));

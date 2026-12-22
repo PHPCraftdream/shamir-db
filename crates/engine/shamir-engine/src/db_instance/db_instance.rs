@@ -74,7 +74,9 @@ impl DbInstance {
         .await?;
         // The async constructor recovers/certifies before returning a handle.
         // Includes facade, config-driven and system-store callers.
-        self.repos.insert(name, instance);
+        if let Some(previous) = self.repos.insert(name, instance) {
+            previous.write_domain().announce_replaced();
+        }
         Ok(())
     }
 
@@ -202,7 +204,11 @@ impl DbInstance {
 
     /// Remove a repository from the instance
     pub async fn remove_repo(&self, repo_name: &str) -> bool {
-        self.repos.remove(repo_name).is_some()
+        let removed = self.repos.remove(repo_name);
+        if let Some((_, instance)) = &removed {
+            instance.write_domain().announce_replaced();
+        }
+        removed.is_some()
     }
 
     /// Re-key a repository from `from` to `to` in the logical registry
@@ -220,10 +226,20 @@ impl DbInstance {
         if let Some((_, instance)) = self.repos.remove(from) {
             let renamed = instance.with_name(to.to_string());
             self.repos.insert(to.to_string(), renamed);
+            instance.write_domain().announce_replaced();
             true
         } else {
             false
         }
+    }
+
+    /// Announce every repository as replaced: the database itself was dropped
+    /// or renamed, so the names no longer lead to these instances.
+    pub fn retired(self) -> Self {
+        for repo in self.repos.iter() {
+            repo.write_domain().announce_replaced();
+        }
+        self
     }
 
     /// Access the per-DB user scalar layer for registration.

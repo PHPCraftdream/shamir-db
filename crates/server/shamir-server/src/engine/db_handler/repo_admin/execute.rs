@@ -28,6 +28,7 @@ use super::cursor_handlers::error_response;
 use super::handlers::backup_handlers;
 use super::operator_state::table_unavailable_response;
 use super::repo_audit;
+use super::scope_fence;
 use super::subscribe_handler::{
     self, activate_subscriptions, activation_request, SubscriptionActivation,
 };
@@ -380,7 +381,7 @@ impl ShamirDbHandler {
         }
 
         let actor = super::handler::session_actor(session);
-        let engine_batch = match subpre::prepare(&self.db, db_name, &actor, &batch).await {
+        let engine_batch = match scope_fence::prepare(&self.db, db_name, &actor, &batch).await {
             Ok(engine_batch) => engine_batch,
             Err(refusal) => return *refusal,
         };

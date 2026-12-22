@@ -33,7 +33,7 @@ fn fast_kdf() -> KdfConfig {
     }
 }
 
-fn make_config(temp: &TempDir) -> Config {
+pub(super) fn make_config(temp: &TempDir) -> Config {
     let data_dir: PathBuf = temp.path().to_path_buf();
     Config {
         data_dir: data_dir.clone(),

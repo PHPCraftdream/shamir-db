@@ -396,7 +396,7 @@ impl ShamirDbHandler {
         };
         // FK1 §B.6: validate the mandatory scope fence BEFORE any execution.
         if let Err(e) =
-            crate::db_handler::cursor_support::validate_scope_fence(&repo, repo_name, &scopes).await
+            crate::db_handler::cursor_support::validate_scope_fence(&repo, repo_name, &scopes)
         {
             return error_response(&e);
         }
@@ -522,6 +522,11 @@ impl ShamirDbHandler {
             || !authorized_registration.same_registration(&current_registration)
         {
             return changed_registration_response();
+        }
+        if let Err(e) =
+            crate::db_handler::cursor_support::validate_scope_fence(&repo, repo_name, &scopes)
+        {
+            return error_response(&e);
         }
         let inner = match table.get(key).await {
             Ok(inner) => inner,

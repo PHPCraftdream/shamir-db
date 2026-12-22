@@ -5,6 +5,7 @@ mod cache_ops;
 mod delta_sync;
 mod named_rows;
 mod set_insert;
+mod stale_dictionary;
 
 use std::rc::Rc;
 

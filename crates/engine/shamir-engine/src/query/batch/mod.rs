@@ -159,6 +159,7 @@ use runner::{param_subst, query_runner, query_value_serializer, result_size};
 // here so callers keep using `shamir_db::query::batch::*` paths.
 pub use authorized::{AccessGate, Authorized};
 pub use batch_execute::execute_batch;
+pub use control::scope_fence::check_field_scopes;
 pub use exec_scope::ExecScope;
 pub use execution_deadline::ExecutionDeadline;
 pub use executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker, TableResolver};

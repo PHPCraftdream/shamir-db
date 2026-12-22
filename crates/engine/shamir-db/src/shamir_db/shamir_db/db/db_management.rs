@@ -226,7 +226,7 @@ impl ShamirDb {
         if self.database_identity_for_fence(name) != Some(identity) {
             return Err(DbError::NotFound(format!("Database '{}' not found", name)));
         }
-        let removed = self.dbs.remove(name).is_some();
+        let removed = self.dbs.remove(name).map(|(_, db)| db.retired()).is_some();
         self.database_identities.remove(name);
 
         if removed {
@@ -340,7 +340,7 @@ impl ShamirDb {
         let inst = self
             .dbs
             .remove(from)
-            .map(|(_, v)| v)
+            .map(|(_, v)| v.retired())
             .ok_or_else(|| DbError::NotFound(format!("Database '{}' not found", from)))?;
         self.database_identities.remove(from);
         self.database_identities.insert(to.to_string(), identity);

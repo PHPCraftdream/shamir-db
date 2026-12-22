@@ -68,7 +68,7 @@ impl ShamirAdminExecutor {
         let repo = self
             .shamir
             .get_db(&self.db_name)
-            .and_then(|db| db.get_repo(&op.interner_dump))
+            .and_then(|db| self.pinned.resolve(&db, &op.interner_dump))
             .ok_or_else(|| {
                 err(format!(
                     "Repository '{}.{}' not found",
@@ -165,7 +165,7 @@ impl ShamirAdminExecutor {
         let repo = self
             .shamir
             .get_db(&self.db_name)
-            .and_then(|db| db.get_repo(&op.interner_touch))
+            .and_then(|db| self.pinned.resolve(&db, &op.interner_touch))
             .ok_or_else(|| {
                 err(format!(
                     "Repository '{}.{}' not found",
