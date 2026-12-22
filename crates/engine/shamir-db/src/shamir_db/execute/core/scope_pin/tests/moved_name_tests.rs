@@ -183,7 +183,13 @@ async fn a_batch_with_ddl_authorizes_the_table_that_took_the_name() {
 async fn drop_table_never_follows_a_name_to_another_table() {
     let db = fixture().await;
     let mut batch = Batch::new();
-    batch.op("drop", ddl::drop_table("open").repo("main").build());
+    batch.op(
+        "drop",
+        ddl::drop_table("open")
+            .repo("main")
+            .build()
+            .expect("drop builds"),
+    );
 
     let code = swap_while_parked(&db, &batch.build()).await;
 
