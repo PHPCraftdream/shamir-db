@@ -13,6 +13,7 @@ use shamir_query_types::read::{
 };
 
 use crate::dict::{self, DictError, FieldResolver};
+use crate::query::{IntoSelectItem, PendingSelectItem};
 use crate::val::IntoFieldPath;
 
 // ── wildcard ────────────────────────────────────────────────────────
@@ -20,6 +21,25 @@ use crate::val::IntoFieldPath;
 /// Select all fields (`SELECT *`). Never carries a slot.
 pub fn all() -> SelectItem {
     SelectItem::All
+}
+
+// ── output labels ───────────────────────────────────────────────────
+
+/// `item AS label`. The label stays on the client: the wire carries output
+/// slots, and the SDK names projected rows with it.
+///
+/// All items of one `select([..])` share a type, so mix named and unnamed
+/// ones with [`unnamed`].
+pub fn named(label: impl Into<String>, item: impl IntoSelectItem) -> PendingSelectItem {
+    PendingSelectItem::Named {
+        item: Box::new(item.into_select_item()),
+        label: label.into(),
+    }
+}
+
+/// An item with its default label, for a list that also holds [`named`] ones.
+pub fn unnamed(item: impl IntoSelectItem) -> PendingSelectItem {
+    item.into_select_item()
 }
 
 // ── field ───────────────────────────────────────────────────────────

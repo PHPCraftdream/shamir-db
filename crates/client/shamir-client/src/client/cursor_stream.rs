@@ -7,6 +7,10 @@
 //! longer need to materialize as one big `Vec` on the CLIENT side either
 //! (mirroring FG-5b's server-side fix for the same underlying problem).
 //!
+//! Rows arrive keyed by names (`QueryRecord::Direct`).
+//! [`Client::open_cursor_named`](crate::Client::open_cursor_named) also takes
+//! the query by name and supplies the scope fence itself.
+//!
 //! # Cleanup — no network call in `Drop`
 //!
 //! Unlike [`SubscriptionHandle`](crate::subscription::SubscriptionHandle),
@@ -35,11 +39,12 @@ use std::task::{Context, Poll};
 
 use futures::stream::{self, Stream};
 
-use shamir_query_types::read::{QueryRecord, ReadQuery, ScopeTable};
+use shamir_query_types::read::{QueryRecord, QueryResult, ReadQuery, ScopeTable};
 use shamir_query_types::wire::{CursorId, DbResponse};
 
 use crate::builder::cursor::{cancel_cursor, create_cursor, fetch_next};
 use crate::error::ClientError;
+use crate::interner_cache::naming::{Absent, ReadNaming, SlotPlan};
 use crate::Client;
 
 /// Evolving state driving the `unfold`-based inner stream.
@@ -70,7 +75,7 @@ enum State<'a> {
     Buffered {
         client: &'a Client,
         db: String,
-        repo: String,
+        naming: Arc<ReadNaming>,
         cursor_id: CursorId,
         page_size: u32,
         remaining: std::vec::IntoIter<QueryRecord>,
@@ -154,6 +159,14 @@ async fn step<'a>(
                         State::Exhausted,
                     ));
                 };
+                let plan = match SlotPlan::read(&query, &[]) {
+                    Ok(plan) => plan,
+                    Err(e) => return Some((Err(e), State::Exhausted)),
+                };
+                let naming = Arc::new(ReadNaming {
+                    plan,
+                    absent: Absent::default(),
+                });
                 let repo = fence.repo.clone();
                 let req = create_cursor(db.as_str(), *query, page_size, &repo, incarnation);
                 match client.roundtrip(&req).await {
@@ -163,18 +176,17 @@ async fn step<'a>(
                         has_more,
                     }) => {
                         let _ = cursor_cell.set(cursor_id);
-                        let mut page = page;
-                        if let Err(e) =
-                            crate::interner_cache::ops::deintern_page(client, &db, &repo, &mut page)
-                                .await
-                        {
-                            best_effort_cancel(client, cursor_id).await;
-                            return Some((Err(e), State::Exhausted));
-                        }
+                        let page = match client.name_page(&db, &naming, &page).await {
+                            Ok(page) => page,
+                            Err(e) => {
+                                best_effort_cancel(client, cursor_id).await;
+                                return Some((Err(e), State::Exhausted));
+                            }
+                        };
                         State::Buffered {
                             client,
                             db,
-                            repo,
+                            naming,
                             cursor_id,
                             page_size,
                             remaining: page.records.into_iter(),
@@ -195,7 +207,7 @@ async fn step<'a>(
             State::Buffered {
                 client,
                 db,
-                repo,
+                naming,
                 cursor_id,
                 page_size,
                 mut remaining,
@@ -207,7 +219,7 @@ async fn step<'a>(
                         State::Buffered {
                             client,
                             db,
-                            repo,
+                            naming,
                             cursor_id,
                             page_size,
                             remaining,
@@ -221,18 +233,17 @@ async fn step<'a>(
                 let req = fetch_next(cursor_id, Some(page_size));
                 match client.roundtrip(&req).await {
                     Ok(DbResponse::CursorPage { page, has_more, .. }) => {
-                        let mut page = page;
-                        if let Err(e) =
-                            crate::interner_cache::ops::deintern_page(client, &db, &repo, &mut page)
-                                .await
-                        {
-                            best_effort_cancel(client, cursor_id).await;
-                            return Some((Err(e), State::Exhausted));
-                        }
+                        let page = match client.name_page(&db, &naming, &page).await {
+                            Ok(page) => page,
+                            Err(e) => {
+                                best_effort_cancel(client, cursor_id).await;
+                                return Some((Err(e), State::Exhausted));
+                            }
+                        };
                         State::Buffered {
                             client,
                             db,
-                            repo,
+                            naming,
                             cursor_id,
                             page_size,
                             remaining: page.records.into_iter(),
@@ -291,9 +302,6 @@ impl<'a> CursorStream<'a> {
         page_size: u32,
         scopes: Vec<ScopeTable>,
     ) -> Self {
-        let cursor_id = Arc::new(OnceLock::new());
-        let cursor_id_for_stream = cursor_id.clone();
-
         let initial = State::Init {
             client,
             db: db.to_string(),
@@ -302,6 +310,48 @@ impl<'a> CursorStream<'a> {
             scopes,
         };
 
+        Self::from_state(client, Arc::new(OnceLock::new()), initial)
+    }
+
+    /// A stream over an already opened cursor, naming its first page.
+    pub(crate) async fn resumed(
+        client: &'a Client,
+        db: &str,
+        naming: Arc<ReadNaming>,
+        page_size: u32,
+        cursor_id: CursorId,
+        page: QueryResult,
+        has_more: bool,
+    ) -> Result<CursorStream<'a>, ClientError> {
+        let page = match client.name_page(db, &naming, &page).await {
+            Ok(page) => page,
+            Err(e) => {
+                best_effort_cancel(client, cursor_id).await;
+                return Err(e);
+            }
+        };
+        let state = State::Buffered {
+            client,
+            db: db.to_string(),
+            naming,
+            cursor_id,
+            page_size,
+            remaining: page.records.into_iter(),
+            has_more,
+        };
+        Ok(Self::from_state(
+            client,
+            Arc::new(OnceLock::from(cursor_id)),
+            state,
+        ))
+    }
+
+    fn from_state(
+        client: &'a Client,
+        cursor_id: Arc<OnceLock<CursorId>>,
+        initial: State<'a>,
+    ) -> Self {
+        let cursor_id_for_stream = cursor_id.clone();
         let inner = stream::unfold(initial, move |state| {
             let cursor_id_cell = cursor_id_for_stream.clone();
             async move { step(state, &cursor_id_cell).await }

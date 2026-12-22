@@ -222,6 +222,16 @@ impl DictionaryCache {
             .unwrap_or(false)
     }
 
+    /// Forget the dictionary of `(database, repo)`.
+    pub(crate) fn forget(&self, database: &str, repo: &str) {
+        let _ = self.entries.remove_sync(&self.key(database, repo));
+    }
+
+    /// Forget every dictionary of `database`.
+    pub(crate) fn forget_database(&self, database: &str) {
+        self.entries.retain_sync(|key, _| key.0 != database);
+    }
+
     fn key(&self, database: &str, repo: &str) -> (String, String) {
         (database.to_string(), repo.to_string())
     }

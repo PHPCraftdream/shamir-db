@@ -3,6 +3,7 @@
 
 mod cache_ops;
 mod delta_sync;
+mod named_rows;
 mod set_insert;
 
 use std::rc::Rc;
