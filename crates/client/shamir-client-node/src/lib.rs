@@ -469,6 +469,7 @@ fn fault_code(code: &str) -> Option<WireFaultCode> {
         "cursor_id_conflict" => WireFaultCode::CursorIdConflict,
         "unsupported_query_version" => WireFaultCode::UnsupportedQueryVersion,
         "transaction_aborted" => WireFaultCode::TransactionAborted,
+        "tx_rollback_only" => WireFaultCode::TxRollbackOnly,
         _ => return None,
     })
 }

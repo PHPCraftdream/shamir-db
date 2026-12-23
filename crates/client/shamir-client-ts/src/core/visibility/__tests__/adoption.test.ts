@@ -3,6 +3,8 @@ import { fixture } from './fixture.js';
 import { VisibilityError, responseError } from '../errors.js';
 import { ShamirDbError } from '../../support/errors.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../../protocol/scram.js';
+import type { ShamirClient } from '../../client/client.js';
+import { runTransaction } from '../transaction.js';
 
 // Oracle: protocol v3 receipts are committed independently of visibility/durability.
 describe('visibility wire adoption', () => {
@@ -124,6 +126,36 @@ describe('visibility wire adoption', () => {
       await rejected;
       expect(f.requests.map((r) => r.op)).toEqual(['tx_begin', 'tx_commit']);
     } finally { await f.client.close(); }
+  });
+
+  // The refused commit leaves the handle open on the server (code 111).
+  it('rolls back a transaction whose commit is refused as rollback-only', async () => {
+    const f = await fixture();
+    try {
+      const result = f.client.db('db').tx(async () => 1);
+      const rejected = expect(result).rejects.toMatchObject({
+        code: 'tx_rollback_only', retryable: false, clientAction: 'rollback_and_restart',
+      });
+      await f.nextRequest();
+      f.respondNumeric({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
+      await f.nextRequest();
+      f.respondNumeric({ kind: 'error', code: 'tx_rollback_only' });
+      expect(await f.nextRequest()).toMatchObject({ op: 'tx_rollback', tx_handle: 7 });
+      f.respondNumeric({ kind: 'tx_rolled_back', tx_handle: 7 });
+      await rejected;
+    } finally { await f.client.close(); }
+  });
+
+  it('rolls back on that refusal whatever class the error has', async () => {
+    const calls: string[] = [];
+    const refusal = Object.assign(new Error('refused'), { code: 'tx_rollback_only' });
+    const client = {
+      txBegin: async () => ({ tx_handle: 7 }),
+      txCommit: async () => { throw refusal; },
+      txRollback: async (_db: string, handle: number) => { calls.push(`rollback ${handle}`); },
+    } as unknown as ShamirClient;
+    await expect(runTransaction(client, 'db', async () => 1)).rejects.toBe(refusal);
+    expect(calls).toEqual(['rollback 7']);
   });
 
   // RV-WAL-3B29232E: indeterminate outcome throws like aborted but carries

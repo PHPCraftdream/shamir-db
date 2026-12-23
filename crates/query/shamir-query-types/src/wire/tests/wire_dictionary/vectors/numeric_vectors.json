@@ -937,6 +937,13 @@
     "hex": "81006e"
   },
   {
+    "name": "wire-fault-tx_rollback_only",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81006f"
+  },
+  {
     "name": "wire-fault-unknown_repo_scope-op",
     "family": "errors",
     "type": "WireFault",

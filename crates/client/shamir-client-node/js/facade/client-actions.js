@@ -39,6 +39,7 @@ const ACTIONS = {
   correct_record: ['missing_required', 'type_mismatch', 'out_of_range', 'not_in_enum', 'wrong_length',
     'too_short', 'too_long', 'null_not_allowed', 'bad_format', 'compare_violation'],
   create_index: ['fk_requires_index', 'unique_requires_index'],
+  rollback_and_restart: ['tx_rollback_only'],
 };
 
 const BY_CODE = new Map(Object.entries(ACTIONS)

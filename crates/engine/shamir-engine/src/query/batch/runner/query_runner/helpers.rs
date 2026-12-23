@@ -510,6 +510,7 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 "user_exists" => Some(TransactionAbortReason::UserExists),
                 "tx_not_found" => Some(TransactionAbortReason::TxNotFound),
                 "tx_too_large" => Some(TransactionAbortReason::TxTooLarge),
+                "tx_rollback_only" => Some(TransactionAbortReason::TxRollbackOnly),
                 "tx_handle_conflict" => Some(TransactionAbortReason::TxHandleConflict),
                 "timeout" => Some(TransactionAbortReason::Timeout),
                 "lock_timeout" => Some(TransactionAbortReason::LockTimeout),

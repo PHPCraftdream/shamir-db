@@ -270,9 +270,7 @@ fn code_words(code: WireFaultCode) -> &'static str {
         WireFaultCode::ServerBusy => {
             "the server is busy and refused this operation; retry after a backoff"
         }
-        WireFaultCode::UserExists => {
-            "a user with this name already exists"
-        }
+        WireFaultCode::UserExists => "a user with this name already exists",
         WireFaultCode::TxNotFound => {
             "the transaction handle is not open; begin a new transaction"
         }
@@ -390,6 +388,7 @@ fn code_words(code: WireFaultCode) -> &'static str {
         WireFaultCode::TransactionAborted => {
             "the transaction was aborted"
         }
+        WireFaultCode::TxRollbackOnly => "roll back the transaction and start again",
     }
 }
 

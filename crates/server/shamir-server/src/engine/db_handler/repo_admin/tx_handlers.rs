@@ -673,10 +673,18 @@ impl ShamirDbHandler {
         // RV-SERVER-C73466A7: a read-only node must never land staged
         // writes. The commit is refused ONLY when the tx actually staged a
         // write; a read-only (snapshot) tx commits normally.
-        let staged_bytes = {
+        let (staged_bytes, rollback_only) = {
             let guard = it.ctx().lock().await;
-            guard.as_ref().map_or(0, |tx| tx.staged_bytes())
+            guard
+                .as_ref()
+                .map_or((0, false), |tx| (tx.staged_bytes(), tx.is_rollback_only()))
         };
+        // Refused while still parked, so the client can roll the handle back.
+        if rollback_only {
+            return super::cursor_handlers::error_response(
+                &shamir_db::query::batch::rollback_only_error(),
+            );
+        }
         if self.node_mode == NodeMode::ReadOnly && staged_bytes > 0 {
             return crate::db_handler::db_error_response(
                 "read_only_replica",

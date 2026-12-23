@@ -81,6 +81,7 @@ pub(crate) fn receipt_error_code(error: &CommitError) -> Option<&'static str> {
         | CommitError::SsiConflict { .. }
         | CommitError::Wounded { .. } => Some("tx_conflict"),
         CommitError::WalRequiresReopen => Some("wal_requires_reopen"),
+        CommitError::RollbackOnly => Some("tx_rollback_only"),
         // Attempted commit, outcome unknown — the client must reopen and
         // reconcile, never blind-retry.
         CommitError::WalOutcomeUnknown { .. } => Some("wal_requires_reopen"),

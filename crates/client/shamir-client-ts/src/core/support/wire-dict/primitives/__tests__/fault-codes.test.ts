@@ -27,7 +27,7 @@ describe('shared WireFaultCode label table', () => {
       rustSource.matchAll(/Self::\w+\s*=>\s*\{?\s*"([a-z0-9_]+)"/g),
       (match) => match[1]!,
     );
-    expect(rustLabels).toHaveLength(111);
+    expect(rustLabels).toHaveLength(112);
     expect(rustLabels).toEqual(WIRE_FAULT_CODE_LABELS);
     expect(WIRE_FAULT_CODE_LABELS.slice(34)).toEqual([
       'cursor_expired',
@@ -107,6 +107,7 @@ describe('shared WireFaultCode label table', () => {
       'cursor_id_conflict',
       'unsupported_query_version',
       'transaction_aborted',
+      'tx_rollback_only',
     ]);
   });
 
@@ -171,19 +172,19 @@ describe('shared WireFaultCode label table', () => {
   });
 
   it('pins the maximum code and folds decoded numeric faults', () => {
-    expect(MAX_WIRE_FAULT_CODE).toBe(110);
+    expect(MAX_WIRE_FAULT_CODE).toBe(111);
     expect(wireFaultLabel({ code: 34 })).toBe('cursor_expired');
     expect(wireFaultLabel({ code: 38 })).toBe('unknown_db');
     expect(wireFaultLabel({ code: 41 })).toBe('cursor_not_found');
     expect(wireFaultLabel({ code: 59 })).toBe('result_too_large');
     expect(wireFaultLabel({ code: 60 })).toBe('schema_migration_in_progress');
     expect(wireFaultLabel({ code: 70 })).toBe('server_busy');
-    expect(wireFaultLabel({ code: 111 })).toBeUndefined();
+    expect(wireFaultLabel({ code: 112 })).toBeUndefined();
     expect(wireFaultLabel('cursor_expired')).toBeUndefined();
     expect(wireFaultLabel(null)).toBeUndefined();
     expect(wireFaultLabel({ code: 1.5 })).toBeUndefined();
     expect(wireFaultLabelFromCode(59)).toBe('result_too_large');
-    expect(wireFaultLabelFromCode(111)).toBeUndefined();
+    expect(wireFaultLabelFromCode(112)).toBeUndefined();
   });
 
   it.each([
@@ -260,6 +261,7 @@ describe('shared WireFaultCode label table', () => {
     [108, 'cursor_id_conflict'],
     [109, 'unsupported_query_version'],
     [110, 'transaction_aborted'],
+    [111, 'tx_rollback_only'],
   ] as const)('maps code %i to %s', (code, label) => {
     expect(WIRE_FAULT_CODE_LABELS[code]).toBe(label);
     expect(wireFaultLabelFromCode(code)).toBe(label);

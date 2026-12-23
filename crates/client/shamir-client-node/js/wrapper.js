@@ -195,6 +195,7 @@ const FAULT_CODE_NAMES = {
   108: 'cursor_id_conflict',
   109: 'unsupported_query_version',
   110: 'transaction_aborted',
+  111: 'tx_rollback_only',
 };
 
 /** Local prose for the typed fault's optional numeric members. */

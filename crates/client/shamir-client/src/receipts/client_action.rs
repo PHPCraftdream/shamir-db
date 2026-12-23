@@ -274,6 +274,7 @@ pub enum ClientAction {
     SimplifyRequest,
     CorrectRecord,
     CreateIndex,
+    RollbackAndRestart,
 }
 
 impl ClientAction {
@@ -306,6 +307,7 @@ impl ClientAction {
             Self::SimplifyRequest => "simplify_request",
             Self::CorrectRecord => "correct_record",
             Self::CreateIndex => "create_index",
+            Self::RollbackAndRestart => "rollback_and_restart",
         }
     }
 }
@@ -446,6 +448,7 @@ const fn fault_policy(code: WireFaultCode) -> (bool, Option<ClientAction>) {
         WireFaultCode::TxAlreadyOpen | WireFaultCode::TxWrongRepo => {
             (false, Some(ClientAction::DiscardHandle))
         }
+        WireFaultCode::TxRollbackOnly => (false, Some(ClientAction::RollbackAndRestart)),
         WireFaultCode::CursorIdConflict => (true, Some(ClientAction::RetryWithBackoff)),
         WireFaultCode::UnsupportedQueryVersion => (false, Some(ClientAction::CheckAvailability)),
     }

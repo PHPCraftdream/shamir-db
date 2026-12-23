@@ -4,7 +4,10 @@ import { assertCommitted } from './commit.js';
 import { validateTransactionVisibility } from './positions.js';
 import type { TransactionOptions, TransactionResult } from './types.js';
 
-/** Commit attempts consume the handle; unknown acknowledgement never triggers rollback/replay. */
+/**
+ * Commit attempts consume the handle; unknown acknowledgement never triggers rollback/replay.
+ * A `tx_rollback_only` refusal leaves the handle open, so it is rolled back.
+ */
 export async function runTransaction<T>(
   client: ShamirClient,
   db: string,
@@ -25,6 +28,10 @@ export async function runTransaction<T>(
       return { status: 'committed', state: 'pending', value, transaction, visibility };
     }
     return { status: 'committed', state: 'visible', value, transaction, visibility };
+  } catch (error) {
+    // By code: the Node package throws its own `ShamirDbError` class.
+    if ((error as { code?: unknown } | null)?.code === 'tx_rollback_only') commitAttempted = false;
+    throw error;
   } finally {
     if (!commitAttempted) await client.txRollback(db, opened.tx_handle).catch(() => {});
   }

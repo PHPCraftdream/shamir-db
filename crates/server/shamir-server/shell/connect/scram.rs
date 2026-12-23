@@ -605,6 +605,7 @@ fn server_code(code: &str) -> ShellError {
         // arbitrary server text is never echoed):
         // missing table, replication quarantine, oversized result.
         "unknown_table" => ShellError::UnknownTable,
+        "tx_rollback_only" => ShellError::TransactionRollbackOnly,
         "resync_required" => ShellError::ResyncRequired,
         "result_too_large" => ShellError::ResultTooLarge,
         // Read-only follower write refusal (§6 "follower behavior": the

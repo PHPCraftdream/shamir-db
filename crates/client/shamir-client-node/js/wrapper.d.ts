@@ -72,7 +72,7 @@ export type FaultClientAction =
   | 'finish_pending_creation' | 'wait_for_transition' | 'reconnect_and_reconcile'
   | 'reduce_result_size' | 'reconcile_migration' | 'correct_migration_set' | 'connect_to_primary'
   | 'retry_with_backoff' | 'check_privileges' | 'sign_request' | 'simplify_request'
-  | 'correct_record' | 'create_index';
+  | 'correct_record' | 'create_index' | 'rollback_and_restart';
 
 /** The action of a fault code, if it names one. */
 export declare function faultCodeClientAction(code: string): FaultClientAction | undefined;
