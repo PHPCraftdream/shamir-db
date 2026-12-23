@@ -48,7 +48,8 @@ tokio::task_local! {
 
 use shamir_connect::server::session::Session;
 use shamir_db::access::{Action, ResourcePath};
-use shamir_db::engine::repo::SeedFollower;
+use shamir_db::engine::repo::{RepoInstance, SeedFollower};
+use shamir_query_types::admin::CreatePublicationOp;
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::{
     follower_of, seed_hold_of, ReplRepoInfo, ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER,
@@ -60,7 +61,7 @@ use shamir_query_types::wire::replicated::{
 };
 use shamir_query_types::wire::WireFaultCode;
 use shamir_query_types::ReplicationServe;
-use shamir_sync::replication::LeaderStreamMetrics;
+use shamir_sync::replication::{LeaderStreamMetrics, ReplError};
 
 use crate::replication::in_process::{
     MAX_PULL_EVENTS, PULL_FALLBACK_STEP, PULL_LAG_BURST, PULL_MIN_PARK_DWELL,
@@ -202,84 +203,72 @@ impl ShamirDbHandler {
 
         let mut repos = Vec::new();
         for (db_name, repo_name, instance) in &candidates {
-            // S5c-X 2e: a repo whose downstream subscription is
-            // `resync_required` is excluded from advertisement — fail closed
-            // rather than serving a lineage that is being reseeded.
+            // A repository that cannot answer is left out: the others are
+            // served, and its follower asks again.
             match self
-                .db
-                .has_resync_required_subscription_covering(db_name, repo_name)
+                .repo_info(db_name, repo_name, instance, &publications)
                 .await
             {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(_) => {
-                    return ReplResponse::Error {
-                        leader_epoch: self.leader_epoch,
-                        fault_code: WireFaultCode::Internal,
-                    };
+                Ok(Some(info)) => repos.push(info),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!("replication: {db_name}/{repo_name} left out of Hello: {error}");
                 }
             }
-            // Before `current_version`: see `ReplRepoInfo::tables`.
-            let tables = advertised_tables(instance);
-            let current_version = self
-                .db
-                .current_commit_version(db_name, repo_name)
-                .await
-                .unwrap_or(0);
-            let metadata = async {
-                let identity = instance.repo_identity().await?;
-                let gap = instance.certified_gap_interval().await?;
-                Ok::<_, shamir_db::DbError>((identity, gap))
-            }
-            .await;
-            let (identity, gap) = match metadata {
-                Ok(metadata) => metadata,
-                Err(_) => {
-                    return ReplResponse::Error {
-                        leader_epoch: self.leader_epoch,
-                        fault_code: WireFaultCode::Internal,
-                    };
-                }
-            };
-            let schema_digest = match live_schema(&self.db, db_name, repo_name).await {
-                Ok(digest) => digest,
-                Err(_) => {
-                    return ReplResponse::Error {
-                        leader_epoch: self.leader_epoch,
-                        fault_code: WireFaultCode::Internal,
-                    }
-                }
-            };
-            let settled_version = match instance.consistent_version().await {
-                Ok(version) => version,
-                Err(_) => {
-                    return ReplResponse::Error {
-                        leader_epoch: self.leader_epoch,
-                        fault_code: WireFaultCode::Internal,
-                    }
-                }
-            };
-            repos.push(ReplRepoInfo {
-                tables,
-                schema_digest: Some(schema_digest),
-                settled_version: Some(settled_version),
-                publications: publications.clone(),
-                db: db_name.clone(),
-                repo: repo_name.clone(),
-                current_version,
-                // R0: no retention — the journal floor is 0 (G4).
-                journal_floor: 0,
-                repo_lineage_id: Some(identity.lineage_id),
-                history_epoch: Some(identity.history_epoch),
-                gap_first: gap.map(|(first, _)| first),
-                gap_through: gap.map(|(_, through)| through),
-            });
         }
 
         ReplResponse::Hello {
             leader_epoch: self.leader_epoch,
             repos,
         }
+    }
+
+    /// One repository's Hello entry; `None` when it is withheld.
+    async fn repo_info(
+        &self,
+        db_name: &str,
+        repo_name: &str,
+        instance: &RepoInstance,
+        publications: &[CreatePublicationOp],
+    ) -> Result<Option<ReplRepoInfo>, ReplError> {
+        let storage = |error: shamir_db::DbError| ReplError::Transport(error.to_string());
+        // S5c-X 2e: a repo whose downstream subscription is `resync_required`
+        // is excluded from advertisement — fail closed rather than serving a
+        // lineage that is being reseeded.
+        if self
+            .db
+            .has_resync_required_subscription_covering(db_name, repo_name)
+            .await
+            .map_err(storage)?
+        {
+            return Ok(None);
+        }
+        // Before `current_version`: see `ReplRepoInfo::tables`.
+        let tables = advertised_tables(instance);
+        let current_version = self
+            .db
+            .current_commit_version(db_name, repo_name)
+            .await
+            .unwrap_or(0);
+        let identity = instance.repo_identity().await.map_err(storage)?;
+        let gap = instance.certified_gap_interval().await.map_err(storage)?;
+        let schema_digest = live_schema(&self.db, db_name, repo_name).await?;
+        let settled_version = instance.consistent_version().await.map_err(storage)?;
+        Ok(Some(ReplRepoInfo {
+            tables,
+            schema_digest: Some(schema_digest),
+            settled_version: Some(settled_version),
+            publications: publications.to_vec(),
+            db: db_name.to_owned(),
+            repo: repo_name.to_owned(),
+            current_version,
+            // R0: no retention — the journal floor is 0 (G4).
+            journal_floor: 0,
+            repo_lineage_id: Some(identity.lineage_id),
+            history_epoch: Some(identity.history_epoch),
+            gap_first: gap.map(|(first, _)| first),
+            gap_through: gap.map(|(_, through)| through),
+        }))
     }
 
     /// Pull a batch of changelog events for one repo, with optional

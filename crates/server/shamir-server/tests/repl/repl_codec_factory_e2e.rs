@@ -395,3 +395,94 @@ async fn replaced_source_table_stops_the_follower_over_the_wire() {
     drop(admin);
     child::kill(&mut leader).await;
 }
+
+/// A production follower opens a new session after its leader restarts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn numeric_factory_follower_reconnects_after_a_leader_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let port_lease = child::free_addr();
+    let addr = port_lease.addr;
+    let leader_dir = root.path().join("leader");
+    let mut leader = child::spawn_leader(&leader_dir, addr).await;
+    let admin = child::connect_admin(&leader).await;
+    wire::setup_leader(&admin).await;
+    wire::put(&admin, wire::TABLES[0], "k1", 1).await;
+    wire::put(&admin, wire::TABLES[1], "a1", 2).await;
+
+    let upstream = format!("tcp://{addr}");
+    let home = Arc::new(follower::fresh_in_memory().await);
+    ops::create_subscription(&home, &upstream, false).await;
+    let follower = SubscriptionSupervisor::new(
+        home.clone(),
+        factory(Default::default()),
+        "numeric-factory-restart",
+    )
+    .with_poll_wait_ms(200);
+    follower.reconcile().await;
+    wait_converged(&home, addr).await;
+    let before = follower::bookmark(&home).await;
+
+    drop(admin);
+    child::kill(&mut leader).await;
+    let mut leader = child::spawn_leader(&leader_dir, addr).await;
+    let admin = child::connect_admin(&leader).await;
+    wire::put(&admin, wire::TABLES[0], "k2", 3).await;
+    follower::wait_until(
+        "rows written after the restart",
+        Duration::from_secs(60),
+        &home,
+        addr,
+        || {
+            let home = home.clone();
+            async move { follower::bookmark(&home).await > before }
+        },
+    )
+    .await;
+
+    follower.stop_all().await;
+    drop(admin);
+    child::kill(&mut leader).await;
+}
+
+/// A configured pin is compared before the password is proven: a login that
+/// would fail anyway still reports the key, and a second configured key works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn numeric_factory_checks_the_pin_before_the_login() {
+    let root = tempfile::tempdir().unwrap();
+    let port_lease = child::free_addr();
+    let addr = port_lease.addr;
+    let mut leader = child::spawn_leader(&root.path().join("leader"), addr).await;
+    let admin = child::connect_admin(&leader).await;
+    wire::setup_leader(&admin).await;
+    let right = admin.server_pub_key_pin();
+    let mut wrong = right;
+    wrong[0] ^= 1;
+    let upstream = format!("tcp://{addr}");
+    let pins = |keys: &[[u8; 32]]| -> shamir_server::config::UpstreamPins {
+        let keys: Vec<String> = keys
+            .iter()
+            .map(|key| format!("\"{}\"", hex::encode(key)))
+            .collect();
+        serde_json::from_str(&format!("{{\"{addr}\":[{}]}}", keys.join(","))).unwrap()
+    };
+
+    let impostor = build_prod_factory(
+        Some(child::REPLICATOR.to_string()),
+        Some(ReplicatorPassword::from("not the password".to_string())),
+        "localhost".to_string(),
+        pins(&[wrong]),
+    )
+    .expect("replicator credentials resolve");
+    let outcome = impostor(&subscription(&upstream)).hello("pin-check").await;
+    assert!(
+        matches!(outcome, Err(ReplError::UpstreamKeyMismatch { .. })),
+        "{outcome:?}"
+    );
+
+    let rotating = factory(pins(&[wrong, right]))(&subscription(&upstream));
+    let reply = source_hello_with_retry(rotating.as_ref(), "pin-rotation").await;
+    assert!(matches!(reply, ReplResponse::Hello { .. }), "{reply:?}");
+
+    drop(admin);
+    child::kill(&mut leader).await;
+}

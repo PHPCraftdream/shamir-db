@@ -314,6 +314,7 @@ impl SubscriptionSupervisor {
         // not say that every wrapper task has ended: the other wrappers drop
         // their database handles when their tasks end.
         let torn_down = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
         // Last exit tears down the shared lease.
         lease_guard.defuse();
 
@@ -358,6 +359,7 @@ impl SubscriptionSupervisor {
             let done = Arc::clone(&done_flag);
             let lease_for_exit = Arc::clone(&lease);
             let live = Arc::clone(&live_targets);
+            let failed_exit = Arc::clone(&failed);
             let torn_down_exit = Arc::clone(&torn_down);
             #[cfg(test)]
             let teardown_count = Arc::clone(&self.teardown_count);
@@ -455,6 +457,7 @@ impl SubscriptionSupervisor {
                     }
                     (true, None) | (false, _) => Ok(None),
                 };
+                let ended_in_error = matches!(loop_result, Some(Err(_)));
                 if let Some(loop_result) = loop_result {
                     match loop_result {
                         Ok(()) => {}
@@ -735,6 +738,10 @@ impl SubscriptionSupervisor {
                                 &local, &sub_name, &e, generation, &tok_exit,
                             )
                             .await;
+                            terminal::note_stopped_target(
+                                &local, &sub_name, &target, &e, generation,
+                            )
+                            .await;
                             warn!(subscription = %sub_name, error = %e, "follower loop terminated");
                         }
                     }
@@ -749,6 +756,9 @@ impl SubscriptionSupervisor {
                         gate.entered.notify_one();
                         gate.release.notified().await;
                     }
+                }
+                if ended_in_error {
+                    failed_exit.store(true, Ordering::Release);
                 }
                 done.store(true, Ordering::Release);
                 if live.fetch_sub(1, Ordering::AcqRel) == 1 {
@@ -794,6 +804,7 @@ impl SubscriptionSupervisor {
             cancel,
             joins,
             dones,
+            failed,
             torn_down,
             lease,
             profile: sub.profile.clone(),

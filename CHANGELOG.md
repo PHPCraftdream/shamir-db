@@ -16,6 +16,25 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A follower survives what is not its end
+- Fixed: a `default`, `auto_now`, `auto_now_add`, `foreign_key`, `scalar` or
+  `transform` rule on the leader made every Hello and Pull fail and stopped the
+  followers. Such rules are now part of the live schema digest; only a seed
+  export refuses them. The digest of other schemas is unchanged. A seeded
+  follower whose leader gained such a rule stops with `seed_wrong_schema`.
+- Fixed: one repository the leader cannot describe no longer fails the Hello of
+  the others.
+- Fixed: an error reply to a Hello, or a Hello without the repository, marked
+  the subscription `resync_required`; it is now retried.
+- Fixed: a follower never reconnected after losing its connection to the leader.
+- Fixed: one of several targets of a subscription could stop unnoticed; the
+  status names it and the subscription is started again.
+- Fixed: a healthy idle follower could report a stall.
+- Fixed: a rejected replicated event was reported with the version of the first
+  event of its batch. The events before the rejected one are now applied.
+- Fixed: a configured (or learned) upstream pin is checked before the password
+  is proven.
+
 ### A reactive delivery reads its event again
 - Fixed (regression of the numeric field ids): the batch or call of a
   subscription could no longer read the event that caused it; `$event.*` was

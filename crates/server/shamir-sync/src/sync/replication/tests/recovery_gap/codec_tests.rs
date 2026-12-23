@@ -25,7 +25,7 @@ fn creds() -> ReplicatorCreds {
 #[test]
 fn factory_dial_options_preserve_auth_pin_and_deadline_settings() {
     let source = LazyWireSource::new(format!("tcp://{ADDR}"), creds());
-    let opts = LazyWireSource::dial_options(&source.creds, ADDR);
+    let opts = LazyWireSource::dial_options(&source.creds, ADDR, None);
     assert_eq!(opts.addr, ADDR);
     assert_eq!(opts.server_name, "localhost");
     assert_eq!(opts.username, "replicator");
@@ -34,6 +34,13 @@ fn factory_dial_options_preserve_auth_pin_and_deadline_settings() {
     assert_eq!(opts.connect_timeout, Some(Duration::from_secs(10)));
     assert_eq!(opts.handshake_timeout, None);
     assert_eq!(opts.request_timeout, Some(Duration::from_secs(35)));
+}
+
+#[test]
+fn factory_dial_options_pin_a_known_key() {
+    let opts = LazyWireSource::dial_options(&creds(), ADDR, Some([7; 32]));
+    assert_eq!(opts.trusted_pin, Some([7; 32]));
+    assert!(!opts.accept_new_host);
 }
 
 #[test]

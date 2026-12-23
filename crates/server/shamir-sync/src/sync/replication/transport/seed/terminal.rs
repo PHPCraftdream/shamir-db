@@ -3,6 +3,9 @@ use std::time::Duration;
 
 use shamir_collections::TMap;
 use shamir_db::engine::db_instance::logical_export::MaintenanceGate;
+use shamir_db::engine::repo::RepoInstance;
+use shamir_db::engine::tx::apply_replicated::apply_replicated_batch;
+use shamir_db::engine::tx::{ApplyOutcome, ApplyPolicy, ReplicatedEvent};
 use shamir_db::query::admin::ReplStream;
 use shamir_db::query::read::{QueryResult, ReadQuery};
 use shamir_db::repl_binding::SubscriptionBinding;
@@ -74,6 +77,73 @@ pub(crate) async fn mark_gate_wait(loops: tokio_util::sync::CancellationToken) {
 pub(crate) fn mark_gate_complete() {
     if let Some(gate) = MARK_GATE.lock().expect("mark gate mutex poisoned").take() {
         gate.completed.notify_one();
+    }
+}
+
+/// Round 12 F1: a stall/clear DECISION recorded while the apply-gate READ
+/// guard is held. Persistence (which takes the replication control lock
+/// inside `set_subscription_status_message`) happens only after the guard
+/// is dropped — see the loop's post-`drop(_apply_guard)` block.
+pub(crate) enum PendingStall {
+    /// Bookmark advanced: overwrite a reported stall with a progress note.
+    Clear(u64),
+    /// Another swallowed failure: report a stall at the current streak.
+    Note(String),
+}
+
+/// Applies a pulled batch and names the leader version of its outcome. A
+/// rejected batch is replayed event by event to find the rejected one; the
+/// events before it are applied, as those before a replaced table are.
+pub(crate) async fn apply_batch(
+    repo: &RepoInstance,
+    events: &[ReplicatedEvent],
+    bookmark: u64,
+    policy: ApplyPolicy,
+) -> (
+    u64,
+    Result<ApplyOutcome, shamir_db::storage::error::DbError>,
+) {
+    let first = events.first().map_or(0, |event| event.event.commit_version);
+    let whole = apply_replicated_batch(repo.core(), events, bookmark, policy).await;
+    if events.len() < 2 || !matches!(whole, Ok(ApplyOutcome::Rejected { .. })) {
+        return (first, whole);
+    }
+    for event in events {
+        let one = std::slice::from_ref(event);
+        let one = apply_replicated_batch(repo.core(), one, bookmark, policy).await;
+        if !matches!(
+            one,
+            Ok(ApplyOutcome::Applied { .. } | ApplyOutcome::Skipped)
+        ) {
+            return (event.event.commit_version, one);
+        }
+    }
+    (first, whole)
+}
+
+/// Says in the subscription's status that one target's loop ended on an error
+/// that marks nothing: the row stays active and the target is started again.
+pub(crate) async fn note_stopped_target(
+    home: &ShamirDb,
+    name: &str,
+    target: &str,
+    error: &ReplError,
+    generation: u64,
+) {
+    if matches!(
+        error,
+        ReplError::Seed(_)
+            | ReplError::IdentityMismatch { .. }
+            | ReplError::UpstreamKeyMismatch { .. }
+    ) {
+        return;
+    }
+    let message = format!("follower of {target} stopped: {error}; it is started again");
+    if let Err(mark_error) = home
+        .set_subscription_status_message(name, &message, generation)
+        .await
+    {
+        warn!(subscription = %name, error = %mark_error, "failed to report a stopped target");
     }
 }
 

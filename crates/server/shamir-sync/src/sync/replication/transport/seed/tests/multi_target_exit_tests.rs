@@ -777,3 +777,83 @@ async fn begin_stop_does_not_wait_for_a_silent_upstream() {
         assert!(!sup.is_running("sub_a"));
     }
 }
+
+/// `app/other` answers its first pull with a regressed epoch: its loop ends on
+/// an error that marks nothing, `app/main` runs on.
+struct OtherFailsOnce {
+    inner: InProcessReplSource,
+    failed: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ReplSource for OtherFailsOnce {
+    async fn hello(&self, node_id: &str) -> Result<ReplResponse, ReplError> {
+        self.inner.hello(node_id).await
+    }
+
+    async fn pull(
+        &self,
+        db: &str,
+        repo: &str,
+        from_version: u64,
+        limit: u32,
+        wait_ms: Option<u32>,
+    ) -> Result<ReplResponse, ReplError> {
+        if repo == "other" && self.failed.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(ReplError::StaleLeaderEpoch {
+                observed: 0,
+                max_seen: 1,
+            });
+        }
+        self.inner
+            .pull(db, repo, from_version, limit, wait_ms)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn one_stopped_target_is_started_again() {
+    let leader = build_db().await;
+    write_rows(&leader, 0, 3).await;
+    write_other_rows(&leader, 0, 2).await;
+    let follower = build_db().await;
+    create_two_target_subscription(&follower).await;
+    let failed = Arc::new(AtomicUsize::new(0));
+    let factory: ReplSourceFactory = {
+        let (leader, failed) = (leader.clone(), Arc::clone(&failed));
+        Arc::new(move |_sub: &Subscription| {
+            Arc::new(OtherFailsOnce {
+                inner: InProcessReplSource::new((*leader).clone()),
+                failed: Arc::clone(&failed),
+            }) as Arc<dyn ReplSource>
+        })
+    };
+    let sup =
+        SubscriptionSupervisor::new(follower.clone(), factory, "follower-1").with_poll_wait_ms(50);
+    let other = follower
+        .get_db("app")
+        .and_then(|db| db.get_repo("other"))
+        .expect("follower repo");
+    let mut applied = 0;
+    // Each pass is one reconcile tick of the server.
+    for _ in 0..500 {
+        sup.reconcile().await;
+        applied = other.replication_bookmark().await.expect("bookmark");
+        if applied > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(applied > 0, "app/other was never started again");
+    let row = sup
+        .read_subscription_row("sub_a")
+        .await
+        .expect("catalogue read")
+        .expect("row");
+    let status = row.get("status_message").and_then(|v| v.as_str());
+    assert!(
+        status.is_some_and(|text| text.contains("app/other stopped")),
+        "{status:?}"
+    );
+    sup.stop_all().await;
+}

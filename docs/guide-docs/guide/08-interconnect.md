@@ -307,10 +307,21 @@ and applies changes through
 VR-style epoch fencing protects against events from a stale leader, but
 **`ReplMode::ReadOnly` is not enforced: followers accept local writes**.
 
+* **Failures and reconnects.** The follower stops only on a proven
+  difference (leader lineage or history epoch, seed schema digest, regressed
+  leader epoch, listing without identity, leader key). A Hello that fails, is
+  answered with an error or does not list the repository is retried with
+  back-off and shown in `status_message`. A lost connection is replaced by a
+  new session, which checks the pin and says Hello before it pulls. When one
+  target of a subscription ends on an error, `status_message` names it and the
+  supervisor starts the subscription again. A pull that finds the follower
+  caught up resets its count of failures. A rejected event is reported by its
+  own leader version, and the events before it are applied.
 * **Upstream identity pinning.** `[replication].upstream_pins` maps normalized
   upstream addresses (`tcp://`, `tls://` and bare `host:port` share a key) to
   lists of 64-hex SHA256 hashes of the leader Ed25519 public key. Configured
-  pins are the only durable, verified enrollment. Without a configured pin,
+  pins are the only durable, verified enrollment, and a known key is checked
+  before the password is proven. Without a configured pin,
   the first successful connection in each process is trusted (TOFU), logged
   at `warn` with a ready-to-paste enrollment line, then enforced for the rest
   of that process. Learned pins are not persisted and are re-learned after

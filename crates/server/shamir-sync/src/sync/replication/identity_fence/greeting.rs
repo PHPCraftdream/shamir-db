@@ -1,12 +1,29 @@
-//! One follower loop's Hello: the identity fence and the table listing. The
-//! loop asks again until a Hello has been accepted.
+//! One follower loop's Hello: the identity fence and the table listing.
+//!
+//! Only a proven difference (identity, history epoch, seed schema, a regressed
+//! leader epoch, a listing without identity) ends the loop. Every other failure
+//! is asked again:
+//!
+//! | Hello outcome                    | class                             |
+//! |----------------------------------|-----------------------------------|
+//! | `ReplError::Transport`           | retried                           |
+//! | error reply, any fault code      | retried; no pull before a Hello   |
+//! | reply that omits the repository  | retried; no pull before a Hello   |
+//! | error reply with an older epoch  | terminal (`StaleLeaderEpoch`)     |
+//!
+//! The codes a leader sends are `AccessDenied` (the `replicator` capability is
+//! not granted), `Internal`, `Validation` and `UnsupportedOperation` (the
+//! follower speaks a newer protocol than the leader); any of them can end
+//! without this follower being reseeded.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use shamir_db::engine::repo::SeedReceipt;
 use shamir_db::storage::types::Store;
 use shamir_db::ShamirDb;
 use shamir_query_types::wire::repl::ReplResponse;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
@@ -16,6 +33,9 @@ use super::trusted_tables::TrustedTables;
 use crate::replication::error::ReplError;
 use crate::replication::source;
 use crate::replication::source::{leader_epoch_of, ReplSource};
+
+const RETRY_BASE: Duration = Duration::from_millis(200);
+const RETRY_CAP: Duration = Duration::from_secs(30);
 
 pub(crate) struct Greeting<'a> {
     pub(crate) db: &'a ShamirDb,
@@ -29,20 +49,48 @@ pub(crate) struct Greeting<'a> {
     pub(crate) identity_fence: bool,
     /// A Hello has been accepted.
     pub(crate) accepted: bool,
+    /// Nothing is pulled until a Hello is accepted.
+    pub(crate) required: bool,
+    /// [`ReplSource::sessions_lost`] when the last Hello was sent.
+    pub(crate) session: u64,
+    /// Hellos failed since the last accepted one, and why the last one did.
+    pub(crate) failures: usize,
+    pub(crate) failure: String,
+    /// The status has been told about the failing Hello.
+    pub(crate) reported: bool,
+    /// Earliest next Hello while pulls go on without one.
+    pub(crate) retry_at: Option<Instant>,
     /// The accepted Hello's listing, until it is recorded.
     pub(crate) followed: Option<FollowedTables>,
     pub(crate) trust: TrustedTables,
 }
 
 impl Greeting<'_> {
+    /// A lost session needs a new Hello before the next pull.
+    pub(crate) fn observe_session(&mut self) {
+        if self.source.sessions_lost() != self.session {
+            self.accepted = false;
+            self.required = true;
+        }
+    }
+
+    /// Whether a Hello is to be sent now. An optional one waits out its
+    /// back-off and for a pull to show that the upstream answers.
+    pub(crate) fn due(&self, upstream_answers: bool) -> bool {
+        !self.accepted
+            && (self.required
+                || (upstream_answers && self.retry_at.is_none_or(|at| Instant::now() >= at)))
+    }
+
     /// Sends one Hello and takes what it says into `max_seen_epoch` and this
-    /// greeting. A transport failure leaves `accepted` false; a fencing refusal
+    /// greeting. A passing failure leaves `accepted` false; a proven difference
     /// is returned and ends the loop.
     pub(crate) async fn ask(
         &mut self,
         max_seen_epoch: &mut u64,
         cancel: &CancellationToken,
     ) -> Result<(), ReplError> {
+        self.session = self.source.sessions_lost();
         // Cancellation-aware: a stop must not wait for a slow or silent upstream
         // (the production request timeout is 35 s).
         let reply = tokio::select! {
@@ -58,27 +106,71 @@ impl Greeting<'_> {
             | Err(e @ ReplError::UpstreamKeyMismatch { .. })
             | Err(e @ ReplError::IdentityMismatch { .. }) => return Err(e),
             Err(e) => {
-                warn!(
-                    node_id = %self.node_id,
-                    error = %e,
-                    "follower_loop: hello failed; will ask again"
-                );
+                self.failed(e.to_string());
                 return Ok(());
             }
         };
-        self.fence(&reply).await?;
         let epoch = leader_epoch_of(&reply);
-        if epoch < *max_seen_epoch {
-            return Err(ReplError::StaleLeaderEpoch {
-                observed: epoch,
-                max_seen: *max_seen_epoch,
-            });
+        if let Some(refusal) = self.refusal(&reply) {
+            Self::check_epoch(epoch, *max_seen_epoch)?;
+            self.required = true;
+            self.failed(refusal);
+            return Ok(());
         }
+        self.fence(&reply).await?;
+        Self::check_epoch(epoch, *max_seen_epoch)?;
         *max_seen_epoch = epoch;
         self.accepted = true;
+        self.required = false;
+        self.failures = 0;
+        self.retry_at = None;
         self.followed = FollowedTables::from_hello(&reply, self.db_name, self.repo_name);
         self.trust.listed(self.followed.as_ref());
         Ok(())
+    }
+
+    fn check_epoch(observed: u64, max_seen: u64) -> Result<(), ReplError> {
+        if observed < max_seen {
+            return Err(ReplError::StaleLeaderEpoch { observed, max_seen });
+        }
+        Ok(())
+    }
+
+    /// Why this reply says nothing about the repository's identity.
+    fn refusal(&self, reply: &ReplResponse) -> Option<String> {
+        match reply {
+            ReplResponse::Error { fault_code, .. } => {
+                Some(format!("hello: leader fault code {fault_code:?}"))
+            }
+            ReplResponse::Hello { repos, .. } => ((self.identity_fence || self.receipt.is_some())
+                && !repos
+                    .iter()
+                    .any(|r| r.db == self.db_name && r.repo == self.repo_name))
+            .then(|| {
+                format!(
+                    "hello: the leader does not list {}/{} (not created, not readable by the \
+                     replicator account, or withheld)",
+                    self.db_name, self.repo_name
+                )
+            }),
+            ReplResponse::Pull { .. } => Some("hello: the leader sent a Pull reply".to_owned()),
+        }
+    }
+
+    /// The first retry is immediate, later ones back off.
+    fn failed(&mut self, failure: String) {
+        warn!(
+            node_id = %self.node_id,
+            error = %failure,
+            "follower_loop: hello failed; will ask again"
+        );
+        self.failures += 1;
+        let doublings = u32::try_from(self.failures.saturating_sub(2)).unwrap_or(u32::MAX);
+        self.retry_at = (self.failures > 1).then(|| {
+            let delay = RETRY_BASE.saturating_mul(2u32.saturating_pow(doublings.min(16)));
+            Instant::now() + delay.min(RETRY_CAP)
+        });
+        self.failure = failure;
     }
 
     /// S5c-X PR7: universal identity fence — verify the recorded
