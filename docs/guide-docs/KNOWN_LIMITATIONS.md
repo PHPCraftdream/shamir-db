@@ -47,7 +47,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   delay every higher acknowledgement in the same repository; the five-second
   warning and 50 ms recheck are not give-up timeouts. Sources:
   `crates/engine/shamir-engine/src/tx/commit.rs:587-604`,
-  `crates/storage/shamir-tx/src/repo_tx_gate.rs:1049-1116`,
+  `crates/storage/shamir-tx/src/gate/repo_tx_gate.rs:1049-1116`,
   `crates/storage/shamir-tx/src/mvcc_store/mod.rs:788-790,865-866,995-996`.
 - **Post-WAL projection failures wait for online orphan replay.** Failed
   visibility projections leave the version unsettled and wake the drainer;
@@ -57,18 +57,18 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `Deferred` (`materialized: false`), but the non-transactional acknowledgement
   helper only logs and returns normally without establishing visibility. Neither
   is permission to blindly retry committed writes. Sources:
-  `crates/engine/shamir-engine/src/tx/materialize.rs:255-273`,
+  `crates/engine/shamir-engine-tx/src/commit/pipeline/phase/materialize.rs:255-273`,
   `crates/engine/shamir-engine/src/tx/drainer.rs:1190-1211`,
   `crates/engine/shamir-engine/src/tx/commit.rs:597-603,619-629`,
-  `crates/storage/shamir-tx/src/repo_tx_gate.rs:1110-1116`.
+  `crates/storage/shamir-tx/src/gate/repo_tx_gate.rs:1110-1116`.
 - **`AsOf(v)` can wait indefinitely for an allocated, unsettled version.**
   Callers must cancel the read if they need a bounded wait; cancellation does
   not settle a version or substitute Latest. An unallocated future version is
   rejected (`as_of_future_version`); a pending position requiring reopen yields
   `as_of_reopen_required`. Positions already at/below W do not wait. Sources:
-  `crates/engine/shamir-engine/src/table/read_temporal.rs:85-101`,
-  `crates/storage/shamir-tx/src/repo_tx_gate.rs:1055-1107`,
-  `crates/storage/shamir-storage/src/error.rs:117-118`.
+  `crates/engine/shamir-engine-table/src/read/planning/read_temporal.rs:85-101`,
+  `crates/storage/shamir-tx/src/gate/repo_tx_gate.rs:1055-1107`,
+  `crates/storage/shamir-storage/src/core/error.rs:117-118`.
 - **Snapshot/Serializable table reads trade shortcuts for correctness.**
   Latest-state counter, secondary-index, MIN/MAX and sorted-order shortcuts
   are bypassed inside these transactions: reads scan the pinned MVCC snapshot
@@ -77,26 +77,26 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   reads retain their applicable shortcuts. This describes ordinary latest-mode
   table reads, not explicit temporal reads or EXPLAIN. Sources:
   `crates/engine/shamir-engine/src/table/read_exec.rs:341-365`,
-  `crates/engine/shamir-engine/src/table/table_manager_streaming.rs:375-401,651-735`.
+  `crates/engine/shamir-engine-table/src/table_manager/accessors/table_manager_streaming.rs:375-401,651-735`.
 - **Snapshot/Serializable vector similarity trades ANN for exact ranking.**
   Bare vector similarity and a single vector conjunct with residual predicates
   rank over the pinned snapshot plus staged overlay, not the latest ANN graph:
   O(N*d) distance work plus sorting. `_id` ordering and keyset pagination also
   use the snapshot-aware scan. Sources:
-  `crates/engine/shamir-engine/src/table/filtered_vector.rs:101-121`,
+  `crates/engine/shamir-engine-table/src/read/vector/filtered_vector.rs:101-121`,
   `crates/engine/shamir-engine/src/table/read_exec.rs:344-379,1965-2012,947-967,1021-1025,1053-1074`,
-  `crates/engine/shamir-engine/src/table/table_manager_streaming.rs:357-402`.
+  `crates/engine/shamir-engine-table/src/table_manager/accessors/table_manager_streaming.rs:357-402`.
 - **Index-only transactions are outside the writer-drain protocol.** Commit
   enters table drain guards by iterating `tx.write_set.keys()`, not
   `index_write_set`; an index-only transaction therefore does not participate
   in that drain/fence mechanism. Do not generalize data-writer drain guarantees
-  to index-only commits (`crates/engine/shamir-engine/src/tx/pre_commit.rs:504-527`).
+  to index-only commits (`crates/engine/shamir-engine-tx/src/preparation/pre_commit:504-527`).
 - **Execution time budgets are cooperative, not preemptive.** A stalled
   operation is not interrupted at its deadline. Checks stop subsequent dispatch
   and run before a transactional batch's commit decision; once commit starts it
   is not cancelled by the execution timeout
-  (`crates/engine/shamir-engine/src/query/batch/exec_scope.rs:151-161`,
-  `crates/engine/shamir-engine/src/query/batch/batch_execute.rs:806-819`). Runtime work
+  (`crates/engine/shamir-engine/src/query/batch/exec/exec_scope.rs:151-161`,
+  `crates/engine/shamir-engine/src/query/batch/exec/batch_execute:806-819`). Runtime work
   is enforced across nested/dynamic dispatch, but counts aliases, not rows or
   instructions (`exec_scope.rs:85-115`, `batch_execute.rs:560,687`).
 - **Runtime materialization byte enforcement is ON by default in the server**
@@ -107,56 +107,56 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   request/server-clamped `max_result_size`. Cursor pages have a separate
   serialized cap. Intermediates and nested/ForEach containers consume one root
   budget, with no give-back when results are dropped
-  (`crates/server/shamir-server/src/db_handler/config.rs`,
-  `crates/query/shamir-query-types/src/batch/exec_policy.rs`,
-  `crates/engine/shamir-engine/src/query/batch/result_size.rs:12-18,143-145`).
+  (`crates/server/shamir-server/src/engine/db_handler/config.rs`,
+  `crates/query/shamir-query-types/src/ops/batch/plan/exec_policy.rs`,
+  `crates/engine/shamir-engine/src/query/batch/runner/result_size.rs:12-18,143-145`).
 - **A post-execution `result_too_large` is not proof of rollback.** Encoded
   response enforcement runs after execution and subscription activation, so
   rejection can follow a committed write and omit its transaction metadata.
   Reconcile the outcome; do not blindly retry. Serialized cursor pages instead
   use `cursor_page_too_large`, not `result_too_large`. Sources:
-  `crates/server/shamir-server/src/db_handler/handler.rs:595-605,631-642,747`,
-  `crates/server/shamir-server/src/db_handler/cursor_handlers.rs:315-322`.
+  `crates/server/shamir-server/src/engine/db_handler/handler:595-605,631-642,747`,
+  `crates/server/shamir-server/src/engine/db_handler/cursor_handlers:315-322`.
 - **Nested string_agg inherits the root accumulator cap.** A smaller nested
   batch `max_result_size` does not lower this cap. Each group's accumulator is
   capped separately (root result-size cap, at most 100 MiB); separator is capped
   at 1024 bytes. Accumulator overflow is a query error with a
   `result_too_large: ResultBytes …` diagnostic, **not** `LimitExceeded`, so it
   does not invoke the TxExecute budget-error handle-removal rule
-  (`crates/engine/shamir-engine/src/query/batch/query_runner.rs:1193-1196`,
-  `crates/engine/shamir-engine/src/query/read/aggregate.rs:936-1008`,
-  `crates/server/shamir-server/src/db_handler/tx_handlers.rs:211-218`).
+  (`crates/engine/shamir-engine/src/query/batch/runner/query_runner:1193-1196`,
+  `crates/engine/shamir-engine-query/src/query/read/aggregation:936-1008`,
+  `crates/server/shamir-server/src/engine/db_handler/repo_admin/tx_handlers.rs:211-218`).
 - **Explicit NULL aggregate input is distinct from absent input on the wire.**
   For both aggregate variants, present JSON null / MessagePack nil becomes
   `Some(FilterValue::Null)` and is evaluated as a per-row literal NULL;
   absence retains the legacy `field`/All source. Literal-NULL SUM returns NULL,
   without changing the legacy field-input SUM identity. Sources:
-  `crates/query/shamir-query-types/src/read/select.rs:8-16,76-85,109-118`,
-  `crates/engine/shamir-engine/src/query/read/aggregate.rs:1382-1408,1414-1424`.
+  `crates/query/shamir-query-types/src/read/core/select.rs:8-16,76-85,109-118`,
+  `crates/engine/shamir-engine-query/src/query/read/aggregation:1382-1408,1414-1424`.
 
 - **One repository per transaction.** A transactional batch (or an
   interactive/open transaction) whose queries span more than one repo is
   rejected with `BatchError::CrossRepoNotSupported`. See the guard in
-  `crates/engine/shamir-engine/src/query/batch/batch_execute.rs:126-132`
+  `crates/engine/shamir-engine/src/query/batch/exec/batch_execute:126-132`
   (one-shot transactional batches) and the mirrored guard in
-  `crates/engine/shamir-engine/src/query/batch/interactive_tx.rs:80-87`
+  `crates/engine/shamir-engine/src/query/batch/exec/interactive_tx.rs:80-87`
   (interactive/open transactions).
 - **No savepoints / nested transactions.** A transactional sub-batch (a
   `Batch` op with `transactional: true`) nested inside an already-open
   transaction is rejected (`nested_tx_not_supported`). See
-  `crates/engine/shamir-engine/src/query/batch/query_runner.rs:330-341`.
+  `crates/engine/shamir-engine/src/query/batch/runner/query_runner:330-341`.
 - **A WASM `Call` inside an open transaction is rejected.** A `Call`
   operation delegates to the `FunctionInvoker` with autocommit semantics —
   its writes would commit independently of the enclosing transaction,
   silently breaking atomicity. This is rejected explicitly
   (`call_in_tx_not_supported`) rather than allowed to run. See
-  `crates/engine/shamir-engine/src/query/batch/query_runner.rs:709-736`
+  `crates/engine/shamir-engine/src/query/batch/runner/query_runner:709-736`
   (guard at lines 720-727).
 - **Transactional DDL is not supported.** Admin operations (create
   table/index, schema changes, etc.) are always delegated to the
   `AdminExecutor` outside of any `TxContext` — they never run inside an
   open transaction's commit pipeline, transactional or not. See
-  `crates/engine/shamir-engine/src/query/batch/query_runner.rs:697-698`
+  `crates/engine/shamir-engine/src/query/batch/runner/query_runner:697-698`
   ("Admin ops — delegate to AdminExecutor (no tx)").
 - **Read-your-own-writes (RYOW), current behavior.** Streaming scans
   (`list_stream_tx`/`filter_stream_tx`) and the match-scans behind
@@ -165,21 +165,21 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   insert made earlier in the SAME transaction is visible mid-scan, a
   staged update yields the staged (new) bytes, and a staged delete is
   hidden even though the committed store still has the row. See the doc
-  comments in `crates/engine/shamir-engine/src/table/table_manager_streaming.rs:170-186`
-  and the merge algorithm in `crates/engine/shamir-engine/src/table/tx_scan_overlay.rs:1-29`.
+  comments in `crates/engine/shamir-engine-table/src/table_manager/accessors/table_manager_streaming.rs:170-186`
+  and the merge algorithm in `crates/engine/shamir-engine-table/src/support/test_seams/tx_scan_overlay.rs:1-29`.
   - **Residual limitation: no SSI predicate/range locking over streams.**
     A concurrent OTHER transaction's phantom insert into a range this
     transaction is scanning is NOT detected — full SSI predicate/range
     locking over a stream is a separate, harder problem and remains out
     of scope. See the "Streaming-scan SSI scope" doc comment at
-    `crates/engine/shamir-engine/src/table/table_manager_streaming.rs:163-168`.
+    `crates/engine/shamir-engine-table/src/table_manager/accessors/table_manager_streaming.rs:163-168`.
     (One specific instance of this general gap — a concurrent insert
     racing a reverse-FK RESTRICT/CASCADE/SET NULL/ON UPDATE check — is
     now closed for the implicit/autocommit path via targeted Serializable
     isolation + footprint widening; see the `foreign_key` bullet in §2
     "Schemas" below for the closure and its residual scope.)
   - **`AsOf`/`History` temporal reads do not get the transaction overlay.**
-    `read_as_of`/`read_history` in `crates/engine/shamir-engine/src/table/read_temporal.rs:45,209`
+    `read_as_of`/`read_history` in `crates/engine/shamir-engine-table/src/read/planning/read_temporal.rs:45,209`
     take no `TxContext` parameter at all — point-in-time historical views
     are exempt from RYOW by design (they answer "what did this look like
     at version/timestamp X", not "what does the current transaction see
@@ -205,18 +205,18 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   (`apply_defaults`/`apply_transforms`) only ever honors single-segment
   paths, so this DDL-time guard prevents a rule from being silently
   accepted and then silently ignored on every write. See
-  `crates/engine/shamir-db/src/shamir_db/execute/admin_schema.rs:164-199`.
+  `crates/engine/shamir-db/src/shamir_db/execute/admin_ddl/admin_schema.rs:164-199`.
 - **`unique` constraint: single field only.** `unique` is a per-field
   boolean rule (`Option<bool>`); there is no composite/multi-field unique
   constraint. See
-  `crates/query/shamir-query-types/src/admin/types/schema_ops.rs:108-112`.
+  `crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs:108-112`.
 - **`foreign_key`: single field, same-repo target only.** A foreign key
   references exactly one field in one parent table, and that parent table
   must live in the same repo — there is no cross-repo foreign key. See
   `ForeignKeyDto` in
-  `crates/query/shamir-query-types/src/admin/types/schema_ops.rs:143-151`
+  `crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs:143-151`
   ("The parent table name (flat, same repo)"), and the FK semi-join
-  primitive in `crates/engine/shamir-engine/src/validator/validator_db.rs:176-215`.
+  primitive in `crates/engine/shamir-engine-table/src/support/validator_bound/validator_db.rs:176-215`.
   No composite FK, no deferred constraints, and no self-referential
   cascade exist either.
   - **The reverse-FK check TOCTOU (RESTRICT/CASCADE/SET NULL/ON UPDATE
@@ -278,7 +278,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
       `on_update` specifically; `ReverseFkEntry` now tracks `on_delete` and
       `on_update` independently, and the isolation-upgrade hook is split
       per operation kind (see
-      `crates/engine/shamir-engine/src/repo/fk_reverse_cache.rs`). (2) F-36 (#844,
+      `crates/engine/shamir-engine/src/repo/instance/support/catalog/fk_reverse_cache.rs`). (2) F-36 (#844,
       commit `d3d06c82`) — `get_or_build_by_parent` unconditionally
       published a scan's result even if a concurrent `invalidate` (from
       FK-schema DDL) raced it, so a scan started before a DDL could finish
@@ -296,7 +296,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
       `5679edfa`) the two hooks that gate it
       (`require_footprint_if_fk_child` /
       `implicit_tx_isolation_for_fk_parent` in
-      `crates/engine/shamir-engine/src/query/batch/query_runner.rs`) now fail
+      `crates/engine/shamir-engine/src/query/batch/runner/query_runner`) now fail
       CLOSED on a discovery error — a `resolve_repo` or cache-build
       failure widens the footprint / upgrades to Serializable instead of
       silently falling back to the permissive behavior the pre-F-40 code
@@ -343,7 +343,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
       lifecycle); the wire code is already the standard `"tx_conflict"`
       every SSI-class conflict uses.
     - See the "TOCTOU caveat" / "Cross-transaction race — CLOSED" doc
-      comments in `crates/engine/shamir-engine/src/query/batch/fk_restrict.rs`
+      comments in `crates/engine/shamir-engine/src/query/batch/fk/fk_restrict.rs`
       for the full mechanism writeup this summary is drawn from.
 - **Renaming a table with a bound declarative schema is rejected.** The
   auto-bound schema validator is registered under a name that embeds the
@@ -351,7 +351,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `crates/engine/shamir-db/tests/rename_migration/renames/rename_table_e2e.rs:139-144`.
 - **A failed schema activation no longer leaks an in-memory validator —
   CLOSED (F-24, #817).** `ShamirDb::compile_table_schema`
-  (`crates/engine/shamir-db/src/shamir_db/shamir_db/schema_management.rs`)
+  (`crates/engine/shamir-db/src/shamir_db/shamir_db/db/schema_management`)
   registers the schema validator as its FIRST side effect, then resolves the
   table and binds the validator. Before F-24, a failure in a LATER step
   (`get_table` / `add_validator_binding`) returned `Err` while leaving the
@@ -367,7 +367,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `ValidatorRegistry::by_id`. **Investigated + corrected severity:** this is
   NOT the "silent schema-validation bypass" a first read suggests — the write
   path's main validator gate (`run_validators_loop` in
-  `crates/engine/shamir-engine/src/table/table_manager_validators.rs`) is
+  `crates/engine/shamir-engine-table/src/table_manager/accessors/table_manager_validators.rs`) is
   FAIL-CLOSED on a `get_by_id` miss, surfacing as
   `DbError::ValidatorInvalid("validator <id> not found in registry
   (fail-closed)")` and rejecting the write; so the practical impact was an
@@ -400,7 +400,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `dst_engine`/`dst_repo` — this is storage-engine migration (e.g. moving
   a table to a different backend), not schema evolution (there is no
   column add/rename/drop-with-data-transform facility here). See
-  `crates/engine/shamir-db/src/shamir_db/execute/admin_migration.rs:19` (entry
+  `crates/engine/shamir-db/src/shamir_db/execute/admin_db/admin_migration.rs:19` (entry
   point) and the `dst_engine` resolution at lines 90-98.
 - **The migration API is experimental, opt-in only, and DISABLED BY
   DEFAULT.** `StartMigration` is rejected with a structured
@@ -442,17 +442,17 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     a migration-history listing.
   See `crates/engine/shamir-db/src/shamir_db/shamir_db/core.rs`
   (`enable_experimental_migration_api` / `experimental_migration_enabled`)
-  for the gate and `crates/engine/shamir-db/src/shamir_db/execute/admin_migration.rs`
+  for the gate and `crates/engine/shamir-db/src/shamir_db/execute/admin_db/admin_migration.rs`
   for the entry-point check. The live-server opt-in added by F-15 (#808)
-  lives in `crates/server/shamir-server/src/config.rs`'s
+  lives in `crates/server/shamir-server/src/boot/config.rs`'s
   `SecurityConfig::enable_experimental_migration_api` (default `false`)
   and is wired at boot in
-  `crates/server/shamir-server/src/server/server_launcher.rs` (the
+  `crates/server/shamir-server/src/engine/server/server_launcher` (the
   `if config.security.enable_experimental_migration_api { ... }` block).
 
 ## 3. Indexes
 
-- Persisted vector descriptors support the in-process HNSW backend only. Legacy metadata using removed backend ordinal 1 fails decoding; the engine create path writes only `InProcessHnsw` (`crates/engine/shamir-engine/src/table/table_manager/admission/domain/index_admission/write_domain_index_admitted.rs`).
+- Persisted vector descriptors support the in-process HNSW backend only. Legacy metadata using removed backend ordinal 1 fails decoding; the engine create path writes only `InProcessHnsw` (`crates/engine/shamir-engine-table/src/table_manager/admission/domain/index_admission/write_domain_index_admitted.rs`).
 
 - **Index identity is canonical bytes (identity v2); older binaries cannot
   open FTS or functional indexes written by it.** Regular and unique
@@ -487,7 +487,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   Sources: `crates/index/shamir-index/src/base_index/infra/index_keys.rs`,
   `crates/index/shamir-index/src/fts/tokenizer.rs`,
   `crates/index/shamir-index/src/backends/functional_backend.rs`,
-  `crates/index/shamir-index/src/model/meta/persistence.rs`.
+  `crates/index/shamir-index-core/src/model/meta/persistence.rs`.
 
 - **Some sorted-index shortcuts run only where the index gives a scan's rows.**
   Rows without the field, and nulls, have no place in an index page. A `LIMIT`
@@ -512,7 +512,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 - **`unique` and `sorted` are mutually exclusive on the same index.**
   Creating an index with both `unique: true` and `sorted: true` is
   rejected. See
-  `crates/query/shamir-query-types/src/admin/types/index_ops.rs:12-21`.
+  `crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs:12-21`.
 - **One vector index per table.** DDL refuses to create a second vector
   index on a table that already has one, regardless of field or
   dimension — `staged_vectors` in `TxContext` keys by table token (not
@@ -569,7 +569,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   slower than 5k for 20× the rows — so the stall grows faster than linearly
   with table size; at 1M rows the extrapolation is hours.) See
   `create_unique_index_body`/`create_sorted_index_with_include`/
-  `create_index_v2` in `crates/engine/shamir-engine/src/table/table_manager_index_mgmt.rs`
+  `create_index_v2` in `crates/engine/shamir-engine-table/src/table_manager/operations/table_manager_index_mgmt.rs`
   for the still-current whole-barrier implementations, and the P1-4
   operational-decision brief in
   `docs/dev-artifacts/research/2026-08-03-new-wave-readonly-review.md` §P1-4
@@ -580,7 +580,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     materializes the whole table (`Vec`) before one `set_many` — duplicate
     detection needs global knowledge, and a sound bounded-memory rewrite is a
     separately-scoped task. See `create_unique_index_body`'s F-78 deferral
-    comment in `crates/engine/shamir-engine/src/table/table_manager_index_mgmt.rs`.
+    comment in `crates/engine/shamir-engine-table/src/table_manager/operations/table_manager_index_mgmt.rs`.
   - **Operational recommendation: run `CREATE INDEX` (unique/sorted/index2) on
     large tables during a maintenance window.** There is NO server-side per-DDL
     timeout, and every SDK and the shell wait for a request that carries an
@@ -626,7 +626,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   a crash at any point leaves the index safely `Building` (never falsely
   `Ready`) but does NOT resume — the same manual `TableManager::repair()`
   recovery as before. See `docs/dev-artifacts/research/2026-08-07-online-index-build-rfc.md`
-  for the full design and `crates/engine/shamir-engine/benches/f78_writer_latency.rs`
+  for the full design and `crates/engine/shamir-engine/benches/durability/f78_writer_latency.rs`
   for the bench and its complete measured numbers.
 
 - **`repair()` holds writes for its whole run.** While it runs, reads of a
@@ -679,8 +679,8 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   exhaustion the bridge attempts `slow_consumer`, then `closed` (both
   best-effort), and tears the subscription down; the client must reconcile
   out-of-band and re-subscribe. See
-  `crates/server/shamir-server/src/subscriptions/push.rs:76-117` (bounded retry)
-  and `crates/server/shamir-server/src/subscriptions/bridge.rs:588-600`
+  `crates/server/shamir-server/src/engine/subscriptions/flow/push.rs:76-117` (bounded retry)
+  and `crates/server/shamir-server/src/engine/subscriptions/core/bridge.rs:588-600`
   (best-effort terminal notification).
 
 ## 5. Replication
@@ -693,10 +693,10 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   Pull envelopes carry per-event id-to-name bindings; apply preflights referenced
   ids, persists follower-local bindings, and rewrites Put payloads before apply.
   Missing or conflicting bindings are rejected rather than decoded under wrong
-  names. Sources: `crates/engine/shamir-engine/src/tx/replicated_event.rs:7-12`,
+  names. Sources: `crates/engine/shamir-engine-tx/src/replication/replicated_event.rs:7-12`,
   `crates/engine/shamir-engine/src/tx/apply_replicated.rs:148-198,272-297`.
   Existing cross-interner/next-hop coverage:
-  `crates/engine/shamir-engine/src/tx/tests/replication_interner_tests.rs:97-148`
+  `crates/engine/shamir-engine-tx/src/tests/replication/interner_durability/replication_interner_tests.rs:97-148`
   (source inspected, not executed here).
 - **Creating, dropping and renaming tables is not replicated; a replaced source
   table stops the follower.** Each event names the incarnation of the table it
@@ -732,7 +732,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   not affected. A rule of that kind added after a seed changes the digest, and
   the seeded follower stops with `seed_wrong_schema` (state `resync_required`);
   it could not be served at all before. Unseeded followers do not compare it.
-- **Upstream identity pinning.** `[replication].upstream_pins` maps a normalized upstream address (so `tcp://`, `tls://` and bare `host:port` identify the same key) to a list of 64-hex SHA256 hashes of the leader Ed25519 public key. Configured pins are the only durable, verified enrollment, and are checked before the password is proven (so is a learned one on reconnect). Without one, the first successful connection in each process is trusted (TOFU), logged at `warn` with a ready-to-paste enrollment line, then enforced for the rest of that process; learned pins are not persisted and must be re-learned after every restart. The leader logs its own identity pin at `info` on boot for out-of-band comparison. A key that does not match never receives the password proof and does not end the subscription: it is retried with back-off and shown at once in `status_message` (`leader key mismatch: ...`, with the presented key). If the leader's key really changed, confirm the new one out of band, set it in `upstream_pins` and restart the follower. During leader-key rotation, add the new pin alongside the old one during the 7-day overlap. Sources: `crates/server/shamir-server/src/sync/replication/transport/prod_factory.rs` and `crates/server/shamir-server/src/sync/replication/transport/replication_config.rs`.
+- **Upstream identity pinning.** `[replication].upstream_pins` maps a normalized upstream address (so `tcp://`, `tls://` and bare `host:port` identify the same key) to a list of 64-hex SHA256 hashes of the leader Ed25519 public key. Configured pins are the only durable, verified enrollment, and are checked before the password is proven (so is a learned one on reconnect). Without one, the first successful connection in each process is trusted (TOFU), logged at `warn` with a ready-to-paste enrollment line, then enforced for the rest of that process; learned pins are not persisted and must be re-learned after every restart. The leader logs its own identity pin at `info` on boot for out-of-band comparison. A key that does not match never receives the password proof and does not end the subscription: it is retried with back-off and shown at once in `status_message` (`leader key mismatch: ...`, with the presented key). If the leader's key really changed, confirm the new one out of band, set it in `upstream_pins` and restart the follower. During leader-key rotation, add the new pin alongside the old one during the 7-day overlap. Sources: `crates/server/shamir-sync/src/sync/replication/transport/prod_factory.rs` and `crates/server/shamir-sync/src/sync/replication/transport/config/replication_config.rs`.
 - **Follower secondary indexes are unsupported and fail closed.** An event
   touching a table with any index (hash, unique, sorted, FTS, functional or
   vector) is rejected before any data or version is applied; the typed
@@ -744,20 +744,20 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   writes are.** Create the same databases, repos and tables on the follower
   first; **do not create secondary indexes there**. A missing follower repo
   causes backoff with `ReplError::UnknownFollowerRepo`
-  (`crates/server/shamir-server/src/replication/follower_loop.rs:198-210`). An
+  (`crates/server/shamir-sync/src/sync/replication/follower_loop:198-210`). An
   event touching a missing table is rejected with `UnknownTable` before version
   allocation; the follower loop stops with `ApplyRejected` without advancing
   the bookmark across that event. Sources:
   `crates/engine/shamir-engine/src/tx/apply_replicated.rs:138-146,209-213`,
-  `crates/server/shamir-server/src/replication/follower_loop.rs:389-393`.
+  `crates/server/shamir-sync/src/sync/replication/follower_loop:389-393`.
 - **Journal pulls preserve settled version order; cold recovery reconciles
   events from surviving WAL before serving.** Pulls capture the contiguous
   completion watermark W and confirm a writer barrier before returning
   ascending events `<= W`; a stalled writer can return an older safe prefix
-  (`crates/engine/shamir-engine/src/repo/repo_instance.rs:1587-1604`). The persisted
+  (`crates/engine/shamir-engine/src/repo/instance/repo_instance.rs:1587-1604`). The persisted
   clean horizon J is loaded from `__changelog__`; absent J is treated as zero,
   while read/decode errors fail the open
-  (`crates/engine/shamir-engine/src/repo/changelog_store.rs:26-37`). For each
+  (`crates/engine/shamir-engine-repo/src/journal/changelog_store.rs:26-37`). For each
   surviving v3 WAL entry above J, cold reconciliation inserts its derived
   event if absent; identical persisted bytes are idempotent, while differing
   bytes fail closed. A v3 entry with an event header that derives no event is
@@ -771,9 +771,9 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   Therefore an unclean stop alone does not certify `[J + 1, H]` or require a
   reseed. Successful clean shutdown quiesces commits, flushes data and records
   J only after W = H
-  (`crates/engine/shamir-engine/src/repo/repo_instance.rs:1852-1877`). GAP and J
+  (`crates/engine/shamir-engine/src/repo/instance/repo_instance.rs:1852-1877`). GAP and J
   writes cross an explicit flush boundary; recording J first flushes earlier
-  journal writes (`crates/engine/shamir-engine/src/repo/changelog_store.rs:64-85`).
+  journal writes (`crates/engine/shamir-engine-repo/src/journal/changelog_store.rs:64-85`).
   During runtime, before each local sealed-WAL truncation, the drainer samples
   settled W, reserves and flushes a recovery allocation floor at least J, then
   flushes events/gaps and advances J. A checkpoint error prevents unlink. The
@@ -810,7 +810,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   subscriptions deliver from this same journal
   (broadcast is only a wake-up hint); a certified gap terminates a subscription
   (see the live-ordering bullet in section 4 and
-  `crates/server/shamir-server/src/subscriptions/bridge.rs`).
+  `crates/server/shamir-server/src/engine/subscriptions/core/bridge.rs`).
 - **Follower applies are receipt-protected (PR6b-2c), with residual limits.**
   Retry convergence: an ordinary I/O failure pauses the batch (keeping its
   paused write reservation) and the NEXT PULL RESUMES THE SAME RECEIPT with the
@@ -848,9 +848,9 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   the loop stops before applying the response's events with
   `ReplError::JournalGap`; the supervisor marks the subscription
   `resync_required`, visible via `ReplicationStatus`/`ListSubscriptions`.
-  See `crates/server/shamir-server/src/replication/follower_loop.rs:311-325`,
-  `crates/server/shamir-server/src/replication/supervisor.rs:309-334` and
-  `crates/engine/shamir-db/src/shamir_db/execute/admin_replication.rs:413-467`.
+  See `crates/server/shamir-sync/src/sync/replication/follower_loop:311-325`,
+  `crates/server/shamir-sync/src/sync/replication/supervisor:309-334` and
+  `crates/engine/shamir-db/src/shamir_db/execute/admin_db/admin_replication.rs:413-467`.
   There is **no automatic snapshot/reseed**. While the subscription is
   quarantined (`resync_required`), the destination is also EXCLUDED FROM
   ORDINARY READS (S5c-X PR8b): client reads (get/query/scan, including
@@ -960,8 +960,8 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   changefeed pulls of the destination fail with `resync_required` while it
   lasts); legacy peers omitting lineage/epoch
   identity are refused (`MissingIdentity`) and never adopted. Sources:
-  `crates/server/shamir-server/src/replication/identity_fence/mod.rs`,
-  `crates/engine/shamir-engine/src/repo/meta/repo_identity.rs`,
+  `crates/server/shamir-sync/src/sync/replication/identity_fence`,
+  `crates/engine/shamir-engine-repo/src/meta/repo_identity.rs`,
   `crates/engine/shamir-engine/src/repo/durability_policy/`.
 - **Duplicate loops and bookmark crash risk.** Two subscriptions for the
   same `(db, repo)` start two loops; bookmark advancement is not atomic.
@@ -970,8 +970,8 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   is **not verified on the on-disk engine**.
 - **No on/off switch.** The follower `SubscriptionSupervisor` always boots and
   the leader-side `ReplRequest::Pull` is served to any superuser/replicator
-  session (`crates/server/shamir-server/src/config.rs:99-106`,
-  `crates/server/shamir-server/src/db_handler/repl_handler.rs:52`). Replication is
+  session (`crates/server/shamir-server/src/boot/config.rs:99-106`,
+  `crates/server/shamir-server/src/engine/db_handler/handlers/repl_handler.rs:52`). Replication is
   inactive until subscriptions and replicator credentials exist — it is not
   disabled by a flag.
 
@@ -980,7 +980,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 - **Query results materialize fully into a `Vec`; no true server-side
   streaming to the client yet.** `QueryResult.records` is a
   `Vec<QueryRecord>` built and returned in one shot. See
-  `crates/query/shamir-query-types/src/read/query_result.rs:64-66`. This is now
+  `crates/query/shamir-query-types/src/read/core/results/query_result.rs:64-66`. This is now
   mitigated on the wire/client side by server-side cursors (`CreateCursor`/
   `FetchNext`/`CancelCursor`, see
   [`client-server-protocol-spec/CURSORS.md`](client-server-protocol-spec/CURSORS.md)),
@@ -1011,7 +1011,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   response is clamped to `max_result_size_bytes` (default **64 MiB**),
   and the server enforces a global `max_active_connections` cap (default
   **1000**, with a per-source-IP sub-cap default of 100). See
-  `crates/server/shamir-server/src/config.rs:288-318` (`max_result_size_bytes`
+  `crates/server/shamir-server/src/boot/config.rs:288-318` (`max_result_size_bytes`
   default) and `:330-366` (`max_active_connections`/
   `max_active_connections_per_ip` defaults).
 - **`max_inflight_response_bytes` (RI-15's global in-flight response-byte
@@ -1021,7 +1021,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `4 * max_result_size_bytes`'s own default (256 MiB), not unbounded — this
   matches the shipped `server.medium.example.ktav`/
   `server.small.example.ktav` profiles' own convention. `ByteBudget::acquire`
-  (`crates/server/shamir-server/src/byte_budget.rs`) never hard-errors when the
+  (`crates/server/shamir-server-security/src/security/perimeter/byte_budget.rs`) never hard-errors when the
   budget is exhausted — it waits (bounded, wakes on release) — so a
   deployment relying on the old unbounded default gets bounded backpressure
   under sustained saturation, not a new rejection path, after upgrading. An
@@ -1033,16 +1033,16 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   only runs when the key is absent, not when it is present-but-null); the
   server logs a `tracing::warn!` at boot whenever it observes this resolved
   `None`, since it is now a deliberate escape hatch rather than an
-  unexamined default. See `crates/server/shamir-server/src/config.rs`'s
+  unexamined default. See `crates/server/shamir-server/src/boot/config.rs`'s
   `default_max_inflight_response_bytes` and
-  `crates/server/shamir-server/src/server/server_launcher.rs`'s boot-time
+  `crates/server/shamir-server/src/engine/server/server_launcher`'s boot-time
   `ByteBudget::new` construction.
 - **Cursors only support `Temporal::Latest` reads.** `AsOf`/`History`
   queries are rejected outright at `CreateCursor` with
   `cursor_temporal_not_supported`, not silently downgraded to `Latest`. See
-  `crates/server/shamir-server/src/db_handler/cursor_handlers.rs`'s
+  `crates/server/shamir-server/src/engine/db_handler/cursor_handlers`'s
   `create_cursor` and
-  `crates/query/shamir-query-types/src/batch/batch_error.rs`'s
+  `crates/query/shamir-query-types/src/ops/batch/core/batch_error.rs`'s
   `BatchError::CursorTemporalNotSupported`.
 - **Cursors do not support `with_version: true`.** CR-B5: `CreateCursor`
   rejects `query.with_version == true` outright with
@@ -1052,9 +1052,9 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   and that read path does not attach per-record versions, so honoring the
   flag would silently produce no versions instead of the real per-record
   stamps a plain (non-cursor) `with_version: true` read returns. See
-  `crates/server/shamir-server/src/db_handler/cursor_handlers.rs`'s
+  `crates/server/shamir-server/src/engine/db_handler/cursor_handlers`'s
   `create_cursor` and
-  `crates/query/shamir-query-types/src/batch/batch_error.rs`'s
+  `crates/query/shamir-query-types/src/ops/batch/core/batch_error.rs`'s
   `BatchError::CursorWithVersionNotSupported`.
 - **Keyset-mode cursors: `Null`/missing and `Bin`/`List`/`Dec`/`Big` `ORDER BY`
   values are handled; mixed-type `ORDER BY` values are handled for
@@ -1073,7 +1073,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     page. If it finds any row, the WHOLE cursor is pinned to row-count-offset
     pagination from creation, instead of keyset mode — closing this case
     unconditionally. See
-    `crates/server/shamir-server/src/db_handler/cursor_handlers.rs`'s
+    `crates/server/shamir-server/src/engine/db_handler/cursor_handlers`'s
     `order_by_column_contains_null` and `create_cursor`.
   - **`Dec`/`Big` value — CLOSED (W-3, #789).** These have no `FilterValue`
     equivalent, so the boundary filter could not even be built — before this
@@ -1083,7 +1083,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     `CreateCursor` and at each `FetchNext` bookmark refresh): an unconvertible
     value is treated exactly like the pre-existing "no seek_key" case, and the
     cursor degrades to row-count-offset pagination for that call only. See
-    `crates/server/shamir-server/src/db_handler/cursor_handlers.rs`'s `safe_seek_key`.
+    `crates/server/shamir-server/src/engine/db_handler/cursor_handlers`'s `safe_seek_key`.
   - **`Bin`/`List` value — CLOSED (W-2, #789).** Unlike `Dec`/`Big`, these DO
     convert to a `FilterValue` (`Binary`/`Array`), so the boundary filter looked
     valid but could never match anything (`compare_values` has no comparison
@@ -1143,13 +1143,13 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     rule is proven safe some other way — a full retroactive
     backfill-validation scan is out of scope for this task, tracked
     separately if ever needed. See
-    `crates/server/shamir-server/src/db_handler/cursor_handlers.rs`'s
+    `crates/server/shamir-server/src/engine/db_handler/cursor_handlers`'s
     `order_by_column_is_schema_typed_scalar` and
-    `crates/engine/shamir-db/src/shamir_db/execute/admin_schema.rs`'s
+    `crates/engine/shamir-db/src/shamir_db/execute/admin_ddl/admin_schema.rs`'s
     `stamp_keyset_safe`.
   - **`NaN` in an `F64` `ORDER BY` column — STILL OPEN, but MITIGATED (no
     keyset attempt at all), schema or not.** Checked `FieldRule::check_f64`
-    (`crates/engine/shamir-engine/src/validator/schema/field_rule.rs`): the schema
+    (`crates/engine/shamir-engine-validator/src/validator/schema/rules/field_rule.rs`): the schema
     validator's `F64` type check does NOT reject `NaN`, so schema enforcement
     cannot close this gap the way it closes the mixed-type gap above — even a
     schema-declared `F64` field can still hold a `NaN` value. The write path
@@ -1196,7 +1196,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 - **Idle-cursor reaper could reap a cursor mid-`FetchNext` — CLOSED (F-9
   #799, residual fully closed by F-20 #813).** The reaper evicts a cursor
   once it has been idle past `idle_ttl`
-  (`crates/server/shamir-server/src/cursor_registry.rs`), but `bump_activity()`
+  (`crates/server/shamir-server/src/engine/cursor_registry`), but `bump_activity()`
   (the only thing that advances a cursor's idle clock) fires exactly once,
   at the very END of a successful `FetchNext` — so a `FetchNext` whose own
   execution time (large `page_size`, an expensive scan, a slow keyset
@@ -1226,7 +1226,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   no window for a new fetch to land in between "decided expired" and
   "removed". `try_lock()` was removed as a reap-gate (superseded by
   `in_flight`, which covers a strict superset of its window) rather than
-  kept alongside it. See `crates/server/shamir-server/src/cursor_registry.rs`'s
+  kept alongside it. See `crates/server/shamir-server/src/engine/cursor_registry`'s
   `sweep_and_reap`/`get_owned_for_fetch`/`FetchLease` doc comments for the
   full ordering argument.
 - **`max_inflight_response_bytes` missing from the base
@@ -1273,10 +1273,10 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     `QueryResult` construction: `crates/engine/shamir-engine/src/table/
     read_index_scan.rs` (`read_sorted_index_scan`, `read_order_limit_fast`,
     `read_keyset_seek`, `read_index_scan`'s plain-SELECT branch) and
-    `crates/engine/shamir-engine/src/table/read_temporal.rs` (`read_as_of`,
+    `crates/engine/shamir-engine-table/src/read/planning/read_temporal.rs` (`read_as_of`,
     `read_history`).
   - **Still NOT wired, and expected to stay that way:**
-    `crates/engine/shamir-engine/src/table/table_manager_streaming.rs`'s
+    `crates/engine/shamir-engine-table/src/table_manager/accessors/table_manager_streaming.rs`'s
     `filter_stream` (malformed-`RecordView` skip, `Err(_) => false`) and
     `filter_stream_tx` (its ~line 321-323 counterpart, `Err(_) => false`).
     These return a raw `Stream<Item = DbResult<Vec<(RecordId, RecordCow)>>>`,
@@ -1284,7 +1284,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     without changing the stream's item type to carry corrupt markers
     alongside matched rows, a real API redesign, not a small fix.
     `filter_stream_tx` has no production caller (only
-    `crates/engine/shamir-engine/src/table/tests/filter_stream_tests.rs` and
+    `crates/engine/shamir-engine/src/table/tests/read/filtering/filter_stream_tests.rs` and
     `crates/engine/shamir-engine/src/tx/tests/ssi_phantom_tests/
     predicate_capture_tests.rs` reach it) — genuinely dead code, so this is
     moot for it today. `filter_stream` itself, however, DOES have a real
@@ -1292,7 +1292,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     (`table_manager_streaming.rs`), the Pessimistic-isolation lock-acquisition
     pre-pass invoked from `read_tx_with_encoding` for any WHERE-bearing
     SELECT run under `IsolationLevel::Pessimistic` (reachable in production
-    via `crates/engine/shamir-engine/src/query/batch/query_runner.rs`'s tx-scoped
+    via `crates/engine/shamir-engine/src/query/batch/runner/query_runner`'s tx-scoped
     SELECT handling) — correcting an earlier investigation that had judged
     both methods unreached. This does not leave a silent reporting gap in
     practice: `lock_query_reads` only uses `filter_stream`'s output to
@@ -1303,7 +1303,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     branch it takes. Widening `filter_stream`'s stream item type so the
     lock-acquisition pre-pass can *also* report independently is tracked as
     its own future follow-up if ever needed, not done speculatively here.
-  `crates/engine/shamir-engine/src/table/table_manager_index_mgmt.rs`
+  `crates/engine/shamir-engine-table/src/table_manager/operations/table_manager_index_mgmt.rs`
   does NOT have this pattern (re-verified for F-20/#813: its one `continue`,
   ~line 854 inside the sorted-index rename-migration helper, is a
   malformed-KEY length guard — `if key.len() < 9 { continue; }` — on a
@@ -1321,26 +1321,10 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   The Rust SDK (`shamir-client`/`shamir-sdk`) needed no change: both
   return `shamir_query_types::read::QueryResult` directly, so
   `result.corrupt_records` was already available to Rust consumers.
-- **`SelectItem::Expression` (computed SELECT fields) is REJECTED at
-  execution time, not silently ignored (F-26, #819, closed).** The variant
-  is accepted at every layer of the contract — wire DTO
-  (`crates/query/shamir-query-types/src/read/select_expr.rs`), parser
-  (`crates/engine/shamir-engine/src/query/read/parser.rs`), and the public TS type
-  (`crates/client/shamir-client-ts/src/core/types/read/query.ts`) — but no evaluator
-  exists yet. Before F-26, `SelectProjection::new`
-  (`crates/engine/shamir-engine/src/query/read/select_projection.rs`) silently
-  dropped the item from the projected output via a bare `_ => {}` catch-all
-  — a syntactically valid query with a computed field in its `SELECT`
-  returned a result set with that field simply absent, no error. Fixed by
-  rejecting the variant with a typed `select_expression_not_supported`
-  error at the two production choke points every read plan funnels
-  through: `SelectProjection::new` (full scan, index2, temporal, and
-  cursor read plans — a cursor's every internal read routes through the
-  temporal AsOf path) and `validate_aggregate_select`
-  (`crates/engine/shamir-engine/src/query/read/aggregate.rs`, covering GROUP BY /
-  aggregate-all queries). The wire shape is kept intact for a future real
-  expression-evaluator implementation — only execution-time rejection was
-  added.
+- **`SELECT *` cannot be combined with other columns.** Computed fields are
+  evaluated in every read plan, but `*` next to a named or computed column is
+  refused, because it is not defined how the two would be merged. Name the
+  columns instead.
 
 ## 7. Numbers
 
@@ -1374,8 +1358,8 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `i64::MAX - 1`) onto the same `f64`, corrupting `Eq`/`Gt`/`Gte`/`Lt`/`Lte`
   filters and `ORDER BY` over columns like nanosecond timestamps or
   63-bit ids/hashes. Fixed in both `compare_values`
-  (`crates/engine/shamir-engine/src/query/filter/resolve.rs`) and `ORDER BY`'s
-  `QvSortKey` ordering (`crates/engine/shamir-engine/src/query/read/order.rs`) via
+  (`crates/engine/shamir-engine-query/src/query/filter/evaluation/semantics/resolve.rs`) and `ORDER BY`'s
+  `QvSortKey` ordering (`crates/engine/shamir-engine-query/src/query/read/projection/order.rs`) via
   an exact bounds-check + `floor`/`fract` technique — no `BigInt` needed:
   `f64`'s 11-bit exponent already covers every integer magnitude up to
   `2^63` exactly at the boundaries (`i64::MIN`/`i64::MAX` bound-check
@@ -1496,11 +1480,11 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     interrupted-copy test in `crates/server/shamir-server/src/tests/
     restore_tests.rs` (`copy_step_failure_propagates_and_leaves_data_dir_
     untouched`) and the happy-path `backup()`-destination-directory-fsync
-    tests in `crates/server/shamir-server/src/tests/backup_tests.rs` — both verify
+    tests in `crates/server/shamir-server/src/tests/durability/backup_tests.rs` — both verify
     the closest portable proxy (a failure propagates cleanly / a success
     path with directory-fsync engaged completes without error), not actual
-    crash survival. See `crates/server/shamir-server/src/restore.rs`'s
-    `fsync_dir` and `crates/server/shamir-server/src/backup.rs`'s `backup`,
+    crash survival. See `crates/server/shamir-server/src/boot/config/diagnostics/restore.rs`'s
+    `fsync_dir` and `crates/server/shamir-server/shell/commands/maintenance/backup.rs`'s `backup`,
     `copy_dir_recursive`, and `write_manifest`.
 
 ## 10. Repo engines
@@ -1516,14 +1500,14 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     `"in_memory"`; a request for `dst_engine: "hybrid"` is rejected with
     *"Migration dst_engine 'hybrid' not yet supported. Supported:
     in_memory"* (same catch-all that rejects every other non-`in_memory`
-    engine). See `crates/engine/shamir-db/src/shamir_db/execute/admin_migration.rs:112-120`.
+    engine). See `crates/engine/shamir-db/src/shamir_db/execute/admin_db/admin_migration.rs:112-120`.
   - **Requires the `fjall` cargo feature (same as the durable default).**
     The `Some("hybrid")` arm in `create_repo` and the `"hybrid"` arm in
     `factory_from_meta` are both gated by `#[cfg(feature = "fjall")]`.
     A build with `default-features = false` and `fjall` excluded cannot
     create a hybrid repo: `ENGINE 'hybrid'` falls into the
     unsupported-engine error path in that configuration, same as `fjall`
-    itself would. See `crates/engine/shamir-db/src/shamir_db/execute/admin_db_repo.rs:223-254`
+    itself would. See `crates/engine/shamir-db/src/shamir_db/execute/admin_db/admin_db_repo.rs:223-254`
     (create-time arm, including the `data_root`-required guard) and
     `crates/engine/shamir-db/src/shamir_db/shamir_db/core.rs:700-707`
     (restart-reattach arm).
@@ -1581,7 +1565,7 @@ each a single unrepeated run) and are a floor, not a promise.
 - `ORDER BY` / `GROUP BY` / `DISTINCT` materialize the full matching set
   server-side before the first page.
 - `$cond` / `$expr` are ~29×–190× slower than a flat comparison
-  (`crates/engine/shamir-engine/benches/cond_expr_eval.rs`).
+  (`crates/engine/shamir-engine/benches/query_reads/filtering/cond_expr_eval.rs`).
 - The `scale_envelope` bench (manual CI dispatch) measures up to 1,000,000 rows
   per table; the other benchmarks in the repository go up to 100,000 rows;
   larger tables have no published measurements
@@ -1637,7 +1621,8 @@ each a single unrepeated run) and are a floor, not a promise.
   use a CA-verified certificate
   (`docs/guide-docs/client-server-protocol-spec/CLIENT_BROWSER.md` §4).
 - No at-rest encryption (`security/data-protection.md`); the audit log covers
-  authentication events only.
+  authentication events and a few administrative operations (such as
+  `ALTER REPO`); most DDL and access changes are not in it.
 
 ## 13. WASM compilation tiers
 
@@ -1650,7 +1635,7 @@ each a single unrepeated run) and are a floor, not a promise.
   per-function DDL or OQL knob yet. Sources:
   `crates/wasm/shamir-wasm-host/src/wasm/engine/tier_options.rs:5-24`,
   `crates/engine/shamir-db/src/shamir_db/shamir_db/db/function_management.rs:187`,
-  `crates/engine/shamir-db/src/shamir_db/shamir_db/db/validator_management.rs:234`,
+  `crates/engine/shamir-db/src/shamir_db/shamir_db/db/validator/validator_management.rs:234`,
   `crates/engine/shamir-db/src/shamir_db/shamir_db/core.rs:466,570`.
 - **Tier state is not persisted; every start recompiles on the fast tier.**
   The catalogue stores the `.wasm` bytes only; the compiled slot (engine,
@@ -1658,7 +1643,7 @@ each a single unrepeated run) and are a floor, not a promise.
   resets with the process, so after a restart every function is recreated on
   the fast (Winch) tier (on the optimized tier when its fast compile fails or the engine
   has no fast tier) and re-earns its upgrade after `hot_calls` calls.
-  Sources: `crates/wasm/shamir-wasm-host/src/wasm/wasm_function.rs:377-395`,
+  Sources: `crates/wasm/shamir-wasm-host/src/wasm/wasm_function:377-395`,
   `crates/wasm/shamir-wasm-host/src/wasm/engine/tier_upgrade.rs:51-64`.
 - **Two-tier engines reserve pooling address space twice.** With tiering
   enabled and the pooling allocator active, both engines of the pair get
