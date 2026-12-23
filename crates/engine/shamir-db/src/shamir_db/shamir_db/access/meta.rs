@@ -19,7 +19,7 @@ fn unpublished_meta() -> ResourceMeta {
 /// Second-layer guard: decode `ResourceMeta` only from a `Map` record; a
 /// non-map row reaching this point (catalogue corruption that slipped past
 /// the read-level guards) is an Internal error, never default-open meta.
-fn checked_meta(record: &QueryValue, kind: &str) -> DbResult<ResourceMeta> {
+pub(super) fn checked_meta(record: &QueryValue, kind: &str) -> DbResult<ResourceMeta> {
     match record {
         QueryValue::Map(_) => Ok(ResourceMeta::from_record(record)),
         _ => Err(DbError::Internal(format!(

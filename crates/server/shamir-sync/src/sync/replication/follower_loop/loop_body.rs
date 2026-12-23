@@ -235,7 +235,7 @@ pub(super) async fn run_follower_loop_internal(
         failure: String::new(),
         reported: false,
         key_mismatch: None,
-        key_reported: false,
+        key_reported: None,
         retry_at: None,
         followed: None,
         trust: Default::default(),

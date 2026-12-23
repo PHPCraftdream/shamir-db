@@ -64,8 +64,8 @@ pub(crate) struct Greeting<'a> {
     pub(crate) reported: bool,
     /// The note about the key the last Hello was refused for.
     pub(crate) key_mismatch: Option<String>,
-    /// The status has that note.
-    pub(crate) key_reported: bool,
+    /// The note of that kind the status has.
+    pub(crate) key_reported: Option<String>,
     /// Earliest next Hello while pulls go on without one.
     pub(crate) retry_at: Option<Instant>,
     /// The accepted Hello's listing, until it is recorded.
@@ -136,7 +136,7 @@ impl Greeting<'_> {
         self.failures = 0;
         self.retry_at = None;
         self.key_mismatch = None;
-        self.key_reported = false;
+        self.key_reported = None;
         self.followed = FollowedTables::from_hello(&reply, self.db_name, self.repo_name);
         self.trust.listed(self.followed.as_ref());
         Ok(())
@@ -153,11 +153,19 @@ impl Greeting<'_> {
         stall_reported: &mut bool,
     ) {
         if let Some(note) = self.key_mismatch.as_deref() {
-            if !self.key_reported
+            if self.key_reported.as_deref() != Some(note)
                 && report_note(status, self.node_id, subscription, generation, note).await
             {
-                self.key_reported = true;
+                self.key_reported = Some(note.to_owned());
                 *stall_reported = true;
+            }
+            return;
+        }
+        // The key is no longer the cause: the status must not go on saying so.
+        if self.key_reported.is_some() {
+            let note = format!("follower stalled: {}", self.failure);
+            if report_note(status, self.node_id, subscription, generation, &note).await {
+                self.key_reported = None;
             }
             return;
         }

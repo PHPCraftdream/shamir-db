@@ -696,6 +696,37 @@ async fn a_caller_without_any_table_learns_and_registers_nothing() {
     assert_eq!(touch.expect_err("touch").code(), Some("access_denied"));
 }
 
+/// Refusing a caller must not cost one catalogue scan for each table: a login
+/// asks this for every repository.
+#[tokio::test]
+async fn a_refusal_reads_the_table_catalogue_once() {
+    let shamir = setup_table_user(0).await;
+    for i in 0..8 {
+        let name = format!("closed_{i}");
+        shamir
+            .add_table("testdb", "main", &name, false)
+            .await
+            .expect("table");
+        let closed = ResourceMeta {
+            owner: Actor::System,
+            group: None,
+            mode: 0o700,
+        };
+        let path = ResourcePath::table("testdb", "main", name);
+        shamir
+            .set_resource_meta(&path, &closed)
+            .await
+            .expect("meta");
+    }
+    let store = shamir.system_store();
+    store.reset_table_catalogue_reads();
+    let refused = shamir
+        .authorize_dictionary_read(&TABLE_USER, "testdb", "main")
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(store.table_catalogue_read_count(), 1);
+}
+
 /// `w` on a table registers names where the repository grants `r` but no `w`.
 #[tokio::test]
 async fn a_table_writer_registers_names_in_a_repository_it_may_only_read() {

@@ -6,6 +6,8 @@ use crate::access::{AccessError, Action, Actor, Mode, ResourceMeta, ResourcePath
 use crate::query::batch::{AccessGate, BatchOp};
 
 use super::super::ShamirDb;
+use super::batch_gate::AclMemo;
+use super::meta::checked_meta;
 
 #[async_trait::async_trait]
 impl AccessGate for ShamirDb {
@@ -79,15 +81,52 @@ impl ShamirDb {
         let Some(instance) = self.get_db(db).and_then(|db| db.get_repo(repo)) else {
             return false;
         };
+        let memo = AclMemo::default();
+        // A repository that is closed to traversal closes all its tables.
+        let store = ResourcePath::store(db, repo);
+        if self
+            .authorize_access_in(actor, &store, Action::Execute, Some(&memo))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        self.remember_table_metas(db, repo, &memo).await;
         for table in instance.list_table_names() {
             let path = ResourcePath::table(db, repo, table);
             for &action in actions {
-                if self.authorize_access(actor, &path, action).await.is_ok() {
+                if self
+                    .authorize_access_in(actor, &path, action, Some(&memo))
+                    .await
+                    .is_ok()
+                {
                     return true;
                 }
             }
         }
         false
+    }
+
+    /// Reads the metadata of all tables of `repo` at once: a lookup of one
+    /// scans the catalogue. What is not found here is looked up when checked.
+    async fn remember_table_metas(&self, db: &str, repo: &str, memo: &AclMemo) {
+        let Ok(rows) = self.system_store.load_tables().await else {
+            return;
+        };
+        for row in &rows {
+            let text = |field: &str| row.get(field).and_then(QueryValue::as_str);
+            if text("db_name") != Some(db) || text("repo_name") != Some(repo) {
+                continue;
+            }
+            let (Some(table), Ok(meta)) = (text("table_name"), checked_meta(row, "table")) else {
+                continue;
+            };
+            let path = ResourcePath::table(db, repo, table);
+            // Of several rows the first counts, as in a single lookup.
+            if memo.meta(path.as_ref()).is_none() {
+                memo.insert_meta(path.as_ref(), meta);
+            }
+        }
     }
 
     /// Whether a network server may pass an admin `op` of a non-superuser on to
