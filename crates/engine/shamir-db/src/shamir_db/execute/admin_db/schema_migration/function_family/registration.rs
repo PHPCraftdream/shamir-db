@@ -259,7 +259,7 @@ pub(super) async fn validator(
         Ok::<_, BatchError>(registration)
     })
     .await
-    .map_err(|_| postcondition("stored validator module validation did not finish"))??;
+    .map_err(|_| backend())??;
     if registry.id_for_name(name) != Some(id)
         || !registry
             .get_by_id(&id)

@@ -420,7 +420,7 @@ async fn run_operation(
             !table_exists(&executor.shamir, db, &op.repo, &op.create_table)
         }
         SchemaMigrationOp::CreateIndex(op) => {
-            !on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await
+            !on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await?
         }
         _ => true,
     };
@@ -788,7 +788,8 @@ async fn reconcile_pending(
         },
         SchemaMigrationOp::CreateIndex(op) => match intent_evidence {
             Some("pre_state=absent") => {
-                if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await {
+                if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await?
+                {
                     // Absent at intent, writers fenced since: the index is this
                     // operation's effect. The same postcondition as a normal
                     // completion decides.
@@ -808,7 +809,8 @@ async fn reconcile_pending(
                 Ok(ReconcileOutcome::ExecuteOnce(true))
             }
             Some("pre_state=present") => {
-                if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await {
+                if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await?
+                {
                     return Err(doubt(format!(
                         "create index '{}' on '{}/{}': the pre-state recorded a \
                          conflicting pre-existing index and it is still present",
@@ -836,7 +838,7 @@ async fn reconcile_pending(
             }
         }
         SchemaMigrationOp::DropIndex(op) => {
-            if !on_heap(|| index_exists(executor, &op.repo, &op.table, &op.drop_index)).await {
+            if !on_heap(|| index_exists(executor, &op.repo, &op.table, &op.drop_index)).await? {
                 Ok(ReconcileOutcome::AlreadyApplied(format!(
                     "dropped index '{}' on '{}/{}'",
                     op.drop_index, op.repo, op.table
@@ -864,8 +866,10 @@ async fn reconcile_pending(
         }
         SchemaMigrationOp::RenameIndex(op) => {
             let source = op.rename_index != op.to
-                && on_heap(|| index_exists(executor, &op.repo, &op.table, &op.rename_index)).await;
-            let destination = on_heap(|| index_exists(executor, &op.repo, &op.table, &op.to)).await;
+                && on_heap(|| index_exists(executor, &op.repo, &op.table, &op.rename_index))
+                    .await?;
+            let destination =
+                on_heap(|| index_exists(executor, &op.repo, &op.table, &op.to)).await?;
             match (source, destination) {
                 (false, true) => Ok(ReconcileOutcome::AlreadyApplied(format!(
                     "renamed index '{}' → '{}' on '{}/{}'",

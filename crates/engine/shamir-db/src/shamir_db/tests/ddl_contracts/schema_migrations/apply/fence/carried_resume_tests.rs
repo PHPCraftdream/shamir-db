@@ -18,10 +18,11 @@ use shamir_types::access::{ResourceMeta, ResourcePath};
 
 use super::super::helpers::{context, on_big_stack};
 use super::helpers::{
-    apply_request, assert_code, empty_predecessor, identity, persistent_owner_db, run_apply,
-    str_field, submission_with_fields, OWNER,
+    apply_request, assert_code, empty_predecessor, identity, journal_rows, persistent_owner_db,
+    run_apply, str_field, submission_with_fields, OWNER,
 };
 use crate::shamir_db::dict_scope::field_scope;
+use crate::shamir_db::execute::admin_db_schema_migration::CARRY_READ_FAULT;
 use crate::shamir_db::system_store::{DatabaseIdentity, JournalEventKind, SchemaMigrationStep};
 use crate::ShamirDb;
 
@@ -150,6 +151,36 @@ impl Refused {
         assert_eq!(str_field(&applied, "status"), "applied");
         assert!(!self.db.schema_migration_in_doubt("testdb"));
         assert!(self.has_table("done"));
+    }
+
+    /// What the runner records when the check of its first carried operation
+    /// fails. Returns the released fence generation.
+    async fn refuse_at_first_carry_check(&self) -> u64 {
+        let store = self.db.system_store();
+        let metadata = self.corrected.metadata.clone();
+        let checksum = self.submitted.checksum;
+        let generation = store
+            .acquire_schema_migration_fence(
+                self.target,
+                2,
+                metadata.clone(),
+                self.corrected.clone(),
+                checksum,
+                false,
+                &context(),
+            )
+            .await
+            .unwrap();
+        store
+            .refuse_schema_migration_step(
+                (self.target, generation),
+                metadata,
+                checksum,
+                (0, "operation 0 was refused and changed nothing".to_string()),
+                &context(),
+            )
+            .await
+            .unwrap()
     }
 
     fn has_table(&self, table: &str) -> bool {
@@ -306,4 +337,71 @@ async fn a_run_an_earlier_server_left_in_doubt_resumes() {
     run.resume().await;
 
     assert!(!run.has_table("a") && !run.has_table("b") && run.has_table("c"));
+}
+
+fn created_twice(_: &dyn FieldResolver) -> [BatchOp; 2] {
+    [
+        ddl::create_table("first").build(),
+        ddl::create_table("second").build(),
+    ]
+}
+
+/// A run refused at a carried check does not forget what comes after it.
+#[tokio::test]
+async fn a_refusal_at_a_carry_check_keeps_what_the_earlier_run_did() {
+    let run = refused(&["a"], renamed_twice).await;
+    let generation = run.refuse_at_first_carry_check().await;
+    let request = apply_request(
+        &run.target,
+        empty_predecessor(),
+        generation,
+        run.submitted.clone(),
+    );
+
+    run_apply(&run.db, request)
+        .await
+        .expect("both renames are carried");
+
+    assert!(!run.has_table("a") && !run.has_table("b") && run.has_table("c"));
+    assert!(run.has_table("done"));
+}
+
+#[tokio::test]
+async fn an_operation_that_is_gone_is_not_remembered_as_done() {
+    let test = refused(&[], created_twice).await;
+    let generation = test.refuse_at_first_carry_check().await;
+    run(&test.db, ddl::rename_table("second", "moved").build()).await;
+    let request = apply_request(
+        &test.target,
+        empty_predecessor(),
+        generation,
+        test.submitted.clone(),
+    );
+
+    run_apply(&test.db, request)
+        .await
+        .expect("the missing table is created again");
+
+    assert!(test.has_table("first") && test.has_table("second"));
+}
+
+#[tokio::test]
+async fn a_read_error_while_checking_carried_operations_executes_nothing() {
+    let run = refused(&[], |_| {
+        [
+            ddl::create_table("t").build(),
+            ddl::rename_table("t", "u").build(),
+        ]
+    })
+    .await;
+    let journaled = journal_rows(&run.db).await;
+
+    let error = CARRY_READ_FAULT
+        .scope((), run_apply(&run.db, run.request()))
+        .await
+        .expect_err("a check that cannot read decides nothing");
+
+    assert_code(error, "schema_migration_durability_unavailable");
+    assert_eq!(journal_rows(&run.db).await, journaled);
+    assert!(!run.has_table("t") && run.has_table("u") && !run.has_table("done"));
 }

@@ -33,7 +33,8 @@ impl MigrationHistory {
     }
 }
 
-/// A run that ended at a refused operation: what it had done is in place.
+/// What refused runs did: the last one's operations, or an earlier one's where
+/// the last stopped short of them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefusedRun {
     pub ordinal: u64,
@@ -322,12 +323,23 @@ pub(super) fn validate_history(
                 migrations.remove(event.migration.id.as_str());
                 ordinals.remove(&event.migration.ordinal);
                 state.intents.truncate(state.completed);
-                refused = Some(RefusedRun {
-                    ordinal: state.metadata.ordinal,
-                    body: state.body,
-                    named: state.named,
-                    completed: state.intents,
+                // A run that stopped short of what an earlier refused one did
+                // keeps that list: the operations after its stop may still be
+                // in effect. Admission checks each before carrying it.
+                let done = state.intents.len();
+                let short = refused.as_ref().is_some_and(|earlier| {
+                    earlier.ordinal == state.metadata.ordinal
+                        && earlier.completed.len() > done
+                        && earlier.body.operations.get(..done) == state.body.operations.get(..done)
                 });
+                if !short {
+                    refused = Some(RefusedRun {
+                        ordinal: state.metadata.ordinal,
+                        body: state.body,
+                        named: state.named,
+                        completed: state.intents,
+                    });
+                }
                 last_generation = event.fence_generation;
             }
             JournalEventKind::FenceReleased => {
