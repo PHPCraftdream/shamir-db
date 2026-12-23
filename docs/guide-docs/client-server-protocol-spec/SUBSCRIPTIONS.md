@@ -245,18 +245,28 @@ require a superuser, and the audited operator actions `alter_repo` and
 `cancel_journal_hold` are refused for everyone (`unsupported_operation`), since
 a delivery writes no audit entry.
 
-For `batch` and `call`, the following bindings are injected into the bind map of the
-wrapper batch before execution, so the sub-batch / function can reference them:
+A `batch` or `call` delivery reads the change that caused it through the event
+value, `FilterValue` member `16`: `{16: {0: member}}`.
 
-| Binding                    | Type     | Source                              |
-|----------------------------|----------|-------------------------------------|
-| `$event.table`             | string   | the changed table                   |
-| `$event.op`                | string   | `"put"` \| `"delete"`               |
-| `$event.key`               | string   | hex-encoded raw key bytes           |
-| `$event.commit_version`    | i64      | the commit version of the change    |
+| Member | Builder field | Type | Value |
+|---|---|---|---|
+| `0` | `table` | string | the changed table |
+| `1` | `op` | string | `"put"` \| `"delete"` |
+| `2` | `key` | string | the raw record key in lowercase hex |
+| `3` | `commit_version` | i64 | the commit version of the change |
 
-User-supplied bindings on the sub-batch take precedence only when their keys do not
-collide with `$event.*`; collisions are overwritten by the injected values.
+It stands wherever a value does, at any depth of the delivered batch or call:
+filters and `when`, written values (also as a write operand, MessagePack
+extension `1`), `bind`, loop lists, call parameters, and the bodies of nested
+sub-batches and loops. The delivery replaces each reference with the value of
+its own change before the batch runs, so nothing carries over from one delivery
+to the next. A body that reads an event value through `$param` binds it in
+`bind` (`{0: {16: {0: 2}}}`). Outside the `deliver` of a subscription the value
+is refused before anything runs (`validation`), a source filter included.
+
+Clients write it with one helper: Rust `val::event(ReactiveEventField::Key)`,
+TypeScript and Node `filter.event('key')` (the object `{ $event: 'key' }`).
+The `initial` snapshot is not delivered through the batch or call.
 
 ---
 

@@ -221,7 +221,7 @@ export function fieldIdToKey(id: bigint): Uint8Array {
 
 const OPERAND_EXTENSION_TAG = 1;
 const REFLECTIVE_KEY_EXTENSION_TAG = 2;
-const DVAL_TOP_LEVEL_OPERANDS: ReadonlySet<string> = new Set(['QueryRef', 'FnCall', 'Expr', 'Cond', 'Param']);
+const DVAL_TOP_LEVEL_OPERANDS: ReadonlySet<string> = new Set(['QueryRef', 'FnCall', 'Expr', 'Cond', 'Param', 'Reactive']);
 
 function isRecordValue(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Uint8Array);
@@ -234,8 +234,6 @@ function validWriteOperand(value: unknown, allowRef: boolean, depth: number): bo
   switch (value['variant']) {
     case 'FieldRef':
       return allowRef;
-    case 'Reactive':
-      return false;
     case 'FnCall': {
       const call = value['call'];
       if (typeof call === 'string') return true;
@@ -257,7 +255,7 @@ function validWriteOperand(value: unknown, allowRef: boolean, depth: number): bo
         && validWriteOperand(cond['else'], false, depth + 1);
     }
     case 'Null': case 'Bool': case 'Int': case 'Float': case 'Binary': case 'String':
-    case 'QueryRef': case 'Param': case 'LiteralKey': case 'Navigation': case 'LiteralDocument':
+    case 'QueryRef': case 'Param': case 'Reactive': case 'LiteralKey': case 'Navigation': case 'LiteralDocument':
       return true;
     default:
       return false;

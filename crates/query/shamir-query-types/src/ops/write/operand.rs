@@ -317,15 +317,13 @@ fn valid_top_level_operand(value: &FilterValue) -> bool {
             | FilterValue::Expr { .. }
             | FilterValue::Cond { .. }
             | FilterValue::Param { .. }
+            | FilterValue::Reactive { .. }
     ) && valid_write_operand(value, false)
 }
 
 fn valid_write_operand(value: &FilterValue, allow_ref: bool) -> bool {
     match value {
         FilterValue::FieldRef { .. } => allow_ref,
-        // Reactive (tag 16) values are resolved at read time and are never
-        // admissible as static write operands, at any nesting depth.
-        FilterValue::Reactive { .. } => false,
         FilterValue::FnCall { call } => {
             call.args().iter().all(|arg| valid_write_operand(arg, true))
         }
@@ -345,6 +343,8 @@ fn valid_write_operand(value: &FilterValue, allow_ref: bool) -> bool {
         | FilterValue::String(_)
         | FilterValue::QueryRef { .. }
         | FilterValue::Param { .. }
+        // The event of a subscription delivery; refused outside one.
+        | FilterValue::Reactive { .. }
         | FilterValue::LiteralKey { .. }
         | FilterValue::Navigation { .. }
         | FilterValue::LiteralDocument { .. } => true,

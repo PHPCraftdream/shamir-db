@@ -3,7 +3,7 @@ use crate::query::batch::executor_traits::BatchResolver;
 use crate::query::batch::{BatchError, BatchOp, QueryEntry};
 use crate::query::filter::FilterValue;
 use shamir_collections::{TFxSet, TMap};
-use shamir_query_types::batch::{BatchLimits, BatchTreeVisitor, LimitKind};
+use shamir_query_types::batch::{reads_event, BatchLimits, BatchTreeVisitor, LimitKind};
 use shamir_query_types::filter::Filter;
 use shamir_query_types::read::{OpSlot, ReadQuery, SelectExpr, SelectItem};
 use shamir_query_types::wire::codec::wire_decode;
@@ -246,6 +246,19 @@ fn validate_entry_surfaces(entry: &QueryEntry, alias: &str) -> Result<(), BatchE
         map_depth_result(alias, depth)?;
         let patterns = crate::query::filter::check_select_expr_patterns(expression);
         map_guard_result(alias, patterns)?;
+    }
+    refuse_event(entry, alias)
+}
+
+/// A delivery replaces its event references before the batch runs, so one
+/// that is still here has no value.
+fn refuse_event(entry: &QueryEntry, alias: &str) -> Result<(), BatchError> {
+    if reads_event(entry) {
+        return Err(BatchError::query_coded(
+            alias,
+            "validation",
+            "the event of a subscription has a value only inside its batch or call delivery",
+        ));
     }
     Ok(())
 }

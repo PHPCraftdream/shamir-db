@@ -16,6 +16,16 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A reactive delivery reads its event again
+- Fixed (regression of the numeric field ids): the batch or call of a
+  subscription could no longer read the event that caused it; `$event.*` was
+  gone and the event value resolved to nothing. It now has the value of its own
+  delivery everywhere a value stands, written values included. Written as
+  `val::event` (Rust) or `filter.event` (TypeScript, Node); the old
+  `{ $param: "$event.key" }` spelling is replaced by it.
+- Breaking: an event value outside a subscription's `deliver` refuses the batch
+  (`validation`); in a filter it matched nothing.
+
 ### A call parameter reaches the function with its value
 - Fixed: `$param`, `$fn`, `$expr` and `$cond` in the parameters of a `Call`
   reached the function as `null`; so did a `$query` into a sub-batch or loop

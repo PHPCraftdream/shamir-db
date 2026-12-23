@@ -141,6 +141,7 @@
 | Ожидание видимости версии | да (тест: crates/devtools/shamir-e2e/tests/matrix/ops/admin/operator_calls.rs) | да: `waitForVisibility` (тест: tests/e2e/tests/26-node-parity.test.js) | да (тест: `__tests__/engine/surface/e2e-operator.test.ts`) |
 | Курсоры: размер страницы, свой размер на следующие выборки, отмена | да: `CursorStream::set_page_size` | да: `streamCursor` (`setPageSize`), `createCursor`, `fetchNext`, `cancelCursor` | да: `setPageSize` |
 | Подписки с доставкой по именам | да: `named_subscription` | да: `subscribe` | да: `runLive` + `nameData` |
+| Значения события в пакете или вызове доставки (таблица, операция, ключ, версия коммита) | да: `val::event` (тест: crates/devtools/shamir-e2e/tests/interner/named_rows.rs) | да: `filter.event` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `filter.event` (тест: `__tests__/connection/e2e-subscriptions.test.ts`) |
 | Точечное чтение по id | да: `get_record` | да: `getRecord` | да: `getRecord` |
 | Статус оператора | да: `operator_status` | да: `operatorStatus` | да: `operatorStatus` |
 | Статус DDL-операции | да (тест: crates/devtools/shamir-e2e/tests/matrix/ops/admin/operator_calls.rs) | да: `getDdlOpStatus` (тест: tests/e2e/tests/26-node-parity.test.js) | да (тест: `__tests__/engine/surface/e2e-operator.test.ts`) |

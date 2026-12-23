@@ -194,6 +194,36 @@ describe.skipIf(!SERVER_AVAILABLE)(
       await subs.h.unsubscribe().catch(() => {});
     });
 
+    it('handle: the delivered batch reads the event that caused it', async () => {
+      const dbName = await setupDb(client!, 'sub_event', ['src', 'audit']);
+      const db = client!.db(dbName);
+
+      const { subs } = await db.runLive(
+        db.batch('sub-e').subscribe('e', {
+          store: 'main',
+          table: 'src',
+          handle: (b) => b.add('log', write.insert('audit', [{
+            id: filter.event('key'),
+            t: filter.event('table'),
+            o: filter.event('op'),
+            v: filter.event('commit_version'),
+          }])),
+        }),
+      );
+
+      await db.batch('ins').add('i', write.insert('src', [{ id: 's1' }])).run();
+      const ev = await withTimeout(subs.e.next(), 1500);
+      expect(ev).not.toBeNull();
+
+      const rows = await db.rows(Query.from('audit'));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ t: 'src', o: 'put' });
+      expect(rows[0]!['id']).toMatch(/^[0-9a-f]+$/);
+      expect(Number(rows[0]!['v'])).toBeGreaterThan(0);
+
+      await subs.e.unsubscribe().catch(() => {});
+    });
+
     // 5. initial snapshot — pre-seeded rows arrive before `ready`.
     it('initial: pre-seeded rows arrive before kind:"ready"', async () => {
       const dbName = await setupDb(client!, 'sub_initial', ['items']);

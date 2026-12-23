@@ -20,6 +20,7 @@ import type {
   FilterExprValue,
   CondValue,
   ValueCompareOp,
+  EventField,
 } from '../../types/read/filter.js';
 
 /** Normalise a field spec (bare string or path array) to the wire form. */
@@ -368,6 +369,17 @@ export function param(name: string): { $param: string } {
   return { $param: name };
 }
 
+// ── Subscription event ──────────────────────────────────────────────
+
+/**
+ * A member of the event behind a `batch` or `call` subscription delivery:
+ * the changed table, `"put"`/`"delete"`, the hex record key or the commit
+ * version. Refused outside such a delivery.
+ */
+export function event(field: EventField): { $event: EventField } {
+  return { $event: field };
+}
+
 // ── Value references ────────────────────────────────────────────────
 
 /**
@@ -588,6 +600,7 @@ export const filter = {
   queryRef,
   ref,
   param,
+  event,
   fn,
   expr,
   cond,
