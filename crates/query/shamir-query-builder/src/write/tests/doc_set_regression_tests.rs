@@ -17,7 +17,7 @@ use shamir_query_types::write::DVal;
 
 use crate::dict::{DictError, FieldResolver};
 use crate::val::{col, event};
-use crate::write::{doc, filter_value_to_dval, BuilderError};
+use crate::write::{doc, filter_value_to_dval};
 
 // ── dictionary scope ────────────────────────────────────────────────
 
