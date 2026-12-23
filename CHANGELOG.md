@@ -92,6 +92,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   literal where an optional record is expected.
 - Breaking: `==` between an opaque value (`Batch`, `Request`, `Response`) and
   its optional is now `T003`; it ended in an internal error before.
+- Functions, procedures and validators stored by an earlier build keep the code
+  that build compiled. Create them again from their source to get these fixes.
 
 ### A reactive delivery reads its event again
 - Fixed (regression of the numeric field ids): the batch or call of a

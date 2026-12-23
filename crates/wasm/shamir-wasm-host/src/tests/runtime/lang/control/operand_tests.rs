@@ -111,6 +111,16 @@ return (flag == true ? 1 : 0) + (7i32 == narrow ? 2 : 0) + (real == 1.5 ? 4 : 0)
 }
 
 #[tokio::test]
+async fn lists_of_nulls_compare() {
+    let body = "\
+let xs = [null];
+let o = a ? xs : null;
+return (o == o ? 1 : 0) + (xs == [null, null] ? 10 : 0) + (o == xs ? 100 : 0);";
+    assert_eq!(run("", body, true, false, 0).await, Ok(101));
+    assert_eq!(run("", body, false, false, 0).await, Ok(1));
+}
+
+#[tokio::test]
 async fn a_record_literal_fills_an_optional_record() {
     let helpers = "fn make() -> {v: i64}? { return {v: 5}; }\n";
     let body = "\
