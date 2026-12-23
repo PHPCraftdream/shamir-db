@@ -35,7 +35,7 @@ async fn generated_programs_agree_with_the_interpreter() {
     for module in 0..MODULES {
         let functions: Vec<(Vec<Stmt>, usize)> =
             (0..FUNCTIONS).map(|_| generate(&mut rng)).collect();
-        let mut source = String::new();
+        let mut source = "fn nothing() -> null { return; }\n".to_string();
         let mut calls = Vec::with_capacity(FUNCTIONS);
         for (index, (body, _)) in functions.iter().enumerate() {
             source.push_str(&function_text(index, body));
