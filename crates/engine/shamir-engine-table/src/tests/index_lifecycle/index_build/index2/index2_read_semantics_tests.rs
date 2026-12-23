@@ -169,6 +169,7 @@ async fn differential(
     let actual = read(&indexed, query.clone(), filter.clone()).await;
     let unindexed_scope = rows_scope(&unindexed).await;
     let (unindexed_query, unindexed_filter) = mk(&unindexed_scope);
+    let unindexed_filter = oracle(&unindexed_scope, unindexed_filter, vector);
     let expected = read(&unindexed, unindexed_query, unindexed_filter).await;
     let mut a = values(&actual);
     let mut b = values(&expected);
@@ -198,6 +199,7 @@ async fn differential_numeric(
     let (actual, slot) = read_numeric(&indexed, query.clone(), filter.clone()).await;
     let unindexed_scope = rows_scope(&unindexed).await;
     let (unindexed_query, unindexed_filter) = mk(&unindexed_scope);
+    let unindexed_filter = oracle(&unindexed_scope, unindexed_filter, vector);
     let (expected, expected_slot) =
         read_numeric(&unindexed, unindexed_query, unindexed_filter).await;
     assert_eq!(
@@ -216,14 +218,23 @@ async fn differential_numeric(
     (actual, slot)
 }
 
+/// The filter of the unindexed table. A vector search without an index is
+/// refused; its top-k holds every fixture row, as the tag does.
+fn oracle(scope: &LocalFieldDictionary, filter: Filter, vector: bool) -> Filter {
+    if vector {
+        qf::eq(scope, "tag", "yes").unwrap()
+    } else {
+        filter
+    }
+}
+
 fn fts(scope: &LocalFieldDictionary) -> Filter {
     qf::fts(scope, "body", "hello", "and").unwrap()
 }
 
 fn vector(scope: &LocalFieldDictionary, filtered: bool) -> Filter {
-    // Limitation: unindexed vector predicates are True, not ANN. Top-k selects
-    // ALL qualifying fixture rows, so this oracle tests postprocessing only,
-    // not ANN recall or equivalence for a strict top-k subset.
+    // k covers every fixture row, so the oracle tests postprocessing only, not
+    // ANN recall or equivalence for a strict top-k subset.
     let v = qf::vector_similarity(scope, "embedding", vec![1.0, 0.0], 3).unwrap();
     if filtered {
         qf::and([v, qf::eq(scope, "tag", "yes").unwrap()])

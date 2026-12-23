@@ -144,7 +144,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   `$cond` that tests a field (any depth; compare values with `value_eq` and the
   like), a `$ref` compared inside a `$cond`, and a `$nav`; in call parameters
   also any `$ref`. Such a condition chose a branch in silence and such a `$ref`
-  was null. A `$ref` to a field of the written document works as before.
+  was null. A `$ref` to a field of the written document works
+  as before, as an argument of `$fn` only.
 
 ### An answer no longer depends on an index
 - Fixed: a sorted index compared numbers by type: ranges, `ORDER BY`, keyset
