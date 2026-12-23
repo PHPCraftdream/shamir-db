@@ -4,13 +4,15 @@
 use std::fmt;
 
 use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{NavStep, OpSlot};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::TMap;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::batch::BatchError;
-use crate::query::filter::{resolve_filter_query, FilterContext, FilterValue};
+use crate::query::filter::{
+    resolve_filter_query, resolve_query_ref_column, FilterContext, FilterValue,
+};
 use crate::query::read::QueryResult;
 
 /// The value of `value` in the scope `ctx` describes.
@@ -34,6 +36,43 @@ pub(in crate::query::batch) fn resolve_bound_value(
         message: format!("{label}: cannot resolve filter value {value:?}"),
         code: None,
     })
+}
+
+/// A call parameter: as [`resolve_bound_value`], but a `$query` step into data
+/// that is not there is `null`, and a `$query` column leaves out the rows
+/// without the field, as `$in` and `for_each` do.
+fn resolve_call_param(
+    alias: &str,
+    label: fmt::Arguments<'_>,
+    value: &FilterValue,
+    ctx: &FilterContext<'_>,
+    interner: &Interner,
+) -> Result<QueryValue, BatchError> {
+    match value {
+        FilterValue::Array(items) => items
+            .iter()
+            .map(|item| resolve_call_param(alias, label, item, ctx, interner))
+            .collect::<Result<_, _>>()
+            .map(QueryValue::List),
+        FilterValue::QueryRef { reference } => {
+            let Some(result) = ctx.resolved_refs.get(&reference.op) else {
+                return resolve_bound_value(alias, label, value, ctx);
+            };
+            match reference.steps.as_slice() {
+                [NavStep::All, _, ..] => Ok(QueryValue::List(resolve_query_ref_column(
+                    result,
+                    &reference.steps,
+                    interner,
+                ))),
+                [] | [NavStep::All] => resolve_bound_value(alias, label, value, ctx),
+                _ => {
+                    Ok(resolve_filter_query(value, &InnerValue::Null, ctx)
+                        .unwrap_or(QueryValue::Null))
+                }
+            }
+        }
+        _ => resolve_bound_value(alias, label, value, ctx),
+    }
 }
 
 /// What the parameters of one `Call` are resolved against.
@@ -72,7 +111,13 @@ impl<'a> CallInputs<'a> {
             .iter()
             .enumerate()
             .map(|(i, value)| {
-                resolve_bound_value(self.alias, format_args!("call parameter {i}"), value, &ctx)
+                resolve_call_param(
+                    self.alias,
+                    format_args!("call parameter {i}"),
+                    value,
+                    &ctx,
+                    interner,
+                )
             })
             .collect()
     }

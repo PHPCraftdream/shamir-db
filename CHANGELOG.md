@@ -22,12 +22,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   result. A parameter now has the value the same expression gets in the `bind`
   of a sub-batch.
 - Breaking: a parameter that cannot be resolved fails the call before the
-  function runs (`unbound_param` for a missing `$param`); it was `null`. This
-  includes a `$query` that finds nothing and a `$query` column over rows of
-  which one lacks the field (those rows were left out). So does a whole
-  row of a read that selected columns (it was `null`).
+  function runs (`unbound_param` for a missing `$param`); it was `null`. So does
+  a whole read that selected columns (its rows were `null`). A missing row or
+  field stays `null`, and a `$query` column still leaves out rows without the
+  field.
 - Fixed: `$query` of inserted rows as a whole resolves in `bind` and loop lists
-  too.
+  too. A `for_each` over inserted rows ran no iteration; it now runs one for
+  each row, with the writes in its body.
 
 ### A filter no row can answer is refused
 - Fixed: `DELETE` and `UPDATE` whose filter held `vector_similarity` took every

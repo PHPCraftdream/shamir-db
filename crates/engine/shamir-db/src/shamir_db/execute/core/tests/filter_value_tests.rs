@@ -11,7 +11,9 @@ use crate::types::common::TMap;
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::filter::{FilterExpr, FilterExprOp, FnCall};
 use shamir_query_types::read::query_result::{QueryResult, QueryResultValue};
-use shamir_query_types::read::{BindingSlot, FieldId, FieldTarget, IdPath, OpSlot, QueryRecord};
+use shamir_query_types::read::{
+    BindingSlot, FieldId, FieldTarget, IdPath, NavStep, OpSlot, QueryRecord, RefStep,
+};
 use shamir_query_types::write::{DVal, InsertedRecord};
 use shamir_types::types::value::QueryValue;
 
@@ -95,6 +97,36 @@ fn whole_inserted_rows_keep_their_field_maps() {
     );
 }
 
+/// A column leaves out the row without the field; one missing value is null.
+#[test]
+fn a_field_a_row_lacks_is_absent_not_an_error() {
+    let email = FieldId::new(7).expect("nonzero field id");
+    let mut with_email = TMap::default();
+    with_email.insert(email, DVal::Int(1));
+    let mut refs: TMap<OpSlot, QueryResult> = TMap::default();
+    refs.insert(
+        OpSlot(1),
+        QueryResult::with_value(QueryResultValue::Call(DVal::Array(vec![
+            DVal::Map(with_email),
+            DVal::Map(TMap::default()),
+        ]))),
+    );
+    let at = |step| FilterValue::QueryRef {
+        reference: RefStep {
+            op: OpSlot(1),
+            steps: vec![step, NavStep::Field(email)],
+        },
+    };
+    assert_eq!(
+        resolve(at(NavStep::All), &refs).expect("column"),
+        QueryValue::List(vec![QueryValue::Int(1)])
+    );
+    assert_eq!(
+        resolve(at(NavStep::Index(1)), &refs).expect("absent field"),
+        QueryValue::Null
+    );
+}
+
 // ── Call parameters: refusals ────────────────────────────────────────────────
 
 fn test_field_target() -> FieldTarget {
@@ -104,7 +136,7 @@ fn test_field_target() -> FieldTarget {
 }
 
 #[test]
-fn a_query_ref_that_finds_nothing_is_an_error() {
+fn a_query_ref_to_no_result_is_an_error() {
     let refs = TMap::default();
     assert!(resolve(FilterValue::query_ref(OpSlot(9)), &refs).is_err());
 }

@@ -1,6 +1,6 @@
 //! A `Call` parameter reaches the function with the value the same expression
 //! gets in a sub-batch `bind`; one that cannot be resolved fails the call
-//! before the function runs.
+//! before the function runs. Data that is not there is `null`.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -151,13 +151,17 @@ async fn an_unbound_param_fails_the_call_before_the_function_runs() {
 }
 
 #[tokio::test]
-async fn a_query_ref_that_finds_nothing_fails_the_call() {
+async fn a_query_ref_to_a_missing_row_is_null() {
     let (shamir, runs) = setup_echo().await;
     let mut batch = Batch::new();
     batch.id(1);
     let first = batch.call("first", "echo", [lit(1_i64)]);
     batch.call("second", "echo", [first.row(9).get()]);
 
-    run(&shamir, batch).await.expect_err("row 9 does not exist");
-    assert_eq!(runs.load(Ordering::Relaxed), 1, "only the producer ran");
+    let response = run(&shamir, batch).await.expect("both calls");
+    assert_eq!(
+        echoed(&response.results[&OpSlot(1)]),
+        &DVal::Array(vec![DVal::Null])
+    );
+    assert_eq!(runs.load(Ordering::Relaxed), 2);
 }
