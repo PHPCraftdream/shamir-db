@@ -137,7 +137,7 @@ async fn limit_offset_pages_order_ties_alike_on_every_path() {
                 };
                 assert_eq!(
                     page(&f, path, desc, one).await,
-                    [name.clone()],
+                    std::slice::from_ref(name),
                     "{path:?}, desc {desc}, offset {offset}"
                 );
             }
