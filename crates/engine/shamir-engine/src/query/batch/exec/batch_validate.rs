@@ -235,7 +235,9 @@ fn validate_entry_surfaces(entry: &QueryEntry, alias: &str) -> Result<(), BatchE
     }
     for value in values {
         validate_value_surface(alias, value)?;
+        map_row_form_result(alias, crate::query::filter::check_value_row_forms(value))?;
     }
+    validate_row_forms(entry, alias)?;
     for expression in expressions {
         let depth = shamir_query_types::filter::check_select_expr_depth(expression);
         map_depth_result(alias, depth)?;
@@ -243,6 +245,35 @@ fn validate_entry_surfaces(entry: &QueryEntry, alias: &str) -> Result<(), BatchE
         map_guard_result(alias, patterns)?;
     }
     Ok(())
+}
+
+/// Refuses, before anything is read or written, a filter no row can answer.
+/// A read's WHERE is the table's to judge: a vector index may answer it.
+fn validate_row_forms(entry: &QueryEntry, alias: &str) -> Result<(), BatchError> {
+    let mut rows: Vec<&Filter> = entry.when.iter().collect();
+    match &entry.op {
+        BatchOp::Delete(delete) => rows.push(&delete.where_clause),
+        BatchOp::Update(update) => rows.extend(update.where_clause.iter()),
+        BatchOp::Subscribe(subscribe) => rows.extend(
+            subscribe
+                .subscribe
+                .iter()
+                .filter_map(|source| source.filter.as_ref()),
+        ),
+        BatchOp::Read(read) => {
+            if let Some(having) = read.group_by.as_ref().and_then(|g| g.having.as_ref()) {
+                map_row_form_result(alias, crate::query::filter::check_having_filter(having))?;
+            }
+        }
+        _ => {}
+    }
+    rows.into_iter().try_for_each(|filter| {
+        map_row_form_result(alias, crate::query::filter::check_row_filter(filter))
+    })
+}
+
+fn map_row_form_result(alias: &str, result: Result<(), String>) -> Result<(), BatchError> {
+    result.map_err(|message| BatchError::query_coded(alias, "validation", message))
 }
 
 fn collect_read_surfaces<'a>(

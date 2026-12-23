@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use shamir_collections::TFxMap;
+use shamir_engine_query::query::filter::{check_having_filter, check_row_filter};
 use shamir_engine_query::query::read::{exec, GroupBy, ReadQuery, Temporal};
 use shamir_query_types::read::{FieldTarget, IdPath, SelectItem};
 use shamir_storage::error::{DbError, DbResult};
@@ -12,6 +13,8 @@ use shamir_types::core::interner::{Interner, InternerKey};
 use crate::read::dispatch::explain::{
     contains_vector_similarity, order_slot_keys, select_slot_keys,
 };
+use crate::read::planning::read_planner::encode_dval_for_sort;
+use crate::read::vector::filtered_vector::snapshot_vector_query;
 
 /// Refuses the clauses the read cannot honour. `Some` is the query to run
 /// instead: its grouped ORDER BY paths name the columns of the grouped row.
@@ -21,6 +24,7 @@ pub(crate) fn check_read_shape(
     overlay: Option<&TFxMap<u64, String>>,
 ) -> DbResult<Option<ReadQuery>> {
     check_temporal(query)?;
+    check_filters(query)?;
     check_keyset(query)?;
     check_order_slots(query, interner, overlay)?;
     grouped_order(query, interner, overlay)
@@ -75,6 +79,22 @@ fn check_temporal(query: &ReadQuery) -> DbResult<()> {
     }
 }
 
+/// Every clause tested against a row has a row form. A vector conjunct is the
+/// one predicate answered without it, by the vector paths.
+fn check_filters(query: &ReadQuery) -> DbResult<()> {
+    if let Some(filter) = &query.r#where {
+        let row_part = match snapshot_vector_query(filter) {
+            Some(vector) => vector.residual.as_ref().map(check_row_filter),
+            None => Some(check_row_filter(filter)),
+        };
+        row_part.transpose().map_err(DbError::Validation)?;
+    }
+    if let Some(having) = query.group_by.as_ref().and_then(|g| g.having.as_ref()) {
+        check_having_filter(having).map_err(DbError::Validation)?;
+    }
+    Ok(())
+}
+
 /// A non-empty keyset key must have a row order to continue.
 fn check_keyset(query: &ReadQuery) -> DbResult<()> {
     let Some((key, _)) = query.pagination.keyset() else {
@@ -96,6 +116,14 @@ fn check_keyset(query: &ReadQuery) -> DbResult<()> {
         return refuse(
             "Pagination::After (keyset pagination) is not supported with GROUP BY, aggregates \
              or DISTINCT",
+        );
+    }
+    if key
+        .iter()
+        .any(|value| encode_dval_for_sort(value).is_none())
+    {
+        return refuse(
+            "Pagination::After (keyset pagination) takes indexable scalar key values only",
         );
     }
     Ok(())

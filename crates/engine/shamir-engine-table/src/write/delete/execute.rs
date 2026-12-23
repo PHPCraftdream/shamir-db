@@ -3,6 +3,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use futures::StreamExt;
 
+use shamir_engine_query::query::filter::check_row_filter;
 use shamir_engine_query::query::filter::eval::compile_filter;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::write::{DeleteOp, InsertedRecord, WriteResult};
@@ -37,6 +38,8 @@ impl TableManager {
         repo: u64,
     ) -> DbResult<WriteResult> {
         let start = Instant::now();
+        // Refused before any row is read.
+        check_row_filter(&op.where_clause).map_err(shamir_storage::error::DbError::Validation)?;
         let batch_size = 1000;
         let interner = self.interner().get().await?;
 

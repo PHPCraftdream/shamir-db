@@ -3,6 +3,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use futures::StreamExt;
 
+use shamir_engine_query::query::filter::check_row_filter;
 use shamir_engine_query::query::filter::eval::compile_filter;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::write::{InsertedRecord, UpdateOp, UpdateReturnMode, WriteResult};
@@ -44,6 +45,10 @@ impl TableManager {
         repo: u64,
     ) -> DbResult<WriteResult> {
         let start = Instant::now();
+        // Refused before any row is read.
+        if let Some(filter) = &op.where_clause {
+            check_row_filter(filter).map_err(shamir_storage::error::DbError::Validation)?;
+        }
         let batch_size = 1000;
         // Table name is immutable for the whole call — hash it ONCE and
         // reuse the `u64` everywhere below, instead of `self.table_token()`

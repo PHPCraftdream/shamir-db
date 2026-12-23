@@ -500,9 +500,6 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   BY`, `min` and `max` over such mixtures depend on row order, and an index may
   order them differently. A decimal compares with a float through `f64` (a record
   holds a decimal as text, so only computed values meet this).
-- **An as-of keyset read ignores a key value that cannot be indexed** (a list,
-  a map or `NaN`): without a usable sorted index it returns the first page.
-  Server cursors detect this and continue by offset.
 - **`DISTINCT` with `ORDER BY` on plain rows sorts before it removes
   duplicates**, so it holds every matching row in memory.
 - **`unique` and `sorted` are mutually exclusive on the same index.**

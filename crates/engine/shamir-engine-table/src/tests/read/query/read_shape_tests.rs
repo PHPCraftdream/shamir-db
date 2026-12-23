@@ -257,6 +257,13 @@ async fn as_of_keyset_refuses_collapsing_reads() {
         .pagination(Pagination::after(vec![DVal::Int(1), DVal::Int(1)], Some(1)));
     short_key.temporal = as_of(&f);
     assert_refused(&f, &short_key, "Pagination::After").await;
+
+    let mut unindexable = select_n(&f)
+        .await
+        .order_by(OrderBy::asc(n))
+        .pagination(Pagination::after(vec![DVal::Array(vec![])], Some(1)));
+    unindexable.temporal = as_of(&f);
+    assert_refused(&f, &unindexable, "indexable scalar").await;
 }
 
 #[tokio::test]

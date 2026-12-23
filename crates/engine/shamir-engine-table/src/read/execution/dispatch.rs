@@ -9,11 +9,12 @@ use crate::read::dispatch::explain::contains_vector_similarity;
 use crate::read::dispatch::scan::KeysetSource;
 use crate::read::planning::read_shape::check_read_shape;
 use crate::read::vector::filtered_vector::{
-    snapshot_vector_query, try_extract_filtered_vector_query,
+    no_vector_index, snapshot_vector_query, try_extract_filtered_vector_query,
 };
 use crate::support::storage::record_cow::RecordCow;
 use crate::table_manager::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
+use shamir_engine_query::query::filter::Filter;
 use shamir_engine_query::query::read::{
     exec, GroupBy, QueryResult, QueryStats, ReadQuery, Select, SelectItem, Temporal,
 };
@@ -270,6 +271,13 @@ impl TableManager {
 
         let checked = check_read_shape(query, interner, ctx.interner_overlay_reverse())?;
         let query = checked.as_ref().unwrap_or(query);
+
+        if let Some(t) = tx.filter(|t| t.isolation == shamir_tx::IsolationLevel::Pessimistic) {
+            if let Some(fvq) = query.r#where.as_ref().and_then(snapshot_vector_query) {
+                self.lock_vector_candidates(fvq.residual.as_ref(), ctx, t)
+                    .await?;
+            }
+        }
 
         // T4: temporal reads. `History` returns the per-key version
         // timeline for the records that currently match `where`;
@@ -528,6 +536,11 @@ impl TableManager {
                 ))
                 .await;
             }
+        }
+
+        // No vector index answered it, and no scan can.
+        if matches!(query.r#where, Some(Filter::VectorSimilarity { .. })) {
+            return Err(no_vector_index());
         }
 
         // Try index scan first (base_index btree)

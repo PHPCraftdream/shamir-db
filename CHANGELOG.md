@@ -16,6 +16,19 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A filter no row can answer is refused
+- Fixed: `DELETE` and `UPDATE` whose filter held `vector_similarity` took every
+  row, foreign-key actions included. Such a write is refused before any row is
+  read; so are `when`, a subscription filter and `HAVING` with it.
+- Breaking: a read with `vector_similarity` is answered only through a ready
+  vector index, as the whole `WHERE` or one conjunct of its top-level `AND`.
+  Without an index, inside `OR` or `NOT`, or twice, it is refused; it returned
+  rows the predicate never saw.
+- Breaking: a filter that addresses the record id or a selected output (outside
+  `HAVING`), and a `computed` comparison with an unknown `cmp` or with
+  `expr_args`, are refused.
+- Breaking: a cursor with `explain` is refused.
+
 ### A read answers what was asked, or refuses
 - Breaking: a `History` read refuses `ORDER BY`, `GROUP BY`, `HAVING`,
   aggregates, `DISTINCT`, keyset pagination and `explain`; they were ignored.
@@ -23,9 +36,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Breaking: an `AsOf` read refuses `with_version` and `explain`; it answered
   without versions and with rows instead of a plan. Both temporal reads refuse
   vector similarity, which matched every row.
-- Breaking: keyset pagination with `GROUP BY`, aggregates, `DISTINCT` or a key
-  that does not match `ORDER BY` is refused on every read; an as-of read
-  returned the first page.
+- Breaking: keyset pagination with `GROUP BY`, aggregates, `DISTINCT`, a key
+  that does not match `ORDER BY` or a key value that is not an indexable scalar
+  is refused on every read; an as-of read returned the first page.
 - Breaking: `ORDER BY` in a grouped query must name a grouping field, a
   selected field or a selected output, and an `ORDER BY` output must exist and
   have its own label. Such orders did not sort.
