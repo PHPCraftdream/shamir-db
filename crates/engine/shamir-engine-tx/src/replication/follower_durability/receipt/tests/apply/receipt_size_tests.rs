@@ -52,7 +52,10 @@ fn key(leader_version: u64, row: usize) -> RecordId {
 
 async fn open(path: &Path) -> RepoInstance {
     RepoInstance::from_factory(
-        format!("receipt-size-{}", path.display().to_string().replace('\\', "_")),
+        format!(
+            "receipt-size-{}",
+            path.display().to_string().replace('\\', "_")
+        ),
         BoxRepoFactory::fjall_raw(path),
         vec![TableConfig::new("items")],
     )
