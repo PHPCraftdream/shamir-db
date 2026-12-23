@@ -16,6 +16,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Recursion in the `shamir` language
+- New: a function may call itself, directly or through others. At most 128
+  recursive calls are active; one more is the error `call depth exceeded`.
+
+### The browser client works in a bundled application
+- Fixed: an application built by an ordinary bundler could not log in with a
+  password, because the bundler did not find the Argon2 WebAssembly file. It
+  needs no setting now.
+
 ### An answer no longer depends on an index
 - Fixed: a sorted index compared numbers by type: ranges, `ORDER BY`, keyset
   pages, `min`/`max` and `count(*)` over `$in` now answer integers, floats and

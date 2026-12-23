@@ -22,6 +22,7 @@
     }
   },
   "browser": {
+    "argon2-browser": "argon2-browser/dist/argon2-bundled.min.js",
     "./dist/index.js": "./dist/browser.js"
   },
   "files": [

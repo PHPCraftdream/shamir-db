@@ -29,6 +29,7 @@ import {
 } from '../../../__tests__/connection/support/failure-diagnostics.js';
 import { Browser, findBrowser, spkiSha256 } from './support/browser.js';
 import type { BrowserPage } from './support/browser-page.js';
+import { bundlePage } from './support/bundle.js';
 import { buildClient, PageServer } from './support/page-server.js';
 import { TcpRelay } from './support/tcp-relay.js';
 
@@ -60,8 +61,8 @@ describe.skipIf(!SERVER_AVAILABLE || BROWSER === undefined)('browser client in a
     recorder.mark(step);
     return withFailureDiagnostics(recorder, () => server?.logs() ?? '', body);
   };
-  const open = (origin: number): Promise<BrowserPage> =>
-    browser!.openPage(`https://${pages!.authority(origin)}/`, (line) => recorder.event(line));
+  const open = (origin: number, page = ''): Promise<BrowserPage> =>
+    browser!.openPage(`https://${pages!.authority(origin)}/${page}`, (line) => recorder.event(line));
   const login = () => ({ port: relay!.port, username: ADMIN_USER, password: ADMIN_PASSWORD, pin });
   const addPerson = (id: string, name: string, city: string) =>
     admin!.execute(db, Batch.create(id).add('row', write.insert('people', [{ id, name, city }])).build());
@@ -70,12 +71,13 @@ describe.skipIf(!SERVER_AVAILABLE || BROWSER === undefined)('browser client in a
     diagnosed('start', async () => {
       workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shamir-ts-pages-'));
       buildClient(path.join(workDir, 'client'));
+      await bundlePage(path.join(workDir, 'bundle'));
       expect(generateSelfSignedCert(workDir)).toBe(true);
       const tls = {
         key: fs.readFileSync(path.join(workDir, 'key.pem'), 'utf8'),
         cert: fs.readFileSync(path.join(workDir, 'cert.pem'), 'utf8'),
       };
-      pages = await PageServer.start(tls, path.join(workDir, 'client'), 2);
+      pages = await PageServer.start(tls, path.join(workDir, 'client'), path.join(workDir, 'bundle'), 2);
       relay = await TcpRelay.start();
       server = await startMultiListenerServer({
         origin: `https://${pages.authority(ALLOWED)}`,
@@ -133,6 +135,15 @@ describe.skipIf(!SERVER_AVAILABLE || BROWSER === undefined)('browser client in a
           expect.objectContaining({ id: 'p2', name: 'Ben' }),
         ]),
       );
+    }));
+
+  it('works in an application built by a bundler, with no setting for the client', () =>
+    diagnosed('bundled page', async () => {
+      const bundled = await open(ALLOWED, 'bundled');
+      expect(await bundled.run<SignedIn>('signIn', login())).toMatchObject({ sessionIdLength: 32, pin });
+      expect(await bundled.run<object[]>('find', { db, city: 'Safed' })).toHaveLength(1);
+      expect(await bundled.run('logout')).toBe(1);
+      await bundled.close();
     }));
 
   it('receives a subscription push named by fields', () =>

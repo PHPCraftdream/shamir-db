@@ -724,7 +724,12 @@ fn checked_call_capability_rejects_nonprocedure_entries_and_helpers() {
 #[test]
 fn checked_call_reports_cycle_and_opaque_boundaries() {
     let cycle = "fn loop(value: i64) -> i64 { return loop(value); }\n@entry procedure caller(value: i64) -> i64 { return loop(value); }";
-    assert_diag_codes(cycle, &["T008"]);
+    let options = CompileOptions {
+        stage: Stage::Procedures,
+        allow_recursion: false,
+        ..CompileOptions::default()
+    };
+    assert_call_diag_codes(cycle, &options, "T008");
     for (signature, source) in [
         (
             b"procedure(value:Batch)->i64".as_slice(),

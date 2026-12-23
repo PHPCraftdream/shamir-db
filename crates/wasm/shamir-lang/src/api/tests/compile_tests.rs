@@ -13,6 +13,13 @@ fn default_options() -> CompileOptions {
     CompileOptions::default()
 }
 
+fn without_recursion() -> CompileOptions {
+    CompileOptions {
+        allow_recursion: false,
+        ..Default::default()
+    }
+}
+
 #[test]
 fn compiles_deterministically() {
     let first = compile(FIXTURE, &default_options()).expect("fixture compiles");
@@ -844,19 +851,16 @@ fn codes_of(error: CompileError) -> Vec<&'static str> {
 }
 
 #[test]
-fn default_options_reject_recursion_with_t008() {
+fn recursion_turned_off_is_t008() {
     let source = recursive_fixture();
-    let error = compile(source, &default_options()).expect_err("recursion is gated off");
+    let error = compile(source, &without_recursion()).expect_err("recursion is gated off");
     assert!(codes_of(error).contains(&"T008"));
 }
 
 #[test]
 fn gated_recursion_compiles_deterministically() {
     let source = recursive_fixture();
-    let options = CompileOptions {
-        allow_recursion: true,
-        ..Default::default()
-    };
+    let options = default_options();
     let first = compile(source, &options).expect("gated recursion compiles");
     let second = compile(source, &options).expect("gated recursion compiles");
     assert_eq!(first.wasm, second.wasm);
@@ -879,12 +883,8 @@ fn odd(n: i64) -> i64 {
 }
 @entry scalar probe() -> i64 { return even(4); }
 ";
-    let options = CompileOptions {
-        allow_recursion: true,
-        ..Default::default()
-    };
-    assert!(compile(source, &options).is_ok());
-    let error = compile(source, &default_options()).expect_err("gate off rejects cycles");
+    assert!(compile(source, &default_options()).is_ok());
+    let error = compile(source, &without_recursion()).expect_err("gate off rejects cycles");
     assert!(codes_of(error).contains(&"T008"));
 }
 
