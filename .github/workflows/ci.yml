@@ -25,8 +25,7 @@ on:
         default: computed
         type: choice
         options: [computed, workspace]
-  # Weekly safety net: macOS cells run only here and on workflow_dispatch;
-  # pull_request and push runs skip them (CI-05).
+  # Weekly safety net. macOS has its own workflow, macos.yml.
   schedule:
     - cron: '17 3 * * 1'
 
@@ -299,8 +298,7 @@ jobs:
       # (manual dispatch and the weekly schedule always run it).
       - uses: ./.github/actions/alert-rules
 
-  # Lint on ubuntu and windows on every PR (macOS joins on workflow_dispatch
-  # and the weekly schedule: CI-05, the macOS runner queue is the bottleneck).
+  # Lint on ubuntu and windows on every PR (macOS: weekly, macos.yml).
   # Crucial for cross-platform correctness:
   # `#[cfg(windows)]` / `#[cfg(target_os = "macos")]` branches (service
   # installers, runtime, signal handling) are ONLY compiled — and therefore
@@ -314,7 +312,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(contains(fromJSON('["workflow_dispatch","schedule"]'), github.event_name) && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
@@ -462,7 +460,7 @@ jobs:
   # resolution legitimately equals the label.  Reduced-feature cells catch
   # missing `cfg` guards that the workspace-wide jobs unify away.
   # Feature resolution is OS-independent, so PR runs use ubuntu only; the
-  # windows and macOS cells run on workflow_dispatch and the weekly schedule.
+  # windows cells run on workflow_dispatch and the weekly schedule.
   engine-features:
     name: engine features (${{ matrix.cell.id }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -472,7 +470,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(contains(fromJSON('["workflow_dispatch","schedule"]'), github.event_name) && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON(contains(fromJSON('["workflow_dispatch","schedule"]'), github.event_name) && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest"]') }}
         cell:
           - { id: no-default, flags: "--no-default-features" }
           - { id: fjall, flags: "--no-default-features --features fjall" }
@@ -590,7 +588,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(contains(fromJSON('["workflow_dispatch","schedule"]'), github.event_name) && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/actions/build-test-archive
@@ -618,12 +616,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(contains(fromJSON('["workflow_dispatch","schedule"]'), github.event_name) && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        os: [ubuntu-latest, windows-latest]
         part: [1, 2]
         exclude:
           - os: ubuntu-latest
-            part: 2
-          - os: macos-latest
             part: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -747,7 +743,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(contains(fromJSON('["workflow_dispatch","schedule"]'), github.event_name) && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       # The ubuntu runner ran out of disk while linking the integration test
@@ -1225,7 +1221,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event.pull_request.draft && needs.plan.outputs.full != 'true') && '["ubuntu-latest"]' || (contains(fromJSON('["workflow_dispatch","schedule"]'), github.event_name) && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]')) }}
+        os: ${{ fromJSON((github.event.pull_request.draft && needs.plan.outputs.full != 'true') && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         config: ${{ fromJSON((github.event.pull_request.draft && needs.plan.outputs.full != 'true') && '[{"id":"default","flags":""}]' || '[{"id":"default","flags":""},{"id":"test-util-fts","flags":"--features shamir-engine/test-util,shamir-engine/fts_indexed_long"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -1656,7 +1652,7 @@ jobs:
       - uses: ./.github/actions/live-node
 
   # Evidence that admitted `shamir` recursion and call chains fit the Wasm
-  # stack in the release profile (fat LTO, as shipped) on all three OSes.
+  # stack in the release profile (fat LTO, as shipped); macOS runs it in macos.yml.
   # Weekly and manual runs only, never the pull request matrix. A leg that gets
   # no runner is cancelled or fails, never skipped, and the merge gate of such a
   # run fails on it.
@@ -1668,7 +1664,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0

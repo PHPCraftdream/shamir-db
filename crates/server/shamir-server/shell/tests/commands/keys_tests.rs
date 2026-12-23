@@ -434,7 +434,9 @@ fn obsolete_profile_fields_are_refused_by_name_without_echoing_secrets() {
     let root = tempfile::tempdir().expect("temp profile root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("set profile root mode");
-    let profile = root.path().join("fixture.ktav");
+    // The macOS temp folder is behind the /var symlink, which a profile root refuses.
+    let root_path = root.path().canonicalize().expect("real profile root");
+    let profile = root_path.join("fixture.ktav");
     std::fs::write(
         &profile,
         "address: 127.0.0.1:7331\ntransport: tls\nusername: admin\nca_path: /very/secret/place.pem\n",
@@ -443,7 +445,7 @@ fn obsolete_profile_fields_are_refused_by_name_without_echoing_secrets() {
     std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o600))
         .expect("set profile mode");
     let terminal = RefusingTerminal;
-    let (code, stderr) = scripted(&[], "profile show fixture\n", &terminal, root.path());
+    let (code, stderr) = scripted(&[], "profile show fixture\n", &terminal, &root_path);
     assert_eq!(code, 0);
     assert!(
         stderr.contains("obsolete_profile_field"),
