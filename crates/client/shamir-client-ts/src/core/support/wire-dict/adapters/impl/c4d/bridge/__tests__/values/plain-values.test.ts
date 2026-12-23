@@ -6,16 +6,16 @@
 
 import { describe, expect, it } from 'vitest';
 
-import '../../../../../root/request.js';
-import { lowerDbRequest } from '../db-bridge.js';
-import { expression } from '../../../../../../../builders/read/expression.js';
-import { filter } from '../../../../../../../builders/read/filter.js';
-import { Query } from '../../../../../../../builders/read/query.js';
-import { insert, update, upsert } from '../../../../../../../builders/write/write.js';
-import { addSchemaRule, field } from '../../../../../../../builders/ddl/index.js';
-import { DictionaryCache, RepoDictionaryScope } from '../../../../../../dictionary/dictionary-cache.js';
+import '../../../../../../root/request.js';
+import { lowerDbRequest } from '../../db-bridge.js';
+import { expression } from '../../../../../../../../builders/read/expression.js';
+import { filter } from '../../../../../../../../builders/read/filter.js';
+import { Query } from '../../../../../../../../builders/read/query.js';
+import { insert, update, upsert } from '../../../../../../../../builders/write/write.js';
+import { addSchemaRule, field } from '../../../../../../../../builders/ddl/index.js';
+import { DictionaryCache, RepoDictionaryScope } from '../../../../../../../dictionary/dictionary-cache.js';
 
-import type { BridgeDictionary } from '../lower-schema.js';
+import type { BridgeDictionary } from '../../lower-schema.js';
 
 function scope(): BridgeDictionary {
   const cache = new DictionaryCache();
