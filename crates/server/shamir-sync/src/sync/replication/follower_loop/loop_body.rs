@@ -21,7 +21,7 @@ use crate::replication::identity_fence::followed_tables::FollowedTables;
 use crate::replication::identity_fence::greeting::Greeting;
 use crate::replication::source;
 use crate::replication::source::seed::terminal::{
-    apply_batch, clear_stall, note_swallowed_failure, report_note, PendingStall,
+    apply_batch, clear_stall, clear_stopped_note, note_swallowed_failure, report_note, PendingStall,
 };
 use crate::replication::source::{leader_epoch_of, PullClaim, ReplSource};
 
@@ -260,6 +260,8 @@ pub(super) async fn run_follower_loop_internal(
     let mut consecutive_failures: usize = 0;
     let mut prev_bookmark: Option<u64> = None;
     let mut stall_reported = false;
+    // An earlier run may have left a note saying that this target stopped.
+    let mut stopped_note_pending = true;
     // Names this follower's journal hold on the leader: the local repository's
     // lineage, which survives restarts. Read once per run.
     let mut follower_id: Option<String> = None;
@@ -692,6 +694,18 @@ pub(super) async fn run_follower_loop_internal(
                     current_version,
                 });
             }
+        }
+
+        if stopped_note_pending {
+            stopped_note_pending = !clear_stopped_note(
+                status_local,
+                subscription,
+                (&db_name, &repo),
+                bookmark,
+                lease_generation,
+                greeting.trust.note().as_deref(),
+            )
+            .await;
         }
 
         // Before the apply below: its changes may follow those tables.

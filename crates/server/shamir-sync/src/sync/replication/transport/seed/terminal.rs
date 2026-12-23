@@ -138,13 +138,40 @@ pub(crate) async fn note_stopped_target(
     ) {
         return;
     }
-    let message = format!("follower of {target} stopped: {error}; it is started again");
+    let message = format!(
+        "{}{error}; it is started again",
+        stopped_note_prefix(target)
+    );
+    let _notes = STATUS_NOTES.lock().await;
     if let Err(mark_error) = home
         .set_subscription_status_message(name, &message, generation)
         .await
     {
         warn!(subscription = %name, error = %mark_error, "failed to report a stopped target");
     }
+}
+
+/// Makes "read the note, then replace it" atomic among the writers of
+/// `status_message` here. Taken before the replication control lock.
+static STATUS_NOTES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const STOPPED_NOTE: &str = "follower of ";
+
+fn stopped_note_prefix(target: &str) -> String {
+    format!("{STOPPED_NOTE}{target} stopped: ")
+}
+
+/// The `status_message` of subscription `name`, empty when it has none.
+async fn current_note(home: &ShamirDb, name: &str) -> DbResult<String> {
+    let table = home.system_store().subscriptions_table().await?;
+    let records = read_all(&table, "subscriptions").await?;
+    Ok(records
+        .iter()
+        .find(|r| r.get("name").and_then(|v| v.as_str()) == Some(name))
+        .and_then(|r| r.get("status_message"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned())
 }
 
 /// Round-6 item 2 currency check: read the CURRENT `system/subscriptions`
@@ -326,6 +353,7 @@ async fn persist_live_status(
     name: &str,
     message: &str,
     generation: u64,
+    replaces: impl Fn(&str) -> bool,
 ) -> Option<DbResult<()>> {
     let (db, gate, cancel) = local;
     let _writer = if let Some(gate) = gate {
@@ -337,10 +365,15 @@ async fn persist_live_status(
     } else {
         None
     };
-    Some(
-        db.set_subscription_status_message(name, message, generation)
-            .await,
-    )
+    let _notes = STATUS_NOTES.lock().await;
+    Some(match current_note(db, name).await {
+        Ok(old) if replaces(&old) => {
+            db.set_subscription_status_message(name, message, generation)
+                .await
+        }
+        Ok(_) => Ok(()),
+        Err(error) => Err(error),
+    })
 }
 
 /// PR6b-3 stall visibility: once [`STALL_VISIBILITY_THRESHOLD`] consecutive
@@ -399,7 +432,8 @@ pub(crate) async fn note_swallowed_failure(
     // R7-5: the latch is set ONLY after a SUCCESSFUL persistence — on Err it
     // stays clear so the NEXT failure retries the write (a failed write must
     // never silence the stall permanently).
-    let Some(result) = persist_live_status(local, name, &message, generation).await else {
+    let Some(result) = persist_live_status(local, name, &message, generation, |_| true).await
+    else {
         return;
     };
     match result {
@@ -435,7 +469,7 @@ pub(crate) async fn report_note(
     let Some(name) = subscription else {
         return true;
     };
-    match persist_live_status(local, name, note, generation).await {
+    match persist_live_status(local, name, note, generation, |_| true).await {
         Some(Ok(())) => true,
         Some(Err(e)) => {
             warn!(
@@ -469,13 +503,11 @@ pub(crate) async fn clear_stall(
     let Some(name) = subscription else {
         return;
     };
-    let mut message = format!("replication progress restored; durable bookmark at {bookmark}");
-    // The stall message replaced what the status has to keep saying.
-    if let Some(note) = standing_note {
-        message.push_str("; ");
-        message.push_str(note);
-    }
-    let Some(result) = persist_live_status(local, name, &message, generation).await else {
+    let message = progress_note(bookmark, standing_note);
+    // A stopped target's note is cleared by that target only.
+    let keeps_stopped = |old: &str| !old.starts_with(STOPPED_NOTE);
+    let Some(result) = persist_live_status(local, name, &message, generation, keeps_stopped).await
+    else {
         return;
     };
     if let Err(e) = result {
@@ -492,6 +524,42 @@ pub(crate) async fn clear_stall(
             bookmark,
             "follower_loop: stall cleared (bookmark advanced)"
         );
+    }
+}
+
+fn progress_note(bookmark: u64, standing_note: Option<&str>) -> String {
+    let mut message = format!("replication progress restored; durable bookmark at {bookmark}");
+    // The note being replaced hid what the status has to keep saying.
+    if let Some(note) = standing_note {
+        message.push_str("; ");
+        message.push_str(note);
+    }
+    message
+}
+
+/// On a run's first successful pull: replaces the note saying that this target
+/// had stopped, and no other. `false` when it has to be tried again.
+pub(crate) async fn clear_stopped_note(
+    local: (&ShamirDb, Option<&MaintenanceGate>, &CancellationToken),
+    subscription: Option<&str>,
+    target: (&str, &str),
+    bookmark: u64,
+    generation: u64,
+    standing_note: Option<&str>,
+) -> bool {
+    let Some(name) = subscription else {
+        return true;
+    };
+    let prefix = stopped_note_prefix(&format!("{}/{}", target.0, target.1));
+    let message = progress_note(bookmark, standing_note);
+    let own = |old: &str| old.starts_with(&prefix);
+    match persist_live_status(local, name, &message, generation, own).await {
+        Some(Ok(())) => true,
+        Some(Err(error)) => {
+            warn!(subscription = %name, error = %error, "failed to clear a stopped note (will retry)");
+            false
+        }
+        None => false,
     }
 }
 

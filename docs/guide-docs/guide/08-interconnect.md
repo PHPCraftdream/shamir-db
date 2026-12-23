@@ -314,7 +314,8 @@ VR-style epoch fencing protects against events from a stale leader, but
   back-off and shown in `status_message`. A lost connection is replaced by a
   new session, which checks the pin and says Hello before it pulls. When one
   target of a subscription ends on an error, `status_message` names it and the
-  supervisor starts the subscription again. A pull that finds the follower
+  supervisor starts the subscription again; that target's first successful
+  pull clears the note. A pull that finds the follower
   caught up resets its count of failures. A rejected event is reported by its
   own leader version, and the events before it are applied.
 * **Upstream identity pinning.** `[replication].upstream_pins` maps normalized
