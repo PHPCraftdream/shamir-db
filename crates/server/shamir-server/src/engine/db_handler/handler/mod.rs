@@ -12,4 +12,5 @@ pub(in crate::engine::db_handler) use commit_cleanup::ParkedCommitCleanup;
 pub(in crate::engine::db_handler) use core::*;
 pub use core::{DbRequest, DbResponse, ShamirDbHandler};
 pub(crate) use export_activity::{ExportActivityProjection, ExportJobActivityGuard};
+pub(in crate::engine::db_handler) use mutation_tracker::abandon_with_session;
 pub(in crate::engine) use mutation_tracker::{DisconnectCancel, MutationTasks};

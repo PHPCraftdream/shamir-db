@@ -351,8 +351,15 @@ impl SystemStore {
                 metadata.id
             )));
         }
-        if history
+        // A refused run is forgotten: its id may come again with another body.
+        let recorded = history
             .events
+            .iter()
+            .rposition(|event| {
+                event.kind == JournalEventKind::Refused && event.migration.id == metadata.id
+            })
+            .map_or(0, |refused| refused + 1);
+        if history.events[recorded..]
             .iter()
             .any(|event| event.migration.id == metadata.id && event.checksum != checksum)
         {
@@ -513,6 +520,69 @@ impl SystemStore {
         .await?;
         Ok(event)
     }
+    /// End the run of `metadata` at operation `index`, which was refused and
+    /// changed nothing: one event records it and releases the fence. Returns
+    /// the released generation.
+    pub(in crate::shamir_db) async fn refuse_schema_migration_step(
+        &self,
+        (identity, expected_generation): (DatabaseIdentity, u64),
+        metadata: SchemaMigrationMetadata,
+        checksum: [u8; 32],
+        (index, evidence): (u32, String),
+        context: &SchemaMigrationContext,
+    ) -> DbResult<u64> {
+        self.require_durable_schema_migration_store()?;
+        let _admin = self.schema_migration_admin_lock().await;
+        self.flush_journal_tail().await?;
+        let history = self.read_schema_migration_history(identity).await?;
+        let control = self.load_control(identity).await?.ok_or_else(|| {
+            DbError::Validation(format!(
+                "schema migration fence for {identity} is not acquired"
+            ))
+        })?;
+        if control.generation != expected_generation
+            || control.owner.as_deref() != Some(metadata.id.as_str())
+            || control.state != "owned"
+        {
+            return Err(fence_conflict(
+                identity,
+                expected_generation,
+                control.generation,
+            ));
+        }
+        validate_control_history(&control, &history, &control.row_id)?;
+        let generation = expected_generation.checked_add(1).ok_or_else(|| {
+            DbError::Internal("schema migration fence generation overflow".into())
+        })?;
+        let event = JournalEvent::new(
+            JournalEventInput {
+                identity,
+                sequence: control.sequence,
+                migration: metadata,
+                checksum,
+                kind: JournalEventKind::Refused,
+                body: None,
+                operation_index: Some(index),
+                evidence: Some(evidence),
+                fence_generation: generation,
+            },
+            context,
+        );
+        validate_candidate(&history, event.clone())?;
+        let mut fields = control_fields(identity, Some(&control));
+        fields.insert("generation".into(), QueryValue::Str(generation.to_string()));
+        fields.insert("sequence".into(), next_sequence(control.sequence)?);
+        fields.insert("owner".into(), QueryValue::Null);
+        fields.insert("state".into(), QueryValue::Str("released".into()));
+        Box::pin(self.commit_transition(
+            Some(&control),
+            QueryValue::Map(fields),
+            &event,
+            &mut |_| {},
+        ))
+        .await?;
+        Ok(generation)
+    }
     pub async fn release_schema_migration_fence(
         &self,
         identity: DatabaseIdentity,
@@ -597,7 +667,8 @@ impl SystemStore {
     }
     /// Open-time fence snapshot after full journal and control validation.
     /// A terminal `Applied` proves effects, but only `FenceReleased` frees
-    /// the fence. Do not add `Applied` to the operation-recovery queue.
+    /// the fence; `Refused` frees it itself. Do not add `Applied` to the
+    /// operation-recovery queue.
     pub async fn owned_schema_migration_fence(
         &self,
         identity: DatabaseIdentity,
@@ -606,7 +677,12 @@ impl SystemStore {
         Ok(history
             .events
             .last()
-            .filter(|event| event.kind != JournalEventKind::FenceReleased)
+            .filter(|event| {
+                !matches!(
+                    event.kind,
+                    JournalEventKind::FenceReleased | JournalEventKind::Refused
+                )
+            })
             .map(|event| event.fence_generation))
     }
     /// The journal partition's explicit durable tail; also the retry's pre-ack tail (finding 1).

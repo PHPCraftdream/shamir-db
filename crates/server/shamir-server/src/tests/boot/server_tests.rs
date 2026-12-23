@@ -28,6 +28,7 @@ async fn launcher_starts_http_loopback_ephemeral_and_shuts_down_cleanly() {
         },
         durability: Default::default(),
         transactions: Default::default(),
+        read_cache: Default::default(),
         kdf_defaults: KdfConfig {
             memory_kb: 19_456,
             time: 2,
@@ -111,6 +112,7 @@ async fn launcher_shutdown_stops_token_gc_task() {
         },
         durability: Default::default(),
         transactions: Default::default(),
+        read_cache: Default::default(),
         kdf_defaults: KdfConfig {
             memory_kb: 19_456,
             time: 2,

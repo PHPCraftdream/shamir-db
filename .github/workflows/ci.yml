@@ -193,10 +193,7 @@ jobs:
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
       - name: enable sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       - run: cargo fmt --all -- --check
       - name: matrix helper unit tests
         run: |
@@ -328,10 +325,7 @@ jobs:
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
       - name: enable sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       - name: cargo clippy (selected packages)
         if: needs.affected.outputs.run_check == 'true' || needs.affected.outputs.run_pipeline == 'true'
         env:
@@ -359,10 +353,7 @@ jobs:
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
       - name: enable sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       - name: wasm32 guest check (matrix flag)
         if: needs.affected.outputs.run_wasm32 == 'true'
         shell: bash
@@ -396,10 +387,7 @@ jobs:
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
       - name: enable sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       - if: needs.affected.outputs.run_engine == 'true'
         env:
           RUSTDOCFLAGS: "-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links"
@@ -502,10 +490,7 @@ jobs:
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
       - name: enable sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       - name: feature-resolution assertion
         if: needs.affected.outputs.run_engine == 'true'
         run: python3 -I scripts/ci/gates/features_matrix_check.py --expected ${{ matrix.cell.id }} --flags="${{ matrix.cell.flags }}"
@@ -569,10 +554,7 @@ jobs:
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
       - name: enable sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       - name: engine feature cells 1 and 5
         if: needs.affected.outputs.run_engine == 'true'
         shell: bash
@@ -665,10 +647,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
       - name: enable sccache
         if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       - name: download test archive
         if: needs.affected.outputs.run_lib == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -811,10 +790,7 @@ jobs:
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
       - name: enable sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       # bash on every runner (Git Bash on Windows). The build selects exactly
       # the integration test binaries via INTEGRATION_TARGETS (cargo `--test`
       # selectors from the matrix helper); the `-E 'kind(test)'` filterset
@@ -1068,10 +1044,7 @@ jobs:
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
       - name: enable sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       # The `loom` feature triggers build.rs to emit `cfg(loom)` for THIS
       # crate only (not globally), so dependencies aren't dragged into
       # incompatible loom code paths. The `-E 'test(loom_model)'` filter
@@ -1142,10 +1115,7 @@ jobs:
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
       - name: enable sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       - name: cache rust-guard binary
         id: source-guard-bin-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -1276,10 +1246,7 @@ jobs:
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
       - name: enable sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       - name: cache rust-guard binary
         id: rust-guard-selftest-bin-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -1475,10 +1442,7 @@ jobs:
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
       - name: enable sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       - working-directory: tools/rust-guard
         run: cargo nextest run --locked --no-fail-fast
       - run: cargo fmt --manifest-path tools/rust-guard/Cargo.toml -- --check
@@ -1636,10 +1600,7 @@ jobs:
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
       - name: enable sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        uses: ./.github/actions/enable-sccache
       - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b  # v2.89.0
         with:
           tool: cargo-semver-checks@0.51.0

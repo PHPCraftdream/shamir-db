@@ -660,6 +660,47 @@ async fn numeric_asof_full_scan_rows_carry_aligned_ids() {
 }
 
 #[tokio::test]
+async fn asof_keyset_without_a_sorted_index_follows_the_key() {
+    let (tbl, mvcc) = make_mvcc_table().await;
+    intern_fields(&tbl).await;
+
+    let interner = tbl.interner().get().await.unwrap();
+    let name_key = interner.touch_ind("name").unwrap().into_key();
+    let n_key = interner.touch_ind("n").unwrap().into_key();
+    tbl.interner().persist().await.unwrap();
+
+    let mut version = 0;
+    for n in 1..=5 {
+        let id = insert_first(&tbl, &build_record(&name_key, &n_key, "row", n)).await;
+        version = mvcc.version_of(&id.to_bytes());
+    }
+
+    let interner = tbl.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+
+    for (order, key, want) in [
+        (OrderBy::asc(field_target(interner, "n")), 2, [3, 4]),
+        (OrderBy::desc(field_target(interner, "n")), 4, [3, 2]),
+    ] {
+        let mut q = ReadQuery::new("t")
+            .select(Select::fields([field_target(interner, "n")]))
+            .order_by(order)
+            .pagination(Pagination::after(vec![DVal::Int(key)], Some(2)));
+        q.temporal = Temporal::AsOf {
+            at: At::Version(version),
+        };
+        let result = tbl.read(&q, &ctx).await.unwrap();
+        let got: Vec<i64> = result
+            .records
+            .iter()
+            .map(|row| row.get_value_owned("n").unwrap().as_i64().unwrap())
+            .collect();
+        assert_eq!(got, want);
+    }
+}
+
+#[tokio::test]
 async fn asof_keyset_after_with_where_is_refused() {
     let (tbl, mvcc) = make_mvcc_table().await;
     intern_fields(&tbl).await;

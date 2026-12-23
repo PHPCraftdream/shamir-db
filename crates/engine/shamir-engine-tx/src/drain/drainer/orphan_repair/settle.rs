@@ -1,7 +1,31 @@
 use super::repair::{repair_event, Outcome};
+use crate::table::TableManager;
 use crate::tx::commit::core::RepoCore;
 use crate::tx::drainer::{Drainer, WalEntryV2};
+use shamir_collections::TFxMap;
 use shamir_storage::error::DbResult;
+use shamir_wal::WalOpV2;
+
+/// Data and count of an orphan land apart, so no count taken meanwhile is
+/// exact: the tables it changed are counted again on next use.
+pub(in crate::tx::drain::drainer) async fn invalidate_counts(
+    tables: &TFxMap<u64, TableManager>,
+    entry: &WalEntryV2,
+) {
+    for op in &entry.ops {
+        let WalOpV2::CounterDelta {
+            table_id_interned, ..
+        } = op
+        else {
+            continue;
+        };
+        if let Some(table) = tables.get(table_id_interned) {
+            if let Err(e) = table.counter().invalidate().await {
+                log::warn!("orphan {}: counter: {e}", entry.commit_version);
+            }
+        }
+    }
+}
 
 pub(in crate::tx::drain::drainer) async fn settle_event(
     drainer: &Drainer,

@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const Module = require('node:module');
 const codec = require('@msgpack/msgpack');
@@ -37,6 +39,9 @@ class NativeClient {
   async reconnectWs(o) { nativeCalls.push(['reconnectWs', o]); return new NativeClient(); }
   async reconnectPlain(o) { nativeCalls.push(['reconnectPlain', o]); return new NativeClient(); }
   async reconnectLocal(o) { nativeCalls.push(['reconnectLocal', o]); return new NativeClient(); }
+  reconnectState() {
+    return { reconnect: async (o) => { nativeCalls.push(['state.reconnect', o]); return new NativeClient(); } };
+  }
   async createScramUser() { return response; }
   async execute() { return response; }
   async repl() { return response; }
@@ -213,6 +218,55 @@ test('reconnect methods validate, forward options and return wrapped instances',
   }
 });
 
+test('key login with a signer: its bytes are passed on, its error is the cause', async () => {
+  const options = { username: 'u', kid: 'k', trustedPin: PIN, addr: '/tmp/s', publicKey: Buffer.alloc(32, 2) };
+  nativeCalls = [];
+  await wrapper.ShamirClient.connectKeyLocal({ ...options, sign: (m) => new Uint8Array(m) });
+  const signed = await nativeCalls[0][1].sign(Buffer.from([1, 2]));
+  assert.ok(Buffer.isBuffer(signed));
+  assert.deepEqual([...signed], [1, 2]);
+
+  const failure = new Error('the key service is down');
+  const native = NativeClient.connectKeyLocal;
+  NativeClient.connectKeyLocal = async (o) => o.sign(Buffer.alloc(1));
+  try {
+    await assert.rejects(
+      () => wrapper.ShamirClient.connectKeyLocal({ ...options, sign: () => { throw failure; } }),
+      (error) => error === failure && error.cause === failure);
+  } finally {
+    NativeClient.connectKeyLocal = native;
+  }
+  nativeCalls = [];
+  for (const bad of [
+    { ...options },
+    { ...options, sign: 'no' },
+    { ...options, sign: () => null, publicKey: Buffer.alloc(31) },
+    { ...options, sign: () => null, privateKey: SEED },
+  ]) {
+    await assert.rejects(() => wrapper.ShamirClient.connectKeyLocal(bad), TypeError);
+  }
+  assert.equal(nativeCalls.length, 0);
+});
+
+test('an exported state validates, wraps its client and shows nothing', async () => {
+  const state = new wrapper.ShamirClient().reconnectState();
+  assert.ok(state instanceof wrapper.ReconnectState);
+  assert.equal(String(state), 'ReconnectState(<REDACTED>)');
+  assert.equal(JSON.stringify({ state }), '{"state":"<REDACTED>"}');
+  nativeCalls = [];
+  await assert.rejects(() => state.reconnect({ host: 'h', port: 1 }), TypeError);
+  assert.equal(nativeCalls.length, 0);
+  const next = await state.reconnect({ host: 'h', port: 1, serverName: 's' });
+  assert.ok(next instanceof wrapper.ShamirClient);
+});
+
+test('a logged-out client exports no state', async () => {
+  const client = new wrapper.ShamirClient();
+  response = Buffer.from(encode({ 0: 1 }));
+  await client.logout().catch(() => undefined);
+  assert.throws(() => client.reconnectState(), wrapper.LoggedOutError);
+});
+
 test('the ticket API is gone', () => {
   for (const name of ['resume', 'resumeWs', 'resumeWsBrowser', 'resumePlain', 'resumeLocal']) {
     assert.equal(wrapper.ShamirClient[name], undefined, name);
@@ -275,16 +329,92 @@ test('unknown server and changed password are typed errors', async () => {
 });
 
 test('logout forwards the choice and resolves to the ended count', async () => {
-  const client = new wrapper.ShamirClient();
   response = Buffer.from(encode({ 32: { 0: 3 } }));
   for (const [options, expected] of [[undefined, false], [{ otherSessions: true }, true]]) {
+    const client = new wrapper.ShamirClient();
     nativeCalls = [];
     assert.equal(await client.logout(options), 3);
     assert.deepEqual(nativeCalls, [['logout', [expected]]]);
   }
   nativeCalls = [];
-  await assert.rejects(() => client.logout({ otherSessions: 'yes' }), TypeError);
+  await assert.rejects(() => new wrapper.ShamirClient().logout({ otherSessions: 'yes' }), TypeError);
   assert.equal(nativeCalls.length, 0);
+});
+
+test('a logged-out client refuses every server call', async () => {
+  const client = new wrapper.ShamirClient();
+  response = Buffer.from(encode({ 32: { 0: 1 } }));
+  await client.logout();
+  nativeCalls = [];
+  const calls = [
+    () => client.ping(), () => client.execute('db', {}), () => client.logout(),
+    () => client.changesSince('db', 'main', 0), () => client.startBackup('db', 'to'),
+  ];
+  for (const call of calls) {
+    await assert.rejects(call, error =>
+      error instanceof wrapper.LoggedOutError && error.code === 'logged_out');
+  }
+  assert.equal(nativeCalls.length, 0);
+});
+
+test('the TypeScript error names are the same classes', () => {
+  assert.equal(wrapper.ConnectionLostError, wrapper.ConnectionClosedError);
+  assert.equal(wrapper.ShamirServerError, wrapper.ServerEnvelopeError);
+  assert.equal(wrapper.HandshakeVersionMismatchError, wrapper.LoginRefusedError);
+  assert.ok(new wrapper.RequestTimeoutError('late') instanceof wrapper.ShamirTimeoutError);
+  assert.ok(new wrapper.ConnectTimeoutError('connect', 'late') instanceof wrapper.ShamirTimeoutError);
+});
+
+test('reasons of the Rust client become the errors TypeScript throws', async () => {
+  const cases = [
+    ['handshake: ', 'login refused ', 'before the challenge', wrapper.LoginRefusedError, 'login_refused'],
+    ['handshake: ', 'invalid challenge layout', '', wrapper.ChallengeLayoutError, 'challenge_layout'],
+    ['handshake: ', 'invalid v1 challenge layout', '', wrapper.ChallengeLayoutError, 'challenge_layout'],
+    ['handshake: ', 'activation session identity mismatch', '', wrapper.SessionAuthError, 'activation_mismatch'],
+    ['handshake: ', 'activation challenge expired', '', wrapper.SessionAuthError, 'challenge_expired'],
+    ['handshake: ', 'key login grant mismatch', '', wrapper.SessionAuthError, 'grant_mismatch'],
+    ['handshake: ', 'reconnect binding mismatch', '', wrapper.SessionAuthError, 'reconnect_rejected'],
+    ['protocol: ', 'REST authority must be a lowercase host[:port]', '', wrapper.RestConfigError, 'invalid_rest_config'],
+    ['', 'client closed', '', wrapper.ConnectionLostError, 'connection_closed'],
+  ];
+  // The words are matched as the Rust sources spell them.
+  const rust = root => fs.readdirSync(root, { withFileTypes: true }).map(entry => {
+    const file = path.join(root, entry.name);
+    if (entry.isDirectory()) return rust(file);
+    return file.endsWith('.rs') ? fs.readFileSync(file, 'utf8') : '';
+  }).join('');
+  const sources = rust(path.join(__dirname, '..')) + rust(path.join(__dirname, '../../../shamir-client/src'));
+  try {
+    for (const [prefix, words, rest, type, code] of cases) {
+      assert.ok(sources.includes(words), words);
+      nativeFailure = prefix + words + rest;
+      await assert.rejects(() => new wrapper.ShamirClient().ping(), error =>
+        error instanceof type && error.code === code && !wrapper.isOutcomeUnknown(error), nativeFailure);
+    }
+  } finally {
+    nativeFailure = undefined;
+  }
+});
+
+test('what the declarations offer exists', () => {
+  const read = file => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
+  const declared = read('js/wrapper.d.ts');
+  for (const [, name] of declared.matchAll(/^export declare (?:class|function|const) (\w+)/gm)) {
+    assert.notEqual(wrapper[name], undefined, name);
+  }
+  // A member is one of the wrapper's, or of the native class behind it.
+  const body = (text, name) =>
+    new RegExp(`^export declare class ${name} \\{\r?$([\\s\\S]*?)^\\}`, 'm').exec(text)[1];
+  const addonTypes = read('native/index.d.ts');
+  for (const name of ['ShamirClient', 'RestSession']) {
+    const addon = body(addonTypes, name);
+    const members = body(declared, name).matchAll(/^  (static )?(?:readonly )?(\w+)(?:<[^>]*>)?[(:]/gm);
+    for (const [, isStatic, member] of members) {
+      const owner = isStatic ? wrapper[name] : wrapper[name].prototype;
+      assert.ok(member in owner || new RegExp(`^  (?:static )?${member}[(<]`, 'm').test(addon),
+        `${name}.${member}`);
+    }
+  }
 });
 
 test('kickSessions sends the handle as a bigint and throws the server refusal', async () => {
@@ -314,7 +444,7 @@ test('openRestSession wraps the native session and types its failures', async ()
     { host: '127.0.0.1', port: 1, username: 'u', password: 'p' });
   nativeCalls = [];
   const rest = await client.openRestSession('localhost:8443');
-  assert.deepStrictEqual(nativeCalls, [['openRestSession', 'localhost:8443', undefined]]);
+  assert.deepStrictEqual(nativeCalls, [['openRestSession', 'localhost:8443', undefined, undefined]]);
   await rest.ping();
   restFailure = 'rest_status:none:429';
   await assert.rejects(rest.ping(), error => error instanceof wrapper.RestHttpError &&

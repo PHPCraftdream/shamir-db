@@ -62,31 +62,10 @@ pub(in crate::query::filter) fn predicate_bound_upper(
     std::ops::Bound::Included(Bytes::from(k))
 }
 
-/// Build the physical prefix-only bound (start of index keyspace).
-pub(in crate::query::filter) fn predicate_bound_prefix(
-    name_interned: u64,
-) -> std::ops::Bound<Bytes> {
-    let mut k = Vec::with_capacity(9);
-    k.push(shamir_tx::SORTED_TAG);
-    k.extend_from_slice(&name_interned.to_be_bytes());
-    std::ops::Bound::Included(Bytes::from(k))
-}
-
-/// Build the full upper bound for the entire index: `SORTED_TAG || name_interned || 0xFF*64`.
-pub(in crate::query::filter) fn predicate_bound_full_upper(
-    name_interned: u64,
-) -> std::ops::Bound<Bytes> {
-    let mut k = Vec::with_capacity(9 + 64);
-    k.push(shamir_tx::SORTED_TAG);
-    k.extend_from_slice(&name_interned.to_be_bytes());
-    k.extend_from_slice(&[0xFFu8; 64]); // matches range_bounds :541-543
-    std::ops::Bound::Included(Bytes::from(k))
-}
-
 /// Try to derive one `PredicateDep::IndexRange` from a single leaf filter.
 ///
-/// Returns `true` if a mapping was emitted; `false` if the filter cannot be
-/// mapped to a sorted-index interval (caller falls back to `TableScan`).
+/// Returns `true` if the filter was mapped, to one interval per value range;
+/// `false` if it cannot be (caller falls back to `TableScan`).
 pub(in crate::query::filter) fn predicate_handle_one(
     f: &Filter,
     sorted: &SortedIndexManager,
@@ -172,22 +151,22 @@ pub(in crate::query::filter) fn predicate_handle_one(
     };
     let name = def.name_interned;
 
-    let lo_b = match lo {
-        std::ops::Bound::Included(e) => predicate_bound_lower(name, &e),
-        std::ops::Bound::Unbounded => predicate_bound_prefix(name),
-        std::ops::Bound::Excluded(_) => unreachable!(),
+    let encoded = |bound: std::ops::Bound<Vec<u8>>| match bound {
+        std::ops::Bound::Included(e) | std::ops::Bound::Excluded(e) => Some(e),
+        std::ops::Bound::Unbounded => None,
     };
-    let hi_b = match hi {
-        std::ops::Bound::Included(e) => predicate_bound_upper(name, &e),
-        std::ops::Bound::Unbounded => predicate_bound_full_upper(name),
-        std::ops::Bound::Excluded(_) => unreachable!(),
-    };
-    out.push(PredicateDep::IndexRange {
-        table_token,
-        index_id: name,
-        lo: lo_b,
-        hi: hi_b,
-    });
+    // One interval per range a reader of this predicate touches, so a writer
+    // of another numeric type is seen.
+    let (lo, hi) = (encoded(lo), encoded(hi));
+    let ranges = sort_codec::comparison_ranges(lo.as_deref(), hi.as_deref());
+    for (low, high) in &ranges {
+        out.push(PredicateDep::IndexRange {
+            table_token,
+            index_id: name,
+            lo: predicate_bound_lower(name, low),
+            hi: predicate_bound_upper(name, high),
+        });
+    }
     true
 }
 

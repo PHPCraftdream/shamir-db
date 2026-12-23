@@ -581,6 +581,12 @@ impl ShamirAdminExecutor {
                 .await
                 .map_err(|e| err(e.to_string()))?;
         }
+        // The copy wrote the rows past the destination's counter.
+        dst_table
+            .counter()
+            .invalidate()
+            .await
+            .map_err(|e| err(e.to_string()))?;
         drop(write_lock);
         drop(barrier);
         drop(src_permit);

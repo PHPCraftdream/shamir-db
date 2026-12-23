@@ -673,3 +673,21 @@ fn one_of_optimized_matches_fallback_for_float_and_containers() {
         }
     }
 }
+
+#[test]
+fn a_decimal_is_held_by_its_bounds() {
+    let mut rule = simple_rule("price", TypeTag::Dec);
+    rule.constraints.min = Some(Num::F64(1.5));
+    rule.constraints.max = Some(Num::Int(10));
+    let decimal = |units: i64| {
+        let value = QueryValue::Dec(rust_decimal::Decimal::new(units, 2));
+        check_rule(&rule, &fields_from(vec![("price", value)]))
+    };
+
+    assert!(decimal(150).is_ok());
+    assert!(decimal(1000).is_ok());
+    for refused in [149, 1001] {
+        let v = decimal(refused);
+        assert_eq!(v.errors[0].0.code, WireFaultCode::OutOfRange, "{refused}");
+    }
+}

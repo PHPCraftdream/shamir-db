@@ -275,6 +275,7 @@ fn rollback_boot_config(data_dir: PathBuf, port: u16) -> Config {
         },
         durability: Default::default(),
         transactions: Default::default(),
+        read_cache: Default::default(),
         kdf_defaults: KdfConfig {
             memory_kb: 19_456,
             time: 2,

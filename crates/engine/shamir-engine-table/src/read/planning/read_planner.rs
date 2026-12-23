@@ -10,7 +10,7 @@ use shamir_engine_query::query::filter::{filter_value_to_inner, FilterValue};
 use shamir_engine_query::query::read::{exec, ReadQuery};
 use shamir_index::backend::{FtsMode, IndexQuery};
 use shamir_index::vector::SearchOpts;
-use shamir_query_types::read::FieldTarget;
+use shamir_query_types::read::{FieldTarget, NullsOrder, OrderByItem, OrderDirection};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::DbError;
 use shamir_types::core::interner::Interner;
@@ -52,15 +52,18 @@ fn equality_lookups(value: &FilterValue) -> Option<Vec<Vec<InnerValue>>> {
     )
 }
 
+/// Whether nulls, absent fields among them, come first under this item.
+pub(in crate::read) fn nulls_come_first(item: &OrderByItem) -> bool {
+    let default = match item.direction {
+        OrderDirection::Asc => NullsOrder::Last,
+        OrderDirection::Desc => NullsOrder::First,
+    };
+    item.nulls.unwrap_or(default) == NullsOrder::First
+}
+
 /// `try_plan_keyset_seek`'s eligibility result: `(index_name, encoded_key,
 /// seek_record_id, limit, direction)`.
-type KeysetSeekPlan = (
-    u64,
-    Vec<u8>,
-    Option<RecordId>,
-    usize,
-    shamir_query_types::read::OrderDirection,
-);
+type KeysetSeekPlan = (u64, Vec<u8>, Option<RecordId>, usize, OrderDirection);
 
 impl TableManager {
     // ============================================================================
@@ -420,29 +423,18 @@ impl TableManager {
             // Q2: strict-bound variants. We don't try to compute an
             // exclusive byte-suffix successor (encoding-dependent,
             // brittle); instead we use the inclusive Gte/Lte index
-            // window and add an `Ne(value)` residual filter to
-            // exclude the boundary at evaluation time. Cheap — the
-            // boundary value typically yields at most a handful of
-            // records to filter.
+            // window and keep the predicate itself as the residual.
             Filter::Gt { field, value } => {
                 let field_path = target_source_ids(field)?;
                 let def = mgr.find_by_field_ready(&field_path)?;
                 let lo = encode_filter_value_for_sort(value)?;
-                let residual = Filter::Ne {
-                    field: field.clone(),
-                    value: value.clone(),
-                };
-                Some((def.name_interned, Some(lo), None, Some(residual)))
+                Some((def.name_interned, Some(lo), None, Some(filter.clone())))
             }
             Filter::Lt { field, value } => {
                 let field_path = target_source_ids(field)?;
                 let def = mgr.find_by_field_ready(&field_path)?;
                 let hi = encode_filter_value_for_sort(value)?;
-                let residual = Filter::Ne {
-                    field: field.clone(),
-                    value: value.clone(),
-                };
-                Some((def.name_interned, None, Some(hi), Some(residual)))
+                Some((def.name_interned, None, Some(hi), Some(filter.clone())))
             }
             _ => None,
         }
@@ -480,7 +472,7 @@ impl TableManager {
                 self.try_plan_sorted_index_scan(conjunct, _interner)
             {
                 // Build the residual from remaining conjuncts + any range residual
-                // (e.g. Ne boundary from Gt/Lt).
+                // (the strict predicate of Gt/Lt).
                 let mut remaining: Vec<Filter> = filters
                     .iter()
                     .enumerate()
@@ -529,7 +521,7 @@ impl TableManager {
         &self,
         query: &ReadQuery,
         interner: &Interner,
-    ) -> Option<(u64, usize, usize, shamir_query_types::read::OrderDirection)> {
+    ) -> Option<(u64, usize, usize, OrderDirection)> {
         self.try_plan_order_limit_fast_path_with_context(query, interner, None)
     }
 
@@ -538,7 +530,7 @@ impl TableManager {
         query: &ReadQuery,
         _interner: &Interner,
         _ctx: Option<&shamir_engine_query::query::filter::FilterContext<'_>>,
-    ) -> Option<(u64, usize, usize, shamir_query_types::read::OrderDirection)> {
+    ) -> Option<(u64, usize, usize, OrderDirection)> {
         // Shape guards.
         if query.r#where.is_some()
             || query.group_by.is_some()
@@ -575,6 +567,11 @@ impl TableManager {
         // this fast-path eligibility check, same as every other planner
         // lookup in this file.
         let def = mgr.find_by_field_ready(&field_path)?;
+        // Rows without a value have no posting to come first with.
+        // A loaded index not yet counted is planned: the read counts it.
+        if nulls_come_first(item) && !mgr.may_hold_every_row(def.name_interned) {
+            return None;
+        }
 
         Some((def.name_interned, take, skip, item.direction))
     }
@@ -665,9 +662,6 @@ pub(crate) fn encode_filter_value_for_sort(value: &FilterValue) -> Option<Vec<u8
     match value {
         FilterValue::Int(i) => sort_codec::encode_i64(&mut buf, *i),
         FilterValue::Float(f) => sort_codec::encode_f64(&mut buf, *f).ok()?,
-        // A large integer as text orders numbers by value and strings by
-        // bytes; no one index range holds both, so the table is scanned.
-        FilterValue::String(s) if large_integer(s).is_some() => return None,
         FilterValue::String(s) => sort_codec::encode_str(&mut buf, s),
         FilterValue::Bool(b) => sort_codec::encode_bool(&mut buf, *b),
         FilterValue::Null => sort_codec::encode_null(&mut buf),

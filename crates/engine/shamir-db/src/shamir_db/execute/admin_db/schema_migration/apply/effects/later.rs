@@ -131,6 +131,38 @@ pub(in crate::shamir_db::execute::admin_db_schema_migration) fn validator_taken_
     })
 }
 
+/// The paths of `repo/table` whose rules `later` adds or removes, or `None`
+/// when it sets the whole rule set.
+pub(in crate::shamir_db::execute::admin_db_schema_migration) fn rules_written_one_by_one<'a>(
+    later: &'a [SchemaMigrationOp],
+    repo: &str,
+    mut table: &'a str,
+) -> Option<Vec<&'a IdPath>> {
+    let mut paths = Vec::new();
+    for operation in later {
+        let (target, path) = match operation {
+            SchemaMigrationOp::RenameTable(op) => {
+                if op.repo == repo && op.rename_table == table {
+                    table = &op.to;
+                }
+                continue;
+            }
+            SchemaMigrationOp::SetTableSchema(op) => ((&op.repo, &op.set_table_schema), None),
+            SchemaMigrationOp::AddSchemaRule(op) => {
+                ((&op.repo, &op.add_schema_rule), Some(&op.rule.path))
+            }
+            SchemaMigrationOp::RemoveSchemaRule(op) => {
+                ((&op.repo, &op.remove_schema_rule), Some(&op.path))
+            }
+            _ => continue,
+        };
+        if target.0 == repo && target.1 == table {
+            paths.push(path?);
+        }
+    }
+    Some(paths)
+}
+
 /// Whether `later` rewrites the rules of `repo/table`: any of them without a
 /// `path`, else the one at `path`.
 pub(in crate::shamir_db::execute::admin_db_schema_migration) fn rules_rewritten<'a>(

@@ -21,7 +21,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 /** Position parser for NESTED receipts only: the server's nested results
  * travel through `QueryValueSerializer`, which emits u64 values above
- * `i64::MAX` as `QueryValue::Big` — a DECIMAL STRING on the wire. Accepts
+ * `i64::MAX` as a uint64 (an earlier server: a decimal string). Accepts
  * bigint / safe-integer number / decimal string with the same range
  * checks as `position()`; the top-level path keeps using `position()`. */
 function nestedPosition(value: unknown): bigint {

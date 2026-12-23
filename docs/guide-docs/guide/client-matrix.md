@@ -65,6 +65,8 @@
 | Незнакомый сервер: отказ с предъявленным пином | `ClientError::UnknownServer { presented_pin }` | `UnknownServerError.presentedPin` (тест: tests/e2e/tests/24-password-change.test.js) | `UnknownServerError.presentedPin` (тест: crates/client/shamir-client-ts/src/__tests__/engine/surface/e2e-operator.test.ts) | stderr `server presented pin: …` |
 | Изменившийся ключ сервера, в том числе подписанная ротация | `ClientError::ServerIdentityChanged` (тест: crates/server/shamir-server/tests/admin/identity/auth_ok_hints_e2e.rs) | `ServerIdentityChangedError` (тест: tests/e2e/tests/26-node-parity.test.js; ротация — без e2e) | `ServerIdentityChangedError` (тест: crates/client/shamir-client-ts/src/__tests__/engine/surface/e2e-operator.test.ts; ротация — без e2e) | `pin_mismatch` |
 | Имя учётной записи сохраняется после reconnect | да | да (ядро Rust) | да (`reconnectState()`) | не требуется: оболочка не переподключает |
+| Свой подписант ключа входа | да: `CredentialKey::from_signer` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session/own_signer.rs) | да: `publicKey`, `sign` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `credentialKey` | не требуется: ключ из файла |
+| Выгрузка состояния и продолжение сессии после `disconnect` | да: `reconnect_state` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session/exported_state.rs) | да: `reconnectState` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `reconnectState` | не требуется: оболочка не переподключает |
 | Ключи входа: список, регистрация, добавление, отзыв | да | да: `listAuthKeys`, `beginAuthKeyEnrollment`, `addAuthKey`, `revokeAuthKey` (тест: tests/e2e/tests/26-node-parity.test.js) | да | да: `key enroll` |
 | Подсказки входа по паролю: смена ключа сервера и обновление KDF | да: `rotation_in_progress()`, `kdf_upgrade_required()` | да: `rotationInProgress()`, `kdfUpgradeRequired()` | да: `rotationInProgress()`, `kdfUpgradeRequired()` (тест: crates/client/shamir-client-ts/src/core/protocol/session/__tests__/identity.test.ts) | нет |
 | Выход: `logout`, с выбором «все сессии пользователя» | да: `logout` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/session/session_end.rs) | да: `logout` (тест: tests/e2e/tests/25-logout.test.js) | да: `logout` (тест: crates/client/shamir-client-ts/src/__tests__/auth/session/e2e-logout.test.ts) | да: `logout [--others]` (тест: crates/server/shamir-server/tests/admin/shell/secure/logout.rs) |
@@ -145,13 +147,20 @@
 | Активность | да: `list_activity` | да: `listActivity` | да |
 | Отмена запроса, транзакции, курсора; статистика форм запросов | да (курсор и статистика — тест: crates/devtools/shamir-e2e/tests/matrix/ops/admin/operator_calls.rs) | да: `cancelRequest`, `cancelTx`, `cancelCursorAdmin`, `listShapeStats`, `resetShapeStats` | да |
 | Пользователи: создать, superuser, replicator | да | да | да |
-| Метка HMAC разрушающих операций | `sign_op`, `hmac_tag_hex` | `hmacTagHex` (билдеры берут клиента как подписанта) | `hmacTagHex` |
+| Метка HMAC разрушающих операций | `sign_op`, `hmac_tag_hex` | `signOp`, `hmacTagHex` (билдеры берут клиента как подписанта) | `signOp`, `hmacTagHex` |
+| Журнал изменений (`changes_since`), с инкарнациями таблиц | да: `changes_since`, `changes_since_with_incarnations` | да: `changesSince` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `changesSince` |
+| `principal64` по имени пользователя | да: `list_users` | да: `resolvePrincipal` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `resolvePrincipal` |
+| Онлайн-бэкап и логический экспорт (superuser) | да: `start_backup`, `backup_status`, `cancel_backup`, `start_export`, `export_status`, `cancel_export` | да: `startBackup`, `backupStatus`, `cancelBackup`, `startExport`, `exportStatus`, `cancelExport` (тест: tests/e2e/tests/26-node-parity.test.js; успешный экспорт из Node — без e2e) | да: те же имена, что в Node |
+| Словари имён полей этого клиента | да: `dictionary_snapshots`, `interner_cache` | да: `dictionaries` | да: `dictionaries` |
+| Поколение сессии (растёт при reconnect) | да: `generation` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/rest/sdk.rs) | да: `generation()` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `generation()` |
 | Репликация (`repl`) | да | да: `repl` | да: `repl` |
 | Удержания журнала (superuser) | да: `list_journal_holds`, `cancel_journal_hold` (тест: crates/devtools/shamir-e2e/tests/matrix/ops/admin/operator_calls.rs) | да: `listJournalHolds`, `cancelJournalHold` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `listJournalHolds`, `cancelJournalHold` |
 | Подсказки входа: ротация ключа сервера, обновление KDF, версия языка запросов | да | да: `rotationInProgress`, `kdfUpgradeRequired`, `serverQueryVersion` | да: `rotationInProgress`, `kdfUpgradeRequired`, `serverQueryVersion` |
 | Объект базы: `tx` с откатом, живые подписки | да: `transaction`, `named_subscription` | да: `db(name)` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `db(name)` |
 | Отмена вызова | да: уронить future | да: `{ signal }` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `{ signal }` |
 | Квитанции коммитов по алиасам | да: `execute_with_receipts`, `reconcile_receipts` | да: `executeWithReceipts`, `reconcileReceipts` (тест: tests/e2e/tests/26-node-parity.test.js) | да: `executeWithReceipts`, `reconcileReceipts` |
+
+Публичные методы и экспорты TypeScript-клиента и пакета Node сверяет тест по объявлениям типов: `crates/client/shamir-client-ts/src/core/client/__tests__/parity/node-surface.test.ts`. Каждое различие там перечислено с причиной.
 
 ## Дедлайны и исход `commit`
 
@@ -163,7 +172,7 @@
 | Всё рукопожатие, включая локальный IPC | 30 с | без ограничения | `handshake_timeout` | `handshakeTimeoutMs` |
 | Запрос | 35 с; у долгой операции — без ограничения | без ограничения | `request_timeout` | `requestTimeoutMs` |
 
-REST-сессия берёт дедлайн запроса своего соединения, `reconnect` — прежнего соединения. Ушедшая запись после дедлайна имеет неизвестный исход.
+REST-сессия берёт дедлайн запроса своего соединения, если ей не задан свой (Rust `RestSession::with_request_timeout`; Node и TypeScript `openRestSession(authority, { requestTimeoutMs })`), `reconnect` — прежнего соединения. Ушедшая запись после дедлайна имеет неизвестный исход.
 
 **Долгие операции.** Сервер выполняет их до конца, сколько бы это ни заняло, поэтому без заданного вызывающим дедлайна запрос с такой операцией ждёт ответа: создание индекса (построение и перестроение), переименование индекса и таблицы, изменение схемы (`set_table_schema`, `add_schema_rule`, `remove_schema_rule`), старт и завершение переноса таблицы на другой движок, применение миграции схемы приложения, очистка истории, создание, изменение и проверка функций, создание валидаторов. То же для такой операции внутри вложенного пакета или `for_each`. Заданный дедлайн действует на них так же, как на остальные запросы. Копия и экспорт стартуют фоновой задачей и отвечают сразу; всё прочее, в том числе ожидание видимости `strict` и удаление таблицы или базы, получает обычный дедлайн. Оболочка ограничивает команду 60 с, а долгую операцию ждёт до ответа или Ctrl+C.
 
@@ -171,7 +180,7 @@ REST-сессия берёт дедлайн запроса своего соед
 
 ## Оставшиеся различия клиентов
 
-Возможности у клиентов одни и те же; различается только то, что следует из языка.
+Возможности у клиентов одни и те же; различается то, что следует из языка.
 
 | Что | Rust | Node и TypeScript |
 |---|---|---|
@@ -179,6 +188,12 @@ REST-сессия берёт дедлайн запроса своего соед
 | Транзакция с откатом | `client.transaction(..)`: откат при `drop` | `client.db(name).tx(fn)`: откат при исключении |
 | Батч по именам и живые подписки | `execute_named` и `named_subscription`: имена переводятся по замыканию билдера | `client.db(name)`: `run`, `query`, `batch`, `runLive` (билдеры несут имена полей) |
 | Вопросы об ошибке | методы `ClientError`: `is_outcome_unknown`, `is_retryable`, `client_action` | `isOutcomeUnknown(error)`, свойства `retryable`, `clientAction` |
+| Переподключение | `client.reconnect(..)`; после `disconnect` — `client.reconnect_state()` и `state.reconnect(..)` | Node: `client.reconnect*()` и `client.reconnectState()` с `state.reconnect*()`; TypeScript: `reconnect(client.reconnectState())` |
+| Свой подписант ключа входа | `CredentialSigner` и `CredentialKey::from_signer` | Node: `publicKey` и `sign`; TypeScript: `credentialKey.sign` |
+
+Классы ошибок: пакет Node экспортирует свои имена и имена TypeScript для тех же случаев, `instanceof` работает с любым: `ConnectionClosedError` = `ConnectionLostError`, `ServerEnvelopeError` = `ShamirServerError`, `LoginRefusedError` = `HandshakeVersionMismatchError`, `RequestTimeoutError` и `ConnectTimeoutError` — подклассы `ShamirTimeoutError`.
+
+Свой подписант и состояние переподключения есть у всех трёх клиентов. Состояние нигде не печатается и живёт только в памяти; оно работает один раз, а использованное, старое и любое после `logout` отклоняется.
 
 Вопросы об ошибке и ответы на них общие: `is_outcome_unknown`, `is_retryable`, `is_version_conflict`, `is_cursor_handle_lost` у `ClientError` в Rust; `isOutcomeUnknown`, `isRetryableCode`, `isVersionConflict`, `isCursorHandleLost` в Node и TypeScript. У `ServerIdentityChanged` во всех трёх есть `reason`: `pin_mismatch` или `identity_sig_invalid`.
 
@@ -200,7 +215,7 @@ REST-сессия берёт дедлайн запроса своего соед
 | Клиент | Открыть | Отправить |
 |---|---|---|
 | Rust `shamir-client` | `open_rest_session(authority)` | `ping`, `request`, `execute` |
-| napi `shamir-client-node` | `openRestSession(authority, { caPem })` (тест: tests/e2e/tests/26-node-parity.test.js) | `ping`, `request`, `execute` |
+| napi `shamir-client-node` | `openRestSession(authority, { caPem, requestTimeoutMs })` (тест: tests/e2e/tests/26-node-parity.test.js) | `ping`, `request`, `execute` |
 | TS в Node и в браузере | `openRestSession(authority, options)` | `ping`, `request`, `execute` |
 | Оболочка `shamir-server shell` | на каждую команду | `rest ping`, `rest count` |
 

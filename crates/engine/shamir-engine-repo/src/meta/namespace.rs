@@ -21,6 +21,10 @@ pub enum MetaKey {
     Internals,
     /// Record counter persisted value. Inline as system("count").
     Count,
+    /// Stamp of the stored record counter: the open that may trust it.
+    CountEpoch,
+    /// Repository-level record that decides whether stored counts are trusted.
+    CountSeal,
     /// MemBuffer config persistence. Inline as system("buffer_config").
     BufferConfig,
     /// Per-table history retention, stored in the info-twin.
@@ -79,6 +83,9 @@ pub enum MetaKey {
 
     /// The source incarnation each replica table follows.
     ReplicationSources,
+
+    /// The replica tables that follow their source table on trust.
+    ReplicationTrust,
 }
 
 impl MetaKey {
@@ -92,6 +99,8 @@ impl MetaKey {
             MetaKey::Migrations => "_m.mig",
             MetaKey::Internals => "internals",
             MetaKey::Count => "count",
+            MetaKey::CountEpoch => "count_epoch",
+            MetaKey::CountSeal => "_t.cseal",
             MetaKey::BufferConfig => "buffer_config",
             MetaKey::Retention => "_m.ret",
             MetaKey::SortedIndexes => "sorted_indexes",
@@ -105,6 +114,7 @@ impl MetaKey {
             MetaKey::ReplicationBookmark => "_t.rbm",
             MetaKey::ReplicationReceipt => "_t.rrc",
             MetaKey::ReplicationSources => "_t.rsr",
+            MetaKey::ReplicationTrust => "_t.rtr",
         }
     }
 

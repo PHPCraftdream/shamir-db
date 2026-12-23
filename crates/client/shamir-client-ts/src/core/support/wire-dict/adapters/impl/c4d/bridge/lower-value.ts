@@ -7,7 +7,7 @@
  * (`adapters/impl/c4j/query-value.ts`): scalars untouched, arrays element-
  * wise, a MAP as `{entries:[{key,value},…]}` in insertion order (the Rust
  * `TMap` is an IndexMap, so wire order is preserved), a `bigint` above
- * `i64::MAX` as its exact decimal string (Rust `Value::Big`) in a
+ * `i64::MAX` as its exact decimal string in a
  * `QueryValue` slot, while a `DVal` slot keeps that `bigint` unsigned
  * (Rust `DVal::Uint`).
  *
@@ -33,7 +33,7 @@ import { REQUEST_DEPTH_BUDGET } from '../../../../primitives/slice-depth.js';
 import { WireWriter } from '../../../../primitives/writer.js';
 import { OperandExt } from '../../c4j/query-value.js';
 import { sliceCodec } from '../../../slice-codec.js';
-import { isPlainRecord, type BridgeContext, type LowerFn, type TypeLowerer } from './lower-schema.js';
+import { isPlainRecord, requirePlainObject, type BridgeContext, type LowerFn, type TypeLowerer } from './lower-schema.js';
 import { DictionaryFieldError } from '../../../../../dictionary/dictionary-cache.js';
 import { activeDictionary, resolveFieldNames } from '../field-path.js';
 
@@ -193,6 +193,7 @@ function lowerQueryValue(raw: unknown, ctx: BridgeContext, lower: LowerFn, dval:
   if (raw instanceof Uint8Array) return raw;
   if (Array.isArray(raw)) return raw.map((item) => lowerQueryValue(item, ctx, lower, dval));
   if (isPlainRecord(raw)) {
+    requirePlainObject(raw, 'a value');
     return ctx.operandSlot === true
       ? lowerOperandMap(raw, ctx, lower, 'write operand', dval)
       : lowerEntries(raw, ctx, lower, dval);

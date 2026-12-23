@@ -802,3 +802,82 @@ async fn a_resumed_run_follows_the_rename_it_was_interrupted_in() {
     .expect("resumes");
     assert_eq!(str_field(&applied, "status"), "applied");
 }
+
+/// A later step naming one rule leaves the rest of an earlier set to check: a
+/// set journaled as done but not stored is still seen.
+#[tokio::test]
+async fn a_lost_rule_set_is_seen_despite_a_later_single_rule_change() {
+    let (_dir, db) = persistent_owner_db().await;
+    let target = identity(&db).await;
+    create_table(&db, "people").await;
+    let scope = field_scope(&db, "testdb", "main", &["name", "age"]).await;
+    let resolver = scope.resolver.as_ref();
+    let name = ddl::field(["name"]).string().build(resolver).expect("rule");
+    let add = || {
+        ddl::add_schema_rule("people")
+            .rule(ddl::field(["age"]).int())
+            .build(resolver)
+            .expect("build add rule")
+    };
+    let migration = SchemaMigration::new("alpha-001", 1, "set, then add")
+        .op(ddl::set_table_schema("people").rules(vec![name]).build())
+        .unwrap()
+        .op(add())
+        .unwrap()
+        .build()
+        .unwrap();
+    let submitted = submission_with_fields(&migration, "main", resolver, &["name", "age"]);
+    let digest = submitted.checksum;
+    let store = db.system_store();
+    let generation = store
+        .acquire_schema_migration_fence(
+            target,
+            0,
+            migration.metadata.clone(),
+            migration.clone(),
+            digest,
+            false,
+            &context(),
+        )
+        .await
+        .unwrap();
+    let steps = [
+        (JournalEventKind::OperationIntent, 0, None),
+        (JournalEventKind::OperationComplete, 0, Some("set schema")),
+        (JournalEventKind::OperationIntent, 1, None),
+        (JournalEventKind::OperationComplete, 1, Some("added rule")),
+    ];
+    for (kind, index, evidence) in steps {
+        let step = SchemaMigrationStep {
+            kind,
+            operation_index: Some(index),
+            evidence: evidence.map(str::to_string),
+        };
+        store
+            .append_schema_migration_event(
+                target,
+                generation,
+                migration.metadata.clone(),
+                digest,
+                step,
+                &context(),
+            )
+            .await
+            .unwrap();
+    }
+    // Only the added rule is there: the set it came after was lost.
+    let mut effect = Batch::new();
+    effect.scopes([scope.scope.clone()]);
+    effect.op("add", add());
+    db.execute("testdb", &effect.try_build().unwrap())
+        .await
+        .expect("the later step's effect");
+
+    let error = run_apply(
+        &db,
+        apply_request(&target, empty_predecessor(), generation, submitted),
+    )
+    .await
+    .expect_err("the set is not stored");
+    assert_code(error, "schema_migration_postcondition_failed");
+}

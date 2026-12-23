@@ -2,14 +2,28 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use bytes::Bytes;
+
+use super::covering::extract_and_encode;
 use super::SortedIndexDefinition;
 use crate::durable_family::{
     self, FAMILY_SORTED_DEFS, FAMILY_SORTED_DROP, MAX_INDEX_METADATA_BYTES,
 };
 use shamir_storage::error::DbResult;
 use shamir_storage::types::Store;
+use shamir_types::core::sort_codec;
+use shamir_types::record_view::RecordRef;
 use shamir_types::types::common::THasher;
 use shamir_types::types::record_id::RecordId;
+
+/// What is known of whether every row holds a value the index posts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RowProof {
+    /// True for the latest rows and for every version from `since` on.
+    Holds { since: u64 },
+    /// A row without a value was seen. Kept until restart or a new CREATE.
+    Broken,
+}
 
 /// Manages a set of sorted indexes for one table.
 ///
@@ -140,6 +154,8 @@ pub struct SortedIndexManager {
     /// is: a write applied through one clone's commit pipeline must advance
     /// the high-water for every other clone's `read_as_of` gate read.
     pub(super) last_mutation_version: Arc<scc::HashMap<u64, AtomicU64, THasher>>,
+    /// Per index; not persisted. No entry: a loaded index not yet counted.
+    pub(super) row_proofs: Arc<scc::HashMap<u64, RowProof, THasher>>,
 
     /// P0-3b (#972): in-memory mirror of the persisted tombstone set for
     /// in-progress DROP INDEX operations on the SORTED family. When
@@ -249,6 +265,7 @@ impl Clone for SortedIndexManager {
             indexes: Arc::clone(&self.indexes),
             generation: Arc::clone(&self.generation),
             last_mutation_version: Arc::clone(&self.last_mutation_version),
+            row_proofs: Arc::clone(&self.row_proofs),
             dropping_sorted: Arc::clone(&self.dropping_sorted),
             drop_index_pause_hook: Arc::clone(&self.drop_index_pause_hook),
             drop_index_post_sweep_hook: Arc::clone(&self.drop_index_post_sweep_hook),
@@ -280,6 +297,7 @@ impl SortedIndexManager {
             )),
             generation: Arc::new(AtomicU64::new(0)),
             last_mutation_version: Arc::new(scc::HashMap::with_hasher(THasher::default())),
+            row_proofs: Arc::new(scc::HashMap::with_hasher(THasher::default())),
             dropping_sorted: Arc::new(Mutex::new(BTreeSet::new())),
             drop_index_pause_hook: Arc::new(arc_swap::ArcSwapOption::empty()),
             drop_index_post_sweep_hook: Arc::new(arc_swap::ArcSwapOption::empty()),
@@ -482,6 +500,13 @@ impl SortedIndexManager {
     /// directly, but a future retry safely could) is a no-op state-wise.
     pub async fn mark_ready_at(&self, name_interned: u64, table_version: u64) -> DbResult<()> {
         self.note_mutation_at_version(name_interned, table_version);
+        // A rebuilt index says nothing about rows older than this.
+        if let Some(mut entry) = self.row_proofs.get_sync(&name_interned) {
+            let proof = entry.get_mut();
+            if let RowProof::Holds { since } = proof {
+                *since = (*since).max(table_version);
+            }
+        }
         let mut found = false;
         self.indexes.rcu(|cur| {
             let mut new_vec: Vec<SortedIndexDefinition> = (*cur).clone();
@@ -619,6 +644,11 @@ impl SortedIndexManager {
                  a DROP INDEX for this name is still in progress",
                 def.name_interned
             )));
+        }
+        // Before the publish, so a writer that sees the definition can only
+        // take the proof away. CREATE is serialised by the DDL barrier.
+        if self.find_by_name_interned(def.name_interned).is_none() {
+            self.set_row_proof(def.name_interned, RowProof::Holds { since: 0 });
         }
         let rejected = std::cell::Cell::new(None);
         self.indexes.rcu(|cur| {
@@ -789,5 +819,142 @@ impl SortedIndexManager {
         );
 
         Ok(())
+    }
+}
+
+// Physical key layout shared by the planner and the readers.
+impl SortedIndexManager {
+    fn row_proof(&self, name_interned: u64) -> Option<RowProof> {
+        self.row_proofs.read_sync(&name_interned, |_, proof| *proof)
+    }
+
+    pub(super) fn set_row_proof(&self, name_interned: u64, proof: RowProof) {
+        *self
+            .row_proofs
+            .entry_sync(name_interned)
+            .or_insert(proof)
+            .get_mut() = proof;
+    }
+
+    /// Whether every row of the table is known to hold a non-null value the
+    /// index posts.
+    pub fn holds_every_row(&self, name_interned: u64) -> bool {
+        matches!(self.row_proof(name_interned), Some(RowProof::Holds { .. }))
+    }
+
+    /// [`holds_every_row`](Self::holds_every_row) for the rows as of `version`.
+    pub fn holds_every_row_since(&self, name_interned: u64, version: u64) -> bool {
+        matches!(
+            self.row_proof(name_interned),
+            Some(RowProof::Holds { since }) if since <= version
+        )
+    }
+
+    /// Whether no row without a value has been seen.
+    pub fn may_hold_every_row(&self, name_interned: u64) -> bool {
+        self.row_proof(name_interned) != Some(RowProof::Broken)
+    }
+
+    /// Whether the index still waits for its rows to be counted.
+    pub fn row_proof_open(&self, name_interned: u64) -> bool {
+        self.row_proof(name_interned).is_none()
+    }
+
+    /// Outcome of a count taken with writers held out, current at `version`.
+    /// A row seen without a value while it ran wins.
+    pub fn record_row_count(&self, name_interned: u64, every_row: bool, version: u64) {
+        if every_row {
+            let _ = self
+                .row_proofs
+                .entry_sync(name_interned)
+                .or_insert(RowProof::Holds { since: version });
+        } else {
+            self.set_row_proof(name_interned, RowProof::Broken);
+        }
+    }
+
+    /// Whether `record` has a value other than null that the index posts.
+    pub fn posts_value(
+        &self,
+        field_path: &[u64],
+        record: &(impl RecordRef + ?Sized),
+    ) -> DbResult<bool> {
+        Ok(extract_and_encode(record, field_path)?
+            .is_some_and(|encoded| !sort_codec::is_null(&encoded)))
+    }
+
+    /// Break the proof when a planned row has no such value: also before a
+    /// count, which a transaction staged earlier would otherwise slip past.
+    pub(super) fn note_row(&self, name_interned: u64, encoded: Option<&[u8]>) {
+        if encoded.is_none_or(sort_codec::is_null) && self.may_hold_every_row(name_interned) {
+            self.set_row_proof(name_interned, RowProof::Broken);
+        }
+    }
+
+    /// Build inclusive (lower, upper) physical-key bounds for one
+    /// sorted-index range query.
+    ///
+    /// - `start_encoded = None` → lower = `prefix` itself (start of
+    ///   the index's keyspace).
+    /// - `end_encoded = None` → upper = `prefix || [0xFF; 64]`,
+    ///   strictly greater than any real entry in this prefix and
+    ///   strictly less than the start of the next prefix
+    ///   (`name_interned + 1`), so it correctly bounds "everything in
+    ///   this index" without leaking into neighbours.
+    /// - Otherwise the bounds are `prefix || encoded[ || 0xFF×16]`.
+    pub(super) fn range_bounds(
+        &self,
+        prefix: &Bytes,
+        start_encoded: Option<&[u8]>,
+        end_encoded: Option<&[u8]>,
+    ) -> (Bytes, Bytes) {
+        let lower = match start_encoded {
+            Some(enc) => {
+                let mut k = Vec::with_capacity(prefix.len() + enc.len());
+                k.extend_from_slice(prefix);
+                k.extend_from_slice(enc);
+                Bytes::from(k)
+            }
+            None => prefix.clone(),
+        };
+        let upper = match end_encoded {
+            Some(enc) => {
+                let mut k = Vec::with_capacity(prefix.len() + enc.len() + 16);
+                k.extend_from_slice(prefix);
+                k.extend_from_slice(enc);
+                k.extend_from_slice(
+                    &shamir_types::core::sorted_index_layout::inclusive_hi_suffix(),
+                );
+                Bytes::from(k)
+            }
+            None => {
+                let mut k = Vec::with_capacity(prefix.len() + 64);
+                k.extend_from_slice(prefix);
+                k.extend_from_slice(&[0xFFu8; 64]);
+                Bytes::from(k)
+            }
+        };
+        (lower, upper)
+    }
+
+    /// Prefix common to every entry of one sorted index.
+    pub(super) fn entry_prefix(&self, name_interned: u64) -> Bytes {
+        Bytes::copy_from_slice(&shamir_types::core::sorted_index_layout::sorted_prefix(
+            name_interned,
+        ))
+    }
+
+    /// Full entry key for one (value, record_id) pair.
+    pub(super) fn build_entry_key(
+        &self,
+        name_interned: u64,
+        encoded_value: &[u8],
+        record_id: &RecordId,
+    ) -> Bytes {
+        Bytes::from(shamir_types::core::sorted_index_layout::sorted_posting_key(
+            name_interned,
+            encoded_value,
+            record_id.as_bytes(),
+        ))
     }
 }

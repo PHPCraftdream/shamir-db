@@ -12,6 +12,23 @@
  * file declares no types of that package, so it compiles without it.
  */
 
+import type {
+  ConnectKeyLocalOptions,
+  ConnectKeyOptions,
+  ConnectKeyPlainOptions,
+  ConnectKeyWsBrowserOptions,
+  ConnectLocalOptions,
+  ConnectOptions,
+  ConnectPlainOptions,
+  ConnectWsBrowserOptions,
+  ReconnectLocalOptions,
+  ReconnectOptions,
+  ReconnectPlainOptions,
+  ReconnectWsBrowserOptions,
+} from './facade/options.js';
+
+export type * from './facade/options.js';
+
 /**
  * Server error codes that are transient — the same request may succeed on a
  * retry.
@@ -149,6 +166,10 @@ export declare class RestUnknownOutcomeError extends Error {
  * subscriptions, credential administration and replication are refused.
  */
 export declare class RestSession {
+  /** The `host[:port]` requests are sent to. */
+  readonly authority: string;
+  /** Absolute expiry of this REST session (unix nanoseconds). */
+  readonly expiresAtNs: bigint;
   ping(): Promise<void>;
   /** Same objects as `ShamirClient.execute`. */
   execute(db: string, batch: object): Promise<object>;
@@ -192,6 +213,40 @@ export declare class ReconnectRequiredError extends Error {
   readonly retryable: false;
 }
 
+/** The server closed a login where a reply was due: it refuses without a body. */
+export declare class LoginRefusedError extends Error {
+  readonly code: 'login_refused';
+}
+
+export declare class ChallengeLayoutError extends Error {
+  readonly code: 'challenge_layout';
+}
+
+/** This client logged out: every later server call throws this. */
+export declare class LoggedOutError extends Error {
+  readonly code: 'logged_out';
+  readonly retryable: false;
+}
+
+/** Session-layer authentication failed; `code` names the check. */
+export declare class SessionAuthError extends Error {
+  readonly code: string;
+}
+
+/** The REST session cannot be configured as asked. */
+export declare class RestConfigError extends Error {
+  readonly code: 'invalid_rest_config';
+  readonly retryable: false;
+}
+
+/** The names `@shamir/client` gives conditions this package also names. */
+export declare const ConnectionLostError: typeof ConnectionClosedError;
+export type ConnectionLostError = ConnectionClosedError;
+export declare const ShamirServerError: typeof ServerEnvelopeError;
+export type ShamirServerError = ServerEnvelopeError;
+export declare const HandshakeVersionMismatchError: typeof LoginRefusedError;
+export type HandshakeVersionMismatchError = LoginRefusedError;
+
 /** A signed rotation of the server identity key, verified against the pin. */
 export interface PendingRotation {
   previousPin: Buffer;
@@ -214,8 +269,16 @@ export declare class ServerIdentityChangedError extends Error {
   readonly rotation?: PendingRotation;
 }
 
+/** A client deadline passed: the request's, the connect's or the login's. */
+export declare class ShamirTimeoutError extends Error {
+  readonly code: 'client_timeout';
+  readonly phase: 'request' | 'connect' | 'handshake';
+  readonly retryable: boolean;
+  readonly unknownOutcome: boolean;
+}
+
 /** No reply within `requestTimeoutMs`: a read is retryable, a write is not. */
-export declare class RequestTimeoutError extends Error {
+export declare class RequestTimeoutError extends ShamirTimeoutError {
   readonly code: 'client_timeout';
   readonly phase: 'request';
   readonly retryable: boolean;
@@ -228,7 +291,7 @@ export declare class RequestTimeoutError extends Error {
  * The connection or the login did not finish within `connectTimeoutMs` or
  * `handshakeTimeoutMs`. No request was sent, so trying again is safe.
  */
-export declare class ConnectTimeoutError extends Error {
+export declare class ConnectTimeoutError extends ShamirTimeoutError {
   readonly code: 'client_timeout';
   readonly phase: 'connect' | 'handshake';
   readonly retryable: true;
@@ -277,14 +340,27 @@ export declare function reconcileReceipts(
  * A subscription of `runLive`, as `SubscriptionHandle` of `@shamir/client`:
  * `data` is the raw push, `nameData` gives it with field names.
  */
-export interface LiveSubscription extends AsyncIterableIterator<{
+export interface LiveSubscription extends AsyncIterableIterator<LivePush> {
+  readonly subId: U64;
+  /** Pushes dropped by the live queue so far. */
+  readonly dropped: number;
+  onOverflow?: (totalDropped: number) => void;
+  decodeData(event: { data?: Uint8Array }): object | undefined;
+  nameData(event: { data?: Uint8Array }): Promise<Record<string, unknown> | undefined>;
+  /** Callback form of the iteration; returns the stop function. */
+  on(handler: (event: LivePush) => void): () => void;
+  next(): Promise<IteratorResult<LivePush>>;
+  unsubscribe(): Promise<void>;
+  return(): Promise<IteratorResult<LivePush>>;
+  throw(): Promise<IteratorResult<LivePush>>;
+}
+
+/** One raw push of a `runLive` subscription. */
+export interface LivePush {
   kind: string;
   seq: U64;
   data?: Uint8Array;
   gap_at?: U64;
-}> {
-  nameData(event: { data?: Uint8Array }): Promise<Record<string, unknown> | undefined>;
-  unsubscribe(): Promise<void>;
 }
 
 /**
@@ -366,6 +442,10 @@ export interface CursorStream extends AsyncIterableIterator<Record<string, unkno
   /** Records per page for every fetch from now on; a buffered page comes first. */
   setPageSize(pageSize: number): this;
   close(): Promise<void>;
+  /** Stop here without telling the server. */
+  terminate(): void;
+  /** Cancels the cursor on the server, as leaving a `for await` loop does. */
+  return(): Promise<IteratorResult<Record<string, unknown>>>;
 }
 
 /** One push; `data` is named, and absent on `ready`, `gap` and `slow_consumer`. */
@@ -388,10 +468,87 @@ export interface SubscriptionPush {
  */
 export interface Subscription extends AsyncIterableIterator<SubscriptionPush> {
   readonly subId: U64;
+  /** Pushes lost so far, counted when the next one arrives (see `missed`). */
+  readonly dropped: U64;
+  /** Callback form of the iteration; returns the stop function, which closes. */
+  on(handler: (push: SubscriptionPush) => void): () => void;
+  next(): Promise<IteratorResult<SubscriptionPush>>;
+  return(): Promise<IteratorResult<SubscriptionPush>>;
+  /** Stops taking pushes here. */
+  throw(): Promise<IteratorResult<SubscriptionPush>>;
   /** Stop taking pushes here; the server keeps sending until `unsubscribe`. */
   close(): void;
   /** End the subscription on the server, then here. */
   unsubscribe(): Promise<void>;
+}
+
+/** What `changesSince` read; positions are exact `bigint`s. */
+export interface ChangesSinceResult {
+  changes_since: bigint;
+  events: Array<{
+    repo: string;
+    commit_version: bigint;
+    tx_id: bigint;
+    actor: unknown;
+    timestamp_ns: bigint;
+    changes: Array<{
+      table: string;
+      key: Uint8Array;
+      op: 'Put' | 'Delete';
+      value: Uint8Array | null;
+      /** 16 bytes naming the table's incarnation; only when asked for. */
+      incarnation?: Uint8Array;
+    }>;
+  }>;
+  gap_at: bigint | null;
+  visible_through: bigint | null;
+}
+
+export interface StartBackupReceipt {
+  backup_id: string;
+  destination: string;
+}
+
+/** The last backup of the server; more members than declared here. */
+export interface BackupStatusReceipt {
+  backup_id: string;
+  destination: string;
+  running: boolean;
+  cancel_requested: boolean;
+  stage: string;
+  last_error?: string | null;
+  [member: string]: unknown;
+}
+
+/** Scope of an export of the database. */
+export interface ExportScope {
+  repo?: string;
+  table?: string;
+  schemaOnly?: boolean;
+  includeArtifacts?: boolean;
+}
+
+export interface ExportStatusReceipt {
+  export_id: string;
+  phase: 'waiting_for_gate' | 'exporting' | 'verifying' | 'done' | 'failed' | 'cancelled';
+  sections: U64;
+  items: U64;
+  bytes: U64;
+  /** Set once `phase` is `done`: a name inside the server's export root. */
+  artifact_name?: string | null;
+  failure?: 'timed_out' | 'unsupported_content' | 'io' | 'verification' | 'internal' | null;
+}
+
+/** The name/id mirrors of a client: the `DictionaryCache` of `@shamir/client`. */
+export interface Dictionaries {
+  repos(): [string, string][];
+  incarnationOf(database: string, repo: string): Uint8Array | undefined;
+  watermarkOf(database: string, repo: string): bigint | undefined;
+  isComplete(database: string, repo: string): boolean;
+  fieldMap(database: string, repo: string): {
+    getId(name: string): bigint | undefined;
+    getName(id: bigint): string | undefined;
+  } | undefined;
 }
 
 /** Cancellation attempt, not the target's reply. */
@@ -415,17 +572,6 @@ export interface RotationHint {
   transitionUntilNs: bigint;
 }
 
-/** Key login over the browser-profile listener. */
-export interface ConnectKeyWsBrowserOptions extends ConnectKeyOptions {
-  origin: string;
-  caPem?: string;
-}
-
-/** Reconnect of a browser-profile session; the `Origin` of the session is sent. */
-export interface ReconnectWsBrowserOptions extends ReconnectOptions {
-  caPem?: string;
-}
-
 /**
  * What a password change does with the account's login keys: `keep_active`
  * leaves them usable, `revoke_all` revokes every one.
@@ -433,153 +579,19 @@ export interface ReconnectWsBrowserOptions extends ReconnectOptions {
 export type ActiveKeysChoice = 'keep_active' | 'revoke_all';
 
 /**
- * Connection parameters.
- *
- * Deadlines, here and in every other options type: `0` is no deadline. Omitted,
- * `connectTimeoutMs` is 10000, `handshakeTimeoutMs` 30000 and
- * `requestTimeoutMs` 35000, except that a long operation the server runs to
- * completion (index create or rename, table rename, schema change, migration
- * start, apply and commit, history purge, function and validator compilation)
- * has no deadline unless `requestTimeoutMs` is set.
+ * What {@link ShamirClient.reconnectState} exports. The secrets stay in native
+ * memory: printing it or turning it into JSON shows none. It resumes its
+ * session once; a used or older state, and any state after logout, is refused
+ * with `ReconnectRequiredError`.
  */
-export interface ConnectOptions {
-  host: string;
-  port: number;
-  serverName: string;
-  username: string;
-  /** The owned native password buffer is zeroized on drop, not JS copies. */
-  password: string;
-  acceptNewHost?: boolean;
-  trustedPin?: Buffer;
-  /** Deadline (ms) for the TCP connect attempt. */
-  connectTimeoutMs?: number;
-  /**
-   * Deadline (ms) for the WHOLE connect: DNS resolution, TCP, TLS and
-   * SCRAM.
-   */
-  handshakeTimeoutMs?: number;
-  /** Deadline (ms) for each request/response call, from the moment the call starts. */
-  requestTimeoutMs?: number;
-}
-
-/**
- * Plain-TCP connection parameters. Only loopback hosts are accepted.
- */
-export interface ConnectPlainOptions {
-  host: string;
-  port: number;
-  username: string;
-  /** A JavaScript string cannot be wiped by the library; only the native copy is zeroized. */
-  password: string;
-  acceptNewHost?: boolean;
-  trustedPin?: Buffer;
-  connectTimeoutMs?: number;
-  handshakeTimeoutMs?: number;
-  requestTimeoutMs?: number;
-}
-
-/** Local-socket connection parameters. */
-export interface ConnectLocalOptions {
-  /** Unix socket path, or a Windows named pipe such as `\\.\pipe\name`. */
-  addr: string;
-  username: string;
-  /** A JavaScript string cannot be wiped by the library; only the native copy is zeroized. */
-  password: string;
-  acceptNewHost?: boolean;
-  trustedPin?: Buffer;
-  connectTimeoutMs?: number;
-  /** Deadline (ms) for the whole connect handshake. */
-  handshakeTimeoutMs?: number;
-  requestTimeoutMs?: number;
-}
-
-/**
- * Key-login parameters (`connectKey` / `connectKeyWs`): an enrolled Ed25519
- * key replaces the password. Nothing is signed before the server proves the
- * pinned identity.
- */
-export interface ConnectKeyOptions {
-  host: string;
-  port: number;
-  serverName: string;
-  username: string;
-  /** Id of the enrolled key. */
-  kid: string;
-  /**
-   * Ed25519 private key seed (32 bytes). A JavaScript Buffer cannot be wiped
-   * by the library; only the native copy is zeroized.
-   */
-  privateKey: Buffer;
-  /** Required server public-key pin (32 bytes). */
-  trustedPin: Buffer;
-  /** Listener authority the server configures; defaults to `host:port` as dialled. */
-  authority?: string;
-  connectTimeoutMs?: number;
-  /** Deadline (ms) for the whole login, DNS included. */
-  handshakeTimeoutMs?: number;
-  requestTimeoutMs?: number;
-}
-
-/** Key login over plain TCP; loopback hosts only, no `serverName`. */
-export type ConnectKeyPlainOptions = Omit<ConnectKeyOptions, 'serverName'>;
-
-/** Key login over local IPC (Unix socket / Windows named pipe). */
-export interface ConnectKeyLocalOptions
-  extends Omit<ConnectKeyOptions, 'host' | 'port' | 'serverName' | 'authority'> {
-  /** Unix socket path, or a Windows named pipe such as `\\.\pipe\name`. */
-  addr: string;
-  /** Listener address exactly as the server configures it; defaults to `addr`. */
-  authority?: string;
-}
-
-/**
- * Reconnect parameters (`reconnect` / `reconnectWs`). The new connection must
- * have the same channel binding as the session: TLS TCP and the native
- * WebSocket are interchangeable; plain TCP and TLS are not.
- */
-export interface ReconnectOptions {
-  host: string;
-  port: number;
-  serverName: string;
-  connectTimeoutMs?: number;
-  /** Deadline (ms) for the whole reconnect, DNS included. */
-  handshakeTimeoutMs?: number;
-  /** Defaults to the value of the session being continued. */
-  requestTimeoutMs?: number;
-}
-
-/** Reconnect over plain loopback TCP. */
-export type ReconnectPlainOptions = Omit<ReconnectOptions, 'serverName'>;
-
-/** Reconnect over local IPC. */
-export interface ReconnectLocalOptions
-  extends Omit<ReconnectOptions, 'host' | 'port' | 'serverName'> {
-  /** Unix socket path, or a Windows named pipe such as `\\.\pipe\name`. */
-  addr: string;
-}
-
-/**
- * Browser-profile WebSocket session parameters (`connectWsBrowser`): SCRAM
- * over a `kind: ws` listener with profile `tls_no_export`, path
- * `/shamir/v1/browser`, channel binding 0x02. The listener refuses upgrades
- * whose `Origin` is not allowlisted.
- */
-export interface ConnectWsBrowserOptions {
-  host: string;
-  port: number;
-  serverName: string;
-  /** `Origin` header of the upgrade; empty string omits it and is refused by the listener. */
-  origin: string;
-  username: string;
-  /** A JavaScript string cannot be wiped by the library; only the native copy is zeroized. */
-  password: string;
-  acceptNewHost?: boolean;
-  trustedPin?: Buffer;
-  /** Extra CA certificate (PEM) to trust for the certificate check; default is the bundled WebPKI roots. */
-  caPem?: string;
-  connectTimeoutMs?: number;
-  handshakeTimeoutMs?: number;
-  requestTimeoutMs?: number;
+export declare class ReconnectState {
+  private constructor();
+  reconnect(opts: ReconnectOptions): Promise<ShamirClient>;
+  reconnectWs(opts: ReconnectOptions): Promise<ShamirClient>;
+  /** Loopback only. */
+  reconnectPlain(opts: ReconnectPlainOptions): Promise<ShamirClient>;
+  reconnectLocal(opts: ReconnectLocalOptions): Promise<ShamirClient>;
+  reconnectWsBrowser(opts: ReconnectWsBrowserOptions): Promise<ShamirClient>;
 }
 
 /**
@@ -616,8 +628,19 @@ export declare class ShamirClient {
   static connectKeyWsBrowser(opts: ConnectKeyWsBrowserOptions): Promise<ShamirClient>;
   /** Continue a browser-profile session on a new connection. */
   reconnectWsBrowser(opts: ReconnectWsBrowserOptions): Promise<ShamirClient>;
+  /**
+   * Export what a reconnect needs, to resume after this client is gone;
+   * `close` then only closes and leaves the session to the state.
+   */
+  reconnectState(): ReconnectState;
   /** `SHA256(server_pub_key)`: pass it as `trustedPin` next time. */
   serverPubKeyPin(): Buffer;
+  /** Same as {@link serverPubKeyPin}. */
+  trustedPin(): Buffer;
+  /** Session generation: it grows with every reconnect. */
+  generation(): bigint;
+  /** The dictionaries of this client, the delivered ones included. */
+  readonly dictionaries: Dictionaries;
   /**
    * Change the password of this session's account. `activeKeys` is mandatory
    * and has no default. On success every session of the account has ended,
@@ -643,9 +666,13 @@ export declare class ShamirClient {
   /**
    * Open the REST session for `authority` (`host[:port]` of the server's REST
    * listener). `caPem` trusts that CA instead of the certificate this
-   * connection names, for a proxy in front of the listener.
+   * connection names, for a proxy in front of the listener. `requestTimeoutMs`
+   * (`0`: none) replaces the connection's deadline for its requests.
    */
-  openRestSession(authority: string, options?: { caPem?: string }): Promise<RestSession>;
+  openRestSession(
+    authority: string,
+    options?: { caPem?: string; requestTimeoutMs?: number },
+  ): Promise<RestSession>;
   /**
    * Run a batch: pass a TS Batch builder's `build()` result, get results keyed
    * by alias, rows keyed by field name.
@@ -739,6 +766,8 @@ export declare class ShamirClient {
   /** The next page; `pageSize` overrides the size of `createCursor`. */
   fetchNext(cursorId: U64, pageSize?: number, options?: CallOptions): Promise<CursorReply>;
   cancelCursor(cursorId: U64, options?: CallOptions): Promise<CursorReply>;
+  /** One raw request of the cursor builders of `@shamir/client`. */
+  probeCursorOp(request: object, options?: CallOptions): Promise<CursorReply>;
   /** One record at a time, pages of `pageSize`; the signal ends page fetches. */
   streamCursor(db: string, query: object, pageSize: number, options?: CallOptions): Promise<CursorStream>;
 
@@ -747,6 +776,32 @@ export declare class ShamirClient {
   subscribe(db: string, op: object, options?: CallOptions): Promise<Subscription>;
   /** The pushes of a subscription granted to an `execute` of this client. */
   subscription(db: string, op: object, subId: U64): Promise<Subscription>;
+  /** Names the pushes of a granted `subscribe(...)` op. */
+  pushNamer(db: string, op: object): (data: Uint8Array) => Promise<Record<string, unknown>>;
+  /** The push router of `db(name).runLive`, a `SubscriptionRouter` of `@shamir/client`. */
+  readonly subscriptions: object;
+
+  // ── the change journal and principals ──
+  /** Committed changes of `repo` after version `cursor`. */
+  changesSince(
+    db: string,
+    repo: string,
+    cursor: U64,
+    limit?: number,
+    incarnations?: boolean,
+  ): Promise<ChangesSinceResult>;
+  /** The `principal64` of a user name, for `chown` and group membership. */
+  resolvePrincipal(username: string, options?: CallOptions): Promise<bigint>;
+
+  // ── online backup and logical export (superuser) ──
+  /** Start an online backup into the destination root `to` on the server. */
+  startBackup(db: string, to: string, options?: CallOptions): Promise<StartBackupReceipt>;
+  backupStatus(db: string, options?: CallOptions): Promise<BackupStatusReceipt>;
+  cancelBackup(db: string, options?: CallOptions): Promise<{ cancelled: boolean }>;
+  /** After a lost reply read `exportStatus`; do not send the start again. */
+  startExport(db: string, scope?: ExportScope, options?: CallOptions): Promise<{ export_id: string }>;
+  exportStatus(db: string, options?: CallOptions): Promise<ExportStatusReceipt>;
+  cancelExport(db: string, options?: CallOptions): Promise<{ cancelled: boolean }>;
 
   // ── point reads and status ──
   /** One record by the `_id` of a row (or its 16 bytes), without a cursor. */
@@ -799,6 +854,11 @@ export declare class ShamirClient {
   ): Promise<void>;
 
   // ── signing, login keys and hints ──
+  /**
+   * A copy of `op` tagged for `db` with this session's key, as `signOp` of
+   * `@shamir/client`; an operation the server cannot gate comes back unchanged.
+   */
+  signOp<T extends object>(db: string, op: T): T;
   /**
    * Hex HMAC tag of a canonical form under this session's key. The destructive
    * builders of `@shamir/client` take the client as their signer:

@@ -36,6 +36,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use shamir_db::engine::table::TableRegistration;
 use shamir_query_types::read::ReadQuery;
 use shamir_tx::SnapshotGuard;
 use shamir_types::types::record_id::RecordId;
@@ -275,6 +276,14 @@ pub(crate) struct CursorActivitySnapshot {
     pub meta: Arc<CursorActivity>,
 }
 
+/// Which table a cursor was opened on.
+enum CursorTable {
+    /// The table's store id, new with every create and rename.
+    Stamped(RecordId),
+    /// A table without one: only its catalogue cell tells it apart.
+    Unstamped(TableRegistration),
+}
+
 /// A live server-side result cursor parked between `FetchNext` round-trips.
 pub struct Cursor {
     /// Mutable pagination bookmark. `tokio::sync::Mutex` because
@@ -331,6 +340,8 @@ pub struct Cursor {
     /// The repository dictionary the client declared at creation; rows are
     /// served only while it is the live one.
     dictionary: Option<[u8; 16]>,
+    /// The table the cursor was opened on.
+    table: Option<CursorTable>,
 }
 
 impl Cursor {
@@ -376,6 +387,7 @@ impl Cursor {
             terminal_close_losers: AtomicUsize::new(0),
             activity: None,
             dictionary: None,
+            table: None,
         }
     }
 
@@ -398,6 +410,34 @@ impl Cursor {
     pub(crate) fn with_dictionary(mut self, incarnation: [u8; 16]) -> Self {
         self.dictionary = Some(incarnation);
         self
+    }
+
+    /// Bind the cursor to the table it was opened on.
+    #[must_use]
+    pub(crate) fn with_table(
+        mut self,
+        store_id: Option<RecordId>,
+        registration: TableRegistration,
+    ) -> Self {
+        self.table = Some(match store_id {
+            Some(id) => CursorTable::Stamped(id),
+            None => CursorTable::Unstamped(registration),
+        });
+        self
+    }
+
+    /// Whether `store_id` and `registration`, read now under the cursor's table
+    /// name, are of the table it was opened on.
+    pub(crate) fn is_on_table(
+        &self,
+        store_id: Option<RecordId>,
+        registration: &TableRegistration,
+    ) -> bool {
+        match &self.table {
+            Some(CursorTable::Stamped(opened)) => store_id.as_ref() == Some(opened),
+            Some(CursorTable::Unstamped(opened)) => opened.same_registration(registration),
+            None => true,
+        }
     }
 
     /// The bound dictionary incarnation, if any.

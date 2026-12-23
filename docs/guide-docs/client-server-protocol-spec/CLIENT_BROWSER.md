@@ -303,7 +303,9 @@ export async function signInWithKey({ port, username, kid, keyId, trustedPin }) 
 
 `db` — имя базы с таблицей `people` в репозитории `main`; `port` — порт браузерного listener'а; `trustedPin` — `Uint8Array(32)` = SHA256(server_pub), полученный out-of-band (`acceptNewHost: true` — TOFU, только для разработки и только при входе паролем). `client.logout()` завершает сессию на сервере и стирает её секреты; ключи входа в IndexedDB остаются, удаляет их `deleteBrowserKeyCredential(keyId)`. `client.close()` тоже завершает сессию, `disconnect()` только закрывает соединение (AUTH_PROTOCOL.md §12.4).
 
-**Argon2.** `argon2-browser` — не ES-модуль. Страница без сборщика подключает `argon2-browser/dist/argon2-bundled.min.js` обычным `<script>` и отображает в import map имя `argon2-browser` на модуль:
+**Argon2.** Приложению со сборщиком настраивать ничего не нужно: поле `browser` в `package.json` клиента подставляет сборку `argon2-browser`, в которой WASM лежит внутри (проверяется с Vite). Если сборщик не читает это поле, задайте замену `argon2-browser` → `argon2-browser/dist/argon2-bundled.min.js` в его настройках.
+
+`argon2-browser` — не ES-модуль. Страница без сборщика подключает `argon2-browser/dist/argon2-bundled.min.js` обычным `<script>` и отображает в import map имя `argon2-browser` на модуль:
 
 ```javascript
 // `argon2-browser/dist/argon2-bundled.min.js`, loaded before as a classic script.

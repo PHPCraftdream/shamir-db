@@ -123,7 +123,12 @@ pub(super) fn validate_control_history(
                 event.kind == JournalEventKind::Applied && owner == event.migration.id
             }) => {}
         ("released", None, None)
-            if latest.is_some_and(|event| event.kind == JournalEventKind::FenceReleased) => {}
+            if latest.is_some_and(|event| {
+                matches!(
+                    event.kind,
+                    JournalEventKind::FenceReleased | JournalEventKind::Refused
+                )
+            }) => {}
         _ => {
             return Err(corrupt(
                 row_id,

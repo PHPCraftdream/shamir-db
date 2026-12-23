@@ -26,7 +26,7 @@
 import { WireStrictError } from '../../../../primitives/errors.js';
 import { lowerQueryPath } from '../query-path.js';
 import { baseAlias } from './lower-batch.js';
-import { isPlainRecord, type BridgeContext, type LowerFn, type TypeLowerer } from './lower-schema.js';
+import { isPlainRecord, requirePlainObject, type BridgeContext, type LowerFn, type TypeLowerer } from './lower-schema.js';
 import { lowerFieldTargetValue } from '../field-path.js';
 
 /** The `$`-sentinel keys of an untagged `FilterValue` object. */
@@ -57,6 +57,7 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
     return { variant: 'Array', value: raw.map((item) => lowerFilterValue(item, ctx, lower)) };
   }
   if (!isPlainRecord(raw)) shapeError(`a ${typeof raw} is not a filter literal`);
+  requirePlainObject(raw, 'a filter literal');
   const present = SENTINELS.filter((key) => Object.hasOwn(raw, key));
   if (present.length !== 1) {
     shapeError(`an object literal must carry exactly one of ${SENTINELS.join(', ')} (got ${present.length === 0 ? 'none' : present.join(', ')})`);

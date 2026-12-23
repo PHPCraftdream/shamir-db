@@ -292,6 +292,9 @@ impl TableManager {
                                         rids.extend(ids.iter().copied());
                                     }
                                 }
+                                // Equal `In` members share postings.
+                                rids.sort_unstable();
+                                rids.dedup();
                                 if rids.is_empty() {
                                     None
                                 } else {

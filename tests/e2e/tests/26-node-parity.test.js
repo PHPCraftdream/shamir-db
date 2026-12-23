@@ -7,6 +7,9 @@
 'use strict';
 
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const process = require('process');
 const { Batch, Query, write, ddl, subscribe, filter, Ed25519Keypair } = require('@shamir/client');
 const {
@@ -14,6 +17,9 @@ const {
   ShamirDbError,
   ShamirAbortError,
   ServerIdentityChangedError,
+  ConnectionLostError,
+  LoggedOutError,
+  ReconnectRequiredError,
 } = require('shamir-client');
 const { startMatrixServer } = require('../helpers/matrix-server');
 const { setupDb } = require('../helpers/fixtures');
@@ -358,6 +364,144 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
       await byKey.close();
     }
     assertEq(await admin.revokeAuthKey(added.kid), added.kid);
+  });
+
+  test('the change journal, a principal id and the dictionaries', async () => {
+    const { m, admin, db } = await fixture();
+    await insert(admin, db, 'items', { name: 'journalled' });
+    const changes = await admin.changesSince(db, 'main', 0n, 10, true);
+    assertEq(changes.changes_since, 0n);
+    assert(Array.isArray(changes.events), 'journal events');
+
+    const user = `parity-principal-${process.pid}`;
+    await admin.createScramUser(user, m.password, []);
+    assertEq(typeof (await admin.resolvePrincipal(user)), 'bigint');
+    await assertThrows(
+      () => admin.resolvePrincipal('nobody-here'),
+      (e) => /no such user/.test(e.message)
+    );
+    assert(admin.dictionaries.fieldMap(db, 'main').getId('name') !== undefined, 'a field id');
+  });
+
+  test('signOp replaces a stale tag', async () => {
+    const { admin, db } = await fixture();
+    await admin.execute(db, Batch.create('t').add('t', ddl.createTable('signed', { repo: 'main' })).build());
+    const stale = ddl.dropTable({ hmacTagHex: () => '00' }, db, 'main', 'signed');
+    await assertThrows(
+      () => admin.execute(db, Batch.create('d').add('d', stale).build()),
+      (e) => e instanceof ShamirDbError && e.code === 'hmac_mismatch'
+    );
+    await admin.execute(db, Batch.create('d').add('d', admin.signOp(db, stale)).build());
+  });
+
+  test('online backup runs to its end; an export needs a configured root', async () => {
+    const { admin, db } = await fixture();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shamir-node-backup-'));
+    try {
+      const started = await admin.startBackup(db, root);
+      let status = await admin.backupStatus(db);
+      for (let i = 0; status.running && i < 600; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        status = await admin.backupStatus(db);
+      }
+      assertEq(status.running, false);
+      assertEq(status.backup_id, started.backup_id);
+      assertEq(status.last_error ?? null, null);
+      assertEq((await admin.cancelBackup(db)).cancelled, false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+    for (const call of [
+      () => admin.startExport(db),
+      () => admin.exportStatus(db),
+      () => admin.cancelExport(db),
+    ]) {
+      await assertThrows(call, (e) => e instanceof ShamirDbError && e.code === 'unsupported_operation');
+    }
+  });
+
+  test('session generation, the REST facts and the errors of an ended client', async () => {
+    const { m, admin } = await fixture();
+    const login = { host: m.host, port: m.ports.plain, username: m.user, password: m.password };
+    const first = await ShamirClient.connectPlain({ ...login, acceptNewHost: true, ...TIMEOUTS });
+    const next = await first.reconnectPlain({ host: m.host, port: m.ports.plain, ...TIMEOUTS });
+    assert(next.generation() > first.generation(), 'a later generation');
+    await first.close();
+    await assertThrows(
+      () => first.ping(),
+      (e) => e instanceof ConnectionLostError && e.unknownOutcome === false
+    );
+    await next.logout();
+    await assertThrows(() => next.ping(), (e) => e instanceof LoggedOutError);
+
+    const authority = `${m.host}:${m.ports.rest}`;
+    const rest = await admin.openRestSession(authority, { requestTimeoutMs: 10000 });
+    assertEq(rest.authority, authority);
+    assert(rest.expiresAtNs > 0n, 'a REST expiry');
+    await rest.ping();
+  });
+
+  test('own signer on every transport; an exported state resumes once', async () => {
+    const { m, admin } = await fixture();
+    const key = Ed25519Keypair.fromSeed(crypto.randomBytes(32));
+    const publicKey = Buffer.from(key.publicKey);
+    const challenge = await admin.beginAuthKeyEnrollment(publicKey, 'own signer');
+    const transcript = admin.authKeyEnrollmentTranscript(publicKey, challenge);
+    const { kid } = await admin.addAuthKey(challenge.challenge_id, publicKey, key.sign(transcript));
+    const login = {
+      username: m.user,
+      kid,
+      publicKey,
+      sign: async (message) => key.sign(message),
+      trustedPin: admin.serverPubKeyPin(),
+    };
+
+    const tcp = { host: m.host, port: m.ports.tcp, serverName: 'localhost', ...TIMEOUTS };
+    const ws = { ...tcp, port: m.ports.ws };
+    const plain = { host: m.host, port: m.ports.plain, ...TIMEOUTS };
+    const ipc = { addr: m.ipcAddr, ...TIMEOUTS };
+    const browser = { ...tcp, port: m.ports.browser, caPem: m.caPem };
+    const transports = [
+      ['connectKey', tcp, 'reconnect', tcp],
+      ['connectKeyWs', ws, 'reconnectWs', ws],
+      ['connectKeyPlain', plain, 'reconnectPlain', plain],
+      ['connectKeyLocal', ipc, 'reconnectLocal', ipc],
+      ['connectKeyWsBrowser', { ...browser, origin: m.browserOrigin }, 'reconnectWsBrowser', browser],
+    ];
+    for (const [connect, to, reconnect, again] of transports) {
+      const client = await ShamirClient[connect]({ ...to, ...login });
+      const state = client.reconnectState();
+      await client.disconnect();
+      const next = await state[reconnect](again);
+      await next.ping();
+      await assertThrows(() => state[reconnect](again), (e) => e instanceof Error);
+      const current = next.reconnectState();
+      await next.logout();
+      await assertThrows(() => current[reconnect](again), (e) => e instanceof ReconnectRequiredError);
+    }
+
+    const failure = new Error('the key service is down');
+    await assertThrows(
+      () => ShamirClient.connectKey({ ...tcp, ...login, sign: () => Promise.reject(failure) }),
+      (e) => e.cause === failure
+    );
+    await assertThrows(
+      () => ShamirClient.connectKey({ ...tcp, ...login, sign: async () => Buffer.alloc(64, 7) }),
+      (e) => /does not verify/.test(e.message)
+    );
+    // Held until the end: a collected promise fails the login before its timeout.
+    const unanswered = [];
+    await assertThrows(
+      () => ShamirClient.connectKey({
+        ...tcp,
+        ...login,
+        handshakeTimeoutMs: 2000,
+        sign: () => new Promise((resolve) => unanswered.push(resolve)),
+      }),
+      (e) => e.name === 'ConnectTimeoutError'
+    );
+    assertEq(unanswered.length, 1);
+    assertEq(await admin.revokeAuthKey(kid), kid);
   });
 
   test('node parity server teardown', async () => {

@@ -550,6 +550,7 @@ impl ClientError {
             | Self::ConnectTimeout(_)
             | Self::InvalidUsername(_)
             | Self::InvalidCredential(_)
+            | Self::CredentialSigner(_)
             | Self::PrimaryLoginRequired
             | Self::ServerIdentityChanged(_)
             | Self::UnknownServer { .. }

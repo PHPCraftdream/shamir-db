@@ -3,9 +3,9 @@
 
 mod client;
 pub(in crate::client) mod entry;
-mod entry_ws;
 pub(crate) mod mux;
 mod options;
+mod resume;
 
 #[cfg(test)]
 mod tests;
@@ -17,6 +17,7 @@ pub use options::{
     KeyLocalOptions, ReconnectLocalOptions, ReconnectOptions, DEFAULT_CONNECT_TIMEOUT,
     DEFAULT_HANDSHAKE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
 };
+pub use resume::ReconnectState;
 
 #[cfg(test)]
 pub(crate) use client::{

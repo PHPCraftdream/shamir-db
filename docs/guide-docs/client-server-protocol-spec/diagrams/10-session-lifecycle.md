@@ -46,7 +46,7 @@ stateDiagram-v2
     
     ActiveSession --> Disconnected: TCP/WSS layer close
     Disconnected --> ActiveSession: reconnect (сессия ещё жива)
-    Disconnected --> [*]: 5s grace expired<br/>session evicted
+    Disconnected --> [*]: простой 15 мин, 8 часов<br/>или вытеснение по лимиту
 ```
 
 ## State transitions: terminal events
@@ -56,7 +56,7 @@ stateDiagram-v2
 | `HANDSHAKE_TIMEOUT` | `auth_aborted{reason="timeout"}` | Client retry |
 | `authentication_failed` | `auth_failed` (rate-limited) | Client checks password |
 | `idle_ttl_expired` | `session_evicted{reason="idle"}` | Full auth |
-| `max_age_expired` | `session_evicted{reason="max_age"}` | Full auth (24h limit absolute) |
+| `max_age_expired` | `session_evicted{reason="max_age"}` | Full auth (8h limit absolute) |
 | смена пароля, отзыв ключа, смена superuser/replicator или ролей, удаление пользователя (§12.4) | `session_evicted{reason="invalidated"}` | Full auth |
 | `updateUser` (per §7.5) | `session_evicted{reason="invalidated"}` | Full re-auth с updated permissions |
 | `disconnect` | `session_evicted{reason="disconnect"}` | Reconnect, пока сессия жива, иначе full auth |

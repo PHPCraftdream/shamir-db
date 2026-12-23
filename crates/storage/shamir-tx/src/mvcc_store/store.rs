@@ -19,6 +19,7 @@ use shamir_storage::types::Store;
 use shamir_tunables::store_defaults::MAINT_SCAN_BATCH;
 
 use super::key_lock::KeyLock as KeyLockInner;
+use super::RecordCell;
 use super::Retention;
 use crate::repo_tx_gate::RepoTxGate;
 use crate::version_codec::encode_version_key;
@@ -61,33 +62,6 @@ pub(crate) fn decode_ts_key(physical: &[u8]) -> Option<u64> {
     }
     let version_bytes: [u8; 8] = physical[1..].try_into().expect("just checked length");
     Some(u64::from_be_bytes(version_bytes))
-}
-
-/// Per-key in-memory coordination state — the "record cell".
-/// The durable data lives in the single `history` version-log; the cell
-/// is rebuildable from the log and held in memory for fast coordination.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct RecordCell {
-    /// The latest version assigned to this key. Set on every write path
-    /// before the physical store mutation. Read by get_at / current_version /
-    /// version_of / live_version.
-    pub(crate) version: u64,
-    /// A10 vacuum anchor deferral: the version of the immediately-PRIOR
-    /// write that the L6 fast-path vacuum has DEFERRED deletion for.
-    /// `0` = nothing deferred. The fast path does NOT delete `old_v` in the
-    /// same call that created it — instead it stores `old_v` here and only
-    /// physically deletes the PREVIOUSLY-deferred version (if any) on the
-    /// NEXT vacuum_key call. This one-generation slack means the
-    /// immediately-prior version is ALWAYS present in history for at
-    /// least one more write cycle, closing the TOCTOU race: a reader that
-    /// "just missed" registering in `active_snapshots` before vacuum ran
-    /// will still find its version in the log.
-    pub(crate) vacuum_anchor: u64,
-    /// Its `txn_id` identifies a writer that has claimed this cell as the
-    /// serialization point for a write-write conflict. Competing reservations
-    /// fail, while reads continue to use `version` only; this marker is not a
-    /// visibility boundary.
-    pub(crate) reserved_by: u64,
 }
 
 /// Versioned layer over the history version log.
@@ -945,7 +919,7 @@ impl MvccStore {
         // wedges the watermark at `new_v - 1`.
         let guard = self.gate.assign_next_version_guarded();
         let new_v = guard.version();
-        self.publish_cell(key.clone(), new_v).await;
+        self.publish_cell_sync(key.clone(), new_v, true);
         // L2: single atomic log write — tombstone + ts in one transact call.
         // T1c: capture commit timestamp once for the age-retention axis.
         let ts_ms = self.now_millis();

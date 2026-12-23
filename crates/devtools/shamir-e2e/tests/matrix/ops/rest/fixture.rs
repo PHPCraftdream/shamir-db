@@ -17,6 +17,8 @@ use crate::common::{PASSWORD, USERNAME};
 pub struct Settings {
     pub nonce_ttl_ms: u32,
     pub connections_per_ip: usize,
+    /// The authority the server is configured with; `None` is its own address.
+    pub authority: Option<String>,
 }
 
 impl Default for Settings {
@@ -24,6 +26,7 @@ impl Default for Settings {
         Self {
             nonce_ttl_ms: 30_000,
             connections_per_ip: 100,
+            authority: None,
         }
     }
 }
@@ -40,6 +43,7 @@ pub struct Fixture {
 pub async fn boot(settings: Settings) -> Fixture {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let temp = TempDir::new().expect("tempdir");
+    let configured = settings.authority.clone();
     let launcher = ServerLauncher {
         node_mode: Default::default(),
         config: make_config(&temp, settings),
@@ -54,7 +58,7 @@ pub async fn boot(settings: Settings) -> Fixture {
     Fixture {
         handle,
         tcp,
-        authority: format!("127.0.0.1:{}", rest.port()),
+        authority: configured.unwrap_or_else(|| format!("127.0.0.1:{}", rest.port())),
         _temp: temp,
     }
 }
@@ -71,6 +75,7 @@ fn make_config(temp: &TempDir, settings: Settings) -> Config {
         },
         durability: Default::default(),
         transactions: Default::default(),
+        read_cache: Default::default(),
         kdf_defaults: KdfConfig {
             memory_kb: 19_456,
             time: 2,
@@ -102,7 +107,7 @@ fn make_config(temp: &TempDir, settings: Settings) -> Config {
             rest_listener: Some(RestListenerConfig {
                 enabled: true,
                 addr: "127.0.0.1:0".into(),
-                authority: "127.0.0.1:0".into(),
+                authority: settings.authority.unwrap_or_else(|| "127.0.0.1:0".into()),
                 nonce_ttl_ms: settings.nonce_ttl_ms,
             }),
             ..Default::default()

@@ -265,3 +265,29 @@ async fn fetch_next_identity_pause_positive_control_still_serves_the_page() {
         other => panic!("unchanged table must serve the page: {other:?}"),
     }
 }
+
+// The cursor's table is gone and another holds its name: its rows, or none of
+// them reported as the end of the result, are not the cursor's.
+#[tokio::test]
+async fn fetch_next_refuses_a_table_that_took_the_name_after_the_cursor_opened() {
+    let handler = build_handler().await;
+    let session = alice_session();
+    let cursor_id = create_live_cursor(&handler, &session).await;
+    let owner = Actor::User(principal64([0xAB; 16]));
+    handler
+        .db()
+        .drop_table("app", "main", "items")
+        .await
+        .expect("drop table");
+    handler
+        .db()
+        .add_table_as("app", "main", "items", false, owner)
+        .await
+        .expect("create table");
+
+    match send(&handler, &session, fetch_next(cursor_id, Some(1))).await {
+        DbResponse::Error { fault } => assert_eq!(fault.code, WireFaultCode::UnknownTable),
+        other => panic!("another table must not be served: {other:?}"),
+    }
+    assert_eq!(handler.cursor_registry().len(), 0);
+}

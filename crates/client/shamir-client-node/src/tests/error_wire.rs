@@ -37,6 +37,8 @@ const CLIENT_BASE_RS: &str = include_str!("../client/base.rs");
 const CLIENT_OPS_RS: &str = include_str!("../client/ops.rs");
 const CLIENT_PUSH_RS: &str = include_str!("../client/push.rs");
 const CLIENT_REQUESTS_RS: &str = include_str!("../client/requests.rs");
+const CLIENT_RESUME_RS: &str = include_str!("../client/resume.rs");
+const CV_PROOF_CREDENTIAL_RS: &str = include_str!("../connect_variants/proof/credential.rs");
 const CV_MOD_RS: &str = include_str!("../connect_variants/mod.rs");
 const CV_CONNECT_LOCAL_RS: &str = include_str!("../connect_variants/connect_local.rs");
 const CV_CONNECT_PLAIN_RS: &str = include_str!("../connect_variants/connect_plain.rs");
@@ -409,6 +411,7 @@ fn option_and_view_sources_never_derive_debug() {
         ("client/ops.rs", CLIENT_OPS_RS),
         ("client/push.rs", CLIENT_PUSH_RS),
         ("client/requests.rs", CLIENT_REQUESTS_RS),
+        ("client/resume.rs", CLIENT_RESUME_RS),
         ("connect_variants/mod.rs", CV_MOD_RS),
         ("connect_variants/connect_local.rs", CV_CONNECT_LOCAL_RS),
         ("connect_variants/connect_plain.rs", CV_CONNECT_PLAIN_RS),
@@ -427,6 +430,10 @@ fn option_and_view_sources_never_derive_debug() {
             CV_CONNECT_WS_BROWSER_RS,
         ),
         ("connect_variants/proof/mod.rs", CV_PROOF_MOD_RS),
+        (
+            "connect_variants/proof/credential.rs",
+            CV_PROOF_CREDENTIAL_RS,
+        ),
         ("connect_variants/proof/key.rs", CV_PROOF_KEY_RS),
         ("connect_variants/proof/key_local.rs", CV_PROOF_KEY_LOCAL_RS),
         ("connect_variants/proof/reconnect.rs", CV_PROOF_RECONNECT_RS),

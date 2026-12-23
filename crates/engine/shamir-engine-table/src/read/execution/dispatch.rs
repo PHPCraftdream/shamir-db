@@ -6,6 +6,7 @@
 use std::time::Instant;
 
 use crate::read::dispatch::explain::contains_vector_similarity;
+use crate::read::dispatch::scan::KeysetSource;
 use crate::read::vector::filtered_vector::{
     snapshot_vector_query, try_extract_filtered_vector_query,
 };
@@ -18,6 +19,7 @@ use shamir_engine_query::query::read::{
 
 use shamir_query_types::batch::ResultEncoding;
 use shamir_storage::error::{DbError, DbResult};
+use shamir_types::types::common::new_set;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
@@ -352,7 +354,14 @@ impl TableManager {
                     })
                 {
                     return self
-                        .read_snapshot_keyset(query, ctx, interner, tx, contract, start)
+                        .read_keyset_scan(
+                            query,
+                            ctx,
+                            interner,
+                            KeysetSource::Tx(tx),
+                            contract,
+                            start,
+                        )
                         .await;
                 }
                 return self
@@ -396,7 +405,7 @@ impl TableManager {
                 // half-populated index.
                 // P0-3a (#1037): IndexDrainInProgress also falls through.
                 if let Some(def) = self.sorted_indexes().find_by_field_ready(&field_path) {
-                    match self.sorted_indexes().lookup_min(def.name_interned).await {
+                    match self.sorted_extreme(def.name_interned, true).await {
                         Err(DbError::IndexDrainInProgress(_)) => {
                             // Index is in drain window — fall through to full scan.
                         }
@@ -439,14 +448,14 @@ impl TableManager {
                             )));
                         }
                         Ok(None) => {
-                            // Index genuinely has no entries — fall through to full scan.
+                            // No entries, or no answer a scan would share.
                         }
                     }
                 }
             }
 
             if let SelectItem::CountAll { alias } = &query.select.items[0] {
-                let count: u64 = self.counter().get().await?;
+                let count = self.count().await?;
                 let row = aggregate_slot_row_qv(*alias, &QueryValue::Int(count as i64), ctx)?;
                 return Ok(QueryResult::with_stats(
                     vec![row],
@@ -539,6 +548,9 @@ impl TableManager {
                     if let SelectItem::CountAll { alias: _ } = &query.select.items[0] {
                         let mut total: u64 = 0;
                         let mut index_usable = true;
+                        // Equal members (1, 1.0) share postings, so several
+                        // sets count their union.
+                        let mut union = new_set::<RecordId>();
                         for values in &lookup_sets {
                             // P0-3a (#1011): `None` = a DROP of this index is
                             // in its drain→sweep window — do NOT count it as 0
@@ -550,7 +562,8 @@ impl TableManager {
                                 .lookup_by_index(idx_name, values)
                                 .await?
                             {
-                                Some(ids) => total += ids.len() as u64,
+                                Some(ids) if lookup_sets.len() == 1 => total = ids.len() as u64,
+                                Some(ids) => union.extend(ids.iter().copied()),
                                 None => {
                                     index_usable = false;
                                     break;
@@ -565,6 +578,7 @@ impl TableManager {
                             let SelectItem::CountAll { alias } = &query.select.items[0] else {
                                 unreachable!("count shortcut guards a single CountAll item");
                             };
+                            total += union.len() as u64;
                             let row =
                                 aggregate_slot_row_qv(*alias, &QueryValue::Int(total as i64), ctx)?;
                             return Ok(QueryResult::with_stats(
@@ -629,7 +643,7 @@ impl TableManager {
                 // F-72 (#899, P0): state-filtered — see the MIN arm above.
                 // P0-3a (#1037): IndexDrainInProgress also falls through.
                 if let Some(def) = self.sorted_indexes().find_by_field_ready(&field_path) {
-                    match self.sorted_indexes().lookup_max(def.name_interned).await {
+                    match self.sorted_extreme(def.name_interned, false).await {
                         Err(DbError::IndexDrainInProgress(_)) => {
                             // Index is in drain window — fall through to full scan.
                         }
@@ -676,7 +690,7 @@ impl TableManager {
                             });
                         }
                         Ok(None) => {
-                            // Index genuinely has no entries — fall through to full scan.
+                            // No entries, or no answer a scan would share.
                         }
                     }
                 }
@@ -712,7 +726,19 @@ impl TableManager {
                 )
                 .await
             {
-                Ok(result) => return Ok(result),
+                Ok(Some(result)) => return Ok(result),
+                Ok(None) => {
+                    return self
+                        .read_keyset_scan(
+                            query,
+                            ctx,
+                            interner,
+                            KeysetSource::Fallback(tx),
+                            contract,
+                            start,
+                        )
+                        .await;
+                }
                 Err(DbError::IndexDrainInProgress(_)) => {
                     // Index is in drain window — fall through to full scan below.
                 }
@@ -747,7 +773,8 @@ impl TableManager {
                 )
                 .await
             {
-                Ok(result) => return Ok(result),
+                Ok(Some(result)) => return Ok(result),
+                Ok(None) => {}
                 Err(DbError::IndexDrainInProgress(_)) => {
                     // Index is in drain window — fall through to full scan below.
                 }
@@ -820,6 +847,22 @@ impl TableManager {
         }
 
         self.read_scan(query, ctx, interner, tx, contract, batch_size, start)
+            .await
+    }
+}
+
+impl TableManager {
+    /// The row a scan's `min` (`forward`) or `max` picks, when the index can
+    /// tell: its non-null values are of one family, so no other family can
+    /// have been met first by a scan.
+    async fn sorted_extreme(&self, index_name: u64, forward: bool) -> DbResult<Option<RecordId>> {
+        let [_, boolean, number, text, bytes] = self.sorted_indexes().families(index_name).await?;
+        let comparable = [boolean, number, text];
+        if bytes || comparable.iter().filter(|held| **held).count() != 1 {
+            return Ok(None);
+        }
+        self.sorted_indexes()
+            .lookup_extreme(index_name, forward)
             .await
     }
 }

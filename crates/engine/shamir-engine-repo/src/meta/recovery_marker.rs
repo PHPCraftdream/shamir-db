@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{RecordKey, Store};
 
@@ -19,6 +20,9 @@ use crate::record_blob;
 
 /// Byte budget of a marker record, enforced before decoding.
 const MAX_MARKER_RECORD_BYTES: usize = 64;
+
+/// Byte budget of the count seal record.
+const MAX_COUNT_SEAL_BYTES: usize = 128;
 
 /// Every marker refusal, in the shape the gate and recovery paths expect.
 fn marker_error(error: record_blob::RecordBlobError) -> DbError {
@@ -93,6 +97,36 @@ pub(crate) async fn save_u64(
     let bytes = encode_marker(value)?;
     info_store
         .set(RecordKey::from_slice(key.as_record_id().as_bytes()), bytes)
+        .await
+        .map(|_| ())
+}
+
+/// Whether the stored table counts of this repository can be trusted.
+///
+/// A count record is trusted when it carries `epoch`. An open keeps the epoch
+/// only if the previous one ended with a clean shutdown and nothing was
+/// committed since (`clean_at` is the last committed version of that moment).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CountSeal {
+    pub epoch: [u8; 16],
+    pub clean_at: Option<u64>,
+}
+
+/// An absent or unreadable record is `None`: the counts are then not trusted.
+pub async fn load_count_seal(info_store: &Arc<dyn Store>) -> DbResult<Option<CountSeal>> {
+    let key = MetaKey::CountSeal.as_record_id();
+    match info_store.get(RecordKey::from_slice(key.as_bytes())).await {
+        Ok(bytes) => Ok(record_blob::decode(&bytes, MAX_COUNT_SEAL_BYTES).ok()),
+        Err(DbError::NotFound(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub async fn save_count_seal(info_store: &Arc<dyn Store>, seal: &CountSeal) -> DbResult<()> {
+    let key = MetaKey::CountSeal.as_record_id();
+    let bytes = record_blob::encode(seal).map_err(marker_error)?;
+    info_store
+        .set(RecordKey::from_slice(key.as_bytes()), bytes.into())
         .await
         .map(|_| ())
 }

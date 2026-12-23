@@ -1,6 +1,7 @@
 /**
- * The HTTPS server of the tested application: the page, the built client, its
- * dependencies and, on the same origin, the server's REST listener.
+ * The HTTPS server of the tested application: the page without a bundler (`/`)
+ * and with one (`/bundled`), the built client, its dependencies and, on the
+ * same origin, the server's REST listener.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -38,6 +39,12 @@ const HTML = `<!doctype html>
 <script type="module" src="/page/scenarios.js"></script>
 `;
 
+const BUNDLED_HTML = `<!doctype html>
+<meta charset="utf-8">
+<title>shamir client, bundled</title>
+<script type="module" src="/bundled/bundle.js"></script>
+`;
+
 /** WebAssembly (Argon2id) needs `'wasm-unsafe-eval'`; the database is on another port. */
 const CSP = [
   "default-src 'self'",
@@ -59,15 +66,19 @@ export class PageServer {
   private rest: { port: number; ca: string } | undefined;
   private readonly servers: https.Server[] = [];
 
-  private constructor(private readonly clientDir: string) {}
+  private constructor(
+    private readonly clientDir: string,
+    private readonly bundleDir: string,
+  ) {}
 
   /** `origins` servers of the same content, each an origin of its own. */
   static async start(
     tls: { key: string; cert: string },
     clientDir: string,
+    bundleDir: string,
     origins: number,
   ): Promise<PageServer> {
-    const pages = new PageServer(clientDir);
+    const pages = new PageServer(clientDir, bundleDir);
     for (let i = 0; i < origins; i += 1) {
       const server = https.createServer(tls, (req, res) => pages.answer(req, res));
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -97,9 +108,9 @@ export class PageServer {
 
   private answer(req: http.IncomingMessage, res: http.ServerResponse): void {
     const url = req.url ?? '/';
-    if (url === '/') {
+    if (url === '/' || url === '/bundled') {
       res.writeHead(200, { 'content-type': 'text/html', 'content-security-policy': CSP });
-      res.end(HTML);
+      res.end(url === '/' ? HTML : BUNDLED_HTML);
     } else if (url.startsWith('/shamir/v1/')) {
       this.forward(req, res);
     } else {
@@ -110,6 +121,7 @@ export class PageServer {
   private file(url: string, res: http.ServerResponse): void {
     const roots = [
       ['/client/', this.clientDir],
+      ['/bundled/', this.bundleDir],
       ['/page/', PAGE_DIR],
       ['/vendor/', path.join(PACKAGE_DIR, 'node_modules')],
     ] as const;

@@ -10,10 +10,30 @@
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
 
 /**
+ * What `client.reconnectState()` exports: the session secrets stay in native
+ * memory and nothing here prints them. It resumes its session once; a used or
+ * older state, and any state after logout, is refused.
+ */
+export declare class ReconnectState {
+  /** Resume the session on a new TLS connection. */
+  reconnect(opts: ReconnectOptions): Promise<ShamirClient>
+  /** Same as `reconnect` over the native WebSocket listener. */
+  reconnectWs(opts: ReconnectOptions): Promise<ShamirClient>
+  /** Same as `reconnect` over plain loopback TCP. */
+  reconnectPlain(opts: ReconnectPlainOptions): Promise<ShamirClient>
+  /** Same as `reconnect` over local IPC. */
+  reconnectLocal(opts: ReconnectLocalOptions): Promise<ShamirClient>
+  /** Resume a browser-profile session on a new WebSocket connection. */
+  reconnectWsBrowser(opts: ReconnectWsBrowserOptions): Promise<ShamirClient>
+}
+
+/**
  * REST session of a connected client: `ping` and stateless requests over
  * HTTPS. It ends with the connection that opened it.
  */
 export declare class RestSession {
+  /** Absolute expiry of the REST session (unix nanoseconds). */
+  expiresAtNs(): bigint
   /** `GET /shamir/v1/ping` on the REST listener. */
   ping(): Promise<void>
   /**
@@ -100,12 +120,16 @@ export declare class ShamirClient {
    * in JS because nanoseconds since epoch overflow `Number`.
    */
   expiresAtNs(): bigint
+  /** Session generation: it grows with every reconnect. */
+  generation(): bigint
   /**
    * Open the REST session for `authority`, the `host[:port]` of the
    * server's REST listener. Its certificate is the one this connection
    * names; `caPem` trusts that CA instead, for a proxy in front.
+   * `requestTimeoutMs` is the deadline of its requests (`0`: none) instead
+   * of the connection's.
    */
-  openRestSession(authority: string, caPem?: string | undefined | null): Promise<RestSession>
+  openRestSession(authority: string, caPem?: string | undefined | null, requestTimeoutMs?: number | undefined | null): Promise<RestSession>
   /** Health check. */
   ping(): Promise<void>
   /**
@@ -241,6 +265,8 @@ export declare class ShamirClient {
   setKeepalive(quietMs?: number | undefined | null): void
   /** The dictionaries the server delivered at authorization, as msgpack. */
   dictionarySnapshots(): Buffer
+  /** Export what a reconnect needs; `close` then leaves the session to it. */
+  reconnectState(): ReconnectState
 }
 
 /**
@@ -257,8 +283,15 @@ export interface ConnectKeyLocalOptions {
   username: string
   /** Id of the enrolled key. */
   kid: string
-  /** Ed25519 private key seed, exactly 32 bytes. */
-  privateKey: Buffer
+  /**
+   * Ed25519 private key seed, exactly 32 bytes. Or give `publicKey` and
+   * `sign` instead.
+   */
+  privateKey?: Buffer
+  /** Public key of the signer, exactly 32 bytes. */
+  publicKey?: Buffer
+  /** Resolves to the 64-byte Ed25519 signature of the bytes it is given. */
+  sign?: ((arg: Buffer) => Promise<Buffer>)
   /** Required pin of the server identity, exactly 32 bytes. */
   trustedPin: Buffer
   /**
@@ -293,8 +326,15 @@ export interface ConnectKeyOptions {
   username: string
   /** Id of the enrolled key. */
   kid: string
-  /** Ed25519 private key seed, exactly 32 bytes. */
-  privateKey: Buffer
+  /**
+   * Ed25519 private key seed, exactly 32 bytes. Or give `publicKey` and
+   * `sign` instead.
+   */
+  privateKey?: Buffer
+  /** Public key of the signer, exactly 32 bytes. */
+  publicKey?: Buffer
+  /** Resolves to the 64-byte Ed25519 signature of the bytes it is given. */
+  sign?: ((arg: Buffer) => Promise<Buffer>)
   /** Required pin of the server identity, exactly 32 bytes. */
   trustedPin: Buffer
   /**
@@ -326,8 +366,15 @@ export interface ConnectKeyPlainOptions {
   username: string
   /** Id of the enrolled key. */
   kid: string
-  /** Ed25519 private key seed, exactly 32 bytes. */
-  privateKey: Buffer
+  /**
+   * Ed25519 private key seed, exactly 32 bytes. Or give `publicKey` and
+   * `sign` instead.
+   */
+  privateKey?: Buffer
+  /** Public key of the signer, exactly 32 bytes. */
+  publicKey?: Buffer
+  /** Resolves to the 64-byte Ed25519 signature of the bytes it is given. */
+  sign?: ((arg: Buffer) => Promise<Buffer>)
   /** Required pin of the server identity, exactly 32 bytes. */
   trustedPin: Buffer
   /**
@@ -366,8 +413,15 @@ export interface ConnectKeyWsBrowserOptions {
   username: string
   /** Id of the enrolled key. */
   kid: string
-  /** Ed25519 private key seed, exactly 32 bytes. */
-  privateKey: Buffer
+  /**
+   * Ed25519 private key seed, exactly 32 bytes. Or give `publicKey` and
+   * `sign` instead.
+   */
+  privateKey?: Buffer
+  /** Public key of the signer, exactly 32 bytes. */
+  publicKey?: Buffer
+  /** Resolves to the 64-byte Ed25519 signature of the bytes it is given. */
+  sign?: ((arg: Buffer) => Promise<Buffer>)
   /** Required pin of the server identity, exactly 32 bytes. */
   trustedPin: Buffer
   /**

@@ -114,6 +114,18 @@ const client = await ShamirClient.connectKey({
 
 `authority` — необязательный параметр: по умолчанию клиент подписывает набранные `host:port`. Слушатель должен на это отвечать: настройка `authority` принимает только своё значение, а без неё (только loopback) — его адрес и `localhost` с тем же портом. Задайте параметр или настройку, если клиенты набирают другое имя.
 
+Вместо `privateKey` можно дать свой подписант — ключ в HSM, агенте или службе ключей: `publicKey` (32 байта) и `sign(bytes)`, возвращающий 64-байтовую подпись Ed25519 или промис с ней.
+
+```js
+const client = await ShamirClient.connectKey({
+  host, port, serverName, username, kid, trustedPin,
+  publicKey,                       // Buffer, 32 байта
+  sign: (message) => keyService.sign(message),
+});
+```
+
+Библиотека проверяет подпись по `publicKey` до отправки; подписываемые байты те же, что и с `privateKey`. Ошибка `sign` приходит как `cause` отказа входа; молчащий `sign` обрывается по `handshakeTimeoutMs`.
+
 Есть варианты `connectKeyWs` (те же параметры), `connectKeyPlain` (только loopback, без `serverName`), `connectKeyLocal` (`addr` вместо `host` и `port`; `authority` по умолчанию равен `addr`) и `connectKeyWsBrowser` (браузерный профиль: к параметрам `connectKeyWs` добавляются `origin` и необязательный `caPem`).
 
 ## Незнакомый сервер
@@ -161,6 +173,13 @@ await next.ping();
 - `reconnectWs`, `reconnectPlain` и `reconnectLocal` делают то же через WebSocket, TCP без TLS (только loopback) и локальный IPC.
 - Привязка канала должна совпадать: TCP+TLS и обычный WebSocket взаимозаменяемы, а сессию TLS нельзя продолжить по TCP без TLS, и наоборот.
 - Для браузерного профиля — `reconnectWsBrowser({ host, port, serverName, caPem })`: `Origin` берётся тот, с которым открыта сессия.
+- `client.reconnectState()` выгружает состояние сессии, чтобы продолжить её после `disconnect()`: `state.reconnect*()` с теми же параметрами. После выгрузки `close()` только закрывает соединение. Секреты остаются в нативной памяти: `toString` и JSON их не показывают. Состояние работает один раз (сервер меняет handle при каждом переподключении); использованное или старое, а также любое после `logout()` отклоняется.
+
+```js
+const state = client.reconnectState();
+await client.disconnect();
+const next = await state.reconnect({ host, port, serverName: 'localhost' });
+```
 - Подписки на новое соединение не переносятся: подпишитесь заново.
 - После перезапуска сервера или истечения сессии нужен обычный вход. Закрытый клиент продолжить нельзя.
 
@@ -261,7 +280,7 @@ for await (const push of subscription) {
 ```
 
 - Выход из `for await` отписывается на сервере; то же делает `subscription.unsubscribe()`.
-- Таблицу источника, репозиторий или базу удалили либо переименовали: последнее событие несёт `push.data.variant === 'reactive-error'` и `push.data.code === 'unknown_table'`, затем цикл заканчивается. Изменения таблицы, сделанные до этого, приходят раньше. `dictionary_mismatch` там же — под именем репозитория другой экземпляр. Правила общие для всех клиентов: `SUBSCRIPTIONS.md`, §1.
+- Таблицу источника, репозиторий или базу удалили либо переименовали: последнее событие несёт `push.data.variant === 'reactive-error'` и `push.data.code === 'unknown_table'`, затем цикл заканчивается. Ещё не доставленные изменения удалённой или переименованной таблицы получает только суперпользователь, остальные источники подписки дочитываются. `dictionary_mismatch` там же — под именем репозитория другой экземпляр. Правила общие для всех клиентов: `SUBSCRIPTIONS.md`, §1.
 - `push.kind`: `ready` (живая доставка началась), `event`, `gap` (сервер пропустил версии начиная с `gapAt`), `slow_consumer` (сервер закрыл подписку, цикл заканчивается).
 - **Медленный читатель.** Пуши ждут в клиенте, не больше 256 на подписку. Дальше новый пуш отбрасывается, а соединение продолжает читаться, поэтому сервер этого не замечает. Следующий доставленный пуш сообщает в `missed`, сколько потеряно: перечитайте данные или подпишитесь заново с `fromVersion`.
 - Разрыв соединения — отклонённый `next()` с `ConnectionClosedError`.
@@ -322,17 +341,54 @@ await client.revokeAuthKey(kid);
 
 `client.rotationInProgress()` — идущая смена ключа сервера, о которой сообщил успешный вход (`previousPub`, `transitionUntilNs`), или `null`; `client.kdfUpgradeRequired()` — сервер просит сменить пароль ради усиления KDF; `client.serverQueryVersion()` — версия языка запросов сервера.
 
+## Журнал изменений и пользователи
+
+```js
+const changes = await client.changesSince('shop', 'main', 0n, 100);        // события после версии 0
+const tagged = await client.changesSince('shop', 'main', 0n, 100, true);   // с incarnation у изменения
+const principal = await client.resolvePrincipal('bob');                    // bigint для chown и групп
+```
+
+Позиции в ответе `changesSince` — точные `bigint`; `key` и `value` — байты записи.
+
+## Копии и экспорт (superuser)
+
+```js
+const started = await client.startBackup('shop', '/backups');   // путь на сервере
+const status = await client.backupStatus('shop');
+await client.cancelBackup('shop');
+
+const { export_id } = await client.startExport('shop', { repo: 'main' });
+const exported = await client.exportStatus('shop');
+await client.cancelExport('shop');
+```
+
+Копия и экспорт идут фоновой задачей сервера; после потерянного ответа читайте статус, старт не повторяйте. Экспорт требует настроенного `security.export_root`, без него — `ShamirDbError` с `code: 'unsupported_operation'`.
+
+## Подпись, словари, поколение сессии
+
+```js
+const unsigned = ddl.createFunction('f', { source }); // метки ещё нет
+const signed = client.signOp('shop', unsigned);             // копия с меткой этой сессии
+const fields = client.dictionaries.fieldMap('shop', 'main'); // getId(name), getName(id)
+const pin = client.trustedPin();                            // то же, что serverPubKeyPin()
+const generation = client.generation();                     // растёт при reconnect
+```
+
+`client.dictionaries` называет номера полей из `error.faults` и байтов `changesSince`. Секреты сессии наружу не выдаются (в TypeScript это `sessionHandle`, `holderSigner`): переподключают `client.reconnect*()` и `client.reconnectState()`.
+
 ## REST
 
 Если на сервере включён `security.rest_listener`, запросы без состояния можно слать по HTTPS от имени уже открытой сессии:
 
 ```js
-const rest = await client.openRestSession('db.example.com:7443', { caPem });
+const rest = await client.openRestSession('db.example.com:7443', { caPem, requestTimeoutMs: 10000 });
 await rest.ping();
 const reply = await rest.execute('my_app', batch.build()); // тот же объект, что и для client.execute
 const listed = await rest.request({ op: 'ping' });          // любой запрос без состояния, ответ по именам
 ```
 
+- `requestTimeoutMs` (`0` — без ограничения) заменяет дедлайн соединения; у сессии есть `rest.authority` и `rest.expiresAtNs`.
 - Каждый запрос берёт одноразовый nonce по соединению `client`, поэтому REST-сессия живёт, пока оно открыто; `logout` и kick завершают её.
 - Имена полей `rest.execute` узнаёт у сервера тоже по REST, отдельными запросами.
 - Без `caPem` клиент принимает только тот сертификат, отпечаток которого сервер назвал по этому соединению; `caPem` нужен, когда TLS завершается перед сервером.
@@ -345,6 +401,8 @@ const listed = await rest.request({ op: 'ping' });          // любой зап
 - Ошибки уровня базы приходят как `ShamirDbError` с полями `.code`, `.retryable` и `.clientAction`; ошибки чтения по версии — его подкласс `VisibilityError` (у `as_of_visibility_timeout` есть `requested`, `visible_through`, `blocking_version`).
 - Операции нетранзакционного пакета коммитятся по одной, а ошибка одна: отказ такого пакета с записью приходит с `unknownOutcome: true` и `retryable: false` — часть могла примениться, сверьтесь до повтора. Правило и исключения — в [`client-matrix.md`](./client-matrix.md#оставшиеся-различия-клиентов).
 - Сессия и конверт: `ServerEnvelopeError` (`.code` от сервера), `ReconnectRequiredError`, `ConnectionClosedError` (`.cause`), `ServerIdentityChangedError`, `RequestTimeoutError`, `UnknownServerError`, `PasswordChangedError`. `retryable` — только `RequestTimeoutError` чтения и `ServerEnvelopeError` `rate_limited`; после потери ответа на запись исход неизвестен. После потери соединения каждый следующий вызов отклоняется `ConnectionClosedError` с `unknownOutcome: false`. `ConnectTimeoutError` (`.phase`: `connect` или `handshake`) — `retryable`: запрос ещё не отправлялся. Прочие ошибки транспорта и входа — обычный `Error`.
+- Имена TypeScript для тех же случаев тоже экспортированы: `ConnectionLostError` (= `ConnectionClosedError`), `ShamirServerError` (= `ServerEnvelopeError`), `ShamirTimeoutError` (основа `RequestTimeoutError` и `ConnectTimeoutError`), `HandshakeVersionMismatchError` (= `LoginRefusedError`).
+- Вход и REST: `LoginRefusedError` (сервер закрыл вход без ответа: лимит, блокировка, 16 сессий), `ChallengeLayoutError`, `SessionAuthError` (`.code`), `RestConfigError`. После `logout()` каждый вызов сервера отклоняется `LoggedOutError`, после `close()` и `disconnect()` — `ConnectionClosedError` с `unknownOutcome: false`.
 - `isOutcomeUnknown(error)` — могла ли запись примениться (смысл тот же, что в TypeScript); `isVersionConflict(error)` — перечитайте запись и пишите с новым `expected_version`; `isCursorHandleLost(error)` — бросьте дескриптор курсора.
 - `ServerIdentityChangedError` — ключ сервера не тот, что в пине, или подпись не сошлась (`.reason`: `pin_mismatch` или `identity_sig_invalid`; `presentedPin`, где он известен). Подписанная смена ключа лежит в `.rotation` (`previousPin`, `newPin`, `transitionUntilNs`); сама она не принимается — сверьте `newPin` по доверенному каналу.
 - Текста от сервера в ошибке нет, только числовой код (и место отказа, когда сервер его назвал): разные серверные причины с одним кодом неразличимы. Например, `pagination_too_large` и `work_budget_exceeded` приходят как `validation`, чужой дескриптор транзакции — как `access_denied`, а выключенная миграция движка — как `unsupported_operation`.

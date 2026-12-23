@@ -1,5 +1,6 @@
 pub(in crate::tx::commit) mod commit;
 pub mod commit_phases;
+mod data_batch;
 pub(crate) mod finalize;
 pub mod materialize;
 pub mod publish_journaled;

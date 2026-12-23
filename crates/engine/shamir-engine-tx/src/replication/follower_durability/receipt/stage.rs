@@ -572,8 +572,11 @@ async fn compute_counters(
 
     let mut counters = Vec::with_capacity(order.len());
     for table in order {
-        let counter = Arc::clone(repo.get_table_admitted(&table, permit).await?.counter());
-        let before = counter.get().await?;
+        let before = repo
+            .get_table_admitted(&table, permit)
+            .await?
+            .count_admitted(permit)
+            .await?;
         let token = crate::table::table_manager::table_token_for(&table);
         let mvcc: Arc<MvccStore> = repo
             .per_table_mvcc()

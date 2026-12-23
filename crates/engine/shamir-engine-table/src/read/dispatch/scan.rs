@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -14,16 +15,30 @@ use shamir_engine_query::query::read::{
 
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::core::interner::Interner;
+use shamir_types::core::sort_codec::{compare_keys, is_null};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::read::dispatch::explain::apply_select_value_bytes;
-use crate::read::execution::dispatch::{collect_versions, is_select_simple};
+use crate::read::execution::dispatch::{collect_versions, is_select_simple, DynBatchStream};
 use crate::read::numeric_row::RowContract;
 use crate::support::storage::record_cow::RecordCow;
+use shamir_query_types::read::{FieldTarget, OrderByItem, OrderDirection};
 use shamir_query_types::write::DVal;
 
-use crate::read::planning::read_planner::{encode_dval_for_sort, encode_query_value_for_sort};
+use crate::read::planning::read_planner::{
+    encode_dval_for_sort, encode_query_value_for_sort, nulls_come_first,
+};
+
+/// Where a keyset scan reads its rows.
+pub(in crate::read) enum KeysetSource<'a> {
+    /// A transaction's own view.
+    Tx(Option<&'a shamir_tx::TxContext>),
+    /// Latest rows, answering for an index seek that cannot.
+    Fallback(Option<&'a shamir_tx::TxContext>),
+    /// The pinned snapshot, answering for an as-of index seek that cannot.
+    AsOf(u64),
+}
 
 impl TableManager {
     #[allow(clippy::too_many_arguments)]
@@ -116,13 +131,14 @@ impl TableManager {
     }
 
     /// Compare snapshot rows before projection: skip/take alone loses the cursor.
-    /// Like collecting ORDER BY, results use Name encoding.
-    pub(in crate::read) async fn read_snapshot_keyset(
+    /// Like collecting ORDER BY, results use Name encoding, rows without a
+    /// value are nulls, and NULLS FIRST/LAST places them.
+    pub(in crate::read) async fn read_keyset_scan(
         &self,
         query: &ReadQuery,
         ctx: &FilterContext<'_>,
         interner: &Interner,
-        tx: Option<&shamir_tx::TxContext>,
+        source: KeysetSource<'_>,
         contract: RowContract,
         start: Instant,
     ) -> DbResult<QueryResult> {
@@ -167,8 +183,8 @@ impl TableManager {
             })
             .collect::<DbResult<_>>()?;
         // Record-source paths only: output-slot targets have no record path
-        // and resolve as absent (row skipped), preserving prior behaviour for
-        // unresolvable ORDER BY fields.
+        // (row skipped), preserving prior behaviour for unresolvable ORDER BY
+        // fields.
         let paths: Vec<Option<Vec<u64>>> = order
             .items
             .iter()
@@ -179,28 +195,46 @@ impl TableManager {
                 _ => None,
             })
             .collect();
+        let descending = |item: &OrderByItem| item.direction == OrderDirection::Desc;
+        let directed = |cmp: Ordering, item: &OrderByItem| {
+            if descending(item) {
+                cmp.reverse()
+            } else {
+                cmp
+            }
+        };
         let compare = |left: &[Vec<u8>], right: &[Vec<u8>]| {
             for ((a, b), item) in left.iter().zip(right).zip(&order.items) {
-                let cmp = a.cmp(b);
-                let cmp = if item.direction == shamir_query_types::read::OrderDirection::Desc {
-                    cmp.reverse()
+                let cmp = if matches!(item.field, FieldTarget::RecordIdentity) {
+                    directed(a.cmp(b), item)
                 } else {
-                    cmp
+                    let nulls_end = if nulls_come_first(item) {
+                        Ordering::Less
+                    } else {
+                        Ordering::Greater
+                    };
+                    match (is_null(a), is_null(b)) {
+                        (true, true) => Ordering::Equal,
+                        (true, false) => nulls_end,
+                        (false, true) => nulls_end.reverse(),
+                        (false, false) => directed(compare_keys(a, b), item),
+                    }
                 };
                 if !cmp.is_eq() {
                     return cmp;
                 }
             }
-            std::cmp::Ordering::Equal
+            Ordering::Equal
         };
+        let (tx, as_of, seek_rows) = match source {
+            KeysetSource::Tx(tx) => (tx, None, false),
+            KeysetSource::Fallback(tx) => (tx, None, true),
+            KeysetSource::AsOf(version) => (None, Some(version), true),
+        };
+        // Ties go by record id in the last ORDER BY item's direction.
+        let ids_descend = order.items.last().is_some_and(descending);
         let compare_ids = |a: &RecordId, b: &RecordId| {
-            #[expect(
-                clippy::expect_used,
-                reason = "guard: keyset validation above requires at least one ORDER BY item"
-            )]
-            if order.items.last().expect("nonempty order").direction
-                == shamir_query_types::read::OrderDirection::Desc
-            {
+            if ids_descend {
                 b.cmp(a)
             } else {
                 a.cmp(b)
@@ -213,11 +247,26 @@ impl TableManager {
         let mut rows: Vec<(Vec<Vec<u8>>, RecordId, Bytes)> = Vec::new();
         let mut scanned = 0;
         let mut corrupt = Vec::new();
-        let stream = self
-            .list_stream_tx_after_predicate(tx, shamir_tunables::store_defaults::FULL_SCAN_BATCH);
-        futures::pin_mut!(stream);
+        let batch_size = shamir_tunables::store_defaults::FULL_SCAN_BATCH;
+        let mut stream: DynBatchStream<'_> = match as_of {
+            // Keys deleted after the pin are still rows of the snapshot.
+            Some(_) => Box::pin(self.list_stream_with_tombstones(batch_size)),
+            None => Box::pin(self.list_stream_tx_after_predicate(tx, batch_size)),
+        };
         while let Some(batch) = stream.next().await {
-            let batch = batch?;
+            let mut batch = batch?;
+            if let Some(version) = as_of {
+                let mvcc = self.mvcc_store_ref().ok_or_else(|| {
+                    DbError::Validation("an as-of read needs an MVCC table".to_string())
+                })?;
+                let ids: Vec<Bytes> = batch.iter().map(|(id, _)| id.to_bytes()).collect();
+                let values = mvcc.get_at_many(&ids, version).await?;
+                batch = batch
+                    .into_iter()
+                    .zip(values)
+                    .filter_map(|((id, _), value)| Some((id, RecordCow::Borrowed(value?))))
+                    .collect();
+            }
             scanned += batch.len() as u64;
             if let Some(meter) = ctx.row_byte_meter {
                 meter.viewed(batch.len() as u64);
@@ -257,12 +306,12 @@ impl TableManager {
                         values.push(id.as_bytes().to_vec());
                         continue;
                     }
-                    let Some(value) = path.as_ref().and_then(|p| {
-                        shamir_engine_query::query::filter::eval::resolve_field(&record, p)
-                    }) else {
-                        // Absent fields have no sorted-index posting either.
+                    let Some(path) = path.as_ref() else {
                         continue 'rows;
                     };
+                    let value =
+                        shamir_engine_query::query::filter::eval::resolve_field(&record, path)
+                            .unwrap_or(InnerValue::Null);
                     // Match sorted-index extract_and_encode exactly: only
                     // these stored scalar types have postings. In particular,
                     // do not convert maps/sets through the interner first.
@@ -313,15 +362,33 @@ impl TableManager {
         // SELECT identity is a read row, not a write-result row: carry the
         // projected fields as an id-keyed `DVal` map with the record id kept
         // in the row carrier (never `Inserted`).
-        let records: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
-            values,
-            contract,
-            &query.select,
-            None,
-            &ids,
-            interner,
-            ctx,
-        )?;
+        let records: Vec<QueryRecord> = match contract {
+            // The index seek's local rows: fields with the record id.
+            RowContract::LocalDirect if seek_rows => ids
+                .iter()
+                .zip(values)
+                .map(|(id, fields)| {
+                    QueryRecord::Inserted(shamir_query_types::write::InsertedRecord {
+                        id: Some(*id),
+                        fields,
+                    })
+                })
+                .collect(),
+            _ => crate::read::numeric_row::records_from_qvs(
+                values,
+                contract,
+                &query.select,
+                None,
+                &ids,
+                interner,
+                ctx,
+            )?,
+        };
+        let pagination = if seek_rows {
+            exec::fast_path_pagination(&query.pagination)
+        } else {
+            pagination
+        };
         let returned = records.len() as u64;
         Ok(QueryResult::with_stats(
             records,
@@ -334,7 +401,8 @@ impl TableManager {
         )
         .with_pagination(pagination)
         .with_versions(collect_versions(
-            query.with_version,
+            // An as-of read reports no versions.
+            query.with_version && as_of.is_none(),
             self.mvcc_store_ref(),
             &ids,
         ))

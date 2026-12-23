@@ -174,7 +174,7 @@ fn each_limit_field_rejects_zero_in_production_configuration() {
 }
 
 #[test]
-fn recursion_defaults_are_off_with_a_positive_frame_ceiling() {
-    assert!(!crate::api::CompileOptions::default().allow_recursion);
+fn recursion_is_on_by_default_with_a_positive_frame_ceiling() {
+    assert!(crate::api::CompileOptions::default().allow_recursion);
     assert_eq!(CompileLimits::default().max_recursive_frame_bytes, 2_048);
 }

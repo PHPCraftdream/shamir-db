@@ -19,6 +19,7 @@ use shamir_tunables::runtime::RuntimeTunables;
 use shamir_db::engine::db_instance::logical_export::MaintenanceGate;
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::shamir_db::SystemStoreConfig;
+use shamir_db::storage::storage_membuffer::ReadCacheBudget;
 use shamir_db::ShamirDb;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -313,6 +314,7 @@ impl ServerLauncher {
         let (port, resolver) =
             DirectoryPorts::new(user_dir.clone(), kdf_for_bootstrap, derivation_gate.clone())
                 .into_trait_objects();
+        ReadCacheBudget::process().set_max_bytes(config.read_cache.max_bytes);
         let shamir = Arc::new(
             on_heap(|| {
                 ShamirDb::init_holding_orphans(SystemStoreConfig::Fjall(meta_path), durability)

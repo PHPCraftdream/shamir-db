@@ -48,6 +48,7 @@ use shamir_query_types::read::QueryRecord;
 use shamir_query_types::wire::repl::ReplResponse;
 use shamir_query_types::write::DVal;
 use shamir_query_types::{ReplicationServe, RetentionOverflow, WalCommitTier};
+use shamir_test_diag::FlakeGuard;
 
 use crate::replication::error::ReplError;
 use crate::replication::follower_loop::test_support::field_scope;
@@ -60,9 +61,13 @@ use crate::replication_seed::{install_with, Manifest};
 /// Page size of the follower's pulls here: keeps a page of bulk rows small.
 const PULL_EVENTS: u32 = 8;
 
+/// WAL segment size of this test, an eighth of the default: the retention cap
+/// follows it, so the same pressure needs an eighth of the bytes.
+const SEGMENT_BYTES: u64 = 1024 * 1024;
+
 /// Per-row payload: large enough that the retention volume is bounded in
 /// row count, far below the 16 MiB seed row/frame limits.
-const RETENTION_ROW_BYTES: usize = 512 * 1024;
+const RETENTION_ROW_BYTES: usize = 128 * 1024;
 
 /// Multi-thread runtime: the parked installer task and the test body must
 /// progress on distinct workers while the installer blocks inside its
@@ -279,19 +284,27 @@ async fn wait_for_pull_beyond(progress: &PullProgress, bookmark: u64) {
 }
 
 /// Bounded wait for the convergence postcondition: the follower's durable
-/// bookmark of `app/main` reaches `version`.
-async fn wait_until_bookmark_covers(follower: &ShamirDb, version: u64) {
+/// bookmark of `app/main` reaches `version`. The rows may still be invisible:
+/// the bookmark is readable while its commit is being synced to disk, and the
+/// rows are published after that.
+async fn wait_until_bookmark_covers(follower: &ShamirDb, version: u64, guard: &FlakeGuard) {
     let repo = follower
         .get_db("app")
         .and_then(|db| db.get_repo("main"))
         .expect("follower repo");
     let covered = tokio::time::timeout(Duration::from_secs(90), async {
-        while repo
-            .replication_bookmark()
-            .await
-            .expect("follower bookmark")
-            < version
-        {
+        let mut last = None;
+        loop {
+            let at = repo
+                .replication_bookmark()
+                .await
+                .expect("follower bookmark");
+            if last.replace(at) != Some(at) {
+                guard.mark(format!("bookmark v{at} of v{version}"));
+            }
+            if at >= version {
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -394,6 +407,7 @@ async fn install_and_pressure_phase(
     source_root: &Path,
     follower_root: &Path,
     artifact: &Path,
+    guard: &FlakeGuard,
 ) -> InstallPhase {
     let source = source_fixture(source_root).await;
     let repo = source.get_db("app").unwrap().get_repo("main").unwrap();
@@ -425,6 +439,8 @@ async fn install_and_pressure_phase(
     assert_eq!(holds.len(), 1, "{holds:?}");
     assert_eq!(holds[0].id, hash);
     assert_eq!(holds[0].floor, manifest.version + 1);
+
+    guard.mark(format!("seed exported at v{}", manifest.version));
 
     // Park the REAL installer at boundary 6 — after one genuinely imported
     // AND flushed row. The callback signals the parked Notify, then blocks
@@ -518,6 +534,9 @@ async fn install_and_pressure_phase(
              {overflow_before_cycle}, after {overflow_after_cycle})"
         );
         overflow_before_cycle = overflow_after_cycle;
+        guard.mark(format!(
+            "pressure cycle {cycle}: sealed {sealed_retained}, cap {cap}"
+        ));
     }
 
     // Recorded after the final cycle: the sealed retained WAL exceeded the cap
@@ -543,6 +562,7 @@ async fn install_and_pressure_phase(
         .expect("installer task must not panic while parked")
         .expect("parked install must complete after release");
     assert_eq!(receipt.source_version, parked_bookmark);
+    guard.mark("seed installed");
     drop(repo);
     drop(source);
 
@@ -561,7 +581,12 @@ async fn install_and_pressure_phase(
 /// entirely, releasing its Fjall locks with its background tasks), reopen
 /// the source and the freshly installed destination and drive the real
 /// resume + convergence path.
-async fn resume_phase(source_root: &Path, follower_root: &Path, phase: &InstallPhase) {
+async fn resume_phase(
+    source_root: &Path,
+    follower_root: &Path,
+    phase: &InstallPhase,
+    guard: &FlakeGuard,
+) {
     let source = reopen_with_retry(|| {
         ShamirDb::init(SystemStoreConfig::Fjall(
             source_root.join("shamir_db_meta.redb"),
@@ -666,8 +691,11 @@ async fn resume_phase(source_root: &Path, follower_root: &Path, phase: &InstallP
     wait_for_pull_beyond(&progress, bookmark).await;
 
     // STRICT postcondition: the follower's committed data as well as its
-    // bookmark match the source's committed state.
-    wait_until_bookmark_covers(&follower, source_version).await;
+    // bookmark match the source's committed state. The pull from above the head
+    // follows the end of the last apply, so its rows are published.
+    wait_until_bookmark_covers(&follower, source_version, guard).await;
+    wait_for_pull_beyond(&progress, source_version).await;
+    guard.mark("pull from above the head");
     let source_rows = committed_rows(&source).await;
     assert_eq!(source_rows.len(), 3, "{source_rows:?}");
     assert_eq!(
@@ -680,9 +708,8 @@ async fn resume_phase(source_root: &Path, follower_root: &Path, phase: &InstallP
         phase.bulk_rows
     );
 
-    // The pull from above the head ends the first load: the follower's hold is
-    // released. The export's stays for followers not seen yet.
-    wait_for_pull_beyond(&progress, source_version).await;
+    // That pull ends the first load: the follower's hold is released. The
+    // export's stays for followers not seen yet.
     tokio::time::timeout(Duration::from_secs(30), async {
         while source_holds(&source)
             .await
@@ -710,6 +737,10 @@ async fn resume_phase(source_root: &Path, follower_root: &Path, phase: &InstallP
 /// Resume path and the follower must converge.
 #[test]
 fn delayed_seed_resume_survives_a_source_retention_advance() {
+    let guard = FlakeGuard::new("delayed_seed_resume_survives_a_source_retention_advance");
+    // Before any repository opens: it captures the value. nextest runs every
+    // test in its own process.
+    std::env::set_var("SHAMIR_WAL_SEGMENT_MAX_BYTES", SEGMENT_BYTES.to_string());
     let dir = tempfile::tempdir().unwrap();
     let source_root = dir.path().join("source");
     let follower_root = dir.path().join("follower");
@@ -725,10 +756,11 @@ fn delayed_seed_resume_survives_a_source_retention_advance() {
             &source_root,
             &follower_root,
             &artifact,
+            &guard,
         ));
         drop(rt);
         phase
     };
 
-    runtime().block_on(resume_phase(&source_root, &follower_root, &phase));
+    runtime().block_on(resume_phase(&source_root, &follower_root, &phase, &guard));
 }

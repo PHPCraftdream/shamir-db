@@ -127,6 +127,12 @@ impl AggAccum {
     #[inline]
     pub(in crate::query::read) fn step<R: RecordRef + ?Sized>(&mut self, record: &R) {
         let scalar = self.resolve_scalar(record);
+        // Nulls, like absent fields, are no candidates for an extreme.
+        if matches!(scalar, Some(ScalarRef::Null))
+            && matches!(self.state, AggState::Min { .. } | AggState::Max { .. })
+        {
+            return;
+        }
         match &mut self.state {
             AggState::Count { count } => {
                 // Count(field): count rows where the field is PRESENT (any
@@ -286,10 +292,12 @@ impl AggAccum {
                         Some(OwnedExtreme::Scalar(cur)) => {
                             matches!(cur.cmp_scalar(s), Some(Ordering::Greater))
                         }
-                        // Existing extreme is a container; incoming is a
-                        // scalar — type-family mismatch, comparator returns
-                        // None → keep the existing extreme (mirrors pre-S4).
-                        Some(OwnedExtreme::Tree(_)) => false,
+                        // A `Big`/`Dec` extreme against a plain number; other
+                        // type families are not comparable and keep it.
+                        Some(OwnedExtreme::Tree(cur)) => {
+                            let incoming = OwnedScalar::from_scalar(s).to_inner();
+                            compare_values(cur, &incoming) == Some(Ordering::Greater)
+                        }
                     };
                     if take {
                         *current = Some(OwnedExtreme::Scalar(OwnedScalar::from_scalar(s)));
@@ -319,9 +327,9 @@ impl AggAccum {
                                 // container comparisons return None → keep existing.
                                 matches!(compare_values(cur, &v), Some(Ordering::Greater))
                             }
-                            // Existing is a scalar; incoming is a container
-                            // → mismatch → keep existing.
-                            Some(OwnedExtreme::Scalar(_)) => false,
+                            Some(OwnedExtreme::Scalar(cur)) => {
+                                compare_values(&cur.to_inner(), &v) == Some(Ordering::Greater)
+                            }
                         };
                         if take {
                             *current = Some(OwnedExtreme::Tree(v));
@@ -336,7 +344,12 @@ impl AggAccum {
                         Some(OwnedExtreme::Scalar(cur)) => {
                             matches!(cur.cmp_scalar(s), Some(Ordering::Less))
                         }
-                        Some(OwnedExtreme::Tree(_)) => false,
+                        // A `Big`/`Dec` extreme against a plain number; other
+                        // type families are not comparable and keep it.
+                        Some(OwnedExtreme::Tree(cur)) => {
+                            let incoming = OwnedScalar::from_scalar(s).to_inner();
+                            compare_values(cur, &incoming) == Some(Ordering::Less)
+                        }
                     };
                     if take {
                         *current = Some(OwnedExtreme::Scalar(OwnedScalar::from_scalar(s)));
@@ -359,7 +372,9 @@ impl AggAccum {
                             Some(OwnedExtreme::Tree(cur)) => {
                                 matches!(compare_values(cur, &v), Some(Ordering::Less))
                             }
-                            Some(OwnedExtreme::Scalar(_)) => false,
+                            Some(OwnedExtreme::Scalar(cur)) => {
+                                compare_values(&cur.to_inner(), &v) == Some(Ordering::Less)
+                            }
                         };
                         if take {
                             *current = Some(OwnedExtreme::Tree(v));
@@ -473,6 +488,19 @@ impl OwnedScalar {
         }
     }
 
+    /// The same value as a tree leaf, to compare with a `Big`/`Dec` one.
+    #[inline]
+    fn to_inner(&self) -> InnerValue {
+        match self {
+            OwnedScalar::Null => InnerValue::Null,
+            OwnedScalar::Bool(b) => InnerValue::Bool(*b),
+            OwnedScalar::Int(i) => InnerValue::Int(*i),
+            OwnedScalar::F64(f) => InnerValue::F64(*f),
+            OwnedScalar::Str(s) => InnerValue::Str(s.as_ref().into()),
+            OwnedScalar::Bin(b) => InnerValue::Bin(b.as_ref().into()),
+        }
+    }
+
     /// Materialise to the v1-output `QueryValue` form (§5b boundary #3).
     #[inline]
     fn to_query(&self) -> QueryValue {
@@ -567,8 +595,7 @@ pub(in crate::query::read::aggregation) fn aggregate_field_keys(
 /// Expression NULL results are skipped by all aggregates, including COUNT.
 /// Empty SUM/COUNT return 0; empty AVG/MIN/MAX return NULL. Literal NULL
 /// SUM is finalized as NULL by build_aggregate_object. Legacy field
-/// behaviour is unchanged: COUNT(field) counts present NULLs, and MIN/MAX
-/// can retain a NULL extreme. Expression SUM/AVG require numeric values;
+/// behaviour: COUNT(field) counts present NULLs; MIN/MAX skip them. Expression SUM/AVG require numeric values;
 /// MIN/MAX require comparable values (including comparable numeric families).
 pub(in crate::query::read::aggregation) fn step_aggregate_input(
     acc: &mut AggAccum,

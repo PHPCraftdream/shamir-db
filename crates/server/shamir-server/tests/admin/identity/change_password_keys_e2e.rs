@@ -137,7 +137,7 @@ async fn change_password_with_an_enrolled_key(over: Over, active_keys: ActiveKey
     let transcript = owner
         .auth_key_enrollment_transcript(None, &credential.public_key(), &challenge)
         .expect("transcript");
-    let signature = credential.sign(&transcript).to_vec();
+    let signature = credential.sign(&transcript).await.expect("sign").to_vec();
     let kid = owner
         .add_auth_key(None, &challenge.challenge_id, &credential, signature)
         .await

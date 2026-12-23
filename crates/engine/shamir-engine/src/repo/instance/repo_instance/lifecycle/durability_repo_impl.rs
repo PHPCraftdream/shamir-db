@@ -44,7 +44,9 @@ impl RepoInstance {
         if let Some(handle) = pending_journal {
             instance.install_journal_for_test(handle);
         }
+        Box::pin(instance.core.open_count_seal()).await?;
         instance.recover_v2_inflight_admitted(&permit).await?;
+        instance.core.write_domain().allow_count_probe();
         drop(permit);
         Ok(instance)
     }
@@ -89,7 +91,9 @@ impl RepoInstance {
             .await
             .map_err(|error| DbError::Internal(error.to_string()))?;
         instance.repo_identity_admitted(&permit).await?;
+        Box::pin(instance.core.open_count_seal()).await?;
         instance.recover_v2_inflight_admitted(&permit).await?;
+        instance.core.write_domain().allow_count_probe();
         drop(permit);
         Ok(instance)
     }
@@ -323,6 +327,10 @@ impl RepoInstance {
             ));
         }
         handle.feed.record_clean_horizon(h).await?;
+        // Best-effort: unsealed counts are only counted again.
+        if let Err(e) = Box::pin(self.core.seal_counts()).await {
+            log::warn!("repo '{}': counts not sealed: {e}", self.name);
+        }
         let mode: ReplicationServe = self.durability_policy().replication_serve();
         if mode != ReplicationServe::CompletedReseed {
             return Ok(());

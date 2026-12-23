@@ -137,7 +137,9 @@ impl KeyCommand {
                 let challenge = client
                     .begin_auth_key_enrollment(user.as_deref(), credential, label)
                     .await?;
-                let signature = client.sign_enrollment(user.as_deref(), credential, &challenge)?;
+                let signature = client
+                    .sign_enrollment(user.as_deref(), credential, &challenge)
+                    .await?;
                 let added = client
                     .add_auth_key(
                         user.as_deref(),

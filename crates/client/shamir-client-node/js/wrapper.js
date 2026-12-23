@@ -40,13 +40,14 @@ const { decode } = require('@msgpack/msgpack');
 const native = require('../native/index.js');
 const { errorClasses, typed } = require('./errors.js');
 const {
-  snapshot, publicNumbers, loadNumeric, loadSdk, requireSdk, executorCache,
+  snapshot, publicNumbers, loadNumeric, loadSdk, requireSdk, requireNumeric, executorCache,
 } = require('./numeric.js');
 const { operations } = require('./operations.js');
 const { abortable } = require('./facade/abort.js');
 const { faultCodeClientAction } = require('./facade/client-actions.js');
 const { liveRouter } = require('./facade/database.js');
 const {
+  isBytes,
   requireObject,
   optionalString,
   toU64,
@@ -489,18 +490,69 @@ function faultError(code) {
   return dbError(FAULT_CODE_NAMES[code] ?? String(code), '');
 }
 
-const KEY_BYTES = ['privateKey', 'trustedPin'];
+const KEY_BYTES = ['privateKey', 'publicKey', 'trustedPin'];
+
+/**
+ * A key login with valid `options`. With a `sign` of the caller its error is
+ * the `cause` of the rejection.
+ */
+async function keyLogin(login, options) {
+  const native = normaliseBytes(options, KEY_BYTES);
+  if (options.sign == null) return adopt(await typed(login(native)));
+  let failure;
+  // Always a promise for the native side, whatever `sign` returns or throws.
+  const sign = async (message) => {
+    try {
+      const signature = await options.sign(message);
+      if (!isBytes(signature)) throw new TypeError('sign must resolve to bytes');
+      return toBuffer(signature);
+    } catch (error) {
+      failure = { error };
+      throw error;
+    }
+  };
+  try {
+    return adopt(await typed(login({ ...native, sign })));
+  } catch (error) {
+    if (failure !== undefined) error.cause = failure.error;
+    throw error;
+  }
+}
 
 function rewrap(client) {
   Object.setPrototypeOf(client, ShamirClient.prototype);
   return client;
 }
 
-/** A connected client; `db(name)` needs the SDK already loaded. */
+/** A connected client; `db(name)` and `dictionaries` need the SDK already loaded. */
 async function adopt(client) {
   // Without the optional peer the calls that need it say what to install.
   await loadSdk().catch(() => undefined);
-  return rewrap(client);
+  const adopted = rewrap(client);
+  // Seeds `dictionaries` with what the authorization delivered.
+  await executorFor(adopted).catch(() => undefined);
+  return adopted;
+}
+
+/** The calls a logged-out client refuses, as that of `@shamir/client` does. */
+const SERVER_CALLS = [
+  'ping', 'execute', 'executeWithTouch', 'executeWithReceipts', 'openRestSession', 'changePassword',
+  'logout', 'kickSessions', 'repl', 'createScramUser', 'setReplicator', 'setSuperuser', 'reconnect',
+  'reconnectWs', 'reconnectPlain', 'reconnectLocal', 'reconnectWsBrowser', 'txBegin', 'txExecute',
+  'txCommit', 'txRollback', 'waitForVisibility', 'createCursor', 'fetchNext', 'cancelCursor',
+  'probeCursorOp', 'streamCursor', 'subscribe', 'subscription', 'getRecord', 'operatorStatus',
+  'getDdlOpStatus', 'listActivity', 'cancelRequest', 'cancelTx', 'cancelCursorAdmin',
+  'listShapeStats', 'resetShapeStats', 'listJournalHolds', 'cancelJournalHold', 'changesSince',
+  'resolvePrincipal', 'startBackup', 'backupStatus', 'cancelBackup', 'startExport', 'exportStatus',
+  'cancelExport', 'listAuthKeys', 'beginAuthKeyEnrollment', 'addAuthKey', 'revokeAuthKey',
+];
+
+function refuseAfterLogout(client) {
+  const refused = () => Promise.reject(new errorClasses.LoggedOutError());
+  for (const name of SERVER_CALLS) client[name] = refused;
+  client.reconnectState = () => {
+    throw new errorClasses.LoggedOutError();
+  };
 }
 
 /** The subscription router of each client, for the facade's `runLive`. */
@@ -509,9 +561,21 @@ const routers = new WeakMap();
 /** REST session over the native one, with object-level `execute`. */
 class RestSession {
   #native;
+  #authority;
 
-  constructor(session) {
+  constructor(session, authority) {
     this.#native = session;
+    this.#authority = authority;
+  }
+
+  /** The `host[:port]` requests are sent to. */
+  get authority() {
+    return this.#authority;
+  }
+
+  /** Absolute expiry of this REST session (unix nanoseconds). */
+  get expiresAtNs() {
+    return this.#native.expiresAtNs();
   }
 
   async ping() {
@@ -538,6 +602,52 @@ class RestSession {
    */
   async execute(db, batchObj) {
     return executeNamed(restExecutorFor, this.#native, db, batchObj);
+  }
+}
+
+/**
+ * What `client.reconnectState()` exports: it resumes the session after the
+ * client is gone, once. The secrets stay in native memory; printing it or
+ * turning it into JSON shows none.
+ */
+class ReconnectState {
+  #native;
+
+  constructor(state) {
+    this.#native = state;
+  }
+
+  async reconnect(options) {
+    validateReconnect(options);
+    return adopt(await typed(this.#native.reconnect(options)));
+  }
+
+  async reconnectWs(options) {
+    validateReconnect(options);
+    return adopt(await typed(this.#native.reconnectWs(options)));
+  }
+
+  async reconnectPlain(options) {
+    validateEndpoint(options);
+    return adopt(await typed(this.#native.reconnectPlain(options)));
+  }
+
+  async reconnectLocal(options) {
+    validateReconnectLocal(options);
+    return adopt(await typed(this.#native.reconnectLocal(options)));
+  }
+
+  async reconnectWsBrowser(options) {
+    validateReconnectBrowser(options);
+    return adopt(await typed(this.#native.reconnectWsBrowser(options)));
+  }
+
+  toString() {
+    return 'ReconnectState(<REDACTED>)';
+  }
+
+  toJSON() {
+    return '<REDACTED>';
   }
 }
 
@@ -571,27 +681,27 @@ class ShamirClient extends native.ShamirClient {
 
   static async connectKey(options) {
     validateConnectKey(options);
-    return adopt(await typed(super.connectKey(normaliseBytes(options, KEY_BYTES))));
+    return keyLogin((o) => super.connectKey(o), options);
   }
 
   static async connectKeyWs(options) {
     validateConnectKey(options);
-    return adopt(await typed(super.connectKeyWs(normaliseBytes(options, KEY_BYTES))));
+    return keyLogin((o) => super.connectKeyWs(o), options);
   }
 
   static async connectKeyPlain(options) {
     validateConnectKeyPlain(options);
-    return adopt(await typed(super.connectKeyPlain(normaliseBytes(options, KEY_BYTES))));
+    return keyLogin((o) => super.connectKeyPlain(o), options);
   }
 
   static async connectKeyLocal(options) {
     validateConnectKeyLocal(options);
-    return adopt(await typed(super.connectKeyLocal(normaliseBytes(options, KEY_BYTES))));
+    return keyLogin((o) => super.connectKeyLocal(o), options);
   }
 
   static async connectKeyWsBrowser(options) {
     validateConnectKeyBrowser(options);
-    return adopt(await typed(super.connectKeyWsBrowser(normaliseBytes(options, KEY_BYTES))));
+    return keyLogin((o) => super.connectKeyWsBrowser(o), options);
   }
 
   /**
@@ -623,6 +733,14 @@ class ShamirClient extends native.ShamirClient {
     return adopt(await typed(super.reconnectWsBrowser(options)));
   }
 
+  /**
+   * Export what a reconnect needs; `close` then only closes and leaves the
+   * session to the state.
+   */
+  reconnectState() {
+    return new ReconnectState(super.reconnectState());
+  }
+
   async ping(options) {
     await abortable(options, () => typed(super.ping()), { repeatable: true });
   }
@@ -631,12 +749,32 @@ class ShamirClient extends native.ShamirClient {
    * Open the REST session for `authority` (`host[:port]` of the server's REST
    * listener). It ends with this connection. `caPem` trusts that CA instead of
    * the certificate the connection names, for a proxy in front.
+   * `requestTimeoutMs` (`0`: none) replaces the connection's deadline.
    */
   async openRestSession(authority, options = {}) {
     if (typeof authority !== 'string') throw new TypeError('authority must be a string');
     requireObject(options);
     optionalString(options, 'caPem');
-    return new RestSession(await typed(super.openRestSession(authority, options.caPem)));
+    const { caPem, requestTimeoutMs } = options;
+    if (requestTimeoutMs != null && (!Number.isInteger(requestTimeoutMs)
+      || requestTimeoutMs < 0 || requestTimeoutMs > 0xffff_ffff)) {
+      throw new TypeError('requestTimeoutMs must be an unsigned 32-bit integer');
+    }
+    const session = await typed(super.openRestSession(authority, caPem, requestTimeoutMs));
+    return new RestSession(session, authority);
+  }
+
+  /** Same as `serverPubKeyPin`, under the name `@shamir/client` also has. */
+  trustedPin() {
+    return this.serverPubKeyPin();
+  }
+
+  /** The name/id mirrors of this client, as `dictionaries` of `@shamir/client`. */
+  get dictionaries() {
+    const cache = executorFor.dictionariesOf(this);
+    // Without the peer this says what to install.
+    if (cache === undefined) requireNumeric();
+    return cache;
   }
 
   /**
@@ -661,9 +799,13 @@ class ShamirClient extends native.ShamirClient {
    */
   async logout({ otherSessions = false, signal } = {}) {
     if (typeof otherSessions !== 'boolean') throw new TypeError('otherSessions must be a boolean');
-    // As in TypeScript: nothing is sent, the client is closed all the same.
-    if (signal?.aborted) await this.disconnect();
-    return sessionsEnded(await abortable({ signal }, () => typed(super.logout(otherSessions))));
+    try {
+      // As in TypeScript: nothing is sent, the client is closed all the same.
+      if (signal?.aborted) await this.disconnect();
+      return sessionsEnded(await abortable({ signal }, () => typed(super.logout(otherSessions))));
+    } finally {
+      refuseAfterLogout(this);
+    }
   }
 
   /**
@@ -768,6 +910,7 @@ Object.assign(ShamirClient.prototype, operations({
   ownError,
   throwIfError,
   faultError,
+  refused,
 }));
 
 module.exports = {
@@ -776,6 +919,7 @@ module.exports = {
   ShamirClient,
   ShamirDbError,
   RestSession,
+  ReconnectState,
   VisibilityError,
   isRetryableCode,
   isOutcomeUnknown,

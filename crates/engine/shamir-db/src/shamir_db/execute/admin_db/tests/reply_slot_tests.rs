@@ -101,6 +101,7 @@ async fn tx_result(home: &ShamirDb, batch: &Batch, slot: u64, alias: &str) -> Qu
                 policy: ExecPolicy::EMBEDDED,
                 deadline_cap: None,
                 repo_admin_observer: None,
+                cancel: None,
             },
         )
         .await

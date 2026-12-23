@@ -190,9 +190,14 @@ runbook and real process-crash acceptance scenario belong to SEED-5.
 `CreateSubscription`/`DropSubscription`/`AlterSubscription`/`ListSubscriptions`:
 это подписки **репликации** (follower → leader, `REPLICATION.md §5.5`), а
 не клиентский push. Подписка держится за таблицу, а не за имя: если таблицу
-источника (или её репозиторий либо базу) удалили или переименовали, поток сразу
-завершается `ReactiveError{unknown_table}` и `Closed`; изменения таблицы,
-сделанные до этого, доставляются раньше (`SUBSCRIPTIONS.md`, §1). Тесты:
+источника (или её репозиторий либо базу) удалили или переименовали, поток
+завершается `ReactiveError{unknown_table}` и `Closed`. При удалении или
+переименовании таблицы остальные репозитории подписки до этого дочитываются, а
+ещё не доставленные изменения самой ушедшей таблицы получает только
+суперпользователь: проверить по ним право чтения уже не по чему. По той же
+причине resume (`from_version`), дошедший до изменения прежней таблицы под этим
+именем (или изменения без записанной инкарнации), для не-суперпользователя
+завершается `unknown_table` (`SUBSCRIPTIONS.md`, §1). Тесты:
 `subscriptions::tests::{bridge_tests, registry_tests,
 target_match_tests, filter_eval_tests, filter_lens_parity_tests,
 cache_eviction_tests, cache_depth_probe_tests, reactive_limits_tests}`
@@ -342,9 +347,10 @@ VR-style epoch fencing protects against events from a stale leader, but
   and created again before that contact, or between the follower's position and
   it with no change of the earlier table left to read, gives the same Hello and
   the same changes as one that never was. The subscription stays `active` and
-  its `status_message` names those tables. If the source did re-create one, drop
-  and re-create it on the follower and reseed
-  ([guide 09](./09-seed-recovery.md)).
+  its `status_message` names those tables. The follower keeps this on disk, so
+  the status says it again after a restart, until you re-create the table on the
+  follower or seed the replica anew. If the source did re-create one, drop and
+  re-create it on the follower and reseed ([guide 09](./09-seed-recovery.md)).
 * **Journal holes can be silent.** Events are queued after version
   publication, outside the commit lock. Concurrent leader writes can journal
   11 before 10; once a follower applies 11, it never asks for 10. Persistence

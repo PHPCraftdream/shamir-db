@@ -63,6 +63,7 @@ windows-sys = { version = "=0.61.2", features = [
 
 [dev-dependencies]
 shamir-query-builder = { path = "../../query/shamir-query-builder" }
+shamir-test-diag = { path = "../../devtools/shamir-test-diag" }
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 ktav = "0.9"

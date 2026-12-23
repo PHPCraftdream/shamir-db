@@ -79,6 +79,16 @@ assert!(matches!(
 
 `reconnect`, `reconnect_ws`, `reconnect_plain`, `reconnect_local` и `reconnect_ws_browser` продолжают сессию на новом соединении без пароля. Новый клиент помнит имя учётной записи: `change_password` и регистрация ключа (`begin_auth_key_enrollment` → `auth_key_enrollment_transcript(None, …)` → `add_auth_key`) работают на нём без `for_user`; привязка канала берётся от нового соединения.
 
+Чтобы продолжить сессию после того, как клиента не стало, выгрузите состояние:
+
+```rust
+let state = client.reconnect_state();
+client.disconnect().await;
+let next = state.reconnect(options).await?;
+```
+
+`ReconnectState` живёт только в памяти, в `Debug` ничего не показывает и стирается при `drop`. После выгрузки `close` только закрывает соединение. Состояние работает один раз: сервер меняет handle при каждом переподключении, использованное или старое состояние даёт `PrimaryLoginRequired`, а после `logout` библиотека отклоняет его сама. Транспорты те же: `reconnect`, `reconnect_ws`, `reconnect_plain`, `reconnect_local`, `reconnect_ws_browser`.
+
 ## Завершение сессии
 
 ```rust
@@ -282,8 +292,9 @@ while let Some(push) = subscription.next().await {
 
 Подписка держится за таблицу, а не за имя. Если её удалили или переименовали
 (или удалили репозиторий либо базу), приходит `NamedPushData::ReactiveError` с
-`unknown_table`, затем поток заканчивается; изменения таблицы, сделанные до
-удаления, приходят раньше. `dictionary_mismatch` в этом месте означает, что под
+`unknown_table`, затем поток заканчивается. Ещё не доставленные изменения
+удалённой или переименованной таблицы получает только суперпользователь,
+остальные источники подписки дочитываются. `dictionary_mismatch` в этом месте означает, что под
 именем репозитория оказался другой экземпляр. `Subscribe::...incarnations()` добавляет в `change.incarnation`
 16 байт инкарнации таблицы, а `client.changes_since_with_incarnations` — то же
 поле в записи журнала; по нему видно, что после повторной подписки или чтения
@@ -420,6 +431,26 @@ let client = Client::connect_key_ws_browser(
 ```
 
 Переподключение такой сессии — `reconnect_ws_browser`. Остальные транспорты: `connect_key`, `connect_key_ws`, `connect_key_plain`, `connect_key_local`.
+
+### Свой подписант
+
+Ключ может не попадать в клиента: реализуйте `CredentialSigner` (`public_key` и асинхронный `sign`) и передайте `CredentialKey::from_signer(Arc::new(..))` туда же, куда ключ из seed, для любого транспорта.
+
+```rust
+struct Hsm { /* .. */ }
+
+impl CredentialSigner for Hsm {
+    fn public_key(&self) -> [u8; 32] {
+        self.public_key
+    }
+
+    fn sign<'a>(&'a self, message: &'a [u8]) -> SignFuture<'a> {
+        Box::pin(async move { Ok(self.sign_ed25519(message).await?) })
+    }
+}
+```
+
+Подпись проверяется по открытому ключу до отправки (`InvalidCredential`). Ошибка подписанта — `ClientError::CredentialSigner` с ней в `source`; молчащий подписант обрывается по `handshake_timeout`, поэтому `sign` не должен блокировать поток. `CredentialKey::sign` (для подписи при регистрации ключа) асинхронный и возвращает `Result`.
 
 ## Ошибки
 

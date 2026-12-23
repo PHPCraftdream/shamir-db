@@ -14,12 +14,18 @@
  *    persists, the typed `unknown_outcome` is resolved as `applied` via
  *    read-only status — never resubmitted. Send counts are precise at the
  *    TS transport boundary only (see the test's observability note).
+ * 4. `..._refused_step_ends_the_run` — a step the server refuses having
+ *    changed nothing releases the fence; a corrected body continues.
+ * 5. `..._interrupted_run_is_reported_and_resumes` — a server killed in the
+ *    middle of a run reports it unresolved after a restart, refuses a plan
+ *    and finishes the same body.
  */
 
 'use strict';
 
 const { ShamirClient, ShamirDbError } = require('shamir-client');
 const { createControlledProxy } = require('../helpers/controlled-proxy');
+const { startServer } = require('../helpers/server');
 const {
   Batch,
   ddl,
@@ -40,6 +46,11 @@ const APPLY_ALIAS = 'apply_application_schema_migration';
 
 /** Generous per-request deadline (120 s; the hang-detector convention). */
 const REQUEST_DEADLINE_MS = 120_000;
+
+/** A port for the server a test kills; the shared one holds the default. */
+const OWN_SERVER_PORT = 13752;
+/** Enough steps that the run is still going when its first one is seen. */
+const INTERRUPTED_TABLES = 100;
 
 // ── helpers ─────────────────────────────────────────────────────────
 
@@ -105,6 +116,18 @@ async function setupDurableDb(client, label) {
     ),
   );
   return db;
+}
+
+/** A connection of its own to `server`. */
+function connectTo(server) {
+  return bounded(ShamirClient.connect({
+    host: server.host,
+    port: server.port,
+    serverName: 'localhost',
+    username: server.user,
+    password: server.password,
+    acceptNewHost: true,
+  }));
 }
 
 /**
@@ -501,6 +524,158 @@ module.exports = async function (ctx) {
       if (proxied) {
         await bounded(proxied.close().catch(() => {}));
       }
+    }
+  });
+
+  // ──────────────────────────────────────────────────────────────────
+  // A refused step ends the run; an interrupted run stays in doubt
+  // ──────────────────────────────────────────────────────────────────
+
+  test('node_migration_refused_step_ends_the_run', async () => {
+    // The second step expects a schema version the table does not have:
+    // only its handler can tell, half way through the run.
+    const create = migrationDdl.createTable('marker', { repo: 'main' });
+    const setSchema = (opts) =>
+      migrationDdl.setTableSchema('marker', [], { repo: 'main', ...opts });
+    const setOf = (name, second) => new ApplicationMigrationSet([
+      schemaMigration('node-mig-refused', 1, name, [create, second]),
+    ]);
+    const refusedSet = setOf('stale version', setSchema({ expectedVersion: 99 }));
+    const db = await setupDurableDb(client, 'node_mig_refused');
+    const identity = await discoverIdentity(client, refusedSet, db);
+    const migrations = new ApplicationMigrationClient(
+      client,
+      { database_identity: identity },
+      refusedSet,
+    );
+
+    let refusal = null;
+    try {
+      await bounded(migrations.applyNext(db));
+    } catch (e) {
+      refusal = e;
+    }
+    assert(refusal, 'the stale schema version must be refused');
+    assert(isMigrationError(refusal, 'server'),
+      `expected a server refusal, got ${refusal && refusal.code}`);
+    assertEq(refusal.serverCode, 'version_conflict', 'the code of the step');
+
+    const st = await bounded(migrations.status(db));
+    assert(!st.server_error, 'the run ended: nothing is in doubt');
+    assert(st.in_flight === undefined || st.in_flight === null,
+      'no unresolved entry after the refusal');
+    assert(Array.isArray(st.applied) && st.applied.length === 0,
+      'the migration is not applied');
+    // Writes are accepted again.
+    await bounded(client.execute(db,
+      Batch.create(`w-${db}`)
+        .add('ct', ddl.createTable('after', { repo: 'main' }))
+        .build()));
+
+    const corrected = new ApplicationMigrationClient(
+      client,
+      { database_identity: identity },
+      setOf('current version', setSchema()),
+    );
+    const applied = await bounded(corrected.applyNext(db));
+    assertEq(applied.status, 'applied', 'the corrected body continues');
+  });
+
+  test('node_migration_interrupted_run_is_reported_and_resumes', async () => {
+    const operations = Array.from({ length: INTERRUPTED_TABLES }, (_, i) =>
+      migrationDdl.createTable(`crash_t${i}`, { repo: 'main' }));
+    const set = new ApplicationMigrationSet([
+      schemaMigration('node-mig-interrupted', 1, 'many tables', operations),
+    ]);
+    let own = await bounded(startServer({ port: OWN_SERVER_PORT }));
+    const connections = [];
+    const connect = async () => {
+      const connection = await connectTo(own);
+      connections.push(connection);
+      return connection;
+    };
+    try {
+      const watcher = await connect();
+      const db = await setupDurableDb(watcher, 'node_mig_interrupted');
+      const identity = await discoverIdentity(watcher, set, db);
+      const migrationsOver = (connection) => new ApplicationMigrationClient(
+        connection,
+        { database_identity: identity },
+        set,
+      );
+      let failure = null;
+      let settled = false;
+      const applying = migrationsOver(await connect()).applyNext(db)
+        .catch((e) => { failure = e; })
+        .finally(() => { settled = true; });
+
+      // Kill the server as soon as the journal names a step of the run.
+      const deadline = Date.now() + REQUEST_DEADLINE_MS;
+      for (;;) {
+        const running = await bounded(migrationsOver(watcher).status(db));
+        const step = running.in_flight;
+        if (step && step.operationIndex !== undefined && step.operationIndex !== null) {
+          break;
+        }
+        assert(!settled,
+          `the run ended before a step was seen: ${failure && failure.message}`);
+        assert(Date.now() < deadline, 'no step of the run was ever reported');
+      }
+      await bounded(own.kill());
+      await bounded(applying);
+      assert(failure, 'the apply of a killed server cannot succeed');
+
+      own = await bounded(startServer({
+        port: OWN_SERVER_PORT,
+        dataDir: own.dataDir,
+      }));
+      const client2 = await connect();
+      const migrations = migrationsOver(client2);
+      const st = await bounded(migrations.status(db));
+      assertEq(st.server_error, 'schema_migration_in_doubt',
+        'status fails closed with the stable in-doubt code');
+      const flight = st.in_flight;
+      assert(flight, 'the unresolved in-flight entry is reported');
+      assertEq(flight.migrationId, 'node-mig-interrupted', 'in-flight id');
+      assertEq(BigInt(flight.ordinal), 1n, 'in-flight ordinal');
+      assert(['operation_intent', 'operation_complete'].includes(flight.status),
+        `in-flight status, got ${flight.status}`);
+      assert(BigInt(flight.operationIndex) < BigInt(INTERRUPTED_TABLES),
+        'in-flight operation index');
+      // A crash records no reason.
+      assert(flight.inDoubtReason === undefined || flight.inDoubtReason === null,
+        'no reason was recorded');
+      assert(Array.isArray(st.applied) && st.applied.length === 0,
+        'the migration is not applied');
+
+      let refused = null;
+      try {
+        await bounded(client2.execute(db, Batch.create(PLAN_ALIAS)
+          .add(PLAN_ALIAS, applicationSchemaPlan(
+            { database_identity: identity },
+            { ordinal: 0, checksum: new Array(32).fill(0) },
+            set.entries.map(({ body, checksum }) =>
+              schemaMigrationSubmission(body, checksum)),
+          ))
+          .build()));
+      } catch (e) {
+        refused = e;
+      }
+      assert(refused instanceof ShamirDbError,
+        `expected ShamirDbError, got ${refused && refused.name}`);
+      assertEq(refused.code, 'schema_migration_in_doubt',
+        'a plan is refused while the run is unresolved');
+
+      const resumed = await bounded(migrations.applyNext(db));
+      assertEq(resumed.status, 'applied', 'the same body finishes the run');
+      const done = await bounded(migrations.status(db));
+      assert(!done.server_error, 'nothing is left in doubt');
+      assertEq(done.applied.length, 1, 'one applied migration');
+    } finally {
+      for (const connection of connections) {
+        await bounded(connection.close()).catch(() => {});
+      }
+      await bounded(own.stop());
     }
   });
 };

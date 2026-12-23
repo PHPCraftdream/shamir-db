@@ -435,7 +435,7 @@ pub(super) async fn run_follower_loop_internal(
             )
             .await
             {
-                greeting.trust.written();
+                greeting.trust.written(note);
             }
         }
 

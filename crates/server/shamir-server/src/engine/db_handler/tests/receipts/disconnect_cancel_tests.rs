@@ -16,7 +16,11 @@
 //!   refusal test fails because the waiter still loses the race;
 //! - a write run on the request future when no export root is configured: the
 //!   closed-tracker tests are served, and the dropped-request test loses the
-//!   `CREATE TABLE` and lets shutdown pass it by.
+//!   `CREATE TABLE` and lets shutdown pass it by;
+//! - a claimed batch going on once its caller is gone or its session ended:
+//!   the second table of those batches is created;
+//! - the freeze queue bound applied without a freeze, no bound on the running
+//!   writes, or the byte budget released with the dropped request.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +28,7 @@ use std::time::Duration;
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
-use shamir_connect::server::session::{Session, SessionPermissions};
+use shamir_connect::server::session::{Session, SessionPermissions, SessionStore};
 use shamir_db::access::{principal64, Actor};
 use shamir_db::engine::db_instance::logical_export::MaintenanceGate;
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
@@ -41,7 +45,9 @@ use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_tx::{CancelHandle, CancelState};
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
+use crate::byte_budget::ByteBudget;
 use crate::db_handler::DisconnectCancel;
 use crate::db_handler::ShamirDbHandler;
 use crate::subscriptions::flow::reactive::live_scope_fence;
@@ -351,6 +357,224 @@ async fn a_dropped_request_leaves_its_write_to_finish_on_the_worker() {
         .await
         .expect("the worker finishes");
     assert!(db.get_db("app").unwrap().has_table("main", "slow"));
+}
+
+/// Two tables, the second only after the first.
+fn two_tables() -> BatchRequest {
+    let mut batch = Batch::new();
+    let first = batch.create_table("first", create_table("first").repo("main"));
+    batch.op_after("second", create_table("second").repo("main"), &[&first]);
+    batch.build()
+}
+
+fn root() -> Session {
+    Session::new(
+        [0x33; 16],
+        "root".into(),
+        SessionPermissions::new(true, false, vec![]),
+        TransportKind::Tcp,
+        BindingMode::TlsExporter,
+        [0; 32],
+        0,
+    )
+}
+
+fn spawn_send(
+    handler: &Arc<ShamirDbHandler>,
+    session: &Arc<Session>,
+    request: DbRequest,
+) -> JoinHandle<DbResponse> {
+    let handler = Arc::clone(handler);
+    let session = Arc::clone(session);
+    tokio::spawn(async move { send(&handler, &session, request).await })
+}
+
+/// Until `writes` batches claimed their commit, or one of `waiters` answered.
+async fn parked(handler: &ShamirDbHandler, waiters: &[JoinHandle<DbResponse>], writes: usize) {
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let mut claimed = 0;
+            handler.activity_requests.for_each(|entry| {
+                claimed += usize::from(entry.cancel.state() == CancelState::Committing);
+            });
+            if claimed >= writes || waiters.iter().any(JoinHandle::is_finished) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the writes reach their commit claim");
+}
+
+async fn finish_workers(handler: &ShamirDbHandler) {
+    let tasks = handler.owned_mutation_tasks();
+    tasks.close();
+    tokio::time::timeout(BOUND, tasks.wait())
+        .await
+        .expect("the workers finish");
+}
+
+fn has_table(db: &ShamirDb, table: &str) -> bool {
+    db.get_db("app").unwrap().has_table("main", table)
+}
+
+/// A claimed batch whose request is dropped finishes the operation under way
+/// and starts no other.
+#[tokio::test]
+async fn a_dropped_request_starts_no_further_operation() {
+    let (db, handler, session) = gateless_fixture().await;
+    let control = db.lock_replication_control().await;
+    let waiters = [spawn_send(&handler, &session, execute(two_tables()))];
+    parked(&handler, &waiters, 1).await;
+
+    let [waiter] = waiters;
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    drop(control);
+    finish_workers(&handler).await;
+
+    assert!(has_table(&db, "first"));
+    assert!(!has_table(&db, "second"));
+}
+
+/// A fixture whose session is in the server's store.
+async fn stored_session_fixture() -> (
+    Arc<ShamirDb>,
+    Arc<ShamirDbHandler>,
+    Arc<SessionStore>,
+    Arc<Session>,
+) {
+    let (db, _, _) = gateless_fixture().await;
+    let store = Arc::new(SessionStore::new());
+    let session = store.insert([9; 32], root());
+    let handler = ShamirDbHandler::new(Arc::clone(&db)).with_session_store(Arc::clone(&store));
+    (db, Arc::new(handler), store, session)
+}
+
+/// A logout or kick stops a claimed batch between operations.
+#[tokio::test]
+async fn an_ended_session_stops_its_batch_between_operations() {
+    let (db, handler, store, session) = stored_session_fixture().await;
+    let control = db.lock_replication_control().await;
+    let waiters = [spawn_send(&handler, &session, execute(two_tables()))];
+    parked(&handler, &waiters, 1).await;
+
+    store.remove(&session.session_id);
+    drop(control);
+    let [waiter] = waiters;
+    let response = tokio::time::timeout(BOUND, waiter)
+        .await
+        .expect("answered")
+        .expect("joined");
+
+    assert!(matches!(response, DbResponse::Error { .. }), "{response:?}");
+    assert!(has_table(&db, "first"), "what was applied stays");
+    assert!(!has_table(&db, "second"));
+}
+
+#[tokio::test]
+async fn an_ended_session_stops_its_interactive_batch_too() {
+    let (db, handler, store, session) = stored_session_fixture().await;
+    let begin = DbRequest::TxBegin {
+        query_version: 5,
+        db: "app".into(),
+        repo: "main".into(),
+        isolation: None,
+    };
+    let opened = send(&handler, &session, begin).await;
+    let DbResponse::TxOpened { tx_handle, .. } = opened else {
+        panic!("begin failed: {opened:?}");
+    };
+    let control = db.lock_replication_control().await;
+    let request = DbRequest::TxExecute {
+        query_version: 5,
+        db: "app".into(),
+        tx_handle,
+        batch: two_tables(),
+    };
+    let waiters = [spawn_send(&handler, &session, request)];
+    parked(&handler, &waiters, 1).await;
+
+    store.remove(&session.session_id);
+    drop(control);
+    let [waiter] = waiters;
+    let response = tokio::time::timeout(BOUND, waiter)
+        .await
+        .expect("answered")
+        .expect("joined");
+
+    assert!(matches!(response, DbResponse::Error { .. }), "{response:?}");
+    assert!(has_table(&db, "first"));
+    assert!(!has_table(&db, "second"));
+}
+
+/// The queue bound is for writes held back by a freeze; an export root alone
+/// limits nothing.
+#[tokio::test]
+async fn an_export_root_refuses_no_write_without_a_freeze() {
+    const WRITES: usize = 40;
+    let (db, _, session) = gateless_fixture().await;
+    let handler = Arc::new(
+        ShamirDbHandler::new(Arc::clone(&db)).with_maintenance_gate(MaintenanceGate::default()),
+    );
+    let control = db.lock_replication_control().await;
+    let waiters: Vec<_> = (0..WRITES)
+        .map(|i| {
+            let mut batch = Batch::new();
+            batch.create_table("make", create_table(format!("t{i}")).repo("main"));
+            spawn_send(&handler, &session, execute(batch.build()))
+        })
+        .collect();
+    parked(&handler, &waiters, WRITES).await;
+    drop(control);
+
+    for waiter in waiters {
+        let response = tokio::time::timeout(BOUND, waiter)
+            .await
+            .expect("answered")
+            .expect("joined");
+        assert!(matches!(response, DbResponse::Batch { .. }), "{response:?}");
+    }
+}
+
+#[tokio::test]
+async fn running_writes_are_bounded_without_an_export_root() {
+    let (db, _, session) = gateless_fixture().await;
+    let handler = Arc::new(ShamirDbHandler::new(Arc::clone(&db)).with_running_write_slots(1));
+    let control = db.lock_replication_control().await;
+    let waiters = [spawn_send(&handler, &session, execute(two_tables()))];
+    parked(&handler, &waiters, 1).await;
+
+    let mut batch = Batch::new();
+    batch.create_table("make", create_table("late").repo("main"));
+    let response = send(&handler, &session, execute(batch.build())).await;
+
+    assert_eq!(refusal_code(response), "server_busy");
+    drop(control);
+    finish_workers(&handler).await;
+    assert!(!has_table(&db, "late"));
+}
+
+/// The reply is still being built after the request is dropped: its bytes stay
+/// reserved until the worker is done.
+#[tokio::test]
+async fn the_byte_budget_stays_with_a_running_write() {
+    let (db, _, session) = gateless_fixture().await;
+    let budget = ByteBudget::new(Some(256 * 1024 * 1024));
+    let handler = Arc::new(ShamirDbHandler::new(Arc::clone(&db)).with_byte_budget(budget.clone()));
+    let control = db.lock_replication_control().await;
+    let waiters = [spawn_send(&handler, &session, execute(two_tables()))];
+    parked(&handler, &waiters, 1).await;
+
+    let [waiter] = waiters;
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    assert!(budget.used() > 0, "the worker is still charged");
+
+    drop(control);
+    finish_workers(&handler).await;
+    assert_eq!(budget.used(), 0);
 }
 
 fn seed_dict() -> LocalFieldDictionary {

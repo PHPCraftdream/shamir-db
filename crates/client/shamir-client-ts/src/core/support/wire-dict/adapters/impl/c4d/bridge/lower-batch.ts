@@ -49,6 +49,7 @@ import {
   checkTerminal,
   isPlainRecord,
   lowerField,
+  requirePlainObject,
   structTable,
 } from './lower-schema.js';
 
@@ -685,7 +686,8 @@ function rowOperandExt(record: Record<string, unknown>, lower: LowerFn, ctx: Bri
 }
 
 /** Write one literal `DVal` value; data map keys are lowered to `K(F)` BINs,
- * an executable operand map becomes the ext-type-1 extension. */
+ * an executable operand map becomes the ext-type-1 extension. Every other
+ * object is data, `{ f64: 1 }` included, as in `update` and `upsert`. */
 function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDictionary, lower: LowerFn, ctx: BridgeContext): void {
   if (value === null || value === undefined) {
     writer.writeNil();
@@ -697,10 +699,6 @@ function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDic
   }
   if (typeof value === 'number' || typeof value === 'bigint') {
     writeDValNumber(writer, value);
-    return;
-  }
-  if (typeof value === 'object' && value !== null && 'f64' in (value as Record<string, unknown>)) {
-    writer.writeF64((value as { f64: number }).f64);
     return;
   }
   if (value instanceof Uint8Array) {
@@ -716,6 +714,7 @@ function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDic
     for (const item of value) writeRowValue(writer, item, dictionary, lower, ctx);
     return;
   }
+  requirePlainObject(value, 'a value');
   const record = value as Record<string, unknown>;
   if (isRowOperandMap(record)) {
     writer.writeExt(1, rowOperandExt(record, lower, ctx).data);
@@ -755,9 +754,9 @@ function collectRowSpellings(value: unknown, out: string[]): void {
     for (const item of value) collectRowSpellings(item, out);
     return;
   }
+  requirePlainObject(value, 'a value');
   const record = value as Record<string, unknown>;
   if (isRowOperandMap(record)) return;
-  if ('f64' in record) return; // the boxed float form carries no spellings
   for (const [key, child] of Object.entries(record)) {
     if (!ROW_RESERVED_KEYS.includes(key)) out.push(key);
     collectRowSpellings(child, out);

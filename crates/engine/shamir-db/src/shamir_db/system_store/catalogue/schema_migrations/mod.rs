@@ -10,6 +10,6 @@ pub(crate) use event::NamedJournalBody;
 pub use event::{
     FormatEpoch, JournalEvent, JournalEventKind, SchemaMigrationContext, JOURNAL_EVENT_VERSION,
 };
-pub use history::MigrationHistory;
+pub use history::{MigrationHistory, RefusedRun};
 pub use identity::{ensure_database_identity, DatabaseIdentity};
 pub use step::SchemaMigrationStep;

@@ -94,6 +94,11 @@ pub mod instance_defaults {
     /// legitimate reactive workloads while bounding the fan-out.
     pub const MAX_SUBSCRIPTIONS_PER_CONNECTION: usize = 256;
 
+    /// Writing batches one server runs at once, whatever the number of
+    /// sessions. A write outlives its connection, so the per-connection limit
+    /// does not bound them; past this one the answer is `server_busy`.
+    pub const SERVER_MAX_RUNNING_WRITES: usize = 1024;
+
     /// Maximum number of journal events to backfill when a subscription
     /// resumes from a specific `from_version`.
     pub const JOURNAL_BACKFILL_LIMIT: usize = 10_000;

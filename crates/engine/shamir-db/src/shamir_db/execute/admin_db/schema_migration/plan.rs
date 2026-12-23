@@ -37,7 +37,7 @@ use crate::query::read::{QueryRecord, QueryResult};
 use crate::shamir_db::system_store::{DatabaseIdentity, MigrationHistory};
 
 use super::super::admin_dispatch::ShamirAdminExecutor;
-use super::apply::preflight_catalogue;
+use super::apply::{carried_operations, preflight_catalogue};
 use super::dictionaries::{live_dictionaries, submissions_repos};
 use super::function_family::admission::{
     authorize_superuser_operations, family_batch_op, is_function_family, preflight_checks,
@@ -303,10 +303,16 @@ pub(in crate::shamir_db::execute) async fn plan_application_schema(
         validate_binding_scope(&executor.db_name, operation)?;
     }
     refuse_hmac_gated(&next.operations, &next.metadata.id)?;
-    on_heap(|| authorize_schema_rule_operations(executor, &next.operations)).await?;
-    on_heap(|| preflight_new_table_schemas(executor, &next.operations)).await?;
+    // What a refused run of this ordinal already applied is not judged again.
+    let carried =
+        on_heap(|| carried_operations(executor, &history, next.metadata.ordinal, &next.operations))
+            .await
+            .len();
+    let pending = &next.operations[carried..];
+    on_heap(|| authorize_schema_rule_operations(executor, pending)).await?;
+    on_heap(|| preflight_new_table_schemas(executor, pending)).await?;
     on_heap(|| preflight_checks(executor, &next.operations)).await?;
-    on_heap(|| preflight_catalogue(executor, &next.operations)).await?;
+    on_heap(|| preflight_catalogue(executor, pending)).await?;
     let dependencies_resolved =
         on_heap(|| preflight_dependencies(executor, &next.function_dependencies, false)).await?;
     let result = plan_result(

@@ -3,7 +3,6 @@ use crate::types::{RecordKey, Store};
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use dashmap::DashMap;
-use moka::future::Cache as MokaCache;
 use shamir_collections::THasher;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -12,6 +11,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::sync::Notify;
 
+use super::budget::{CacheShard, ReadCacheBudget};
 use super::revision::{Stamp, StripedRevisions};
 
 /// Configuration for `MemBufferStore`.
@@ -82,6 +82,8 @@ pub(crate) enum Slot {
 pub(crate) struct CacheEntry {
     pub(crate) rev: u64,
     pub(crate) slot: Slot,
+    /// What the entry counts for, fixed at insertion.
+    pub(crate) weight: u32,
 }
 
 /// Test-only seam (RV-STORAGE-98f6650d): ONE-SHOT consumable gate fired by
@@ -143,7 +145,12 @@ pub(super) struct MemBufferState {
     /// for CLEAN fills only — writers never republish into it (dirty is
     /// the authority), and every hit is validated against the striped
     /// revision state.
-    pub(super) cache: ArcSwap<MokaCache<RecordKey, CacheEntry, THasher>>,
+    pub(super) cache: ArcSwap<CacheShard>,
+    /// The ceiling shared with other caches, and this one's place under it.
+    budget: Arc<ReadCacheBudget>,
+    member: AtomicU64,
+    /// Budget epoch of the latest read.
+    last_read: AtomicU64,
     /// Pending writes (write-back buffer). Holds VALUES — not
     /// just keys — so that a moka cache eviction never loses
     /// data: even if the cache silently drops an entry, dirty
@@ -219,6 +226,12 @@ pub(super) struct MemBufferState {
     pub(super) flush_errors: Arc<AtomicU64>,
 }
 
+impl Drop for MemBufferState {
+    fn drop(&mut self) {
+        self.budget.leave(self.member.load(Ordering::Relaxed));
+    }
+}
+
 impl MemBufferState {
     fn flush_interval(&self) -> Duration {
         let ms = self.flush_interval_ms.load(Ordering::Relaxed);
@@ -232,7 +245,12 @@ impl MemBufferState {
     /// exhausted. Returns `None` on any rejection — the caller must fall
     /// through to the authoritative dirty/backing lookup.
     pub(super) async fn validated_cache_get(&self, key: &RecordKey, s0: Stamp) -> Option<Slot> {
-        let entry = self.cache.load().get(key).await?;
+        // Lock-free: a store only on the first read after a reclaim.
+        let epoch = self.budget.epoch();
+        if self.last_read.load(Ordering::Relaxed) != epoch {
+            self.last_read.store(epoch, Ordering::Relaxed);
+        }
+        let entry = self.cache.load().cache.get(key).await?;
         let s1 = self.revisions.stamp(key);
         if self.revisions.acceptable(s0, s1, entry.rev) {
             Some(entry.slot)
@@ -254,11 +272,35 @@ impl MemBufferState {
         if self.revisions.is_exhausted(self.revisions.stripe_of(key)) {
             return;
         }
-        let entry = CacheEntry {
-            rev: self.revisions.rev_of_raw(raw_stamp),
-            slot,
-        };
-        self.cache.load().insert(key.clone(), entry).await;
+        let rev = self.revisions.rev_of_raw(raw_stamp);
+        self.cache.load_full().fill(key.clone(), rev, slot).await;
+    }
+
+    pub(super) fn shard(&self) -> Arc<CacheShard> {
+        self.cache.load_full()
+    }
+
+    pub(super) fn last_read(&self) -> u64 {
+        self.last_read.load(Ordering::Relaxed)
+    }
+
+    /// The configured limits as they are now.
+    fn cache_config(&self) -> MemBufferConfig {
+        let ttl_ms = self.ttl_ms.load(Ordering::Relaxed);
+        MemBufferConfig {
+            max_bytes: self.max_bytes.load(Ordering::Relaxed),
+            max_entries: self.max_entries.load(Ordering::Relaxed),
+            ttl_ms: (ttl_ms != 0).then_some(ttl_ms),
+            flush_interval_ms: self.flush_interval_ms.load(Ordering::Relaxed),
+            flush_batch_size: self.flush_batch_size.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Drop every cached entry; the limits stay.
+    pub(super) fn empty_cache(&self) {
+        let fresh = CacheShard::new(&self.cache_config(), &self.budget);
+        let old = self.cache.swap(Arc::new(fresh));
+        old.account.release_all();
     }
 
     /// Existence hint combining authoritative dirty, validated cache and inner.
@@ -304,67 +346,26 @@ pub struct MemBufferStore {
     pub(super) telemetry: Arc<BufferTelemetry>,
 }
 
-/// The longest TTL moka accepts; it panics on a longer one.
-const MAX_CACHE_TTL: Duration = Duration::from_secs(1_000 * 365 * 24 * 60 * 60);
-
-/// Build a fresh moka cache configured from `cfg`. Values are tagged
-/// `CacheEntry`s.
-pub(super) fn build_cache(cfg: &MemBufferConfig) -> MokaCache<RecordKey, CacheEntry, THasher> {
-    // moka cannot express two independent limits. Scale each positive entry's
-    // weight to ceil(max_bytes / max_entries), preserving byte weight except
-    // where the count cap requires conservative rounding. Zero disables cache.
-    //
-    //
-    // NO eviction listener — the cache is purely a read
-    // accelerator. Dirty is the authoritative write-back buffer
-    // (holds values, survives cache eviction). moka can evict
-    // freely without risking data loss.
-    let max_entries = cfg.max_entries;
-    let entry_weight_cap = (u32::MAX as usize).saturating_mul(max_entries);
-    let max_capacity = if max_entries == 0 || cfg.max_bytes == 0 {
-        0
-    } else {
-        cfg.max_bytes.min(entry_weight_cap) as u64
-    };
-    let min_weight = if max_entries == 0 || cfg.max_bytes == 0 {
-        u32::MAX
-    } else {
-        max_capacity.div_ceil(max_entries as u64) as u32
-    };
-    let mut builder = MokaCache::builder().max_capacity(max_capacity).weigher(
-        move |k: &RecordKey, v: &CacheEntry| -> u32 {
-            if max_entries == 0 || max_capacity == 0 {
-                return u32::MAX;
-            }
-            let bytes = match &v.slot {
-                Slot::Live(b) => k.len().saturating_add(b.len()),
-                Slot::Tombstone => k.len(),
-            };
-            (bytes.min(u32::MAX as usize) as u32).max(min_weight)
-        },
-    );
-    if let Some(ttl) = cfg.ttl_ms {
-        builder = builder.time_to_live(Duration::from_millis(ttl).min(MAX_CACHE_TTL));
-    }
-    builder.build_with_hasher(THasher::default())
-}
-
 impl MemBufferStore {
     pub fn new(inner: Arc<dyn Store>, config: MemBufferConfig) -> Self {
-        let store = Self::without_flusher(inner, config);
+        let store = Self::without_flusher(inner, config, ReadCacheBudget::process());
         store.spawn_flusher();
         store
     }
 
     /// No background drain: for a view whose writes never enter `dirty`.
-    pub(super) fn without_flusher(inner: Arc<dyn Store>, config: MemBufferConfig) -> Self {
+    pub(super) fn without_flusher(
+        inner: Arc<dyn Store>,
+        config: MemBufferConfig,
+        budget: &Arc<ReadCacheBudget>,
+    ) -> Self {
         #[cfg(test)]
         {
-            Self::new_inner(inner, config, Default::default())
+            Self::new_inner(inner, config, budget, Default::default())
         }
         #[cfg(not(test))]
         {
-            Self::new_inner(inner, config)
+            Self::new_inner(inner, config, budget)
         }
     }
 
@@ -376,7 +377,7 @@ impl MemBufferStore {
         config: MemBufferConfig,
         hook: crate::membuffer_clear_race_hook::ClearRaceHook,
     ) -> Self {
-        let store = Self::new_inner(inner, config, hook);
+        let store = Self::new_inner(inner, config, ReadCacheBudget::process(), hook);
         store.spawn_flusher();
         store
     }
@@ -403,11 +404,12 @@ impl MemBufferStore {
     fn new_inner(
         inner: Arc<dyn Store>,
         config: MemBufferConfig,
+        budget: &Arc<ReadCacheBudget>,
         #[cfg(test)] clear_race_hook: crate::membuffer_clear_race_hook::ClearRaceHook,
     ) -> Self {
         let dirty: Arc<DashMap<RecordKey, Arc<Slot>, THasher>> =
             Arc::new(DashMap::with_hasher(THasher::default()));
-        let cache = Arc::new(build_cache(&config));
+        let cache = Arc::new(CacheShard::new(&config, budget));
 
         let flush_errors = Arc::new(AtomicU64::new(0));
         let telemetry = Arc::new(BufferTelemetry {
@@ -415,6 +417,9 @@ impl MemBufferStore {
         });
         let state = Arc::new(MemBufferState {
             cache: ArcSwap::from(cache),
+            budget: Arc::clone(budget),
+            member: AtomicU64::new(0),
+            last_read: AtomicU64::new(budget.epoch()),
             dirty,
             revisions: StripedRevisions::new(),
             drain_lock: tokio::sync::Mutex::new(()),
@@ -433,6 +438,9 @@ impl MemBufferStore {
             #[cfg(test)]
             fill_pause_hook: arc_swap::ArcSwapOption::empty(),
         });
+        state
+            .member
+            .store(budget.join(Arc::downgrade(&state)), Ordering::Relaxed);
         let notify = Arc::new(Notify::new());
         let shutdown = Arc::new(AtomicBool::new(false));
 
@@ -510,7 +518,7 @@ impl MemBufferStore {
                     );
                 }
                 // Give moka a maintenance tick (TTL + capacity eviction).
-                state.cache.load().run_pending_tasks().await;
+                state.shard().cache.run_pending_tasks().await;
             }
         });
     }
@@ -541,8 +549,9 @@ impl MemBufferStore {
             .store(cfg.flush_batch_size, Ordering::Relaxed);
 
         // Build + swap the new cache (same tagged value type).
-        let new_cache = Arc::new(build_cache(cfg));
-        self.state.cache.store(new_cache);
+        let new_cache = Arc::new(CacheShard::new(cfg, &self.state.budget));
+        let old = self.state.cache.swap(new_cache);
+        old.account.release_all();
         self.notify.notify_one();
         Ok(())
     }
@@ -555,7 +564,7 @@ impl MemBufferStore {
     /// to a capacity-derived minimum per entry so `max_entries` is enforced.
     /// May exceed the actual resident payload bytes. Used by tests + DDL monitoring.
     pub fn cache_bytes(&self) -> usize {
-        self.state.cache.load().weighted_size() as usize
+        self.state.cache.load().cache.weighted_size() as usize
     }
 
     /// Explicit, awaitable shutdown: stop background draining, drain every
@@ -584,7 +593,7 @@ impl MemBufferStore {
 
     #[cfg(test)]
     pub(crate) fn cache_entry_count_for_test(&self) -> usize {
-        self.state.cache.load().entry_count() as usize
+        self.state.cache.load().cache.entry_count() as usize
     }
 
     #[cfg(test)]
@@ -595,7 +604,7 @@ impl MemBufferStore {
     /// Run moka's pending maintenance tasks (eviction, sizing). For tests only.
     #[cfg(test)]
     pub(crate) async fn run_pending_cache_tasks(&self) {
-        self.state.cache.load().run_pending_tasks().await;
+        self.state.shard().cache.run_pending_tasks().await;
     }
 
     /// Return whether the dirty queue is empty. For tests only.
@@ -659,7 +668,7 @@ impl MemBufferStore {
     /// Test seam: force-evict `key` from the moka cache.
     #[cfg(test)]
     pub(crate) async fn evict_from_cache_for_test(&self, key: &RecordKey) {
-        self.state.cache.load().invalidate(key).await;
+        self.state.shard().cache.invalidate(key).await;
     }
 
     /// Drain up to `batch_size` dirty entries into the inner

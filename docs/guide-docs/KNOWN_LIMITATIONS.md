@@ -482,6 +482,30 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `crates/index/shamir-index/src/backends/functional_backend.rs`,
   `crates/index/shamir-index/src/model/meta/persistence.rs`.
 
+- **Some sorted-index shortcuts run only where the index gives a scan's rows.**
+  Rows without the field, and nulls, have no place in an index page. A `LIMIT`
+  page with `NULLS FIRST` (the descending default), and a short page with
+  `NULLS LAST` (the ascending default), come from the index only when every row
+  is known to hold a value. For an index loaded at start the server checks this
+  once, on the first such page, by reading the table while writers wait. A table
+  with a row without a value is not checked again, and such pages scan it, until
+  the server restarts or the index is created again. A schema rule does not
+  replace the check. An as-of page uses the index this way only if the check
+  ran before anything was written after the pinned version. `min`/`max` use the
+  index when it holds one kind of value (numbers, texts or booleans) besides
+  nulls. Source:
+  `crates/engine/shamir-engine-table/src/read/planning/read_ordered.rs`.
+- **Orders with no defined answer.** A scan treats a number against a text or a
+  boolean, and arrays, objects and `NaN` against anything, as equal, so `ORDER
+  BY`, `min` and `max` over such mixtures depend on row order, and an index may
+  order them differently. A decimal compares with a float through `f64` (a record
+  holds a decimal as text, so only computed values meet this).
+- **`ORDER BY` a nested field of a grouped query does not sort.** A grouped row
+  holds the field under its last name only.
+- **Some as-of keyset reads still ignore the key.** With `DISTINCT`, `GROUP BY`,
+  aggregates or a key value that cannot be indexed (a decimal, a list or a
+  map), a read without a usable sorted index returns the first page. Server
+  cursors detect this and continue by offset.
 - **`unique` and `sorted` are mutually exclusive on the same index.**
   Creating an index with both `unique: true` and `sorted: true` is
   rejected. See
@@ -665,7 +689,8 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   replacement that happened before the follower recorded any is not detected if
   no change of the earlier table is left to read (a follower upgraded to this
   version, or one installed from a seed); the subscription's `status_message`
-  names the tables taken on trust. A source `RENAME` also gives the table a
+  names the tables taken on trust, until they are re-created or the replica is
+  seeded anew. A source `RENAME` also gives the table a
   new incarnation, and rows that moved with it are not in the journal. See
   [`guide/08-interconnect.md`](guide/08-interconnect.md).
 - **Upstream identity pinning.** `[replication].upstream_pins` maps a normalized upstream address (so `tcp://`, `tls://` and bare `host:port` identify the same key) to a list of 64-hex SHA256 hashes of the leader Ed25519 public key. Configured pins are the only durable, verified enrollment. Without one, the first successful connection in each process is trusted (TOFU), logged at `warn` with a ready-to-paste enrollment line, then enforced for the rest of that process; learned pins are not persisted and must be re-learned after every restart. The leader logs its own identity pin at `info` on boot for out-of-band comparison. During leader-key rotation, add the new pin alongside the old one during the 7-day overlap; otherwise the subscription stops with `upstream_key_mismatch`. Sources: `crates/server/shamir-server/src/sync/replication/transport/prod_factory.rs` and `crates/server/shamir-server/src/sync/replication/transport/replication_config.rs`.
@@ -673,12 +698,9 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   touching a table with any index (hash, unique, sorted, FTS, functional or
   vector) is rejected before any data or version is applied; the typed
   rejection names the table and index. Index maintenance is a later project.
-  **`COUNT(*)` is maintained best effort:** each table's final operation per
-  key is compared with its current pre-image, data is applied, then the row
-  counter is incremented before the next table. Raw replay and retries after
-  an earlier table succeeded do not double-count. Counter increment failures
-  are logged, not rolled back or repaired by replay; persistence/crash repair
-  and failures after MVCC overlay publication are not atomic with the counter.
+  **`COUNT(*)` on a follower:** each table's final operation per key is
+  compared with its current pre-image, and the new count is written in the same
+  atomic batch as the data. After an unclean stop the table is counted once.
 - **DDL, schema and metadata are not replicated; only transaction data
   writes are.** Create the same databases, repos and tables on the follower
   first; **do not create secondary indexes there**. A missing follower repo
@@ -1068,7 +1090,8 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     has no cross-type comparison arm, so those rows silently vanish from
     later pages. F-17 (#810) closes this properly: each schema rule now
     carries a server-computed `keyset_safe` proof, stamped
-    `table.count().await? == 0` at the exact moment the rule is bound
+    `table.is_proven_empty()` (read from the records, not the counter) at the
+    exact moment the rule is bound
     (persisted in the catalogue; preserved, not recomputed, when an
     unchanged rule is re-declared via upsert-by-path). The keyset gate
     now requires BOTH an accepted `TypeTag` AND `keyset_safe == true`.
@@ -1280,6 +1303,17 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 
 ## 7. Numbers
 
+- **A large integer literal in an operand position is a string.** A filter,
+  `for_each` list, `$fn` argument, `$cond` branch, call parameter or schema
+  `default` has no unsigned literal; `lit_u64`/`litU64` send the decimal string,
+  and a write that takes it stores a string. Rows that earlier versions stored
+  this way by `update` or upsert stay strings; see "Integers above `i64::MAX`"
+  in [`guide/07-operations.md`](guide/07-operations.md).
+- **A WASM guest reads an integer above `i64::MAX` as a string** (`shamir-sdk`
+  `Value` has no unsigned variant), so writing it back stores a string. A
+  `shamir` language procedure refuses such a value.
+- **No decimal or set type in a record.** A schema rule of type `dec` or `set`
+  is refused.
 - **`u64` → `Big` promotion contract.** A `u64` value greater than
   `i64::MAX` promotes losslessly to `Value::Big`/`QueryValue::Big`
   instead of silently wrapping or clamping. `Eq`/`Gt`/`Gte`/`Lt`/`Lte`
@@ -1325,10 +1359,20 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   delayed, so `flush_interval_ms` and `flush_batch_size` cannot be changed
   from their defaults.
 
-- **The read caches have no total bound.** Each cached store of a table holds
-  up to 64 MiB or 100 000 entries by default, so the bound of a server grows
-  with its tables, and an idle cache is not released. Lower `max_bytes` per
-  table where there are many.
+- **The read cache ceiling counts entries, not the cache's own memory.** All
+  read caches share one ceiling (`read_cache.max_bytes`, default 512 MiB),
+  counted as key and value bytes with a floor of `max_bytes / max_entries` per
+  entry; the bookkeeping of the cache is not counted. Under pressure idle
+  caches are emptied first and busy ones give up a share, so a working set
+  larger than the ceiling is read from disk again and again. The posting list
+  caches of indexes and `hybrid` / `in_memory` data are not under it.
+
+- **After an unclean stop the first `count(*)` of a table scans it.** The stored
+  counter is written at a clean shutdown; otherwise it is not trusted, and
+  writes to the table wait while it is counted once. The same holds for a
+  directory written by an earlier release and for a restored online backup.
+  Two concurrent `Snapshot` transactions that delete the same record can still
+  leave the counter one short until the next count or `doctor --apply`.
 
 - **A logical export carries only `ttl_ms` of the buffer configuration.** An
   import leaves `max_bytes` and `max_entries` at their defaults; set them

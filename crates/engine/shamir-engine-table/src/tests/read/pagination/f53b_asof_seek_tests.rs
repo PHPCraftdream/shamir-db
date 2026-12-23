@@ -915,3 +915,22 @@ fn seek_query_asc_two_idx(interner: &Interner, seek: i64, limit: u64, pinned: u6
     };
     q
 }
+
+/// A rebuilt index proves nothing about rows older than the rebuild, and the
+/// as-of gate moves with it.
+#[tokio::test]
+async fn repair_does_not_prove_rows_of_older_versions() {
+    let (tbl, mvcc, gate) = make_mvcc_score_table().await;
+    let older = pinned_at(&gate);
+    let _ = insert_score(&tbl, &mvcc, 1, "a").await;
+    let name = tbl.sorted_indexes().iter_indexes()[0].name_interned;
+    let pinned = pinned_at(&gate);
+
+    tbl.repair().await.unwrap();
+
+    let indexes = tbl.sorted_indexes();
+    assert!(indexes.holds_every_row(name));
+    assert!(!indexes.holds_every_row_since(name, older));
+    assert!(indexes.holds_every_row_since(name, pinned));
+    assert!(indexes.last_mutation_version(name) >= pinned);
+}

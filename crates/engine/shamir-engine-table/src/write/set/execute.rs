@@ -12,6 +12,7 @@ use crate::validator_bound::ValidatorFkCtx;
 use shamir_engine_validator::validator::WriteOp;
 use shamir_types::access::Actor;
 
+use crate::read::numeric_row::query_value_to_dval_with;
 use crate::table_manager::TableManager;
 use crate::write::write_helpers::{
     intern_via_layered, make_layered_interner, validator_failure_to_db_error,
@@ -124,6 +125,9 @@ impl TableManager {
                     now_ns,
                     found.is_none(),
                 );
+                // A computed default an INSERT refuses (a decimal, an integer
+                // no uint64 holds) is not stored as text here either.
+                query_value_to_dval_with(resolved_value.as_ref(), &|_| Some(1))?;
             }
         }
 

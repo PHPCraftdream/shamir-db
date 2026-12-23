@@ -5,7 +5,7 @@ use std::pin::Pin;
 
 use crate::access::{Action, Actor, ResourcePath};
 use crate::engine::repo::RepoInstance;
-use crate::query::batch::{AdminExecutor, BatchError, BatchOp};
+use crate::query::batch::{AdminExecutor, BatchError, BatchOp, CommitClaim};
 use crate::query::read::QueryResult;
 use crate::shamir_db::ports::RepoAdminObserver;
 use crate::types::common::TMap;
@@ -58,37 +58,40 @@ pub(super) struct ShamirAdminExecutor {
     pub(super) repo_admin_observer: Option<std::sync::Arc<dyn RepoAdminObserver>>,
     /// The request's declared dictionaries, for DDL that carries field ids.
     pub(super) pinned: PinnedRepos,
+    /// Taken by a rename or drop once it holds its locks: until then a request
+    /// its client gave up is not carried out.
+    pub(super) claim: CommitClaim,
 }
 
-impl ShamirAdminExecutor {
-    /// Run `handler` to its end on a task of its own. A request is dropped with
-    /// its connection, and a rename or drop stopped between two writes leaves
-    /// the live names and the catalogue apart.
-    pub(super) async fn run_to_end<F, Fut>(&self, handler: F) -> Result<QueryResult, BatchError>
-    where
-        F: FnOnce(Self) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<QueryResult, BatchError>> + Send + 'static,
-    {
-        let executor = self.clone();
-        let task = tokio::spawn(async move {
-            // Shutdown waits for it.
-            let _working = executor.shamir.hold_off_shutdown().await;
-            handler(executor).await
-        });
-        task.await
-            .unwrap_or_else(|error| match error.try_into_panic() {
-                Ok(panic) => std::panic::resume_unwind(panic),
-                Err(error) => Err(BatchError::QueryError {
-                    alias: String::new(),
-                    message: error.to_string(),
-                    code: None,
-                }),
-            })
-    }
+/// The ops whose handler waits for the control lock and takes `claim` itself.
+fn claims_after_its_locks(op: &BatchOp) -> bool {
+    matches!(
+        op,
+        BatchOp::DropDb(_)
+            | BatchOp::DropRepo(_)
+            | BatchOp::DropTable(_)
+            | BatchOp::RenameDb(_)
+            | BatchOp::RenameRepo(_)
+            | BatchOp::RenameTable(_)
+    )
 }
 
 #[async_trait::async_trait]
 impl AdminExecutor for ShamirAdminExecutor {
+    async fn execute_admin_claiming(
+        &self,
+        op: &BatchOp,
+        claim: CommitClaim,
+    ) -> Result<QueryResult, BatchError> {
+        if !claims_after_its_locks(op) {
+            claim.claim()?;
+            return self.execute_admin(op).await;
+        }
+        let mut executor = self.clone();
+        executor.claim = claim;
+        executor.execute_admin(op).await
+    }
+
     async fn execute_admin(&self, op: &BatchOp) -> Result<QueryResult, BatchError> {
         let err = |msg: String| BatchError::QueryError {
             alias: String::new(),

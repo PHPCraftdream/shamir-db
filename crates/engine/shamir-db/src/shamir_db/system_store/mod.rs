@@ -9,7 +9,8 @@ mod validators;
 pub(crate) use catalogue::schema_migrations::NamedJournalBody;
 pub use catalogue::schema_migrations::{
     ensure_database_identity, DatabaseIdentity, FormatEpoch, JournalEvent, JournalEventKind,
-    MigrationHistory, SchemaMigrationContext, SchemaMigrationStep, JOURNAL_EVENT_VERSION,
+    MigrationHistory, RefusedRun, SchemaMigrationContext, SchemaMigrationStep,
+    JOURNAL_EVENT_VERSION,
 };
 pub use catalogue::{load_dropped_repo_paths, load_replay_scopes};
 pub(crate) use catalogue::{table_config_from_catalogue_record, TableRenameKey};

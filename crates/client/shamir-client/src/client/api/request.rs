@@ -276,6 +276,11 @@ impl Client {
         self.expires_at_ns
     }
 
+    /// Session generation: it grows with every reconnect.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Max query-language version advertised by the server during the
     /// handshake (`auth_ok.server_query_version`). Returns `0` when the server
     /// did not send the field (pre-v2 server) — treat as v1.

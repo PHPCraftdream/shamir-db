@@ -811,6 +811,57 @@ async fn progress_wait_does_not_block_another_repository() {
     assert!(observed.try_recv().is_err());
 }
 
+/// A stream that has to end: `a` at version 10, `b` at 22.
+struct Ending(Source);
+
+impl JournalSource for Ending {
+    fn end_cut(&self, repo: &str) -> impl std::future::Future<Output = Option<u64>> + Send {
+        std::future::ready(Some(if repo == "a" { 10 } else { 22 }))
+    }
+
+    async fn read(&self, repo: &str, from: u64) -> Result<BoundedJournalRead, String> {
+        self.0.read(repo, from).await
+    }
+
+    async fn progress(&self, repo: &str, target: u64) -> Result<(), String> {
+        self.0.progress(repo, target).await
+    }
+}
+
+// Red when the first repository to reach its end ends the stream: `b` still has
+// a page to deliver.
+#[tokio::test]
+async fn an_ending_stream_drains_every_repository_to_its_end() {
+    let source = Ending(Source::new(vec![
+        (10, page(&[10], 10, 10, true)),
+        (21, page(&[21], 22, 22, true)),
+        (11, page(&[], 10, 10, true)),
+        (22, page(&[22], 22, 22, true)),
+    ]));
+    let (_tx_a, rx_a) = broadcast::channel(4);
+    let (_tx_b, rx_b) = broadcast::channel(4);
+    let repos = vec!["a".to_owned(), "b".to_owned()];
+    let mut states = vec![JournalDrain::new(9), JournalDrain::new(20)];
+    let (out, mut observed) = mpsc::channel(4);
+    JournalDrain::run(
+        &source,
+        &repos,
+        &mut [rx_a, rx_b],
+        &mut states,
+        false,
+        |ri, event| {
+            out.try_send((ri, event.commit_version)).unwrap();
+            std::future::ready(true)
+        },
+        |_| async { panic!("unexpected gap") },
+    )
+    .await
+    .unwrap();
+    assert_eq!(observed.try_recv().unwrap(), (0, 10));
+    assert_eq!(observed.try_recv().unwrap(), (1, 21));
+    assert_eq!(observed.try_recv().unwrap(), (1, 22));
+}
+
 // Exercises the production target/filter/cache path on real journal pages,
 // with 16 independent subscribers. A later matching event is the observable
 // fence proving the intervening filtered event was processed, not just delayed.

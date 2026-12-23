@@ -10,6 +10,20 @@ const MIN_I64 = -(1n << 63n);
 const MAX_U64 = (1n << 64n) - 1n;
 
 /**
+ * `true` for an object copied member by member. A built-in, an object with
+ * `toJSON` and a class instance without own members are passed on as they are:
+ * a copy would be another value, and `@shamir/client` refuses the original.
+ */
+function isCopyable(value) {
+  if (Object.prototype.toString.call(value) !== '[object Object]') return false;
+  if (typeof value.toJSON === 'function') return false;
+  const prototype = Object.getPrototypeOf(value);
+  // Any realm's `Object.prototype` has no prototype of its own.
+  return prototype === null || Object.getPrototypeOf(prototype) === null
+    || Object.keys(value).length > 0;
+}
+
+/**
  * Copy of a request taken before the first `await`, so later changes by the
  * caller are not sent; refuses integers the wire cannot carry.
  */
@@ -21,9 +35,9 @@ function snapshot(value) {
     throw new RangeError('Unsafe integer Number; use BigInt');
   }
   if (value instanceof Uint8Array) return new Uint8Array(value);
-  if (ArrayBuffer.isView(value) || value instanceof Date) return value;
   if (Array.isArray(value)) return value.map(snapshot);
   if (value !== null && typeof value === 'object') {
+    if (!isCopyable(value)) return value;
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, snapshot(item)]));
   }
   return value;
@@ -72,8 +86,17 @@ function peerImport(load) {
   };
 }
 
+const importNumeric = peerImport(() => import('@shamir/client/numeric'));
+let numericModule;
+let numericFailure;
 /** `@shamir/client/numeric`: the executor. */
-const loadNumeric = peerImport(() => import('@shamir/client/numeric'));
+const loadNumeric = () => importNumeric().then(
+  (module) => (numericModule = module),
+  (error) => {
+    numericFailure = error;
+    throw error;
+  },
+);
 const importSdk = peerImport(() => import('@shamir/client'));
 let sdkModule;
 let sdkFailure;
@@ -86,13 +109,17 @@ const loadSdk = () => importSdk().then(
   },
 );
 
-/** The loaded `@shamir/client`, for the calls that cannot wait for it. */
-function requireSdk() {
-  if (sdkModule === undefined) {
-    throw sdkFailure ?? new Error(`${PEER} is not loaded: connect with this package first`);
+function loaded(module, failure) {
+  if (module === undefined) {
+    throw failure ?? new Error(`${PEER} is not loaded: connect with this package first`);
   }
-  return sdkModule;
+  return module;
 }
+
+/** The loaded `@shamir/client`, for the calls that cannot wait for it. */
+const requireSdk = () => loaded(sdkModule, sdkFailure);
+/** The loaded `@shamir/client/numeric`, likewise. */
+const requireNumeric = () => loaded(numericModule, numericFailure);
 
 /**
  * One executor, and so one dictionary cache, per client instance.
@@ -102,13 +129,15 @@ function requireSdk() {
  */
 function executorCache(transportOf, deliveredOf = () => undefined) {
   const executors = new WeakMap();
-  return (client) => {
+  const caches = new WeakMap();
+  const executorFor = (client) => {
     let executor = executors.get(client);
     if (executor === undefined) {
       executor = loadNumeric().then(({ createNumericExecutor, DictionaryCache, decodeDictionarySnapshots }) => {
         const cache = new DictionaryCache();
         const delivered = deliveredOf(client);
         if (delivered !== undefined) cache.applySnapshots(decodeDictionarySnapshots(delivered));
+        caches.set(client, cache);
         return createNumericExecutor(transportOf(client), cache);
       });
       executors.set(client, executor);
@@ -116,6 +145,17 @@ function executorCache(transportOf, deliveredOf = () => undefined) {
     }
     return executor;
   };
+  /** The cache of the executor of `client`, once it exists. */
+  executorFor.dictionariesOf = (client) => caches.get(client);
+  return executorFor;
 }
 
-module.exports = { snapshot, publicNumbers, loadNumeric, loadSdk, requireSdk, executorCache };
+module.exports = {
+  snapshot,
+  publicNumbers,
+  loadNumeric,
+  loadSdk,
+  requireSdk,
+  requireNumeric,
+  executorCache,
+};

@@ -226,6 +226,28 @@ export function isPlainRecord(value: unknown): value is Record<string, unknown> 
   return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Uint8Array);
 }
 
+/**
+ * Refuses an object in a value position that would be sent as something else:
+ * a `Date`, `Map`, `Set` or other built-in (as a map of its own keys, usually
+ * none), an object with `toJSON` (without it), a class instance without own
+ * members (as an empty map).
+ */
+export function requirePlainObject(value: unknown, label: string): void {
+  const tag = Object.prototype.toString.call(value);
+  let problem: string | undefined;
+  if (tag !== '[object Object]') {
+    problem = `a ${tag.slice(8, -1)}`;
+  } else if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+    problem = 'an object with toJSON (pass its result)';
+  } else {
+    const prototype = Object.getPrototypeOf(value) as object | null;
+    // Any realm's `Object.prototype` has no prototype of its own.
+    const plain = prototype === null || Object.getPrototypeOf(prototype) === null;
+    if (!plain && Object.keys(value as object).length === 0) problem = 'a class instance without own members';
+  }
+  if (problem !== undefined) shapeError(`${label} takes plain objects only, not ${problem}`);
+}
+
 /** The single own key of a record, or `undefined` for zero/two-plus keys. */
 function singleOwnKey(record: Record<string, unknown>): string | undefined {
   const keys = Object.keys(record);

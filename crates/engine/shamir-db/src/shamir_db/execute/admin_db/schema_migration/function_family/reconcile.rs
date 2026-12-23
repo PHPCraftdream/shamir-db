@@ -306,6 +306,7 @@ pub(in crate::shamir_db) async fn test_capture_intent(
         actor,
         repo_admin_observer: None,
         pinned: Default::default(),
+        claim: Default::default(),
     };
     on_heap(|| capture_intent(&executor, operation)).await
 }
@@ -324,6 +325,7 @@ pub(in crate::shamir_db) async fn test_verify(
         actor,
         repo_admin_observer: None,
         pinned: Default::default(),
+        claim: Default::default(),
     };
     on_heap(|| verify(&executor, operation, intent, &[])).await
 }

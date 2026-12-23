@@ -231,7 +231,8 @@ export interface Retention {
  * `ttl_ms` is skip-if-none; the rest are required.
  *
  * `max_bytes`, `max_entries` and `ttl_ms` size and age the read cache of the
- * records and of the table's service store. No write is delayed, so the
+ * records and of the table's service store; they apply under the server-wide
+ * `read_cache.max_bytes` ceiling. No write is delayed, so the
  * `flush_*` members act on nothing and the server refuses a value other than
  * the default (500 ms, 256). A table whose repository has no buffer
  * (`in_memory`, `hybrid`, or one recorded as `fjall_raw`) refuses every change

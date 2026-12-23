@@ -16,6 +16,88 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Recursion in the `shamir` language
+- New: a function may call itself, directly or through others. At most 128
+  recursive calls are active; one more is the error `call depth exceeded`.
+
+### The browser client works in a bundled application
+- Fixed: an application built by an ordinary bundler could not log in with a
+  password, because the bundler did not find the Argon2 WebAssembly file. It
+  needs no setting now.
+
+### An answer no longer depends on an index
+- Fixed: a sorted index compared numbers by type: ranges, `ORDER BY`, keyset
+  pages, `min`/`max` and `count(*)` over `$in` now answer integers, floats and
+  large integers as a scan does.
+- Fixed: a page from a sorted index could drop rows that lack the field or hold
+  null, or order ties differently from a scan.
+- Fixed: a serializable range read missed a concurrent insert of a number of
+  the other type.
+- Fixed: `ORDER BY` a field that `select` omits did not sort.
+- Changed: rows with equal sort values, and rows without a value, come by record
+  id in the direction of the last `ORDER BY` item on every read path (see the
+  `ORDER BY` section of the guide). A descending `LIMIT` page and the keyset
+  page after it could lose a tied row.
+- Changed: a large integer and a float are compared exactly by filters and
+  `ORDER BY`, as the sorted index does; they could be equal after rounding.
+- Fixed: `RENAME INDEX` onto the name of a dropped index, and `doctor` repair,
+  kept a claim that every row holds a value.
+- Fixed: `DISTINCT` was ignored by a range read over a sorted index.
+- Changed: `min` and `max` ignore nulls and absent fields, also per group; the
+  answer is null only if no row has a value. It depended on the row order.
+- Fixed: an as-of keyset read without a usable sorted index returned the first
+  page instead of the page after the key.
+- After a restart, a descending `LIMIT` page uses the sorted index again: the
+  first one reads the table once to check that every row holds a value.
+
+### What a closed connection or a refused migration step leaves behind
+- A kick, a logout or a closed connection stops a writing batch between its
+  operations, interactive transactions included. The operation under way
+  completes; what was applied stays.
+- Writes of one server are bounded at 1024 at once; the queue of 32 behind an
+  online-export freeze applies only while a freeze holds writes back. The byte
+  budget stays charged until a write ends.
+- A schema migration step refused with nothing changed ends the run: the fence
+  is released and a corrected body for the same ordinal continues. Such a
+  journal cannot be read by an earlier server.
+- More refusals of a migration are answered before anything is journaled: a
+  missing function or validator, a too long store name, rules that cannot be
+  parsed, an index name two kinds share.
+- A publication or replication profile naming a table of a database under a
+  migration is refused with `schema_migration_in_progress`.
+- Fixed: a crash in the middle of `CREATE TABLE` with `retention` could lose
+  the policy.
+- Fixed: a `DROP TABLE` with cascade during an online backup could leave the
+  copy with half of the indexes; it is refused with `tx_conflict`.
+- Fixed: after a later change of one rule, the end of a migration run no longer
+  checked the rules an earlier step set.
+
+### One stored form of a value (breaking)
+- An upsert refuses a computed default that gives a decimal, as an insert does.
+- A new schema rule of type `dec` or `set` is refused: a record holds neither.
+- Fixed: two transactions deleting one record, or one updating what the other
+  deleted, left the record count wrong.
+- TypeScript and Node: an insert row or nested value `{ f64: number }` is an
+  object, as in `update`; it was sent as a float.
+
+### Exact counts, one bound for the read caches
+- Fixed: `count(*)` without a filter answered an old number, often 0, after a
+  restart: the record counter was never saved. A schema rule bound then took an
+  occupied table for an empty one and let keyset paging skip rows. The counter
+  is now saved at a clean shutdown; after a killed process, a restored online
+  backup or a directory of an earlier release the table is counted once. The
+  emptiness proof reads the records.
+- Fixed: a table moved by a storage migration counted 0.
+- `doctor` reports a counter that is not trusted (`counter_exact: false`)
+  instead of treating it as wrong, and closes the database cleanly.
+- All read caches of a server share one ceiling, `read_cache.max_bytes`
+  (default 512 MiB, `0` off; embedders:
+  `shamir_db::storage::storage_membuffer::ReadCacheBudget`). Idle caches give
+  way to busy ones. Metrics `shamir_read_cache_bytes` and
+  `shamir_read_cache_max_bytes`.
+- A write through a read cache no longer spawns a task.
+- Two refusals about atomic batches named a raw repository; a `fjall` one works.
+
 ### A replica no longer stops on a large write
 - Fixed: a follower stopped for good when the changes it pulled in one step
   took more than about 4 MiB, or when one transaction had more than about 4000
@@ -26,7 +108,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 ### An unsigned integer above the signed range stays a number
 - Fixed: an update or an upsert stored a value above `i64::MAX` as text, while
   an insert stored a number. A `one_of` member of that size came back as text
-  after a later rule change. Rows already stored as text are not converted.
+  after a later rule change. Rows already stored as text are not converted;
+  see "Integers above `i64::MAX`" in `docs/guide-docs/guide/07-operations.md`.
 - Filters, `$in`, `between`, index lookups, unique and foreign keys, upsert keys
   and the logical export read such a number. A sorted index built before the
   upgrade lacks it: drop the index and create it again.
@@ -48,6 +131,34 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   once.
 - Rust (breaking): `ClientError::Db` and `AsOfVisibilityTimeout` have an
   `outcome` member.
+
+### Own signer and resumed session in the Rust and Node clients (breaking)
+- Added: a key login takes a caller-held async signer next to the 32-byte seed
+  (Rust `CredentialSigner` with `CredentialKey::from_signer`; Node `publicKey`
+  and `sign`), on every transport. The signature is verified against the public
+  key before it is sent; the signer's error is the cause, and a silent signer
+  ends at the handshake deadline.
+- Added: the session state is exported and resumed after the client is gone
+  (Rust `Client::reconnect_state`, Node `reconnectState()`). It is never
+  printed, works once per generation and not after logout.
+- Breaking (Rust): `CredentialKey::sign` is `async` and returns a `Result`;
+  `ClientError` has the new variant `CredentialSigner`.
+- Node key-login options: `privateKey` is optional in the declarations.
+
+### The Node client has every call of the TypeScript client
+- New on the Node `ShamirClient`: `changesSince`, `resolvePrincipal`, `signOp`,
+  `startBackup`, `backupStatus`, `cancelBackup`, `startExport`, `exportStatus`,
+  `cancelExport`, `probeCursorOp`, `trustedPin`, `generation`, `dictionaries`.
+  REST sessions have `authority` and `expiresAtNs`, and `openRestSession` takes
+  `requestTimeoutMs`. Cursors have `terminate`; subscriptions have `on`,
+  `dropped` and `throw`.
+- The Node package also exports the TypeScript error names for the same
+  conditions: `ConnectionLostError`, `ShamirServerError`, `ShamirTimeoutError`,
+  `LoginRefusedError`, `HandshakeVersionMismatchError`, `ChallengeLayoutError`,
+  `LoggedOutError`, `SessionAuthError`, `RestConfigError`.
+- Changed: a call on a closed Node client rejects with `ConnectionClosedError`
+  instead of a plain `Error`, and after `logout` with `LoggedOutError`.
+- Rust: `Client::generation` and `RestSession::with_request_timeout`.
 
 ### Seed export of a repository nobody has written to
 - Fixed: `replication-seed-export` of a repository without a committed write
@@ -81,7 +192,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   Indexes already damaged this way are not repaired: drop and create them again.
 - `CREATE REPO` with `fjall`, or without an engine, now has the same read cache
   as `default.main`, so its tables take a buffer configuration. Repositories
-  made earlier open as they were made. The caches have no total bound.
+  made earlier open as they were made.
 - `default.main` and imported repositories can now be replication destinations.
 
 ### The last differences between the clients (breaking)
@@ -105,6 +216,23 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Rust: a batch with field ids of a repository whose dictionary the client holds
   and the batch does not declare is refused before it is sent
   (`unknown_repo_scope`).
+
+### A schema rule that could not be enforced is refused (breaking)
+- A constraint that does not fit the type of its field was accepted and ignored
+  or refused every value: `max` on a string (use `max_len`), `len` on a number,
+  `unsigned` on a float, `array_of` outside `list`, and the other pairs of the
+  table in the operations guide. Setting such a rule now answers `bad_schema`,
+  and so do `one_of: []` and a `default` that a write would never stamp
+  (`$param`, `$expr`, an unknown function). A migration file that holds such a
+  rule no longer applies to a database that has not run it.
+- Stored rules of this kind keep working as before and are named at start. A
+  journaled migration that holds one resumes.
+- Fixed: `min` and `max` were ignored for a big integer in an `any` field (and
+  on a `dec` field), and `compare` passed a big integer, a list or a map.
+- Fixed (TypeScript, Node): a `Date`, `Map`, `Set` or class instance without own
+  members in a record, filter or parameter was sent as an empty map, and an
+  insert row with a field named `f64` among others as a float. They are refused,
+  or the record is sent as it is.
 
 ### Schema rules are stored as sent, or refused (breaking)
 - Fixed: a map in `one_of` was stored as `null`, so the rule admitted every map.
@@ -143,7 +271,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   backup fails with `rename-unfinished`.
 - A rename that completes after a failed catalogue write reports success.
 - A rename or drop the server accepted runs to its end when the request's
-  connection closes.
+  connection closes. One given up while it still waits for its locks changes
+  nothing.
 - Validator bindings and schema validators follow a renamed table, repository
   or database.
 - Fixed: after `RENAME TABLE`, dropping the new name could remove its data from
@@ -209,9 +338,27 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   follower that records nothing about a table takes it from that list once it
   is caught up. `ReplRepoInfo` has a new public field, `tables`.
 
+### Nothing of a table that left its name (security, breaking)
+- Fixed: once a source table of a live subscription was dropped or renamed, the
+  read check found no record, which reads as open, so the rest of the backlog
+  went to every subscriber, rows written after a revocation included. Only a
+  superuser is now given what such a table wrote and was not yet delivered.
+- Fixed: a resume (`from_version`) on a re-created table replayed the earlier
+  table's rows under the new table's rights. A subscriber that is not a
+  superuser now gets `unknown_table` at such a change, and also at a change the
+  journal records no table incarnation for (journals written before
+  incarnations were recorded).
+- Fixed: a dropped table ended a subscription over several repositories before
+  the others were delivered up to the drop.
+- Fixed: a cursor whose table was dropped or renamed kept paging when another
+  table took the name, reading it or reporting the end of the result; it now
+  answers `unknown_table`.
+- Fixed: a replica's note about tables taken on trust was lost at a restart. It
+  stays until the replica table is re-created or the replica is seeded anew.
+
 ### A table is followed, not its name (breaking)
 - A live subscription ends with `unknown_table` and `closed` as soon as a source
-  table is dropped or renamed, after delivering the changes made before; before,
+  table is dropped or renamed (for what is still delivered, see above); before,
   it stayed open and silent, or continued with a new table of the name.
 - A subscription whose repository or database is dropped or renamed ends with
   `unknown_table` instead of `dictionary_mismatch`, which now means that another

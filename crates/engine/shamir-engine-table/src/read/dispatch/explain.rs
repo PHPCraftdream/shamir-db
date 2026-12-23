@@ -2,6 +2,9 @@ use crate::read::vector::filtered_vector::try_extract_filtered_vector_query;
 use crate::table_manager::TableManager;
 use bytes::Bytes;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
+use shamir_engine_query::query::read::order::{
+    apply_order_by_qv_stored, stored_order_items, stored_order_keys_from_bytes,
+};
 use shamir_engine_query::query::read::{
     exec, AggregateField, CorruptRecordRef, ExplainPlan, PaginationInfo, PlanType, ReadQuery,
     Select, SelectItem,
@@ -638,24 +641,51 @@ pub(in crate::read) fn paginate_ids(
     }
 }
 
-/// Apply optional ORDER BY then pagination, keeping row ids aligned when `keep_ids`.
+/// Apply DISTINCT, ORDER BY and pagination, keeping row ids aligned when
+/// `keep_ids`. `stored` holds the source rows of a plain projection, in the
+/// same order as `result_qv`.
 pub(in crate::read) fn finalize_qvs(
     mut result_qv: Vec<QueryValue>,
-    ids: impl IntoIterator<Item = RecordId>,
+    stored: &[(RecordId, Bytes)],
     keep_ids: bool,
     query: &ReadQuery,
     interner: &Interner,
     ctx: &FilterContext<'_>,
 ) -> DbResult<(Vec<QueryValue>, Vec<RecordId>, Option<PaginationInfo>)> {
-    let mut row_ids: Vec<RecordId> = if keep_ids {
-        ids.into_iter().collect()
+    // ORDER BY breaks ties of plain rows by record id.
+    let sort_by_id = query.order_by.is_some()
+        && query.group_by.is_none()
+        && !exec::has_aggregates(&query.select);
+    let collect_ids = keep_ids || sort_by_id;
+    let mut row_ids: Vec<RecordId> = if collect_ids {
+        stored.iter().map(|(id, _)| *id).collect()
     } else {
         Vec::new()
     };
+    // An ORDER BY on an unselected field sorts before DISTINCT collapses rows.
+    let by_stored = stored_order_items(query).map(|items| {
+        stored
+            .iter()
+            .map(|(_, bytes)| stored_order_keys_from_bytes(bytes, items))
+            .collect::<Vec<_>>()
+    });
+    if query.select.distinct && !sort_by_id {
+        result_qv = exec::apply_distinct_qv(result_qv);
+    }
     if let Some(ref order_by) = query.order_by {
         let overlay = ctx.interner_overlay_reverse();
         let slot_keys = order_slot_keys(query, interner, overlay)?;
-        if keep_ids {
+        if let Some(stored_keys) = &by_stored {
+            apply_order_by_qv_stored(
+                &mut result_qv,
+                collect_ids.then_some(&mut row_ids),
+                stored_keys,
+                order_by,
+                interner,
+                overlay,
+                &slot_keys,
+            );
+        } else if collect_ids {
             shamir_engine_query::query::read::order::apply_order_by_qv_with_ids_with_overlay(
                 &mut result_qv,
                 &mut row_ids,
@@ -673,6 +703,9 @@ pub(in crate::read) fn finalize_qvs(
                 &slot_keys,
             );
         }
+    }
+    if query.select.distinct && sort_by_id {
+        result_qv = exec::apply_distinct_qv(result_qv);
     }
     Ok(paginate_ids(result_qv, row_ids, keep_ids, query))
 }

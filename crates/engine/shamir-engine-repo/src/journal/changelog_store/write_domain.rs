@@ -10,8 +10,8 @@
 //! unique-write-lock barrier sequence, and the terminal `bindings_lock` /
 //! counter `persist_lock`. The leader commit path acquires NOTHING here.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::meta::repo_identity::RepoIdentity;
 use rand::TryRngCore;
@@ -53,6 +53,12 @@ pub struct RepoWriteDomain {
     replaced: tokio::sync::watch::Sender<bool>,
     /// Signalled when a table leaves its name in this instance.
     tables_removed: tokio::sync::watch::Sender<()>,
+    /// Stamp a stored table count must carry to be trusted. Unset: a domain
+    /// outside a repository open, which trusts whatever is stored.
+    count_epoch: OnceLock<[u8; 16]>,
+    /// Set once recovery replayed everything: an empty table may then be
+    /// taken to count zero.
+    count_probe: AtomicBool,
     #[cfg(any(test, feature = "test-util"))]
     contended_admission: arc_swap::ArcSwapOption<Notify>,
 }
@@ -136,8 +142,43 @@ impl RepoWriteDomain {
             dictionary_incarnation: arc_swap::ArcSwapOption::empty(),
             replaced: tokio::sync::watch::Sender::new(false),
             tables_removed: tokio::sync::watch::Sender::new(()),
+            count_epoch: OnceLock::new(),
+            count_probe: AtomicBool::new(false),
             #[cfg(any(test, feature = "test-util"))]
             contended_admission: arc_swap::ArcSwapOption::empty(),
+        })
+    }
+
+    /// Set the stamp of this open; the first one stays.
+    pub fn set_count_epoch(&self, epoch: [u8; 16]) {
+        let _ = self.count_epoch.set(epoch);
+    }
+
+    pub fn count_epoch(&self) -> Option<[u8; 16]> {
+        self.count_epoch.get().copied()
+    }
+
+    pub fn allow_count_probe(&self) {
+        self.count_probe.store(true, Ordering::Release);
+    }
+
+    pub fn count_probe_allowed(&self) -> bool {
+        self.count_probe.load(Ordering::Acquire)
+    }
+
+    /// Admission only if nobody holds or has reserved the domain.
+    pub fn try_admit(self: &Arc<Self>) -> Option<RepoWritePermit> {
+        let permit = self.try_admit_for_close()?;
+        (self.reserved_token.load(Ordering::Acquire) == 0).then_some(permit)
+    }
+
+    /// [`admit_for_close`](Self::admit_for_close) that never waits: `None`
+    /// while somebody holds the domain.
+    pub fn try_admit_for_close(self: &Arc<Self>) -> Option<RepoWritePermit> {
+        let guard = self.mutex.clone().try_lock_owned().ok()?;
+        Some(RepoWritePermit {
+            domain_token: self.repo_token,
+            _guard: guard,
         })
     }
 

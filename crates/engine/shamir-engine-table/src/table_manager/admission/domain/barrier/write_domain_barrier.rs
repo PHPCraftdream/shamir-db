@@ -77,6 +77,15 @@ impl TableManager {
         // the manual `Drop::drop` clears the bit first, then the
         // `admission` field is dropped, releasing the mutex).
         let admission = self.ddl_admission.clone().lock_owned().await;
+        self.raise_write_barrier(bit, admission).await
+    }
+
+    /// Steps 1-3 of the barrier, under an already held `ddl_admission`.
+    pub(crate) async fn raise_write_barrier(
+        &self,
+        bit: u8,
+        admission: tokio::sync::OwnedMutexGuard<()>,
+    ) -> (WriteBarrierGuard, tokio::sync::OwnedMutexGuard<()>) {
         // Step 1: raise the intent bit FIRST — new writers now take the slow
         // (locked) path.
         let guard = WriteBarrierGuard::set(self.write_barrier_flags.clone(), bit, admission, None);

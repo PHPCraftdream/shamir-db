@@ -9,10 +9,12 @@ use shamir_tx::{RepoTxGate, TxContext, VectorDeltaAck};
 use crate::tx::commit::core::RepoCore;
 use crate::tx::commit::maybe_crash;
 use crate::tx::commit_phases::{
-    apply_data_batch, apply_index_batch, apply_vector_delta_phase, collect_data_batches,
-    persist_markers, retry_materialize, MATERIALIZE_ATTEMPTS,
+    apply_index_batch, apply_vector_delta_phase, persist_markers, retry_materialize,
+    MATERIALIZE_ATTEMPTS,
 };
 use crate::tx::tx_outcome::MaterializationState;
+
+use super::data_batch::{apply_data_batch, collect_data_batches};
 
 #[cfg(any(test, feature = "test-util"))]
 use super::commit_phases::{
@@ -129,6 +131,7 @@ pub(in crate::tx) async fn materialize(
     // SAME ops; idempotent at the data layer). Route through MvccStore
     // when available so version_cache stays current for SSI conflict
     // detection; fall back to direct `base.transact` otherwise.
+    let snapshot_version = tx.snapshot_version;
     let data_batches = collect_data_batches(tx);
     let data_futs: Vec<_> = data_batches
         .into_iter()
@@ -139,7 +142,15 @@ pub(in crate::tx) async fn materialize(
             // loop; only the rare non-MVCC arm clones, internally, on its
             // own cold path).
             let res = retry_materialize(MATERIALIZE_ATTEMPTS, || {
-                apply_data_batch(repo, table_id, base.clone(), &ops, commit_version, tx_id)
+                apply_data_batch(
+                    repo,
+                    table_id,
+                    base.clone(),
+                    &ops,
+                    commit_version,
+                    snapshot_version,
+                    tx_id,
+                )
             })
             .await;
             (table_id, res)
