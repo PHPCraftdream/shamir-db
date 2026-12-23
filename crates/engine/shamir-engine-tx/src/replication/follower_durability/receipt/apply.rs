@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use shamir_collections::TFxMap;
 use shamir_storage::error::{DbError, DbResult};
-use shamir_storage::types::Store;
+use shamir_storage::types::{KvOp, Store};
 use shamir_tx::RepoTxGate;
 
 use super::super::super::table_sources::TableSources;
@@ -40,7 +40,9 @@ use super::resume::worker::ReceiptLease;
 use super::{checkpoint, publish, resume, stage};
 use crate::meta::repl::bookmark::FenceRecord;
 use crate::meta::repl::bookmark_v3::{load_bookmark_v3, save_bookmark_v3, BookmarkV3};
-use crate::meta::repl::{ReceiptBinding, ReceiptPhase, ReplicationReceipt, MAX_RECEIPT_EVENTS};
+use crate::meta::repl::{
+    ReceiptBinding, ReceiptPhase, ReplicationReceipt, MAX_RECEIPT_EVENTS, TARGET_RECEIPT_BYTES,
+};
 use crate::meta::repl_bookmark::load_replication_bookmark;
 use crate::repo::changelog_store::write_domain::{RepoWritePermit, RepoWriteReservation};
 use crate::tx::commit::core::RepoCore;
@@ -286,8 +288,8 @@ fn admission_error(
 }
 
 /// The fresh path: translate the whole batch (rejections stay pre-write, like
-/// the legacy batch path), then chunk the prepared events greedily under the
-/// receipt's combined structural bounds and run the pipeline per chunk.
+/// the legacy batch path), then chunk the prepared events ([`chunk_end`]) and
+/// run the pipeline per chunk.
 #[allow(clippy::too_many_arguments)]
 async fn apply_fresh(
     repo: &RepoCore,
@@ -373,25 +375,7 @@ async fn apply_fresh(
 
     let mut start = 0usize;
     while start < prepared.len() {
-        // Greedy chunking under the COMBINED structural bound: each event
-        // costs 3 (mapping + downstream event + timestamp) plus TWICE its
-        // op count — the Materialized receipt adds one counter entry per
-        // distinct table (≤ ops), and the bound is checked again by
-        // `encode_receipt` at that phase.
-        let mut combined = 0usize;
-        let mut end = start;
-        while end < prepared.len() {
-            let cost = 3 + 2 * prepared[end]
-                .tables
-                .iter()
-                .map(|table| table.ops.len())
-                .sum::<usize>();
-            if combined + cost > MAX_RECEIPT_EVENTS && end > start {
-                break;
-            }
-            combined += cost;
-            end += 1;
-        }
+        let end = chunk_end(&prepared, start);
         let mut guards = Vec::with_capacity(end - start);
         for event in &mut prepared[start..end] {
             let mut guard = gate.assign_next_version_guarded();
@@ -474,6 +458,46 @@ async fn apply_fresh(
     Ok(ApplyOutcome::Applied {
         local_version: gate.version_allocation_high_water_mark(),
     })
+}
+
+/// Greedy chunking: the end of the receipt that begins at `start`, cut by
+/// entry count and by bytes. A chunk holds at least one event, however large:
+/// an event is one transaction and is applied whole.
+fn chunk_end(prepared: &[PreparedEvent], start: usize) -> usize {
+    let (mut entries, mut bytes) = (0usize, 0usize);
+    let mut end = start;
+    while end < prepared.len() {
+        let (event_entries, event_bytes) = receipt_cost(&prepared[end]);
+        entries += event_entries;
+        bytes += event_bytes;
+        if end > start && (entries > MAX_RECEIPT_EVENTS || bytes > TARGET_RECEIPT_BYTES) {
+            break;
+        }
+        end += 1;
+    }
+    end
+}
+
+/// `(entries, bytes)` one event adds to its receipt. Entries: 3 (mapping +
+/// downstream event + timestamp) plus TWICE its op count — the Materialized
+/// receipt adds one counter entry per distinct table (≤ ops). Bytes: every
+/// change is stored twice, in `ops` and in the downstream event.
+fn receipt_cost(event: &PreparedEvent) -> (usize, usize) {
+    // Length prefixes, tags and field names around one change.
+    const CHANGE_FRAMING: usize = 32;
+    let mut entries = 3;
+    let mut bytes = 0;
+    for table in &event.tables {
+        entries += 2 * table.ops.len();
+        for op in &table.ops {
+            let payload = match op {
+                KvOp::Set(key, value) => key.as_ref().len() + value.len(),
+                KvOp::Remove(key) => key.as_ref().len(),
+            };
+            bytes += 2 * (CHANGE_FRAMING + table.name.len() + payload);
+        }
+    }
+    (entries, bytes)
 }
 
 /// One retryable attempt of one fresh chunk: build the plan, durably commit

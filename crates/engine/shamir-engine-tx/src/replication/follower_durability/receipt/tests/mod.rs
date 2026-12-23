@@ -5,8 +5,8 @@
 //! and the write-domain DDL interlock.
 
 mod activation_routing_tests;
+mod apply;
 mod cancellation_tests;
 mod checkpoint_uncertain_tests;
 mod crash_subprocess_tests;
 mod ddl_interlock_tests;
-mod receipt_apply_tests;

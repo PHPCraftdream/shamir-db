@@ -257,9 +257,8 @@ fn marker_key(key: MetaKey) -> RecordKey {
 /// filled later (materialize time, when the before-values are known) via
 /// `set_counters`.
 ///
-/// NOTE the combined structural bound: the caller CHUNKS before this point;
-/// this check is the fail-loud backstop (`encode_receipt` would reject it
-/// anyway).
+/// NOTE the structural bounds: the caller CHUNKS before this point; this
+/// check is the fail-loud backstop (`encode_receipt` would reject it anyway).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_plan(
     repo: &RepoCore,
@@ -350,12 +349,7 @@ pub(crate) async fn build_plan(
         counters: Vec::new(),
         phase: ReceiptPhase::Prepared,
     };
-    let combined = receipt.mapping.len()
-        + receipt.ops.len()
-        + receipt.downstream_events.len()
-        + receipt.timestamps.len()
-        + receipt.counters.len();
-    if combined > MAX_RECEIPT_EVENTS || receipt.ops.len() > MAX_RECEIPT_OPS {
+    if receipt.mapping.len() > MAX_RECEIPT_EVENTS || receipt.ops.len() > MAX_RECEIPT_OPS {
         return Err(DbError::Storage(
             "replication receipt exceeds structural size bounds".into(),
         ));

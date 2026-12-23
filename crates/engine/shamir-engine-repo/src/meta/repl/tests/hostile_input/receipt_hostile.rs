@@ -7,13 +7,13 @@
 //!
 //! * every producer here is the real encoder (`encode_payload` /
 //!   `encode_receipt`), never hand-written hex;
-//! * `MAX_RECEIPT_BYTES` (8 MiB) is now enforced BEFORE any decoding, which
+//! * `MAX_RECEIPT_BYTES` is now enforced BEFORE any decoding, which
 //!   the over-budget case pins together with its allocation bound — the bound
 //!   the old bincode format documented but did not enforce;
 //! * the bincode-era record is a typed refusal, never a re-interpretation:
 //!   it has no generation byte and its typed payload is not Postcard;
 //! * the declared-count pre-scan of the bincode format is gone with the
-//!   format. Decoding is bounded by the 8 MiB input cap and, after the
+//!   format. Decoding is bounded by the input cap and, after the
 //!   decode, by `validate`'s structural bounds, which the over-policy cases
 //!   still drive.
 
@@ -248,37 +248,6 @@ fn content_counts_above_policy_are_refused() {
         },
     );
 
-    // Combined event bound: 2049 + 2049 = 4098 > 4096, with each vector still
-    // inside the structural cap.
-    let mut receipt = seed_receipt();
-    receipt.mapping = vec![
-        ReceiptVersionMapping {
-            upstream_version: 1,
-            local_version: 1,
-        };
-        2049
-    ];
-    receipt.ops_per_event = vec![0; 2049];
-    receipt.ops = Vec::new();
-    receipt.downstream_events = vec![vec![0u8; 1]; 2049];
-    let bytes = envelope_of(&receipt);
-    let id = receipt_id(&receipt);
-    let case_input = bytes.clone();
-    run_case(
-        "receipt:counts:combined-bound",
-        &case_input,
-        move || match decode_receipt(&id, &bytes) {
-            Ok(_) => case_fail("receipt:counts:combined-bound", 0, 0, &bytes, "decoded"),
-            Err(DbError::Storage(message)) => {
-                assert!(
-                    message.contains("combined event bound"),
-                    "wrong refusal: {message}"
-                );
-            }
-            Err(other) => refused("receipt:counts:combined-bound", 0, 0, &bytes, &other),
-        },
-    );
-
     // Per-op cap: MAX_RECEIPT_OPS + 1 ops with the other vectors empty.
     let mut receipt = seed_receipt();
     receipt.mapping = vec![ReceiptVersionMapping {
@@ -301,9 +270,10 @@ fn content_counts_above_policy_are_refused() {
     let bytes = envelope_of(&receipt);
     let id = receipt_id(&receipt);
     let case_input = bytes.clone();
-    run_case(
+    run_case_within(
         "receipt:counts:ops-over-policy",
         &case_input,
+        OVER_BUDGET_BUDGET,
         move || match decode_receipt(&id, &bytes) {
             Ok(_) => case_fail("receipt:counts:ops-over-policy", 0, 0, &bytes, "decoded"),
             Err(DbError::Storage(message)) => {
@@ -317,21 +287,17 @@ fn content_counts_above_policy_are_refused() {
     );
 }
 
-/// Budget of the over-cap case: building the 8 MiB body dominates, the refusal
-/// itself must not decode it.
+/// Budget of the over-cap cases: a million operations, or a record as large as
+/// the byte cap.
 const OVER_BUDGET_BUDGET: Duration = Duration::from_secs(30);
 
 #[test]
 fn over_budget_record_is_refused_before_decode() {
-    let mut receipt = seed_receipt();
-    let body_len = MAX_RECEIPT_BYTES + 1;
-    receipt.ops = vec![ReceiptOp {
-        table: "big".into(),
-        key: vec![0u8; 16],
-        value: Some(vec![7u8; body_len]),
-    }];
+    let receipt = seed_receipt();
     let id = receipt_id(&receipt);
-    let encoded = envelope_of(&receipt);
+    // A real record padded past the cap: only its length may be looked at.
+    let mut encoded = envelope_of(&receipt);
+    encoded.resize(MAX_RECEIPT_BYTES + 1, 0);
     assert!(
         encoded.len() > MAX_RECEIPT_BYTES,
         "body not over the byte cap: {} <= {MAX_RECEIPT_BYTES}",

@@ -10,7 +10,7 @@ use shamir_query_types::batch::{TransactionInfo, TransactionStatus};
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::{DbRequest, WireFault, WireFaultCode};
 
-use crate::{ClientError, CloseCause, LostOutcome};
+use crate::{ClientAction, ClientError, CloseCause, LostOutcome};
 
 /// `RETRYABLE_ERROR_CODES` of TypeScript.
 const RETRYABLE: [&str; 13] = [
@@ -313,16 +313,18 @@ fn a_refused_batch_that_applies_op_by_op_may_be_partly_applied() {
     batch.rename_table("r", ddl::rename_table("a", "b").build());
     let request = execute(&mut batch);
 
-    for code in [
-        "tx_conflict",
-        "lock_timeout",
-        "access_denied",
-        "unknown_table",
+    // Only an action that repeats the request is taken back.
+    let correct = Some(ClientAction::RefreshSchemaOrCorrectTable);
+    for (code, action) in [
+        ("tx_conflict", None),
+        ("lock_timeout", None),
+        ("access_denied", None),
+        ("unknown_table", correct),
     ] {
         let error = refused(&request, code);
         assert!(error.is_outcome_unknown(), "{code}");
         assert!(!error.is_retryable(), "{code}");
-        assert_eq!(error.client_action(), None, "{code}");
+        assert_eq!(error.client_action(), action, "{code}");
     }
     // Given before any operation ran.
     for code in [
