@@ -85,7 +85,7 @@
 | Преимущество (EN) | Доказательство | Граница, о которой сказать |
 |---|---|---|
 | **One server instead of four.** Documents, text search, vector search and live updates share one process and one copy of the data | `guide/01`, `06`, `08`; живые тесты `e2e-fts`, `e2e-vector`, `e2e-subscriptions` | один узел |
-| **A query is an object.** Nothing to concatenate, nothing to parse | `roadmap/PLAN.md` §3; [OQL](../../guide-docs/reference/OQL.md) | нет SQL и инструментов вокруг него. **Не писать «инъекции невозможны»**, см. §5 |
+| **A query is an object.** Nothing to concatenate, nothing to parse | `roadmap/PLAN.md` §3; [OQL](../../guide-docs/reference/OQL.md) | нет SQL и инструментов вокруг него. слова «инъекции невозможны» — только с уточнением, см. §5 |
 | **Several steps, one round trip.** Read, decide, loop and write in one batch, atomically if you ask | `guide/01` §2; тесты `for_each`, `when`, `sequencing` | одна транзакция работает в одном репозитории |
 | **Transactions with a choice.** Snapshot, serializable or pessimistic; one batch or a whole session | `guide/02`; `transactions` в `shamir-engine` | `serializable` не замечает новых строк в просмотренном диапазоне |
 | **It says no instead of guessing.** A query the server cannot answer as asked is refused with a code | `CHANGELOG.md`, `guide/01` §4 | это заметнее всего при переносе чужого кода |
@@ -104,7 +104,7 @@
 
 | Нельзя | Почему | Можно |
 |---|---|---|
-| «Injection is impossible» (так написано в `ARCHITECTURE.md:403`) | в TypeScript и Node выражение выглядит как обычный объект (`{ $ref: … }`), поэтому непроверенный JSON пользователя в значении фильтра становится выражением. Проверено по коду `lower-filter.ts`, задача заведена | «There is no query text, so there is nothing to inject SQL into», и рядом совет проверять тип значений |
+| «Injection is impossible» | до 23.12.2026 непроверенный JSON в TypeScript и Node мог стать выражением; исправлено, но целый фильтр, принятый снаружи, остаётся на совести приложения | «There is no query text to inject into, and a value from outside is never taken for an expression» |
 | «fast», «10× faster than …» | сравнений с другими базами не проводили | числа из `KNOWN_LIMITATIONS.md` §11 с условиями: 1 млн строк записан за 27 с, прочитан целиком за 0,66 с; один прогон на машине GitHub |
 | «< 50 MB binary» (`ARCHITECTURE.md`, `CLAUDE.md`) | это цель; измеренного размера в репозитории нет | измерить на сборке выпуска и назвать число |
 | «ACID» без уточнения | по умолчанию подтверждение переживает падение процесса, но не потерю питания | «ACID transactions; choose `synced` to survive power loss» |

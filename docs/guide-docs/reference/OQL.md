@@ -50,11 +50,10 @@ In the examples `client` is a connected client and `db` is `client.db('shop')`:
 import { connect, filter, select, write, ddl, call, Query } from '@shamir/client';
 ```
 
-> **Values from outside.** In TypeScript and Node an expression is an ordinary
-> object with a `$` key, such as `{ $ref: 'price' }`. A value taken from a request
-> body can therefore arrive as an expression. Check that it is a string, a number
-> or whatever you expect before you put it into a filter or a record:
-> `filter.eq('token', String(body.token))`.
+> **Values from outside.** Expressions are made by the `filter.*` constructors only.
+> An object from a request body that looks like one, such as `{"$ref": "token"}`, is
+> refused with an error and never evaluated. Do check the type of outside values
+> anyway, and never pass a whole filter that came from outside.
 
 ## Find the form you need
 
